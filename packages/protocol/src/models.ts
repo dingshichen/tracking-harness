@@ -165,6 +165,26 @@ export const HarnessSettingsSchema = z.object({
 export type HarnessSettings = z.infer<typeof HarnessSettingsSchema>;
 
 /**
+ * Partial update schema for settings.update without default-value injection,
+ * ensuring omitted fields stay undefined instead of overwriting persisted config.
+ * @author ding.shichen
+ */
+export const HarnessSettingsPatchSchema = z.object({
+  activeModelId: z.string().optional(),
+  providers: z.array(ProviderConfigSchema).optional(),
+  models: z.array(ModelConfigSchema).optional(),
+  systemInstructions: z.string().optional(),
+  permissionMode: PermissionModeSchema.optional(),
+  autocompactThresholdRatio: z.number().min(0.4).max(0.95).optional(),
+  autocompactBufferRatio: z.number().min(0.05).max(0.3).optional(),
+  mcpServers: z.array(McpServerConfigSchema).optional(),
+  plugins: z.array(PluginConfigSchema).optional(),
+  activeGatewayId: z.string().optional(),
+  gateways: z.array(GatewayEndpointSchema).optional()
+});
+export type HarnessSettingsPatch = z.infer<typeof HarnessSettingsPatchSchema>;
+
+/**
  * Return only models that are explicitly enabled and whose parent provider (if any) is enabled.
  * @author ding.shichen
  */

@@ -70,29 +70,61 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     const fetchedModels = (fetchModelsRpc.result as { models: Array<{ model: string; label: string }> }).models;
     expect(fetchedModels[0]?.model).toBe("mock-echo-agent");
 
-    await fetch(`${baseUrl}/rpc`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 12,
-        method: "settings.update",
-        params: {
-          activeModelId: "prov-mock::mock-echo-agent",
-          providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
-          models: [
-            {
-              id: "prov-mock::mock-echo-agent",
-              providerId: "prov-mock",
-              provider: "mock",
-              model: "mock-echo-agent",
-              label: "Mock Agent",
-              enabled: true
-            }
-          ]
-        }
+    const providerSavedRpc = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 12,
+          method: "settings.update",
+          params: {
+            providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }]
+          }
+        })
       })
-    });
+    ).json()) as JsonRpcResponse;
+    expect(
+      (providerSavedRpc.result as { providers: unknown[]; gateways: unknown[] }).providers
+    ).toHaveLength(1);
+    const preservedGatewayCount = (
+      providerSavedRpc.result as { gateways: unknown[] }
+    ).gateways.length;
+    expect(preservedGatewayCount).toBeGreaterThan(0);
+
+    // Partial update of models & activeModelId must preserve existing providers and gateways
+    const modelsSavedRpc = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 13,
+          method: "settings.update",
+          params: {
+            activeModelId: "prov-mock::mock-echo-agent",
+            models: [
+              {
+                id: "prov-mock::mock-echo-agent",
+                providerId: "prov-mock",
+                provider: "mock",
+                model: "mock-echo-agent",
+                label: "Mock Agent",
+                enabled: true
+              }
+            ]
+          }
+        })
+      })
+    ).json()) as JsonRpcResponse;
+    const mergedSettings = modelsSavedRpc.result as {
+      providers: Array<{ id: string }>;
+      models: Array<{ id: string }>;
+      gateways: unknown[];
+    };
+    expect(mergedSettings.providers.map((p) => p.id)).toEqual(["prov-mock"]);
+    expect(mergedSettings.models.map((m) => m.id)).toEqual(["prov-mock::mock-echo-agent"]);
+    expect(mergedSettings.gateways).toHaveLength(preservedGatewayCount);
 
     // 2. Create session via JSON-RPC POST /rpc
     const createRpc = (await (
