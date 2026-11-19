@@ -1,0 +1,99 @@
+---
+name: issue-solver
+description: >-
+  Claim the highest-priority autopilot::ready GitLab issue (or a specified issue IID),
+  implement the fix/UX improvement inside an isolated git worktree branch, add regression
+  tests, run full-stack verification with before/after visual checks, push the branch, and
+  open a GitLab Merge Request with verification evidence.
+---
+
+# Tracking Harness Issue 自治开发与全栈验证 SOP
+
+## 安全红线（必须严格遵守）
+- **永不直接推送 `main` / `master`**，永不使用 `--force` / `-f`；
+- **永不修改主工作区未提交文件**，所有代码改动必须在独立 `.worktrees/issue-<iid>` 中进行；
+- **单 Issue 最多自动修复验证 2 轮**，第 2 轮仍失败必须立即停止并流转到 `autopilot::blocked`；
+- 代码注释如填写作者必须为 `ding.shichen`，Commit 遵循 Conventional Commits（`feat:` / `fix:` / `style:` / `refactor:` / `test:` / `perf:` / `docs:`），全程 UTF-8。
+
+## 执行步骤
+
+### 1. 拉取队列并原子认领 Issue
+```powershell
+python scripts/autopilot/gitlab_cli.py issue-list --state opened --label "autopilot::ready"
+```
+- 若用户未指定 `--iid`，取列表中第一条（已按 `P0 > P1 > P2` + 创建时间排序）。若无待办 Issue，则直接汇报“队列为空”并正常结束。
+- 检查文件锁并认领：
+  ```powershell
+  node scripts/autopilot/env-bootstrap.mjs lock-status
+  python scripts/autopilot/gitlab_cli.py issue-claim --iid <IID> --worker "antigravity-solver"
+  python scripts/autopilot/gitlab_cli.py issue-get --iid <IID>
+  ```
+- 若 `claimed: false`，停止退出，防止并发冲突。
+
+### 2. 创建隔离 Worktree 并准备依赖
+```powershell
+node scripts/autopilot/env-bootstrap.mjs worktree-create --iid <IID> --slug "<english-slug>"
+```
+- 进入返回的 `worktreePath`（如 `.worktrees/issue-<IID>`）：
+  - 若该目录尚无 `node_modules`，执行 `pnpm install --offline`（失败则 `pnpm install`）快速通过 pnpm store 硬链接就绪依赖。
+  - 若改动涉及共享包（`packages/protocol` / `harness-core` / `driver-*` / `harness-server`），改动后必须重新 `pnpm build`。
+
+### 3. 分析、实现修复与补充回归测试
+1. 仔细研读 Issue 描述、验收标准、关联截图与 `AGENTS.md` 架构约束；
+2. 遵循最小必要改动原则实施修复或 UX 精细打磨（若涉及 UI 体验，同时兼顾浅/深双主题与 `1440px` / `1024px` 视口）；
+3. **必须补充自动化回归测试**：
+   - 逻辑/组件问题：在对应包的 `src/__tests__/` 增加 Vitest 用例；
+   - 端到端/视觉交互问题：在 `tests/e2e/ux-audit.mjs` 增加对应断言或遥测校验。
+
+### 4. 全栈复验与视觉自审（最多 2 轮熔断）
+在 worktree 上运行全栈强门禁（注意传入 `--cwd` 指向隔离 worktree）：
+```powershell
+node scripts/autopilot/run-fullstack-verify.mjs --mode full --cwd "<worktreePath>"
+```
+- 核对 `verify-report.json` 中 `ok === true`，全部门禁通过：
+  - `pnpm build`
+  - `pnpm typecheck`
+  - `pnpm test`
+  - `desktop build:tauri (cargo check)` & Electron 产物检查
+  - `playwright ux-audit`（零 console/page 错误，零回归警告）
+- **多模态 After 视觉自审**：使用 `read_file` 查看本次运行新生成的对应场景截图，确认问题肉眼可见地已修复且未引入新的视觉回归。
+- 若第 1 轮失败：分析报错并修复，再跑第 2 轮验证。
+- **熔断条件**：若第 2 轮仍失败，执行：
+  ```powershell
+  python scripts/autopilot/gitlab_cli.py issue-transition --iid <IID> --to blocked --comment "连续 2 轮全栈验证未通过，已触发熔断等待人工介入。失败摘要：..."
+  node scripts/autopilot/env-bootstrap.mjs worktree-remove --iid <IID>
+  ```
+  随后结束任务并向用户汇报详细根因。
+
+### 5. 提交、推送分支、上传证据并创建 MR
+全部验证通过后，在 `<worktreePath>` 内执行：
+1. 检查 `git status` 和 `git diff --stat`，还原构建过程附带改动的生成产物行尾（如 `apps/desktop/dist-electron`、`apps/desktop/src-tauri/gen`），仅精准暂存本次真实修改的源码与测试文件；
+2. 提交符合规范的 commit（中文清晰描述）：
+   ```powershell
+   git add <具体修改的源码与测试文件列表>
+   git commit -m "fix: 解决 #<IID> <简明中文说明>"
+   git push -u origin <branchName>
+   ```
+3. 将验证后的 **After 截图**（以及如有必要的 Before 对比图）上传至 GitLab：
+   ```powershell
+   python scripts/autopilot/gitlab_cli.py upload-asset --file "<after截图路径>"
+   ```
+4. 编写 MR 描述文件（含 `Closes #<IID>`、改动说明、全栈验证矩阵表格、Before/After 截图对比），创建 MR 并更新 Issue 状态为 `autopilot::in-review`：
+   ```powershell
+   python scripts/autopilot/gitlab_cli.py mr-create `
+     --source-branch "<branchName>" `
+     --target-branch "main" `
+     --title "<commit 风格标题> (#<IID>)" `
+     --body-file ".autopilot-artifacts/mr-<IID>.md" `
+     --labels "autopilot::in-review" `
+     --issue-iid <IID>
+
+   python scripts/autopilot/gitlab_cli.py issue-transition `
+     --iid <IID> `
+     --to in-review `
+     --comment "已完成修复与全栈验证，MR 已提交等待审批：<MR_URL>"
+   ```
+5. 清理隔离 worktree（保留远端分支供 MR 审批）：
+   ```powershell
+   node scripts/autopilot/env-bootstrap.mjs worktree-remove --iid <IID>
+   ```
