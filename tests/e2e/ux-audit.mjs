@@ -1,0 +1,448 @@
+/**
+ * 全栈 UX 与交互端到端 Playwright 采集套件。
+ * 复用 packages/driver-local 已安装的 playwright，覆盖 Web 工作台、Control Plane 网关
+ * 与 Desktop 渲染器 11 个关键交互状态与双主题/双视口高清截图，同时采集 DOM 布局、
+ * 字体、控制台错误与网络异常遥测，供多模态 AI 对标 Claude / Codex / desktop-design.md 审视。
+ *
+ * @author ding.shichen
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_REPO_ROOT = path.resolve(__dirname, "..", "..");
+
+function parseArgs(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token.startsWith("--")) {
+      const key = token.slice(2);
+      const next = argv[i + 1];
+      if (!next || next.startsWith("--")) {
+        out[key] = true;
+      } else {
+        out[key] = next;
+        i += 1;
+      }
+    }
+  }
+  return out;
+}
+
+function loadPlaywright(repoRoot) {
+  const candidates = [
+    path.join(repoRoot, "packages", "driver-local", "package.json"),
+    path.join(DEFAULT_REPO_ROOT, "packages", "driver-local", "package.json")
+  ];
+  for (const pkgPath of candidates) {
+    if (fs.existsSync(pkgPath)) {
+      const req = createRequire(pkgPath);
+      return req("playwright");
+    }
+  }
+  throw new Error("无法从 packages/driver-local 加载 playwright 依赖");
+}
+
+async function collectDomTelemetry(page) {
+  return page.evaluate(() => {
+    const doc = document.documentElement;
+    const body = document.body;
+    const bodyStyle = getComputedStyle(body);
+    const main = document.querySelector("main");
+    const mainRect = main ? main.getBoundingClientRect() : null;
+    const left = document.querySelector('aside[aria-label="Left Sidebar"]');
+    const right = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
+    const editorial = document.querySelector(".font-editorial");
+    const buttonsWithoutLabel = Array.from(document.querySelectorAll("button"))
+      .filter((btn) => {
+        const rect = btn.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return false;
+        const text = (btn.textContent || "").trim();
+        const aria = (btn.getAttribute("aria-label") || "").trim();
+        const title = (btn.getAttribute("title") || "").trim();
+        return !text && !aria && !title;
+      })
+      .map((btn) => btn.outerHTML.slice(0, 120));
+
+    return {
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      horizontalOverflowPx: Math.max(0, doc.scrollWidth - doc.clientWidth),
+      darkTheme: doc.classList.contains("dark"),
+      bgColor: bodyStyle.backgroundColor,
+      fontFamily: bodyStyle.fontFamily,
+      editorialFontFamily: editorial ? getComputedStyle(editorial).fontFamily : null,
+      mainWidthPx: mainRect ? Math.round(mainRect.width) : 0,
+      leftSidebarWidthPx: left ? Math.round(left.getBoundingClientRect().width) : 0,
+      rightInspectorWidthPx: right ? Math.round(right.getBoundingClientRect().width) : 0,
+      unlabeledVisibleButtonsCount: buttonsWithoutLabel.length,
+      unlabeledVisibleButtonsSample: buttonsWithoutLabel.slice(0, 5)
+    };
+  });
+}
+
+async function closeAnyModal(page) {
+  const closeBtn = page.locator('button[aria-label="Close modal"], div[role="dialog"] header button').first();
+  if (await closeBtn.isVisible().catch(() => false)) {
+    await closeBtn.click().catch(() => {});
+    await page.waitForTimeout(150);
+  }
+}
+
+async function sendPrompt(page, text) {
+  await closeAnyModal(page);
+  const input = page.locator('textarea[placeholder="Type / for commands"]');
+  await input.waitFor({ state: "visible", timeout: 10_000 });
+  await input.click({ timeout: 8_000 });
+  await input.fill(text);
+  const sendBtn = page.locator('button[aria-label="Send message"]');
+  await sendBtn.click({ timeout: 8_000 });
+}
+
+async function runScenario(results, name, fn) {
+  const startedAt = Date.now();
+  try {
+    const detail = await fn();
+    results.push({
+      name,
+      ok: true,
+      durationMs: Date.now() - startedAt,
+      ...detail
+    });
+  } catch (err) {
+    results.push({
+      name,
+      ok: false,
+      durationMs: Date.now() - startedAt,
+      error: err instanceof Error ? err.message : String(err)
+    });
+  }
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const repoRoot = path.resolve(String(args["repo-root"] || DEFAULT_REPO_ROOT));
+  const webUrl = String(args["web-url"] || "http://127.0.0.1:15193");
+  const desktopUrl = String(args["desktop-url"] || "http://127.0.0.1:15194");
+  const serverUrl = String(args["server-url"] || "http://127.0.0.1:14390");
+  const controlPlaneUrl = String(args["control-plane-url"] || "http://127.0.0.1:14490");
+  const outDir = path.resolve(String(args["out-dir"] || path.join(repoRoot, ".autopilot-artifacts", "e2e-latest")));
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const { chromium } = loadPlaywright(repoRoot);
+  async function launchChromiumSmart() {
+    const attempts = [
+      process.env.PLAYWRIGHT_EXECUTABLE_PATH
+        ? { headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH }
+        : null,
+      { headless: true },
+      { headless: true, channel: "chrome" },
+      { headless: true, channel: "msedge" }
+    ].filter(Boolean);
+    const errors = [];
+    for (const opts of attempts) {
+      try {
+        return await chromium.launch(opts);
+      } catch (err) {
+        errors.push(`${JSON.stringify(opts)}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    throw new Error(`无法启动 Chromium/Chrome/Edge 浏览器:\n${errors.join("\n")}`);
+  }
+  const browser = await launchChromiumSmart();
+
+  const consoleErrors = [];
+  const pageErrors = [];
+  const failedRequests = [];
+  const httpErrors = [];
+  const scenarios = [];
+
+  const attachListeners = (page, tag) => {
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        consoleErrors.push({ tag, text: msg.text() });
+      }
+    });
+    page.on("pageerror", (err) => {
+      pageErrors.push({ tag, message: err.message });
+    });
+    page.on("requestfailed", (req) => {
+      const failure = req.failure()?.errorText || "unknown";
+      // 忽略页面跳转或关闭导致的 SSE/WS 正常中止
+      if (/ERR_ABORTED|NS_BINDING_ABORTED/i.test(failure)) return;
+      failedRequests.push({ tag, url: req.url(), method: req.method(), failure });
+    });
+    page.on("response", (res) => {
+      if (res.status() >= 400) {
+        httpErrors.push({ tag, url: res.url(), status: res.status() });
+      }
+    });
+  };
+
+  const snap = async (page, filename) => {
+    const filePath = path.join(outDir, filename);
+    await page.screenshot({ path: filePath, fullPage: false });
+    return filePath;
+  };
+
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    attachListeners(page, "web");
+
+    // 1. 首屏浅色模式（1440x900）
+    await runScenario(scenarios, "01-web-light-1440", async () => {
+      await page.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
+      await page.waitForTimeout(800);
+      const telemetry = await collectDomTelemetry(page);
+      const screenshot = await snap(page, "01-web-light-1440.png");
+      return { screenshot, telemetry };
+    });
+
+    // 2. 深色模式切换（1440x900）
+    await runScenario(scenarios, "02-web-dark-1440", async () => {
+      const darkBtn = page.locator('button[title="Switch to dark theme"]');
+      await darkBtn.click();
+      await page.waitForTimeout(300);
+      const telemetry = await collectDomTelemetry(page);
+      if (!telemetry.darkTheme) {
+        throw new Error("点击暗色主题按钮后 html.dark 未生效");
+      }
+      const screenshot = await snap(page, "02-web-dark-1440.png");
+      // 切回浅色继续后续检查，保留两种主题覆盖
+      await page.locator('button[title="Switch to light theme"]').click();
+      await page.waitForTimeout(200);
+      return { screenshot, telemetry };
+    });
+
+    // 3. Settings 弹窗配置 Mock 供应商并启用模型
+    await runScenario(scenarios, "03-settings-provider-mock", async () => {
+      await page.locator('button[title="Settings"]').click();
+      await page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]').waitFor({ state: "visible" });
+      await page.locator('select[aria-label="Provider Protocol"]').selectOption("mock");
+      await page.locator('input[aria-label="Provider Name"]').fill("Mock Offline E2E");
+      await page.locator('button:has-text("Save & Fetch Models")').click();
+
+      const modelCheckbox = page.locator('input[aria-label="Enable model mock-echo-agent"]');
+      await modelCheckbox.waitFor({ state: "visible", timeout: 10_000 });
+      if (!(await modelCheckbox.isChecked())) {
+        await modelCheckbox.click();
+        await page.waitForFunction(
+          () => {
+            const el = document.querySelector('input[aria-label="Enable model mock-echo-agent"]');
+            return Boolean(el && el.checked);
+          },
+          { timeout: 10_000 }
+        );
+      }
+      await page.waitForTimeout(300);
+      const screenshot = await snap(page, "03-settings-provider-mock.png");
+
+      await closeAnyModal(page);
+      await page.locator('select[aria-label="Active Model"]').waitFor({ state: "visible", timeout: 5_000 });
+      return { screenshot };
+    });
+
+    // 4. 流式对话 + Composer 扩展浮层
+    await runScenario(scenarios, "04-chat-streaming-composer", async () => {
+      await sendPrompt(page, "Hello Tracking Harness, summarize current workspace design.");
+      await page.locator('text=Deterministic Mock Agent').first().waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('button[aria-label="Add context"]').click();
+      await page.waitForTimeout(250);
+      const screenshot = await snap(page, "04-chat-streaming-composer.png");
+      await page.locator('button[aria-label="Add context"]').click();
+      const telemetry = await collectDomTelemetry(page);
+      return { screenshot, telemetry };
+    });
+
+    // 5. 澄清式卡片中断与点选恢复
+    await runScenario(scenarios, "05-clarify-card", async () => {
+      await sendPrompt(page, "[clarify] Generate a project UX audit report");
+      await page.locator('text=Clarify task scope').waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('button:has-text("Markdown Report")').click();
+      const screenshot = await snap(page, "05-clarify-card.png");
+      await page.locator('button:has-text("Continue")').click();
+      await page.locator('text=Clarify task scope').waitFor({ state: "hidden", timeout: 15_000 });
+      await page.waitForTimeout(500);
+      return { screenshot };
+    });
+
+    // 6. Live To-do 清单 + Artifacts 双栏预览面板
+    await runScenario(scenarios, "06-artifact-and-todo", async () => {
+      await sendPrompt(page, "[todo] Plan architecture review");
+      await page.locator('text=Live Execution Plan').waitFor({ state: "visible", timeout: 15_000 });
+      await page.waitForTimeout(400);
+
+      await sendPrompt(page, "[artifact] Produce architecture overview artifact");
+      await page.locator('button:has-text("Architecture Summary")').first().waitFor({ state: "visible", timeout: 15_000 });
+      await page.waitForTimeout(400);
+      const telemetry = await collectDomTelemetry(page);
+      const screenshot = await snap(page, "06-artifact-and-todo.png");
+      return { screenshot, telemetry };
+    });
+
+    // 7. 行级 Diff 审查 + Code (</>) 多面板网格（深色模式下检视）
+    await runScenario(scenarios, "07-diff-and-code-workbench", async () => {
+      await sendPrompt(page, "[write:/autopilot-e2e-note.md] Write sample verification note");
+      await page.locator('button:has-text("/autopilot-e2e-note.md")').first().waitFor({ state: "visible", timeout: 15_000 });
+
+      await page.locator('button[title="Switch to dark theme"]').click();
+      await page.locator('button[title="Code workbench mode (</>)"]').click();
+      await page.locator('button[title="Toggle File Explorer"]').click();
+      await page.locator('button[title="Toggle Diff Reviewer"]').click();
+      await page.locator('button[title="Toggle Terminal (Ctrl+`)"]').click();
+      await page.waitForTimeout(600);
+      const telemetry = await collectDomTelemetry(page);
+      const screenshot = await snap(page, "07-diff-and-code-workbench.png");
+      return { screenshot, telemetry };
+    });
+
+    // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O)
+    await runScenario(scenarios, "08-sidechat-and-density", async () => {
+      await page.locator('button[title="Switch to light theme"]').click();
+      await page.locator('button[title="Chat & Cowork mode"]').click();
+      // 关闭多面板，回到融合视图验证 Side Chat 与密度切换
+      await page.locator('button[title="Toggle File Explorer"]').click();
+      await page.locator('button[title="Toggle Diff Reviewer"]').click();
+      await page.locator('button[title="Toggle Terminal (Ctrl+`)"]').click();
+
+      await page.keyboard.press("Control+KeyO");
+      await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
+      await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(300);
+      const telemetry = await collectDomTelemetry(page);
+      const screenshot = await snap(page, "08-sidechat-and-density.png");
+      return { screenshot, telemetry };
+    });
+
+    // 9. 1024x768 紧凑屏布局审计
+    await runScenario(scenarios, "09-compact-1024", async () => {
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await page.waitForTimeout(400);
+      const telemetry = await collectDomTelemetry(page);
+      const screenshot = await snap(page, "09-compact-1024.png");
+      return { screenshot, telemetry };
+    });
+
+    // 10. 刷新事件回放验证 + Control Plane 网关与 Routines 弹窗
+    await runScenario(scenarios, "10-web-control-plane-routines", async () => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+      await page.waitForTimeout(600);
+
+      // 打开 Routines 弹窗创建一条例行任务
+      await page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")').click();
+      await page.locator('div[role="dialog"][aria-label="Background Routines & Automations"]').waitFor({ state: "visible" });
+      await page.locator('input[placeholder*="Daily Digest"]').fill("E2E Morning Check");
+      await page.locator('textarea[placeholder*="Autonomous prompt"]').fill("Check repository health");
+      await page.locator('button:has-text("Add Routine")').click();
+      await page.locator('text=E2E Morning Check').waitFor({ state: "visible", timeout: 8_000 });
+      const screenshot = await snap(page, "10-web-control-plane-routines.png");
+      await closeAnyModal(page);
+
+      // 校验 Control Plane 网关健康接口与 RPC 代理转发
+      const cpHealthRes = await fetch(`${controlPlaneUrl}/health`);
+      if (!cpHealthRes.ok) {
+        throw new Error(`Control Plane /health 返回 HTTP ${cpHealthRes.status}`);
+      }
+      const cpHealth = await cpHealthRes.json();
+
+      const rpcRes = await fetch(`${controlPlaneUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-cp-1", method: "session.list", params: {} })
+      });
+      if (!rpcRes.ok) {
+        throw new Error(`Control Plane /rpc 代理返回 HTTP ${rpcRes.status}`);
+      }
+      const rpcJson = await rpcRes.json();
+      if (rpcJson.error) {
+        throw new Error(`Control Plane /rpc 返回 JSON-RPC 错误: ${JSON.stringify(rpcJson.error)}`);
+      }
+      return { screenshot, controlPlaneHealth: cpHealth };
+    });
+
+    await context.close();
+
+    // 11. Desktop 渲染器界面校验（1440x900）
+    const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const desktopPage = await desktopCtx.newPage();
+    attachListeners(desktopPage, "desktop");
+
+    await runScenario(scenarios, "11-desktop-renderer-1440", async () => {
+      await desktopPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+      await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
+      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
+      await desktopPage.waitForTimeout(600);
+      const telemetry = await collectDomTelemetry(desktopPage);
+      const screenshot = await snap(desktopPage, "11-desktop-renderer-1440.png");
+      return { screenshot, telemetry };
+    });
+
+    await desktopCtx.close();
+
+    // 校验 harness-server /health
+    const serverHealthRes = await fetch(`${serverUrl}/health`);
+    const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };
+
+    const failedScenarios = scenarios.filter((s) => !s.ok);
+    const uxWarnings = [];
+    for (const s of scenarios) {
+      const t = s.telemetry;
+      if (!t) continue;
+      if (t.horizontalOverflowPx > 0) {
+        uxWarnings.push(`${s.name}: 检测到水平溢出 ${t.horizontalOverflowPx}px`);
+      }
+      if (t.mainWidthPx > 0 && t.mainWidthPx < 360) {
+        uxWarnings.push(`${s.name}: 主工作区宽度过窄 (${t.mainWidthPx}px)`);
+      }
+      if (t.unlabeledVisibleButtonsCount > 0) {
+        uxWarnings.push(`${s.name}: 存在 ${t.unlabeledVisibleButtonsCount} 个缺少文字/aria-label/title 的可见按钮`);
+      }
+    }
+
+    const report = {
+      ok: failedScenarios.length === 0 && pageErrors.length === 0 && consoleErrors.length === 0,
+      timestamp: new Date().toISOString(),
+      outDir,
+      serverHealth,
+      summary: {
+        totalScenarios: scenarios.length,
+        passedScenarios: scenarios.length - failedScenarios.length,
+        failedScenarios: failedScenarios.length,
+        consoleErrorsCount: consoleErrors.length,
+        pageErrorsCount: pageErrors.length,
+        failedRequestsCount: failedRequests.length,
+        httpErrorsCount: httpErrors.length,
+        uxWarningsCount: uxWarnings.length
+      },
+      uxWarnings,
+      consoleErrors,
+      pageErrors,
+      failedRequests,
+      httpErrors,
+      scenarios
+    };
+
+    const reportFile = path.join(outDir, "e2e-result.json");
+    fs.writeFileSync(reportFile, JSON.stringify(report, null, 2), "utf8");
+    console.log(JSON.stringify({ reportFile, ok: report.ok, summary: report.summary, uxWarnings }, null, 2));
+    if (!report.ok) {
+      process.exitCode = 1;
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch((err) => {
+  console.error(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+  process.exit(1);
+});

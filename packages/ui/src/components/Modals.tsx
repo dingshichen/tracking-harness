@@ -44,6 +44,7 @@ const ModalBackdrop: React.FC<{
         <h2 className="text-sm font-semibold">{title}</h2>
         <button
           type="button"
+          aria-label="Close modal"
           onClick={onClose}
           className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
         >

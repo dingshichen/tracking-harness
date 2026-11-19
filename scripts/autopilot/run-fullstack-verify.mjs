@@ -1,0 +1,388 @@
+/**
+ * Tracking Harness 单命令全栈自动验证 Runner。
+ * 在同一命令生命周期内依次完成：
+ * 1. 全仓构建、类型检查、Vitest 8 项目单测
+ * 2. Desktop Tauri Rust cargo check 与 Electron 主进程产物检查
+ * 3. 隔离端口拉起 harness-server / control-plane / apps/web / apps/desktop renderer
+ * 4. Control Plane 网关与 Docker 沙箱可用性探针
+ * 5. Playwright UX 端到端测试与全状态高清截图采集
+ * 6. finally 优雅清空全部子进程与临时 SQLite/工作区目录，生成 verify-report.json
+ *
+ * @author ding.shichen
+ */
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { buildEnhancedEnv, resolveCommand, REPO_ROOT } from "./env-bootstrap.mjs";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function parseArgs(argv) {
+  const out = { mode: "full", cwd: REPO_ROOT, skipBuild: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--mode" && argv[i + 1]) {
+      out.mode = argv[++i];
+    } else if (a === "--cwd" && argv[i + 1]) {
+      out.cwd = path.resolve(argv[++i]);
+    } else if (a === "--out-dir" && argv[i + 1]) {
+      out.outDir = path.resolve(argv[++i]);
+    } else if (a === "--skip-build") {
+      out.skipBuild = true;
+    }
+  }
+  return out;
+}
+
+function runStep(name, cmd, args, { cwd, env, allowFailure = false }) {
+  const startedAt = Date.now();
+  const isWin = process.platform === "win32";
+  const res = spawnSync(cmd, args, {
+    cwd,
+    env,
+    encoding: "utf8",
+    shell: isWin && /\.(cmd|bat)$/i.test(cmd) || (isWin && cmd === "pnpm"),
+    maxBuffer: 20 * 1024 * 1024
+  });
+  const ok = res.status === 0;
+  const outputTail = ((res.stdout || "") + "\n" + (res.stderr || "")).trim().slice(-3000);
+  const step = {
+    name,
+    command: `${cmd} ${args.join(" ")}`,
+    ok,
+    exitCode: res.status ?? -1,
+    durationMs: Date.now() - startedAt,
+    outputTail
+  };
+  if (!ok && !allowFailure) {
+    return step;
+  }
+  return step;
+}
+
+function killTree(child) {
+  if (!child || !child.pid) return;
+  try {
+    if (process.platform === "win32") {
+      spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    } else {
+      child.kill("SIGTERM");
+    }
+  } catch {
+    // 忽略已退出进程
+  }
+}
+
+async function waitForHttp(url, timeoutMs = 25_000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr = "";
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(2000) });
+      if (res.status < 500) {
+        return true;
+      }
+      lastErr = `HTTP ${res.status}`;
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+    }
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  throw new Error(`等待服务就绪超时 (${url}): ${lastErr}`);
+}
+
+function resolveViteBin(targetRoot, appRelDir) {
+  const candidates = [
+    path.join(targetRoot, appRelDir, "node_modules", "vite", "bin", "vite.js"),
+    path.join(targetRoot, "node_modules", "vite", "bin", "vite.js"),
+    path.join(REPO_ROOT, appRelDir, "node_modules", "vite", "bin", "vite.js")
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  throw new Error(`找不到 Vite 入口脚本: ${appRelDir}`);
+}
+
+function checkDockerProbe(env) {
+  const dockerBin = resolveCommand("docker", env);
+  if (!dockerBin) {
+    return { status: "skipped", reason: "docker binary not found" };
+  }
+  const info = spawnSync(dockerBin, ["info", "--format", "{{.ServerVersion}}"], {
+    env,
+    encoding: "utf8",
+    timeout: 6000
+  });
+  if (info.status !== 0) {
+    return { status: "skipped", reason: "Docker daemon 未运行（日常闭环优雅降级）" };
+  }
+  const img = spawnSync(dockerBin, ["images", "-q", "tracking-harness/sandbox:latest"], {
+    env,
+    encoding: "utf8",
+    timeout: 6000
+  });
+  return {
+    status: "active",
+    serverVersion: (info.stdout || "").trim(),
+    sandboxImagePresent: Boolean((img.stdout || "").trim())
+  };
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const targetRoot = opts.cwd;
+  const env = buildEnhancedEnv();
+
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const outDir =
+    opts.outDir || path.join(REPO_ROOT, ".autopilot-artifacts", `run-${timestamp}`);
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const steps = [];
+  const children = [];
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "th-autopilot-e2e-"));
+  const tempWs = path.join(tempRoot, "workspace");
+  const tempDb = path.join(tempRoot, "harness.db");
+  fs.mkdirSync(tempWs, { recursive: true });
+  fs.writeFileSync(
+    path.join(tempWs, "README.md"),
+    "# E2E Sandbox Workspace\n\nTemporary isolated workspace for Tracking Harness UX verification.\n",
+    "utf8"
+  );
+
+  // 隔离端口段，避免干扰开发默认 14310 / 14400 / 15173 / 15174
+  const ports = {
+    server: 14390,
+    controlPlane: 14490,
+    web: 15193,
+    desktop: 15194
+  };
+
+  let e2eReport = null;
+  let dockerProbe = null;
+  const serviceLogs = { server: [], controlPlane: [], web: [], desktop: [] };
+
+  try {
+    // 1. 构建、类型检查、单元测试
+    if (!opts.skipBuild) {
+      steps.push(runStep("pnpm build", "pnpm", ["build"], { cwd: targetRoot, env }));
+    }
+    steps.push(runStep("pnpm typecheck", "pnpm", ["typecheck"], { cwd: targetRoot, env }));
+    steps.push(runStep("pnpm test", "pnpm", ["test"], { cwd: targetRoot, env }));
+
+    // 2. Desktop 原生壳门禁（Tauri cargo check + Electron 编译产物校验）
+    if (opts.mode !== "quick") {
+      const cargoBin = resolveCommand("cargo", env);
+      if (cargoBin) {
+        steps.push(
+          runStep(
+            "desktop build:tauri (cargo check)",
+            "pnpm",
+            ["--filter", "@tracking-harness/desktop", "build:tauri"],
+            { cwd: targetRoot, env }
+          )
+        );
+      } else {
+        steps.push({
+          name: "desktop build:tauri (cargo check)",
+          ok: true,
+          skipped: true,
+          reason: "cargo 未在环境中找到"
+        });
+      }
+
+      const electronEntry = path.join(targetRoot, "apps", "desktop", "dist-electron", "main.js");
+      steps.push({
+        name: "desktop electron dist check",
+        ok: fs.existsSync(electronEntry),
+        artifact: electronEntry
+      });
+    }
+
+    const coreBuildOk = steps.every((s) => s.ok);
+    dockerProbe = checkDockerProbe(env);
+
+    // 只要编译产物存在（即使某个单测失败，qa 模式也继续采集截图以便一次性上报全部问题）
+    const daemonEntry = path.join(targetRoot, "packages", "harness-server", "dist", "bin", "daemon.js");
+    const gatewayEntry = path.join(targetRoot, "apps", "control-plane", "dist", "bin", "gateway.js");
+    const canBootStack = fs.existsSync(daemonEntry) && fs.existsSync(gatewayEntry) && (coreBuildOk || opts.mode === "qa");
+
+    if (canBootStack) {
+      const spawnManaged = (label, cmd, args, spawnOpts) => {
+        const child = spawn(cmd, args, {
+          ...spawnOpts,
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true
+        });
+        child.stdout?.on("data", (d) => serviceLogs[label].push(d.toString("utf8")));
+        child.stderr?.on("data", (d) => serviceLogs[label].push(d.toString("utf8")));
+        children.push(child);
+        return child;
+      };
+
+      // 拉起隔离端口本地守护进程
+      spawnManaged(
+        "server",
+        process.execPath,
+        [
+          daemonEntry,
+          "--host",
+          "127.0.0.1",
+          "--port",
+          String(ports.server),
+          "--mode",
+          "local",
+          "--workspace",
+          tempWs,
+          "--db",
+          tempDb
+        ],
+        { cwd: targetRoot, env }
+      );
+
+      // 拉起隔离端口 Control Plane 网关
+      spawnManaged("controlPlane", process.execPath, [gatewayEntry], {
+        cwd: targetRoot,
+        env: {
+          ...env,
+          CONTROL_PLANE_HOST: "127.0.0.1",
+          CONTROL_PLANE_PORT: String(ports.controlPlane),
+          SANDBOX_RUNTIME: "local-process"
+        }
+      });
+
+      // 拉起 Web Vite
+      const webVite = resolveViteBin(targetRoot, path.join("apps", "web"));
+      spawnManaged(
+        "web",
+        process.execPath,
+        [webVite, "--host", "127.0.0.1", "--port", String(ports.web), "--strictPort"],
+        {
+          cwd: path.join(targetRoot, "apps", "web"),
+          env: {
+            ...env,
+            VITE_HARNESS_URL: `http://127.0.0.1:${ports.server}`
+          }
+        }
+      );
+
+      // 拉起 Desktop 渲染器 Vite
+      const desktopVite = resolveViteBin(targetRoot, path.join("apps", "desktop"));
+      spawnManaged(
+        "desktop",
+        process.execPath,
+        [desktopVite, "--host", "127.0.0.1", "--port", String(ports.desktop), "--strictPort"],
+        {
+          cwd: path.join(targetRoot, "apps", "desktop"),
+          env: {
+            ...env,
+            VITE_HARNESS_URL: `http://127.0.0.1:${ports.server}`
+          }
+        }
+      );
+
+      await Promise.all([
+        waitForHttp(`http://127.0.0.1:${ports.server}/health`),
+        waitForHttp(`http://127.0.0.1:${ports.controlPlane}/health`),
+        waitForHttp(`http://127.0.0.1:${ports.web}/`),
+        waitForHttp(`http://127.0.0.1:${ports.desktop}/`)
+      ]);
+
+      // 运行 Playwright E2E + 截图采集
+      const auditScript = path.join(REPO_ROOT, "tests", "e2e", "ux-audit.mjs");
+      const e2eStep = runStep(
+        "playwright ux-audit",
+        process.execPath,
+        [
+          auditScript,
+          "--repo-root",
+          targetRoot,
+          "--web-url",
+          `http://127.0.0.1:${ports.web}`,
+          "--desktop-url",
+          `http://127.0.0.1:${ports.desktop}`,
+          "--server-url",
+          `http://127.0.0.1:${ports.server}`,
+          "--control-plane-url",
+          `http://127.0.0.1:${ports.controlPlane}`,
+          "--out-dir",
+          outDir
+        ],
+        { cwd: targetRoot, env, allowFailure: true }
+      );
+      steps.push(e2eStep);
+
+      const e2eJsonPath = path.join(outDir, "e2e-result.json");
+      if (fs.existsSync(e2eJsonPath)) {
+        e2eReport = JSON.parse(fs.readFileSync(e2eJsonPath, "utf8"));
+      }
+    }
+  } finally {
+    for (const child of children) {
+      killTree(child);
+    }
+    try {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    } catch {
+      // Windows 文件句柄释放延迟可忽略
+    }
+  }
+
+  const allOk = steps.every((s) => s.ok) && (e2eReport ? e2eReport.ok : true);
+  const report = {
+    ok: allOk,
+    mode: opts.mode,
+    targetRoot,
+    outDir,
+    timestamp: new Date().toISOString(),
+    dockerProbe,
+    steps,
+    e2eSummary: e2eReport?.summary ?? null,
+    uxWarnings: e2eReport?.uxWarnings ?? [],
+    screenshots: (e2eReport?.scenarios ?? [])
+      .filter((s) => s.screenshot)
+      .map((s) => ({ scenario: s.name, ok: s.ok, path: s.screenshot })),
+    serviceLogsTail: {
+      server: serviceLogs.server.join("").slice(-1000),
+      controlPlane: serviceLogs.controlPlane.join("").slice(-1000),
+      web: serviceLogs.web.join("").slice(-600),
+      desktop: serviceLogs.desktop.join("").slice(-600)
+    }
+  };
+
+  const reportPath = path.join(outDir, "verify-report.json");
+  fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), "utf8");
+  console.log(
+    JSON.stringify(
+      {
+        ok: report.ok,
+        reportPath,
+        outDir,
+        dockerProbe,
+        steps: steps.map((s) => ({
+          name: s.name,
+          ok: s.ok,
+          durationMs: s.durationMs,
+          skipped: s.skipped || false
+        })),
+        e2eSummary: report.e2eSummary,
+        uxWarnings: report.uxWarnings
+      },
+      null,
+      2
+    )
+  );
+
+  if (!report.ok) {
+    process.exitCode = 1;
+  }
+}
+
+main().catch((err) => {
+  console.error(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+  process.exit(1);
+});

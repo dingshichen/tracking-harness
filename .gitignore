@@ -9,6 +9,9 @@ build
 *.db-wal
 .env
 .env.local
+.env.autopilot.local
+.worktrees
+.autopilot-artifacts
 apps/desktop/src-tauri/target
 apps/desktop/dist
 apps/desktop/release
@@ -18,3 +21,4 @@ coverage
 .vscode
 .idea
 .claude
+.agents
