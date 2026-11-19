@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronLeft,
@@ -69,6 +69,24 @@ export const LeftSidebar: React.FC = () => {
 
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [gatewayOpen, setGatewayOpen] = useState(false);
+  const gatewayRef = useRef<HTMLDivElement>(null);
+
+  // Switch Gateway 菜单：外部点击或 Esc 收起
+  useEffect(() => {
+    if (!gatewayOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (!gatewayRef.current?.contains(e.target as Node)) setGatewayOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setGatewayOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [gatewayOpen]);
 
   const grouped = useMemo(() => groupSessionsByDate(sessions), [sessions]);
 
@@ -271,6 +289,7 @@ export const LeftSidebar: React.FC = () => {
 
       {/* 4. Sticky Account & Gateway Footer */}
       <div
+        ref={gatewayRef}
         className="relative flex items-center justify-between px-3 py-2.5"
         style={{ borderTop: "1px solid var(--border-subtle)" }}
       >

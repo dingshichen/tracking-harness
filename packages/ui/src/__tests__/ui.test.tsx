@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import React from "react";
-import { cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessSettings } from "@tracking-harness/protocol";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
@@ -77,6 +77,84 @@ describe("packages/ui Workbench", () => {
     // 切换 Side Chat 抽屉
     fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
     expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+  });
+
+  it("dismisses overlays via Esc/outside click, moves + menu highlight with arrow keys, and Ctrl+U opens uploads", () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [
+        {
+          id: "sess-ui-overlay",
+          title: "Overlay Review",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-ui-overlay",
+      environment: {
+        hostLabel: "This computer",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: ["/repo"],
+        activeRoot: "/repo/tracking_harness",
+        gitBranch: "main",
+        gitDirtyCount: 0,
+        vncAvailable: false
+      },
+      contextSnapshot: {
+        usedTokens: 0,
+        totalTokens: 1_000_000,
+        usedPercent: 0,
+        categories: [],
+        mcpToolsList: [],
+        memoryFilesList: [],
+        skillsList: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 模态弹窗（ModalBackdrop 共用）：Esc 关闭
+    act(() => useHarnessStore.getState().setModalOpen("search", true));
+    expect(screen.getByRole("dialog", { name: "Search Conversations" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useHarnessStore.getState().searchModalOpen).toBe(false);
+
+    // 模态弹窗：点击遮罩（弹窗外侧）关闭
+    act(() => useHarnessStore.getState().setModalOpen("search", true));
+    fireEvent.mouseDown(screen.getByRole("dialog", { name: "Search Conversations" }).parentElement!);
+    expect(useHarnessStore.getState().searchModalOpen).toBe(false);
+
+    // Side Chat 抽屉：Esc 关闭
+    act(() => useHarnessStore.getState().setModalOpen("sideChat", true));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useHarnessStore.getState().sideChatOpen).toBe(false);
+
+    // + 菜单：Esc 收起
+    const textarea = screen.getByPlaceholderText("Type / for commands");
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    expect(screen.getByText("Add folder")).toBeTruthy();
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(screen.queryByText("Add folder")).toBeNull();
+
+    // + 菜单：方向键移动高亮（默认首项，ArrowDown 后为第二项 Add folder）
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    expect(screen.getByText("Add folder").closest("button")!.className.endsWith("bg-[var(--bg-hover)]")).toBe(true);
+
+    // + 菜单：外部点击收起
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByText("Add folder")).toBeNull();
+
+    // Ctrl+U：阻止浏览器默认行为（fireEvent 返回 false 表示已 preventDefault）
+    expect(fireEvent.keyDown(window, { key: "u", ctrlKey: true })).toBe(false);
   });
 
   it("lets user add provider, fetch models in one click, and only shows enabled models in chat selector", async () => {
