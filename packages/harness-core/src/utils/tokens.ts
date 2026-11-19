@@ -2,7 +2,7 @@ import type { BaseMessage } from "@langchain/core/messages";
 
 export function estimateTextTokens(text: string): number {
   if (!text) return 0;
-  // Mixed CJK / Latin approximation (~3.2 chars/token average)
+  // 中日韩文字与拉丁字符的混合估算（平均约 3.2 个字符/token）
   return Math.max(1, Math.ceil(text.length / 3.4));
 }
 

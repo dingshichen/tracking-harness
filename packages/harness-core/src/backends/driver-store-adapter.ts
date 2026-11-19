@@ -8,8 +8,8 @@ import {
 import type { IKeyValueStore } from "@tracking-harness/protocol";
 
 /**
- * Adapts a platform-agnostic IKeyValueStore (SQLite in driver-local, Postgres in driver-sandbox)
- * into a LangGraph BaseStore for Deep Agents StoreBackend & MemoryMiddleware.
+ * 将平台无关的 IKeyValueStore（driver-local 中使用 SQLite，driver-sandbox 中使用 Postgres）
+ * 适配为 LangGraph BaseStore，供 Deep Agents 的 StoreBackend 和 MemoryMiddleware 使用。
  */
 export class DriverLangGraphStore extends BaseStore {
   constructor(private readonly kv: IKeyValueStore) {
@@ -60,7 +60,7 @@ export class DriverLangGraphStore extends BaseStore {
           }));
         results.push(searchItems);
       } else {
-        // ListNamespacesOperation
+        // ListNamespacesOperation 操作
         const prefix = op.matchConditions?.find((m) => m.matchType === "prefix")?.path.filter(
           (s): s is string => s !== "*"
         ) ?? [];
@@ -82,11 +82,11 @@ export class DriverLangGraphStore extends BaseStore {
   }
 
   start(): void {
-    // Lifecycle managed by IPersistenceDriver
+    // 生命周期由 IPersistenceDriver 管理
   }
 
   stop(): void {
-    // Lifecycle managed by IPersistenceDriver
+    // 生命周期由 IPersistenceDriver 管理
   }
 }
 

@@ -19,7 +19,7 @@ import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 
 const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
-  // Lightweight structured rendering preserving fenced code blocks in monospace and prose in editorial serif
+  // 采用轻量级结构化渲染：围栏代码块使用等宽字体，正文使用衬线字体
   const segments = text.split(/(```[\s\S]*?```)/g);
   return (
     <div className="space-y-3">

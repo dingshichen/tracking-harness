@@ -91,7 +91,7 @@ describe("driver-local", () => {
     });
     await driver1.close();
 
-    // Re-open SQLite DB to verify persistence & seq replay cursor
+    // 重新打开 SQLite 数据库以验证持久化和 seq 回放游标
     const driver2 = createLocalDriver({
       workspaceRoot: root,
       dbPath,

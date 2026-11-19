@@ -316,10 +316,10 @@ export class HarnessEngine {
 
     const humanMessage = new HumanMessage(`${input.content}${attachmentContext}`);
 
-    // Transition to running BEFORE returning so callers/watchers never observe stale idle status
+    // 返回前先切换到 running，避免调用方或监听方观察到过时的 idle 状态
     await this.transitionStatus(input.sessionId, runId, "running");
 
-    // Execute run asynchronously so RPC returns immediately while events stream over WS/SSE
+    // 异步执行本轮处理，使 RPC 立即返回，同时通过 WS/SSE 推送事件
     void this.executeAgentGraph(input.sessionId, runId, {
       messages: [humanMessage]
     });
@@ -430,7 +430,7 @@ export class HarnessEngine {
   }
 
   /**
-   * Ephemeral side-thread Q&A inheriting read-only main thread context without writing
+   * 临时 side-thread 问答：继承主线程的只读上下文，但不写入
    * back to the main thread's checkpointer state.
    */
   async runSideChat(input: {
@@ -446,7 +446,7 @@ export class HarnessEngine {
     const modelConfig = this.resolveModelConfig(settings, session.modelId);
     const model = createChatModel(modelConfig, this.modelFactoryOptions);
 
-    // Read-only context snapshot from main thread events / state
+    // 从主线程事件/状态生成的只读上下文快照
     const existingEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
     const contextMessages: BaseMessage[] = [
       new SystemMessage(
@@ -577,7 +577,7 @@ export class HarnessEngine {
         for await (const rawChunk of stream as AsyncIterable<unknown>) {
           if (controller.signal.aborted) break;
 
-          // Multi-mode LangGraph stream emits [mode, payload]
+          // 多模式 LangGraph 流会产生 [mode, payload]
           if (Array.isArray(rawChunk) && rawChunk.length === 2) {
             const [mode, payload] = rawChunk as [string, unknown];
 
@@ -641,7 +641,7 @@ export class HarnessEngine {
             } else if (mode === "updates" && payload && typeof payload === "object") {
               const updatesObj = payload as Record<string, unknown>;
 
-              // Inspect node updates for todos or __interrupt__
+              // 检查节点更新中是否包含 todos 或 __interrupt__
               for (const nodeVal of Object.values(updatesObj)) {
                 if (nodeVal && typeof nodeVal === "object" && "todos" in nodeVal) {
                   const rawTodos = (nodeVal as { todos?: Array<{ content: string; status: string }> }).todos;
@@ -743,7 +743,7 @@ export class HarnessEngine {
       return;
     }
 
-    // Standard LangChain HumanInTheLoopMiddleware HITLRequest
+    // 标准的 LangChain HumanInTheLoopMiddleware HITLRequest
     const hitl = val as unknown as HITLRequest | undefined;
     const firstAction = hitl?.actionRequests?.[0];
     const hitlCount = hitl?.actionRequests?.length ?? 1;

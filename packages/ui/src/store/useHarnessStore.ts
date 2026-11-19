@@ -92,7 +92,7 @@ export interface HarnessUiState {
   connected: boolean;
   connectionError: string | null;
 
-  // Navigation & Workbench layout
+  // 导航与工作台布局
   leftSidebarOpen: boolean;
   rightInspectorOpen: boolean;
   workbenchMode: WorkbenchMode;
@@ -101,7 +101,7 @@ export interface HarnessUiState {
   activeArtifactId: string | null;
   activeDiffId: string | null;
 
-  // Modals & Drawers
+  // 弹窗与抽屉
   sideChatOpen: boolean;
   sideChatMessages: SideChatMessage[];
   sideChatLoading: boolean;
@@ -110,11 +110,11 @@ export interface HarnessUiState {
   routinesModalOpen: boolean;
   settingsModalOpen: boolean;
 
-  // History Navigation (< >)
+  // 历史记录导航（< >）
   navHistory: string[];
   navCursor: number;
 
-  // Data
+  // 数据
   sessions: SessionSummary[];
   activeSessionId: string | null;
   activeSessionStatus: SessionStatus;
@@ -135,7 +135,7 @@ export interface HarnessUiState {
   inlineComments: InlineDiffComment[];
   lastSeenSeq: number;
 
-  // Actions
+  // 操作
   init: (serverUrl: string) => Promise<void>;
   setServerUrl: (url: string) => Promise<void>;
   toggleTheme: () => void;

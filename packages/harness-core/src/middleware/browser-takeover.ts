@@ -38,8 +38,8 @@ function handlePossibleBlocker(
 }
 
 /**
- * Registers browser automation tools delegating to IBrowserDriver and transparently
- * pausing the LangGraph run via interrupt() whenever CAPTCHA/login Human Takeover is needed.
+ * 注册委托给 IBrowserDriver 的浏览器自动化工具，并在需要时透明地
+ * 通过 interrupt() 暂停 LangGraph 运行，以便在 CAPTCHA/登录场景下由人工接管。
  */
 export function createBrowserTakeoverMiddleware(browserDriver?: IBrowserDriver) {
   const browserNavigate = tool(

@@ -129,7 +129,7 @@ export class LocalShellDriver implements IShellDriver {
         }
       },
       resize: () => {
-        // Pipe-backed shell ignores TIOCSWINSZ cleanly
+        // 基于管道的 shell 会妥善忽略 TIOCSWINSZ
       },
       kill: () => {
         if (!child.killed) {

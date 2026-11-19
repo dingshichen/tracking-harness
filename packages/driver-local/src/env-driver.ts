@@ -34,7 +34,7 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
       const lines = statusOut.split(/\r?\n/).filter((l) => l.trim().length > 0);
       gitDirtyCount = lines.length;
     } catch {
-      // Not a git repository
+      // 不是 git 仓库
     }
 
     return {

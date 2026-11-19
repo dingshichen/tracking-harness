@@ -13,7 +13,7 @@ afterEach(() => {
 
 describe("packages/ui Workbench", () => {
   it("renders LeftSidebar, Center Chat, RightInspector, and switches modes & density", async () => {
-    // Prevent real network init calls during isolated UI component test
+    // 在隔离的 UI 组件测试中阻止真实网络初始化请求
     useHarnessStore.setState({
       init: vi.fn(async () => {}),
       connected: true,
@@ -58,22 +58,22 @@ describe("packages/ui Workbench", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // Verify 3-column workbench & desktop-design.md elements
+    // 验证三栏工作台及 desktop-design.md 中的元素
     expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
     expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
     expect(screen.getByText("15% used")).toBeTruthy();
     expect(screen.getByText("Autocompact buffer")).toBeTruthy();
     expect(screen.getByText("git:main")).toBeTruthy();
 
-    // Desktop native window controls appear when isDesktop: true
+    // isDesktop 为 true 时显示桌面端原生窗口控件
     expect(screen.getByLabelText("Minimize")).toBeTruthy();
 
-    // Cycle view density: normal -> verbose -> summary
+    // 循环切换视图密度：normal -> verbose -> summary
     const densityBtn = screen.getByTitle("Cycle View Density (Ctrl+O)");
     fireEvent.click(densityBtn);
     expect(useHarnessStore.getState().viewDensity).toBe("verbose");
 
-    // Toggle Side Chat drawer
+    // 切换 Side Chat 抽屉
     fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
     expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
   });
@@ -148,12 +148,12 @@ describe("packages/ui Workbench", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. Initially no model is enabled: chat dialog should NOT list hardcoded models
+    // 1. 初始没有启用模型：聊天对话框不应列出硬编码模型
     expect(screen.queryByLabelText("Active Model")).toBeNull();
     const configureBtn = screen.getByLabelText("Configure Model in Settings");
     expect(configureBtn).toBeTruthy();
 
-    // 2. Open Settings modal, add a provider, and click Save & Fetch Models
+    // 2. 打开 Settings 弹窗，添加 provider 并点击 Save & Fetch Models
     fireEvent.click(configureBtn);
     const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
 
@@ -168,14 +168,14 @@ describe("packages/ui Workbench", () => {
     });
     fireEvent.click(within(dialog).getByText("Save & Fetch Models"));
 
-    // 3. Fetched models appear in Settings (disabled by default) and STILL not in chat selector
+    // 3. 获取的模型显示在 Settings 中（默认禁用），且仍不出现在聊天选择器中
     await waitFor(() => {
       expect(within(dialog).getByLabelText("Enable model gpt-4o")).toBeTruthy();
       expect(within(dialog).getByLabelText("Enable model gpt-4o-mini")).toBeTruthy();
     });
     expect(screen.queryByLabelText("Active Model")).toBeNull();
 
-    // 4. Enable only gpt-4o
+    // 4. 仅启用 gpt-4o
     fireEvent.click(within(dialog).getByLabelText("Enable model gpt-4o"));
 
     await waitFor(() => {
@@ -184,7 +184,7 @@ describe("packages/ui Workbench", () => {
       expect(optionLabels).toEqual(["GPT-4o · xhigh"]);
     });
 
-    // 5. Disabling the provider removes its enabled models from the chat selector
+    // 5. 禁用 provider 后，其已启用模型会从聊天选择器中移除
     fireEvent.click(within(dialog).getByLabelText("Enable provider My OpenAI"));
     await waitFor(() => {
       expect(screen.queryByLabelText("Active Model")).toBeNull();

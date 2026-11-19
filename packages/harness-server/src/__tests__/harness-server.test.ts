@@ -31,7 +31,7 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     });
 
-    // 1. Health check
+    // 1. 健康检查
     const health = (await (await fetch(`${baseUrl}/health`)).json()) as {
       ok: boolean;
       mode: string;
@@ -39,7 +39,7 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     expect(health.ok).toBe(true);
     expect(health.mode).toBe("local");
 
-    // 1b. Verify settings start empty, fetch models via RPC, and enable a model
+    // 1b. 验证设置初始为空，通过 RPC 获取模型并启用模型
     const initialSettingsRpc = (await (
       await fetch(`${baseUrl}/rpc`, {
         method: "POST",
@@ -92,7 +92,7 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     ).gateways.length;
     expect(preservedGatewayCount).toBeGreaterThan(0);
 
-    // Partial update of models & activeModelId must preserve existing providers and gateways
+    // 部分更新 models 和 activeModelId 时必须保留现有 providers 和 gateways
     const modelsSavedRpc = (await (
       await fetch(`${baseUrl}/rpc`, {
         method: "POST",
@@ -126,7 +126,7 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     expect(mergedSettings.models.map((m) => m.id)).toEqual(["prov-mock::mock-echo-agent"]);
     expect(mergedSettings.gateways).toHaveLength(preservedGatewayCount);
 
-    // 2. Create session via JSON-RPC POST /rpc
+    // 2. 通过 JSON-RPC POST /rpc 创建会话
     const createRpc = (await (
       await fetch(`${baseUrl}/rpc`, {
         method: "POST",
@@ -142,7 +142,7 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     const session = createRpc.result as { id: string };
     expect(session.id).toMatch(/^sess_/);
 
-    // 3. Connect WS and subscribe before sending message
+    // 3. 连接 WS，并在发送消息前订阅
     const wsUrl = baseUrl.replace("http://", "ws://") + "/ws";
     const ws = new WebSocket(wsUrl);
     const wsEvents: HarnessEventEnvelope[] = [];
@@ -161,7 +161,7 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       ws.once("error", reject);
     });
 
-    // 4. Send message via JSON-RPC
+    // 4. 通过 JSON-RPC 发送消息
     await fetch(`${baseUrl}/rpc`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -173,7 +173,7 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       })
     });
 
-    // Wait until message.completed arrives over WS
+    // 等待通过 WS 收到 message.completed
     const deadline = Date.now() + 5000;
     while (
       Date.now() < deadline &&
@@ -184,7 +184,7 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     ws.close();
     expect(wsEvents.some((e) => e.event.type === "message.completed")).toBe(true);
 
-    // 5. Verify SSE offline replay with ?afterSeq=1
+    // 5. 验证 SSE 使用 ?afterSeq=1 回放离线事件
     const sseController = new AbortController();
     const sseRes = await fetch(`${baseUrl}/events/${session.id}?afterSeq=1`, {
       signal: sseController.signal

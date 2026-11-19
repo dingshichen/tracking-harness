@@ -65,7 +65,7 @@ export async function createControlPlaneServer(
     return { stopped: await sandboxManager.stopSandbox(workspaceId) };
   });
 
-  // Webhook trigger endpoint for background Routines
+  // 用于触发后台 Routines 的 Webhook 端点
   app.post("/webhooks/:routineId", async (req, reply) => {
     const { routineId } = req.params as { routineId: string };
     const { userId, workspaceId } = resolveUserAndWorkspace(req);
@@ -81,7 +81,7 @@ export async function createControlPlaneServer(
     }
   });
 
-  // Proxy JSON-RPC requests to the user's persistent sandbox
+  // 将 JSON-RPC 请求代理到用户的持久化沙箱
   app.post("/rpc", async (req, reply) => {
     const { userId, workspaceId } = resolveUserAndWorkspace(req);
     const endpoint = await sandboxManager.ensureSandbox(userId, workspaceId);
@@ -101,7 +101,7 @@ export async function createControlPlaneServer(
       void scheduler.syncWorkspaceRoutines(userId, workspaceId);
     }
 
-    // Rewrite raw sandbox VNC URLs to control-plane authenticated proxy path
+    // 将原始沙箱 VNC URL 改写为经过 control-plane 认证的代理路径
     const rewritten = rewriteVncUrls(text, req, workspaceId);
     return reply.status(upstream.status).type("application/json").send(rewritten);
   });
@@ -117,7 +117,7 @@ export async function createControlPlaneServer(
     return reply.status(upstream.status).send(await upstream.json());
   });
 
-  // Proxy SSE stream with offline Last-Event-ID / afterSeq replay
+  // 代理 SSE 流，并支持通过 Last-Event-ID / afterSeq 回放离线事件
   app.get("/events/:sessionId", async (req, reply) => {
     const { sessionId } = req.params as { sessionId: string };
     const { userId, workspaceId } = resolveUserAndWorkspace(req);
@@ -151,12 +151,12 @@ export async function createControlPlaneServer(
         reply.raw.write(rewriteVncUrls(text, req, workspaceId));
       }
     } catch {
-      // Stream closed
+      // 流已关闭
     }
     return reply;
   });
 
-  // WebSocket Multiplexed RPC + Event Stream Proxy
+  // WebSocket 多路复用 RPC 与事件流代理
   app.get("/ws", { websocket: true }, async (clientSocket, req) => {
     const { userId, workspaceId } = resolveUserAndWorkspace(req);
     const endpoint = await sandboxManager.ensureSandbox(userId, workspaceId);
@@ -195,7 +195,7 @@ export async function createControlPlaneServer(
     upstreamWs.on("error", cleanup);
   });
 
-  // WebSocket Terminal PTY Proxy
+  // WebSocket Terminal PTY 代理
   app.get("/ws/terminal/:sessionId", { websocket: true }, async (clientSocket, req) => {
     const { sessionId } = req.params as { sessionId: string };
     const { userId, workspaceId } = resolveUserAndWorkspace(req);
@@ -214,7 +214,7 @@ export async function createControlPlaneServer(
     upstreamWs.on("close", () => clientSocket.close());
   });
 
-  // WebSocket noVNC Remote Takeover Proxy
+  // WebSocket noVNC 远程接管代理
   app.get("/vnc/:workspaceId", { websocket: true }, async (clientSocket, req) => {
     const { workspaceId } = req.params as { workspaceId: string };
     const { userId } = resolveUserAndWorkspace(req);

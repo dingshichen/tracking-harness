@@ -49,7 +49,7 @@ export const TerminalPane: React.FC = () => {
           }
         });
       } catch {
-        // Ignore in non-DOM test environment
+        // 在非 DOM 测试环境中忽略
       }
     })();
 

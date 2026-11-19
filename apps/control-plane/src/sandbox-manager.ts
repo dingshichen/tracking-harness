@@ -32,8 +32,8 @@ export interface DockerSandboxOptions {
 }
 
 /**
- * Orchestrates per-workspace persistent container sandboxes via Docker Engine API,
- * attaching durable volumes (/workspace and /data) so browser cookies, files, and memory persist.
+ * 通过 Docker Engine API 管理每个工作区的持久化容器沙箱，
+ * 并挂载持久化卷（/workspace 和 /data），以保留浏览器 Cookie、文件和记忆。
  */
 export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
   private readonly docker: Docker;
@@ -179,8 +179,8 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
 }
 
 /**
- * Lightweight local-process sandbox manager used when SANDBOX_RUNTIME=local-process
- * (e.g. integration tests or local dev without Docker daemon).
+ * 当 SANDBOX_RUNTIME=local-process 时使用的轻量级本地进程沙箱管理器
+ * （例如集成测试或没有 Docker daemon 的本地开发环境）。
  */
 export class LocalProcessSandboxLifecycleManager implements ISandboxLifecycleManager {
   private readonly instances = new Map<
@@ -252,7 +252,7 @@ async function waitForHealth(url: string, timeoutMs: number): Promise<void> {
       const res = await fetch(`${url}/health`);
       if (res.ok) return;
     } catch {
-      // Container booting
+      // 容器正在启动
     }
     await new Promise((r) => setTimeout(r, 250));
   }

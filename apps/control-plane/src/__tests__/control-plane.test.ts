@@ -29,7 +29,7 @@ describe("apps/control-plane", () => {
       await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
-    // 1. Register a Routine and configure an enabled provider/model via gateway RPC
+    // 1. 注册 Routine，并通过 gateway RPC 配置已启用的 provider/model
     const settingsRes = (await (
       await fetch(`${baseUrl}/rpc?workspaceId=bot-ws`, {
         method: "POST",
@@ -79,7 +79,7 @@ describe("apps/control-plane", () => {
     ).json()) as JsonRpcResponse;
     expect(routineRes.error).toBeUndefined();
 
-    // 2. Trigger Routine via Webhook while user is offline!
+    // 2. 用户离线时通过 Webhook 触发 Routine！
     const hookRes = (await (
       await fetch(`${baseUrl}/webhooks/rtn-webhook-1?workspaceId=bot-ws`, {
         method: "POST"
@@ -88,10 +88,10 @@ describe("apps/control-plane", () => {
     expect(hookRes.ok).toBe(true);
     expect(hookRes.sessionId).toMatch(/^sess_/);
 
-    // Give background routine turn a moment to complete while offline
+    // 等待后台 Routine 在用户离线时完成本轮处理
     await new Promise((r) => setTimeout(r, 350));
 
-    // 3. Reconnect client via WS gateway and replay offline events from seq 0
+    // 3. 通过 WS gateway 重新连接客户端，并从 seq 0 回放离线事件
     const ws = new WebSocket(`${baseUrl.replace("http://", "ws://")}/ws?workspaceId=bot-ws`);
     const replayed: HarnessEventEnvelope[] = [];
     await new Promise<void>((resolve, reject) => {
