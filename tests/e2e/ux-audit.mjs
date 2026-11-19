@@ -261,12 +261,37 @@ async function main() {
     await runScenario(scenarios, "04-chat-streaming-composer", async () => {
       await sendPrompt(page, "Hello Tracking Harness, summarize current workspace design.");
       await page.locator('text=Deterministic Mock Agent').first().waitFor({ state: "visible", timeout: 15_000 });
+
+      const composerAndMarkdown = await page.evaluate(() => {
+        const textarea = document.querySelector('textarea[placeholder="Type / for commands"]');
+        const main = document.querySelector("main");
+        const strongTexts = Array.from(main?.querySelectorAll("strong") ?? []).map((el) =>
+          (el.textContent || "").trim()
+        );
+        const mainText = main?.textContent || "";
+        return {
+          composerValue: textarea instanceof HTMLTextAreaElement ? textarea.value : null,
+          composerFocused: textarea === document.activeElement,
+          hasBoldMockAgent: strongTexts.includes("Deterministic Mock Agent"),
+          hasRawAsterisks: mainText.includes("**Deterministic Mock Agent**")
+        };
+      });
+      if (composerAndMarkdown.composerValue !== "") {
+        throw new Error(`发送消息后 Composer 输入框未清空: ${JSON.stringify(composerAndMarkdown)}`);
+      }
+      if (!composerAndMarkdown.composerFocused) {
+        throw new Error("点击发送按钮后 Composer 输入框未保持焦点");
+      }
+      if (!composerAndMarkdown.hasBoldMockAgent || composerAndMarkdown.hasRawAsterisks) {
+        throw new Error(`Assistant 回复未正确渲染 Markdown 粗体: ${JSON.stringify(composerAndMarkdown)}`);
+      }
+
       await page.locator('button[aria-label="Add context"]').click();
       await page.waitForTimeout(250);
       const screenshot = await snap(page, "04-chat-streaming-composer.png");
       await page.locator('button[aria-label="Add context"]').click();
       const telemetry = await collectDomTelemetry(page);
-      return { screenshot, telemetry };
+      return { screenshot, telemetry, composerAndMarkdown };
     });
 
     // 5. 澄清式卡片中断与点选恢复
@@ -283,16 +308,61 @@ async function main() {
 
     // 6. Live To-do 清单 + Artifacts 双栏预览面板
     await runScenario(scenarios, "06-artifact-and-todo", async () => {
-      await sendPrompt(page, "[todo] Plan architecture review");
+      await closeAnyModal(page);
+      const composerInput = page.locator('textarea[placeholder="Type / for commands"]');
+      await composerInput.click({ timeout: 8_000 });
+      await composerInput.fill("[todo] Plan architecture review");
+      await composerInput.press("Enter");
       await page.locator('text=Live Execution Plan').waitFor({ state: "visible", timeout: 15_000 });
+      const enterState = await page.evaluate(() => {
+        const el = document.querySelector('textarea[placeholder="Type / for commands"]');
+        return {
+          value: el instanceof HTMLTextAreaElement ? el.value : null,
+          focused: el === document.activeElement
+        };
+      });
+      if (enterState.value !== "" || !enterState.focused) {
+        throw new Error(`按 Enter 发送后 Composer 未清空或未保持焦点: ${JSON.stringify(enterState)}`);
+      }
       await page.waitForTimeout(400);
 
       await sendPrompt(page, "[artifact] Produce architecture overview artifact");
       await page.locator('button:has-text("Architecture Summary")').first().waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('section[aria-label="Artifacts Preview Pane"] h1:has-text("System Overview")').waitFor({
+        state: "visible",
+        timeout: 10_000
+      });
       await page.waitForTimeout(400);
+
+      const artifactChecks = await page.evaluate(() => {
+        const pane = document.querySelector('section[aria-label="Artifacts Preview Pane"]');
+        const h1 = pane?.querySelector("h1")?.textContent?.trim() ?? "";
+        const codes = Array.from(pane?.querySelectorAll("code") ?? []).map((el) =>
+          (el.textContent || "").trim()
+        );
+        const paneText = pane?.textContent || "";
+        const textarea = document.querySelector('textarea[placeholder="Type / for commands"]');
+        return {
+          h1,
+          codes,
+          hasRawHeadingSyntax: paneText.includes("# System Overview"),
+          hasRawCodeBackticks: paneText.includes("`harness-core`"),
+          composerValue: textarea instanceof HTMLTextAreaElement ? textarea.value : null
+        };
+      });
+      if (
+        artifactChecks.h1 !== "System Overview" ||
+        !artifactChecks.codes.includes("harness-core") ||
+        artifactChecks.hasRawHeadingSyntax ||
+        artifactChecks.hasRawCodeBackticks ||
+        artifactChecks.composerValue !== ""
+      ) {
+        throw new Error(`Artifacts Markdown 渲染或 Composer 清空校验失败: ${JSON.stringify(artifactChecks)}`);
+      }
+
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "06-artifact-and-todo.png");
-      return { screenshot, telemetry };
+      return { screenshot, telemetry, artifactChecks };
     });
 
     // 7. 行级 Diff 审查 + Code (</>) 多面板网格（深色模式下检视）
@@ -326,7 +396,28 @@ async function main() {
       await page.waitForTimeout(300);
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "08-sidechat-and-density.png");
-      return { screenshot, telemetry };
+
+      await sendPrompt(page, "/side Verify composer reset on slash side");
+      const sideDrawer = page.locator('aside[aria-label="Side Chat Drawer"]');
+      await sideDrawer.getByText("Verify composer reset on slash side", { exact: true }).waitFor({
+        state: "visible",
+        timeout: 10_000
+      });
+      await sideDrawer.locator("strong", { hasText: "Deterministic Mock Agent" }).first().waitFor({
+        state: "visible",
+        timeout: 15_000
+      });
+      const sideSlashCheck = await page.evaluate(() => {
+        const el = document.querySelector('textarea[placeholder="Type / for commands"]');
+        return {
+          value: el instanceof HTMLTextAreaElement ? el.value : null,
+          focused: el === document.activeElement
+        };
+      });
+      if (sideSlashCheck.value !== "" || !sideSlashCheck.focused) {
+        throw new Error(`执行 /side 指令后 Composer 未清空或未保持焦点: ${JSON.stringify(sideSlashCheck)}`);
+      }
+      return { screenshot, telemetry, sideSlashCheck };
     });
 
     // 9. 1024x768 紧凑屏布局审计

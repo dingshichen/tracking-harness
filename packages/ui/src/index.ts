@@ -13,4 +13,5 @@ export * from "./components/TerminalPane.js";
 export * from "./components/FileTreePane.js";
 export * from "./components/BuiltInBrowserPane.js";
 export * from "./components/SideChatDrawer.js";
+export * from "./components/MarkdownContent.js";
 export * from "./components/Modals.js";
