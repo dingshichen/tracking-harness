@@ -14,12 +14,12 @@
   "statuses": {
     "in-review": {
       "header_template": "green",
-      "title": "[issue-solver] issue{{#issue_iid}} #{{issue_iid}}{{/issue_iid}} 已解决并完成 MR 提交",
-      "badge": "<font color='green'>已完成 · 已创建 MR 等待人工审批</font>"
+      "title": "[issue-solver] issue{{#issue_number}} #{{issue_number}}{{/issue_number}} 已解决并完成 PR 提交",
+      "badge": "<font color='green'>已完成 · 已创建 PR 等待人工审批</font>"
     },
     "blocked": {
       "header_template": "red",
-      "title": "[issue-solver] issue{{#issue_iid}} #{{issue_iid}}{{/issue_iid}} 处理完成（触发熔断阻塞）",
+      "title": "[issue-solver] issue{{#issue_number}} #{{issue_number}}{{/issue_number}} 处理完成（触发熔断阻塞）",
       "badge": "<font color='red'>已阻塞 · 连续 2 轮全栈验证失败需人工介入</font>"
     },
     "skipped": {
@@ -69,7 +69,7 @@
     "**任务状态**：{{badge}}",
     "{{#issue_display}}**目标 issue**：{{issue_display}}{{/issue_display}}",
     "{{#branch}}**工作分支**：`{{branch}}`{{/branch}}",
-    "{{#mr_display}}**Merge Request**：{{mr_display}}{{/mr_display}}",
+    "{{#pr_display}}**Pull Request**：{{pr_display}}{{/pr_display}}",
     "{{#verify_summary}}**全栈验证**：{{verify_summary}}{{/verify_summary}}",
     "{{#changes_summary}}**代码改动与回归测试**：\n{{changes_summary}}{{/changes_summary}}",
     "{{#files_changed_text}}**涉及代码文件**：\n{{files_changed_text}}{{/files_changed_text}}",
@@ -79,12 +79,12 @@
   "note_template": "Tracking Harness Autopilot · skill: issue-solver · {{timestamp}}",
   "example_data": {
     "status": "in-review",
-    "issue_iid": 12,
+    "issue_number": 12,
     "issue_title": "[UX][P1] 侧边栏会话切换时焦点态对比度不足",
-    "issue_url": "http://10.20.30.111/tracking-harness/tracking-harness/-/issues/12",
+    "issue_url": "https://github.com/dingshichen/tracking-harness/issues/12",
     "branch": "auto/issue-12-sidebar-focus-contrast",
-    "mr_iid": 8,
-    "mr_url": "http://10.20.30.111/tracking-harness/tracking-harness/-/merge_requests/8",
+    "pr_number": 18,
+    "pr_url": "https://github.com/dingshichen/tracking-harness/pull/18",
     "verify_summary": "build / typecheck / test / desktop build:tauri / playwright ux-audit 全部通过",
     "changes_summary": "增强浅/深双主题下侧边栏会话列表聚焦环对比度，并补充 Vitest 与 Playwright 视觉回归断言。",
     "files_changed": [
@@ -92,6 +92,6 @@
       "packages/ui/src/__tests__/sidebar-session-list.test.tsx",
       "tests/e2e/ux-audit.mjs"
     ],
-    "summary": "已完成 issue #12 代码修复与全栈验证，MR 已提交并清理本地隔离 worktree。"
+    "summary": "已完成 issue #12 代码修复与全栈验证，PR 已提交并清理本地隔离 worktree。"
   }
 }

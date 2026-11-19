@@ -22,7 +22,7 @@
     "issues-filed": {
       "header_template": "orange",
       "title": "[ux-qa-auditor] 全栈测试与 ui/ux 检查完成：已提交 issue",
-      "badge": "<font color='orange'>巡检完成 · 已提交或去重更新 GitLab issue</font>"
+      "badge": "<font color='orange'>巡检完成 · 已提交或去重更新 GitHub issue</font>"
     },
     "failed": {
       "header_template": "red",
@@ -100,11 +100,11 @@
     "ux_review": "整体信息层级清晰，浅/深双主题一致；仅在 1024px 窄屏下会话侧栏按钮存在轻微挤压与提示缺失。",
     "filed_issues": [
       {
-        "iid": 15,
+        "number": 15,
         "priority": "P1",
         "action": "created",
         "title": "[UX][P1] 1024px 紧凑视口下侧边栏操作按钮缺少 aria-label 与间距不足",
-        "web_url": "http://10.20.30.111/tracking-harness/tracking-harness/-/issues/15"
+        "html_url": "https://github.com/dingshichen/tracking-harness/issues/15"
       }
     ],
     "summary": "已完成全栈测试与 10+ 张截图多模态 ui/ux 检查，本轮提交 1 个去重 issue。"

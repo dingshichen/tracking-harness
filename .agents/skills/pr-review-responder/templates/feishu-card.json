@@ -1,7 +1,7 @@
 {
   "$schema": "feishu-card-template/v1",
-  "skill": "mr-review-responder",
-  "description": "mr-review-responder 工作完成后的飞书群机器人通知卡片模板",
+  "skill": "pr-review-responder",
+  "description": "pr-review-responder 工作完成后的飞书群机器人通知卡片模板",
   "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/def1954a-63fd-4395-ad16-5dd52eb4752c",
   "env_webhook_var": "FEISHU_WEBHOOK_MR_REVIEW_RESPONDER",
   "required_keywords": [
@@ -14,17 +14,17 @@
   "statuses": {
     "responded": {
       "header_template": "blue",
-      "title": "[mr-review-responder] MR{{#mr_iid}} !{{mr_iid}}{{/mr_iid}} review 审查响应完成",
+      "title": "[pr-review-responder] PR{{#pr_number}} #{{pr_number}}{{/pr_number}} review 审查响应完成",
       "badge": "<font color='blue'>已完成 · 已按人工审查意见修复并回复</font>"
     },
     "synced": {
       "header_template": "turquoise",
-      "title": "[mr-review-responder] MR review 审查巡检与分支同步完成",
+      "title": "[pr-review-responder] PR review 审查巡检与分支同步完成",
       "badge": "<font color='green'>已完成 · 暂无待处理人工审查意见</font>"
     },
     "blocked": {
       "header_template": "red",
-      "title": "[mr-review-responder] MR{{#mr_iid}} !{{mr_iid}}{{/mr_iid}} review 审查处理完成（触发熔断）",
+      "title": "[pr-review-responder] PR{{#pr_number}} #{{pr_number}}{{/pr_number}} review 审查处理完成（触发熔断）",
       "badge": "<font color='red'>已阻塞 · 审查整改全栈复验连续 2 轮失败</font>"
     }
   },
@@ -67,38 +67,38 @@
   },
   "body_sections": [
     "**任务状态**：{{badge}}",
-    "{{#mr_display}}**处理 MR**：{{mr_display}}{{/mr_display}}",
+    "{{#pr_display}}**处理 PR**：{{pr_display}}{{/pr_display}}",
     "{{#issue_display}}**关联 issue**：{{issue_display}}{{/issue_display}}",
     "{{#branch}}**源分支**：`{{branch}}`{{/branch}}",
     "{{#review_reply_summary}}**review 意见响应与复验**：\n{{review_reply_summary}}{{/review_reply_summary}}",
     "{{#merged_cleaned_text}}**已合入清理**：\n{{merged_cleaned_text}}{{/merged_cleaned_text}}",
-    "{{#active_mrs_text}}**在途审批 MR**：\n{{active_mrs_text}}{{/active_mrs_text}}",
+    "{{#active_prs_text}}**在途审批 PR**：\n{{active_prs_text}}{{/active_prs_text}}",
     "{{#main_sync_display}}**本地 main 同步**：{{main_sync_display}}{{/main_sync_display}}",
     "{{#error_reason}}**阻塞说明**：\n{{error_reason}}{{/error_reason}}",
     "{{#summary}}**本次摘要**：\n{{summary}}{{/summary}}"
   ],
-  "note_template": "Tracking Harness Autopilot · skill: mr-review-responder · {{timestamp}}",
+  "note_template": "Tracking Harness Autopilot · skill: pr-review-responder · {{timestamp}}",
   "example_data": {
     "status": "responded",
-    "mr_iid": 8,
-    "mr_title": "fix: 解决 #12 增强侧边栏会话焦点态对比度",
-    "mr_url": "http://10.20.30.111/tracking-harness/tracking-harness/-/merge_requests/8",
-    "issue_iid": 12,
-    "issue_url": "http://10.20.30.111/tracking-harness/tracking-harness/-/issues/12",
+    "pr_number": 18,
+    "pr_title": "fix: 解决 #12 增强侧边栏会话焦点态对比度",
+    "pr_url": "https://github.com/dingshichen/tracking-harness/pull/18",
+    "issue_number": 12,
+    "issue_url": "https://github.com/dingshichen/tracking-harness/issues/12",
     "branch": "auto/issue-12-sidebar-focus-contrast",
     "review_reply_summary": "已按人工 review 意见抽取主题 Token 并补充键盘 Tab 焦点测试，全栈复验通过后已推送更新并回复讨论线程。",
     "merged_cleaned": [
       "auto/issue-1-settings-partial-update"
     ],
-    "active_mrs": [
+    "active_prs": [
       {
-        "iid": 8,
+        "number": 18,
         "title": "fix: 解决 #12 增强侧边栏会话焦点态对比度",
-        "web_url": "http://10.20.30.111/tracking-harness/tracking-harness/-/merge_requests/8"
+        "html_url": "https://github.com/dingshichen/tracking-harness/pull/18"
       }
     ],
-    "main_sync_status": "updated",
+    "main_sync_status": "fast-forwarded",
     "main_after_sha": "7696499d46dee8a9daeee4e4c4e564f6c575ad16",
-    "summary": "已完成已合入分支清理、MR !8 审查响应及本地 main 分支同步。"
+    "summary": "已完成已合入分支清理、PR #18 审查响应及本地 main 分支同步。"
   }
 }

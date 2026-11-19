@@ -29,7 +29,7 @@ EXPECTED_CONFIG = {
         "keywords": ["issue", "完成", "解决", "代码"],
         "statuses": ("in-review", "blocked", "skipped"),
     },
-    "mr-review-responder": {
+    "pr-review-responder": {
         "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/def1954a-63fd-4395-ad16-5dd52eb4752c",
         "keywords": ["review", "审查", "完成", "issue"],
         "statuses": ("responded", "synced", "blocked"),
@@ -147,6 +147,24 @@ class FeishuTemplatesAndRenderTests(unittest.TestCase):
         self.assertLessEqual(meta["payload_bytes"], feishu_notify.MAX_PAYLOAD_BYTES)
         self.assertTrue(meta["hit_keywords"])
 
+    def test_issue_solver_renders_github_pr_number_display(self) -> None:
+        tpl = feishu_notify.load_template(REPO_ROOT, "issue-solver")
+        payload, _ = feishu_notify.build_payload(
+            tpl,
+            {
+                "status": "in-review",
+                "issue_number": 12,
+                "issue_title": "修复输入框清空问题",
+                "issue_url": "https://github.com/dingshichen/tracking-harness/issues/12",
+                "pr_number": 18,
+                "pr_url": "https://github.com/dingshichen/tracking-harness/pull/18",
+                "summary": "已完成代码修复并提交 PR",
+            },
+        )
+        visible = feishu_notify.extract_visible_text(payload)
+        self.assertIn("#18 查看 Pull Request", visible)
+        self.assertIn("https://github.com/dingshichen/tracking-harness/pull/18", visible)
+
     def test_merge_verify_report_for_ux_qa_auditor(self) -> None:
         tpl = feishu_notify.load_template(REPO_ROOT, "ux-qa-auditor")
         fake_report = {
@@ -186,7 +204,7 @@ class FeishuWebhookSendTests(unittest.TestCase):
         self.assertFalse(feishu_notify.is_feishu_response_ok({}))
 
     def test_send_success_and_headers(self) -> None:
-        tpl = feishu_notify.load_template(REPO_ROOT, "mr-review-responder")
+        tpl = feishu_notify.load_template(REPO_ROOT, "pr-review-responder")
         payload, _ = feishu_notify.build_payload(tpl, tpl["example_data"])
         captured: dict = {}
 
@@ -204,7 +222,7 @@ class FeishuWebhookSendTests(unittest.TestCase):
 
         self.assertEqual(resp["code"], 0)
         self.assertFalse(fallback_used)
-        self.assertEqual(captured["url"], EXPECTED_CONFIG["mr-review-responder"]["webhook_url"])
+        self.assertEqual(captured["url"], EXPECTED_CONFIG["pr-review-responder"]["webhook_url"])
         self.assertEqual(captured["method"], "POST")
         self.assertEqual(sent_payload["msg_type"], "interactive")
 
@@ -280,7 +298,7 @@ class FeishuWebhookSendTests(unittest.TestCase):
                 "feishu_notify.py",
                 "send",
                 "--skill",
-                "mr-review-responder",
+                "pr-review-responder",
                 "--data-file",
                 str(data_path),
                 "--dry-run",

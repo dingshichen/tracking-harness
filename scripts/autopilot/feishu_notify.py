@@ -34,7 +34,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 SUPPORTED_SKILLS: tuple[str, ...] = (
     "issue-solver",
-    "mr-review-responder",
+    "pr-review-responder",
     "ux-qa-auditor",
 )
 
@@ -121,7 +121,7 @@ def format_link(label: str, url: str | None) -> str:
 
 
 def format_ref_display(prefix: str, iid: Any, title: Any, url: str | None) -> str:
-    """统一格式化 Issue (#12) 或 MR (!8) 的引用文本与超链接。"""
+    """统一格式化 Issue (#12) 或 PR (#8) 的引用文本与超链接。"""
     parts: list[str] = []
     if iid not in (None, "", 0):
         parts.append(f"{prefix}{iid}")
@@ -229,20 +229,37 @@ def merge_verify_report(data: dict[str, Any], report_path: Path) -> dict[str, An
 
 def _normalize_issue_solver(data: dict[str, Any]) -> dict[str, Any]:
     out = dict(data)
+    issue_num = out.get("issue_number") if out.get("issue_number") is not None else out.get("issue_iid")
+    pr_num = out.get("pr_number") if out.get("pr_number") is not None else out.get("mr_iid")
+    pr_url = out.get("pr_url") or out.get("mr_url")
+
+    if issue_num is not None:
+        out["issue_number"] = issue_num
+        out["issue_iid"] = issue_num
+    if pr_num is not None:
+        out["pr_number"] = pr_num
+        out["mr_iid"] = pr_num
+    if pr_url:
+        out["pr_url"] = pr_url
+
     if not out.get("status"):
         if out.get("verify_ok") is False:
             out["status"] = "blocked"
-        elif not out.get("issue_iid") and out.get("error_reason"):
+        elif not issue_num and out.get("error_reason"):
             out["status"] = "skipped"
         else:
             out["status"] = "in-review"
 
     out["issue_display"] = out.get("issue_display") or format_ref_display(
-        "#", out.get("issue_iid"), out.get("issue_title"), out.get("issue_url")
+        "#", issue_num, out.get("issue_title"), out.get("issue_url")
     )
-    if not out.get("mr_display") and (out.get("mr_url") or out.get("mr_iid")):
-        mr_label = f"!{out['mr_iid']} 查看 Merge Request" if out.get("mr_iid") else "查看 Merge Request"
-        out["mr_display"] = format_link(mr_label, out.get("mr_url"))
+    pr_display = out.get("pr_display") or out.get("mr_display")
+    if not pr_display and (pr_url or pr_num):
+        pr_label = f"#{pr_num} 查看 Pull Request" if pr_num else "查看 Pull Request"
+        pr_display = format_link(pr_label, pr_url)
+    if pr_display:
+        out["pr_display"] = pr_display
+        out["mr_display"] = pr_display
 
     if not out.get("files_changed_text") and out.get("files_changed") is not None:
         out["files_changed_text"] = format_list_items(
@@ -255,28 +272,42 @@ def _normalize_issue_solver(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _normalize_mr_review_responder(data: dict[str, Any]) -> dict[str, Any]:
+def _normalize_pr_review_responder(data: dict[str, Any]) -> dict[str, Any]:
     out = dict(data)
+    pr_num = out.get("pr_number") if out.get("pr_number") is not None else out.get("mr_iid")
+    pr_title = out.get("pr_title") or out.get("mr_title")
+    pr_url = out.get("pr_url") or out.get("mr_url")
+    issue_num = out.get("issue_number") if out.get("issue_number") is not None else out.get("issue_iid")
+
+    if pr_num is not None:
+        out["pr_number"] = pr_num
+        out["mr_iid"] = pr_num
+    if issue_num is not None:
+        out["issue_number"] = issue_num
+        out["issue_iid"] = issue_num
+
+    responded = out.get("responded_prs") or out.get("responded_mrs")
     if not out.get("status"):
         if out.get("verify_ok") is False or out.get("blocked"):
             out["status"] = "blocked"
-        elif out.get("mr_iid") or out.get("review_reply_summary") or out.get("responded_mrs"):
+        elif pr_num or out.get("review_reply_summary") or responded:
             out["status"] = "responded"
         else:
             out["status"] = "synced"
 
-    out["mr_display"] = out.get("mr_display") or format_ref_display(
-        "!", out.get("mr_iid"), out.get("mr_title"), out.get("mr_url")
-    )
+    pr_display = out.get("pr_display") or out.get("mr_display") or format_ref_display("#", pr_num, pr_title, pr_url)
+    if pr_display:
+        out["pr_display"] = pr_display
+        out["mr_display"] = pr_display
     out["issue_display"] = out.get("issue_display") or format_ref_display(
-        "#", out.get("issue_iid"), out.get("issue_title"), out.get("issue_url")
+        "#", issue_num, out.get("issue_title"), out.get("issue_url")
     )
 
     if not out.get("merged_cleaned_text") and "merged_cleaned" in out:
         out["merged_cleaned_text"] = format_list_items(
             out.get("merged_cleaned"),
             lambda item: (
-                f"!{item.get('mr_iid')} `{item.get('branch', '')}`".strip()
+                f"#{item.get('pr_number') or item.get('mr_iid')} `{item.get('branch', '')}`".strip()
                 if isinstance(item, dict)
                 else f"`{item}`"
             ),
@@ -284,23 +315,34 @@ def _normalize_mr_review_responder(data: dict[str, Any]) -> dict[str, Any]:
             max_items=8,
         )
 
-    if not out.get("active_mrs_text"):
-        if "active_mrs" in out and out["active_mrs"] is not None:
-            if isinstance(out["active_mrs"], int):
-                out["active_mrs_text"] = f"当前共 {out['active_mrs']} 个审批中 MR"
+    active_list = out.get("active_prs") if "active_prs" in out else out.get("active_mrs")
+    active_count = out.get("active_prs_count") if out.get("active_prs_count") is not None else out.get("active_mrs_count")
+    if not out.get("active_prs_text") and not out.get("active_mrs_text"):
+        active_text = ""
+        if active_list is not None:
+            if isinstance(active_list, int):
+                active_text = f"当前共 {active_list} 个审批中 PR"
             else:
-                out["active_mrs_text"] = format_list_items(
-                    out["active_mrs"],
+                active_text = format_list_items(
+                    active_list,
                     lambda m: (
-                        format_ref_display("!", m.get("iid"), m.get("title"), m.get("web_url") or m.get("url"))
+                        format_ref_display(
+                            "#",
+                            m.get("number") if m.get("number") is not None else m.get("iid"),
+                            m.get("title"),
+                            m.get("html_url") or m.get("web_url") or m.get("url"),
+                        )
                         if isinstance(m, dict)
                         else str(m)
                     ),
-                    empty_text="暂无审批中 MR",
+                    empty_text="暂无审批中 PR",
                     max_items=8,
                 )
-        elif out.get("active_mrs_count") is not None:
-            out["active_mrs_text"] = f"当前共 {out['active_mrs_count']} 个审批中 MR"
+        elif active_count is not None:
+            active_text = f"当前共 {active_count} 个审批中 PR"
+        if active_text:
+            out["active_prs_text"] = active_text
+            out["active_mrs_text"] = active_text
 
     if not out.get("main_sync_display"):
         sync_status = str(out.get("main_sync_status") or "").strip()
@@ -316,15 +358,15 @@ def _normalize_mr_review_responder(data: dict[str, Any]) -> dict[str, Any]:
 def _format_filed_issue(item: Any) -> str:
     if not isinstance(item, dict):
         return str(item)
-    iid = item.get("iid")
+    num = item.get("number") if item.get("number") is not None else item.get("iid")
     title = str(item.get("title") or "").strip()
-    url = item.get("web_url") or item.get("url")
+    url = item.get("html_url") or item.get("web_url") or item.get("url")
     priority = str(item.get("priority") or "").strip()
     action_raw = str(item.get("action") or "").strip().lower()
     action_cn = ACTION_LABELS.get(action_raw, action_raw)
 
     tags = "".join(f"[{tag}]" for tag in (priority, action_cn) if tag)
-    ref = format_link(f"#{iid}" if iid else "issue", url)
+    ref = format_link(f"#{num}" if num else "issue", url)
     return " ".join(part for part in (ref, tags, title) if part)
 
 
@@ -376,7 +418,7 @@ def _normalize_ux_qa_auditor(data: dict[str, Any]) -> dict[str, Any]:
 
 SKILL_NORMALIZERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "issue-solver": _normalize_issue_solver,
-    "mr-review-responder": _normalize_mr_review_responder,
+    "pr-review-responder": _normalize_pr_review_responder,
     "ux-qa-auditor": _normalize_ux_qa_auditor,
 }
 
@@ -492,7 +534,7 @@ def enforce_payload_size_limit(
     if len(encoded) <= max_bytes:
         return payload
 
-    suffix = "\n\n…（摘要内容过长已截断，完整信息请查看 GitLab）"
+    suffix = "\n\n…（摘要内容过长已截断，完整信息请查看 GitHub）"
     if required_keywords:
         suffix = f"{suffix} [{required_keywords[0]}]"
 
