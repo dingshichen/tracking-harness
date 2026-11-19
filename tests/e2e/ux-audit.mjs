@@ -80,7 +80,12 @@ async function collectDomTelemetry(page) {
       leftSidebarWidthPx: left ? Math.round(left.getBoundingClientRect().width) : 0,
       rightInspectorWidthPx: right ? Math.round(right.getBoundingClientRect().width) : 0,
       unlabeledVisibleButtonsCount: buttonsWithoutLabel.length,
-      unlabeledVisibleButtonsSample: buttonsWithoutLabel.slice(0, 5)
+      unlabeledVisibleButtonsSample: buttonsWithoutLabel.slice(0, 5),
+      faviconHref: document.querySelector('link[rel~="icon"]')?.getAttribute("href") ?? null,
+      disconnectedBannerText:
+        Array.from(document.querySelectorAll("header span"))
+          .find((el) => (el.textContent || "").includes("Disconnected"))
+          ?.textContent?.trim() ?? null
     };
   });
 }
@@ -201,6 +206,9 @@ async function main() {
       await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await page.waitForTimeout(800);
       const telemetry = await collectDomTelemetry(page);
+      if (!telemetry.faviconHref) {
+        throw new Error('Web 首页缺少有效的 <link rel="icon"> favicon 配置');
+      }
       const screenshot = await snap(page, "01-web-light-1440.png");
       return { screenshot, telemetry };
     });
@@ -382,6 +390,12 @@ async function main() {
       await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.waitForTimeout(600);
       const telemetry = await collectDomTelemetry(desktopPage);
+      if (!telemetry.faviconHref) {
+        throw new Error('Desktop 渲染器首页缺少有效的 <link rel="icon"> favicon 配置');
+      }
+      if (telemetry.disconnectedBannerText) {
+        throw new Error(`Desktop 渲染器未成功连接服务端 (${telemetry.disconnectedBannerText})`);
+      }
       const screenshot = await snap(desktopPage, "11-desktop-renderer-1440.png");
       return { screenshot, telemetry };
     });
@@ -409,7 +423,12 @@ async function main() {
     }
 
     const report = {
-      ok: failedScenarios.length === 0 && pageErrors.length === 0 && consoleErrors.length === 0,
+      ok:
+        failedScenarios.length === 0 &&
+        pageErrors.length === 0 &&
+        consoleErrors.length === 0 &&
+        failedRequests.length === 0 &&
+        httpErrors.length === 0,
       timestamp: new Date().toISOString(),
       outDir,
       serverHealth,
