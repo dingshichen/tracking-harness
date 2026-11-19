@@ -125,4 +125,28 @@ describe("protocol state machine & schemas", () => {
     });
     expect(fetchReq.type).toBe("openai");
   });
+
+  it("keeps omitted fields undefined in settings.update patch schema", () => {
+    const patch = RpcMethodSchemas["settings.update"].params.parse({
+      models: [
+        {
+          id: "prov-mock::mock-echo-agent",
+          providerId: "prov-mock",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock Agent",
+          enabled: true
+        }
+      ]
+    });
+
+    expect(patch.models).toHaveLength(1);
+    expect(patch.providers).toBeUndefined();
+    expect(patch.gateways).toBeUndefined();
+    expect(patch.mcpServers).toBeUndefined();
+    expect(patch.plugins).toBeUndefined();
+    expect(patch.activeModelId).toBeUndefined();
+    expect(patch.systemInstructions).toBeUndefined();
+    expect(patch.permissionMode).toBeUndefined();
+  });
 });

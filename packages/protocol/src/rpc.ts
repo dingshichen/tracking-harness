@@ -4,6 +4,7 @@ import {
   DiscoveredModelSchema,
   EnvironmentInfoSchema,
   EnvironmentPresetSchema,
+  HarnessSettingsPatchSchema,
   HarnessSettingsSchema,
   LlmProviderIdSchema,
   McpServerConfigSchema,
@@ -267,7 +268,7 @@ export const RpcMethodSchemas = {
     result: HarnessSettingsSchema
   },
   "settings.update": {
-    params: HarnessSettingsSchema.partial(),
+    params: HarnessSettingsPatchSchema,
     result: HarnessSettingsSchema
   },
   "provider.fetchModels": {
