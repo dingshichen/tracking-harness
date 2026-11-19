@@ -1,0 +1,203 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import fg from "fast-glob";
+import type {
+  EditFileResult,
+  FileEntryInfo,
+  GrepMatch,
+  IFileSystemDriver,
+  WorkspaceTreeNode,
+  WriteFileResult
+} from "@tracking-harness/protocol";
+
+const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", ".vite"]);
+
+export class SandboxVolumeFsDriver implements IFileSystemDriver {
+  readonly id = "sandbox-volume-fs";
+  private rootPath: string;
+
+  constructor(rootPath = "/workspace") {
+    this.rootPath = path.resolve(rootPath);
+  }
+
+  getRootPath(): string {
+    return this.rootPath;
+  }
+
+  async setRootPath(nextRoot: string): Promise<void> {
+    const resolved = path.resolve(nextRoot);
+    await fs.mkdir(resolved, { recursive: true });
+    this.rootPath = resolved;
+  }
+
+  private resolveSafe(targetPath: string): { abs: string; relPosix: string } {
+    const normalizedInput = targetPath.replaceAll("\\", "/");
+    let candidate: string;
+    if (normalizedInput.toLowerCase().startsWith(this.rootPath.replaceAll("\\", "/").toLowerCase())) {
+      candidate = path.resolve(targetPath);
+    } else {
+      candidate = path.resolve(this.rootPath, normalizedInput.replace(/^\/+/, ""));
+    }
+
+    const rootNorm = process.platform === "win32" ? this.rootPath.toLowerCase() : this.rootPath;
+    const candNorm = process.platform === "win32" ? candidate.toLowerCase() : candidate;
+    if (candNorm !== rootNorm && !candNorm.startsWith(`${rootNorm}${path.sep}`)) {
+      throw new Error(`Sandbox path traversal denied: ${targetPath}`);
+    }
+    const rel = path.relative(this.rootPath, candidate).replaceAll("\\", "/");
+    return { abs: candidate, relPosix: rel ? `/${rel}` : "/" };
+  }
+
+  async lsInfo(dirPath: string): Promise<FileEntryInfo[]> {
+    const { abs, relPosix } = this.resolveSafe(dirPath || "/");
+    const entries = await fs.readdir(abs, { withFileTypes: true });
+    const base = relPosix === "/" ? "" : relPosix;
+    const out: FileEntryInfo[] = [];
+    for (const entry of entries) {
+      const st = await fs.stat(path.join(abs, entry.name)).catch(() => null);
+      out.push({
+        path: `${base}/${entry.name}${entry.isDirectory() ? "/" : ""}`,
+        name: entry.name,
+        isDir: entry.isDirectory(),
+        size: st?.size ?? 0,
+        modifiedAt: st?.mtime.toISOString()
+      });
+    }
+    return out;
+  }
+
+  async read(filePath: string, offset = 0, limit = 500): Promise<string> {
+    const { abs } = this.resolveSafe(filePath);
+    const body = await fs.readFile(abs, "utf8");
+    return body.split(/\r?\n/).slice(offset, offset + limit).join("\n");
+  }
+
+  async readRaw(filePath: string): Promise<{ content: string[]; createdAt: string; modifiedAt: string }> {
+    const { abs } = this.resolveSafe(filePath);
+    const [text, st] = await Promise.all([fs.readFile(abs, "utf8"), fs.stat(abs)]);
+    return {
+      content: text.split(/\r?\n/),
+      createdAt: st.birthtime.toISOString(),
+      modifiedAt: st.mtime.toISOString()
+    };
+  }
+
+  async write(filePath: string, content: string): Promise<WriteFileResult> {
+    try {
+      const { abs, relPosix } = this.resolveSafe(filePath);
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, content, "utf8");
+      return { path: relPosix };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async edit(
+    filePath: string,
+    oldString: string,
+    newString: string,
+    replaceAll = false
+  ): Promise<EditFileResult> {
+    try {
+      const { abs, relPosix } = this.resolveSafe(filePath);
+      const existing = await fs.readFile(abs, "utf8");
+      if (!existing.includes(oldString)) return { error: `Text not found in ${relPosix}` };
+      const updated = replaceAll
+        ? existing.split(oldString).join(newString)
+        : existing.replace(oldString, newString);
+      const occurrences = replaceAll ? existing.split(oldString).length - 1 : 1;
+      await fs.writeFile(abs, updated, "utf8");
+      return { path: relPosix, occurrences };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async globInfo(pattern: string, dirPath = "/"): Promise<FileEntryInfo[]> {
+    const { abs, relPosix } = this.resolveSafe(dirPath);
+    const matches = await fg(pattern, {
+      cwd: abs,
+      ignore: ["**/node_modules/**", "**/.git/**", "**/dist/**"]
+    });
+    const base = relPosix === "/" ? "" : relPosix;
+    return matches.slice(0, 500).map((rel) => ({
+      path: `${base}/${rel.replaceAll("\\", "/")}`,
+      name: path.basename(rel),
+      isDir: false,
+      size: 0
+    }));
+  }
+
+  async grepRaw(
+    pattern: string,
+    dirPath?: string | null,
+    glob?: string | null
+  ): Promise<GrepMatch[] | string> {
+    try {
+      const { abs, relPosix } = this.resolveSafe(dirPath ?? "/");
+      const files = await fg(glob || "**/*", {
+        cwd: abs,
+        onlyFiles: true,
+        ignore: ["**/node_modules/**", "**/.git/**", "**/dist/**"]
+      });
+      const base = relPosix === "/" ? "" : relPosix;
+      const matches: GrepMatch[] = [];
+      for (const rel of files.slice(0, 300)) {
+        const body = await fs.readFile(path.join(abs, rel), "utf8").catch(() => "");
+        if (!body || body.includes("\u0000")) continue;
+        body.split(/\r?\n/).forEach((line, idx) => {
+          if (line.includes(pattern) && matches.length < 200) {
+            matches.push({ path: `${base}/${rel.replaceAll("\\", "/")}`, line: idx + 1, text: line });
+          }
+        });
+      }
+      return matches;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async exists(filePath: string): Promise<boolean> {
+    try {
+      const { abs } = this.resolveSafe(filePath);
+      await fs.access(abs);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async tree(dirPath = "/", maxDepth = 3): Promise<WorkspaceTreeNode[]> {
+    const { abs, relPosix } = this.resolveSafe(dirPath);
+    return this.walk(abs, relPosix === "/" ? "" : relPosix, maxDepth, 0);
+  }
+
+  private async walk(
+    abs: string,
+    prefix: string,
+    maxDepth: number,
+    depth: number
+  ): Promise<WorkspaceTreeNode[]> {
+    if (depth >= maxDepth) return [];
+    const entries = await fs.readdir(abs, { withFileTypes: true }).catch(() => []);
+    const out: WorkspaceTreeNode[] = [];
+    for (const entry of entries) {
+      if (IGNORED_DIRS.has(entry.name)) continue;
+      const childAbs = path.join(abs, entry.name);
+      const childPosix = `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        out.push({
+          name: entry.name,
+          path: childPosix,
+          kind: "directory",
+          children: await this.walk(childAbs, childPosix, maxDepth, depth + 1)
+        });
+      } else {
+        const st = await fs.stat(childAbs).catch(() => null);
+        out.push({ name: entry.name, path: childPosix, kind: "file", size: st?.size ?? 0 });
+      }
+    }
+    return out;
+  }
+}

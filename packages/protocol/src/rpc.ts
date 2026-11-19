@@ -1,0 +1,297 @@
+import { z } from "zod";
+import {
+  AttachmentRefSchema,
+  DiscoveredModelSchema,
+  EnvironmentInfoSchema,
+  EnvironmentPresetSchema,
+  HarnessSettingsSchema,
+  LlmProviderIdSchema,
+  McpServerConfigSchema,
+  MemoryFileSummarySchema,
+  PermissionModeSchema,
+  RoutineDefinitionSchema,
+  SkillSummarySchema,
+  WorkbenchModeSchema
+} from "./models.js";
+import {
+  ArtifactRecordSchema,
+  ContextSnapshotSchema,
+  FileDiffRecordSchema,
+  HarnessEventEnvelopeSchema,
+  TodoItemSchema
+} from "./events.js";
+import { SessionSummarySchema } from "./state-machine.js";
+
+export const JsonRpcRequestSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: z.union([z.string(), z.number()]),
+  method: z.string(),
+  params: z.unknown().optional()
+});
+export type JsonRpcRequest = z.infer<typeof JsonRpcRequestSchema>;
+
+export const JsonRpcErrorSchema = z.object({
+  code: z.number().int(),
+  message: z.string(),
+  data: z.unknown().optional()
+});
+export type JsonRpcError = z.infer<typeof JsonRpcErrorSchema>;
+
+export const JsonRpcResponseSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: z.union([z.string(), z.number(), z.null()]),
+  result: z.unknown().optional(),
+  error: JsonRpcErrorSchema.optional()
+});
+export type JsonRpcResponse = z.infer<typeof JsonRpcResponseSchema>;
+
+export const InlineDiffCommentSchema = z.object({
+  filePath: z.string(),
+  line: z.number().int().positive(),
+  side: z.enum(["before", "after"]).default("after"),
+  comment: z.string()
+});
+export type InlineDiffComment = z.infer<typeof InlineDiffCommentSchema>;
+
+export type WorkspaceTreeNode = {
+  name: string;
+  path: string;
+  kind: "file" | "directory";
+  size?: number;
+  children?: WorkspaceTreeNode[];
+};
+
+export const WorkspaceTreeNodeSchema: z.ZodType<WorkspaceTreeNode> = z.lazy(() =>
+  z.object({
+    name: z.string(),
+    path: z.string(),
+    kind: z.enum(["file", "directory"]),
+    size: z.number().int().nonnegative().optional(),
+    children: z.array(WorkspaceTreeNodeSchema).optional()
+  })
+);
+
+export const SessionDetailSchema = z.object({
+  session: SessionSummarySchema,
+  events: z.array(HarnessEventEnvelopeSchema),
+  todos: z.array(TodoItemSchema),
+  diffs: z.array(FileDiffRecordSchema),
+  artifacts: z.array(ArtifactRecordSchema),
+  context: ContextSnapshotSchema.optional(),
+  environment: EnvironmentInfoSchema.optional()
+});
+export type SessionDetail = z.infer<typeof SessionDetailSchema>;
+
+export const RpcMethodSchemas = {
+  "session.create": {
+    params: z.object({
+      title: z.string().optional(),
+      workspaceRoot: z.string().optional(),
+      workbenchMode: WorkbenchModeSchema.optional(),
+      permissionMode: PermissionModeSchema.optional(),
+      modelId: z.string().optional()
+    }),
+    result: SessionSummarySchema
+  },
+  "session.list": {
+    params: z.object({}).optional(),
+    result: z.array(SessionSummarySchema)
+  },
+  "session.get": {
+    params: z.object({
+      sessionId: z.string(),
+      afterSeq: z.number().int().nonnegative().optional()
+    }),
+    result: SessionDetailSchema
+  },
+  "session.send": {
+    params: z.object({
+      sessionId: z.string(),
+      content: z.string(),
+      attachments: z.array(AttachmentRefSchema).default([]),
+      modelId: z.string().optional(),
+      permissionMode: PermissionModeSchema.optional()
+    }),
+    result: z.object({
+      runId: z.string(),
+      accepted: z.boolean()
+    })
+  },
+  "session.steer": {
+    params: z.object({
+      sessionId: z.string(),
+      content: z.string()
+    }),
+    result: z.object({
+      steerId: z.string(),
+      queued: z.boolean()
+    })
+  },
+  "session.abort": {
+    params: z.object({
+      sessionId: z.string()
+    }),
+    result: z.object({ aborted: z.boolean() })
+  },
+  "session.resumeApproval": {
+    params: z.object({
+      sessionId: z.string(),
+      interruptId: z.string(),
+      decision: z.enum(["approve", "edit", "reject"]),
+      editedArgs: z.record(z.string(), z.unknown()).optional(),
+      note: z.string().optional()
+    }),
+    result: z.object({ resumed: z.boolean() })
+  },
+  "session.resumeClarification": {
+    params: z.object({
+      sessionId: z.string(),
+      interruptId: z.string(),
+      answers: z.record(z.string(), z.union([z.string(), z.array(z.string())]))
+    }),
+    result: z.object({ resumed: z.boolean() })
+  },
+  "session.resumeTakeover": {
+    params: z.object({
+      sessionId: z.string(),
+      interruptId: z.string(),
+      resolution: z.enum(["resumed", "aborted"]),
+      note: z.string().optional()
+    }),
+    result: z.object({ resumed: z.boolean() })
+  },
+  "session.sideChat": {
+    params: z.object({
+      sessionId: z.string(),
+      sideChatId: z.string(),
+      prompt: z.string()
+    }),
+    result: z.object({
+      sideChatId: z.string(),
+      answer: z.string()
+    })
+  },
+  "session.submitDiffComments": {
+    params: z.object({
+      sessionId: z.string(),
+      comments: z.array(InlineDiffCommentSchema).min(1)
+    }),
+    result: z.object({
+      runId: z.string(),
+      accepted: z.boolean()
+    })
+  },
+  "session.updateMode": {
+    params: z.object({
+      sessionId: z.string(),
+      workbenchMode: WorkbenchModeSchema.optional(),
+      permissionMode: PermissionModeSchema.optional(),
+      modelId: z.string().optional()
+    }),
+    result: SessionSummarySchema
+  },
+  "workspace.mount": {
+    params: z.object({
+      sessionId: z.string(),
+      rootPath: z.string()
+    }),
+    result: EnvironmentInfoSchema
+  },
+  "workspace.tree": {
+    params: z.object({
+      rootPath: z.string().optional(),
+      maxDepth: z.number().int().positive().max(8).default(3)
+    }),
+    result: z.array(WorkspaceTreeNodeSchema)
+  },
+  "workspace.readFile": {
+    params: z.object({
+      path: z.string(),
+      offset: z.number().int().nonnegative().optional(),
+      limit: z.number().int().positive().optional()
+    }),
+    result: z.object({
+      path: z.string(),
+      content: z.string()
+    })
+  },
+  "workspace.env": {
+    params: z.object({
+      sessionId: z.string().optional()
+    }).optional(),
+    result: EnvironmentInfoSchema
+  },
+  "mcp.list": {
+    params: z.object({}).optional(),
+    result: z.array(McpServerConfigSchema)
+  },
+  "mcp.toggle": {
+    params: z.object({
+      id: z.string(),
+      enabled: z.boolean()
+    }),
+    result: McpServerConfigSchema
+  },
+  "skills.list": {
+    params: z.object({}).optional(),
+    result: z.array(SkillSummarySchema)
+  },
+  "memories.list": {
+    params: z.object({}).optional(),
+    result: z.array(MemoryFileSummarySchema)
+  },
+  "routine.list": {
+    params: z.object({}).optional(),
+    result: z.array(RoutineDefinitionSchema)
+  },
+  "routine.upsert": {
+    params: RoutineDefinitionSchema,
+    result: RoutineDefinitionSchema
+  },
+  "routine.delete": {
+    params: z.object({ id: z.string() }),
+    result: z.object({ deleted: z.boolean() })
+  },
+  "routine.trigger": {
+    params: z.object({
+      id: z.string(),
+      trigger: z.enum(["cron", "webhook", "manual"]).default("manual")
+    }),
+    result: z.object({
+      sessionId: z.string(),
+      runId: z.string()
+    })
+  },
+  "settings.get": {
+    params: z.object({}).optional(),
+    result: HarnessSettingsSchema
+  },
+  "settings.update": {
+    params: HarnessSettingsSchema.partial(),
+    result: HarnessSettingsSchema
+  },
+  "provider.fetchModels": {
+    params: z.object({
+      providerId: z.string().optional(),
+      type: LlmProviderIdSchema.optional(),
+      baseUrl: z.string().optional(),
+      apiKey: z.string().optional(),
+      apiKeyEnv: z.string().optional()
+    }),
+    result: z.object({
+      models: z.array(DiscoveredModelSchema)
+    })
+  },
+  "preset.list": {
+    params: z.object({}).optional(),
+    result: z.array(EnvironmentPresetSchema)
+  },
+  "preset.save": {
+    params: EnvironmentPresetSchema,
+    result: EnvironmentPresetSchema
+  }
+} as const;
+
+export type RpcMethodName = keyof typeof RpcMethodSchemas;
+export type RpcParams<M extends RpcMethodName> = z.infer<(typeof RpcMethodSchemas)[M]["params"]>;
+export type RpcResult<M extends RpcMethodName> = z.infer<(typeof RpcMethodSchemas)[M]["result"]>;

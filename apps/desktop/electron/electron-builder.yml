@@ -1,0 +1,14 @@
+appId: com.trackingharness.desktop
+productName: Tracking Harness
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Development
+  synopsis: Multi-Platform Agent Harness Desktop Workbench

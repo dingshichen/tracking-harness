@@ -1,0 +1,14 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const electron_1 = require("electron");
+electron_1.contextBridge.exposeInMainWorld("electronAPI", {
+    platform: process.platform,
+    minimizeWindow: () => electron_1.ipcRenderer.invoke("window:minimize"),
+    toggleMaximizeWindow: () => electron_1.ipcRenderer.invoke("window:toggleMaximize"),
+    closeWindow: () => electron_1.ipcRenderer.invoke("window:close"),
+    pickFolder: () => electron_1.ipcRenderer.invoke("dialog:pickFolder"),
+    pickFiles: () => electron_1.ipcRenderer.invoke("dialog:pickFiles"),
+    getDaemonUrl: () => electron_1.ipcRenderer.invoke("daemon:url"),
+    openExternalUrl: (url) => electron_1.ipcRenderer.invoke("shell:openExternal", url)
+});
+//# sourceMappingURL=preload.cjs.map

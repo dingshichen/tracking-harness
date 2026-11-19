@@ -1,0 +1,12 @@
+import { contextBridge, ipcRenderer } from "electron";
+
+contextBridge.exposeInMainWorld("electronAPI", {
+  platform: process.platform,
+  minimizeWindow: () => ipcRenderer.invoke("window:minimize"),
+  toggleMaximizeWindow: () => ipcRenderer.invoke("window:toggleMaximize"),
+  closeWindow: () => ipcRenderer.invoke("window:close"),
+  pickFolder: () => ipcRenderer.invoke("dialog:pickFolder"),
+  pickFiles: () => ipcRenderer.invoke("dialog:pickFiles"),
+  getDaemonUrl: () => ipcRenderer.invoke("daemon:url"),
+  openExternalUrl: (url: string) => ipcRenderer.invoke("shell:openExternal", url)
+});

@@ -1,0 +1,64 @@
+import React, { useEffect, useRef, useState } from "react";
+import RFB from "@novnc/novnc";
+
+export interface VncTakeoverViewportProps {
+  vncUrl: string;
+  password?: string;
+  onConnected?: () => void;
+  onDisconnected?: () => void;
+}
+
+export const VncTakeoverViewport: React.FC<VncTakeoverViewportProps> = ({
+  vncUrl,
+  password,
+  onConnected,
+  onDisconnected
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [status, setStatus] = useState<"connecting" | "connected" | "disconnected">("connecting");
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !vncUrl) return;
+
+    let rfb: RFB | null = null;
+    try {
+      rfb = new RFB(el, vncUrl, {
+        shared: true,
+        credentials: password ? { password } : undefined
+      });
+      rfb.scaleViewport = true;
+      rfb.resizeSession = true;
+
+      const handleConnect = () => {
+        setStatus("connected");
+        onConnected?.();
+      };
+      const handleDisconnect = () => {
+        setStatus("disconnected");
+        onDisconnected?.();
+      };
+
+      rfb.addEventListener("connect", handleConnect);
+      rfb.addEventListener("disconnect", handleDisconnect);
+
+      return () => {
+        rfb?.removeEventListener("connect", handleConnect);
+        rfb?.removeEventListener("disconnect", handleDisconnect);
+        rfb?.disconnect();
+      };
+    } catch {
+      setStatus("disconnected");
+      return undefined;
+    }
+  }, [vncUrl, password, onConnected, onDisconnected]);
+
+  return (
+    <div className="relative h-full w-full bg-[#121110]">
+      <div className="font-code absolute left-2.5 top-2 z-10 rounded-full bg-black/65 px-2.5 py-0.5 text-[10px] text-white">
+        noVNC · {status}
+      </div>
+      <div ref={containerRef} className="h-full w-full" />
+    </div>
+  );
+};

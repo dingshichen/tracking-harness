@@ -1,0 +1,148 @@
+import React, { useState } from "react";
+import { Check, Code, Copy, Download, Eye, X } from "lucide-react";
+import { useHarnessStore } from "../store/useHarnessStore.js";
+
+export const ArtifactsPane: React.FC = () => {
+  const { artifacts, activeArtifactId, openArtifact } = useHarnessStore();
+  const [tab, setTab] = useState<"preview" | "code">("preview");
+  const [copied, setCopied] = useState(false);
+
+  const active =
+    artifacts.find((a) => a.artifactId === activeArtifactId) ??
+    artifacts[artifacts.length - 1];
+  if (!active || !activeArtifactId) return null;
+
+  const versions = artifacts.filter((a) => a.title === active.title);
+
+  const handleCopy = async () => {
+    await navigator.clipboard?.writeText(active.content);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  const handleDownload = () => {
+    const ext =
+      active.kind === "html"
+        ? "html"
+        : active.kind === "svg"
+          ? "svg"
+          : active.kind === "json"
+            ? "json"
+            : "md";
+    const blob = new Blob([active.content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${active.title.replace(/\s+/g, "_")}.${ext}`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <section
+      aria-label="Artifacts Preview Pane"
+      className="flex h-full w-[44%] min-w-[340px] flex-col"
+      style={{
+        backgroundColor: "var(--bg-elevated)",
+        borderLeft: "1px solid var(--border-subtle)"
+      }}
+    >
+      <header
+        className="flex h-11 items-center justify-between px-3"
+        style={{ borderBottom: "1px solid var(--border-subtle)" }}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-sm font-medium">{active.title}</span>
+          {versions.length > 1 && (
+            <select
+              aria-label="Artifact Version"
+              value={active.artifactId}
+              onChange={(e) => openArtifact(e.target.value)}
+              className="rounded px-1.5 py-0.5 text-xs"
+              style={{ backgroundColor: "var(--bg-hover)" }}
+            >
+              {versions.map((v) => (
+                <option key={v.artifactId} value={v.artifactId}>
+                  v{v.version}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1">
+          <div
+            className="flex rounded-lg p-0.5 text-xs"
+            style={{ backgroundColor: "var(--bg-hover)" }}
+          >
+            <button
+              type="button"
+              onClick={() => setTab("preview")}
+              className="flex items-center gap-1 rounded-md px-2 py-1"
+              style={{
+                backgroundColor: tab === "preview" ? "var(--bg-elevated)" : "transparent"
+              }}
+            >
+              <Eye className="h-3 w-3" />
+              <span>Preview</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("code")}
+              className="flex items-center gap-1 rounded-md px-2 py-1"
+              style={{
+                backgroundColor: tab === "code" ? "var(--bg-elevated)" : "transparent"
+              }}
+            >
+              <Code className="h-3 w-3" />
+              <span>Code</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            title="Copy artifact"
+            onClick={() => void handleCopy()}
+            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+          >
+            {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="button"
+            title="Export artifact"
+            onClick={handleDownload}
+            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+          >
+            <Download className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Close artifact pane"
+            onClick={() => openArtifact(null)}
+            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </header>
+
+      <div className="slim-scroll flex-1 overflow-auto p-4">
+        {tab === "code" ? (
+          <pre className="font-code whitespace-pre-wrap text-xs leading-relaxed">
+            {active.content}
+          </pre>
+        ) : active.kind === "html" || active.kind === "svg" ? (
+          <iframe
+            title={active.title}
+            sandbox="allow-scripts"
+            srcDoc={active.content}
+            className="h-full w-full rounded-lg border-0 bg-white"
+          />
+        ) : (
+          <article className="font-editorial whitespace-pre-wrap text-[15px] leading-7">
+            {active.content}
+          </article>
+        )}
+      </div>
+    </section>
+  );
+};

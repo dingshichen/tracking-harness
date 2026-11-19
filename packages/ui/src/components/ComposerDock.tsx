@@ -1,0 +1,645 @@
+import React, { useMemo, useRef, useState } from "react";
+import { ComposerPrimitive } from "@assistant-ui/react";
+import {
+  ArrowUp,
+  ChevronRight,
+  FolderPlus,
+  ImagePlus,
+  Plug,
+  Puzzle,
+  Send,
+  Slash,
+  Square,
+  X
+} from "lucide-react";
+import {
+  getEnabledModels,
+  type ModelConfig,
+  type PermissionMode,
+  type WorkspaceTreeNode
+} from "@tracking-harness/protocol";
+import type { IPlatformBridge } from "../bridge/platform-bridge.js";
+import { useHarnessStore } from "../store/useHarnessStore.js";
+
+function flattenTreePaths(nodes: WorkspaceTreeNode[]): string[] {
+  const out: string[] = [];
+  for (const n of nodes) {
+    out.push(n.path);
+    if (n.children) out.push(...flattenTreePaths(n.children));
+  }
+  return out;
+}
+
+const SLASH_COMMANDS = [
+  { cmd: "/new", desc: "Start a fresh conversation" },
+  { cmd: "/side ", desc: "Ask a zero-pollution Side Chat question (Ctrl+;)" },
+  { cmd: "/mode ask", desc: "Switch execution permission to Ask" },
+  { cmd: "/mode plan", desc: "Switch execution permission to Plan" },
+  { cmd: "/mode code", desc: "Switch execution permission to Code" },
+  { cmd: "/routines", desc: "Open background Routines manager" }
+];
+
+export const ContextRingGauge: React.FC<{ percent: number }> = ({ percent }) => {
+  const r = 7;
+  const c = 2 * Math.PI * r;
+  const clamped = Math.max(0, Math.min(100, percent));
+  const offset = c - (clamped / 100) * c;
+
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" aria-label={`Context ${clamped}% used`}>
+      <circle
+        cx="10"
+        cy="10"
+        r={r}
+        fill="none"
+        stroke="var(--border-strong)"
+        strokeWidth="2.5"
+      />
+      <circle
+        cx="10"
+        cy="10"
+        r={r}
+        fill="none"
+        stroke="var(--accent)"
+        strokeWidth="2.5"
+        strokeDasharray={c}
+        strokeDashoffset={offset}
+        strokeLinecap="round"
+        transform="rotate(-90 10 10)"
+      />
+    </svg>
+  );
+};
+
+export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
+  platformBridge
+}) => {
+  const {
+    activeSessionStatus,
+    activeSessionId,
+    sessions,
+    settings,
+    contextSnapshot,
+    pendingAttachments,
+    addPendingAttachment,
+    removePendingAttachment,
+    workspaceTree,
+    mountFolder,
+    toggleMcpServer,
+    setPermissionMode,
+    setActiveModel,
+    steerRun,
+    abortRun,
+    createNewSession,
+    setModalOpen,
+    sendSideChat,
+    client
+  } = useHarnessStore();
+
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [subMenu, setSubMenu] = useState<"connectors" | "plugins" | null>(null);
+  const [inputValue, setInputValue] = useState("");
+  const [steerInput, setSteerInput] = useState("");
+  const [folderPromptOpen, setFolderPromptOpen] = useState(false);
+  const [folderInput, setFolderInput] = useState("");
+  const [modelWarning, setModelWarning] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const activeSession = sessions.find((s) => s.id === activeSessionId);
+  const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
+  const preferredModelId =
+    activeSession?.modelId && enabledModels.some((m) => m.id === activeSession.modelId)
+      ? activeSession.modelId
+      : settings?.activeModelId;
+  const activeModel =
+    enabledModels.find((m) => m.id === preferredModelId) ?? enabledModels[0];
+
+  const modelGroups = useMemo(() => {
+    const providers = settings?.providers ?? [];
+    const providerNameMap = new Map(providers.map((p) => [p.id, p.name]));
+    const groups = new Map<string, { label: string; models: ModelConfig[] }>();
+    for (const m of enabledModels) {
+      const groupKey = m.providerId ?? "__default__";
+      const groupLabel = m.providerId
+        ? (providerNameMap.get(m.providerId) ?? m.provider)
+        : "Configured Models";
+      const bucket = groups.get(groupKey) ?? { label: groupLabel, models: [] };
+      bucket.models.push(m);
+      groups.set(groupKey, bucket);
+    }
+    return Array.from(groups.values());
+  }, [enabledModels, settings?.providers]);
+
+  const showModelWarning = modelWarning && enabledModels.length === 0;
+
+  const allPaths = useMemo(() => flattenTreePaths(workspaceTree), [workspaceTree]);
+  const atMatch = inputValue.match(/@([^\s@]*)$/);
+  const slashMode = inputValue.startsWith("/");
+
+  const atCandidates = useMemo(() => {
+    if (!atMatch) return [];
+    const q = (atMatch[1] ?? "").toLowerCase();
+    return allPaths.filter((p) => p.toLowerCase().includes(q)).slice(0, 8);
+  }, [atMatch, allPaths]);
+
+  const handlePickFiles = async () => {
+    setPlusMenuOpen(false);
+    if (platformBridge.pickFiles) {
+      const picked = await platformBridge.pickFiles();
+      for (const f of picked) {
+        const ref = await client.uploadFile({
+          name: f.name,
+          contentBase64: f.contentBase64,
+          mimeType: f.mimeType
+        });
+        addPendingAttachment(ref);
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleBrowserFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    for (const file of files) {
+      const buf = await file.arrayBuffer();
+      const base64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
+      const ref = await client.uploadFile({
+        name: file.name,
+        contentBase64: base64,
+        mimeType: file.type
+      });
+      addPendingAttachment(ref);
+    }
+    e.target.value = "";
+  };
+
+  const handlePickFolder = async () => {
+    setPlusMenuOpen(false);
+    if (platformBridge.pickFolder) {
+      const dir = await platformBridge.pickFolder();
+      if (dir) await mountFolder(dir);
+      return;
+    }
+    setFolderPromptOpen(true);
+  };
+
+  const handleSlashExecute = async (cmd: string) => {
+    setPlusMenuOpen(false);
+    if (cmd === "/new") {
+      setInputValue("");
+      await createNewSession();
+    } else if (cmd === "/routines") {
+      setInputValue("");
+      setModalOpen("routines", true);
+    } else if (cmd.startsWith("/mode ")) {
+      setInputValue("");
+      const mode = cmd.slice(6).trim() as PermissionMode;
+      await setPermissionMode(mode);
+    } else if (cmd.startsWith("/side ")) {
+      setInputValue(cmd);
+    }
+  };
+
+  const isRunning = activeSessionStatus === "running";
+
+  return (
+    <div className="mx-auto w-full max-w-[760px] px-5 pb-3 pt-1">
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => void handleBrowserFileChange(e)}
+      />
+
+      {/* Mid-flight Interrupt & Steer Strip */}
+      {isRunning && (
+        <div
+          className="mb-2 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-xs"
+          style={{
+            backgroundColor: "var(--bg-sidebar)",
+            border: "1px solid var(--border-strong)"
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => void abortRun()}
+            className="flex items-center gap-1 rounded-lg px-2 py-1 font-medium"
+            style={{ backgroundColor: "var(--accent)", color: "#fff" }}
+          >
+            <Square className="h-3 w-3 fill-current" />
+            <span>Stop</span>
+          </button>
+          <input
+            type="text"
+            value={steerInput}
+            onChange={(e) => setSteerInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && steerInput.trim()) {
+                void steerRun(steerInput);
+                setSteerInput("");
+              }
+            }}
+            placeholder="Steer active agent mid-flight without stopping..."
+            className="flex-1 bg-transparent text-xs outline-none"
+          />
+          <button
+            type="button"
+            disabled={!steerInput.trim()}
+            onClick={() => {
+              void steerRun(steerInput);
+              setSteerInput("");
+            }}
+            className="rounded-lg p-1 disabled:opacity-30"
+            style={{ color: "var(--accent)" }}
+          >
+            <Send className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Pending Attachments Bar */}
+      {pendingAttachments.length > 0 && (
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          {pendingAttachments.map((att) => (
+            <span
+              key={att.id}
+              className="flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs"
+              style={{
+                backgroundColor: "var(--bg-sidebar)",
+                border: "1px solid var(--border-subtle)"
+              }}
+            >
+              <span>{att.name}</span>
+              <button type="button" onClick={() => removePendingAttachment(att.id)}>
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {folderPromptOpen && (
+        <div
+          className="mb-2 flex items-center gap-2 rounded-xl px-3 py-2 text-xs"
+          style={{
+            backgroundColor: "var(--bg-elevated)",
+            border: "1px solid var(--border-strong)"
+          }}
+        >
+          <input
+            type="text"
+            value={folderInput}
+            onChange={(e) => setFolderInput(e.target.value)}
+            placeholder="Enter local/container workspace directory path..."
+            className="flex-1 bg-transparent outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              if (folderInput.trim()) void mountFolder(folderInput.trim());
+              setFolderPromptOpen(false);
+              setFolderInput("");
+            }}
+            className="rounded-lg px-2.5 py-1 text-white"
+            style={{ backgroundColor: "var(--accent)" }}
+          >
+            Mount
+          </button>
+          <button type="button" onClick={() => setFolderPromptOpen(false)}>
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {showModelWarning && (
+        <div
+          className="mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+          style={{
+            backgroundColor: "var(--accent-soft)",
+            border: "1px solid var(--accent)",
+            color: "var(--text-primary)"
+          }}
+        >
+          <span>No enabled model configured. Add a provider and enable a model in Settings first.</span>
+          <button
+            type="button"
+            onClick={() => {
+              setModelWarning(false);
+              setModalOpen("settings", true);
+            }}
+            className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-white"
+            style={{ backgroundColor: "var(--accent)" }}
+          >
+            Open Settings
+          </button>
+        </div>
+      )}
+
+      {/* Main Capsule Composer */}
+      <div className="relative">
+        {/* + Context Extension Popover Menu */}
+        {plusMenuOpen && (
+          <div
+            className="absolute bottom-16 left-0 z-30 w-64 rounded-2xl p-1.5 text-xs"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              border: "1px solid var(--border-strong)",
+              boxShadow: "var(--shadow-popover)"
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => void handlePickFiles()}
+              className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-[var(--bg-hover)]"
+            >
+              <span className="flex items-center gap-2">
+                <ImagePlus className="h-3.5 w-3.5" />
+                <span>Add files or photos</span>
+              </span>
+              <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+                Ctrl+U
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handlePickFolder()}
+              className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-[var(--bg-hover)]"
+            >
+              <span className="flex items-center gap-2">
+                <FolderPlus className="h-3.5 w-3.5" />
+                <span>Add folder</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPlusMenuOpen(false);
+                setInputValue("/");
+              }}
+              className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-[var(--bg-hover)]"
+            >
+              <span className="flex items-center gap-2">
+                <Slash className="h-3.5 w-3.5" />
+                <span>Slash commands</span>
+              </span>
+            </button>
+
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+            <button
+              type="button"
+              onMouseEnter={() => setSubMenu("connectors")}
+              onClick={() => setSubMenu(subMenu === "connectors" ? null : "connectors")}
+              className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-[var(--bg-hover)]"
+            >
+              <span className="flex items-center gap-2">
+                <Plug className="h-3.5 w-3.5" />
+                <span>Connectors</span>
+              </span>
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onMouseEnter={() => setSubMenu("plugins")}
+              onClick={() => setSubMenu(subMenu === "plugins" ? null : "plugins")}
+              className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-[var(--bg-hover)]"
+            >
+              <span className="flex items-center gap-2">
+                <Puzzle className="h-3.5 w-3.5" />
+                <span>Plugins</span>
+              </span>
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+
+            {subMenu === "connectors" && (
+              <div
+                className="absolute left-64 top-24 w-56 rounded-2xl p-1.5"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  border: "1px solid var(--border-strong)",
+                  boxShadow: "var(--shadow-popover)"
+                }}
+              >
+                {(settings?.mcpServers ?? []).length === 0 ? (
+                  <div className="px-2.5 py-2" style={{ color: "var(--text-muted)" }}>
+                    No MCP connectors configured
+                  </div>
+                ) : (
+                  settings!.mcpServers.map((srv) => (
+                    <button
+                      key={srv.id}
+                      type="button"
+                      onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-hover)]"
+                    >
+                      <span>{srv.name}</span>
+                      <span style={{ color: srv.enabled ? "var(--accent)" : "var(--text-muted)" }}>
+                        {srv.enabled ? "On" : "Off"}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+
+            {subMenu === "plugins" && (
+              <div
+                className="absolute left-64 top-32 w-56 rounded-2xl p-1.5"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  border: "1px solid var(--border-strong)",
+                  boxShadow: "var(--shadow-popover)"
+                }}
+              >
+                {(settings?.plugins ?? []).length === 0 ? (
+                  <div className="px-2.5 py-2" style={{ color: "var(--text-muted)" }}>
+                    No session plugins loaded
+                  </div>
+                ) : (
+                  settings!.plugins.map((pl) => (
+                    <div key={pl.id} className="flex items-center justify-between px-2.5 py-1.5">
+                      <span>{pl.name}</span>
+                      <span style={{ color: pl.enabled ? "var(--accent)" : "var(--text-muted)" }}>
+                        {pl.enabled ? "Enabled" : "Disabled"}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* @ File Autocomplete Menu */}
+        {atCandidates.length > 0 && (
+          <div
+            className="absolute bottom-16 left-10 z-30 w-80 rounded-xl p-1.5 text-xs"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              border: "1px solid var(--border-strong)",
+              boxShadow: "var(--shadow-popover)"
+            }}
+          >
+            {atCandidates.map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => {
+                  setInputValue((prev) => prev.replace(/@([^\s@]*)$/, `@${p} `));
+                }}
+                className="font-code block w-full truncate rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* / Slash Command Palette */}
+        {slashMode && !plusMenuOpen && (
+          <div
+            className="absolute bottom-16 left-10 z-30 w-80 rounded-xl p-1.5 text-xs"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              border: "1px solid var(--border-strong)",
+              boxShadow: "var(--shadow-popover)"
+            }}
+          >
+            {SLASH_COMMANDS.filter((c) => c.cmd.startsWith(inputValue)).map((c) => (
+              <button
+                key={c.cmd}
+                type="button"
+                onClick={() => void handleSlashExecute(c.cmd)}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-hover)]"
+              >
+                <span className="font-code font-medium">{c.cmd}</span>
+                <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  {c.desc}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <ComposerPrimitive.Root
+          onSubmit={(e) => {
+            if (enabledModels.length === 0) {
+              e.preventDefault();
+              setModelWarning(true);
+              return;
+            }
+            if (inputValue.startsWith("/side ")) {
+              e.preventDefault();
+              const q = inputValue.slice(6).trim();
+              setInputValue("");
+              setModalOpen("sideChat", true);
+              void sendSideChat(q);
+              return;
+            }
+            setInputValue("");
+          }}
+          className="flex items-end gap-2 rounded-3xl px-3 py-2"
+          style={{
+            backgroundColor: "var(--bg-composer)",
+            border: "1px solid var(--border-strong)"
+          }}
+        >
+          <button
+            type="button"
+            aria-label="Add context"
+            onClick={() => {
+              setPlusMenuOpen((v) => !v);
+              setSubMenu(null);
+            }}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-base font-medium transition hover:bg-[var(--bg-hover)]"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              border: "1px solid var(--border-subtle)",
+              color: "var(--text-primary)"
+            }}
+          >
+            +
+          </button>
+
+          <ComposerPrimitive.Input
+            value={inputValue}
+            onChange={(e) => setInputValue(e.target.value)}
+            placeholder="Type / for commands"
+            rows={1}
+            className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] outline-none"
+            style={{ color: "var(--text-primary)" }}
+          />
+
+          <ComposerPrimitive.Send
+            aria-label="Send message"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition disabled:opacity-35"
+            style={{ backgroundColor: "var(--accent)" }}
+          >
+            <ArrowUp className="h-4 w-4" />
+          </ComposerPrimitive.Send>
+        </ComposerPrimitive.Root>
+      </div>
+
+      {/* Bottom Micro Status Bar */}
+      <div
+        className="mt-1.5 flex items-center justify-end gap-3 px-2 text-[11px]"
+        style={{ color: "var(--text-muted)" }}
+      >
+        {enabledModels.length === 0 ? (
+          <button
+            type="button"
+            aria-label="Configure Model in Settings"
+            onClick={() => setModalOpen("settings", true)}
+            className="rounded-md px-1.5 py-0.5 transition hover:bg-[var(--bg-hover)]"
+            style={{ color: "var(--accent)" }}
+          >
+            Configure Model in Settings
+          </button>
+        ) : (
+          <select
+            aria-label="Active Model"
+            value={activeModel?.id ?? ""}
+            onChange={(e) => void setActiveModel(e.target.value)}
+            className="bg-transparent outline-none hover:text-[var(--text-primary)]"
+          >
+            {modelGroups.length > 1
+              ? modelGroups.map((group) => (
+                  <optgroup key={group.label} label={group.label}>
+                    {group.models.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label} · {m.reasoningEffort}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))
+              : enabledModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label} · {m.reasoningEffort}
+                  </option>
+                ))}
+          </select>
+        )}
+
+        <select
+          aria-label="Execution Permission Mode"
+          value={activeSession?.permissionMode ?? "auto"}
+          onChange={(e) => void setPermissionMode(e.target.value as PermissionMode)}
+          className="rounded-md px-1.5 py-0.5 capitalize outline-none"
+          style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
+        >
+          <option value="auto">Auto</option>
+          <option value="ask">Ask</option>
+          <option value="plan">Plan</option>
+          <option value="code">Code</option>
+        </select>
+
+        <ContextRingGauge percent={contextSnapshot?.usedPercent ?? 0} />
+      </div>
+    </div>
+  );
+};

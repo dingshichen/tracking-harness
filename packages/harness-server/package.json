@@ -1,0 +1,38 @@
+{
+  "name": "@tracking-harness/harness-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "harness-server": "./dist/bin/daemon.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx watch src/bin/daemon.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.0.0",
+    "@fastify/websocket": "^11.0.0",
+    "@tracking-harness/driver-local": "workspace:*",
+    "@tracking-harness/driver-sandbox": "workspace:*",
+    "@tracking-harness/harness-core": "workspace:*",
+    "@tracking-harness/protocol": "workspace:*",
+    "fastify": "^5.6.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/ws": "^8.18.1",
+    "ws": "^8.18.0"
+  }
+}

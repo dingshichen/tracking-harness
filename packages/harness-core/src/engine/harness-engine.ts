@@ -1,0 +1,1001 @@
+import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
+import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
+import { Command, MemorySaver, isInterrupted, type CompiledStateGraph } from "@langchain/langgraph";
+import {
+  createDeepAgent,
+  type DeepAgent,
+  type FilesystemPermission,
+  type SubAgent
+} from "deepagents/browser";
+import {
+  modelFallbackMiddleware,
+  todoListMiddleware,
+  toolCallLimitMiddleware,
+  type HITLRequest,
+  type InterruptOnConfig
+} from "langchain";
+import {
+  assertValidSessionTransition,
+  getEnabledModels,
+  normalizeHarnessSettings,
+  resolveEffectiveModelConfig,
+  type AttachmentRef,
+  type DiscoveredModel,
+  type EnvironmentInfo,
+  type HarnessEvent,
+  type HarnessEventEnvelope,
+  type HarnessSettings,
+  type IHarnessDriver,
+  type InlineDiffComment,
+  type LlmProviderId,
+  type ModelConfig,
+  type PermissionMode,
+  type RoutineDefinition,
+  type SessionDetail,
+  type SessionStatus,
+  type SessionSummary,
+  type TodoItem,
+  type ToolCategory,
+  type WorkbenchMode
+} from "@tracking-harness/protocol";
+import { createHarnessCompositeBackend } from "../backends/driver-backend-adapter.js";
+import { DriverLangGraphStore } from "../backends/driver-store-adapter.js";
+import { HarnessMcpManager } from "../mcp/mcp-manager.js";
+import { createArtifactEmitterMiddleware } from "../middleware/artifact-emitter.js";
+import {
+  createBrowserTakeoverMiddleware,
+  type TakeoverInterruptPayload
+} from "../middleware/browser-takeover.js";
+import {
+  createClarifyingCardMiddleware,
+  type ClarificationInterruptPayload
+} from "../middleware/clarifying-cards.js";
+import { createContextTelemetryMiddleware } from "../middleware/context-telemetry.js";
+import { createDiffTrackerMiddleware } from "../middleware/diff-tracker.js";
+import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steering.js";
+import {
+  createChatModel,
+  fetchProviderModels,
+  type ModelFactoryOptions
+} from "../models/provider-factory.js";
+import { createId, nowIso } from "../utils/id.js";
+import { extractTextContent } from "../utils/tokens.js";
+
+export interface HarnessEngineOptions {
+  driver: IHarnessDriver;
+  modelFactoryOptions?: ModelFactoryOptions;
+  defaultSettings?: Partial<HarnessSettings>;
+}
+
+interface PendingInterruptInfo {
+  interruptId: string;
+  kind: "approval" | "clarification" | "takeover";
+  hitlToolCount?: number;
+}
+
+const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant operating inside the Tracking Harness workbench.
+- Keep responses concise, structured, and verified against actual tool outputs.
+- Use \`write_todos\` on multi-step engineering or research workflows so the user can track live progress.
+- If a task has genuinely ambiguous requirements or irreversible side effects, call \`request_clarification\` to present structured choices before proceeding.
+- When producing rich visual reports, charts, HTML/React prototypes, or diagrams, publish them with \`emit_artifact\`.
+- If browser automation encounters a CAPTCHA, MFA, or login wall, invoke \`browser_request_takeover\` so the user can take over via remote desktop.`;
+
+export class HarnessEngine {
+  private readonly driver: IHarnessDriver;
+  private readonly modelFactoryOptions: ModelFactoryOptions;
+  private readonly steeringMailbox = new SteeringMailbox();
+  private readonly mcpManager = new HarnessMcpManager();
+  private readonly activeAbortControllers = new Map<string, AbortController>();
+  private readonly activeAgents = new Map<string, DeepAgent>();
+  private readonly pendingInterrupts = new Map<string, PendingInterruptInfo>();
+  private readonly fallbackCheckpointer = new MemorySaver();
+  private readonly defaultSettings: HarnessSettings;
+  private readonly storeAdapter: DriverLangGraphStore;
+  private readonly emitQueues = new Map<string, Promise<void>>();
+
+  constructor(options: HarnessEngineOptions) {
+    this.driver = options.driver;
+    this.modelFactoryOptions = options.modelFactoryOptions ?? {};
+    this.storeAdapter = new DriverLangGraphStore(this.driver.persistence.kvStore);
+    this.defaultSettings = normalizeHarnessSettings({
+      activeModelId: options.defaultSettings?.activeModelId ?? "",
+      providers: options.defaultSettings?.providers ?? [],
+      models: options.defaultSettings?.models ?? [],
+      systemInstructions: options.defaultSettings?.systemInstructions ?? "",
+      permissionMode: options.defaultSettings?.permissionMode ?? "auto",
+      autocompactThresholdRatio: options.defaultSettings?.autocompactThresholdRatio ?? 0.82,
+      autocompactBufferRatio: options.defaultSettings?.autocompactBufferRatio ?? 0.15,
+      mcpServers: options.defaultSettings?.mcpServers ?? [],
+      plugins: options.defaultSettings?.plugins ?? [],
+      activeGatewayId:
+        options.defaultSettings?.activeGatewayId ??
+        (this.driver.mode === "sandbox" ? "cloud-control-plane" : "local-daemon"),
+      gateways: options.defaultSettings?.gateways ?? [
+        {
+          id: "local-daemon",
+          label: "Local Daemon",
+          type: "local-daemon",
+          url: "http://127.0.0.1:4310",
+          accountName: "forev"
+        }
+      ]
+    });
+  }
+
+  async getSettings(): Promise<HarnessSettings> {
+    const saved = await this.driver.persistence.settings.get();
+    if (!saved) {
+      await this.driver.persistence.settings.save(this.defaultSettings);
+      return this.defaultSettings;
+    }
+    return normalizeHarnessSettings(saved, this.defaultSettings);
+  }
+
+  async updateSettings(patch: Partial<HarnessSettings>): Promise<HarnessSettings> {
+    const current = await this.getSettings();
+    const merged = normalizeHarnessSettings(
+      {
+        ...current,
+        ...patch,
+        providers: patch.providers ?? current.providers,
+        models: patch.models ?? current.models,
+        mcpServers: patch.mcpServers ?? current.mcpServers,
+        plugins: patch.plugins ?? current.plugins,
+        gateways: patch.gateways ?? current.gateways
+      },
+      this.defaultSettings
+    );
+    if (
+      patch.providers !== undefined ||
+      patch.models !== undefined ||
+      patch.activeModelId !== undefined
+    ) {
+      this.activeAgents.clear();
+    }
+    return this.driver.persistence.settings.save(merged);
+  }
+
+  async fetchProviderModels(input: {
+    providerId?: string;
+    type?: LlmProviderId;
+    baseUrl?: string;
+    apiKey?: string;
+    apiKeyEnv?: string;
+  }): Promise<{ models: DiscoveredModel[] }> {
+    const settings = await this.getSettings();
+    const existing = input.providerId
+      ? settings.providers.find((p) => p.id === input.providerId)
+      : undefined;
+
+    if (input.providerId && !existing && !input.type) {
+      throw new Error(`Provider not found: ${input.providerId}`);
+    }
+
+    const type = input.type ?? existing?.type;
+    if (!type) {
+      throw new Error("Provider type is required to fetch models");
+    }
+
+    const models = await fetchProviderModels(
+      {
+        type,
+        baseUrl: input.baseUrl ?? existing?.baseUrl,
+        apiKey: input.apiKey ?? existing?.apiKey,
+        apiKeyEnv: input.apiKeyEnv ?? existing?.apiKeyEnv
+      },
+      this.modelFactoryOptions
+    );
+    return { models };
+  }
+
+  async createSession(input: {
+    title?: string;
+    workspaceRoot?: string;
+    workbenchMode?: WorkbenchMode;
+    permissionMode?: PermissionMode;
+    modelId?: string;
+  } = {}): Promise<SessionSummary> {
+    const settings = await this.getSettings();
+    const now = nowIso();
+    const workspaceRoot = input.workspaceRoot ?? this.driver.fs.getRootPath();
+    if (workspaceRoot && workspaceRoot !== this.driver.fs.getRootPath()) {
+      await this.driver.fs.setRootPath(workspaceRoot);
+    }
+
+    const summary: SessionSummary = {
+      id: createId("sess"),
+      title: input.title?.trim() || "New conversation",
+      status: "idle",
+      workbenchMode: input.workbenchMode ?? "cowork",
+      permissionMode: input.permissionMode ?? settings.permissionMode,
+      workspaceRoot: this.driver.fs.getRootPath(),
+      modelId: (input.modelId || settings.activeModelId) || undefined,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    return this.driver.persistence.sessions.create(summary);
+  }
+
+  async listSessions(): Promise<SessionSummary[]> {
+    return this.driver.persistence.sessions.list();
+  }
+
+  async getSessionDetail(sessionId: string, afterSeq = 0): Promise<SessionDetail> {
+    const session = await this.driver.persistence.sessions.get(sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+    const events = await this.driver.persistence.events.readAfter(sessionId, afterSeq);
+    const environment = await this.driver.env.getEnvironmentInfo(session.workspaceRoot);
+    return reconstructSessionDetail(session, events, environment);
+  }
+
+  async updateSessionMode(input: {
+    sessionId: string;
+    workbenchMode?: WorkbenchMode;
+    permissionMode?: PermissionMode;
+    modelId?: string;
+  }): Promise<SessionSummary> {
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+    this.activeAgents.delete(input.sessionId);
+    return this.driver.persistence.sessions.update(input.sessionId, {
+      workbenchMode: input.workbenchMode ?? session.workbenchMode,
+      permissionMode: input.permissionMode ?? session.permissionMode,
+      modelId: input.modelId ?? session.modelId,
+      updatedAt: nowIso()
+    });
+  }
+
+  async mountWorkspace(sessionId: string, rootPath: string): Promise<EnvironmentInfo> {
+    await this.driver.fs.setRootPath(rootPath);
+    const resolvedRoot = this.driver.fs.getRootPath();
+    await this.driver.persistence.sessions.update(sessionId, {
+      workspaceRoot: resolvedRoot,
+      updatedAt: nowIso()
+    });
+    this.activeAgents.delete(sessionId);
+    return this.driver.env.getEnvironmentInfo(resolvedRoot);
+  }
+
+  async sendMessage(input: {
+    sessionId: string;
+    content: string;
+    attachments?: AttachmentRef[];
+    modelId?: string;
+    permissionMode?: PermissionMode;
+  }): Promise<{ runId: string; accepted: boolean }> {
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+
+    const settings = await this.getSettings();
+    this.resolveModelConfig(
+      settings,
+      input.modelId || session.modelId,
+      Boolean(input.modelId)
+    );
+
+    if (input.modelId || input.permissionMode) {
+      await this.updateSessionMode({
+        sessionId: input.sessionId,
+        modelId: input.modelId,
+        permissionMode: input.permissionMode
+      });
+    }
+
+    const runId = createId("run");
+    const messageId = createId("msg_user");
+    const attachments = input.attachments ?? [];
+
+    if (session.title === "New conversation" && input.content.trim()) {
+      const compactTitle = input.content.trim().slice(0, 48);
+      await this.driver.persistence.sessions.update(input.sessionId, {
+        title: compactTitle,
+        updatedAt: nowIso()
+      });
+    }
+
+    await this.emitEvent(input.sessionId, runId, {
+      type: "message.user",
+      messageId,
+      content: input.content,
+      attachments
+    });
+
+    const attachmentContext =
+      attachments.length > 0
+        ? `\n\n[Attached Context]\n${attachments
+            .map((a) => `- ${a.kind}: ${a.name} (${a.path})`)
+            .join("\n")}`
+        : "";
+
+    const humanMessage = new HumanMessage(`${input.content}${attachmentContext}`);
+
+    // Transition to running BEFORE returning so callers/watchers never observe stale idle status
+    await this.transitionStatus(input.sessionId, runId, "running");
+
+    // Execute run asynchronously so RPC returns immediately while events stream over WS/SSE
+    void this.executeAgentGraph(input.sessionId, runId, {
+      messages: [humanMessage]
+    });
+
+    return { runId, accepted: true };
+  }
+
+  async steerTurn(sessionId: string, content: string): Promise<{ steerId: string; queued: boolean }> {
+    const steerId = createId("steer");
+    this.steeringMailbox.enqueue(sessionId, { steerId, content });
+    return { steerId, queued: true };
+  }
+
+  async abortRun(sessionId: string): Promise<{ aborted: boolean }> {
+    const controller = this.activeAbortControllers.get(sessionId);
+    if (!controller) return { aborted: false };
+    controller.abort();
+    this.activeAbortControllers.delete(sessionId);
+    await this.transitionStatus(sessionId, "abort", "paused", "Aborted by user");
+    return { aborted: true };
+  }
+
+  async resumeApproval(input: {
+    sessionId: string;
+    interruptId: string;
+    decision: "approve" | "edit" | "reject";
+    editedArgs?: Record<string, unknown>;
+    note?: string;
+  }): Promise<{ resumed: boolean }> {
+    const pending = this.pendingInterrupts.get(input.sessionId);
+    if (!pending || pending.interruptId !== input.interruptId) {
+      throw new Error(`No matching approval interrupt ${input.interruptId} for session ${input.sessionId}`);
+    }
+    this.pendingInterrupts.delete(input.sessionId);
+    const runId = createId("run");
+
+    const decisionObj =
+      input.decision === "approve"
+        ? { type: "approve" }
+        : input.decision === "edit"
+          ? { type: "edit", editedAction: { args: input.editedArgs ?? {} } }
+          : { type: "reject", message: input.note ?? "Rejected by user" };
+
+    const count = Math.max(1, pending.hitlToolCount ?? 1);
+    const command = new Command({
+      resume: {
+        decisions: Array.from({ length: count }, () => decisionObj)
+      }
+    });
+
+    await this.transitionStatus(input.sessionId, runId, "running", "Approval resolved");
+    void this.executeAgentGraph(input.sessionId, runId, command);
+    return { resumed: true };
+  }
+
+  async resumeClarification(input: {
+    sessionId: string;
+    interruptId: string;
+    answers: Record<string, string | string[]>;
+  }): Promise<{ resumed: boolean }> {
+    const pending = this.pendingInterrupts.get(input.sessionId);
+    if (!pending || pending.interruptId !== input.interruptId) {
+      throw new Error(`No matching clarification interrupt ${input.interruptId}`);
+    }
+    this.pendingInterrupts.delete(input.sessionId);
+    const runId = createId("run");
+    await this.transitionStatus(input.sessionId, runId, "running", "Clarification answered");
+    void this.executeAgentGraph(
+      input.sessionId,
+      runId,
+      new Command({ resume: input.answers })
+    );
+    return { resumed: true };
+  }
+
+  async resumeTakeover(input: {
+    sessionId: string;
+    interruptId: string;
+    resolution: "resumed" | "aborted";
+    note?: string;
+  }): Promise<{ resumed: boolean }> {
+    const pending = this.pendingInterrupts.get(input.sessionId);
+    if (!pending || pending.interruptId !== input.interruptId) {
+      throw new Error(`No matching takeover interrupt ${input.interruptId}`);
+    }
+    this.pendingInterrupts.delete(input.sessionId);
+    const runId = createId("run");
+
+    await this.emitEvent(input.sessionId, runId, {
+      type: "takeover.resolved",
+      interruptId: input.interruptId,
+      resolution: input.resolution,
+      note: input.note
+    });
+
+    await this.transitionStatus(input.sessionId, runId, "running", "Takeover resolved");
+    void this.executeAgentGraph(
+      input.sessionId,
+      runId,
+      new Command({
+        resume: {
+          resolution: input.resolution,
+          note: input.note
+        }
+      })
+    );
+    return { resumed: true };
+  }
+
+  /**
+   * Ephemeral side-thread Q&A inheriting read-only main thread context without writing
+   * back to the main thread's checkpointer state.
+   */
+  async runSideChat(input: {
+    sessionId: string;
+    sideChatId: string;
+    prompt: string;
+  }): Promise<{ sideChatId: string; answer: string }> {
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+    const settings = await this.getSettings();
+    const modelConfig = this.resolveModelConfig(settings, session.modelId);
+    const model = createChatModel(modelConfig, this.modelFactoryOptions);
+
+    // Read-only context snapshot from main thread events / state
+    const existingEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
+    const contextMessages: BaseMessage[] = [
+      new SystemMessage(
+        "You are answering a temporary Side Chat question. Use the main conversation context to explain or verify concepts concisely. Do not mutate files or claim edits."
+      )
+    ];
+
+    for (const env of existingEvents.slice(-30)) {
+      if (env.event.type === "message.user") {
+        contextMessages.push(new HumanMessage(env.event.content));
+      } else if (env.event.type === "message.completed") {
+        contextMessages.push(new AIMessage(env.event.content));
+      }
+    }
+    contextMessages.push(new HumanMessage(input.prompt));
+
+    let fullAnswer = "";
+    const runId = createId("side");
+    const stream = await model.stream(contextMessages);
+    for await (const chunk of stream) {
+      const piece = extractTextContent(chunk.content);
+      if (piece) {
+        fullAnswer += piece;
+        await this.emitEvent(input.sessionId, runId, {
+          type: "sidechat.delta",
+          sideChatId: input.sideChatId,
+          delta: piece,
+          done: false
+        });
+      }
+    }
+    await this.emitEvent(input.sessionId, runId, {
+      type: "sidechat.delta",
+      sideChatId: input.sideChatId,
+      delta: "",
+      done: true
+    });
+
+    return { sideChatId: input.sideChatId, answer: fullAnswer };
+  }
+
+  async submitDiffComments(
+    sessionId: string,
+    comments: InlineDiffComment[]
+  ): Promise<{ runId: string; accepted: boolean }> {
+    const formatted = comments
+      .map(
+        (c, idx) =>
+          `${idx + 1}. \`${c.filePath}:${c.line}\` (${c.side}): ${c.comment}`
+      )
+      .join("\n");
+    return this.sendMessage({
+      sessionId,
+      content: `Please revise the code changes based on these inline review comments:\n\n${formatted}`
+    });
+  }
+
+  async triggerRoutine(
+    routine: RoutineDefinition,
+    trigger: "cron" | "webhook" | "manual" = "manual"
+  ): Promise<{ sessionId: string; runId: string }> {
+    const session = await this.createSession({
+      title: `Routine: ${routine.name}`,
+      workbenchMode: "cowork",
+      permissionMode: "auto"
+    });
+
+    const preRunId = createId("routine_run");
+    await this.emitEvent(session.id, preRunId, {
+      type: "routine.triggered",
+      routineId: routine.id,
+      routineName: routine.name,
+      trigger
+    });
+
+    const sendRes = await this.sendMessage({
+      sessionId: session.id,
+      content: routine.prompt
+    });
+
+    await this.driver.persistence.routines.upsert({
+      ...routine,
+      lastRunAt: nowIso(),
+      lastStatus: "running"
+    });
+
+    return { sessionId: session.id, runId: sendRes.runId };
+  }
+
+  subscribeSessionEvents(
+    sessionId: string,
+    listener: (envelope: HarnessEventEnvelope) => void
+  ): () => void {
+    return this.driver.persistence.events.subscribe(sessionId, listener);
+  }
+
+  private async executeAgentGraph(
+    sessionId: string,
+    runId: string,
+    input: { messages: BaseMessage[] } | Command
+  ): Promise<void> {
+    const session = await this.driver.persistence.sessions.get(sessionId);
+    if (!session) return;
+
+    const controller = new AbortController();
+    this.activeAbortControllers.set(sessionId, controller);
+
+    try {
+      await this.transitionStatus(sessionId, runId, "running");
+
+      const settings = await this.getSettings();
+      const modelConfig = this.resolveModelConfig(settings, session.modelId);
+      const { agent, cleanupMcp } = await this.buildAgentForSession(session, settings, modelConfig);
+
+      const stream = await agent.stream(input as never, {
+        configurable: { thread_id: sessionId },
+        streamMode: ["messages", "updates"],
+        signal: controller.signal
+      });
+
+      const assistantMessageId = createId("msg_ast");
+      let accumulatedText = "";
+      let accumulatedReasoning = "";
+      const toolStartTimes = new Map<string, number>();
+      let sawInterrupt = false;
+
+      try {
+        for await (const rawChunk of stream as AsyncIterable<unknown>) {
+          if (controller.signal.aborted) break;
+
+          // Multi-mode LangGraph stream emits [mode, payload]
+          if (Array.isArray(rawChunk) && rawChunk.length === 2) {
+            const [mode, payload] = rawChunk as [string, unknown];
+
+            if (mode === "messages" && Array.isArray(payload)) {
+              const [msgChunk] = payload as [BaseMessage | undefined, unknown];
+              if (!msgChunk) continue;
+
+              const msgType = msgChunk.getType?.() ?? "";
+              if (msgType === "ai" || msgType === "AIMessageChunk") {
+                const reasoningPiece =
+                  typeof msgChunk.additional_kwargs?.reasoning_content === "string"
+                    ? msgChunk.additional_kwargs.reasoning_content
+                    : "";
+                if (reasoningPiece) {
+                  accumulatedReasoning += reasoningPiece;
+                  await this.emitEvent(sessionId, runId, {
+                    type: "reasoning.delta",
+                    messageId: assistantMessageId,
+                    delta: reasoningPiece
+                  });
+                }
+
+                const textPiece = extractTextContent(msgChunk.content);
+                if (textPiece) {
+                  accumulatedText += textPiece;
+                  await this.emitEvent(sessionId, runId, {
+                    type: "token.delta",
+                    messageId: assistantMessageId,
+                    delta: textPiece
+                  });
+                }
+
+                const toolCalls = (msgChunk as AIMessage).tool_calls;
+                if (Array.isArray(toolCalls)) {
+                  for (const tc of toolCalls) {
+                    if (tc.id && tc.name && !toolStartTimes.has(tc.id)) {
+                      toolStartTimes.set(tc.id, Date.now());
+                      await this.emitEvent(sessionId, runId, {
+                        type: "tool.started",
+                        toolCallId: tc.id,
+                        toolName: tc.name,
+                        args: (tc.args ?? {}) as Record<string, unknown>,
+                        category: classifyToolCategory(tc.name)
+                      });
+                    }
+                  }
+                }
+              } else if (msgType === "tool" || msgType === "ToolMessageChunk") {
+                const toolMsg = msgChunk as ToolMessage;
+                const callId = toolMsg.tool_call_id ?? createId("tc");
+                const started = toolStartTimes.get(callId) ?? Date.now();
+                await this.emitEvent(sessionId, runId, {
+                  type: "tool.completed",
+                  toolCallId: callId,
+                  toolName: toolMsg.name ?? "tool",
+                  result: extractTextContent(toolMsg.content),
+                  durationMs: Math.max(1, Date.now() - started),
+                  isError: toolMsg.status === "error"
+                });
+              }
+            } else if (mode === "updates" && payload && typeof payload === "object") {
+              const updatesObj = payload as Record<string, unknown>;
+
+              // Inspect node updates for todos or __interrupt__
+              for (const nodeVal of Object.values(updatesObj)) {
+                if (nodeVal && typeof nodeVal === "object" && "todos" in nodeVal) {
+                  const rawTodos = (nodeVal as { todos?: Array<{ content: string; status: string }> }).todos;
+                  if (Array.isArray(rawTodos)) {
+                    const mapped: TodoItem[] = rawTodos.map((t, i) => ({
+                      id: `todo_${i}`,
+                      content: t.content,
+                      status:
+                        t.status === "completed" || t.status === "in_progress" || t.status === "cancelled"
+                          ? t.status
+                          : "pending"
+                    }));
+                    await this.emitEvent(sessionId, runId, {
+                      type: "todo.updated",
+                      items: mapped
+                    });
+                  }
+                }
+              }
+
+              if (isInterrupted(updatesObj)) {
+                sawInterrupt = true;
+                await this.handleLangGraphInterrupt(sessionId, runId, updatesObj.__interrupt__);
+              }
+            }
+          }
+        }
+      } finally {
+        await cleanupMcp();
+      }
+
+      if (accumulatedText.trim() || accumulatedReasoning.trim()) {
+        await this.emitEvent(sessionId, runId, {
+          type: "message.completed",
+          messageId: assistantMessageId,
+          content: accumulatedText,
+          reasoning: accumulatedReasoning || undefined
+        });
+      }
+
+      if (!sawInterrupt && !controller.signal.aborted) {
+        await this.flushEmits(sessionId);
+        await this.transitionStatus(sessionId, runId, "idle");
+      } else if (sawInterrupt) {
+        await this.flushEmits(sessionId);
+      }
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const message = err instanceof Error ? err.message : String(err);
+      await this.emitEvent(sessionId, runId, {
+        type: "error",
+        code: "ENGINE_EXECUTION_ERROR",
+        message,
+        recoverable: true
+      });
+      await this.transitionStatus(sessionId, runId, "error", message);
+    } finally {
+      this.activeAbortControllers.delete(sessionId);
+    }
+  }
+
+  private async handleLangGraphInterrupt(
+    sessionId: string,
+    runId: string,
+    interruptList: unknown
+  ): Promise<void> {
+    const items = Array.isArray(interruptList) ? interruptList : [interruptList];
+    const first = items[0] as { id?: string; value?: unknown } | undefined;
+    const interruptId = first?.id ?? createId("int");
+    const val = first?.value as Record<string, unknown> | undefined;
+
+    if (val && val.kind === "clarification") {
+      const payload = val as unknown as ClarificationInterruptPayload;
+      this.pendingInterrupts.set(sessionId, { interruptId, kind: "clarification" });
+      await this.transitionStatus(sessionId, runId, "awaiting_clarification", payload.title);
+      await this.emitEvent(sessionId, runId, {
+        type: "clarification.requested",
+        interruptId,
+        title: payload.title,
+        description: payload.description,
+        questions: payload.questions
+      });
+      return;
+    }
+
+    if (val && val.kind === "takeover") {
+      const payload = val as unknown as TakeoverInterruptPayload;
+      this.pendingInterrupts.set(sessionId, { interruptId, kind: "takeover" });
+      await this.transitionStatus(sessionId, runId, "awaiting_takeover", payload.message);
+      await this.emitEvent(sessionId, runId, {
+        type: "takeover.requested",
+        interruptId,
+        reason: payload.reason,
+        url: payload.url,
+        vncUrl: payload.vncUrl,
+        message: payload.message,
+        screenshotBase64: payload.screenshotBase64
+      });
+      return;
+    }
+
+    // Standard LangChain HumanInTheLoopMiddleware HITLRequest
+    const hitl = val as unknown as HITLRequest | undefined;
+    const firstAction = hitl?.actionRequests?.[0];
+    const hitlCount = hitl?.actionRequests?.length ?? 1;
+    this.pendingInterrupts.set(sessionId, {
+      interruptId,
+      kind: "approval",
+      hitlToolCount: hitlCount
+    });
+    await this.transitionStatus(
+      sessionId,
+      runId,
+      "awaiting_approval",
+      firstAction ? `Approval required for ${firstAction.name}` : "Approval required"
+    );
+    await this.emitEvent(sessionId, runId, {
+      type: "approval.requested",
+      interruptId,
+      toolName: firstAction?.name ?? "tool",
+      args: (firstAction?.args ?? {}) as Record<string, unknown>,
+      description:
+        firstAction?.description ??
+        `Approve execution of ${firstAction?.name ?? "tool"}?`,
+      allowedDecisions: ["approve", "edit", "reject"]
+    });
+  }
+
+  private async buildAgentForSession(
+    session: SessionSummary,
+    settings: HarnessSettings,
+    modelConfig: ModelConfig
+  ): Promise<{ agent: DeepAgent; cleanupMcp: () => Promise<void> }> {
+    const model = createChatModel(modelConfig, this.modelFactoryOptions);
+    const mcpToolset = await this.mcpManager.loadEnabledTools(settings.mcpServers);
+    const skills = await this.driver.env.listSkills(session.workspaceRoot);
+    const memoryFiles = await this.driver.env.listMemoryFiles(session.workspaceRoot);
+
+    const checkpointer =
+      (this.driver.persistence.checkpointer as BaseCheckpointSaver | undefined) ??
+      this.fallbackCheckpointer;
+
+    const systemPrompt = [
+      DEFAULT_SYSTEM_PROMPT,
+      settings.systemInstructions ? `\n\n[User Custom Instructions]\n${settings.systemInstructions}` : ""
+    ].join("");
+
+    const permissions: FilesystemPermission[] =
+      session.permissionMode === "plan"
+        ? [
+            { operations: ["write"], paths: ["/plans/**"], mode: "allow" },
+            { operations: ["write"], paths: ["/**"], mode: "deny" }
+          ]
+        : [];
+
+    const interruptOn: Record<string, boolean | InterruptOnConfig> | undefined =
+      session.permissionMode === "ask"
+        ? {
+            write_file: true,
+            edit_file: true,
+            delete: true,
+            execute: true
+          }
+        : session.permissionMode === "plan"
+          ? { execute: true }
+          : undefined;
+
+    const enabledModels = getEnabledModels(settings);
+    const fallbackModels = modelConfig.fallbackModels
+      .filter((id) => enabledModels.some((m) => m.id === id))
+      .map((id) => resolveEffectiveModelConfig(settings, id))
+      .filter((m): m is ModelConfig => Boolean(m))
+      .map((m) => createChatModel(m, this.modelFactoryOptions));
+
+    const emitForRun = (event: HarnessEvent) => {
+      void this.emitEvent(session.id, "telemetry", event);
+    };
+
+    const customMiddlewares = [
+      todoListMiddleware(),
+      toolCallLimitMiddleware({ threadLimit: 200, runLimit: 40, exitBehavior: "continue" }),
+      ...(fallbackModels.length > 0 ? [modelFallbackMiddleware(...fallbackModels)] : []),
+      createClarifyingCardMiddleware(),
+      createSteeringMiddleware(session.id, this.steeringMailbox, emitForRun),
+      createDiffTrackerMiddleware(this.driver.fs, emitForRun),
+      createBrowserTakeoverMiddleware(this.driver.browser),
+      createArtifactEmitterMiddleware(emitForRun),
+      createContextTelemetryMiddleware({
+        totalTokens: modelConfig.contextWindowTokens,
+        autocompactBufferRatio: settings.autocompactBufferRatio,
+        systemPromptText: systemPrompt,
+        mcpAssets: mcpToolset.assets,
+        skills,
+        memoryFiles,
+        systemToolDefsText:
+          "ls read_file write_file edit_file delete glob grep execute write_todos task request_clarification browser_navigate browser_click browser_type browser_snapshot browser_request_takeover emit_artifact",
+        emit: emitForRun
+      })
+    ];
+
+    const subagents: SubAgent[] = [
+      {
+        name: "code-reviewer",
+        description: "Reviews code changes, diffs, and test results in an isolated context.",
+        systemPrompt: "Inspect git diffs and modified files carefully for correctness and regressions."
+      }
+    ];
+
+    const skillPaths = skills.length > 0 ? ["/skills/"] : undefined;
+    const memoryPaths = memoryFiles.map((m) => m.path);
+
+    const agent = createDeepAgent({
+      name: "tracking-harness-agent",
+      model,
+      tools: mcpToolset.tools,
+      systemPrompt,
+      backend: createHarnessCompositeBackend(this.driver.fs, this.driver.shell, this.storeAdapter),
+      store: this.storeAdapter,
+      checkpointer,
+      middleware: customMiddlewares as never,
+      subagents,
+      permissions,
+      interruptOn,
+      skills: skillPaths,
+      memory: memoryPaths.length > 0 ? memoryPaths : undefined
+    });
+
+    this.activeAgents.set(session.id, agent as unknown as DeepAgent);
+    return {
+      agent: agent as unknown as DeepAgent,
+      cleanupMcp: mcpToolset.close
+    };
+  }
+
+  private resolveModelConfig(
+    settings: HarnessSettings,
+    overrideId?: string,
+    strictOverride = false
+  ): ModelConfig {
+    const enabled = getEnabledModels(settings);
+    if (enabled.length === 0) {
+      throw new Error(
+        "No enabled model configured. Please add a provider and enable a model in Settings."
+      );
+    }
+    if (strictOverride && overrideId && !enabled.some((m) => m.id === overrideId)) {
+      throw new Error(`Requested model is not enabled or unavailable: ${overrideId}`);
+    }
+    const resolved = resolveEffectiveModelConfig(settings, overrideId || undefined);
+    if (!resolved) {
+      throw new Error(
+        "No enabled model configured. Please add a provider and enable a model in Settings."
+      );
+    }
+    return resolved;
+  }
+
+  private async transitionStatus(
+    sessionId: string,
+    runId: string,
+    nextStatus: SessionStatus,
+    reason?: string
+  ): Promise<void> {
+    const current = await this.driver.persistence.sessions.get(sessionId);
+    if (!current) return;
+    if (current.status === nextStatus) return;
+
+    assertValidSessionTransition(current.status, nextStatus);
+    await this.driver.persistence.sessions.setStatus(sessionId, nextStatus);
+    await this.emitEvent(sessionId, runId, {
+      type: "session.status",
+      status: nextStatus,
+      previousStatus: current.status,
+      reason
+    });
+  }
+
+  private emitEvent(
+    sessionId: string,
+    runId: string,
+    event: HarnessEvent
+  ): Promise<HarnessEventEnvelope> {
+    const prev = this.emitQueues.get(sessionId) ?? Promise.resolve();
+    const task = prev.then(async () => {
+      const envelope = await this.driver.persistence.events.append(sessionId, runId, event);
+      await this.driver.persistence.sessions.update(sessionId, {
+        lastSeq: envelope.seq,
+        updatedAt: envelope.timestamp
+      });
+      return envelope;
+    });
+    this.emitQueues.set(
+      sessionId,
+      task.then(
+        () => undefined,
+        () => undefined
+      )
+    );
+    return task;
+  }
+
+  private async flushEmits(sessionId: string): Promise<void> {
+    await (this.emitQueues.get(sessionId) ?? Promise.resolve());
+  }
+}
+
+function classifyToolCategory(toolName: string): ToolCategory {
+  if (["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep"].includes(toolName)) {
+    return "filesystem";
+  }
+  if (toolName === "execute") return "shell";
+  if (toolName.startsWith("browser_")) return "browser";
+  if (toolName === "write_todos") return "planning";
+  if (toolName === "task") return "subagent";
+  if (toolName.includes("__")) return "mcp";
+  return "system";
+}
+
+function reconstructSessionDetail(
+  session: SessionSummary,
+  events: HarnessEventEnvelope[],
+  environment?: EnvironmentInfo
+): SessionDetail {
+  let todos: TodoItem[] = [];
+  const diffs: SessionDetail["diffs"] = [];
+  const artifacts: SessionDetail["artifacts"] = [];
+  let context: SessionDetail["context"];
+
+  for (const env of events) {
+    switch (env.event.type) {
+      case "todo.updated":
+        todos = env.event.items;
+        break;
+      case "diff.recorded":
+        diffs.push(env.event.diff);
+        break;
+      case "artifact.emitted":
+        artifacts.push(env.event.artifact);
+        break;
+      case "context.snapshot":
+        context = env.event.snapshot;
+        break;
+    }
+  }
+
+  return {
+    session,
+    events,
+    todos,
+    diffs,
+    artifacts,
+    context,
+    environment
+  };
+}
+
+export type CompiledEngineGraph = CompiledStateGraph<unknown, unknown>;

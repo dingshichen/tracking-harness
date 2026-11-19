@@ -1,0 +1,126 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+let mainWindow: BrowserWindow | null = null;
+let daemonProc: ChildProcess | null = null;
+const DAEMON_PORT = Number(process.env.HARNESS_SERVER_PORT || 4310);
+const DAEMON_URL = `http://127.0.0.1:${DAEMON_PORT}`;
+
+async function isDaemonHealthy(): Promise<boolean> {
+  try {
+    const res = await fetch(`${DAEMON_URL}/health`);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureLocalDaemon(): Promise<void> {
+  if (await isDaemonHealthy()) return;
+
+  const repoServerBin = path.resolve(
+    __dirname,
+    "../../../packages/harness-server/dist/bin/daemon.js"
+  );
+  const exists = await fs
+    .access(repoServerBin)
+    .then(() => true)
+    .catch(() => false);
+  if (!exists) return;
+
+  daemonProc = spawn(process.execPath, [repoServerBin, "--port", String(DAEMON_PORT)], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    stdio: "ignore"
+  });
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1360,
+    height: 860,
+    minWidth: 960,
+    minHeight: 640,
+    frame: false,
+    titleBarStyle: "hidden",
+    backgroundColor: "#1c1b19",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    void mainWindow.loadURL(devUrl);
+  } else {
+    void mainWindow.loadFile(path.resolve(__dirname, "../dist/index.html"));
+  }
+}
+
+ipcMain.handle("window:minimize", () => {
+  mainWindow?.minimize();
+});
+
+ipcMain.handle("window:toggleMaximize", () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
+});
+
+ipcMain.handle("window:close", () => {
+  mainWindow?.close();
+});
+
+ipcMain.handle("daemon:url", () => DAEMON_URL);
+
+ipcMain.handle("dialog:pickFolder", async () => {
+  if (!mainWindow) return null;
+  const res = await dialog.showOpenDialog(mainWindow, {
+    properties: ["openDirectory"]
+  });
+  return res.canceled ? null : (res.filePaths[0] ?? null);
+});
+
+ipcMain.handle("dialog:pickFiles", async () => {
+  if (!mainWindow) return [];
+  const res = await dialog.showOpenDialog(mainWindow, {
+    properties: ["openFile", "multiSelections"]
+  });
+  if (res.canceled) return [];
+  const items = [];
+  for (const filePath of res.filePaths) {
+    const buf = await fs.readFile(filePath);
+    items.push({
+      name: path.basename(filePath),
+      path: filePath,
+      contentBase64: buf.toString("base64")
+    });
+  }
+  return items;
+});
+
+ipcMain.handle("shell:openExternal", async (_ev, url: string) => {
+  await shell.openExternal(url);
+});
+
+app.whenReady().then(async () => {
+  await ensureLocalDaemon();
+  createWindow();
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  daemonProc?.kill();
+  daemonProc = null;
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
+});

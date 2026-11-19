@@ -1,0 +1,16 @@
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: {
+    projects: [
+      "packages/protocol",
+      "packages/harness-core",
+      "packages/driver-local",
+      "packages/driver-sandbox",
+      "packages/harness-server",
+      "packages/ui",
+      "apps/web",
+      "apps/control-plane"
+    ]
+  }
+});

@@ -1,0 +1,208 @@
+import {
+  JsonRpcRequestSchema,
+  RpcMethodSchemas,
+  type IHarnessDriver,
+  type JsonRpcRequest,
+  type JsonRpcResponse,
+  type RpcMethodName
+} from "@tracking-harness/protocol";
+import type { HarnessEngine } from "@tracking-harness/harness-core";
+
+export interface RpcDispatcherDeps {
+  engine: HarnessEngine;
+  driver: IHarnessDriver;
+  onRoutineChanged?: () => Promise<void> | void;
+}
+
+export async function dispatchJsonRpc(
+  rawBody: unknown,
+  deps: RpcDispatcherDeps
+): Promise<JsonRpcResponse> {
+  const parsedReq = JsonRpcRequestSchema.safeParse(rawBody);
+  if (!parsedReq.success) {
+    return {
+      jsonrpc: "2.0",
+      id: null,
+      error: {
+        code: -32600,
+        message: "Invalid JSON-RPC 2.0 Request",
+        data: parsedReq.error.flatten()
+      }
+    };
+  }
+
+  const req: JsonRpcRequest = parsedReq.data;
+  const method = req.method as RpcMethodName;
+  const methodSchema = RpcMethodSchemas[method];
+  if (!methodSchema) {
+    return {
+      jsonrpc: "2.0",
+      id: req.id,
+      error: { code: -32601, message: `Method not found: ${req.method}` }
+    };
+  }
+
+  const parsedParams = methodSchema.params.safeParse(req.params);
+  if (!parsedParams.success) {
+    return {
+      jsonrpc: "2.0",
+      id: req.id,
+      error: {
+        code: -32602,
+        message: `Invalid params for ${req.method}`,
+        data: parsedParams.error.flatten()
+      }
+    };
+  }
+
+  try {
+    const result = await executeRpcMethod(method, parsedParams.data, deps);
+    return {
+      jsonrpc: "2.0",
+      id: req.id,
+      result
+    };
+  } catch (err) {
+    return {
+      jsonrpc: "2.0",
+      id: req.id,
+      error: {
+        code: -32000,
+        message: err instanceof Error ? err.message : String(err)
+      }
+    };
+  }
+}
+
+async function executeRpcMethod(
+  method: RpcMethodName,
+  params: unknown,
+  deps: RpcDispatcherDeps
+): Promise<unknown> {
+  const { engine, driver } = deps;
+
+  switch (method) {
+    case "session.create":
+      return engine.createSession(params as Parameters<HarnessEngine["createSession"]>[0]);
+    case "session.list":
+      return engine.listSessions();
+    case "session.get": {
+      const p = params as { sessionId: string; afterSeq?: number };
+      return engine.getSessionDetail(p.sessionId, p.afterSeq ?? 0);
+    }
+    case "session.send":
+      return engine.sendMessage(params as Parameters<HarnessEngine["sendMessage"]>[0]);
+    case "session.steer": {
+      const p = params as { sessionId: string; content: string };
+      return engine.steerTurn(p.sessionId, p.content);
+    }
+    case "session.abort": {
+      const p = params as { sessionId: string };
+      return engine.abortRun(p.sessionId);
+    }
+    case "session.resumeApproval":
+      return engine.resumeApproval(params as Parameters<HarnessEngine["resumeApproval"]>[0]);
+    case "session.resumeClarification":
+      return engine.resumeClarification(
+        params as Parameters<HarnessEngine["resumeClarification"]>[0]
+      );
+    case "session.resumeTakeover":
+      return engine.resumeTakeover(params as Parameters<HarnessEngine["resumeTakeover"]>[0]);
+    case "session.sideChat":
+      return engine.runSideChat(params as Parameters<HarnessEngine["runSideChat"]>[0]);
+    case "session.submitDiffComments": {
+      const p = params as {
+        sessionId: string;
+        comments: Parameters<HarnessEngine["submitDiffComments"]>[1];
+      };
+      return engine.submitDiffComments(p.sessionId, p.comments);
+    }
+    case "session.updateMode":
+      return engine.updateSessionMode(params as Parameters<HarnessEngine["updateSessionMode"]>[0]);
+
+    case "workspace.mount": {
+      const p = params as { sessionId: string; rootPath: string };
+      return engine.mountWorkspace(p.sessionId, p.rootPath);
+    }
+    case "workspace.tree": {
+      const p = params as { rootPath?: string; maxDepth?: number };
+      return driver.fs.tree(p.rootPath ?? "/", p.maxDepth ?? 3);
+    }
+    case "workspace.readFile": {
+      const p = params as { path: string; offset?: number; limit?: number };
+      const content = await driver.fs.read(p.path, p.offset, p.limit);
+      return { path: p.path, content };
+    }
+    case "workspace.env": {
+      const p = (params as { sessionId?: string } | undefined) ?? {};
+      if (p.sessionId) {
+        const s = await driver.persistence.sessions.get(p.sessionId);
+        if (s) return driver.env.getEnvironmentInfo(s.workspaceRoot);
+      }
+      return driver.env.getEnvironmentInfo(driver.fs.getRootPath());
+    }
+
+    case "mcp.list": {
+      const settings = await engine.getSettings();
+      return settings.mcpServers;
+    }
+    case "mcp.toggle": {
+      const p = params as { id: string; enabled: boolean };
+      const settings = await engine.getSettings();
+      let found: (typeof settings.mcpServers)[number] | undefined;
+      const next = settings.mcpServers.map((s) => {
+        if (s.id === p.id) {
+          found = { ...s, enabled: p.enabled };
+          return found;
+        }
+        return s;
+      });
+      if (!found) throw new Error(`MCP server not found: ${p.id}`);
+      await engine.updateSettings({ mcpServers: next });
+      return found;
+    }
+
+    case "skills.list":
+      return driver.env.listSkills(driver.fs.getRootPath());
+    case "memories.list":
+      return driver.env.listMemoryFiles(driver.fs.getRootPath());
+
+    case "routine.list":
+      return driver.persistence.routines.list();
+    case "routine.upsert": {
+      const saved = await driver.persistence.routines.upsert(
+        params as Parameters<typeof driver.persistence.routines.upsert>[0]
+      );
+      await deps.onRoutineChanged?.();
+      return saved;
+    }
+    case "routine.delete": {
+      const p = params as { id: string };
+      const deleted = await driver.persistence.routines.delete(p.id);
+      await deps.onRoutineChanged?.();
+      return { deleted };
+    }
+    case "routine.trigger": {
+      const p = params as { id: string; trigger: "cron" | "webhook" | "manual" };
+      const routine = await driver.persistence.routines.get(p.id);
+      if (!routine) throw new Error(`Routine not found: ${p.id}`);
+      return engine.triggerRoutine(routine, p.trigger);
+    }
+
+    case "settings.get":
+      return engine.getSettings();
+    case "settings.update":
+      return engine.updateSettings(params as Parameters<HarnessEngine["updateSettings"]>[0]);
+    case "provider.fetchModels":
+      return engine.fetchProviderModels(
+        params as Parameters<HarnessEngine["fetchProviderModels"]>[0]
+      );
+
+    case "preset.list":
+      return driver.persistence.settings.listPresets();
+    case "preset.save":
+      return driver.persistence.settings.savePreset(
+        params as Parameters<typeof driver.persistence.settings.savePreset>[0]
+      );
+  }
+}

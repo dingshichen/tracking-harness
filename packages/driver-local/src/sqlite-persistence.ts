@@ -1,0 +1,362 @@
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
+import Database from "better-sqlite3";
+import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
+import type {
+  EnvironmentPreset,
+  HarnessEvent,
+  HarnessEventEnvelope,
+  HarnessSettings,
+  IEventLogStore,
+  IKeyValueStore,
+  IPersistenceDriver,
+  IRoutineRepository,
+  ISessionRepository,
+  ISettingsRepository,
+  RoutineDefinition,
+  SessionStatus,
+  SessionSummary,
+  StoreEntryRecord
+} from "@tracking-harness/protocol";
+
+export class SqlitePersistenceDriver implements IPersistenceDriver {
+  readonly db: Database.Database;
+  readonly checkpointer: SqliteSaver;
+  readonly kvStore: IKeyValueStore;
+  readonly sessions: ISessionRepository;
+  readonly events: IEventLogStore;
+  readonly routines: IRoutineRepository;
+  readonly settings: ISettingsRepository;
+  private readonly emitter = new EventEmitter();
+
+  constructor(dbPath: string) {
+    if (dbPath !== ":memory:") {
+      fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+    }
+    this.db = new Database(dbPath);
+    this.db.pragma("journal_mode = WAL");
+    this.checkpointer = new SqliteSaver(this.db);
+    this.initSchema();
+
+    this.kvStore = {
+      get: async (namespace, key) => {
+        const nsStr = JSON.stringify(namespace);
+        const row = this.db
+          .prepare(
+            "SELECT namespace, key, value_json, created_at, updated_at FROM kv_store WHERE namespace = ? AND key = ?"
+          )
+          .get(nsStr, key) as
+          | { namespace: string; key: string; value_json: string; created_at: string; updated_at: string }
+          | undefined;
+        if (!row) return null;
+        return {
+          namespace: JSON.parse(row.namespace) as string[],
+          key: row.key,
+          value: JSON.parse(row.value_json) as Record<string, unknown>,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at
+        };
+      },
+      put: async (namespace, key, value) => {
+        const now = new Date().toISOString();
+        this.db
+          .prepare(
+            `INSERT INTO kv_store (namespace, key, value_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(namespace, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+          )
+          .run(JSON.stringify(namespace), key, JSON.stringify(value), now, now);
+      },
+      delete: async (namespace, key) => {
+        this.db
+          .prepare("DELETE FROM kv_store WHERE namespace = ? AND key = ?")
+          .run(JSON.stringify(namespace), key);
+      },
+      list: async (namespacePrefix, limit = 100, offset = 0) => {
+        const rows = this.db
+          .prepare(
+            "SELECT namespace, key, value_json, created_at, updated_at FROM kv_store ORDER BY updated_at DESC LIMIT ? OFFSET ?"
+          )
+          .all(limit * 4, offset) as Array<{
+          namespace: string;
+          key: string;
+          value_json: string;
+          created_at: string;
+          updated_at: string;
+        }>;
+        const result: StoreEntryRecord[] = [];
+        for (const r of rows) {
+          const ns = JSON.parse(r.namespace) as string[];
+          const matchesPrefix = namespacePrefix.every((seg, idx) => ns[idx] === seg);
+          if (!matchesPrefix) continue;
+          result.push({
+            namespace: ns,
+            key: r.key,
+            value: JSON.parse(r.value_json) as Record<string, unknown>,
+            createdAt: r.created_at,
+            updatedAt: r.updated_at
+          });
+          if (result.length >= limit) break;
+        }
+        return result;
+      }
+    };
+
+    this.sessions = {
+      create: async (session) => {
+        this.db
+          .prepare(
+            `INSERT INTO sessions (id, title, status, workbench_mode, permission_mode, workspace_root, model_id, last_seq, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            session.id,
+            session.title,
+            session.status,
+            session.workbenchMode,
+            session.permissionMode,
+            session.workspaceRoot,
+            session.modelId ?? null,
+            session.lastSeq,
+            session.createdAt,
+            session.updatedAt
+          );
+        return session;
+      },
+      get: async (sessionId) => {
+        const row = this.db
+          .prepare("SELECT * FROM sessions WHERE id = ?")
+          .get(sessionId) as SessionRow | undefined;
+        return row ? rowToSession(row) : null;
+      },
+      list: async () => {
+        const rows = this.db
+          .prepare("SELECT * FROM sessions ORDER BY updated_at DESC")
+          .all() as SessionRow[];
+        return rows.map(rowToSession);
+      },
+      update: async (sessionId, patch) => {
+        const existing = await this.sessions.get(sessionId);
+        if (!existing) throw new Error(`Session not found: ${sessionId}`);
+        const merged: SessionSummary = { ...existing, ...patch };
+        this.db
+          .prepare(
+            `UPDATE sessions
+             SET title = ?, status = ?, workbench_mode = ?, permission_mode = ?, workspace_root = ?, model_id = ?, last_seq = ?, updated_at = ?
+             WHERE id = ?`
+          )
+          .run(
+            merged.title,
+            merged.status,
+            merged.workbenchMode,
+            merged.permissionMode,
+            merged.workspaceRoot,
+            merged.modelId ?? null,
+            merged.lastSeq,
+            merged.updatedAt,
+            sessionId
+          );
+        return merged;
+      },
+      setStatus: async (sessionId, status: SessionStatus) => {
+        return this.sessions.update(sessionId, {
+          status,
+          updatedAt: new Date().toISOString()
+        });
+      }
+    };
+
+    const appendStmt = this.db.prepare(
+      `INSERT INTO event_log (session_id, seq, run_id, timestamp, event_json)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+    const maxSeqStmt = this.db.prepare(
+      "SELECT COALESCE(MAX(seq), 0) as max_seq FROM event_log WHERE session_id = ?"
+    );
+
+    const appendTx = this.db.transaction(
+      (sessionId: string, runId: string, event: HarnessEvent): HarnessEventEnvelope => {
+        const row = maxSeqStmt.get(sessionId) as { max_seq: number };
+        const seq = row.max_seq + 1;
+        const timestamp = new Date().toISOString();
+        appendStmt.run(sessionId, seq, runId, timestamp, JSON.stringify(event));
+        return { seq, sessionId, runId, timestamp, event };
+      }
+    );
+
+    this.events = {
+      append: async (sessionId, runId, event) => {
+        const envelope = appendTx(sessionId, runId, event);
+        this.emitter.emit(`session:${sessionId}`, envelope);
+        return envelope;
+      },
+      readAfter: async (sessionId, afterSeq = 0) => {
+        const rows = this.db
+          .prepare(
+            "SELECT session_id, seq, run_id, timestamp, event_json FROM event_log WHERE session_id = ? AND seq > ? ORDER BY seq ASC"
+          )
+          .all(sessionId, afterSeq) as Array<{
+          session_id: string;
+          seq: number;
+          run_id: string;
+          timestamp: string;
+          event_json: string;
+        }>;
+        return rows.map((r) => ({
+          seq: r.seq,
+          sessionId: r.session_id,
+          runId: r.run_id,
+          timestamp: r.timestamp,
+          event: JSON.parse(r.event_json) as HarnessEvent
+        }));
+      },
+      subscribe: (sessionId, listener) => {
+        const channel = `session:${sessionId}`;
+        this.emitter.on(channel, listener);
+        return () => {
+          this.emitter.off(channel, listener);
+        };
+      }
+    };
+
+    this.routines = {
+      list: async () => {
+        const rows = this.db
+          .prepare("SELECT data_json FROM routines ORDER BY rowid DESC")
+          .all() as Array<{ data_json: string }>;
+        return rows.map((r) => JSON.parse(r.data_json) as RoutineDefinition);
+      },
+      get: async (id) => {
+        const row = this.db
+          .prepare("SELECT data_json FROM routines WHERE id = ?")
+          .get(id) as { data_json: string } | undefined;
+        return row ? (JSON.parse(row.data_json) as RoutineDefinition) : null;
+      },
+      upsert: async (routine) => {
+        this.db
+          .prepare(
+            `INSERT INTO routines (id, data_json) VALUES (?, ?)
+             ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json`
+          )
+          .run(routine.id, JSON.stringify(routine));
+        return routine;
+      },
+      delete: async (id) => {
+        const info = this.db.prepare("DELETE FROM routines WHERE id = ?").run(id);
+        return info.changes > 0;
+      }
+    };
+
+    this.settings = {
+      get: async () => {
+        const row = this.db
+          .prepare("SELECT data_json FROM settings WHERE key = 'global'")
+          .get() as { data_json: string } | undefined;
+        return row ? (JSON.parse(row.data_json) as HarnessSettings) : null;
+      },
+      save: async (settings) => {
+        this.db
+          .prepare(
+            `INSERT INTO settings (key, data_json) VALUES ('global', ?)
+             ON CONFLICT(key) DO UPDATE SET data_json = excluded.data_json`
+          )
+          .run(JSON.stringify(settings));
+        return settings;
+      },
+      listPresets: async () => {
+        const rows = this.db
+          .prepare("SELECT data_json FROM presets ORDER BY rowid DESC")
+          .all() as Array<{ data_json: string }>;
+        return rows.map((r) => JSON.parse(r.data_json) as EnvironmentPreset);
+      },
+      savePreset: async (preset) => {
+        this.db
+          .prepare(
+            `INSERT INTO presets (id, data_json) VALUES (?, ?)
+             ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json`
+          )
+          .run(preset.id, JSON.stringify(preset));
+        return preset;
+      }
+    };
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS kv_store (
+        namespace TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (namespace, key)
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL,
+        workbench_mode TEXT NOT NULL,
+        permission_mode TEXT NOT NULL,
+        workspace_root TEXT NOT NULL,
+        model_id TEXT,
+        last_seq INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS event_log (
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        run_id TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        event_json TEXT NOT NULL,
+        PRIMARY KEY (session_id, seq)
+      );
+      CREATE INDEX IF NOT EXISTS idx_event_log_session ON event_log (session_id, seq);
+      CREATE TABLE IF NOT EXISTS routines (
+        id TEXT PRIMARY KEY,
+        data_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        data_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS presets (
+        id TEXT PRIMARY KEY,
+        data_json TEXT NOT NULL
+      );
+    `);
+  }
+
+  async close(): Promise<void> {
+    this.db.close();
+  }
+}
+
+interface SessionRow {
+  id: string;
+  title: string;
+  status: SessionStatus;
+  workbench_mode: "cowork" | "code";
+  permission_mode: "ask" | "plan" | "code" | "auto";
+  workspace_root: string;
+  model_id: string | null;
+  last_seq: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function rowToSession(row: SessionRow): SessionSummary {
+  return {
+    id: row.id,
+    title: row.title,
+    status: row.status,
+    workbenchMode: row.workbench_mode,
+    permissionMode: row.permission_mode,
+    workspaceRoot: row.workspace_root,
+    modelId: row.model_id ?? undefined,
+    lastSeq: row.last_seq,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}

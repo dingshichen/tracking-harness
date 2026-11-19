@@ -1,0 +1,30 @@
+{
+  "name": "@tracking-harness/driver-local",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@langchain/langgraph-checkpoint-sqlite": "^1.1.0",
+    "@tracking-harness/protocol": "workspace:*",
+    "better-sqlite3": "^13.2.0",
+    "fast-glob": "^3.3.3",
+    "playwright": "^1.56.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.15.0"
+  }
+}

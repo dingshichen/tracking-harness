@@ -1,0 +1,1230 @@
+import { create } from "zustand";
+import {
+  getEnabledModels,
+  type ArtifactRecord,
+  type AttachmentRef,
+  type ClarifyingQuestion,
+  type ContextSnapshot,
+  type DiscoveredModel,
+  type EnvironmentInfo,
+  type EnvironmentPreset,
+  type FileDiffRecord,
+  type HarnessEventEnvelope,
+  type HarnessSettings,
+  type InlineDiffComment,
+  type LlmProviderId,
+  type MemoryFileSummary,
+  type ModelConfig,
+  type PermissionMode,
+  type ProviderConfig,
+  type ReasoningEffort,
+  type RoutineDefinition,
+  type SessionDetail,
+  type SessionStatus,
+  type SessionSummary,
+  type SkillSummary,
+  type TodoItem,
+  type ViewDensity,
+  type WorkbenchMode,
+  type WorkspaceTreeNode
+} from "@tracking-harness/protocol";
+import { HarnessRpcClient } from "../client/harness-client.js";
+
+export interface UiToolCallRecord {
+  toolCallId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  category: string;
+  result?: string;
+  durationMs?: number;
+  isError?: boolean;
+  status: "running" | "complete";
+}
+
+export interface UiChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  reasoning?: string;
+  attachments?: AttachmentRef[];
+  toolCalls: UiToolCallRecord[];
+  diffs: FileDiffRecord[];
+  createdAt: string;
+  isStreaming?: boolean;
+}
+
+export type PendingInterruptState =
+  | {
+      kind: "clarification";
+      interruptId: string;
+      title: string;
+      description?: string;
+      questions: ClarifyingQuestion[];
+    }
+  | {
+      kind: "approval";
+      interruptId: string;
+      toolName: string;
+      args: Record<string, unknown>;
+      description: string;
+    }
+  | {
+      kind: "takeover";
+      interruptId: string;
+      reason: "captcha" | "login" | "mfa" | "manual";
+      url: string;
+      vncUrl?: string;
+      message: string;
+      screenshotBase64?: string;
+    };
+
+export interface SideChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+}
+
+export type AuxPanelKind = "terminal" | "diff" | "browser" | "files";
+
+export interface HarnessUiState {
+  client: HarnessRpcClient;
+  theme: "light" | "dark";
+  connected: boolean;
+  connectionError: string | null;
+
+  // Navigation & Workbench layout
+  leftSidebarOpen: boolean;
+  rightInspectorOpen: boolean;
+  workbenchMode: WorkbenchMode;
+  viewDensity: ViewDensity;
+  openPanels: AuxPanelKind[];
+  activeArtifactId: string | null;
+  activeDiffId: string | null;
+
+  // Modals & Drawers
+  sideChatOpen: boolean;
+  sideChatMessages: SideChatMessage[];
+  sideChatLoading: boolean;
+  searchModalOpen: boolean;
+  customizeModalOpen: boolean;
+  routinesModalOpen: boolean;
+  settingsModalOpen: boolean;
+
+  // History Navigation (< >)
+  navHistory: string[];
+  navCursor: number;
+
+  // Data
+  sessions: SessionSummary[];
+  activeSessionId: string | null;
+  activeSessionStatus: SessionStatus;
+  messages: UiChatMessage[];
+  pendingAttachments: AttachmentRef[];
+  todos: TodoItem[];
+  diffs: FileDiffRecord[];
+  artifacts: ArtifactRecord[];
+  contextSnapshot: ContextSnapshot | null;
+  environment: EnvironmentInfo | null;
+  settings: HarnessSettings | null;
+  skills: SkillSummary[];
+  memories: MemoryFileSummary[];
+  presets: EnvironmentPreset[];
+  routines: RoutineDefinition[];
+  workspaceTree: WorkspaceTreeNode[];
+  pendingInterrupt: PendingInterruptState | null;
+  inlineComments: InlineDiffComment[];
+  lastSeenSeq: number;
+
+  // Actions
+  init: (serverUrl: string) => Promise<void>;
+  setServerUrl: (url: string) => Promise<void>;
+  toggleTheme: () => void;
+  toggleLeftSidebar: () => void;
+  toggleRightInspector: () => void;
+  setWorkbenchMode: (mode: WorkbenchMode) => Promise<void>;
+  setPermissionMode: (mode: PermissionMode) => Promise<void>;
+  setActiveModel: (modelId: string) => Promise<void>;
+  cycleViewDensity: () => void;
+  setViewDensity: (density: ViewDensity) => void;
+  togglePanel: (panel: AuxPanelKind) => void;
+  openArtifact: (artifactId: string | null) => void;
+  openDiff: (diffId: string | null) => void;
+
+  setModalOpen: (
+    modal: "sideChat" | "search" | "customize" | "routines" | "settings",
+    open: boolean
+  ) => void;
+
+  createNewSession: () => Promise<void>;
+  selectSession: (sessionId: string, pushHistory?: boolean) => Promise<void>;
+  navigateBack: () => Promise<void>;
+  navigateForward: () => Promise<void>;
+
+  addPendingAttachment: (att: AttachmentRef) => void;
+  removePendingAttachment: (id: string) => void;
+  sendMessage: (content: string) => Promise<void>;
+  steerRun: (content: string) => Promise<void>;
+  abortRun: () => Promise<void>;
+
+  submitClarification: (answers: Record<string, string | string[]>) => Promise<void>;
+  submitApproval: (decision: "approve" | "edit" | "reject") => Promise<void>;
+  submitTakeover: (resolution: "resumed" | "aborted") => Promise<void>;
+
+  sendSideChat: (prompt: string) => Promise<void>;
+  addInlineComment: (comment: InlineDiffComment) => void;
+  removeInlineComment: (idx: number) => void;
+  submitInlineComments: () => Promise<void>;
+
+  mountFolder: (rootPath: string) => Promise<void>;
+  toggleMcpServer: (id: string, enabled: boolean) => Promise<void>;
+  savePreset: (name: string) => Promise<void>;
+  upsertRoutine: (routine: RoutineDefinition) => Promise<void>;
+  deleteRoutine: (id: string) => Promise<void>;
+  triggerRoutine: (id: string) => Promise<void>;
+  updateSettings: (patch: Partial<HarnessSettings>) => Promise<void>;
+  upsertProvider: (provider: ProviderConfig) => Promise<void>;
+  deleteProvider: (providerId: string) => Promise<void>;
+  toggleProviderEnabled: (providerId: string, enabled: boolean) => Promise<void>;
+  fetchProviderModels: (input: {
+    providerId?: string;
+    type?: LlmProviderId;
+    baseUrl?: string;
+    apiKey?: string;
+    apiKeyEnv?: string;
+  }) => Promise<DiscoveredModel[]>;
+  fetchAndSyncProviderModels: (providerId: string) => Promise<number>;
+  addCustomModel: (
+    providerId: string,
+    input: {
+      model: string;
+      label?: string;
+      reasoningEffort?: ReasoningEffort;
+      enabled?: boolean;
+    }
+  ) => Promise<void>;
+  toggleModelEnabled: (modelId: string, enabled: boolean) => Promise<void>;
+  updateModelConfig: (
+    modelId: string,
+    patch: Partial<Pick<ModelConfig, "label" | "reasoningEffort" | "contextWindowTokens" | "maxOutputTokens" | "temperature">>
+  ) => Promise<void>;
+  deleteModel: (modelId: string) => Promise<void>;
+  refreshWorkspaceTree: () => Promise<void>;
+  applyEventEnvelope: (env: HarnessEventEnvelope) => void;
+}
+
+let activeUnsub: (() => void) | null = null;
+
+function buildMessagesFromEvents(events: HarnessEventEnvelope[]): {
+  messages: UiChatMessage[];
+  pendingInterrupt: PendingInterruptState | null;
+  lastSeq: number;
+} {
+  const messages: UiChatMessage[] = [];
+  let pendingInterrupt: PendingInterruptState | null = null;
+  let lastSeq = 0;
+
+  const ensureAssistantMsg = (messageId: string, ts: string): UiChatMessage => {
+    let found = messages.find((m) => m.id === messageId);
+    if (!found) {
+      found = {
+        id: messageId,
+        role: "assistant",
+        text: "",
+        toolCalls: [],
+        diffs: [],
+        createdAt: ts,
+        isStreaming: true
+      };
+      messages.push(found);
+    }
+    return found;
+  };
+
+  const ensureLatestAssistant = (ts: string): UiChatMessage => {
+    const last = messages[messages.length - 1];
+    if (last && last.role === "assistant") return last;
+    const msg: UiChatMessage = {
+      id: `ast_implicit_${ts}`,
+      role: "assistant",
+      text: "",
+      toolCalls: [],
+      diffs: [],
+      createdAt: ts,
+      isStreaming: true
+    };
+    messages.push(msg);
+    return msg;
+  };
+
+  for (const env of events) {
+    lastSeq = Math.max(lastSeq, env.seq);
+    const ev = env.event;
+
+    switch (ev.type) {
+      case "message.user":
+        messages.push({
+          id: ev.messageId,
+          role: "user",
+          text: ev.content,
+          attachments: ev.attachments,
+          toolCalls: [],
+          diffs: [],
+          createdAt: env.timestamp
+        });
+        break;
+      case "reasoning.delta": {
+        const msg = ensureAssistantMsg(ev.messageId, env.timestamp);
+        msg.reasoning = (msg.reasoning ?? "") + ev.delta;
+        break;
+      }
+      case "token.delta": {
+        const msg = ensureAssistantMsg(ev.messageId, env.timestamp);
+        msg.text += ev.delta;
+        break;
+      }
+      case "message.completed": {
+        const msg = ensureAssistantMsg(ev.messageId, env.timestamp);
+        msg.text = ev.content;
+        if (ev.reasoning) msg.reasoning = ev.reasoning;
+        msg.isStreaming = false;
+        break;
+      }
+      case "tool.started": {
+        const msg = ensureLatestAssistant(env.timestamp);
+        if (!msg.toolCalls.some((t) => t.toolCallId === ev.toolCallId)) {
+          msg.toolCalls.push({
+            toolCallId: ev.toolCallId,
+            toolName: ev.toolName,
+            args: ev.args,
+            category: ev.category,
+            status: "running"
+          });
+        }
+        break;
+      }
+      case "tool.completed": {
+        for (let i = messages.length - 1; i >= 0; i--) {
+          const tc = messages[i]!.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
+          if (tc) {
+            tc.result = ev.result;
+            tc.durationMs = ev.durationMs;
+            tc.isError = ev.isError;
+            tc.status = "complete";
+            break;
+          }
+        }
+        break;
+      }
+      case "diff.recorded": {
+        const msg = ensureLatestAssistant(env.timestamp);
+        msg.diffs.push(ev.diff);
+        break;
+      }
+      case "clarification.requested":
+        pendingInterrupt = {
+          kind: "clarification",
+          interruptId: ev.interruptId,
+          title: ev.title,
+          description: ev.description,
+          questions: ev.questions
+        };
+        break;
+      case "approval.requested":
+        pendingInterrupt = {
+          kind: "approval",
+          interruptId: ev.interruptId,
+          toolName: ev.toolName,
+          args: ev.args,
+          description: ev.description
+        };
+        break;
+      case "takeover.requested":
+        pendingInterrupt = {
+          kind: "takeover",
+          interruptId: ev.interruptId,
+          reason: ev.reason,
+          url: ev.url,
+          vncUrl: ev.vncUrl,
+          message: ev.message,
+          screenshotBase64: ev.screenshotBase64
+        };
+        break;
+      case "takeover.resolved":
+        pendingInterrupt = null;
+        break;
+      case "session.status":
+        if (ev.status === "idle" || ev.status === "running") {
+          if (ev.status === "idle") pendingInterrupt = null;
+        }
+        break;
+    }
+  }
+
+  return { messages, pendingInterrupt, lastSeq };
+}
+
+function pickNextActiveModelId(
+  settings: HarnessSettings,
+  preferredId?: string
+): string {
+  const enabled = getEnabledModels(settings);
+  if (preferredId && enabled.some((m) => m.id === preferredId)) {
+    return preferredId;
+  }
+  if (settings.activeModelId && enabled.some((m) => m.id === settings.activeModelId)) {
+    return settings.activeModelId;
+  }
+  return enabled[0]?.id ?? "";
+}
+
+export const useHarnessStore = create<HarnessUiState>((set, get) => ({
+  client: new HarnessRpcClient("http://127.0.0.1:4310"),
+  theme: "light",
+  connected: false,
+  connectionError: null,
+
+  leftSidebarOpen: true,
+  rightInspectorOpen: true,
+  workbenchMode: "cowork",
+  viewDensity: "normal",
+  openPanels: [],
+  activeArtifactId: null,
+  activeDiffId: null,
+
+  sideChatOpen: false,
+  sideChatMessages: [],
+  sideChatLoading: false,
+  searchModalOpen: false,
+  customizeModalOpen: false,
+  routinesModalOpen: false,
+  settingsModalOpen: false,
+
+  navHistory: [],
+  navCursor: -1,
+
+  sessions: [],
+  activeSessionId: null,
+  activeSessionStatus: "idle",
+  messages: [],
+  pendingAttachments: [],
+  todos: [],
+  diffs: [],
+  artifacts: [],
+  contextSnapshot: null,
+  environment: null,
+  settings: null,
+  skills: [],
+  memories: [],
+  presets: [],
+  routines: [],
+  workspaceTree: [],
+  pendingInterrupt: null,
+  inlineComments: [],
+  lastSeenSeq: 0,
+
+  init: async (serverUrl: string) => {
+    const client = new HarnessRpcClient(serverUrl);
+    set({ client, connectionError: null });
+    try {
+      const [sessions, settings, skills, memories, presets, routines, tree, env] =
+        await Promise.all([
+          client.call("session.list"),
+          client.call("settings.get"),
+          client.call("skills.list"),
+          client.call("memories.list"),
+          client.call("preset.list"),
+          client.call("routine.list"),
+          client.call("workspace.tree", { maxDepth: 3 }),
+          client.call("workspace.env")
+        ]);
+
+      set({
+        connected: true,
+        sessions,
+        settings,
+        skills,
+        memories,
+        presets,
+        routines,
+        workspaceTree: tree,
+        environment: env
+      });
+
+      if (sessions.length > 0) {
+        await get().selectSession(sessions[0]!.id, true);
+      } else {
+        await get().createNewSession();
+      }
+    } catch (err) {
+      set({
+        connected: false,
+        connectionError: err instanceof Error ? err.message : String(err)
+      });
+    }
+  },
+
+  setServerUrl: async (url: string) => {
+    await get().init(url);
+  },
+
+  toggleTheme: () => {
+    set((s) => {
+      const next = s.theme === "light" ? "dark" : "light";
+      if (typeof document !== "undefined") {
+        document.documentElement.classList.toggle("dark", next === "dark");
+      }
+      return { theme: next };
+    });
+  },
+
+  toggleLeftSidebar: () => set((s) => ({ leftSidebarOpen: !s.leftSidebarOpen })),
+  toggleRightInspector: () => set((s) => ({ rightInspectorOpen: !s.rightInspectorOpen })),
+
+  setWorkbenchMode: async (mode: WorkbenchMode) => {
+    const { activeSessionId, client } = get();
+    set((s) => ({
+      workbenchMode: mode,
+      openPanels:
+        mode === "code" && s.openPanels.length === 0 ? ["files", "terminal"] : s.openPanels
+    }));
+    if (activeSessionId) {
+      const updated = await client.call("session.updateMode", {
+        sessionId: activeSessionId,
+        workbenchMode: mode
+      });
+      set((s) => ({
+        sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item))
+      }));
+    }
+  },
+
+  setPermissionMode: async (mode: PermissionMode) => {
+    const { activeSessionId, client } = get();
+    if (!activeSessionId) return;
+    const updated = await client.call("session.updateMode", {
+      sessionId: activeSessionId,
+      permissionMode: mode
+    });
+    set((s) => ({
+      sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item))
+    }));
+  },
+
+  setActiveModel: async (modelId: string) => {
+    const { activeSessionId, client } = get();
+    await get().updateSettings({ activeModelId: modelId });
+    if (activeSessionId) {
+      const updated = await client.call("session.updateMode", {
+        sessionId: activeSessionId,
+        modelId
+      });
+      set((s) => ({
+        sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item))
+      }));
+    }
+  },
+
+  cycleViewDensity: () =>
+    set((s) => ({
+      viewDensity:
+        s.viewDensity === "summary"
+          ? "normal"
+          : s.viewDensity === "normal"
+            ? "verbose"
+            : "summary"
+    })),
+
+  setViewDensity: (density: ViewDensity) => set({ viewDensity: density }),
+
+  togglePanel: (panel: AuxPanelKind) =>
+    set((s) => {
+      const exists = s.openPanels.includes(panel);
+      return {
+        openPanels: exists
+          ? s.openPanels.filter((p) => p !== panel)
+          : [...s.openPanels, panel]
+      };
+    }),
+
+  openArtifact: (artifactId: string | null) => set({ activeArtifactId: artifactId }),
+  openDiff: (diffId: string | null) =>
+    set((s) => ({
+      activeDiffId: diffId,
+      openPanels:
+        diffId && !s.openPanels.includes("diff") ? [...s.openPanels, "diff"] : s.openPanels
+    })),
+
+  setModalOpen: (modal, open) => {
+    switch (modal) {
+      case "sideChat":
+        set({ sideChatOpen: open });
+        break;
+      case "search":
+        set({ searchModalOpen: open });
+        break;
+      case "customize":
+        set({ customizeModalOpen: open });
+        break;
+      case "routines":
+        set({ routinesModalOpen: open });
+        break;
+      case "settings":
+        set({ settingsModalOpen: open });
+        break;
+    }
+  },
+
+  createNewSession: async () => {
+    const { client, workbenchMode, settings } = get();
+    const enabled = getEnabledModels(settings);
+    const preferred =
+      settings?.activeModelId && enabled.some((m) => m.id === settings.activeModelId)
+        ? settings.activeModelId
+        : enabled[0]?.id;
+    const created = await client.call("session.create", {
+      workbenchMode,
+      modelId: preferred || undefined
+    });
+    set((s) => ({ sessions: [created, ...s.sessions] }));
+    await get().selectSession(created.id, true);
+  },
+
+  selectSession: async (sessionId: string, pushHistory = true) => {
+    const { client, navHistory, navCursor } = get();
+    activeUnsub?.();
+    activeUnsub = null;
+
+    const detail: SessionDetail = await client.call("session.get", { sessionId });
+    const built = buildMessagesFromEvents(detail.events);
+
+    let nextHistory = navHistory;
+    let nextCursor = navCursor;
+    if (pushHistory && navHistory[navCursor] !== sessionId) {
+      nextHistory = [...navHistory.slice(0, navCursor + 1), sessionId];
+      nextCursor = nextHistory.length - 1;
+    }
+
+    set({
+      activeSessionId: sessionId,
+      activeSessionStatus: detail.session.status,
+      workbenchMode: detail.session.workbenchMode,
+      messages: built.messages,
+      todos: detail.todos,
+      diffs: detail.diffs,
+      artifacts: detail.artifacts,
+      contextSnapshot: detail.context ?? null,
+      environment: detail.environment ?? get().environment,
+      pendingInterrupt: built.pendingInterrupt,
+      lastSeenSeq: built.lastSeq,
+      activeArtifactId: detail.artifacts[detail.artifacts.length - 1]?.artifactId ?? null,
+      sideChatMessages: [],
+      navHistory: nextHistory,
+      navCursor: nextCursor
+    });
+
+    activeUnsub = client.subscribe(sessionId, built.lastSeq, (env) => {
+      get().applyEventEnvelope(env);
+    });
+  },
+
+  navigateBack: async () => {
+    const { navCursor, navHistory } = get();
+    if (navCursor <= 0) return;
+    const prevId = navHistory[navCursor - 1];
+    if (!prevId) return;
+    set({ navCursor: navCursor - 1 });
+    await get().selectSession(prevId, false);
+  },
+
+  navigateForward: async () => {
+    const { navCursor, navHistory } = get();
+    if (navCursor >= navHistory.length - 1) return;
+    const nextId = navHistory[navCursor + 1];
+    if (!nextId) return;
+    set({ navCursor: navCursor + 1 });
+    await get().selectSession(nextId, false);
+  },
+
+  addPendingAttachment: (att) =>
+    set((s) => ({ pendingAttachments: [...s.pendingAttachments, att] })),
+
+  removePendingAttachment: (id) =>
+    set((s) => ({ pendingAttachments: s.pendingAttachments.filter((a) => a.id !== id) })),
+
+  sendMessage: async (content: string) => {
+    const { client, activeSessionId, pendingAttachments } = get();
+    if (!activeSessionId) return;
+    set({ pendingAttachments: [] });
+    await client.call("session.send", {
+      sessionId: activeSessionId,
+      content,
+      attachments: pendingAttachments
+    });
+    const updatedList = await client.call("session.list");
+    set({ sessions: updatedList });
+  },
+
+  steerRun: async (content: string) => {
+    const { client, activeSessionId } = get();
+    if (!activeSessionId || !content.trim()) return;
+    await client.call("session.steer", { sessionId: activeSessionId, content });
+  },
+
+  abortRun: async () => {
+    const { client, activeSessionId } = get();
+    if (!activeSessionId) return;
+    await client.call("session.abort", { sessionId: activeSessionId });
+  },
+
+  submitClarification: async (answers) => {
+    const { client, activeSessionId, pendingInterrupt } = get();
+    if (!activeSessionId || pendingInterrupt?.kind !== "clarification") return;
+    const interruptId = pendingInterrupt.interruptId;
+    set({ pendingInterrupt: null });
+    await client.call("session.resumeClarification", {
+      sessionId: activeSessionId,
+      interruptId,
+      answers
+    });
+  },
+
+  submitApproval: async (decision) => {
+    const { client, activeSessionId, pendingInterrupt } = get();
+    if (!activeSessionId || pendingInterrupt?.kind !== "approval") return;
+    const interruptId = pendingInterrupt.interruptId;
+    set({ pendingInterrupt: null });
+    await client.call("session.resumeApproval", {
+      sessionId: activeSessionId,
+      interruptId,
+      decision
+    });
+  },
+
+  submitTakeover: async (resolution) => {
+    const { client, activeSessionId, pendingInterrupt } = get();
+    if (!activeSessionId || pendingInterrupt?.kind !== "takeover") return;
+    const interruptId = pendingInterrupt.interruptId;
+    set({ pendingInterrupt: null });
+    await client.call("session.resumeTakeover", {
+      sessionId: activeSessionId,
+      interruptId,
+      resolution
+    });
+  },
+
+  sendSideChat: async (prompt: string) => {
+    const { client, activeSessionId } = get();
+    if (!activeSessionId || !prompt.trim()) return;
+    const sideChatId = `side_${Date.now()}`;
+    set((s) => ({
+      sideChatLoading: true,
+      sideChatMessages: [
+        ...s.sideChatMessages,
+        { id: `u_${sideChatId}`, role: "user", text: prompt },
+        { id: sideChatId, role: "assistant", text: "" }
+      ]
+    }));
+    try {
+      const res = await client.call("session.sideChat", {
+        sessionId: activeSessionId,
+        sideChatId,
+        prompt
+      });
+      set((s) => ({
+        sideChatLoading: false,
+        sideChatMessages: s.sideChatMessages.map((m) =>
+          m.id === sideChatId ? { ...m, text: res.answer } : m
+        )
+      }));
+    } catch (err) {
+      set((s) => ({
+        sideChatLoading: false,
+        sideChatMessages: s.sideChatMessages.map((m) =>
+          m.id === sideChatId
+            ? { ...m, text: `Error: ${err instanceof Error ? err.message : String(err)}` }
+            : m
+        )
+      }));
+    }
+  },
+
+  addInlineComment: (comment) =>
+    set((s) => ({ inlineComments: [...s.inlineComments, comment] })),
+
+  removeInlineComment: (idx) =>
+    set((s) => ({ inlineComments: s.inlineComments.filter((_, i) => i !== idx) })),
+
+  submitInlineComments: async () => {
+    const { client, activeSessionId, inlineComments } = get();
+    if (!activeSessionId || inlineComments.length === 0) return;
+    set({ inlineComments: [] });
+    await client.call("session.submitDiffComments", {
+      sessionId: activeSessionId,
+      comments: inlineComments
+    });
+  },
+
+  mountFolder: async (rootPath: string) => {
+    const { client, activeSessionId } = get();
+    if (!activeSessionId) return;
+    const env = await client.call("workspace.mount", {
+      sessionId: activeSessionId,
+      rootPath
+    });
+    const [tree, skills, memories] = await Promise.all([
+      client.call("workspace.tree", { maxDepth: 3 }),
+      client.call("skills.list"),
+      client.call("memories.list")
+    ]);
+    set({ environment: env, workspaceTree: tree, skills, memories });
+  },
+
+  toggleMcpServer: async (id: string, enabled: boolean) => {
+    const { client } = get();
+    await client.call("mcp.toggle", { id, enabled });
+    const settings = await client.call("settings.get");
+    set({ settings });
+  },
+
+  savePreset: async (name: string) => {
+    const { client, environment, settings } = get();
+    if (!environment) return;
+    const preset: EnvironmentPreset = {
+      id: `preset_${Date.now()}`,
+      name,
+      workspaceRoots: environment.workspaceRoots,
+      connectorIds: (settings?.mcpServers ?? []).filter((s) => s.enabled).map((s) => s.id),
+      permissionMode: settings?.permissionMode ?? "auto",
+      createdAt: new Date().toISOString()
+    };
+    const saved = await client.call("preset.save", preset);
+    set((s) => ({ presets: [saved, ...s.presets] }));
+  },
+
+  upsertRoutine: async (routine: RoutineDefinition) => {
+    const { client } = get();
+    await client.call("routine.upsert", routine);
+    const routines = await client.call("routine.list");
+    set({ routines });
+  },
+
+  deleteRoutine: async (id: string) => {
+    const { client } = get();
+    await client.call("routine.delete", { id });
+    const routines = await client.call("routine.list");
+    set({ routines });
+  },
+
+  triggerRoutine: async (id: string) => {
+    const { client } = get();
+    const res = await client.call("routine.trigger", { id, trigger: "manual" });
+    const sessions = await client.call("session.list");
+    set({ sessions, routinesModalOpen: false });
+    await get().selectSession(res.sessionId, true);
+  },
+
+  updateSettings: async (patch: Partial<HarnessSettings>) => {
+    const { client } = get();
+    const saved = await client.call("settings.update", patch);
+    set({ settings: saved });
+  },
+
+  upsertProvider: async (provider: ProviderConfig) => {
+    const settings = get().settings;
+    if (!settings) return;
+    const providers = settings.providers ?? [];
+    const exists = providers.some((p) => p.id === provider.id);
+    const nextProviders = exists
+      ? providers.map((p) => (p.id === provider.id ? provider : p))
+      : [...providers, provider];
+    const nextModels = (settings.models ?? []).map((m) =>
+      m.providerId === provider.id ? { ...m, provider: provider.type } : m
+    );
+    const activeModelId = pickNextActiveModelId({
+      ...settings,
+      providers: nextProviders,
+      models: nextModels
+    });
+    await get().updateSettings({
+      providers: nextProviders,
+      models: nextModels,
+      activeModelId
+    });
+  },
+
+  deleteProvider: async (providerId: string) => {
+    const settings = get().settings;
+    if (!settings) return;
+    const nextProviders = (settings.providers ?? []).filter((p) => p.id !== providerId);
+    const nextModels = (settings.models ?? []).filter((m) => m.providerId !== providerId);
+    const activeModelId = pickNextActiveModelId({
+      ...settings,
+      providers: nextProviders,
+      models: nextModels
+    });
+    await get().updateSettings({
+      providers: nextProviders,
+      models: nextModels,
+      activeModelId
+    });
+  },
+
+  toggleProviderEnabled: async (providerId: string, enabled: boolean) => {
+    const settings = get().settings;
+    if (!settings) return;
+    const nextProviders = (settings.providers ?? []).map((p) =>
+      p.id === providerId ? { ...p, enabled } : p
+    );
+    const activeModelId = pickNextActiveModelId({
+      ...settings,
+      providers: nextProviders
+    });
+    await get().updateSettings({
+      providers: nextProviders,
+      activeModelId
+    });
+  },
+
+  fetchProviderModels: async (input) => {
+    const { client } = get();
+    const res = await client.call("provider.fetchModels", input);
+    return res.models;
+  },
+
+  fetchAndSyncProviderModels: async (providerId: string) => {
+    const { client } = get();
+    const res = await client.call("provider.fetchModels", { providerId });
+    const latest = get().settings;
+    if (!latest) return 0;
+    const provider = (latest.providers ?? []).find((p) => p.id === providerId);
+    if (!provider) return 0;
+
+    const existingModels = latest.models ?? [];
+    const otherModels = existingModels.filter((m) => m.providerId !== providerId);
+    const currentProviderModels = existingModels.filter((m) => m.providerId === providerId);
+    const existingByModel = new Map(currentProviderModels.map((m) => [m.model, m]));
+    const discoveredNames = new Set(res.models.map((d) => d.model));
+
+    const syncedModels: ModelConfig[] = res.models.map((d) => {
+      const prev = existingByModel.get(d.model);
+      if (prev) {
+        return {
+          ...prev,
+          provider: provider.type,
+          contextWindowTokens: prev.contextWindowTokens || d.contextWindowTokens || 128_000,
+          maxOutputTokens: prev.maxOutputTokens || d.maxOutputTokens || 16_384
+        };
+      }
+      return {
+        id: `${providerId}::${d.model}`,
+        providerId,
+        provider: provider.type,
+        model: d.model,
+        label: d.label || d.model,
+        enabled: false,
+        reasoningEffort: "xhigh",
+        contextWindowTokens: d.contextWindowTokens ?? 128_000,
+        maxOutputTokens: d.maxOutputTokens ?? 16_384,
+        temperature: 0.2,
+        fallbackModels: []
+      };
+    });
+
+    const manualModels = currentProviderModels.filter((m) => !discoveredNames.has(m.model));
+    await get().updateSettings({
+      models: [...otherModels, ...syncedModels, ...manualModels]
+    });
+    return res.models.length;
+  },
+
+  addCustomModel: async (providerId, input) => {
+    const settings = get().settings;
+    if (!settings) return;
+    const provider = (settings.providers ?? []).find((p) => p.id === providerId);
+    const modelName = input.model.trim();
+    if (!provider || !modelName) return;
+
+    const existingModels = settings.models ?? [];
+    const match = existingModels.find(
+      (m) => m.providerId === providerId && m.model === modelName
+    );
+    const targetId = match?.id ?? `${providerId}::${modelName}`;
+    const enabled = input.enabled ?? true;
+
+    const nextModels: ModelConfig[] = match
+      ? existingModels.map((m) =>
+          m.id === match.id
+            ? {
+                ...m,
+                enabled,
+                label: input.label?.trim() || m.label,
+                reasoningEffort: input.reasoningEffort ?? m.reasoningEffort
+              }
+            : m
+        )
+      : [
+          ...existingModels,
+          {
+            id: targetId,
+            providerId,
+            provider: provider.type,
+            model: modelName,
+            label: input.label?.trim() || modelName,
+            enabled,
+            reasoningEffort: input.reasoningEffort ?? "xhigh",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 16_384,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ];
+
+    const activeModelId = pickNextActiveModelId(
+      { ...settings, models: nextModels },
+      enabled ? targetId : undefined
+    );
+    await get().updateSettings({ models: nextModels, activeModelId });
+  },
+
+  toggleModelEnabled: async (modelId: string, enabled: boolean) => {
+    const settings = get().settings;
+    if (!settings) return;
+    const nextModels = (settings.models ?? []).map((m) =>
+      m.id === modelId ? { ...m, enabled } : m
+    );
+    const hadValidActive = getEnabledModels(settings).some(
+      (m) => m.id === settings.activeModelId
+    );
+    const activeModelId = pickNextActiveModelId(
+      { ...settings, models: nextModels },
+      enabled && !hadValidActive ? modelId : undefined
+    );
+    await get().updateSettings({ models: nextModels, activeModelId });
+  },
+
+  updateModelConfig: async (modelId, patch) => {
+    const settings = get().settings;
+    if (!settings) return;
+    const nextModels = (settings.models ?? []).map((m) =>
+      m.id === modelId ? { ...m, ...patch } : m
+    );
+    await get().updateSettings({ models: nextModels });
+  },
+
+  deleteModel: async (modelId: string) => {
+    const settings = get().settings;
+    if (!settings) return;
+    const nextModels = (settings.models ?? []).filter((m) => m.id !== modelId);
+    const activeModelId = pickNextActiveModelId({
+      ...settings,
+      models: nextModels
+    });
+    await get().updateSettings({ models: nextModels, activeModelId });
+  },
+
+  refreshWorkspaceTree: async () => {
+    const { client } = get();
+    const tree = await client.call("workspace.tree", { maxDepth: 3 });
+    set({ workspaceTree: tree });
+  },
+
+  applyEventEnvelope: (env: HarnessEventEnvelope) => {
+    const state = get();
+    if (env.sessionId !== state.activeSessionId) return;
+    if (env.seq <= state.lastSeenSeq) return;
+
+    const ev = env.event;
+
+    if (ev.type === "sidechat.delta") {
+      set((s) => ({
+        lastSeenSeq: env.seq,
+        sideChatMessages: s.sideChatMessages.map((m) =>
+          m.id === ev.sideChatId ? { ...m, text: m.text + ev.delta } : m
+        )
+      }));
+      return;
+    }
+
+    if (ev.type === "todo.updated") {
+      set({ lastSeenSeq: env.seq, todos: ev.items });
+      return;
+    }
+
+    if (ev.type === "context.snapshot") {
+      set({ lastSeenSeq: env.seq, contextSnapshot: ev.snapshot });
+      return;
+    }
+
+    if (ev.type === "artifact.emitted") {
+      set((s) => ({
+        lastSeenSeq: env.seq,
+        artifacts: [...s.artifacts, ev.artifact],
+        activeArtifactId: ev.artifact.artifactId
+      }));
+      return;
+    }
+
+    if (ev.type === "diff.recorded") {
+      set((s) => {
+        const nextMsgs = [...s.messages];
+        const last = nextMsgs[nextMsgs.length - 1];
+        if (last && last.role === "assistant") {
+          nextMsgs[nextMsgs.length - 1] = {
+            ...last,
+            diffs: [...last.diffs, ev.diff]
+          };
+        }
+        return {
+          lastSeenSeq: env.seq,
+          diffs: [...s.diffs, ev.diff],
+          messages: nextMsgs
+        };
+      });
+      return;
+    }
+
+    set((s) => {
+      const nextMsgs = [...s.messages];
+      let nextStatus = s.activeSessionStatus;
+      let nextInterrupt = s.pendingInterrupt;
+
+      const ensureAst = (msgId: string): number => {
+        const idx = nextMsgs.findIndex((m) => m.id === msgId);
+        if (idx >= 0) return idx;
+        nextMsgs.push({
+          id: msgId,
+          role: "assistant",
+          text: "",
+          toolCalls: [],
+          diffs: [],
+          createdAt: env.timestamp,
+          isStreaming: true
+        });
+        return nextMsgs.length - 1;
+      };
+
+      switch (ev.type) {
+        case "session.status":
+          nextStatus = ev.status;
+          if (ev.status === "idle") nextInterrupt = null;
+          break;
+        case "message.user":
+          nextMsgs.push({
+            id: ev.messageId,
+            role: "user",
+            text: ev.content,
+            attachments: ev.attachments,
+            toolCalls: [],
+            diffs: [],
+            createdAt: env.timestamp
+          });
+          break;
+        case "reasoning.delta": {
+          const i = ensureAst(ev.messageId);
+          nextMsgs[i] = {
+            ...nextMsgs[i]!,
+            reasoning: (nextMsgs[i]!.reasoning ?? "") + ev.delta
+          };
+          break;
+        }
+        case "token.delta": {
+          const i = ensureAst(ev.messageId);
+          nextMsgs[i] = {
+            ...nextMsgs[i]!,
+            text: nextMsgs[i]!.text + ev.delta
+          };
+          break;
+        }
+        case "message.completed": {
+          const i = ensureAst(ev.messageId);
+          nextMsgs[i] = {
+            ...nextMsgs[i]!,
+            text: ev.content,
+            reasoning: ev.reasoning ?? nextMsgs[i]!.reasoning,
+            isStreaming: false
+          };
+          break;
+        }
+        case "tool.started": {
+          let i = nextMsgs.length - 1;
+          if (i < 0 || nextMsgs[i]!.role !== "assistant") {
+            i = ensureAst(`ast_${env.runId}`);
+          }
+          const existing = nextMsgs[i]!;
+          nextMsgs[i] = {
+            ...existing,
+            toolCalls: [
+              ...existing.toolCalls,
+              {
+                toolCallId: ev.toolCallId,
+                toolName: ev.toolName,
+                args: ev.args,
+                category: ev.category,
+                status: "running"
+              }
+            ]
+          };
+          break;
+        }
+        case "tool.completed": {
+          for (let i = nextMsgs.length - 1; i >= 0; i--) {
+            const m = nextMsgs[i]!;
+            const tcIdx = m.toolCalls.findIndex((t) => t.toolCallId === ev.toolCallId);
+            if (tcIdx >= 0) {
+              const updatedCalls = [...m.toolCalls];
+              updatedCalls[tcIdx] = {
+                ...updatedCalls[tcIdx]!,
+                result: ev.result,
+                durationMs: ev.durationMs,
+                isError: ev.isError,
+                status: "complete"
+              };
+              nextMsgs[i] = { ...m, toolCalls: updatedCalls };
+              break;
+            }
+          }
+          break;
+        }
+        case "clarification.requested":
+          nextInterrupt = {
+            kind: "clarification",
+            interruptId: ev.interruptId,
+            title: ev.title,
+            description: ev.description,
+            questions: ev.questions
+          };
+          break;
+        case "approval.requested":
+          nextInterrupt = {
+            kind: "approval",
+            interruptId: ev.interruptId,
+            toolName: ev.toolName,
+            args: ev.args,
+            description: ev.description
+          };
+          break;
+        case "takeover.requested":
+          nextInterrupt = {
+            kind: "takeover",
+            interruptId: ev.interruptId,
+            reason: ev.reason,
+            url: ev.url,
+            vncUrl: ev.vncUrl,
+            message: ev.message,
+            screenshotBase64: ev.screenshotBase64
+          };
+          break;
+        case "takeover.resolved":
+          nextInterrupt = null;
+          break;
+      }
+
+      return {
+        lastSeenSeq: env.seq,
+        messages: nextMsgs,
+        activeSessionStatus: nextStatus,
+        pendingInterrupt: nextInterrupt
+      };
+    });
+  }
+}));

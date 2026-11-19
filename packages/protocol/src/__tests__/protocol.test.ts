@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+import {
+  assertValidSessionTransition,
+  canTransitionSessionStatus,
+  getEnabledModels,
+  HarnessEventEnvelopeSchema,
+  HarnessSettingsSchema,
+  resolveEffectiveModelConfig,
+  RpcMethodSchemas
+} from "../index.js";
+
+describe("protocol state machine & schemas", () => {
+  it("enforces valid session status transitions", () => {
+    expect(canTransitionSessionStatus("idle", "running")).toBe(true);
+    expect(canTransitionSessionStatus("running", "awaiting_clarification")).toBe(true);
+    expect(canTransitionSessionStatus("running", "awaiting_takeover")).toBe(true);
+    expect(canTransitionSessionStatus("awaiting_takeover", "running")).toBe(true);
+    expect(canTransitionSessionStatus("idle", "awaiting_approval")).toBe(false);
+
+    expect(() => assertValidSessionTransition("idle", "awaiting_takeover")).toThrow(
+      /Invalid session status transition/
+    );
+  });
+
+  it("validates event envelopes including takeover and whitebox context", () => {
+    const parsed = HarnessEventEnvelopeSchema.parse({
+      seq: 42,
+      sessionId: "sess-1",
+      runId: "run-1",
+      timestamp: "2026-11-16T08:00:00.000Z",
+      event: {
+        type: "context.snapshot",
+        snapshot: {
+          usedTokens: 147_200,
+          totalTokens: 1_000_000,
+          usedPercent: 15,
+          categories: [
+            { key: "messages", label: "Messages", tokens: 62_000, percent: 6.2, color: "#C96442" },
+            { key: "mcp_tools", label: "MCP tools", tokens: 45_000, percent: 4.5, color: "#5A8F7B" }
+          ],
+          mcpToolsList: [{ id: "ctx7", name: "resolve-library-id", source: "Context7", tokens: 420 }],
+          memoryFilesList: [{ id: "agents", name: "AGENTS.md", tokens: 820 }],
+          skillsList: []
+        }
+      }
+    });
+
+    expect(parsed.seq).toBe(42);
+    expect(parsed.event.type).toBe("context.snapshot");
+  });
+
+  it("validates JSON-RPC schemas and default settings", () => {
+    const req = RpcMethodSchemas["session.send"].params.parse({
+      sessionId: "s1",
+      content: "Analyze this folder"
+    });
+    expect(req.attachments).toEqual([]);
+
+    const emptySettings = HarnessSettingsSchema.parse({});
+    expect(emptySettings.providers).toEqual([]);
+    expect(emptySettings.models).toEqual([]);
+    expect(emptySettings.activeModelId).toBe("");
+    expect(getEnabledModels(emptySettings)).toEqual([]);
+
+    const settings = HarnessSettingsSchema.parse({
+      activeModelId: "prov-1::gpt-4o",
+      providers: [
+        {
+          id: "prov-1",
+          name: "OpenAI Proxy",
+          type: "openai",
+          baseUrl: "https://proxy.example.com/v1",
+          apiKey: "sk-test",
+          enabled: true
+        },
+        {
+          id: "prov-2",
+          name: "Disabled Provider",
+          type: "deepseek",
+          apiKey: "sk-ds",
+          enabled: false
+        }
+      ],
+      models: [
+        {
+          id: "prov-1::gpt-4o",
+          providerId: "prov-1",
+          provider: "openai",
+          model: "gpt-4o",
+          label: "GPT-4o",
+          enabled: true
+        },
+        {
+          id: "prov-1::gpt-4o-mini",
+          providerId: "prov-1",
+          provider: "openai",
+          model: "gpt-4o-mini",
+          label: "GPT-4o mini",
+          enabled: false
+        },
+        {
+          id: "prov-2::deepseek-chat",
+          providerId: "prov-2",
+          provider: "deepseek",
+          model: "deepseek-chat",
+          label: "DeepSeek Chat",
+          enabled: true
+        }
+      ]
+    });
+    expect(settings.permissionMode).toBe("auto");
+    expect(settings.autocompactBufferRatio).toBe(0.15);
+
+    const enabled = getEnabledModels(settings);
+    expect(enabled.map((m) => m.id)).toEqual(["prov-1::gpt-4o"]);
+
+    const resolved = resolveEffectiveModelConfig(settings);
+    expect(resolved?.baseUrl).toBe("https://proxy.example.com/v1");
+    expect(resolved?.apiKey).toBe("sk-test");
+
+    const fetchReq = RpcMethodSchemas["provider.fetchModels"].params.parse({
+      type: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: "sk-123"
+    });
+    expect(fetchReq.type).toBe("openai");
+  });
+});
