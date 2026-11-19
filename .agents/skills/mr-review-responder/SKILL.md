@@ -2,8 +2,9 @@
 name: mr-review-responder
 description: >-
   Sync active autopilot Merge Requests on GitLab: clean up local branches/worktrees for merged
-  MRs, and automatically address unresolved human review comments by updating the MR branch,
-  re-running full-stack verification, pushing follow-up commits, and replying in the thread.
+  MRs, automatically address unresolved human review comments by updating the MR branch,
+  re-running full-stack verification, pushing follow-up commits, replying in the thread,
+  and finally merge remote origin/main into the local main branch.
 ---
 
 # Tracking Harness MR 状态同步与人工 Review 自动响应 SOP
@@ -37,4 +38,11 @@ python scripts/autopilot/gitlab_cli.py mr-list-active --state opened --label "au
    - 验证通过后提交增量 commit 并 `git push origin <source_branch>`；
    - 调用 `gitlab_cli.py mr-reply --iid <MR_IID> --discussion-id <DISC_ID> --body "..."` 回复人工意见并说明改动与复验结果；
    - 清理临时 worktree。
-4. 若未发现待处理的 Review 意见或已合并分支，简明汇报当前在途 MR 列表并退出。
+4. 若未发现待处理的 Review 意见或已合并分支，继续执行步骤 4 同步本地 `main` 分支。
+
+### 4. 将远程 `main` 合并到本地 `main` 分支
+完成上述 MR 清理与 Review 响应任务后，必须将远程 `origin/main` 分支拉取并合并到本地主工作区的 `main` 分支，确保本地 `main` 始终包含最新已合入的 MR 改动：
+```powershell
+node scripts/autopilot/env-bootstrap.mjs sync-main
+```
+最后简明汇报当前在途 MR 列表、本次响应结果以及本地 `main` 分支同步状态（`status` 与 `afterSha`）并退出。

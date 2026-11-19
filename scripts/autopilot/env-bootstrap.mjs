@@ -211,6 +211,85 @@ export function removeIssueWorktree(iid, deleteBranch = false) {
   return { removed: true, worktreePath };
 }
 
+/**
+ * 将远程 origin/main 分支合并同步到本地 main 分支。
+ */
+export function syncLocalMain({ remote = "origin", branch = "main" } = {}) {
+  const env = buildEnhancedEnv();
+  runGit(["fetch", remote, branch, "--prune"], REPO_ROOT, env);
+
+  const remoteRef = `${remote}/${branch}`;
+  const currentBranch = runGit(["rev-parse", "--abbrev-ref", "HEAD"], REPO_ROOT, env);
+  const beforeSha = runGit(["rev-parse", branch], REPO_ROOT, env);
+  const remoteSha = runGit(["rev-parse", remoteRef], REPO_ROOT, env);
+
+  if (beforeSha === remoteSha) {
+    return {
+      ok: true,
+      synced: true,
+      status: "up-to-date",
+      currentBranch,
+      beforeSha,
+      afterSha: beforeSha,
+      remoteSha
+    };
+  }
+
+  // 若主工作区不在 main 分支，先尝试通过 fetch refspec 直接快进本地 main 引用
+  if (currentBranch !== branch) {
+    const ffRes = spawnSync("git", ["fetch", remote, `${branch}:${branch}`], {
+      cwd: REPO_ROOT,
+      env,
+      encoding: "utf8"
+    });
+    if (ffRes.status === 0) {
+      const afterSha = runGit(["rev-parse", branch], REPO_ROOT, env);
+      return {
+        ok: true,
+        synced: true,
+        status: "fast-forwarded",
+        currentBranch,
+        beforeSha,
+        afterSha,
+        remoteSha
+      };
+    }
+    // 尝试切换到 main 分支执行合并
+    runGit(["checkout", branch], REPO_ROOT, env);
+  }
+
+  const ffMerge = spawnSync("git", ["merge", "--ff-only", remoteRef], {
+    cwd: REPO_ROOT,
+    env,
+    encoding: "utf8"
+  });
+  if (ffMerge.status === 0) {
+    const afterSha = runGit(["rev-parse", "HEAD"], REPO_ROOT, env);
+    return {
+      ok: true,
+      synced: true,
+      status: "fast-forwarded",
+      currentBranch: branch,
+      beforeSha,
+      afterSha,
+      remoteSha
+    };
+  }
+
+  // 非快进场景下执行常规合并
+  runGit(["merge", "--no-edit", remoteRef], REPO_ROOT, env);
+  const afterSha = runGit(["rev-parse", "HEAD"], REPO_ROOT, env);
+  return {
+    ok: true,
+    synced: true,
+    status: "merged",
+    currentBranch: branch,
+    beforeSha,
+    afterSha,
+    remoteSha
+  };
+}
+
 function cliMain() {
   const [cmd, ...rest] = process.argv.slice(2);
   const env = buildEnhancedEnv();
@@ -262,6 +341,16 @@ function cliMain() {
     return;
   }
 
+  if (cmd === "sync-main") {
+    const remoteIdx = rest.indexOf("--remote");
+    const remote = remoteIdx >= 0 ? rest[remoteIdx + 1] : "origin";
+    const branchIdx = rest.indexOf("--branch");
+    const branch = branchIdx >= 0 ? rest[branchIdx + 1] : "main";
+    const res = syncLocalMain({ remote, branch });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
   if (cmd === "lock-status") {
     if (!fs.existsSync(LOCK_FILE)) {
       console.log(JSON.stringify({ locked: false }, null, 2));
@@ -272,7 +361,7 @@ function cliMain() {
     return;
   }
 
-  console.error("用法: node scripts/autopilot/env-bootstrap.mjs <doctor|worktree-create|worktree-remove|lock-status>");
+  console.error("用法: node scripts/autopilot/env-bootstrap.mjs <doctor|worktree-create|worktree-remove|sync-main|lock-status>");
   process.exit(1);
 }
 

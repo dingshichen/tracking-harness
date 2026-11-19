@@ -94,14 +94,17 @@ if mode == "sync-mr":
         "properties": {
             "cleaned_branches": {"type": "array", "items": {"type": "string"}},
             "responded_mrs": {"type": "array", "items": {"type": "integer"}},
+            "main_synced": {"type": "boolean"},
+            "main_head": {"type": "string"},
             "summary": {"type": "string"}
         },
-        "required": ["summary"]
+        "required": ["main_synced", "summary"]
     }
     sync_result = await agent(
         prompt=(
             "请阅读工作区内的 .agents/skills/mr-review-responder/SKILL.md，"
             "同步已合入 MR 并清理本地过期分支/worktree，检查并自动响应审批中 MR 的人工 Review 评论，"
+            "完成任务后通过 `node scripts/autopilot/env-bootstrap.mjs sync-main` 将远程 origin/main 合并到本地 main 分支，"
             "最后通过 finish 返回结果。"
         ),
         schema=sync_schema,
