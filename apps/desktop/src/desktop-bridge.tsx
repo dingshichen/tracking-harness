@@ -82,6 +82,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
   // 3. Browser dev fallback
   return createBrowserPlatformBridge({
     isDesktop: false,
+    defaultServerUrl: import.meta.env.VITE_HARNESS_URL,
     renderTakeoverViewport
   });
 }

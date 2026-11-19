@@ -30,21 +30,21 @@ export function createBrowserPlatformBridge(
   overrides: Partial<IPlatformBridge> = {}
 ): IPlatformBridge {
   const defaultServerUrl =
-    overrides.defaultServerUrl ||
+    overrides.defaultServerUrl?.trim() ||
     (typeof window !== "undefined"
-      ? (window as unknown as { __HARNESS_URL__?: string }).__HARNESS_URL__
+      ? (window as unknown as { __HARNESS_URL__?: string }).__HARNESS_URL__?.trim()
       : undefined) ||
     "http://127.0.0.1:14310";
 
   return {
     platform: "web",
     isDesktop: false,
-    defaultServerUrl,
     openExternalUrl: async (url: string) => {
       if (typeof window !== "undefined") {
         window.open(url, "_blank", "noopener,noreferrer");
       }
     },
-    ...overrides
+    ...overrides,
+    defaultServerUrl
   };
 }

@@ -190,4 +190,34 @@ describe("packages/ui Workbench", () => {
       expect(screen.queryByLabelText("Active Model")).toBeNull();
     });
   });
+
+  it("createBrowserPlatformBridge resolves defaultServerUrl without letting empty overrides clobber fallbacks", () => {
+    const win = window as unknown as { __HARNESS_URL__?: string };
+    const previous = win.__HARNESS_URL__;
+    try {
+      delete win.__HARNESS_URL__;
+      expect(createBrowserPlatformBridge().defaultServerUrl).toBe("http://127.0.0.1:14310");
+      expect(
+        createBrowserPlatformBridge({ defaultServerUrl: undefined }).defaultServerUrl
+      ).toBe("http://127.0.0.1:14310");
+      expect(createBrowserPlatformBridge({ defaultServerUrl: "  " }).defaultServerUrl).toBe(
+        "http://127.0.0.1:14310"
+      );
+
+      win.__HARNESS_URL__ = "http://127.0.0.1:14411";
+      expect(
+        createBrowserPlatformBridge({ defaultServerUrl: undefined }).defaultServerUrl
+      ).toBe("http://127.0.0.1:14411");
+
+      expect(
+        createBrowserPlatformBridge({ defaultServerUrl: "http://127.0.0.1:14390" }).defaultServerUrl
+      ).toBe("http://127.0.0.1:14390");
+    } finally {
+      if (previous === undefined) {
+        delete win.__HARNESS_URL__;
+      } else {
+        win.__HARNESS_URL__ = previous;
+      }
+    }
+  });
 });
