@@ -45,4 +45,30 @@ python scripts/autopilot/gitlab_cli.py mr-list-active --state opened --label "au
 ```powershell
 node scripts/autopilot/env-bootstrap.mjs sync-main
 ```
-最后简明汇报当前在途 MR 列表、本次响应结果以及本地 `main` 分支同步状态（`status` 与 `afterSha`）并退出。
+
+### 5. 推送飞书群 Review 同步摘要通知（必执行）
+在完成 MR 清理、人工 Review 响应（或复验熔断）及 `main` 分支同步后，必须通过飞书群机器人推送本次工作摘要（模板见 [templates/feishu-card.json](./templates/feishu-card.json)，自动校验并保障包含 `"review"` / `"审查"` / `"完成"` / `"issue"` 关键词）：
+1. 将本次结果写入主工作区 `.autopilot-artifacts/feishu-mr-review-responder.json`（UTF-8 编码），示例字段：
+   ```json
+   {
+     "status": "responded",
+     "mr_iid": 8,
+     "mr_title": "MR 标题",
+     "mr_url": "http://.../merge_requests/8",
+     "issue_iid": 12,
+     "issue_url": "http://.../issues/12",
+     "branch": "auto/issue-12-slug",
+     "review_reply_summary": "按人工 review 意见调整代码并通过全栈复验，已回复讨论线程",
+     "merged_cleaned": ["auto/issue-1-slug"],
+     "active_mrs": [{ "iid": 8, "title": "MR 标题", "web_url": "http://..." }],
+     "main_sync_status": "updated",
+     "main_after_sha": "7696499d...",
+     "summary": "一句话总结本次 MR 清理、review 响应与 main 同步状态"
+   }
+   ```
+   - 若本轮无待响应的人工 Review 意见，`"status"` 设为 `"synced"`；若复验连续 2 轮失败触发熔断，`"status"` 设为 `"blocked"` 并补充 `"error_reason"`。
+2. 调用推送脚本并核对输出中 `ok === true`：
+   ```powershell
+   python scripts/autopilot/feishu_notify.py send --skill mr-review-responder --data-file ".autopilot-artifacts/feishu-mr-review-responder.json"
+   ```
+3. 最后简明汇报当前在途 MR 列表、本次响应结果、本地 `main` 分支同步状态（`status` 与 `afterSha`）及飞书通知回执（`ok` / `hit_keywords`）并退出。

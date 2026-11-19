@@ -21,14 +21,14 @@ description: >-
 ```powershell
 python scripts/autopilot/gitlab_cli.py issue-list --state opened --label "autopilot::ready"
 ```
-- 若用户未指定 `--iid`，取列表中第一条（已按 `P0 > P1 > P2` + 创建时间排序）。若无待办 Issue，则直接汇报“队列为空”并正常结束。
+- 若用户未指定 `--iid`，取列表中第一条（已按 `P0 > P1 > P2` + 创建时间排序）。若无待办 Issue，则按 **步骤 6** 发送 `status: "skipped"` 飞书摘要通知后，汇报“队列为空”并正常结束。
 - 检查文件锁并认领：
   ```powershell
   node scripts/autopilot/env-bootstrap.mjs lock-status
   python scripts/autopilot/gitlab_cli.py issue-claim --iid <IID> --worker "antigravity-solver"
   python scripts/autopilot/gitlab_cli.py issue-get --iid <IID>
   ```
-- 若 `claimed: false`，停止退出，防止并发冲突。
+- 若 `claimed: false`，按 **步骤 6** 发送 `status: "skipped"` 飞书摘要通知后停止退出，防止并发冲突。
 
 ### 2. 创建隔离 Worktree 并准备依赖
 ```powershell
@@ -63,7 +63,7 @@ node scripts/autopilot/run-fullstack-verify.mjs --mode full --cwd "<worktreePath
   python scripts/autopilot/gitlab_cli.py issue-transition --iid <IID> --to blocked --comment "连续 2 轮全栈验证未通过，已触发熔断等待人工介入。失败摘要：..."
   node scripts/autopilot/env-bootstrap.mjs worktree-remove --iid <IID>
   ```
-  随后结束任务并向用户汇报详细根因。
+  随后按 **步骤 6** 发送 `status: "blocked"` 飞书通知并向用户汇报详细根因。
 
 ### 5. 提交、推送分支、上传证据并创建 MR
 全部验证通过后，在 `<worktreePath>` 内执行：
@@ -97,3 +97,28 @@ node scripts/autopilot/run-fullstack-verify.mjs --mode full --cwd "<worktreePath
    ```powershell
    node scripts/autopilot/env-bootstrap.mjs worktree-remove --iid <IID>
    ```
+
+### 6. 推送飞书群通知摘要（所有结束分支必执行）
+无论本轮以 `in-review`（成功提交 MR）、`blocked`（2 轮验证熔断）还是 `skipped`（队列为空/认领冲突）收尾，退出前均需在主工作区根目录执行飞书群机器人推送（模板见 [templates/feishu-card.json](./templates/feishu-card.json)，自动校验并保障包含 `"issue"` / `"完成"` / `"解决"` / `"代码"` 关键词）：
+1. 将本次结果写入主工作区 `.autopilot-artifacts/feishu-issue-solver.json`（UTF-8 编码，避免 PowerShell 引号转义问题），示例字段：
+   ```json
+   {
+     "status": "in-review",
+     "issue_iid": 12,
+     "issue_title": "Issue 标题",
+     "issue_url": "http://.../issues/12",
+     "branch": "auto/issue-12-slug",
+     "mr_iid": 8,
+     "mr_url": "http://.../merge_requests/8",
+     "verify_summary": "build / typecheck / test / tauri / ux-audit 全部通过",
+     "changes_summary": "代码修复点与新增回归测试说明",
+     "files_changed": ["packages/..."],
+     "summary": "一句话总结本次处理结果"
+   }
+   ```
+   - `blocked` 分支可补充 `"error_reason"`；`skipped` 分支可仅传 `"status": "skipped"`、`"error_reason"` 与 `"summary"`。
+2. 调用推送脚本并核对输出中 `ok === true`：
+   ```powershell
+   python scripts/autopilot/feishu_notify.py send --skill issue-solver --data-file ".autopilot-artifacts/feishu-issue-solver.json"
+   ```
+3. 若推送失败，检查网络与报错日志并重试；最终向用户汇报时附上飞书通知回执（`ok` / `hit_keywords`）。

@@ -59,8 +59,35 @@ pnpm verify:qa
     --fingerprint "ux:module:specific-slug"
   ```
 
-### 5. 输出本轮巡检摘要
+### 5. 推送飞书群 QA & UX 巡检摘要通知（必执行）
+完成体检与 GitLab 提单（或去重更新）后，必须通过飞书群机器人推送本轮巡检摘要（模板见 [templates/feishu-card.json](./templates/feishu-card.json)，自动校验并保障包含 `"issue"` / `"测试"` / `"ui"` / `"ux"` / `"检查"` / `"提交"` 关键词）：
+1. 将审计结论写入 `.autopilot-artifacts/feishu-ux-qa-auditor.json`（UTF-8 编码），示例字段（门禁与 E2E 指标可通过 `--verify-report` 自动补齐）：
+   ```json
+   {
+     "backlog_count": 3,
+     "backlog_mode": "常规模式",
+     "ux_review": "7 维度 ui/ux 视觉检查简评",
+     "filed_issues": [
+       {
+         "iid": 15,
+         "priority": "P1",
+         "action": "created",
+         "title": "[UX][P1] 问题标题",
+         "web_url": "http://.../issues/15"
+       }
+     ],
+     "summary": "一句话总结本轮全栈测试与 ui/ux 检查结果"
+   }
+   ```
+   - `status` 可省略（脚本根据 `verify_ok` 与 `filed_issues` 自动推断为 `issues-filed` / `passed` / `failed`），也可显式指定。
+2. 调用推送脚本（传入步骤 2 产出的 `verify-report.json` 路径自动注入门禁明细与遥测指标）并核对输出中 `ok === true`：
+   ```powershell
+   python scripts/autopilot/feishu_notify.py send --skill ux-qa-auditor --data-file ".autopilot-artifacts/feishu-ux-qa-auditor.json" --verify-report "<verify-report.json路径>"
+   ```
+
+### 6. 输出本轮巡检摘要
 汇报以下结构化结果：
 - 全栈门禁各步骤通过情况与耗时；
 - 7 维度 UX 简评；
-- 本轮新创建 / 去重追加的 GitLab Issue IID、标题、优先级与链接。
+- 本轮新创建 / 去重追加的 GitLab Issue IID、标题、优先级与链接；
+- 飞书群通知回执（`ok` / `hit_keywords`）。
