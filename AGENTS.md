@@ -33,3 +33,11 @@ pnpm test
 - **请求和事件分离。** `packages/harness-server/src/rpc-dispatcher.ts` 校验并分派 JSON-RPC；`server.ts` 提供 HTTP `/rpc`、WebSocket `/ws`、SSE `/events/:sessionId` 和交互终端 `/ws/terminal/:sessionId`。引擎把事件写入驱动的会话事件日志；WS 用 `afterSeq`，SSE 用 `afterSeq` 或 `Last-Event-ID` 回放。新增 RPC 或事件时，从协议追到分派器或事件生产者，再核对客户端消费，包括回放和实时两条路径。
 - **客户端共享工作台。** Web 和桌面都渲染 `packages/ui` 的 `WorkbenchLayout`，通过 `IPlatformBridge` 注入原生能力和接管视窗。`HarnessRpcClient` 发送 RPC 并按序号重连；Zustand `useHarnessStore` 从会话历史重建状态并归约实时事件，`useHarnessRuntime` 将聊天状态接入 assistant-ui。工作台交互规格见 `desktop-design.md`。
 - **本地和云端复用同一守护进程。** 本地使用 `driver-local`（宿主机文件与终端、SQLite）；沙箱模式使用 `driver-sandbox`（持久卷、有头 Playwright、PostgreSQL 检查点及持久化、Redis 事件缓存与实时分发）。`apps/control-plane` 按工作区启动或恢复守护进程，转发 RPC、事件、终端和 noVNC，并调度 Cron/Webhook Routines，不直接执行智能体回合。只有 `SANDBOX_RUNTIME=docker` 才启用 Docker 编排；需要镜像及可从容器访问的 PostgreSQL/Redis。`docker-compose.yml` 提供可独立运行的 `sandbox-default` 和数据库，`infra/sandbox-image` 用 supervisord 启动守护进程与虚拟桌面栈。完整运行拓扑见 `README.md`。
+
+## Antigravity Automations
+
+本项目在 Antigravity 中配置了三个定时后台 Automation（`Asia/Shanghai` 时区），分别对应 `.agents/skills/` 下的自动化闭环流程：
+
+- **Tracking Harness QA & UX Audit**（`tracking-harness-qa-audit`，每日 `01:00`、`13:00`，cron：`0 1,13 * * *`）：对应 `.agents/skills/ux-qa-auditor/SKILL.md`。自动执行 `pnpm verify:qa` 全栈回归验证与多模态 UX 视觉审计（对标 Claude Desktop / OpenAI Codex），去重后将最多 3 个高价值问题附截图提交至自建 GitLab Issue。
+- **Tracking Harness Issue Solver**（`tracking-harness-issue-solver`，每 4 小时错峰 `02:30`、`06:30`、`10:30`、`14:30`、`18:30`、`22:30`，cron：`30 2,6,10,14,18,22 * * *`）：对应 `.agents/skills/issue-solver/SKILL.md`。从自建 GitLab 原子认领优先级最高的 1 个 `autopilot::ready` Issue，在隔离 worktree 与分支中完成开发、补充回归测试并运行全栈门禁验证，创建带前后对比图与验证矩阵的 GitLab MR 后将 Issue 切为 `autopilot::in-review` 并清理 worktree。
+- **Tracking Harness MR Sync & Review**（`tracking-harness-mr-sync`，每日 `09:00`、`15:00`、`21:00`，cron：`0 9,15,21 * * *`）：对应 `.agents/skills/mr-review-responder/SKILL.md`。同步带 `autopilot::in-review` 标签的 GitLab MR 状态，清理已合入 MR 遗留的本地分支与 worktree，在隔离 worktree 中自动响应并修复未解决的人工 Review 评论、推送跟进提交与回复，最后将远程 `main` 合并到本地 `main` 分支。
