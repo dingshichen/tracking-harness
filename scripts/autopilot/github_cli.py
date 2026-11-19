@@ -522,8 +522,8 @@ class GitHubClient:
         )
         return {"claimed": True, **res}
 
-    def ensure_assets_release(self, *, draft: bool = True) -> dict[str, Any]:
-        """查找或幂等创建用于托管 Autopilot 截图附件的 Release（默认 tag: autopilot-assets）。"""
+    def ensure_assets_release(self, *, draft: bool = False) -> dict[str, Any]:
+        """查找或幂等创建用于托管 Autopilot 截图附件的 Release（默认 tag: autopilot-assets, prerelease=True）。"""
         releases = self._paginate(f"/repos/{self.repository}/releases", per_page=100)
         for rel in releases:
             if rel.get("tag_name") == self.assets_tag:
@@ -545,7 +545,7 @@ class GitHubClient:
         )
         return created
 
-    def upload_asset(self, file_path: Path, *, draft: bool = True, asset_name: str = "") -> dict[str, Any]:
+    def upload_asset(self, file_path: Path, *, draft: bool = False, asset_name: str = "") -> dict[str, Any]:
         """上传截图或附件至 autopilot-assets Release，自动生成防冲突文件名。"""
         if not file_path.is_file():
             raise FileNotFoundError(f"上传文件不存在: {file_path}")
@@ -892,7 +892,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_upload = sub.add_parser("upload-asset", help="上传截图/附件到 autopilot-assets Release 并返回 Markdown 链接")
     p_upload.add_argument("--file", required=True)
     p_upload.add_argument("--name", default="")
-    p_upload.add_argument("--publish", action="store_true", help="创建 Release 时使用 prerelease 而非 draft")
+    p_upload.add_argument("--draft", action="store_true", help="创建 Release 时使用 draft 模式（默认使用 prerelease 以生成稳定 tag 下载路由）")
 
     p_pr = sub.add_parser("pr-create", help="幂等创建或更新 Pull Request")
     p_pr.add_argument("--source-branch", required=True)
@@ -1026,7 +1026,7 @@ def main() -> int:
         return 0
 
     if args.command == "upload-asset":
-        res = client.upload_asset(Path(args.file), draft=not args.publish, asset_name=args.name)
+        res = client.upload_asset(Path(args.file), draft=args.draft, asset_name=args.name)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 

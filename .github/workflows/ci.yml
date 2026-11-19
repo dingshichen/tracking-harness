@@ -77,11 +77,13 @@ jobs:
         with:
           workspaces: apps/desktop/src-tauri
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install desktop dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: pnpm install --filter @tracking-harness/desktop... --frozen-lockfile
 
       - name: Build desktop prerequisites
-        run: pnpm --filter @tracking-harness/desktop... build
+        run: pnpm --filter @tracking-harness/protocol build && pnpm --filter @tracking-harness/desktop build:renderer
 
       - name: Run Tauri cargo check
         run: pnpm --filter @tracking-harness/desktop build:tauri

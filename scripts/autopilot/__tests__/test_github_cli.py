@@ -285,7 +285,8 @@ class GitHubClientTests(unittest.TestCase):
                     return {
                         "id": 777,
                         "tag_name": "autopilot-assets",
-                        "draft": True,
+                        "draft": False,
+                        "prerelease": True,
                         "upload_url": "https://uploads.github.com/repos/dingshichen/tracking-harness/releases/777/assets{?name,label}",
                         "html_url": "https://github.com/dingshichen/tracking-harness/releases/tag/autopilot-assets",
                     }
@@ -302,10 +303,10 @@ class GitHubClientTests(unittest.TestCase):
 
             with mock.patch.object(self.client, "_paginate", return_value=[]):
                 with mock.patch.object(self.client, "_request", side_effect=fake_request):
-                    res = self.client.upload_asset(img_path, draft=True, asset_name="custom-shot.png")
+                    res = self.client.upload_asset(img_path, asset_name="custom-shot.png")
 
         self.assertEqual(res["release_tag"], "autopilot-assets")
-        self.assertTrue(res["draft"])
+        self.assertFalse(res["draft"])
         self.assertIn("![shot](", res["markdown"])
 
 
