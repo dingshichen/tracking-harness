@@ -6,7 +6,7 @@ export const App: React.FC = () => {
   const bridge = useMemo(() => {
     const serverUrl =
       import.meta.env.VITE_HARNESS_URL ||
-      (typeof window !== "undefined" ? `${window.location.protocol}//${window.location.hostname}:4400` : "http://127.0.0.1:4310");
+      (typeof window !== "undefined" ? `${window.location.protocol}//${window.location.hostname}:14400` : "http://127.0.0.1:14310");
 
     return createBrowserPlatformBridge({
       platform: "web",

@@ -34,7 +34,7 @@ export function createBrowserPlatformBridge(
     (typeof window !== "undefined"
       ? (window as unknown as { __HARNESS_URL__?: string }).__HARNESS_URL__
       : undefined) ||
-    "http://127.0.0.1:4310";
+    "http://127.0.0.1:14310";
 
   return {
     platform: "web",

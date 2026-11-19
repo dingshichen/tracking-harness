@@ -6,7 +6,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let mainWindow = null;
 let daemonProc = null;
-const DAEMON_PORT = Number(process.env.HARNESS_SERVER_PORT || 4310);
+const DAEMON_PORT = Number(process.env.HARNESS_SERVER_PORT || 14310);
 const DAEMON_URL = `http://127.0.0.1:${DAEMON_PORT}`;
 async function isDaemonHealthy() {
     try {

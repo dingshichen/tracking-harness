@@ -44,7 +44,7 @@ services:
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-}
     ports:
-      - "4310:4310"
+      - "14310:14310"
       - "6080:6080"
     volumes:
       - th_sandbox_ws:/workspace

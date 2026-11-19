@@ -1006,7 +1006,7 @@ export const SettingsModal: React.FC = () => {
               type="text"
               value={gatewayInput}
               onChange={(e) => setGatewayInput(e.target.value)}
-              placeholder="http://127.0.0.1:4310 or https://cloud-control-plane..."
+              placeholder="http://127.0.0.1:14310 or https://cloud-control-plane..."
               className="font-code flex-1 rounded-lg px-2.5 py-1.5 outline-none"
               style={{ backgroundColor: "var(--bg-elevated)" }}
             />

@@ -11,7 +11,7 @@ function parseArg(flag: string, fallback: string): string {
 }
 
 async function main() {
-  const port = Number(parseArg("--port", process.env.HARNESS_SERVER_PORT ?? "4310"));
+  const port = Number(parseArg("--port", process.env.HARNESS_SERVER_PORT ?? "14310"));
   const host = parseArg("--host", process.env.HARNESS_SERVER_HOST ?? "127.0.0.1");
   const mode = parseArg("--mode", process.env.HARNESS_DRIVER_MODE ?? "local");
   const workspaceRoot = parseArg(

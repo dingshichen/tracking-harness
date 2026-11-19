@@ -33,7 +33,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       import("@tauri-apps/plugin-dialog")
     ]);
     const win = getCurrentWindow();
-    const daemonUrl = await invoke<string>("get_daemon_url").catch(() => "http://127.0.0.1:4310");
+    const daemonUrl = await invoke<string>("get_daemon_url").catch(() => "http://127.0.0.1:14310");
 
     return {
       platform: detectPlatformKind(),
@@ -64,7 +64,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
   // 2. Electron runtime (Linux)
   if (typeof window !== "undefined" && window.electronAPI) {
     const api = window.electronAPI;
-    const daemonUrl = await api.getDaemonUrl().catch(() => "http://127.0.0.1:4310");
+    const daemonUrl = await api.getDaemonUrl().catch(() => "http://127.0.0.1:14310");
     return {
       platform: api.platform === "linux" ? "linux" : api.platform === "darwin" ? "macos" : "windows",
       isDesktop: true,

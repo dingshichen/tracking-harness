@@ -119,8 +119,8 @@ describe("packages/ui Workbench", () => {
       subscribe: vi.fn(() => () => {}),
       uploadFile: vi.fn(),
       setBaseUrl: vi.fn(),
-      getBaseUrl: () => "http://127.0.0.1:4310",
-      getTerminalWsUrl: () => "ws://127.0.0.1:4310/ws/terminal/s1"
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
     };
 
     useHarnessStore.setState({

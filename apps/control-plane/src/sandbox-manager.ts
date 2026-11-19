@@ -78,7 +78,7 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
           `SANDBOX_ID=${name}`,
           `HARNESS_DRIVER_MODE=sandbox`,
           `HARNESS_SERVER_HOST=0.0.0.0`,
-          `HARNESS_SERVER_PORT=4310`,
+          `HARNESS_SERVER_PORT=14310`,
           `POSTGRES_URL=${this.postgresUrl}`,
           `REDIS_URL=${this.redisUrl}`,
           `DISPLAY=:99`
@@ -89,7 +89,7 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
           "th.workspaceId": workspaceId
         },
         ExposedPorts: {
-          "4310/tcp": {},
+          "14310/tcp": {},
           "6080/tcp": {}
         },
         HostConfig: {
@@ -112,13 +112,13 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
 
     const inspect = await container.inspect();
     const ports = inspect.NetworkSettings.Ports ?? {};
-    const hostPortServer = ports["4310/tcp"]?.[0]?.HostPort;
+    const hostPortServer = ports["14310/tcp"]?.[0]?.HostPort;
     const hostPortVnc = ports["6080/tcp"]?.[0]?.HostPort;
     const containerIp = inspect.NetworkSettings.IPAddress || "127.0.0.1";
 
     const serverUrl = hostPortServer
       ? `http://127.0.0.1:${hostPortServer}`
-      : `http://${containerIp}:4310`;
+      : `http://${containerIp}:14310`;
     const vncWsUrl = hostPortVnc
       ? `ws://127.0.0.1:${hostPortVnc}`
       : `ws://${containerIp}:6080`;
@@ -156,14 +156,14 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
     return list.map((c) => {
       const workspaceId = c.Labels["th.workspaceId"] ?? "default";
       const userId = c.Labels["th.userId"] ?? "default";
-      const port4310 = c.Ports.find((p) => p.PrivatePort === 4310)?.PublicPort;
+      const port14310 = c.Ports.find((p) => p.PrivatePort === 14310)?.PublicPort;
       const port6080 = c.Ports.find((p) => p.PrivatePort === 6080)?.PublicPort;
       return {
         sandboxId: c.Names[0]?.replace(/^\//, "") ?? c.Id,
         workspaceId,
         userId,
         status: c.State === "running" ? "running" : "stopped",
-        serverUrl: port4310 ? `http://127.0.0.1:${port4310}` : "http://127.0.0.1:4310",
+        serverUrl: port14310 ? `http://127.0.0.1:${port14310}` : "http://127.0.0.1:14310",
         vncWsUrl: port6080 ? `ws://127.0.0.1:${port6080}` : "ws://127.0.0.1:6080",
         createdAt: new Date(c.Created * 1000).toISOString()
       };

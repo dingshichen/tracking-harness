@@ -240,7 +240,7 @@ export async function createControlPlaneServer(
     app,
     sandboxManager,
     scheduler,
-    listen: async (port = 4400, host = "0.0.0.0") => {
+    listen: async (port = 14400, host = "0.0.0.0") => {
       return app.listen({ port, host });
     },
     close: async () => {
@@ -256,7 +256,7 @@ function rewriteVncUrls(
   req: FastifyRequest,
   workspaceId: string
 ): string {
-  const host = req.headers.host ?? "127.0.0.1:4400";
+  const host = req.headers.host ?? "127.0.0.1:14400";
   const proto = req.headers["x-forwarded-proto"] === "https" ? "wss" : "ws";
   const proxiedVnc = `${proto}://${host}/vnc/${encodeURIComponent(workspaceId)}`;
   return payload

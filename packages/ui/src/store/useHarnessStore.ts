@@ -378,7 +378,7 @@ function pickNextActiveModelId(
 }
 
 export const useHarnessStore = create<HarnessUiState>((set, get) => ({
-  client: new HarnessRpcClient("http://127.0.0.1:4310"),
+  client: new HarnessRpcClient("http://127.0.0.1:14310"),
   theme: "light",
   connected: false,
   connectionError: null,

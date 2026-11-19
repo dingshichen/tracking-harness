@@ -38,7 +38,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV DISPLAY=:99
 ENV HARNESS_DRIVER_MODE=sandbox
 ENV HARNESS_SERVER_HOST=0.0.0.0
-ENV HARNESS_SERVER_PORT=4310
+ENV HARNESS_SERVER_PORT=14310
 ENV SANDBOX_WORKSPACE_DIR=/workspace
 ENV SANDBOX_DATA_DIR=/data
 ENV SANDBOX_VNC_WS_URL=ws://127.0.0.1:6080
@@ -85,7 +85,7 @@ COPY infra/sandbox-image/supervisord.conf /etc/supervisor/conf.d/tracking-harnes
 COPY infra/sandbox-image/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-EXPOSE 4310 5900 6080
+EXPOSE 14310 5900 6080
 
 VOLUME ["/workspace", "/data"]
 

@@ -11,7 +11,7 @@ fn daemon_port() -> u16 {
     std::env::var("HARNESS_SERVER_PORT")
         .ok()
         .and_then(|v| v.parse::<u16>().ok())
-        .unwrap_or(4310)
+        .unwrap_or(14310)
 }
 
 #[tauri::command]
