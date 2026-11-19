@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -25,36 +25,52 @@ const ModalBackdrop: React.FC<{
   onClose: () => void;
   maxWidthClass?: string;
   children: React.ReactNode;
-}> = ({ title, onClose, maxWidthClass = "max-w-2xl", children }) => (
-  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]">
+}> = ({ title, onClose, maxWidthClass = "max-w-2xl", children }) => {
+  // Esc 关闭；点击遮罩（非弹窗本体）关闭。用 mousedown 避免拖选文本松手落在遮罩上误关。
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  return (
     <div
-      role="dialog"
-      aria-label={title}
-      className={`flex max-h-[85vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl`}
-      style={{
-        backgroundColor: "var(--bg-elevated)",
-        border: "1px solid var(--border-strong)",
-        boxShadow: "var(--shadow-popover)"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
       }}
     >
-      <header
-        className="flex items-center justify-between px-5 py-3.5"
-        style={{ borderBottom: "1px solid var(--border-subtle)" }}
+      <div
+        role="dialog"
+        aria-label={title}
+        className={`flex max-h-[85vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl`}
+        style={{
+          backgroundColor: "var(--bg-elevated)",
+          border: "1px solid var(--border-strong)",
+          boxShadow: "var(--shadow-popover)"
+        }}
       >
-        <h2 className="text-sm font-semibold">{title}</h2>
-        <button
-          type="button"
-          aria-label="Close modal"
-          onClick={onClose}
-          className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
+        <header
+          className="flex items-center justify-between px-5 py-3.5"
+          style={{ borderBottom: "1px solid var(--border-subtle)" }}
         >
-          <X className="h-4 w-4" />
-        </button>
-      </header>
-      <div className="slim-scroll flex-1 overflow-y-auto p-5 text-xs">{children}</div>
+          <h2 className="text-sm font-semibold">{title}</h2>
+          <button
+            type="button"
+            aria-label="Close modal"
+            onClick={onClose}
+            className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </header>
+        <div className="slim-scroll flex-1 overflow-y-auto p-5 text-xs">{children}</div>
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 export const SearchModal: React.FC = () => {
   const { searchModalOpen, setModalOpen, sessions, selectSession } = useHarnessStore();
