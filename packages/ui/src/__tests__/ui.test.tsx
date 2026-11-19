@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessSettings } from "@tracking-harness/protocol";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
+import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 
 afterEach(() => {
@@ -219,5 +220,97 @@ describe("packages/ui Workbench", () => {
         win.__HARNESS_URL__ = previous;
       }
     }
+  });
+});
+
+describe("packages/ui form state sync & feedback", () => {
+  const baseSettings: HarnessSettings = {
+    activeModelId: "",
+    providers: [],
+    models: [],
+    systemInstructions: "",
+    permissionMode: "auto",
+    autocompactThresholdRatio: 0.82,
+    autocompactBufferRatio: 0.15,
+    mcpServers: [],
+    plugins: [],
+    activeGatewayId: "local-daemon",
+    gateways: []
+  };
+
+  it("Customize 回显服务端已保存的系统指令，并给出保存结果", async () => {
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "settings.update") {
+        return { ...baseSettings, ...(params as Partial<HarnessSettings>) };
+      }
+      return {};
+    });
+    useHarnessStore.setState({
+      client: { call } as never,
+      settings: { ...baseSettings, systemInstructions: "Always answer in concise Chinese." },
+      customizeModalOpen: true,
+      skills: [],
+      memories: []
+    });
+
+    render(<CustomizeModal />);
+    expect(screen.getByDisplayValue("Always answer in concise Chinese.")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Save Instructions"));
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    expect(call).toHaveBeenCalledWith("settings.update", {
+      systemInstructions: "Always answer in concise Chinese."
+    });
+  });
+
+  it("Routines 空表单提交时给出必填提示且不调用保存", () => {
+    const upsertRoutine = vi.fn(async () => {});
+    useHarnessStore.setState({ routinesModalOpen: true, routines: [], upsertRoutine });
+
+    render(<RoutinesModal />);
+    fireEvent.click(screen.getByText("Add Routine"));
+
+    expect(screen.getByText("Routine name and prompt are required.")).toBeTruthy();
+    expect(upsertRoutine).not.toHaveBeenCalled();
+  });
+
+  it("Settings 连接失败时在弹窗内展示错误，即使未加载 settings 也可见网关输入", async () => {
+    useHarnessStore.setState({
+      settingsModalOpen: true,
+      settings: null,
+      connected: false,
+      connectionError: null,
+      setServerUrl: vi.fn(async () => {
+        useHarnessStore.setState({ connected: false, connectionError: "Failed to fetch" });
+      })
+    });
+
+    render(<SettingsModal />);
+    fireEvent.change(screen.getByPlaceholderText(/http:\/\/127\.0\.0\.1:14310 or/), {
+      target: { value: "http://127.0.0.1:19999" }
+    });
+    fireEvent.click(screen.getByText("Connect"));
+
+    expect(await screen.findByText("Failed to connect: Failed to fetch")).toBeTruthy();
+  });
+
+  it("断线顶部状态条提供 Retry 按钮，以当前网关地址重新初始化", async () => {
+    const init = vi.fn(async () => {});
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    useHarnessStore.setState({
+      init,
+      connected: false,
+      connectionError: "Failed to fetch",
+      client: { getBaseUrl: () => "http://127.0.0.1:19999", call: vi.fn(async () => ({})) } as never,
+      sessions: [],
+      activeSessionId: null,
+      settings: baseSettings
+    });
+
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    init.mockClear();
+    fireEvent.click(screen.getByText("Retry"));
+
+    expect(init).toHaveBeenCalledWith("http://127.0.0.1:19999");
   });
 });

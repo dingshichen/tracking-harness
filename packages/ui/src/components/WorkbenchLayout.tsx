@@ -40,7 +40,8 @@ export const WorkbenchLayout: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeArtifactId,
     workbenchMode,
     connected,
-    connectionError
+    connectionError,
+    client
   } = useHarnessStore();
 
   useEffect(() => {
@@ -101,8 +102,22 @@ export const WorkbenchLayout: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 {workbenchMode === "code" ? "Code Workbench" : "Cowork"}
               </span>
               {!connected && connectionError && (
-                <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] text-red-500">
-                  Disconnected ({connectionError})
+                <span className="flex items-center gap-1 rounded-full bg-red-500/15 py-0.5 pl-2 pr-1 text-[11px] text-red-500">
+                  <span>Disconnected ({connectionError})</span>
+                  <button
+                    type="button"
+                    onClick={() => void init(client.getBaseUrl())}
+                    className="rounded-full px-1.5 py-0.5 font-medium hover:bg-red-500/15"
+                  >
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen("settings", true)}
+                    className="rounded-full px-1.5 py-0.5 font-medium hover:bg-red-500/15"
+                  >
+                    Settings
+                  </button>
                 </span>
               )}
             </div>
