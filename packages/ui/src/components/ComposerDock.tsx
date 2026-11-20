@@ -58,8 +58,7 @@ export const ContextRingGauge: React.FC<{
   snapshot?: ContextSnapshot | null;
   rightInspectorOpen?: boolean;
   onClick?: () => void;
-  className?: string;
-}> = ({ percent, snapshot, rightInspectorOpen = true, onClick, className }) => {
+}> = ({ percent, snapshot, rightInspectorOpen = true, onClick }) => {
   const r = 7;
   const c = 2 * Math.PI * r;
   const metrics = snapshot ? deriveContextMetrics(snapshot) : null;
@@ -106,7 +105,7 @@ export const ContextRingGauge: React.FC<{
       data-testid="context-ring-gauge"
       data-allocated-percent={allocatedPct}
       data-used-percent={activePct}
-      className={`group relative inline-flex items-center justify-center rounded-md p-0.5 transition hover:bg-[var(--bg-hover)] ${className ?? ""}`}
+      className="group relative inline-flex items-center justify-center rounded-md p-0.5 transition hover:bg-[var(--bg-hover)]"
     >
       <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
         <circle
@@ -198,18 +197,6 @@ export const ContextRingGauge: React.FC<{
 export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   platformBridge
 }) => {
-  const [narrow, setNarrow] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setNarrow(entry.contentRect.width < 480);
-    });
-    observer.observe(root);
-    return () => observer.disconnect();
-  }, []);
   const {
     activeSessionStatus,
     activeSessionId,
@@ -544,7 +531,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     `${base} ${activeMenu === menu && hl === i ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"}`;
 
   return (
-    <div ref={rootRef} className={`mx-auto w-full min-w-0 max-w-[760px] pb-3 pt-1 ${narrow ? "px-2" : "px-5"}`}>
+    <div className="mx-auto w-full max-w-[760px] px-5 pb-3 pt-1">
       <input
         ref={fileInputRef}
         type="file"
@@ -936,7 +923,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 })
               );
             }}
-            className="max-h-40 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] outline-none"
+            className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] outline-none"
             style={{ color: "var(--text-primary)" }}
           />
 
@@ -953,8 +940,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
       {/* Bottom Micro Status Bar */}
       <div
-        data-composer-status
-        className={`mt-1.5 flex items-center justify-end gap-2 px-2 text-[11px] ${narrow ? "flex-wrap gap-y-1" : ""}`}
+        className="mt-1.5 flex items-center justify-end gap-3 px-2 text-[11px]"
         style={{ color: "var(--text-muted)" }}
       >
         {enabledModels.length === 0 ? (
@@ -972,7 +958,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             aria-label="Active Model"
             value={activeModel?.id ?? ""}
             onChange={(e) => void setActiveModel(e.target.value)}
-            className={`bg-transparent outline-none hover:text-[var(--text-primary)] ${narrow ? "hidden" : ""}`}
+            className="bg-transparent outline-none hover:text-[var(--text-primary)]"
           >
             {modelGroups.length > 1
               ? modelGroups.map((group) => (
@@ -1006,7 +992,6 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         </select>
 
         <ContextRingGauge
-          className={narrow ? "hidden" : undefined}
           snapshot={contextSnapshot}
           rightInspectorOpen={rightInspectorOpen}
           onClick={toggleRightInspector}

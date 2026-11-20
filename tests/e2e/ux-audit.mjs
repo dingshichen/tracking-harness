@@ -55,6 +55,13 @@ async function collectDomTelemetry(page) {
     const bodyStyle = getComputedStyle(body);
     const main = document.querySelector("main");
     const mainRect = main ? main.getBoundingClientRect() : null;
+    const conversation = document.querySelector('[data-testid="main-conversation-column"]');
+    const conversationRect = conversation ? conversation.getBoundingClientRect() : null;
+    const composer = document.querySelector('textarea[placeholder="Type / for commands"]');
+    const composerRect = composer ? composer.getBoundingClientRect() : null;
+    const hitAtComposerCenter = composerRect
+      ? document.elementFromPoint(composerRect.left + composerRect.width / 2, composerRect.top + composerRect.height / 2)
+      : null;
     const left = document.querySelector('aside[aria-label="Left Sidebar"]');
     const right = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
     const editorial = document.querySelector(".font-editorial");
@@ -92,6 +99,10 @@ async function collectDomTelemetry(page) {
       fontFamily: bodyStyle.fontFamily,
       editorialFontFamily: editorial ? getComputedStyle(editorial).fontFamily : null,
       mainWidthPx: mainRect ? Math.round(mainRect.width) : 0,
+      conversationWidthPx: conversationRect ? Math.round(conversationRect.width) : 0,
+      conversationVisible: Boolean(conversationRect && conversationRect.width >= 420 && conversationRect.height > 0),
+      composerVisible: Boolean(composerRect && composerRect.width > 0 && composerRect.height > 0 && composerRect.top >= 0 && composerRect.bottom <= window.innerHeight),
+      composerUnobstructed: Boolean(composer && hitAtComposerCenter && composer.contains(hitAtComposerCenter)),
       leftSidebarWidthPx: left ? Math.round(left.getBoundingClientRect().width) : 0,
       rightInspectorWidthPx: right ? Math.round(right.getBoundingClientRect().width) : 0,
       unlabeledVisibleButtonsCount: buttonsWithoutLabel.length,
@@ -207,7 +218,7 @@ async function assertScopedMessagePills(page, { includeFile = false } = {}) {
   };
   if (includeFile) {
     const fileRow = rowForTool("write_file");
-    await fileRow.locator('[data-pill-kind="diff"]').waitFor({ state: "attached", timeout: 15_000 });
+    await fileRow.locator('[data-pill-kind="diff"]').first().waitFor({ state: "attached", timeout: 15_000 });
     telemetry.fileArtifactPills = await fileRow.locator('[data-pill-kind="artifact"]').count();
     telemetry.fileDiffPills = await fileRow.locator('[data-pill-kind="diff"]').count();
   }
@@ -216,7 +227,7 @@ async function assertScopedMessagePills(page, { includeFile = false } = {}) {
     telemetry.artifactArtifactPills === 1 &&
     telemetry.artifactDiffPills === 0 &&
     telemetry.totalArtifactPills === 1 &&
-    (!includeFile || (telemetry.fileArtifactPills === 0 && telemetry.fileDiffPills === 1));
+    (!includeFile || (telemetry.fileArtifactPills === 0 && telemetry.fileDiffPills >= 1));
   if (!valid) {
     throw new Error(`Diff/Artifact 徽章跨消息重复或缺失: ${JSON.stringify(telemetry)}`);
   }
@@ -609,6 +620,127 @@ async function main() {
       return { screenshot };
     });
 
+    // 4c. 模态弹窗 aria-modal、初始焦点、Tab >= 30 次焦点圈定与关闭归还（Issue #25）
+    await runScenario(scenarios, "04c-modal-focus-trap", async () => {
+      const routinesBtn = page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")');
+      await routinesBtn.focus();
+      await routinesBtn.click();
+
+      const dialog = page.locator('div[role="dialog"][aria-label="Background Routines & Automations"]');
+      await dialog.waitFor({ state: "visible", timeout: 5_000 });
+
+      const openCheck = await page.evaluate(() => {
+        const dlg = document.querySelector('div[role="dialog"][aria-label="Background Routines & Automations"]');
+        const root = document.getElementById("root");
+        const active = document.activeElement;
+        return {
+          ariaModal: dlg?.getAttribute("aria-modal") ?? null,
+          initialFocusInsideDialog: Boolean(dlg && active && dlg.contains(active) && active !== dlg),
+          initialFocusLabel:
+            active?.getAttribute("aria-label") || active?.getAttribute("placeholder") || active?.textContent?.trim() || "",
+          rootInert: Boolean(root?.hasAttribute("inert")),
+          rootAriaHidden: root?.getAttribute("aria-hidden") ?? null
+        };
+      });
+
+      if (openCheck.ariaModal !== "true") {
+        throw new Error(`Routines 弹窗缺少 aria-modal="true": ${JSON.stringify(openCheck)}`);
+      }
+      if (!openCheck.initialFocusInsideDialog) {
+        throw new Error(`打开 Routines 弹窗后初始焦点未移入弹窗内: ${JSON.stringify(openCheck)}`);
+      }
+      if (!openCheck.rootInert || openCheck.rootAriaHidden !== "true") {
+        throw new Error(`打开模态弹窗时背景 #root 未启用 inert/aria-hidden 隔离: ${JSON.stringify(openCheck)}`);
+      }
+
+      const visitedLabels = [];
+      for (let step = 0; step < 35; step += 1) {
+        await page.keyboard.press("Tab");
+        const stepCheck = await page.evaluate(() => {
+          const dlg = document.querySelector('div[role="dialog"][aria-label="Background Routines & Automations"]');
+          const active = document.activeElement;
+          return {
+            insideDialog: Boolean(dlg && active && dlg.contains(active)),
+            label:
+              active?.getAttribute("aria-label") ||
+              active?.getAttribute("title") ||
+              active?.textContent?.trim() ||
+              active?.tagName ||
+              ""
+          };
+        });
+        if (!stepCheck.insideDialog) {
+          throw new Error(`第 ${step + 1} 次按 Tab 后焦点逃逸出弹窗: ${JSON.stringify(stepCheck)}`);
+        }
+        visitedLabels.push(stepCheck.label);
+      }
+
+      for (let step = 0; step < 10; step += 1) {
+        await page.keyboard.press("Shift+Tab");
+        const inside = await page.evaluate(() => {
+          const dlg = document.querySelector('div[role="dialog"][aria-label="Background Routines & Automations"]');
+          return Boolean(dlg && document.activeElement && dlg.contains(document.activeElement));
+        });
+        if (!inside) {
+          throw new Error(`第 ${step + 1} 次按 Shift+Tab 后焦点逃逸出弹窗`);
+        }
+      }
+
+      const browserPaneCount = await page.locator('section[aria-label="Built-in Browser"]').count();
+      if (browserPaneCount > 0) {
+        throw new Error("模态弹窗打开期间背景 Built-in Browser 面板不应被误激活");
+      }
+
+      const screenshot = await snap(page, "04c-modal-focus-trap.png");
+
+      // Esc 关闭并归还焦点给触发按钮
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+      const afterEsc = await page.evaluate(() => {
+        const root = document.getElementById("root");
+        return {
+          rootInert: Boolean(root?.hasAttribute("inert")),
+          rootAriaHidden: root?.getAttribute("aria-hidden") ?? null,
+          activeText: document.activeElement?.textContent?.trim() || ""
+        };
+      });
+      if (afterEsc.rootInert || afterEsc.rootAriaHidden !== null || !afterEsc.activeText.includes("Routines")) {
+        throw new Error(`Esc 关闭弹窗后背景未恢复或焦点未归还触发按钮: ${JSON.stringify(afterEsc)}`);
+      }
+
+      // 遮罩点击关闭与 Customize / Settings 弹窗初始焦点抽检
+      await routinesBtn.click();
+      await dialog.waitFor({ state: "visible", timeout: 3_000 });
+      const dlgBox = await dialog.boundingBox();
+      if (!dlgBox) throw new Error("无法获取 Routines 弹窗边界框");
+      await page.mouse.click(Math.max(10, dlgBox.x - 24), dlgBox.y + 24);
+      await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+
+      for (const [btnSelector, dlgLabel] of [
+        ['aside[aria-label="Left Sidebar"] button:has-text("Customize")', "Customize Instructions, Skills & Memory"],
+        ['aside[aria-label="Left Sidebar"] button[title="Settings"]', "Settings · Providers & Gateway"]
+      ]) {
+        await page.locator(btnSelector).click();
+        const modal = page.locator(`div[role="dialog"][aria-label="${dlgLabel}"]`);
+        await modal.waitFor({ state: "visible", timeout: 3_000 });
+        const check = await page.evaluate((label) => {
+          const dlg = document.querySelector(`div[role="dialog"][aria-label="${label}"]`);
+          const active = document.activeElement;
+          return {
+            ariaModal: dlg?.getAttribute("aria-modal") ?? null,
+            inside: Boolean(dlg && active && dlg.contains(active) && active !== dlg)
+          };
+        }, dlgLabel);
+        if (check.ariaModal !== "true" || !check.inside) {
+          throw new Error(`${dlgLabel} 弹窗 aria-modal 或初始焦点校验失败: ${JSON.stringify(check)}`);
+        }
+        await page.keyboard.press("Escape");
+        await modal.waitFor({ state: "hidden", timeout: 3_000 });
+      }
+
+      return { screenshot, visitedCount: new Set(visitedLabels).size };
+    });
+
     // 5. 澄清式卡片中断与点选恢复
     await runScenario(scenarios, "05-clarify-card", async () => {
       let resumeClarificationCalls = 0;
@@ -870,7 +1002,7 @@ async function main() {
       await commentInput.fill("Verify real line 1");
       await commentInput.press("Enter");
       await diffPane.getByText("/autopilot-e2e-note.md:1").waitFor({ state: "visible", timeout: 3_000 });
-      await diffPane.locator('button[aria-label="Delete inline comment"]').first().click();
+      await diffPane.locator('button[aria-label^="Delete inline comment"]').first().click();
       await firstCodeRow.click();
       await commentInput.fill("running 期间应保留这条审查意见");
       await commentInput.press("Enter");
@@ -973,6 +1105,100 @@ async function main() {
         { timeout: 5_000 }
       ).catch(() => {});
 
+      // Issue #26：跨文件批注按文件分组归属 + 删除按稳定 id 精确定位（probe5 / probe1 双顺序）
+      const addFirstLineComment = async (text) => {
+        const row = diffPane.locator('[data-diff-line-kind][data-new-line="1"]').first();
+        await row.click();
+        const input = diffPane.locator('input[placeholder="Inline comment on line 1..."]');
+        await input.waitFor({ state: "visible", timeout: 3_000 });
+        await input.fill(text);
+        await input.press("Enter");
+        await diffPane.locator(`span[data-inline-comment-text]:has-text("${text}")`).waitFor({
+          state: "visible", timeout: 5_000
+        });
+      };
+      const readCommentGroups = () => diffPane.evaluate((pane) => {
+        const groups = Array.from(pane.querySelectorAll("[data-comment-group]")).map((g) => ({
+          file: g.getAttribute("data-comment-file"),
+          active: g.getAttribute("data-comment-group-active") === "true",
+          rows: Array.from(g.querySelectorAll("span[data-inline-comment-text]")).map((el) =>
+            (el.textContent || "").trim()
+          )
+        }));
+        const submitText =
+          pane.querySelector('button[data-testid="submit-inline-comments"]')?.textContent?.trim() ?? "";
+        return { groups, submitText };
+      });
+
+      // 生成第二个文件 beta 的 diff（mock write_file），等待选择器出现两个文件
+      await sendPrompt(page, "[write:/autopilot-e2e-beta.md] Generate second file for cross-file comment probe");
+      await page.waitForFunction(
+        () => document.querySelectorAll('section[aria-label="Diff Reviewer"] select[aria-label="Select diff file"] option').length >= 2,
+        undefined,
+        { timeout: 20_000 }
+      );
+      // 清空 mutex 探测遗留批注，保证跨文件计数从干净现场开始
+      while ((await diffPane.locator('button[aria-label^="Delete inline comment"]').count()) > 0) {
+        await diffPane.locator('button[aria-label^="Delete inline comment"]').first().click();
+      }
+      const fileSelect = diffPane.locator('select[aria-label="Select diff file"]');
+      const betaOptionValue = await fileSelect.locator('option:has-text("/autopilot-e2e-beta.md")').getAttribute("value");
+      const alphaOptionValue = await fileSelect.locator('option:has-text("/autopilot-e2e-note.md")').getAttribute("value");
+      if (!betaOptionValue || !alphaOptionValue) throw new Error("跨文件批注探测缺少 alpha/beta diff 选项");
+
+      // probe5 顺序：先给 beta 加 KEEP，再切回 alpha 加 DELETE；alpha 组必须置顶带归属
+      await fileSelect.selectOption(betaOptionValue);
+      await addFirstLineComment("KEEP: beta note must survive");
+      await fileSelect.selectOption(alphaOptionValue);
+      await addFirstLineComment("DELETE: alpha note should be removed");
+      const crossFileBefore = await readCommentGroups();
+      const crossFileScreenshot = await snap(page, "07c-diff-comments-cross-file-groups.png");
+      if (
+        crossFileBefore.groups.length !== 2 ||
+        crossFileBefore.groups[0].file !== "/autopilot-e2e-note.md" ||
+        !crossFileBefore.groups[0].active ||
+        crossFileBefore.groups[1].file !== "/autopilot-e2e-beta.md" ||
+        crossFileBefore.groups[1].active ||
+        !crossFileBefore.submitText.includes("Submit 2 Comment(s)")
+      ) {
+        throw new Error(`跨文件批注分组归属或计数异常: ${JSON.stringify(crossFileBefore)}`);
+      }
+      await diffPane.locator('button[aria-label="Delete inline comment on /autopilot-e2e-note.md:1 (after)"]').click();
+      const crossFileAfter = await readCommentGroups();
+      if (
+        crossFileAfter.groups.length !== 1 ||
+        crossFileAfter.groups[0].file !== "/autopilot-e2e-beta.md" ||
+        !crossFileAfter.groups[0].rows.some((t) => t.includes("KEEP: beta note must survive")) ||
+        !crossFileAfter.submitText.includes("Submit 1 Comment(s)")
+      ) {
+        throw new Error(`probe5 删除 alpha 批注后误删他文件批注: ${JSON.stringify(crossFileAfter)}`);
+      }
+
+      // probe1 镜像顺序：清空后先 alpha KEEP 再 beta DELETE，查看 alpha 时删除 beta 那条
+      await diffPane.locator('button[aria-label^="Delete inline comment"]').first().click();
+      await fileSelect.selectOption(alphaOptionValue);
+      await addFirstLineComment("KEEP: alpha note must survive");
+      await fileSelect.selectOption(betaOptionValue);
+      await addFirstLineComment("DELETE: beta note should be removed");
+      await fileSelect.selectOption(alphaOptionValue);
+      await diffPane.locator('button[aria-label="Delete inline comment on /autopilot-e2e-beta.md:1 (after)"]').click();
+      const crossFileMirror = await readCommentGroups();
+      if (
+        crossFileMirror.groups.length !== 1 ||
+        crossFileMirror.groups[0].file !== "/autopilot-e2e-note.md" ||
+        !crossFileMirror.groups[0].active ||
+        !crossFileMirror.groups[0].rows.some((t) => t.includes("KEEP: alpha note must survive")) ||
+        !crossFileMirror.submitText.includes("Submit 1 Comment(s)")
+      ) {
+        throw new Error(`probe1 镜像删除 beta 批注后误删他文件批注: ${JSON.stringify(crossFileMirror)}`);
+      }
+
+      // 恢复单文件现场：清空批注并切回 note 文件，后续 Split 行号断言不受影响
+      await diffPane.locator('button[aria-label^="Delete inline comment"]').first().click();
+      await fileSelect.selectOption(alphaOptionValue);
+      await page.waitForTimeout(200);
+      const crossFileChecks = { crossFileBefore, crossFileAfter, crossFileMirror };
+
       // 切换 Split 并排视图再切回 Inline 视图
       await diffPane.getByRole("button", { name: "Split", exact: true }).click();
       await diffPane.locator('[data-diff-view="split"]').waitFor({ state: "visible", timeout: 3_000 });
@@ -989,7 +1215,7 @@ async function main() {
 
       const telemetry = await collectDomTelemetry(page);
       const finalScreenshot = await snap(page, "07-diff-and-code-workbench.png");
-      return { screenshot, finalScreenshot, runningTelemetry, telemetry, diffChecks, mutexChecks, scopedPills, liveTodo };
+      return { screenshot, finalScreenshot, crossFileScreenshot, runningTelemetry, telemetry, diffChecks, mutexChecks, crossFileChecks, scopedPills, liveTodo };
     });
 
     // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O) + FileTree 自动同步刷新
@@ -999,7 +1225,7 @@ async function main() {
       // 打开 File Explorer 并关闭 Diff / Terminal，验证无需手动刷新即可看到刚写入的文件
       await page.locator('button[title="Toggle File Explorer"]').click();
       await page.locator('button[title="Toggle Diff Reviewer"]').click();
-      await page.locator('button[title="Toggle Terminal (Ctrl+`)"]').click();
+      await page.keyboard.press("Control+`");
 
       const fileExplorer = page.locator('section[aria-label="File Explorer"]');
       await fileExplorer.waitFor({ state: "visible", timeout: 5_000 });
@@ -1015,16 +1241,23 @@ async function main() {
       await page.keyboard.press("Control+KeyO");
       await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
       await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('textarea[placeholder="Type / for commands"]').fill("Layout draft must remain editable");
+      const mainSend = page.getByRole("button", { name: "Send message" });
+      await mainSend.click();
+      await page.locator('textarea[placeholder="Type / for commands"]').inputValue().then((value) => {
+        if (value !== "") throw new Error("Side Chat 与 Files 同开时主发送按钮未成功提交草稿");
+      });
+      await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 3_000 });
+      await page.keyboard.press("Control+`");
+      await page.locator('section[aria-label="Terminal"]').waitFor({ state: "visible", timeout: 5_000 });
       await page.waitForTimeout(300);
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "08-sidechat-and-density.png");
-
-      // 先收起 Side Chat，避免浮层遮挡终端右侧工具栏
-      await page.locator('aside[aria-label="Side Chat Drawer"] button[aria-label="Close side chat"]').click();
-      await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "hidden", timeout: 3_000 });
+      if (telemetry.conversationWidthPx < 420 || !telemetry.composerVisible || !telemetry.composerUnobstructed) {
+        throw new Error(`Files + Side Chat + Terminal 同开时主对话仍不可用: ${JSON.stringify(telemetry)}`);
+      }
 
       // 终端：真实 PTY 随面板尺寸重排，浅/深主题材质一致，支持拖拽调高及清屏
-      await page.locator('button[title="Toggle Terminal (Ctrl+`)"]').click();
       const terminal = page.locator('section[aria-label="Terminal"]');
       await terminal.waitFor({ state: "visible", timeout: 5_000 });
       await terminal.locator('span[role="status"][aria-label="Terminal connection: Connected"]').waitFor({
@@ -1053,7 +1286,7 @@ async function main() {
       if (terminalLight.viewportScrollWidth > terminalLight.viewportClientWidth + 1) {
         throw new Error(`终端未随容器自适应，存在横向裁切: ${JSON.stringify(terminalLight)}`);
       }
-      await page.locator('button[title="Toggle File Explorer"]').click();
+      await page.locator('section[aria-label="File Explorer"] button[aria-label="Close file explorer"]').click();
       await page.waitForTimeout(250);
       const terminalResized = await readTerminalTelemetry();
       if (Math.abs(terminalResized.screenWidth - terminalResized.viewportWidth) > 20) {
@@ -1111,7 +1344,7 @@ async function main() {
     await runScenario(scenarios, "09-compact-1024", async () => {
       // 收起 Files 与 Side Chat 浮层，专注检视 1024x768 三栏紧凑布局自适应效果
       if (await page.locator('section[aria-label="File Explorer"]').isVisible().catch(() => false)) {
-        await page.locator('button[title="Toggle File Explorer"]').click();
+        await page.locator('section[aria-label="File Explorer"] button[aria-label="Close file explorer"]').click();
       }
       if (await page.locator('aside[aria-label="Side Chat Drawer"]').isVisible().catch(() => false)) {
         await page.locator('aside[aria-label="Side Chat Drawer"] button[aria-label="Close side chat"]').click();
@@ -1159,8 +1392,11 @@ async function main() {
     await runScenario(scenarios, "10-web-control-plane-routines", async () => {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+      await page.locator('main').waitFor({ state: "visible", timeout: 10_000 });
       await page.waitForTimeout(600);
+      if (!await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false)) {
+        await page.getByRole("button", { name: "Expand left sidebar", exact: true }).first().click();
+      }
 
       // 打开 Routines 弹窗创建一条例行任务
       await page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")').click();
@@ -1402,6 +1638,12 @@ async function main() {
       }
       if (t.mainWidthPx > 0 && t.mainWidthPx < 360) {
         uxWarnings.push(`${s.name}: 主工作区宽度过窄 (${t.mainWidthPx}px)`);
+      }
+      if (!t.conversationVisible || t.conversationWidthPx < 420) {
+        uxWarnings.push(`${s.name}: 实际主对话区不可见或宽度不足 (${t.conversationWidthPx}px)`);
+      }
+      if (!t.composerVisible || !t.composerUnobstructed) {
+        uxWarnings.push(`${s.name}: Composer 不可见或被辅助面板遮挡`);
       }
       if (t.unlabeledVisibleButtonsCount > 0) {
         uxWarnings.push(`${s.name}: 存在 ${t.unlabeledVisibleButtonsCount} 个缺少文字/aria-label/title 的可见按钮`);

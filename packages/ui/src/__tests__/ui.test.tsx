@@ -89,6 +89,15 @@ const REAL_INIT = useHarnessStore.getState().init;
 
 afterEach(() => {
   cleanup();
+  useHarnessStore.setState({
+    searchModalOpen: false,
+    customizeModalOpen: false,
+    routinesModalOpen: false,
+    settingsModalOpen: false,
+    sideChatOpen: false
+  });
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
 });
 
 describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
@@ -220,6 +229,12 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
 });
 
 describe("packages/ui Workbench", () => {
+  const realResizeObserver = globalThis.ResizeObserver;
+
+  afterEach(() => {
+    globalThis.ResizeObserver = realResizeObserver;
+  });
+
   it("仅渲染所属助手消息的 Diff/Artifact，并在实时事件与回放中保持一致", async () => {
     const timestamp = new Date().toISOString();
     const session = {
@@ -407,6 +422,65 @@ describe("packages/ui Workbench", () => {
     // 切换 Side Chat 抽屉
     fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
     expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+    expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+    expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[420px]");
+  });
+
+  it("collapses outer navigation at 1024px and preserves the conversation and Side Chat", async () => {
+    let resizeLayout: (() => void) | undefined;
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) { resizeLayout = callback; }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+    const originalWidth = window.innerWidth;
+    try {
+      useHarnessStore.setState({ init: vi.fn(async () => {}), leftSidebarOpen: true, rightInspectorOpen: true, sideChatOpen: false });
+      render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge({ isDesktop: false, platform: "web" })} />);
+      act(() => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+        resizeLayout?.();
+      });
+      await waitFor(() => {
+        expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
+        expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+      });
+      expect(screen.getByTestId("main-conversation-column")).toBeTruthy();
+      fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+      expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
+  });
+
+  it("keeps the conversation visible by making secondary panes mutually exclusive", async () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      sideChatOpen: false,
+      openPanels: ["files", "terminal"],
+      activeArtifactId: null,
+      activeDiffId: null,
+      diffs: [{ diffId: "diff-layout", filePath: "README.md", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-old\n+new", timestamp: new Date().toISOString() }],
+      artifacts: [{ artifactId: "art-layout", title: "Layout", kind: "markdown", content: "Preview", version: 1, createdAt: new Date().toISOString() }]
+    });
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    act(() => useHarnessStore.getState().openDiff("diff-layout"));
+    expect(screen.getByLabelText("Diff Reviewer")).toBeTruthy();
+    expect(screen.queryByLabelText("Artifacts Preview Pane")).toBeNull();
+
+    act(() => useHarnessStore.getState().openArtifact("art-layout"));
+    await waitFor(() => expect(screen.queryByLabelText("Diff Reviewer")).toBeNull());
+    expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy();
+    expect(useHarnessStore.getState().openPanels).not.toContain("diff");
+
+    act(() => useHarnessStore.getState().togglePanel("browser"));
+    expect(useHarnessStore.getState().activeArtifactId).toBeNull();
+    expect(screen.queryByLabelText("Artifacts Preview Pane")).toBeNull();
   });
 
   it("dismisses overlays via Esc/outside click, moves + menu highlight with arrow keys, and Ctrl+U opens uploads", () => {
@@ -2115,7 +2189,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
 
   it("DiffReviewerPane 回合运行时禁用提交，失败保留批注且成功后仅清空已提交项", async () => {
     const comments = [
-      { filePath: "/demo.ts", line: 1, side: "after" as const, comment: "保留这条批注" }
+      { id: "cmt-running-1", filePath: "/demo.ts", line: 1, side: "after" as const, comment: "保留这条批注" }
     ];
     const call = vi.fn().mockRejectedValueOnce(new Error("RPC unavailable"));
     useHarnessStore.setState({
@@ -2160,9 +2234,145 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     });
     resolveCall({ runId: "run-review", accepted: true });
     await submitPromise;
+    // 线上载荷必须剥离客户端 id，保持协议 InlineDiffComment 形状
+    expect(call).toHaveBeenLastCalledWith("session.submitDiffComments", {
+      sessionId: "sess-running",
+      comments: [{ filePath: "/demo.ts", line: 1, side: "after", comment: "保留这条批注" }]
+    });
     expect(useHarnessStore.getState().inlineComments).toEqual([
-      { filePath: "/demo.ts", line: 2, side: "after", comment: "等待 RPC 时新增的批注" }
+      expect.objectContaining({
+        filePath: "/demo.ts",
+        line: 2,
+        side: "after",
+        comment: "等待 RPC 时新增的批注"
+      })
     ]);
+  });
+
+  it("Diff 批注列表按文件分组且删除按稳定 id 精确定位，任意顺序不误删他文件批注 (#26)", () => {
+    const patchFor = (filePath: string, content: string) =>
+      [
+        `--- ${filePath}\tbefore`,
+        `+++ ${filePath}\tafter`,
+        "@@ -0,0 +1 @@",
+        `+${content}`,
+        ""
+      ].join("\n");
+
+    useHarnessStore.setState({
+      diffs: [
+        {
+          diffId: "diff-alpha",
+          filePath: "/alpha.md",
+          additions: 1,
+          deletions: 0,
+          patch: patchFor("/alpha.md", "alpha line"),
+          timestamp: new Date().toISOString()
+        },
+        {
+          diffId: "diff-beta",
+          filePath: "/beta.md",
+          additions: 1,
+          deletions: 0,
+          patch: patchFor("/beta.md", "beta line"),
+          timestamp: new Date().toISOString()
+        }
+      ],
+      activeDiffId: "diff-alpha",
+      inlineComments: []
+    });
+
+    const addComment = (filePath: string, comment: string) =>
+      useHarnessStore
+        .getState()
+        .addInlineComment({ filePath, line: 1, side: "after", comment });
+
+    const remainingComments = () =>
+      useHarnessStore
+        .getState()
+        .inlineComments.map(({ filePath, comment }) => `${filePath} — ${comment}`);
+
+    // probe5 顺序：先 beta 后 alpha，查看 alpha 时删除视觉非首条（alpha 组内条目）
+    const betaId = addComment("/beta.md", "KEEP: beta note must survive");
+    const alphaId = addComment("/alpha.md", "DELETE: alpha note should be removed");
+    expect(betaId).not.toBe(alphaId);
+
+    const { unmount } = render(<DiffReviewerPane />);
+    let pane = screen.getByLabelText("Diff Reviewer");
+
+    // 列表按文件分组：当前查看文件置顶并带归属标识，Submit 计数与全局批注一致
+    let groups = Array.from(pane.querySelectorAll("[data-comment-group]"));
+    expect(groups.map((g) => g.getAttribute("data-comment-file"))).toEqual([
+      "/alpha.md",
+      "/beta.md"
+    ]);
+    expect(groups[0]!.getAttribute("data-comment-group-active")).toBe("true");
+    expect(groups[1]!.getAttribute("data-comment-group-active")).toBe("false");
+    expect(groups[0]!.textContent).toContain("当前文件");
+    expect(
+      within(pane).getByRole("button", { name: "Submit 2 Comment(s)" })
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(pane).getByRole("button", {
+        name: "Delete inline comment on /alpha.md:1 (after)"
+      })
+    );
+    expect(remainingComments()).toEqual(["/beta.md — KEEP: beta note must survive"]);
+    expect(
+      within(pane).getByRole("button", { name: "Submit 1 Comment(s)" })
+    ).toBeTruthy();
+
+    // probe1 镜像顺序：重置后先 alpha 后 beta，仍查看 alpha，删除他文件的 beta 批注
+    let alphaId2 = "";
+    let betaId2 = "";
+    act(() => {
+      useHarnessStore.setState({ inlineComments: [], activeDiffId: "diff-alpha" });
+      alphaId2 = addComment("/alpha.md", "KEEP: alpha note must survive");
+      betaId2 = addComment("/beta.md", "DELETE: beta note should be removed");
+    });
+    fireEvent.click(
+      within(pane).getByRole("button", {
+        name: "Delete inline comment on /beta.md:1 (after)"
+      })
+    );
+    expect(remainingComments()).toEqual(["/alpha.md — KEEP: alpha note must survive"]);
+    expect(useHarnessStore.getState().inlineComments[0]!.id).toBe(alphaId2);
+    expect(betaId2).not.toBe(alphaId2);
+
+    // 切换到 beta 文件后分组置顶随之切换；同 target 两条批注按 id 各删各的
+    act(() => {
+      useHarnessStore.getState().openDiff("diff-beta");
+      addComment("/beta.md", "KEEP: beta first note");
+      addComment("/beta.md", "DELETE: second beta note");
+    });
+    groups = Array.from(pane.querySelectorAll("[data-comment-group]"));
+    expect(groups.map((g) => g.getAttribute("data-comment-file"))).toEqual([
+      "/beta.md",
+      "/alpha.md"
+    ]);
+    expect(groups[0]!.getAttribute("data-comment-group-active")).toBe("true");
+    // beta 组两条同 target 批注（aria-label 相同）：点击第二条删除按钮只删第二条
+    fireEvent.click(
+      within(pane).getAllByRole("button", {
+        name: "Delete inline comment on /beta.md:1 (after)"
+      })[1]!
+    );
+    expect(remainingComments()).toEqual([
+      "/alpha.md — KEEP: alpha note must survive",
+      "/beta.md — KEEP: beta first note"
+    ]);
+    fireEvent.click(
+      within(pane).getByRole("button", {
+        name: "Delete inline comment on /beta.md:1 (after)"
+      })
+    );
+    expect(remainingComments()).toEqual(["/alpha.md — KEEP: alpha note must survive"]);
+    unmount();
+
+    // store 级兜底：removeInlineComment 只认稳定 id，未知 id 不影响任何批注
+    useHarnessStore.getState().removeInlineComment("no-such-comment-id");
+    expect(remainingComments()).toEqual(["/alpha.md — KEEP: alpha note must survive"]);
   });
 
   it("DiffReviewerPane 展示真实行号、不强制断词、支持 Enter/Escape 行内批注与 Inline/Split 切换", () => {
@@ -2253,12 +2463,12 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     fireEvent.change(inputEnter, { target: { value: "Verify heading format" } });
     fireEvent.keyDown(inputEnter, { key: "Enter" });
     expect(useHarnessStore.getState().inlineComments).toEqual([
-      {
+      expect.objectContaining({
         filePath: "/autopilot-e2e-note.md",
         line: 1,
         side: "after",
         comment: "Verify heading format"
-      }
+      })
     ]);
 
     // 6. 切换到 /src/demo.ts 并切到 Split 并排视图，分别验证删除行 (oldLine: 11, side: before) 与新增行 (newLine: 11, side: after)
@@ -2286,24 +2496,24 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     fireEvent.keyDown(addInput, { key: "Enter" });
 
     expect(useHarnessStore.getState().inlineComments).toEqual([
-      {
+      expect.objectContaining({
         filePath: "/autopilot-e2e-note.md",
         line: 1,
         side: "after",
         comment: "Verify heading format"
-      },
-      {
+      }),
+      expect.objectContaining({
         filePath: "/src/demo.ts",
         line: 11,
         side: "before",
         comment: "Keep legacy fallback?"
-      },
-      {
+      }),
+      expect.objectContaining({
         filePath: "/src/demo.ts",
         line: 11,
         side: "after",
         comment: "Export newName"
-      }
+      })
     ]);
   });
 
@@ -3065,5 +3275,219 @@ describe("packages/ui 对话代码块与 Verbose 工具参数长行可见横滑�
     expect(pre!.className).toContain("slim-scroll");
     stubViewportMetrics(pre as HTMLPreElement);
     expect((pre as HTMLPreElement).scrollWidth).toBeGreaterThan((pre as HTMLPreElement).clientWidth);
+  });
+});
+
+describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定与关闭归还 (#25)", () => {
+  const setupWorkbench = () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      openPanels: [],
+      sideChatOpen: false,
+      searchModalOpen: false,
+      customizeModalOpen: false,
+      routinesModalOpen: false,
+      settingsModalOpen: false,
+      routines: [],
+      skills: [],
+      memories: [],
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      },
+      sessions: [
+        {
+          id: "sess-modal-1",
+          title: "Modal Focus Trap Session",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-modal-1",
+      messages: []
+    });
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    return render(<WorkbenchLayout platformBridge={bridge} />);
+  };
+
+  it("Search / Customize / Routines / Settings 均声明 aria-modal=true、打开移入初始焦点、隔离背景并在关闭后归还焦点", () => {
+    const { container } = setupWorkbench();
+
+    const cases: Array<{
+      getTrigger: () => HTMLElement;
+      dialogName: string;
+      checkInitialFocus: (dialog: HTMLElement) => void;
+    }> = [
+      {
+        getTrigger: () => screen.getByRole("button", { name: "Search" }),
+        dialogName: "Search Conversations",
+        checkInitialFocus: (dialog) => {
+          expect(document.activeElement).toBe(
+            within(dialog).getByPlaceholderText("Search by session title...")
+          );
+        }
+      },
+      {
+        getTrigger: () => screen.getByRole("button", { name: "Customize" }),
+        dialogName: "Customize Instructions, Skills & Memory",
+        checkInitialFocus: (dialog) => {
+          expect(document.activeElement).toBe(
+            within(dialog).getByPlaceholderText(/Define coding conventions/)
+          );
+        }
+      },
+      {
+        getTrigger: () => screen.getByRole("button", { name: "Routines" }),
+        dialogName: "Background Routines & Automations",
+        checkInitialFocus: (dialog) => {
+          expect(document.activeElement).toBe(within(dialog).getByLabelText("Routine name"));
+        }
+      },
+      {
+        getTrigger: () => screen.getByTitle("Settings"),
+        dialogName: "Settings · Providers & Gateway",
+        checkInitialFocus: (dialog) => {
+          expect(document.activeElement).toBe(within(dialog).getByLabelText("Provider Protocol"));
+        }
+      }
+    ];
+
+    for (const c of cases) {
+      const trigger = c.getTrigger();
+      trigger.focus();
+      expect(document.activeElement).toBe(trigger);
+
+      fireEvent.click(trigger);
+
+      const dialog = screen.getByRole("dialog", { name: c.dialogName });
+      expect(dialog.getAttribute("aria-modal")).toBe("true");
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).not.toBe(trigger);
+      c.checkInitialFocus(dialog);
+
+      // 背景工作台容器必须被 inert + aria-hidden 隔离
+      expect(container.hasAttribute("inert")).toBe(true);
+      expect(container.getAttribute("aria-hidden")).toBe("true");
+
+      // Esc 关闭后恢复背景可交互性，并将焦点归还触发按钮
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: c.dialogName })).toBeNull();
+      expect(container.hasAttribute("inert")).toBe(false);
+      expect(container.getAttribute("aria-hidden")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    }
+  });
+
+  it("Routines 弹窗圈定 Tab / Shift+Tab 循环并拦截 focusin 逃逸，右键菜单仍保持可交互", () => {
+    const { container } = setupWorkbench();
+    const routinesBtn = screen.getByRole("button", { name: "Routines" });
+    routinesBtn.focus();
+    fireEvent.click(routinesBtn);
+
+    const dialog = screen.getByRole("dialog", { name: "Background Routines & Automations" });
+    const closeBtn = within(dialog).getByRole("button", { name: "Close modal" });
+    const routineNameInput = within(dialog).getByLabelText("Routine name");
+    const addRoutineBtn = within(dialog).getByRole("button", { name: "Add Routine" });
+
+    expect(document.activeElement).toBe(routineNameInput);
+
+    // 首控件（header 关闭按钮）按 Shift+Tab 回绕到尾控件（Add Routine）
+    closeBtn.focus();
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(addRoutineBtn);
+
+    // 尾控件按 Tab 回绕到首控件（Close modal），连续循环不逃逸
+    for (let i = 0; i < 6; i++) {
+      fireEvent.keyDown(window, { key: "Tab" });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).toBe(closeBtn);
+
+      fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).toBe(addRoutineBtn);
+    }
+
+    // 即使外部尝试 focusin 到背景按钮，也必须被立刻拉回 dialog 内
+    const browserToggle = container.querySelector(
+      'button[title="Toggle Built-in Browser / noVNC"]'
+    ) as HTMLElement;
+    expect(browserToggle).toBeTruthy();
+    fireEvent.focusIn(browserToggle);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // 弹窗内打开右键菜单不应被标记为 inert
+    fireEvent.contextMenu(routineNameInput, { clientX: 200, clientY: 200 });
+    const menu = screen.getByRole("menu", { name: "上下文菜单" });
+    expect(menu.closest("[inert]")).toBeNull();
+    // 先按 Esc 关闭右键菜单，弹窗仍保持打开；再按 Esc 才关闭弹窗
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Background Routines & Automations" })).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(routinesBtn);
+  });
+
+  it("LeftSidebar 删除确认弹窗在 StrictMode 下保留确认按钮 autoFocus 并隔离背景侧栏", () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [
+        {
+          id: "sess-del-focus",
+          title: "Delete Focus Guard",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-del-focus",
+      sessionGroups: [],
+      settings: null
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(
+      <React.StrictMode>
+        <WorkbenchLayout platformBridge={bridge} />
+      </React.StrictMode>
+    );
+
+    const sidebar = screen.getByLabelText("Left Sidebar");
+    const sessionRowBtn = within(sidebar).getByRole("button", { name: "Delete Focus Guard" });
+    sessionRowBtn.focus();
+    // 使用键盘快捷键 d 触发删除确认弹窗
+    fireEvent.keyDown(sessionRowBtn, { key: "d" });
+
+    const delDialog = screen.getByRole("dialog", { name: "删除对话" });
+    expect(delDialog.getAttribute("aria-modal")).toBe("true");
+    expect(document.activeElement).toBe(within(delDialog).getByRole("button", { name: "确认删除" }));
+    expect(container.hasAttribute("inert")).toBe(true);
+
+    // 取消关闭后焦点归还原会话行按钮
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "删除对话" })).toBeNull();
+    expect(container.hasAttribute("inert")).toBe(false);
+    expect(document.activeElement).toBe(sessionRowBtn);
   });
 });

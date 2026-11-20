@@ -21,10 +21,11 @@ export const SideChatDrawer: React.FC = () => {
   const [prompt, setPrompt] = useState("");
   const ctxMenu = useOptionalContextMenu();
 
-  // 抽屉非模态，但 Esc 应可收起；浮层（+/slash/@）若已消费 Esc 会 stopPropagation，不会走到这里。
+  // 抽屉非模态，但 Esc 应可收起；浮层（+/slash/@）若已消费 Esc 会 stopPropagation，模态弹窗打开时让位给弹窗。
   useEffect(() => {
     if (!sideChatOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[data-modal-backdrop="true"]')) return;
       if (e.key === "Escape") setModalOpen("sideChat", false);
     };
     window.addEventListener("keydown", onKeyDown);
@@ -47,10 +48,10 @@ export const SideChatDrawer: React.FC = () => {
           }
         ]);
       }}
-      className="fixed bottom-4 right-4 z-40 flex h-[480px] w-[360px] flex-col rounded-2xl"
+      className="flex h-full w-[360px] shrink-0 flex-col"
       style={{
         backgroundColor: "var(--bg-elevated)",
-        border: "1px solid var(--border-strong)",
+        borderLeft: "1px solid var(--border-subtle)",
         boxShadow: "var(--shadow-popover)"
       }}
     >

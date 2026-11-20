@@ -378,14 +378,14 @@ const AssistantMessageRow: React.FC = () => {
   );
 };
 
-export const LiveTodoStrip: React.FC<{ narrow?: boolean }> = ({ narrow = false }) => {
+export const LiveTodoStrip: React.FC = () => {
   const todos = useHarnessStore((s) => s.todos);
   const [expanded, setExpanded] = useState(true);
   const contentId = React.useId();
   if (todos.length === 0) return null;
 
   return (
-    <div data-live-todo-container className={`min-w-0 shrink-0 pb-3 ${narrow ? "px-2" : "px-6"}`}>
+    <div data-live-todo-container className="min-w-0 shrink-0 px-6 pb-3">
       <section
         aria-label="Live Execution Plan"
         className="mx-auto w-full min-w-0 max-w-[740px] rounded-xl px-3 py-2"
@@ -1194,8 +1194,6 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   platformBridge
 }) => {
   const messages = useHarnessStore((s) => s.messages);
-  const [narrow, setNarrow] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
   const createNewSession = useHarnessStore((s) => s.createNewSession);
   const setModalOpen = useHarnessStore((s) => s.setModalOpen);
   const sideChatOpen = useHarnessStore((s) => s.sideChatOpen);
@@ -1203,19 +1201,8 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const togglePanel = useHarnessStore((s) => s.togglePanel);
   const ctxMenu = useOptionalContextMenu();
 
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setNarrow(entry.contentRect.width < 480);
-    });
-    observer.observe(root);
-    return () => observer.disconnect();
-  }, []);
-
   return (
     <ThreadPrimitive.Root
-      ref={rootRef}
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         const selected = window.getSelection()?.toString().trim() ?? "";
@@ -1269,9 +1256,9 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
           }
         ]);
       }}
-      className="@container flex h-full min-w-0 flex-col overflow-hidden"
+      className="flex h-full flex-col overflow-hidden"
     >
-      <ThreadPrimitive.Viewport className={`slim-scroll flex-1 overflow-y-auto py-6 ${narrow ? "px-2" : "px-6"}`}>
+      <ThreadPrimitive.Viewport className="slim-scroll flex-1 overflow-y-auto px-6 py-6">
         {messages.length === 0 ? (
           <EmptySessionWelcome />
         ) : (
@@ -1286,7 +1273,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
         )}
       </ThreadPrimitive.Viewport>
-      <LiveTodoStrip narrow={narrow} />
+      <LiveTodoStrip />
     </ThreadPrimitive.Root>
   );
 };

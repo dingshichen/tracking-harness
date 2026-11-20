@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import { Eye, MessageSquareDashed, PanelLeftOpen, PanelRightOpen } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
@@ -65,6 +65,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[data-modal-backdrop="true"]')) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === "o") {
         e.preventDefault();
@@ -74,6 +75,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         setModalOpen("sideChat", !sideChatOpen);
       } else if (mod && e.key === "`") {
         e.preventDefault();
+        if (window.innerWidth <= 1200 && sideChatOpen) setModalOpen("sideChat", false);
         togglePanel("terminal");
       }
     };
@@ -168,6 +170,34 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const showDiff = openPanels.includes("diff");
   const showBrowser = openPanels.includes("browser");
   const showTerminal = openPanels.includes("terminal");
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+    const updateWidth = () => setViewportWidth(window.innerWidth);
+    updateWidth();
+    window.addEventListener("resize", updateWidth);
+    if (typeof ResizeObserver !== "function") {
+      return () => window.removeEventListener("resize", updateWidth);
+    }
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(workspace);
+    return () => {
+      window.removeEventListener("resize", updateWidth);
+      observer.disconnect();
+    };
+  }, []);
+  const compactWorkspace = viewportWidth <= 1200;
+  const previousCompactWorkspace = useRef(compactWorkspace);
+
+  useEffect(() => {
+    if (previousCompactWorkspace.current === compactWorkspace) return;
+    previousCompactWorkspace.current = compactWorkspace;
+    if (compactWorkspace && leftSidebarOpen) toggleLeftSidebar();
+    if (compactWorkspace && rightInspectorOpen) toggleRightInspector();
+  }, [compactWorkspace, leftSidebarOpen, rightInspectorOpen, toggleLeftSidebar, toggleRightInspector]);
 
   return (
     <div
@@ -175,7 +205,32 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       className="flex h-screen w-screen overflow-hidden"
       style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
     >
-      <LeftSidebar />
+      {!compactWorkspace && <LeftSidebar />}
+      {compactWorkspace && leftSidebarOpen && (
+        <>
+          <button
+            type="button"
+            aria-label="Close compact navigation"
+            className="fixed inset-0 z-40 cursor-default"
+            onClick={toggleLeftSidebar}
+          />
+          <div className="fixed inset-y-0 left-0 z-50 shadow-2xl">
+            <LeftSidebar />
+          </div>
+        </>
+      )}
+      {compactWorkspace && !leftSidebarOpen && (
+        <button
+          type="button"
+          title="Expand left sidebar"
+          aria-label="Expand left sidebar"
+          onClick={toggleLeftSidebar}
+          className="absolute left-3 top-3 z-30 rounded-lg p-2"
+          style={{ backgroundColor: "var(--bg-elevated)", boxShadow: "var(--shadow-popover)" }}
+        >
+          <PanelLeftOpen className="h-4 w-4" />
+        </button>
+      )}
 
       {/* Central Dynamic Main Workspace */}
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -260,12 +315,15 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         </header>
 
         {/* Elastic Multi-Panel Workspace Area */}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          {showFiles && <FileTreePane />}
+        <div ref={workspaceRef} className="flex min-h-0 flex-1 overflow-hidden">
+          {showFiles && !(compactWorkspace && sideChatOpen) && <FileTreePane />}
 
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <div className="flex min-h-0 flex-1 overflow-hidden">
-              <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+              <div
+                data-testid="main-conversation-column"
+                className="flex min-w-[420px] flex-1 flex-col overflow-hidden"
+              >
                 <div className="min-h-0 flex-1 overflow-hidden">
                   <ChatThread platformBridge={platformBridge} />
                 </div>
@@ -273,8 +331,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               </div>
 
               {activeArtifactId && <ArtifactsPane />}
-              {showDiff && <DiffReviewerPane />}
-              {showBrowser && <BuiltInBrowserPane platformBridge={platformBridge} />}
+              {!activeArtifactId && showDiff && <DiffReviewerPane />}
+              {!activeArtifactId && showBrowser && <BuiltInBrowserPane platformBridge={platformBridge} />}
             </div>
 
             {showTerminal && <TerminalPane />}
@@ -282,10 +340,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         </div>
       </main>
 
-      <RightInspector platformBridge={platformBridge} />
+      {sideChatOpen ? <SideChatDrawer /> : <RightInspector platformBridge={platformBridge} />}
 
-      {/* Modals & Side Chat Drawer */}
-      <SideChatDrawer />
+      {/* Modals */}
       <SearchModal />
       <CustomizeModal />
       <RoutinesModal />
