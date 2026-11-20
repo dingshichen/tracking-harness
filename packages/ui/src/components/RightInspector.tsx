@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { useOptionalContextMenu } from "./ContextMenu.js";
 
 function formatCompactTokens(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
@@ -32,9 +33,12 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
     settings,
     savePreset,
     toggleMcpServer,
-    setModalOpen
+    setModalOpen,
+    refreshWorkspaceTree,
+    showToast
   } = useHarnessStore();
 
+  const ctxMenu = useOptionalContextMenu();
   const [mcpExpanded, setMcpExpanded] = useState(false);
   const [memoryExpanded, setMemoryExpanded] = useState(false);
   const [skillsExpanded, setSkillsExpanded] = useState(false);
@@ -57,6 +61,38 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
   return (
     <aside
       aria-label="Right Inspector Sidebar"
+      onContextMenu={(e) => {
+        if (!ctxMenu) return;
+        ctxMenu.openContextMenu(e, [
+          {
+            id: "ri-save-preset",
+            label: "保存当前环境预设",
+            onSelect: () => {
+              void savePreset(rootSegments || "Default Workspace");
+              showToast("已保存环境预设");
+            }
+          },
+          {
+            id: "ri-refresh-tree",
+            label: "刷新工作区文件树",
+            onSelect: () => {
+              void refreshWorkspaceTree();
+              showToast("已刷新工作区文件树");
+            }
+          },
+          {
+            id: "ri-open-settings",
+            label: "打开全局设置",
+            onSelect: () => setModalOpen("settings", true)
+          },
+          { id: "ri-div-1", type: "divider" },
+          {
+            id: "ri-collapse",
+            label: "收起右侧检查器",
+            onSelect: toggleRightInspector
+          }
+        ]);
+      }}
       className="flex h-full w-[308px] shrink-0 flex-col select-none"
       style={{
         backgroundColor: "var(--bg-sidebar)",

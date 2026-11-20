@@ -529,6 +529,57 @@ async function main() {
       return { screenshot, telemetry };
     });
 
+    // 12. Desktop 渲染器中文右键菜单与会话管理 E2E 验证（深色主题截图对标）
+    await runScenario(scenarios, "12-chinese-context-menu", async () => {
+      const darkBtn = desktopPage.locator('button[title="Switch to dark theme"]');
+      if (await darkBtn.isVisible().catch(() => false)) {
+        await darkBtn.click();
+        await desktopPage.waitForTimeout(200);
+      }
+
+      const firstSessionRow = desktopPage.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first();
+      await firstSessionRow.waitFor({ state: "visible", timeout: 10_000 });
+      await firstSessionRow.click({ button: "right" });
+
+      const menu = desktopPage.locator('div[role="menu"][aria-label="上下文菜单"]');
+      await menu.waitFor({ state: "visible", timeout: 5_000 });
+      for (const label of ["标记为未读", "置顶", "重命名", "移动到分组", "归档", "删除"]) {
+        await menu.getByText(label, { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+      }
+      const menuTelemetry = await collectDomTelemetry(desktopPage);
+      const screenshot = await snap(desktopPage, "12-chinese-context-menu-dark.png");
+
+      // 执行置顶并验证持久化
+      await menu.getByText("置顶", { exact: true }).click();
+      await desktopPage.locator('aside[aria-label="Left Sidebar"]').getByText("置顶", { exact: true }).waitFor({
+        state: "visible",
+        timeout: 5_000
+      });
+
+      // 验证工作区空白区与输入框均屏蔽浏览器默认菜单并展示中文菜单
+      const ctxPrevented = await desktopPage.evaluate(() => {
+        const header = document.querySelector("header");
+        if (!header) return false;
+        return !header.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 420, clientY: 20 }));
+      });
+      if (!ctxPrevented) {
+        throw new Error("工作区右键未阻止浏览器默认菜单");
+      }
+      await desktopPage.locator('div[role="menu"][aria-label="上下文菜单"]').getByText("新建对话").waitFor({
+        state: "visible",
+        timeout: 3_000
+      });
+
+      // 重载后置顶状态仍应从 SQLite 恢复
+      await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+      await desktopPage.locator('aside[aria-label="Left Sidebar"]').getByText("置顶", { exact: true }).waitFor({
+        state: "visible",
+        timeout: 10_000
+      });
+
+      return { screenshot, telemetry: menuTelemetry };
+    });
+
     await desktopCtx.close();
 
     // 校验 harness-server /health

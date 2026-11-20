@@ -12,9 +12,11 @@ import type {
   IKeyValueStore,
   IPersistenceDriver,
   IRoutineRepository,
+  ISessionGroupRepository,
   ISessionRepository,
   ISettingsRepository,
   RoutineDefinition,
+  SessionGroup,
   SessionStatus,
   SessionSummary,
   StoreEntryRecord
@@ -25,6 +27,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
   readonly checkpointer: SqliteSaver;
   readonly kvStore: IKeyValueStore;
   readonly sessions: ISessionRepository;
+  readonly sessionGroups: ISessionGroupRepository;
   readonly events: IEventLogStore;
   readonly routines: IRoutineRepository;
   readonly settings: ISettingsRepository;
@@ -105,24 +108,35 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
 
     this.sessions = {
       create: async (session) => {
+        const normalized: SessionSummary = {
+          ...session,
+          isUnread: Boolean(session.isUnread),
+          isPinned: Boolean(session.isPinned),
+          isArchived: Boolean(session.isArchived),
+          groupId: session.groupId || undefined
+        };
         this.db
           .prepare(
-            `INSERT INTO sessions (id, title, status, workbench_mode, permission_mode, workspace_root, model_id, last_seq, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            `INSERT INTO sessions (id, title, status, workbench_mode, permission_mode, workspace_root, model_id, last_seq, is_unread, is_pinned, is_archived, group_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
-            session.id,
-            session.title,
-            session.status,
-            session.workbenchMode,
-            session.permissionMode,
-            session.workspaceRoot,
-            session.modelId ?? null,
-            session.lastSeq,
-            session.createdAt,
-            session.updatedAt
+            normalized.id,
+            normalized.title,
+            normalized.status,
+            normalized.workbenchMode,
+            normalized.permissionMode,
+            normalized.workspaceRoot,
+            normalized.modelId ?? null,
+            normalized.lastSeq,
+            normalized.isUnread ? 1 : 0,
+            normalized.isPinned ? 1 : 0,
+            normalized.isArchived ? 1 : 0,
+            normalized.groupId ?? null,
+            normalized.createdAt,
+            normalized.updatedAt
           );
-        return session;
+        return normalized;
       },
       get: async (sessionId) => {
         const row = this.db
@@ -139,11 +153,20 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       update: async (sessionId, patch) => {
         const existing = await this.sessions.get(sessionId);
         if (!existing) throw new Error(`Session not found: ${sessionId}`);
-        const merged: SessionSummary = { ...existing, ...patch };
+        const nextGroupId =
+          patch.groupId === null ? undefined : (patch.groupId ?? existing.groupId);
+        const merged: SessionSummary = {
+          ...existing,
+          ...patch,
+          isUnread: patch.isUnread ?? Boolean(existing.isUnread),
+          isPinned: patch.isPinned ?? Boolean(existing.isPinned),
+          isArchived: patch.isArchived ?? Boolean(existing.isArchived),
+          groupId: nextGroupId
+        };
         this.db
           .prepare(
             `UPDATE sessions
-             SET title = ?, status = ?, workbench_mode = ?, permission_mode = ?, workspace_root = ?, model_id = ?, last_seq = ?, updated_at = ?
+             SET title = ?, status = ?, workbench_mode = ?, permission_mode = ?, workspace_root = ?, model_id = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, updated_at = ?
              WHERE id = ?`
           )
           .run(
@@ -154,16 +177,82 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
             merged.workspaceRoot,
             merged.modelId ?? null,
             merged.lastSeq,
+            merged.isUnread ? 1 : 0,
+            merged.isPinned ? 1 : 0,
+            merged.isArchived ? 1 : 0,
+            merged.groupId ?? null,
             merged.updatedAt,
             sessionId
           );
         return merged;
+      },
+      delete: async (sessionId) => {
+        const deleteTx = this.db.transaction((targetId: string): boolean => {
+          this.db.prepare("DELETE FROM event_log WHERE session_id = ?").run(targetId);
+          // SqliteSaver 懒创建 checkpoints/writes 表，清理前需先检查表是否存在
+          const tables = this.db
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('checkpoints', 'writes')"
+            )
+            .all() as Array<{ name: string }>;
+          for (const t of tables) {
+            this.db.prepare(`DELETE FROM ${t.name} WHERE thread_id = ?`).run(targetId);
+          }
+          const info = this.db.prepare("DELETE FROM sessions WHERE id = ?").run(targetId);
+          return info.changes > 0;
+        });
+        return deleteTx(sessionId);
       },
       setStatus: async (sessionId, status: SessionStatus) => {
         return this.sessions.update(sessionId, {
           status,
           updatedAt: new Date().toISOString()
         });
+      }
+    };
+
+    this.sessionGroups = {
+      list: async () => {
+        const rows = this.db
+          .prepare("SELECT * FROM session_groups ORDER BY sort_order ASC, created_at ASC")
+          .all() as SessionGroupRow[];
+        return rows.map(rowToSessionGroup);
+      },
+      get: async (groupId) => {
+        const row = this.db
+          .prepare("SELECT * FROM session_groups WHERE id = ?")
+          .get(groupId) as SessionGroupRow | undefined;
+        return row ? rowToSessionGroup(row) : null;
+      },
+      create: async (group) => {
+        this.db
+          .prepare(
+            `INSERT INTO session_groups (id, name, sort_order, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)`
+          )
+          .run(group.id, group.name, group.sortOrder, group.createdAt, group.updatedAt);
+        return group;
+      },
+      rename: async (groupId, name) => {
+        const existing = await this.sessionGroups.get(groupId);
+        if (!existing) throw new Error(`Session group not found: ${groupId}`);
+        const updated: SessionGroup = {
+          ...existing,
+          name,
+          updatedAt: new Date().toISOString()
+        };
+        this.db
+          .prepare("UPDATE session_groups SET name = ?, updated_at = ? WHERE id = ?")
+          .run(updated.name, updated.updatedAt, groupId);
+        return updated;
+      },
+      delete: async (groupId) => {
+        const deleteGroupTx = this.db.transaction((targetId: string): boolean => {
+          this.db.prepare("UPDATE sessions SET group_id = NULL WHERE group_id = ?").run(targetId);
+          const info = this.db.prepare("DELETE FROM session_groups WHERE id = ?").run(targetId);
+          return info.changes > 0;
+        });
+        return deleteGroupTx(groupId);
       }
     };
 
@@ -301,6 +390,17 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         workspace_root TEXT NOT NULL,
         model_id TEXT,
         last_seq INTEGER NOT NULL DEFAULT 0,
+        is_unread INTEGER NOT NULL DEFAULT 0,
+        is_pinned INTEGER NOT NULL DEFAULT 0,
+        is_archived INTEGER NOT NULL DEFAULT 0,
+        group_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS session_groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -326,6 +426,26 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         data_json TEXT NOT NULL
       );
     `);
+
+    // 兼容既有 SQLite 库：检查并补充新增的会话元数据列
+    const cols = new Set(
+      (this.db.prepare("PRAGMA table_info(sessions)").all() as Array<{ name: string }>).map(
+        (c) => c.name
+      )
+    );
+    if (!cols.has("is_unread")) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN is_unread INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!cols.has("is_pinned")) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!cols.has("is_archived")) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!cols.has("group_id")) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN group_id TEXT;");
+    }
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions (group_id);");
   }
 
   async close(): Promise<void> {
@@ -342,6 +462,18 @@ interface SessionRow {
   workspace_root: string;
   model_id: string | null;
   last_seq: number;
+  is_unread?: number | null;
+  is_pinned?: number | null;
+  is_archived?: number | null;
+  group_id?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SessionGroupRow {
+  id: string;
+  name: string;
+  sort_order: number;
   created_at: string;
   updated_at: string;
 }
@@ -356,6 +488,20 @@ function rowToSession(row: SessionRow): SessionSummary {
     workspaceRoot: row.workspace_root,
     modelId: row.model_id ?? undefined,
     lastSeq: row.last_seq,
+    isUnread: Boolean(row.is_unread),
+    isPinned: Boolean(row.is_pinned),
+    isArchived: Boolean(row.is_archived),
+    groupId: row.group_id ?? undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function rowToSessionGroup(row: SessionGroupRow): SessionGroup {
+  return {
+    id: row.id,
+    name: row.name,
+    sortOrder: row.sort_order,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };

@@ -7,6 +7,7 @@ export * from "./components/LeftSidebar.js";
 export * from "./components/RightInspector.js";
 export * from "./components/ChatThread.js";
 export * from "./components/ComposerDock.js";
+export * from "./components/ContextMenu.js";
 export * from "./components/ArtifactsPane.js";
 export * from "./components/DiffReviewerPane.js";
 export * from "./components/TerminalPane.js";

@@ -2,7 +2,11 @@
 import React from "react";
 import { act, cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HarnessSettings } from "@tracking-harness/protocol";
+import type {
+  HarnessSettings,
+  SessionGroup,
+  SessionSummary
+} from "@tracking-harness/protocol";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
@@ -684,5 +688,302 @@ describe("packages/ui 偏好持久化（刷新后保持主题与当前会话）"
     localStorage.setItem(PREFS_KEY, JSON.stringify({ activeSessionId: "sess-gone" }));
     await useHarnessStore.getState().init("http://127.0.0.1:19999");
     expect(useHarnessStore.getState().activeSessionId).toBe("sess-a");
+  });
+});
+
+describe("packages/ui 中文右键菜单与会话管理功能", () => {
+  it("全局阻止浏览器原生右键菜单，并在空白区域与输入框展示对应中文菜单", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText, readText: vi.fn(async () => "粘贴内容") },
+      configurable: true
+    });
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [
+        {
+          id: "sess-ctx-global",
+          title: "全局菜单测试",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      sessionGroups: [],
+      settings: null,
+      sideChatOpen: false,
+      activeSessionId: "sess-ctx-global",
+      messages: [
+        {
+          id: "m-ast-code",
+          role: "assistant",
+          text: "```ts\nconst answer = 42;\n```",
+          attachments: [],
+          toolCalls: [],
+          diffs: [],
+          createdAt: new Date().toISOString()
+        }
+      ],
+      workspaceTree: [
+        { name: "src", path: "/src", kind: "directory", children: [{ name: "app.ts", path: "/src/app.ts", kind: "file" }] }
+      ],
+      openPanels: ["files"]
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 头部空白区右键应阻止原生菜单并展示工作区中文菜单
+    const header = document.querySelector("header")!;
+    const headerAllowed = fireEvent.contextMenu(header, { clientX: 400, clientY: 20 });
+    expect(headerAllowed).toBe(false);
+    const menu = screen.getByRole("menu", { name: "上下文菜单" });
+    expect(within(menu).getByText("新建对话")).toBeTruthy();
+    expect(within(menu).getByText("打开侧边对话")).toBeTruthy();
+    expect(within(menu).getByText("打开全局设置")).toBeTruthy();
+
+    // 2. 输入框右键应展示中文编辑菜单并可执行全选/复制/清空
+    const textarea = screen.getByPlaceholderText("Type / for commands") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Hello Context Menu" } });
+    textarea.setSelectionRange(0, 5);
+    const inputAllowed = fireEvent.contextMenu(textarea, { clientX: 300, clientY: 600 });
+    expect(inputAllowed).toBe(false);
+    const editMenu = screen.getByRole("menu", { name: "上下文菜单" });
+    expect(within(editMenu).getByText("剪切")).toBeTruthy();
+    expect(within(editMenu).getByText("复制")).toBeTruthy();
+    expect(within(editMenu).getByText("粘贴")).toBeTruthy();
+    expect(within(editMenu).getByText("全选")).toBeTruthy();
+    fireEvent.click(within(editMenu).getByText("复制"));
+    expect(writeText).toHaveBeenCalledWith("Hello");
+
+    // 3. 文件树节点右键：引用路径到输入框
+    const fileBtn = screen.getByText("app.ts").closest("button")!;
+    fireEvent.contextMenu(fileBtn, { clientX: 180, clientY: 200 });
+    const fileMenu = screen.getByRole("menu", { name: "上下文菜单" });
+    expect(within(fileMenu).getByText("预览文件内容")).toBeTruthy();
+    fireEvent.click(within(fileMenu).getByText("在对话中引用 (@路径)"));
+    await waitFor(() => {
+      expect(textarea.value).toContain("@/src/app.ts");
+    });
+
+    // 4. 代码块右键：复制代码 / 插入代码到输入框
+    const codeEl = document.querySelector("pre code")!;
+    fireEvent.contextMenu(codeEl, { clientX: 450, clientY: 320 });
+    const codeMenu = screen.getByRole("menu", { name: "上下文菜单" });
+    expect(within(codeMenu).getByText("复制整段代码")).toBeTruthy();
+    expect(within(codeMenu).getByText("在侧边对话中解释此代码")).toBeTruthy();
+    fireEvent.click(within(codeMenu).getByText("插入代码到输入框"));
+    await waitFor(() => {
+      expect(textarea.value).toContain("const answer = 42;");
+    });
+  });
+
+  it("对话记录右键呈现完整中文菜单并实现标记未读、置顶、重命名、分组、归档与删除功能", async () => {
+    const now = new Date().toISOString();
+    let dbSessions: SessionSummary[] = [
+      {
+        id: "sess-1",
+        title: "需求讨论一",
+        status: "idle",
+        workbenchMode: "cowork",
+        permissionMode: "auto",
+        workspaceRoot: "/repo",
+        lastSeq: 1,
+        isUnread: false,
+        isPinned: false,
+        isArchived: false,
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: "sess-2",
+        title: "代码重构二",
+        status: "idle",
+        workbenchMode: "cowork",
+        permissionMode: "auto",
+        workspaceRoot: "/repo",
+        lastSeq: 1,
+        isUnread: false,
+        isPinned: false,
+        isArchived: false,
+        createdAt: now,
+        updatedAt: now
+      }
+    ];
+    let dbGroups: SessionGroup[] = [];
+
+    const fakeClient = {
+      call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "session.list") return dbSessions;
+        if (method === "session.get") {
+          const found = dbSessions.find((s) => s.id === params?.sessionId) ?? dbSessions[0]!;
+          return { session: found, events: [], todos: [], diffs: [], artifacts: [] };
+        }
+        if (method === "session.update") {
+          const sid = String(params?.sessionId);
+          dbSessions = dbSessions.map((s) => {
+            if (s.id !== sid) return s;
+            return {
+              ...s,
+              ...(params?.title !== undefined ? { title: String(params.title) } : {}),
+              ...(params?.isUnread !== undefined ? { isUnread: Boolean(params.isUnread) } : {}),
+              ...(params?.isPinned !== undefined ? { isPinned: Boolean(params.isPinned) } : {}),
+              ...(params?.isArchived !== undefined ? { isArchived: Boolean(params.isArchived) } : {}),
+              ...(params?.groupId !== undefined
+                ? { groupId: params.groupId === null ? undefined : String(params.groupId) }
+                : {})
+            };
+          });
+          return dbSessions.find((s) => s.id === sid)!;
+        }
+        if (method === "session.delete") {
+          const sid = String(params?.sessionId);
+          dbSessions = dbSessions.filter((s) => s.id !== sid);
+          return { deleted: true };
+        }
+        if (method === "sessionGroup.list") return dbGroups;
+        if (method === "sessionGroup.create") {
+          const grp = {
+            id: `grp-${dbGroups.length + 1}`,
+            name: String(params?.name ?? "分组"),
+            sortOrder: dbGroups.length,
+            createdAt: now,
+            updatedAt: now
+          };
+          dbGroups = [...dbGroups, grp];
+          return grp;
+        }
+        if (method === "sessionGroup.delete") {
+          const gid = String(params?.groupId);
+          dbGroups = dbGroups.filter((g) => g.id !== gid);
+          dbSessions = dbSessions.map((s) =>
+            s.groupId === gid ? { ...s, groupId: undefined } : s
+          );
+          return { deleted: true };
+        }
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: dbSessions,
+      sessionGroups: [],
+      settings: null,
+      activeSessionId: "sess-1"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const sidebar = screen.getByLabelText("Left Sidebar");
+
+    // 1. 右键“需求讨论一”：检查与截图完全一致的中文菜单项与快捷键提示
+    const row1 = sidebar.querySelector('[data-session-id="sess-1"]')!;
+    fireEvent.contextMenu(row1, { clientX: 120, clientY: 220 });
+    const menu1 = screen.getByRole("menu", { name: "上下文菜单" });
+    expect(within(menu1).getByText("标记为未读")).toBeTruthy();
+    expect(within(menu1).getByText("U")).toBeTruthy();
+    expect(within(menu1).getByText("置顶")).toBeTruthy();
+    expect(within(menu1).getByText("P")).toBeTruthy();
+    expect(within(menu1).getByText("重命名")).toBeTruthy();
+    expect(within(menu1).getByText("R")).toBeTruthy();
+    expect(within(menu1).getByText("移动到分组")).toBeTruthy();
+    expect(within(menu1).getByText("归档")).toBeTruthy();
+    expect(within(menu1).getByText("A")).toBeTruthy();
+    expect(within(menu1).getByText("删除")).toBeTruthy();
+    expect(within(menu1).getByText("D")).toBeTruthy();
+
+    // 2. 点击“标记为未读”并验证未读标记，点击该会话后自动清除
+    fireEvent.click(within(menu1).getByText("标记为未读"));
+    await waitFor(() => {
+      expect(within(sidebar).getByLabelText("未读")).toBeTruthy();
+    });
+    // 再次右键应显示“标记为已读”
+    fireEvent.contextMenu(sidebar.querySelector('[data-session-id="sess-1"]')!, {
+      clientX: 120,
+      clientY: 220
+    });
+    expect(within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("标记为已读")).toBeTruthy();
+    // 按键盘快捷键 P 置顶“需求讨论一”
+    fireEvent.keyDown(window, { key: "p" });
+    await waitFor(() => {
+      expect(within(sidebar).getByText("置顶")).toBeTruthy();
+    });
+
+    // 3. 点击“需求讨论一”清除未读
+    fireEvent.click(within(sidebar).getByText("需求讨论一"));
+    await waitFor(() => {
+      expect(within(sidebar).queryByLabelText("未读")).toBeNull();
+    });
+
+    // 4. 右键“代码重构二” -> 重命名（R）
+    fireEvent.contextMenu(sidebar.querySelector('[data-session-id="sess-2"]')!, {
+      clientX: 120,
+      clientY: 280
+    });
+    fireEvent.click(within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("重命名"));
+    const renameInput = await within(sidebar).findByLabelText("重命名对话");
+    fireEvent.change(renameInput, { target: { value: "已重构会话" } });
+    fireEvent.keyDown(renameInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(within(sidebar).getByText("已重构会话")).toBeTruthy();
+    });
+
+    // 5. 右键“已重构会话” -> 移动到分组 -> + 新建分组...
+    fireEvent.contextMenu(sidebar.querySelector('[data-session-id="sess-2"]')!, {
+      clientX: 120,
+      clientY: 280
+    });
+    fireEvent.mouseEnter(
+      within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("移动到分组").closest("button")!
+    );
+    const subMenu = screen.getByRole("menu", { name: "子菜单" });
+    fireEvent.click(within(subMenu).getByText("+ 新建分组..."));
+    const groupDialog = await screen.findByRole("dialog", { name: "新建分组" });
+    fireEvent.change(within(groupDialog).getByPlaceholderText(/输入分组名称/), {
+      target: { value: "日常研发" }
+    });
+    fireEvent.click(within(groupDialog).getByText("确定"));
+    await waitFor(() => {
+      expect(within(sidebar).getByText("日常研发")).toBeTruthy();
+    });
+
+    // 6. 归档“需求讨论一”并验证底部“已归档”折叠区与恢复
+    fireEvent.contextMenu(sidebar.querySelector('[data-session-id="sess-1"]')!, {
+      clientX: 120,
+      clientY: 220
+    });
+    fireEvent.click(within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("归档"));
+    await waitFor(() => {
+      expect(within(sidebar).getByText("已归档")).toBeTruthy();
+    });
+    fireEvent.click(within(sidebar).getByText("已归档"));
+    const archivedRow = sidebar.querySelector('[data-session-id="sess-1"]')!;
+    fireEvent.contextMenu(archivedRow, { clientX: 120, clientY: 420 });
+    expect(
+      within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("取消归档")
+    ).toBeTruthy();
+
+    // 7. 删除“需求讨论一”（点击删除 -> 二次确认）
+    fireEvent.click(within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("删除"));
+    const delDialog = await screen.findByRole("dialog", { name: "删除对话" });
+    fireEvent.click(within(delDialog).getByText("确认删除"));
+    await waitFor(() => {
+      expect(sidebar.querySelector('[data-session-id="sess-1"]')).toBeNull();
+    });
   });
 });

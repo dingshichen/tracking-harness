@@ -1,13 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Archive,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
   Code2,
+  Folder,
   MessageSquare,
   Moon,
+  MoreHorizontal,
   PanelLeftClose,
+  Pin,
   Plus,
   Search,
   Settings,
@@ -17,6 +21,12 @@ import {
 } from "lucide-react";
 import type { SessionSummary } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  buildEditableContextMenuItems,
+  useContextMenu,
+  type ContextMenuItem
+} from "./ContextMenu.js";
+import { ModalBackdrop } from "./Modals.js";
 
 function groupSessionsByDate(sessions: SessionSummary[]): Array<{
   label: string;
@@ -45,6 +55,78 @@ function groupSessionsByDate(sessions: SessionSummary[]): Array<{
   return Array.from(buckets.entries()).map(([label, items]) => ({ label, items }));
 }
 
+interface GroupDialogState {
+  kind: "create" | "rename";
+  groupId?: string;
+  assignSessionId?: string;
+  initialName?: string;
+}
+
+const InlineRenameInput: React.FC<{
+  initialValue: string;
+  onCommit: (nextTitle: string) => void;
+  onCancel: () => void;
+}> = ({ initialValue, onCommit, onCancel }) => {
+  const [draft, setDraft] = useState(initialValue);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const { openContextMenu } = useContextMenu();
+  const showToast = useHarnessStore((s) => s.showToast);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    el.select();
+  }, []);
+
+  const commitOnceRef = useRef(false);
+  const submit = () => {
+    if (commitOnceRef.current) return;
+    commitOnceRef.current = true;
+    const trimmed = draft.trim();
+    if (!trimmed || trimmed === initialValue) {
+      onCancel();
+    } else {
+      onCommit(trimmed);
+    }
+  };
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      aria-label="重命名对话"
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onClick={(e) => e.stopPropagation()}
+      onContextMenu={(e) => {
+        openContextMenu(
+          e,
+          buildEditableContextMenuItems(e.currentTarget, { onToast: showToast })
+        );
+      }}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          submit();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          commitOnceRef.current = true;
+          onCancel();
+        }
+      }}
+      onBlur={submit}
+      className="w-full rounded-lg px-2 py-1 text-[13px] outline-none"
+      style={{
+        backgroundColor: "var(--bg-elevated)",
+        border: "1px solid var(--accent)",
+        color: "var(--text-primary)"
+      }}
+    />
+  );
+};
+
 export const LeftSidebar: React.FC = () => {
   const {
     leftSidebarOpen,
@@ -52,9 +134,19 @@ export const LeftSidebar: React.FC = () => {
     workbenchMode,
     setWorkbenchMode,
     sessions,
+    sessionGroups,
     activeSessionId,
     selectSession,
     createNewSession,
+    toggleSessionUnread,
+    toggleSessionPin,
+    renameSession,
+    moveSessionToGroup,
+    toggleSessionArchive,
+    deleteSession,
+    createSessionGroup,
+    renameSessionGroup,
+    deleteSessionGroup,
     navCursor,
     navHistory,
     navigateBack,
@@ -67,8 +159,15 @@ export const LeftSidebar: React.FC = () => {
     setServerUrl
   } = useHarnessStore();
 
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const { openContextMenu } = useContextMenu();
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
+    __archived__: true
+  });
   const [gatewayOpen, setGatewayOpen] = useState(false);
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
+  const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
+  const [groupNameInput, setGroupNameInput] = useState("");
   const gatewayRef = useRef<HTMLDivElement>(null);
 
   // Switch Gateway 菜单：外部点击或 Esc 收起
@@ -88,17 +187,274 @@ export const LeftSidebar: React.FC = () => {
     };
   }, [gatewayOpen]);
 
-  const grouped = useMemo(() => groupSessionsByDate(sessions), [sessions]);
+  const validGroupIds = useMemo(
+    () => new Set(sessionGroups.map((g) => g.id)),
+    [sessionGroups]
+  );
+
+  const archivedSessions = useMemo(
+    () => sessions.filter((s) => Boolean(s.isArchived)),
+    [sessions]
+  );
+  const activeSessions = useMemo(
+    () => sessions.filter((s) => !s.isArchived),
+    [sessions]
+  );
+  const pinnedSessions = useMemo(
+    () => activeSessions.filter((s) => Boolean(s.isPinned)),
+    [activeSessions]
+  );
+  const ungroupedSessions = useMemo(
+    () =>
+      activeSessions.filter(
+        (s) => !s.isPinned && (!s.groupId || !validGroupIds.has(s.groupId))
+      ),
+    [activeSessions, validGroupIds]
+  );
+  const grouped = useMemo(
+    () => groupSessionsByDate(ungroupedSessions),
+    [ungroupedSessions]
+  );
 
   if (!leftSidebarOpen) return null;
 
   const activeGateway =
-    settings?.gateways.find((g) => g.id === settings.activeGatewayId) ??
-    settings?.gateways[0];
+    settings?.gateways?.find((g) => g.id === settings.activeGatewayId) ??
+    settings?.gateways?.[0];
+
+  const openGroupPrompt = (state: GroupDialogState) => {
+    setGroupNameInput(state.initialName ?? "");
+    setGroupDialog(state);
+  };
+
+  /**
+   * 为单条对话记录构建 Claude 风格的中文右键菜单（标记未读/已读、置顶、重命名、移动到分组、归档、删除）。
+   * @author ding.shichen
+   */
+  const buildSessionContextMenu = (item: SessionSummary): ContextMenuItem[] => {
+    const groupChildren: ContextMenuItem[] = sessionGroups.map((grp) => ({
+      id: `move-grp-${grp.id}`,
+      label: grp.name,
+      checked: item.groupId === grp.id,
+      onSelect: () => {
+        void moveSessionToGroup(item.id, grp.id);
+      }
+    }));
+
+    if (item.groupId) {
+      if (groupChildren.length > 0) {
+        groupChildren.push({ id: "move-grp-div-1", type: "divider" });
+      }
+      groupChildren.push({
+        id: "move-grp-clear",
+        label: "移出分组",
+        onSelect: () => {
+          void moveSessionToGroup(item.id, null);
+        }
+      });
+    }
+
+    if (groupChildren.length > 0) {
+      groupChildren.push({ id: "move-grp-div-2", type: "divider" });
+    }
+    groupChildren.push({
+      id: "move-grp-new",
+      label: "+ 新建分组...",
+      onSelect: () => {
+        openGroupPrompt({ kind: "create", assignSessionId: item.id });
+      }
+    });
+
+    return [
+      {
+        id: "session-unread",
+        label: item.isUnread ? "标记为已读" : "标记为未读",
+        shortcut: "U",
+        shortcutKey: "u",
+        onSelect: () => {
+          void toggleSessionUnread(item.id);
+        }
+      },
+      { id: "session-div-1", type: "divider" },
+      {
+        id: "session-pin",
+        label: item.isPinned ? "取消置顶" : "置顶",
+        shortcut: "P",
+        shortcutKey: "p",
+        onSelect: () => {
+          void toggleSessionPin(item.id);
+        }
+      },
+      {
+        id: "session-rename",
+        label: "重命名",
+        shortcut: "R",
+        shortcutKey: "r",
+        onSelect: () => {
+          setRenamingSessionId(item.id);
+        }
+      },
+      {
+        id: "session-group",
+        label: "移动到分组",
+        children: groupChildren
+      },
+      { id: "session-div-2", type: "divider" },
+      {
+        id: "session-archive",
+        label: item.isArchived ? "取消归档" : "归档",
+        shortcut: "A",
+        shortcutKey: "a",
+        onSelect: () => {
+          void toggleSessionArchive(item.id);
+        }
+      },
+      {
+        id: "session-delete",
+        label: "删除",
+        shortcut: "D",
+        shortcutKey: "d",
+        danger: true,
+        onSelect: () => {
+          setDeleteTarget(item);
+        }
+      }
+    ];
+  };
+
+  const renderSessionRow = (item: SessionSummary) => {
+    const active = item.id === activeSessionId;
+    const isRenaming = renamingSessionId === item.id;
+
+    return (
+      <div
+        key={item.id}
+        data-session-id={item.id}
+        onContextMenu={(e) => {
+          if (isRenaming) return;
+          openContextMenu(e, buildSessionContextMenu(item));
+        }}
+        className="group relative flex items-center rounded-lg transition"
+        style={{
+          backgroundColor: active ? "var(--bg-active)" : "transparent"
+        }}
+      >
+        {isRenaming ? (
+          <div className="w-full px-1 py-0.5">
+            <InlineRenameInput
+              initialValue={item.title}
+              onCommit={(nextTitle) => {
+                setRenamingSessionId(null);
+                void renameSession(item.id, nextTitle);
+              }}
+              onCancel={() => setRenamingSessionId(null)}
+            />
+          </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => void selectSession(item.id, true)}
+              onKeyDown={(e) => {
+                if (e.ctrlKey || e.metaKey || e.altKey || e.nativeEvent.isComposing) return;
+                const k = e.key.toLowerCase();
+                if (k === "u") {
+                  e.preventDefault();
+                  void toggleSessionUnread(item.id);
+                } else if (k === "p") {
+                  e.preventDefault();
+                  void toggleSessionPin(item.id);
+                } else if (k === "r") {
+                  e.preventDefault();
+                  setRenamingSessionId(item.id);
+                } else if (k === "a") {
+                  e.preventDefault();
+                  void toggleSessionArchive(item.id);
+                } else if (k === "d") {
+                  e.preventDefault();
+                  setDeleteTarget(item);
+                }
+              }}
+              className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-[var(--bg-hover)] ${
+                item.isUnread ? "font-medium" : ""
+              }`}
+              style={{
+                color:
+                  active || item.isUnread
+                    ? "var(--text-primary)"
+                    : "var(--text-secondary)"
+              }}
+              title={item.title}
+            >
+              {item.isUnread && (
+                <span
+                  aria-label="未读"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: "var(--accent)" }}
+                />
+              )}
+              <span className="truncate">{item.title}</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label={`对话操作：${item.title}`}
+              title="对话操作"
+              onClick={(e) => {
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                openContextMenu(
+                  { clientX: rect.right - 4, clientY: rect.bottom + 4 },
+                  buildSessionContextMenu(item)
+                );
+              }}
+              className="mr-1 rounded-md p-1 opacity-0 transition group-hover:opacity-100 focus:opacity-100 hover:bg-[var(--bg-hover)]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+            </button>
+          </>
+        )}
+      </div>
+    );
+  };
+
+  const handleSidebarBackgroundContextMenu = (e: React.MouseEvent) => {
+    openContextMenu(e, [
+      {
+        id: "sb-new-chat",
+        label: "新建对话",
+        onSelect: () => {
+          void createNewSession();
+        }
+      },
+      {
+        id: "sb-new-group",
+        label: "新建分组",
+        onSelect: () => {
+          openGroupPrompt({ kind: "create" });
+        }
+      },
+      {
+        id: "sb-search",
+        label: "搜索对话",
+        onSelect: () => {
+          setModalOpen("search", true);
+        }
+      },
+      { id: "sb-div-1", type: "divider" },
+      {
+        id: "sb-collapse",
+        label: "收起左侧边栏",
+        onSelect: toggleLeftSidebar
+      }
+    ]);
+  };
 
   return (
     <aside
       aria-label="Left Sidebar"
+      onContextMenu={handleSidebarBackgroundContextMenu}
       className="flex h-full w-[264px] shrink-0 flex-col select-none"
       style={{
         backgroundColor: "var(--bg-sidebar)",
@@ -238,8 +594,112 @@ export const LeftSidebar: React.FC = () => {
         </button>
       </nav>
 
-      {/* 3. Chronological Grouped Session History */}
+      {/* 3. Pinned, Custom Groups, Chronological History & Archived */}
       <div className="slim-scroll mt-4 flex-1 overflow-y-auto px-2.5 pb-3">
+        {pinnedSessions.length > 0 && (
+          <div className="mb-3">
+            <button
+              type="button"
+              onClick={() =>
+                setCollapsedGroups((p) => ({
+                  ...p,
+                  __pinned__: !(p.__pinned__ ?? false)
+                }))
+              }
+              className="mb-1 flex w-full items-center gap-1 px-2 py-1 text-[11px] font-medium tracking-wide"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <Pin className="h-3 w-3" />
+              <span>置顶</span>
+              <ChevronDown
+                className={`h-3 w-3 transition-transform ${
+                  collapsedGroups.__pinned__ ? "-rotate-90" : ""
+                }`}
+              />
+            </button>
+            {!collapsedGroups.__pinned__ && (
+              <div className="space-y-0.5">{pinnedSessions.map(renderSessionRow)}</div>
+            )}
+          </div>
+        )}
+
+        {sessionGroups.map((grp) => {
+          const groupKey = `__group_${grp.id}`;
+          const isCollapsed = collapsedGroups[groupKey] ?? false;
+          const groupItems = activeSessions.filter(
+            (s) => !s.isPinned && s.groupId === grp.id
+          );
+          return (
+            <div key={grp.id} className="mb-3">
+              <button
+                type="button"
+                onClick={() =>
+                  setCollapsedGroups((p) => ({ ...p, [groupKey]: !isCollapsed }))
+                }
+                onContextMenu={(e) => {
+                  openContextMenu(e, [
+                    {
+                      id: "grp-new-chat",
+                      label: "在此分组中新建对话",
+                      onSelect: () => {
+                        void createNewSession({ groupId: grp.id });
+                      }
+                    },
+                    {
+                      id: "grp-rename",
+                      label: "重命名分组",
+                      onSelect: () => {
+                        openGroupPrompt({
+                          kind: "rename",
+                          groupId: grp.id,
+                          initialName: grp.name
+                        });
+                      }
+                    },
+                    { id: "grp-div-1", type: "divider" },
+                    {
+                      id: "grp-delete",
+                      label: "解散分组",
+                      danger: true,
+                      onSelect: () => {
+                        void deleteSessionGroup(grp.id);
+                      }
+                    }
+                  ]);
+                }}
+                className="mb-1 flex w-full items-center justify-between gap-1 px-2 py-1 text-[11px] font-medium tracking-wide"
+                style={{ color: "var(--text-muted)" }}
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Folder className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{grp.name}</span>
+                  <ChevronDown
+                    className={`h-3 w-3 shrink-0 transition-transform ${
+                      isCollapsed ? "-rotate-90" : ""
+                    }`}
+                  />
+                </span>
+                <span className="font-code text-[10px]">{groupItems.length}</span>
+              </button>
+
+              {!isCollapsed && (
+                <div className="space-y-0.5">
+                  {groupItems.length === 0 ? (
+                    <div
+                      className="px-2.5 py-1 text-[11px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      暂无对话
+                    </div>
+                  ) : (
+                    groupItems.map(renderSessionRow)
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
         {grouped.map((group) => {
           const isCollapsed = collapsedGroups[group.label] ?? false;
           return (
@@ -261,30 +721,41 @@ export const LeftSidebar: React.FC = () => {
               </button>
 
               {!isCollapsed && (
-                <div className="space-y-0.5">
-                  {group.items.map((item) => {
-                    const active = item.id === activeSessionId;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => void selectSession(item.id, true)}
-                        className="block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-[13px] transition"
-                        style={{
-                          backgroundColor: active ? "var(--bg-active)" : "transparent",
-                          color: active ? "var(--text-primary)" : "var(--text-secondary)"
-                        }}
-                        title={item.title}
-                      >
-                        {item.title}
-                      </button>
-                    );
-                  })}
-                </div>
+                <div className="space-y-0.5">{group.items.map(renderSessionRow)}</div>
               )}
             </div>
           );
         })}
+
+        {archivedSessions.length > 0 && (
+          <div className="mt-4 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+            <button
+              type="button"
+              onClick={() =>
+                setCollapsedGroups((p) => ({
+                  ...p,
+                  __archived__: !(p.__archived__ ?? true)
+                }))
+              }
+              className="mb-1 flex w-full items-center justify-between gap-1 px-2 py-1 text-[11px] font-medium tracking-wide"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <span className="flex items-center gap-1.5">
+                <Archive className="h-3 w-3" />
+                <span>已归档</span>
+                <ChevronDown
+                  className={`h-3 w-3 transition-transform ${
+                    collapsedGroups.__archived__ ? "-rotate-90" : ""
+                  }`}
+                />
+              </span>
+              <span className="font-code text-[10px]">{archivedSessions.length}</span>
+            </button>
+            {!collapsedGroups.__archived__ && (
+              <div className="space-y-0.5">{archivedSessions.map(renderSessionRow)}</div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 4. Sticky Account & Gateway Footer */}
@@ -363,6 +834,98 @@ export const LeftSidebar: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* 新建 / 重命名分组弹窗 */}
+      {groupDialog && (
+        <ModalBackdrop
+          title={groupDialog.kind === "create" ? "新建分组" : "重命名分组"}
+          maxWidthClass="max-w-sm"
+          onClose={() => setGroupDialog(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const trimmed = groupNameInput.trim();
+              if (!trimmed) return;
+              const current = groupDialog;
+              setGroupDialog(null);
+              if (current.kind === "create") {
+                void createSessionGroup(trimmed, current.assignSessionId);
+              } else if (current.groupId) {
+                void renameSessionGroup(current.groupId, trimmed);
+              }
+            }}
+            className="space-y-4"
+          >
+            <input
+              type="text"
+              autoFocus
+              value={groupNameInput}
+              onChange={(e) => setGroupNameInput(e.target.value)}
+              placeholder="输入分组名称（如：工作、研发、待跟进）"
+              className="w-full rounded-xl px-3 py-2 text-xs outline-none"
+              style={{
+                backgroundColor: "var(--bg-composer)",
+                border: "1px solid var(--border-subtle)"
+              }}
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setGroupDialog(null)}
+                className="rounded-lg px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={!groupNameInput.trim()}
+                className="rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                确定
+              </button>
+            </div>
+          </form>
+        </ModalBackdrop>
+      )}
+
+      {/* 删除对话二次确认弹窗 */}
+      {deleteTarget && (
+        <ModalBackdrop
+          title="删除对话"
+          maxWidthClass="max-w-sm"
+          onClose={() => setDeleteTarget(null)}
+        >
+          <div className="space-y-4">
+            <p className="leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+              确定要永久删除对话「<strong style={{ color: "var(--text-primary)" }}>{deleteTarget.title}</strong>」吗？删除后聊天记录与检查点将无法恢复。
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-lg px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={() => {
+                  const targetId = deleteTarget.id;
+                  setDeleteTarget(null);
+                  void deleteSession(targetId);
+                }}
+                className="rounded-lg px-3.5 py-1.5 text-xs font-medium text-white"
+                style={{ backgroundColor: "var(--diff-del-fg)" }}
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
+        </ModalBackdrop>
+      )}
     </aside>
   );
 };

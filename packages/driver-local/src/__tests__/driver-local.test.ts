@@ -104,8 +104,74 @@ describe("driver-local", () => {
       expect(replayed.length).toBe(1);
       expect(replayed[0]?.seq).toBe(2);
       expect(replayed[0]?.event.type).toBe("message.completed");
+
+      // 验证会话分组、未读/置顶/归档更新与级联删除
+      const grp = await driver2.persistence.sessionGroups.create({
+        id: "grp-1",
+        name: "默认分组",
+        sortOrder: 0,
+        createdAt: now,
+        updatedAt: now
+      });
+      const updated = await driver2.persistence.sessions.update("sess-persist", {
+        title: "重命名会话",
+        isUnread: true,
+        isPinned: true,
+        isArchived: false,
+        groupId: grp.id
+      });
+      expect(updated.title).toBe("重命名会话");
+      expect(updated.isUnread).toBe(true);
+      expect(updated.isPinned).toBe(true);
+      expect(updated.groupId).toBe("grp-1");
+
+      await driver2.persistence.sessionGroups.rename("grp-1", "重点对话");
+      expect((await driver2.persistence.sessionGroups.get("grp-1"))?.name).toBe("重点对话");
+
+      await driver2.persistence.sessionGroups.delete("grp-1");
+      expect((await driver2.persistence.sessions.get("sess-persist"))?.groupId).toBeUndefined();
+
+      expect(await driver2.persistence.sessions.delete("sess-persist")).toBe(true);
+      expect(await driver2.persistence.sessions.get("sess-persist")).toBeNull();
+      expect(await driver2.persistence.events.readAfter("sess-persist", 0)).toEqual([]);
     } finally {
       await driver2.close();
+    }
+  });
+
+  it("migrates legacy SQLite sessions tables lacking metadata columns", async () => {
+    const root = await makeTempWorkspace();
+    const dbPath = path.join(root, ".tracking-harness", "legacy.db");
+    const Database = (await import("better-sqlite3")).default;
+    await fs.mkdir(path.dirname(dbPath), { recursive: true });
+    const legacyDb = new Database(dbPath);
+    legacyDb.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL,
+        workbench_mode TEXT NOT NULL,
+        permission_mode TEXT NOT NULL,
+        workspace_root TEXT NOT NULL,
+        model_id TEXT,
+        last_seq INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO sessions VALUES ('s-old', '旧版会话', 'idle', 'cowork', 'auto', '/repo', NULL, 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    `);
+    legacyDb.close();
+
+    const driver = createLocalDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
+    try {
+      const migrated = await driver.persistence.sessions.get("s-old");
+      expect(migrated?.isUnread).toBe(false);
+      expect(migrated?.isPinned).toBe(false);
+      expect(migrated?.isArchived).toBe(false);
+      const pinned = await driver.persistence.sessions.update("s-old", { isPinned: true });
+      expect(pinned.isPinned).toBe(true);
+    } finally {
+      await driver.close();
     }
   });
 });

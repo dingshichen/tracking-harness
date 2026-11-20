@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { ArrowUp, MessageSquareDashed, X } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  buildEditableContextMenuItems,
+  copyTextToClipboard,
+  useOptionalContextMenu
+} from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 
 export const SideChatDrawer: React.FC = () => {
@@ -9,9 +14,12 @@ export const SideChatDrawer: React.FC = () => {
     sideChatMessages,
     sideChatLoading,
     setModalOpen,
-    sendSideChat
+    sendSideChat,
+    insertIntoComposer,
+    showToast
   } = useHarnessStore();
   const [prompt, setPrompt] = useState("");
+  const ctxMenu = useOptionalContextMenu();
 
   // 抽屉非模态，但 Esc 应可收起；浮层（+/slash/@）若已消费 Esc 会 stopPropagation，不会走到这里。
   useEffect(() => {
@@ -28,6 +36,17 @@ export const SideChatDrawer: React.FC = () => {
   return (
     <aside
       aria-label="Side Chat Drawer"
+      onContextMenu={(e) => {
+        if (!ctxMenu) return;
+        ctxMenu.openContextMenu(e, [
+          {
+            id: "side-close",
+            label: "收起侧边对话",
+            shortcut: "Esc",
+            onSelect: () => setModalOpen("sideChat", false)
+          }
+        ]);
+      }}
       className="fixed bottom-4 right-4 z-40 flex h-[480px] w-[360px] flex-col rounded-2xl"
       style={{
         backgroundColor: "var(--bg-elevated)",
@@ -45,6 +64,8 @@ export const SideChatDrawer: React.FC = () => {
         </div>
         <button
           type="button"
+          title="Close side chat"
+          aria-label="Close side chat"
           onClick={() => setModalOpen("sideChat", false)}
           className="rounded p-1 hover:bg-[var(--bg-hover)]"
         >
@@ -65,6 +86,29 @@ export const SideChatDrawer: React.FC = () => {
           sideChatMessages.map((m) => (
             <div
               key={m.id}
+              onContextMenu={(e) => {
+                if (!ctxMenu || !m.text) return;
+                const selected = window.getSelection()?.toString().trim() ?? "";
+                ctxMenu.openContextMenu(e, [
+                  {
+                    id: "side-msg-copy",
+                    label: selected ? "复制选中内容" : "复制此条内容",
+                    shortcut: "Ctrl+C",
+                    onSelect: () => {
+                      void copyTextToClipboard(selected || m.text, showToast);
+                    }
+                  },
+                  {
+                    id: "side-msg-quote",
+                    label: "引用到主输入框",
+                    onSelect: () => {
+                      const target = selected || m.text;
+                      insertIntoComposer(`> ${target.replace(/\n/g, "\n> ")}\n\n`, "append");
+                      showToast("已引用到主输入框");
+                    }
+                  }
+                ]);
+              }}
               className={`rounded-xl px-3 py-2 leading-relaxed ${
                 m.role === "user" ? "ml-6" : "mr-4 font-editorial text-[13.5px]"
               }`}
@@ -98,12 +142,21 @@ export const SideChatDrawer: React.FC = () => {
           type="text"
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
+          onContextMenu={(e) => {
+            if (!ctxMenu) return;
+            ctxMenu.openContextMenu(
+              e,
+              buildEditableContextMenuItems(e.currentTarget, { onToast: showToast })
+            );
+          }}
           placeholder="Ask side question..."
           className="flex-1 rounded-xl px-3 py-1.5 text-xs outline-none"
           style={{ backgroundColor: "var(--bg-composer)" }}
         />
         <button
           type="submit"
+          title="Send side question"
+          aria-label="Send side question"
           disabled={!prompt.trim() || sideChatLoading}
           className="rounded-full p-1.5 text-white disabled:opacity-40"
           style={{ backgroundColor: "var(--accent)" }}

@@ -6,7 +6,9 @@ import {
   HarnessEventEnvelopeSchema,
   HarnessSettingsSchema,
   resolveEffectiveModelConfig,
-  RpcMethodSchemas
+  RpcMethodSchemas,
+  SessionGroupSchema,
+  SessionSummarySchema
 } from "../index.js";
 
 describe("protocol state machine & schemas", () => {
@@ -148,5 +150,43 @@ describe("protocol state machine & schemas", () => {
     expect(patch.activeModelId).toBeUndefined();
     expect(patch.systemInstructions).toBeUndefined();
     expect(patch.permissionMode).toBeUndefined();
+  });
+
+  it("validates session metadata, group schemas, and session context menu RPCs", () => {
+    const group = SessionGroupSchema.parse({
+      id: "grp_1",
+      name: "日常工作",
+      createdAt: "2026-11-20T00:00:00.000Z",
+      updatedAt: "2026-11-20T00:00:00.000Z"
+    });
+    expect(group.sortOrder).toBe(0);
+
+    const summary = SessionSummarySchema.parse({
+      id: "sess_1",
+      title: "会话测试",
+      status: "idle",
+      workspaceRoot: "/repo",
+      isUnread: true,
+      isPinned: true,
+      isArchived: false,
+      groupId: "grp_1",
+      createdAt: "2026-11-20T00:00:00.000Z",
+      updatedAt: "2026-11-20T00:00:00.000Z"
+    });
+    expect(summary.isPinned).toBe(true);
+    expect(summary.groupId).toBe("grp_1");
+
+    const upd = RpcMethodSchemas["session.update"].params.parse({
+      sessionId: "sess_1",
+      isUnread: false,
+      groupId: null
+    });
+    expect(upd.groupId).toBeNull();
+
+    const grpCreate = RpcMethodSchemas["sessionGroup.create"].params.parse({ name: "研发" });
+    expect(grpCreate.name).toBe("研发");
+    expect(RpcMethodSchemas["session.delete"].params.parse({ sessionId: "sess_1" }).sessionId).toBe(
+      "sess_1"
+    );
   });
 });

@@ -39,6 +39,15 @@ export function assertValidSessionTransition(from: SessionStatus, to: SessionSta
   }
 }
 
+export const SessionGroupSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  sortOrder: z.number().int().default(0),
+  createdAt: z.string(),
+  updatedAt: z.string()
+});
+export type SessionGroup = z.infer<typeof SessionGroupSchema>;
+
 export const SessionSummarySchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -48,6 +57,10 @@ export const SessionSummarySchema = z.object({
   workspaceRoot: z.string(),
   modelId: z.string().optional(),
   lastSeq: z.number().int().nonnegative().default(0),
+  isUnread: z.boolean().optional(),
+  isPinned: z.boolean().optional(),
+  isArchived: z.boolean().optional(),
+  groupId: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string()
 });

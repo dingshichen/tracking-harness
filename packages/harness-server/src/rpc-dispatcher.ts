@@ -86,6 +86,26 @@ async function executeRpcMethod(
       return engine.createSession(params as Parameters<HarnessEngine["createSession"]>[0]);
     case "session.list":
       return engine.listSessions();
+    case "session.update":
+      return engine.updateSession(params as Parameters<HarnessEngine["updateSession"]>[0]);
+    case "session.delete": {
+      const p = params as { sessionId: string };
+      return engine.deleteSession(p.sessionId);
+    }
+    case "sessionGroup.list":
+      return engine.listSessionGroups();
+    case "sessionGroup.create": {
+      const p = params as { name: string };
+      return engine.createSessionGroup(p.name);
+    }
+    case "sessionGroup.rename": {
+      const p = params as { groupId: string; name: string };
+      return engine.renameSessionGroup(p.groupId, p.name);
+    }
+    case "sessionGroup.delete": {
+      const p = params as { groupId: string };
+      return engine.deleteSessionGroup(p.groupId);
+    }
     case "session.get": {
       const p = params as { sessionId: string; afterSeq?: number };
       return engine.getSessionDetail(p.sessionId, p.afterSeq ?? 0);
