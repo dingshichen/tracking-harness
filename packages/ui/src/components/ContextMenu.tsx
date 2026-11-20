@@ -13,6 +13,7 @@ import React, {
   useRef,
   useState
 } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronRight } from "lucide-react";
 
 export interface ContextMenuItem {
@@ -680,6 +681,58 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
     ? menu?.items[submenuState.parentIdx]?.children ?? []
     : [];
 
+  const menuPortal = menu && (
+    <div data-context-menu-portal="true">
+      <MenuSurface
+        menuRef={mainMenuRef}
+        items={menu.items}
+        anchorX={menu.x}
+        anchorY={menu.y}
+        highlightedIdx={highlightedIdx}
+        openSubmenuIdx={submenuState?.parentIdx ?? null}
+        onHighlight={setHighlightedIdx}
+        onHoverSubmenu={(idx, rect) => {
+          if (idx === null || !rect) {
+            setSubmenuState(null);
+          } else {
+            setSubmenuState({ parentIdx: idx, rect, highlightedIdx: -1 });
+          }
+        }}
+        onActivate={(item, idx, rect) => {
+          if (item.children && item.children.length > 0) {
+            if (rect) {
+              setSubmenuState({ parentIdx: idx, rect, highlightedIdx: -1 });
+            }
+            return;
+          }
+          closeContextMenu();
+          item.onSelect?.();
+        }}
+      />
+
+      {submenuState && activeSubItems.length > 0 && (
+        <MenuSurface
+          menuRef={subMenuRef}
+          isSubmenu
+          items={activeSubItems}
+          anchorX={submenuState.rect.right + 4}
+          anchorY={submenuState.rect.top}
+          parentRect={submenuState.rect}
+          highlightedIdx={submenuState.highlightedIdx}
+          openSubmenuIdx={null}
+          onHighlight={(idx) =>
+            setSubmenuState((prev) => (prev ? { ...prev, highlightedIdx: idx } : null))
+          }
+          onHoverSubmenu={() => {}}
+          onActivate={(item) => {
+            closeContextMenu();
+            item.onSelect?.();
+          }}
+        />
+      )}
+    </div>
+  );
+
   return (
     <ContextMenuContext.Provider
       value={{
@@ -693,57 +746,7 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
         {children}
       </div>
 
-      {menu && (
-        <>
-          <MenuSurface
-            menuRef={mainMenuRef}
-            items={menu.items}
-            anchorX={menu.x}
-            anchorY={menu.y}
-            highlightedIdx={highlightedIdx}
-            openSubmenuIdx={submenuState?.parentIdx ?? null}
-            onHighlight={setHighlightedIdx}
-            onHoverSubmenu={(idx, rect) => {
-              if (idx === null || !rect) {
-                setSubmenuState(null);
-              } else {
-                setSubmenuState({ parentIdx: idx, rect, highlightedIdx: -1 });
-              }
-            }}
-            onActivate={(item, idx, rect) => {
-              if (item.children && item.children.length > 0) {
-                if (rect) {
-                  setSubmenuState({ parentIdx: idx, rect, highlightedIdx: -1 });
-                }
-                return;
-              }
-              closeContextMenu();
-              item.onSelect?.();
-            }}
-          />
-
-          {submenuState && activeSubItems.length > 0 && (
-            <MenuSurface
-              menuRef={subMenuRef}
-              isSubmenu
-              items={activeSubItems}
-              anchorX={submenuState.rect.right + 4}
-              anchorY={submenuState.rect.top}
-              parentRect={submenuState.rect}
-              highlightedIdx={submenuState.highlightedIdx}
-              openSubmenuIdx={null}
-              onHighlight={(idx) =>
-                setSubmenuState((prev) => (prev ? { ...prev, highlightedIdx: idx } : null))
-              }
-              onHoverSubmenu={() => {}}
-              onActivate={(item) => {
-                closeContextMenu();
-                item.onSelect?.();
-              }}
-            />
-          )}
-        </>
-      )}
+      {menuPortal && (typeof document !== "undefined" ? createPortal(menuPortal, document.body) : menuPortal)}
     </ContextMenuContext.Provider>
   );
 };

@@ -65,6 +65,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[data-modal-backdrop="true"]')) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === "o") {
         e.preventDefault();
