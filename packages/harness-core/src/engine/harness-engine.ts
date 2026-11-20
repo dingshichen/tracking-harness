@@ -93,6 +93,7 @@ export class HarnessEngine {
   private readonly defaultSettings: HarnessSettings;
   private readonly storeAdapter: DriverLangGraphStore;
   private readonly emitQueues = new Map<string, Promise<void>>();
+  private readonly deletedSessionIds = new Set<string>();
 
   constructor(options: HarnessEngineOptions) {
     this.driver = options.driver;
@@ -277,13 +278,16 @@ export class HarnessEngine {
    * @author ding.shichen
    */
   async deleteSession(sessionId: string): Promise<{ deleted: boolean }> {
+    this.deletedSessionIds.add(sessionId);
     const controller = this.activeAbortControllers.get(sessionId);
     if (controller) {
       controller.abort();
       this.activeAbortControllers.delete(sessionId);
     }
+    this.steeringMailbox.clear(sessionId);
     this.activeAgents.delete(sessionId);
     this.pendingInterrupts.delete(sessionId);
+    await this.flushEmits(sessionId);
     this.emitQueues.delete(sessionId);
     const deleted = await this.driver.persistence.sessions.delete(sessionId);
     return { deleted };
@@ -775,6 +779,10 @@ export class HarnessEngine {
         await cleanupMcp();
       }
 
+      if (controller.signal.aborted || this.deletedSessionIds.has(sessionId)) {
+        return;
+      }
+
       if (accumulatedText.trim() || accumulatedReasoning.trim()) {
         await this.emitEvent(sessionId, runId, {
           type: "message.completed",
@@ -791,7 +799,7 @@ export class HarnessEngine {
         await this.flushEmits(sessionId);
       }
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || this.deletedSessionIds.has(sessionId)) return;
       const message = err instanceof Error ? err.message : String(err);
       await this.emitEvent(sessionId, runId, {
         type: "error",
@@ -1028,11 +1036,16 @@ export class HarnessEngine {
   ): Promise<HarnessEventEnvelope> {
     const prev = this.emitQueues.get(sessionId) ?? Promise.resolve();
     const task = prev.then(async () => {
+      if (this.deletedSessionIds.has(sessionId)) {
+        return { seq: 0, sessionId, runId, timestamp: nowIso(), event };
+      }
       const envelope = await this.driver.persistence.events.append(sessionId, runId, event);
-      await this.driver.persistence.sessions.update(sessionId, {
-        lastSeq: envelope.seq,
-        updatedAt: envelope.timestamp
-      });
+      if (!this.deletedSessionIds.has(sessionId)) {
+        await this.driver.persistence.sessions.update(sessionId, {
+          lastSeq: envelope.seq,
+          updatedAt: envelope.timestamp
+        });
+      }
       return envelope;
     });
     this.emitQueues.set(

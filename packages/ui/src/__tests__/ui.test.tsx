@@ -13,6 +13,8 @@ import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Moda
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
 
+const REAL_INIT = useHarnessStore.getState().init;
+
 afterEach(() => {
   cleanup();
 });
@@ -985,5 +987,227 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
     await waitFor(() => {
       expect(sidebar.querySelector('[data-session-id="sess-1"]')).toBeNull();
     });
+  });
+
+  it("删除唯一激活对话后彻底清空列表且不立即重建同名占位会话，发送新消息时自动建新会话", async () => {
+    const now = new Date().toISOString();
+    let dbSessions: SessionSummary[] = [
+      {
+        id: "sess-only",
+        title: "New conversation",
+        status: "idle",
+        workbenchMode: "cowork",
+        permissionMode: "auto",
+        workspaceRoot: "/repo",
+        lastSeq: 0,
+        isUnread: false,
+        isPinned: false,
+        isArchived: false,
+        createdAt: now,
+        updatedAt: now
+      }
+    ];
+    let createdCount = 0;
+
+    const fakeClient = {
+      call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "session.delete") {
+          const sid = String(params?.sessionId);
+          dbSessions = dbSessions.filter((s) => s.id !== sid);
+          return { deleted: true };
+        }
+        if (method === "session.create") {
+          createdCount += 1;
+          const created: SessionSummary = {
+            id: `sess-auto-${createdCount}`,
+            title: "New conversation",
+            status: "idle",
+            workbenchMode: "cowork",
+            permissionMode: "auto",
+            workspaceRoot: "/repo",
+            lastSeq: 0,
+            isUnread: false,
+            isPinned: false,
+            isArchived: false,
+            createdAt: now,
+            updatedAt: now
+          };
+          dbSessions = [created, ...dbSessions];
+          return created;
+        }
+        if (method === "session.get") {
+          const found = dbSessions.find((s) => s.id === params?.sessionId) ?? dbSessions[0]!;
+          return { session: found, events: [], todos: [], diffs: [], artifacts: [] };
+        }
+        if (method === "session.send") {
+          return { runId: "run-1", accepted: true };
+        }
+        if (method === "session.list") {
+          return dbSessions;
+        }
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: dbSessions,
+      sessionGroups: [],
+      settings: null,
+      activeSessionId: "sess-only"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    const sidebar = screen.getByLabelText("Left Sidebar");
+
+    fireEvent.contextMenu(sidebar.querySelector('[data-session-id="sess-only"]')!, {
+      clientX: 120,
+      clientY: 220
+    });
+    fireEvent.click(within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("删除"));
+    const delDialog = await screen.findByRole("dialog", { name: "删除对话" });
+    fireEvent.click(within(delDialog).getByText("确认删除"));
+
+    await waitFor(() => {
+      expect(sidebar.querySelector('[data-session-id="sess-only"]')).toBeNull();
+      expect(within(sidebar).getByText("暂无对话记录")).toBeTruthy();
+    });
+    expect(useHarnessStore.getState().sessions).toHaveLength(0);
+    expect(useHarnessStore.getState().activeSessionId).toBeNull();
+    expect(createdCount).toBe(0);
+
+    // 清空后发送消息应自动创建新会话
+    await act(async () => {
+      await useHarnessStore.getState().sendMessage("重新开始对话");
+    });
+    expect(createdCount).toBe(1);
+    expect(useHarnessStore.getState().activeSessionId).toBe("sess-auto-1");
+  });
+
+  it("删除请求失败时保留对话并展示明确错误提示，不静默关闭弹窗", async () => {
+    const now = new Date().toISOString();
+    const fakeClient = {
+      call: vi.fn(async (method: string) => {
+        if (method === "session.delete") {
+          throw new Error("Method not found: session.delete");
+        }
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [
+        {
+          id: "sess-fail",
+          title: "删除失败测试",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      sessionGroups: [],
+      settings: null,
+      activeSessionId: "sess-fail"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    const sidebar = screen.getByLabelText("Left Sidebar");
+
+    fireEvent.contextMenu(sidebar.querySelector('[data-session-id="sess-fail"]')!, {
+      clientX: 120,
+      clientY: 220
+    });
+    fireEvent.click(within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("删除"));
+    const delDialog = await screen.findByRole("dialog", { name: "删除对话" });
+    fireEvent.click(within(delDialog).getByText("确认删除"));
+
+    const alert = await within(delDialog).findByRole("alert");
+    expect(alert.textContent).toContain("Method not found: session.delete");
+    expect(sidebar.querySelector('[data-session-id="sess-fail"]')).not.toBeNull();
+    expect(useHarnessStore.getState().sessions).toHaveLength(1);
+  });
+
+  it("并发执行 init（模拟 StrictMode 双重挂载）不会创建重复的初始会话", async () => {
+    const now = new Date().toISOString();
+    const dbSessions: SessionSummary[] = [];
+    let createCalls = 0;
+
+    vi.spyOn(HarnessRpcClient.prototype, "call").mockImplementation((async (
+      method: string,
+      params?: Record<string, unknown>
+    ) => {
+      if (method === "session.list") return [...dbSessions];
+      if (method === "sessionGroup.list") return [];
+      if (method === "session.create") {
+        createCalls += 1;
+        const created: SessionSummary = {
+          id: `sess-init-${createCalls}`,
+          title: "New conversation",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        };
+        dbSessions.push(created);
+        return created;
+      }
+      if (method === "session.get") {
+        const found = dbSessions.find((s) => s.id === params?.sessionId) ?? dbSessions[0]!;
+        return { session: found, events: [], todos: [], diffs: [], artifacts: [] };
+      }
+      if (method === "settings.get") {
+        return {
+          activeModelId: "",
+          providers: [],
+          models: [],
+          systemInstructions: "",
+          permissionMode: "auto",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [],
+          plugins: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        };
+      }
+      return [];
+    }) as never);
+    vi.spyOn(HarnessRpcClient.prototype, "subscribe").mockReturnValue(() => {});
+
+    try {
+      useHarnessStore.setState({ init: REAL_INIT, sessions: [], activeSessionId: null });
+      await Promise.all([
+        useHarnessStore.getState().init("http://127.0.0.1:19998"),
+        useHarnessStore.getState().init("http://127.0.0.1:19998")
+      ]);
+      expect(createCalls).toBe(1);
+      expect(useHarnessStore.getState().sessions).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

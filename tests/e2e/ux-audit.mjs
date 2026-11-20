@@ -577,6 +577,35 @@ async function main() {
         timeout: 10_000
       });
 
+      // 新建临时对话并通过右键菜单 -> 删除 -> 确认删除，验证前端立即消失且刷新后不回显
+      const sidebar = desktopPage.locator('aside[aria-label="Left Sidebar"]');
+      const beforeRows = await sidebar.locator("[data-session-id]").count();
+      await sidebar.getByRole("button", { name: "New", exact: true }).click();
+      await desktopPage.waitForFunction(
+        (expected) =>
+          document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected,
+        beforeRows + 1,
+        { timeout: 8_000 }
+      );
+      const targetRow = sidebar.locator("[data-session-id]").last();
+      const targetId = await targetRow.getAttribute("data-session-id");
+      await targetRow.click({ button: "right" });
+      await menu.waitFor({ state: "visible", timeout: 5_000 });
+      await menu.getByText("删除", { exact: true }).click();
+      const delDialog = desktopPage.locator('div[role="dialog"][aria-label="删除对话"]');
+      await delDialog.waitFor({ state: "visible", timeout: 5_000 });
+      await delDialog.getByRole("button", { name: "确认删除" }).click();
+      await desktopPage.locator(`aside[aria-label="Left Sidebar"] [data-session-id="${targetId}"]`).waitFor({
+        state: "detached",
+        timeout: 8_000
+      });
+      await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+      await sidebar.waitFor({ state: "visible", timeout: 10_000 });
+      const persistedDeletedCount = await sidebar.locator(`[data-session-id="${targetId}"]`).count();
+      if (persistedDeletedCount !== 0) {
+        throw new Error(`删除的会话 ${targetId} 在刷新后仍出现在左侧边栏`);
+      }
+
       return { screenshot, telemetry: menuTelemetry };
     });
 
