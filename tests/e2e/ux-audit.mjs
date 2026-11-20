@@ -664,9 +664,70 @@ async function main() {
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "08-sidechat-and-density.png");
 
-      // 先收起 Side Chat 抽屉再从主 Composer 提交 /side 指令，避免抽屉遮挡右下角发送按钮并顺便验证 /side 自动唤起抽屉
+      // 先收起 Side Chat，避免浮层遮挡终端右侧工具栏
       await page.locator('aside[aria-label="Side Chat Drawer"] button[aria-label="Close side chat"]').click();
       await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "hidden", timeout: 3_000 });
+
+      // 终端：真实 PTY 随面板尺寸重排，浅/深主题材质一致，支持拖拽调高及清屏
+      await page.locator('button[title="Toggle Terminal (Ctrl+`)"]').click();
+      const terminal = page.locator('section[aria-label="Terminal"]');
+      await terminal.waitFor({ state: "visible", timeout: 5_000 });
+      await terminal.locator('span[role="status"][aria-label="Terminal connection: Connected"]').waitFor({
+        state: "visible",
+        timeout: 8_000
+      });
+      await page.waitForTimeout(300);
+      const readTerminalTelemetry = () => terminal.evaluate((pane) => {
+        const viewport = pane.querySelector(".xterm-viewport");
+        const screen = pane.querySelector(".xterm-screen");
+        return {
+          background: getComputedStyle(pane).backgroundColor,
+          viewportClientWidth: viewport?.clientWidth ?? 0,
+          viewportScrollWidth: viewport?.scrollWidth ?? 0,
+          viewportClientHeight: viewport?.clientHeight ?? 0,
+          viewportScrollHeight: viewport?.scrollHeight ?? 0,
+          screenWidth: screen?.getBoundingClientRect().width ?? 0,
+          viewportWidth: viewport?.getBoundingClientRect().width ?? 0,
+          height: pane.getBoundingClientRect().height
+        };
+      });
+      const terminalLight = await readTerminalTelemetry();
+      if (terminalLight.background !== "rgb(243, 241, 234)") {
+        throw new Error(`浅色终端应使用暖纸色背景: ${JSON.stringify(terminalLight)}`);
+      }
+      if (terminalLight.viewportScrollWidth > terminalLight.viewportClientWidth + 1) {
+        throw new Error(`终端未随容器自适应，存在横向裁切: ${JSON.stringify(terminalLight)}`);
+      }
+      await page.locator('button[title="Toggle File Explorer"]').click();
+      await page.waitForTimeout(250);
+      const terminalResized = await readTerminalTelemetry();
+      if (Math.abs(terminalResized.screenWidth - terminalResized.viewportWidth) > 20) {
+        throw new Error(`侧栏开关后终端画布与容器尺寸失配: ${JSON.stringify(terminalResized)}`);
+      }
+      await page.locator('button[title="Switch to dark theme"]').click();
+      await page.waitForTimeout(250);
+      const terminalDark = await readTerminalTelemetry();
+      if (terminalDark.background !== "rgb(22, 21, 19)") {
+        throw new Error(`深色终端背景未实时切换: ${JSON.stringify(terminalDark)}`);
+      }
+      const darkScreenshot = await snap(page, "08b-terminal-dark-resized.png");
+      await terminal.locator('button[aria-label="Clear terminal"]').click();
+      const separator = terminal.locator('[role="separator"][aria-label="Resize terminal"]');
+      const handleBox = await separator.boundingBox();
+      if (!handleBox) throw new Error("终端顶部拖拽手柄不可见");
+      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y - 32, { steps: 4 });
+      await page.mouse.up();
+      await separator.focus();
+      await page.keyboard.press("ArrowUp");
+      const terminalDragged = await readTerminalTelemetry();
+      if (terminalDragged.height < terminalDark.height + 40) {
+        throw new Error(`终端拖拽或键盘调高未生效: ${JSON.stringify({ terminalDark, terminalDragged })}`);
+      }
+      await page.locator('button[title="Switch to light theme"]').click();
+      await page.waitForTimeout(200);
+      const terminalLightScreenshot = await snap(page, "08c-terminal-light-resized.png");
 
       await sendPrompt(page, "/side Verify composer reset on slash side");
       const sideDrawer = page.locator('aside[aria-label="Side Chat Drawer"]');
@@ -688,7 +749,7 @@ async function main() {
       if (sideSlashCheck.value !== "" || !sideSlashCheck.focused) {
         throw new Error(`执行 /side 指令后 Composer 未清空或未保持焦点: ${JSON.stringify(sideSlashCheck)}`);
       }
-      return { screenshot, telemetry, sideSlashCheck };
+      return { screenshot, telemetry, sideSlashCheck, terminalLight, terminalResized, terminalDark, terminalDragged, darkScreenshot, terminalLightScreenshot };
     });
 
     // 9. 1024x768 紧凑屏布局审计

@@ -8,6 +8,7 @@
   --bg-sidebar: #f3f1ea;
   --bg-elevated: #ffffff;
   --bg-composer: #f6f4ed;
+  --bg-terminal: #f3f1ea;
   --bg-hover: #eae6dc;
   --bg-active: #e4dfd2;
   --text-primary: #1f1e1d;
@@ -35,6 +36,7 @@
   --bg-sidebar: #161513;
   --bg-elevated: #242320;
   --bg-composer: #262522;
+  --bg-terminal: #161513;
   --bg-hover: #2d2c28;
   --bg-active: #34322d;
   --text-primary: #eceae4;
