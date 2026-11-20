@@ -9,8 +9,9 @@ import type {
 } from "@tracking-harness/protocol";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
+import { PendingInterruptCard } from "../components/ChatThread.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
 
 const REAL_INIT = useHarnessStore.getState().init;
@@ -1209,5 +1210,397 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重置与防重提交", () => {
+  const realClient = useHarnessStore.getState().client;
+  const realSubmitClarification = useHarnessStore.getState().submitClarification;
+  const realSubmitApproval = useHarnessStore.getState().submitApproval;
+  const realSubmitTakeover = useHarnessStore.getState().submitTakeover;
+
+  afterEach(() => {
+    useHarnessStore.setState({
+      client: realClient,
+      activeSessionId: null,
+      pendingInterrupt: null,
+      interruptSubmitting: false,
+      interruptError: null,
+      submitClarification: realSubmitClarification,
+      submitApproval: realSubmitApproval,
+      submitTakeover: realSubmitTakeover
+    });
+  });
+
+  const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+
+  it("未选态及纯空白输入时禁止盲目提交空答案，选中预设或输入文本后可提交", async () => {
+    const submitClarification = vi.fn(async () => {});
+    const interrupt: PendingInterruptState = {
+      kind: "clarification",
+      interruptId: "int-clarify-1",
+      title: "Clarify task scope",
+      description: "Please confirm how you want me to proceed.",
+      questions: [
+        {
+          id: "output_format",
+          question: "Which output format should be generated?",
+          multiSelect: false,
+          allowFreeText: true,
+          options: [
+            { id: "md", label: "Markdown Report", recommended: true },
+            { id: "json", label: "Structured JSON" }
+          ]
+        }
+      ]
+    };
+
+    useHarnessStore.setState({
+      activeSessionId: "sess-clarify-1",
+      pendingInterrupt: interrupt,
+      interruptSubmitting: false,
+      interruptError: null,
+      submitClarification
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+
+    // 1. 初始未选态：单选组、未勾选态、Recommended 徽章存在，Continue 禁用
+    expect(screen.getByRole("radiogroup", { name: "Which output format should be generated?" })).toBeTruthy();
+    const mdRadio = screen.getByRole("radio", { name: /Markdown Report/ });
+    const jsonRadio = screen.getByRole("radio", { name: /Structured JSON/ });
+    expect(mdRadio.getAttribute("aria-checked")).toBe("false");
+    expect(jsonRadio.getAttribute("aria-checked")).toBe("false");
+    expect(within(mdRadio).getByText("Recommended")).toBeTruthy();
+
+    const continueBtn = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+    expect(continueBtn.disabled).toBe(true);
+    fireEvent.click(continueBtn);
+    expect(submitClarification).not.toHaveBeenCalled();
+
+    // 2. 纯空格输入依然禁用，按 Enter 不得提交
+    const customInput = screen.getByPlaceholderText("Or specify custom preference...");
+    fireEvent.change(customInput, { target: { value: "   " } });
+    expect(continueBtn.disabled).toBe(true);
+    fireEvent.keyDown(customInput, { key: "Enter" });
+    expect(submitClarification).not.toHaveBeenCalled();
+
+    // 3. 点选单选项后，aria-checked 更新、Continue 解锁并提交对应答案
+    fireEvent.click(mdRadio);
+    expect(mdRadio.getAttribute("aria-checked")).toBe("true");
+    expect(jsonRadio.getAttribute("aria-checked")).toBe("false");
+    expect(continueBtn.disabled).toBe(false);
+
+    // 4. 在单选输入有效自定义文本会清除预设选中，按 Enter 可直接提交
+    fireEvent.change(customInput, { target: { value: "YAML Summary" } });
+    expect(mdRadio.getAttribute("aria-checked")).toBe("false");
+    fireEvent.keyDown(customInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(submitClarification).toHaveBeenCalledWith({ output_format: "YAML Summary" });
+    });
+
+    // 5. 切回点击预设选项会清空自由文本，并点击 Continue 提交预设选项
+    submitClarification.mockClear();
+    fireEvent.click(jsonRadio);
+    expect((customInput as HTMLInputElement).value).toBe("");
+    fireEvent.click(continueBtn);
+    await waitFor(() => {
+      expect(submitClarification).toHaveBeenCalledWith({ output_format: "json" });
+    });
+  });
+
+  it("支持多选题提示、全答校验及合并预设与自定义答案提交", async () => {
+    const submitClarification = vi.fn(async () => {});
+    useHarnessStore.setState({
+      activeSessionId: "sess-clarify-multi",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-clarify-multi",
+        title: "Audit Scope",
+        questions: [
+          {
+            id: "targets",
+            question: "Which surfaces should be audited?",
+            multiSelect: true,
+            allowFreeText: true,
+            options: [
+              { id: "web", label: "Web Workbench" },
+              { id: "desktop", label: "Desktop Shell" }
+            ]
+          },
+          {
+            id: "depth",
+            question: "Select depth",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [
+              { id: "quick", label: "Quick" },
+              { id: "full", label: "Full" }
+            ]
+          }
+        ]
+      },
+      submitClarification
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+
+    expect(screen.getByText("Select all that apply")).toBeTruthy();
+    expect(screen.getByText("0/2 answered")).toBeTruthy();
+    const webCheckbox = screen.getByRole("checkbox", { name: "Web Workbench" });
+    const desktopCheckbox = screen.getByRole("checkbox", { name: "Desktop Shell" });
+    const continueBtn = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+
+    // 仅回答第 1 题时仍不能提交
+    fireEvent.click(webCheckbox);
+    expect(webCheckbox.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("1/2 answered")).toBeTruthy();
+    expect(continueBtn.disabled).toBe(true);
+
+    // 取消勾选后恢复 0/2
+    fireEvent.click(webCheckbox);
+    expect(webCheckbox.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText("0/2 answered")).toBeTruthy();
+
+    // 勾选两项并填写自由文本，同时完成第 2 题后可提交
+    fireEvent.click(webCheckbox);
+    fireEvent.click(desktopCheckbox);
+    fireEvent.change(screen.getByPlaceholderText("Or specify custom preference..."), {
+      target: { value: "CLI" }
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "Full" }));
+    expect(screen.getByText("2/2 answered")).toBeTruthy();
+    expect(continueBtn.disabled).toBe(false);
+
+    fireEvent.click(continueBtn);
+    await waitFor(() => {
+      expect(submitClarification).toHaveBeenCalledWith({
+        targets: ["web", "desktop", "CLI"],
+        depth: "full"
+      });
+    });
+  });
+
+  it("切换 interruptId 时自动重置已选答案与自定义输入", () => {
+    useHarnessStore.setState({
+      activeSessionId: "sess-clarify-reset",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-first",
+        title: "First Step",
+        questions: [
+          {
+            id: "fmt",
+            question: "Pick format",
+            multiSelect: false,
+            allowFreeText: true,
+            options: [{ id: "md", label: "Markdown" }]
+          }
+        ]
+      }
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Markdown" }));
+    const input = screen.getByPlaceholderText("Or specify custom preference...") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Old custom text" } });
+    expect(input.value).toBe("Old custom text");
+
+    // 切换到新中断 ID，本地表单必须完全重置
+    act(() => {
+      useHarnessStore.setState({
+        pendingInterrupt: {
+          kind: "clarification",
+          interruptId: "int-second",
+          title: "Second Step",
+          questions: [
+            {
+              id: "fmt",
+              question: "Pick format",
+              multiSelect: false,
+              allowFreeText: true,
+              options: [{ id: "md", label: "Markdown" }]
+            }
+          ]
+        }
+      });
+    });
+
+    expect(screen.getByText("Second Step")).toBeTruthy();
+    const nextRadio = screen.getByRole("radio", { name: "Markdown" });
+    const nextInput = screen.getByPlaceholderText("Or specify custom preference...") as HTMLInputElement;
+    const nextContinue = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+    expect(nextRadio.getAttribute("aria-checked")).toBe("false");
+    expect(nextInput.value).toBe("");
+    expect(nextContinue.disabled).toBe(true);
+  });
+
+  it("澄清/审批/接管卡片在提交期间禁用按钮防重复点击，且失败时保留卡片并提示错误", async () => {
+    let resolveRpc!: () => void;
+    let rejectNext = true;
+    const fakeCall = vi.fn(
+      () =>
+        new Promise<{ resumed: boolean }>((resolve, reject) => {
+          resolveRpc = () => {
+            if (rejectNext) {
+              reject(new Error("RPC connection lost"));
+            } else {
+              resolve({ resumed: true });
+            }
+          };
+        })
+    );
+
+    useHarnessStore.setState({
+      client: { call: fakeCall } as never,
+      activeSessionId: "sess-interrupt-guard",
+      pendingInterrupt: {
+        kind: "approval",
+        interruptId: "int-approval-1",
+        toolName: "run_shell",
+        args: { command: "pnpm test" },
+        description: "Run test suite"
+      },
+      interruptSubmitting: false,
+      interruptError: null
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+
+    const approveBtn = screen.getByRole("button", { name: "Approve Execution" }) as HTMLButtonElement;
+    const rejectBtn = screen.getByRole("button", { name: "Reject" }) as HTMLButtonElement;
+
+    // 1. 连续快速点击 Approve Execution，只发出一次 RPC 且两个按钮均进入禁用加载态
+    fireEvent.click(approveBtn);
+    fireEvent.click(approveBtn);
+    fireEvent.click(rejectBtn);
+
+    expect(fakeCall).toHaveBeenCalledTimes(1);
+    expect(approveBtn.disabled).toBe(true);
+    expect(rejectBtn.disabled).toBe(true);
+    expect(approveBtn.getAttribute("aria-busy")).toBe("true");
+    expect(useHarnessStore.getState().pendingInterrupt).not.toBeNull();
+
+    // 2. 模拟 RPC 失败：卡片不丢失、显示错误信息并恢复可点击
+    await act(async () => {
+      resolveRpc();
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("RPC connection lost");
+    });
+    expect(approveBtn.disabled).toBe(false);
+    expect(rejectBtn.disabled).toBe(false);
+    expect(useHarnessStore.getState().pendingInterrupt?.interruptId).toBe("int-approval-1");
+
+    // 3. 重试成功后自动清空 pendingInterrupt
+    rejectNext = false;
+    fireEvent.click(approveBtn);
+    await act(async () => {
+      resolveRpc();
+    });
+    await waitFor(() => {
+      expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
+    });
+
+    // 4. 验证 Takeover 卡片同样具备提交中防重与成功后关闭行为
+    act(() => {
+      useHarnessStore.setState({
+        pendingInterrupt: {
+          kind: "takeover",
+          interruptId: "int-takeover-1",
+          reason: "captcha",
+          url: "https://example.com/login",
+          message: "Please solve verification"
+        },
+        interruptSubmitting: false,
+        interruptError: null
+      });
+    });
+
+    const resumeBtn = screen.getByRole("button", {
+      name: "I Solved It — Resume Agent"
+    }) as HTMLButtonElement;
+    const abortBtn = screen.getByRole("button", { name: "Abort Task" }) as HTMLButtonElement;
+
+    fireEvent.click(resumeBtn);
+    fireEvent.click(resumeBtn);
+    expect(fakeCall).toHaveBeenCalledTimes(3);
+    expect(resumeBtn.disabled).toBe(true);
+    expect(abortBtn.disabled).toBe(true);
+
+    await act(async () => {
+      resolveRpc();
+    });
+    await waitFor(() => {
+      expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
+    });
+  });
+
+  it("澄清卡片在提交中禁用选项与 Continue 防重复点击，失败时保留答案并支持重试", async () => {
+    let resolveRpc!: () => void;
+    let shouldFail = true;
+    const fakeCall = vi.fn(
+      () =>
+        new Promise<{ resumed: boolean }>((resolve, reject) => {
+          resolveRpc = () => {
+            if (shouldFail) reject(new Error("Temporary network timeout"));
+            else resolve({ resumed: true });
+          };
+        })
+    );
+
+    useHarnessStore.setState({
+      client: { call: fakeCall } as never,
+      activeSessionId: "sess-clarify-retry",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-clarify-retry",
+        title: "Clarify scope",
+        questions: [
+          {
+            id: "fmt",
+            question: "Pick output",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [{ id: "md", label: "Markdown Report", recommended: true }]
+          }
+        ]
+      },
+      interruptSubmitting: false,
+      interruptError: null
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+    const mdRadio = screen.getByRole("radio", { name: /Markdown Report/ }) as HTMLButtonElement;
+    const continueBtn = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+
+    fireEvent.click(mdRadio);
+    fireEvent.click(continueBtn);
+    fireEvent.click(continueBtn);
+
+    expect(fakeCall).toHaveBeenCalledTimes(1);
+    expect(continueBtn.disabled).toBe(true);
+    expect(continueBtn.getAttribute("aria-busy")).toBe("true");
+    expect(mdRadio.disabled).toBe(true);
+
+    await act(async () => {
+      resolveRpc();
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Temporary network timeout");
+    });
+    expect(continueBtn.disabled).toBe(false);
+    expect(mdRadio.disabled).toBe(false);
+    expect(mdRadio.getAttribute("aria-checked")).toBe("true");
+
+    shouldFail = false;
+    fireEvent.click(continueBtn);
+    await act(async () => {
+      resolveRpc();
+    });
+    await waitFor(() => {
+      expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
+    });
   });
 });
