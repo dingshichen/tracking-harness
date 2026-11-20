@@ -377,16 +377,48 @@ function pickNextActiveModelId(
   return enabled[0]?.id ?? "";
 }
 
+// 工作台偏好持久化：主题、当前会话、视图密度与侧边栏折叠状态，刷新后保持
+const UI_PREFS_KEY = "tracking-harness:ui-prefs";
+const UI_PREF_KEYS = [
+  "theme",
+  "activeSessionId",
+  "viewDensity",
+  "leftSidebarOpen",
+  "rightInspectorOpen"
+] as const;
+
+function readUiPrefs(): Partial<Record<(typeof UI_PREF_KEYS)[number], unknown>> {
+  try {
+    return JSON.parse(globalThis.localStorage?.getItem(UI_PREFS_KEY) ?? "{}");
+  } catch {
+    return {};
+  }
+}
+
+function applyTheme(theme: "light" | "dark") {
+  if (typeof document !== "undefined") {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+  }
+}
+
+const storedPrefs = readUiPrefs();
+const initialTheme = storedPrefs.theme === "dark" ? "dark" : "light";
+// 模块加载即同步应用主题类，避免刷新时先闪一下浅色
+applyTheme(initialTheme);
+
 export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   client: new HarnessRpcClient("http://127.0.0.1:14310"),
-  theme: "light",
+  theme: initialTheme,
   connected: false,
   connectionError: null,
 
-  leftSidebarOpen: true,
-  rightInspectorOpen: true,
+  leftSidebarOpen: storedPrefs.leftSidebarOpen !== false,
+  rightInspectorOpen: storedPrefs.rightInspectorOpen !== false,
   workbenchMode: "cowork",
-  viewDensity: "normal",
+  viewDensity:
+    storedPrefs.viewDensity === "summary" || storedPrefs.viewDensity === "verbose"
+      ? storedPrefs.viewDensity
+      : "normal",
   openPanels: [],
   activeArtifactId: null,
   activeDiffId: null,
@@ -451,7 +483,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       });
 
       if (sessions.length > 0) {
-        await get().selectSession(sessions[0]!.id, true);
+        // 优先恢复上次选中的会话，已不存在则回退到第一个
+        const lastId = readUiPrefs().activeSessionId;
+        const target = sessions.find((item) => item.id === lastId) ?? sessions[0]!;
+        await get().selectSession(target.id, true);
       } else {
         await get().createNewSession();
       }
@@ -467,15 +502,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     await get().init(url);
   },
 
-  toggleTheme: () => {
-    set((s) => {
-      const next = s.theme === "light" ? "dark" : "light";
-      if (typeof document !== "undefined") {
-        document.documentElement.classList.toggle("dark", next === "dark");
-      }
-      return { theme: next };
-    });
-  },
+  toggleTheme: () => set((s) => ({ theme: s.theme === "light" ? "dark" : "light" })),
 
   toggleLeftSidebar: () => set((s) => ({ leftSidebarOpen: !s.leftSidebarOpen })),
   toggleRightInspector: () => set((s) => ({ rightInspectorOpen: !s.rightInspectorOpen })),
@@ -1228,3 +1255,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     });
   }
 }));
+
+// 偏好变化时同步落盘并切换 <html> 的 dark 类（仅在相关字段变化时写入）
+useHarnessStore.subscribe((state, prev) => {
+  if (UI_PREF_KEYS.every((key) => state[key] === prev[key])) return;
+  if (state.theme !== prev.theme) applyTheme(state.theme);
+  try {
+    const prefs = Object.fromEntries(UI_PREF_KEYS.map((key) => [key, state[key]]));
+    globalThis.localStorage?.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // 存储不可用（隐私模式/配额满）时静默降级，仅丢失持久化
+  }
+});

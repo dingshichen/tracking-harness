@@ -7,6 +7,7 @@ import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { HarnessRpcClient } from "../client/harness-client.js";
 
 afterEach(() => {
   cleanup();
@@ -390,5 +391,62 @@ describe("packages/ui form state sync & feedback", () => {
     fireEvent.click(screen.getByText("Retry"));
 
     expect(init).toHaveBeenCalledWith("http://127.0.0.1:19999");
+  });
+});
+
+describe("packages/ui 偏好持久化（刷新后保持主题与当前会话）", () => {
+  const PREFS_KEY = "tracking-harness:ui-prefs";
+  // 前面的用例会把 init 替换为 mock，这里在收集阶段保存真实实现
+  const realInit = useHarnessStore.getState().init;
+
+  afterEach(() => {
+    localStorage.clear();
+    document.documentElement.classList.remove("dark");
+    useHarnessStore.setState({ theme: "light" });
+    vi.restoreAllMocks();
+  });
+
+  it("切换深色主题会写入 localStorage 并同步 <html> 的 dark 类", () => {
+    useHarnessStore.setState({ theme: "light" });
+    useHarnessStore.getState().toggleTheme();
+
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}").theme).toBe("dark");
+  });
+
+  it("init 优先恢复上次选中的会话，且该会话不存在时回退到第一个", async () => {
+    const session = (id: string) => ({
+      id,
+      title: id,
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 0,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+    const sessions = [session("sess-a"), session("sess-b")];
+    vi.spyOn(HarnessRpcClient.prototype, "call").mockImplementation((async (
+      method: string,
+      params?: { sessionId?: string }
+    ) => {
+      if (method === "session.list") return sessions;
+      if (method === "session.get") {
+        const found = sessions.find((s) => s.id === params?.sessionId);
+        return { session: found, events: [], todos: [], diffs: [], artifacts: [] };
+      }
+      return [];
+    }) as never);
+    vi.spyOn(HarnessRpcClient.prototype, "subscribe").mockReturnValue(() => {});
+    useHarnessStore.setState({ init: realInit });
+
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ activeSessionId: "sess-b" }));
+    await useHarnessStore.getState().init("http://127.0.0.1:19999");
+    expect(useHarnessStore.getState().activeSessionId).toBe("sess-b");
+
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ activeSessionId: "sess-gone" }));
+    await useHarnessStore.getState().init("http://127.0.0.1:19999");
+    expect(useHarnessStore.getState().activeSessionId).toBe("sess-a");
   });
 });
