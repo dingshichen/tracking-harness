@@ -334,14 +334,54 @@ async function main() {
 
     // 5. 澄清式卡片中断与点选恢复
     await runScenario(scenarios, "05-clarify-card", async () => {
-      await sendPrompt(page, "[clarify] Generate a project UX audit report");
-      await page.locator('text=Clarify task scope').waitFor({ state: "visible", timeout: 15_000 });
-      await page.locator('button:has-text("Markdown Report")').click();
-      const screenshot = await snap(page, "05-clarify-card.png");
-      await page.locator('button:has-text("Continue")').click();
-      await page.locator('text=Clarify task scope').waitFor({ state: "hidden", timeout: 15_000 });
-      await page.waitForTimeout(500);
-      return { screenshot };
+      let resumeClarificationCalls = 0;
+      const onRequest = (req) => {
+        if (req.url().endsWith("/rpc") && req.postData()?.includes("session.resumeClarification")) {
+          resumeClarificationCalls += 1;
+        }
+      };
+      page.on("request", onRequest);
+      try {
+        await sendPrompt(page, "[clarify] Generate a project UX audit report");
+        await page.locator("text=Clarify task scope").waitFor({ state: "visible", timeout: 15_000 });
+
+        const mdOption = page.locator('button[role="radio"]:has-text("Markdown Report")');
+        const jsonOption = page.locator('button[role="radio"]:has-text("Structured JSON")');
+        const continueBtn = page.locator('button:has-text("Continue")');
+
+        // 未选任何选项且无自定义输入时，必须禁止提交且不得发出 RPC
+        const mdCheckedBefore = await mdOption.getAttribute("aria-checked");
+        const jsonCheckedBefore = await jsonOption.getAttribute("aria-checked");
+        const disabledBefore = await continueBtn.isDisabled();
+        if (mdCheckedBefore !== "false" || jsonCheckedBefore !== "false" || !disabledBefore) {
+          throw new Error(
+            `澄清卡片初始未选态校验异常: md=${mdCheckedBefore}, json=${jsonCheckedBefore}, disabled=${disabledBefore}`
+          );
+        }
+        await continueBtn.click({ force: true }).catch(() => {});
+        await page.waitForTimeout(150);
+        if (resumeClarificationCalls > 0) {
+          throw new Error(`未选中任何选项时不应发送 session.resumeClarification RPC (calls=${resumeClarificationCalls})`);
+        }
+
+        // 选择有效选项后高亮选中态并可点击 Continue 恢复
+        await mdOption.click();
+        await page.waitForTimeout(150);
+        const mdCheckedAfter = await mdOption.getAttribute("aria-checked");
+        const disabledAfter = await continueBtn.isDisabled();
+        if (mdCheckedAfter !== "true" || disabledAfter) {
+          throw new Error(
+            `选中预设项后澄清卡片状态异常: mdChecked=${mdCheckedAfter}, disabledAfter=${disabledAfter}`
+          );
+        }
+        const screenshot = await snap(page, "05-clarify-card.png");
+        await continueBtn.click();
+        await page.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
+        await page.waitForTimeout(500);
+        return { screenshot };
+      } finally {
+        page.off("request", onRequest);
+      }
     });
 
     // 6. Live To-do 清单 + Artifacts 双栏预览面板
