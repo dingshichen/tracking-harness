@@ -10,6 +10,7 @@ import type {
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { PendingInterruptCard } from "../components/ChatThread.js";
+import { CodeBlock, MarkdownContent } from "../components/MarkdownContent.js";
 import { DiffReviewerPane } from "../components/DiffReviewerPane.js";
 import { TerminalPane } from "../components/TerminalPane.js";
 import { FileTreePane } from "../components/FileTreePane.js";
@@ -2662,5 +2663,167 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
 
     expect(useHarnessStore.getState().activeSessionId).toBe("sess-fast");
     expect(mockClient.subscribe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("packages/ui 对话代码块与 Verbose 工具参数长行可见横滑（Issue #21）", () => {
+  // 与 Issue #21 截图一致的单行超长工具 JSON：结尾必须能读到 "structure" 剩余部分与闭合结构
+  const LONG_LINE = `Updated todo list to ${JSON.stringify([
+    { content: "Inspect workspace structure", status: "completed" },
+    { content: "Prepare summary artifact", status: "in_progress" }
+  ])}`;
+  const LONG_LINE_TAIL = 'workspace structure","status":"completed"}';
+
+  const realInit = useHarnessStore.getState().init;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useHarnessStore.setState({
+      init: realInit,
+      messages: [],
+      pendingInterrupt: null,
+      viewDensity: "normal",
+      activeSessionStatus: "idle"
+    });
+  });
+
+  /**
+   * happy-dom 不做真实排版，scrollWidth/clientWidth 恒为 0。
+   * 这里按 Issue 验收标准在 320px 容器上模拟排版结果：不折行的长行内容宽 1600px。
+   * 断言仍走真实 DOM 的 className / overflow / textContent / scrollLeft 通路。
+   */
+  const stubViewportMetrics = (pre: HTMLElement) => {
+    vi.spyOn(pre, "scrollWidth", "get").mockReturnValue(1600);
+    vi.spyOn(pre, "clientWidth", "get").mockReturnValue(320);
+  };
+
+  const renderNarrowCodeBlock = (compact = false) => {
+    useHarnessStore.setState({ init: vi.fn(async () => {}) });
+    const { container } = render(
+      <div style={{ width: 320 }}>
+        <CodeBlock code={LONG_LINE} language="json" compact={compact} />
+      </div>
+    );
+    const pre = container.querySelector("pre");
+    expect(pre).toBeTruthy();
+    return pre as HTMLPreElement;
+  };
+
+  /** 未换行分支的公共断言：slim-scroll + 可横滑 + 行尾完整保留在 DOM 中 */
+  const expectScrollableLongLine = (pre: HTMLPreElement) => {
+    expect(pre.className).toContain("slim-scroll");
+    expect(pre.className).toMatch(/overflow-(x-)?auto/);
+    expect(getComputedStyle(pre).overflowX).not.toBe("hidden");
+    expect(getComputedStyle(pre).whiteSpace).not.toMatch(/pre-wrap|normal/);
+    // 全文（含行尾子串与闭合结构）必须完整存在，而不是被截断渲染
+    expect(pre.textContent).toContain(LONG_LINE_TAIL);
+    expect(pre.textContent?.endsWith("]")).toBe(true);
+
+    stubViewportMetrics(pre);
+    expect(pre.scrollWidth).toBeGreaterThan(pre.clientWidth);
+    // scrollLeft 可以滚到行尾
+    pre.scrollLeft = pre.scrollWidth - pre.clientWidth;
+    expect(pre.scrollLeft).toBe(1280);
+    pre.scrollLeft = 0;
+  };
+
+  it("对话代码块（Result summary）长行挂 slim-scroll 且可滚到行尾", () => {
+    expectScrollableLongLine(renderNarrowCodeBlock());
+  });
+
+  it("compact 代码块同样保留可见横滑", () => {
+    expectScrollableLongLine(renderNarrowCodeBlock(true));
+  });
+
+  it("MarkdownContent 围栏代码块（工具结果 Result summary）同样可横滑读全", () => {
+    useHarnessStore.setState({ init: vi.fn(async () => {}) });
+    const { container } = render(
+      <div style={{ width: 320 }}>
+        <MarkdownContent content={`Completed step using tool \`write_todos\`.\n\nResult summary:\n\`\`\`\n${LONG_LINE}\n\`\`\``} />
+      </div>
+    );
+    const pre = container.querySelector("pre");
+    expect(pre).toBeTruthy();
+    expectScrollableLongLine(pre as HTMLPreElement);
+  });
+
+  const renderVerboseToolCapsule = () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      viewDensity: "verbose",
+      activeSessionStatus: "idle",
+      pendingInterrupt: null,
+      messages: [
+        {
+          id: "msg-longline-1",
+          role: "assistant",
+          text: "Completed step using tool `write_file`.",
+          toolCalls: [
+            {
+              toolCallId: "tc-longline-1",
+              toolName: "write_file",
+              args: {
+                file_path: "/autopilot/notes.md",
+                content: `Prompt: [write:/autopilot/notes.md] ${"x".repeat(220)}`
+              },
+              category: "editing",
+              result: LONG_LINE,
+              status: "complete"
+            }
+          ],
+          diffs: [],
+          createdAt: new Date().toISOString()
+        }
+      ]
+    });
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+    // 工具胶囊头部的名称是 span.font-code（正文里同名 inline code 不匹配 span 选择器）
+    const label = Array.from(container.querySelectorAll("span.font-code")).find(
+      (el) => el.textContent === "write_file"
+    );
+    expect(label).toBeTruthy();
+    return label!.closest("div.my-1\\.5") as HTMLElement;
+  };
+
+  it("Verbose 工具参数与结果 <pre> 均挂 slim-scroll 且可滚到行尾", () => {
+    const capsule = renderVerboseToolCapsule();
+    expect(capsule).toBeTruthy();
+    const pres = Array.from(capsule.querySelectorAll("pre"));
+    // Verbose 展开后应有参数与结果两个 <pre>
+    expect(pres).toHaveLength(2);
+    for (const pre of pres) {
+      expect(pre.className).toContain("slim-scroll");
+      expect(getComputedStyle(pre).overflowX).not.toBe("hidden");
+      stubViewportMetrics(pre);
+      expect(pre.scrollWidth).toBeGreaterThan(pre.clientWidth);
+      pre.scrollLeft = pre.scrollWidth - pre.clientWidth;
+      expect(pre.scrollLeft).toBe(1280);
+      pre.scrollLeft = 0;
+    }
+    // 结果行尾（structure 剩余部分与闭合结构）完整保留
+    expect(pres[1]!.textContent).toContain(LONG_LINE_TAIL);
+  });
+
+  it("审批卡片参数 <pre> 同样保留可见横滑", () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      viewDensity: "normal",
+      messages: [],
+      pendingInterrupt: {
+        kind: "approval",
+        interruptId: "int-longline-1",
+        toolName: "execute",
+        args: { command: LONG_LINE },
+        description: "Run long command"
+      }
+    });
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    render(<PendingInterruptCard platformBridge={bridge} />);
+    const pre = document.querySelector("pre");
+    expect(pre).toBeTruthy();
+    expect(pre!.className).toContain("slim-scroll");
+    stubViewportMetrics(pre as HTMLPreElement);
+    expect((pre as HTMLPreElement).scrollWidth).toBeGreaterThan((pre as HTMLPreElement).clientWidth);
   });
 });

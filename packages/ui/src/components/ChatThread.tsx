@@ -116,11 +116,12 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
 
       {isVerbose && (
         <div className="mt-2 space-y-1.5 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
-          <pre className="font-code overflow-x-auto text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          {/* Verbose 工具参数/结果：长行不折行但保留可见横滑（.slim-scroll），可滚到行尾（Issue #21） */}
+          <pre className="font-code slim-scroll overflow-x-auto text-[11px]" style={{ color: "var(--text-secondary)" }}>
             {JSON.stringify(args, null, 2)}
           </pre>
           {result !== undefined && (
-            <pre className="font-code max-h-40 overflow-auto text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <pre className="font-code slim-scroll max-h-40 overflow-auto text-[11px]" style={{ color: "var(--text-muted)" }}>
               {typeof result === "string" ? result : JSON.stringify(result, null, 2)}
             </pre>
           )}
@@ -833,7 +834,7 @@ const ApprovalCard: React.FC<{
         {interrupt.description}
       </p>
       <pre
-        className="font-code mt-2 max-h-36 overflow-auto rounded-lg p-2 text-[11px]"
+        className="font-code slim-scroll mt-2 max-h-36 overflow-auto rounded-lg p-2 text-[11px]"
         style={{ backgroundColor: "var(--bg-sidebar)" }}
       >
         {JSON.stringify(interrupt.args, null, 2)}

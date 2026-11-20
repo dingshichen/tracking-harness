@@ -131,7 +131,8 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = "", compa
         </button>
       </div>
       <pre
-        className={`font-code overflow-x-auto leading-relaxed ${compact ? "p-2.5 text-[11.5px]" : "p-3 text-[12.5px]"}`}
+        // 长行不折行但保留可见横滑（.slim-scroll），静止时能看到滚动条且可滚到行尾（Issue #21）
+        className={`font-code slim-scroll overflow-x-auto leading-relaxed ${compact ? "p-2.5 text-[11.5px]" : "p-3 text-[12.5px]"}`}
         style={{ color: "var(--text-primary)" }}
       >
         <code>{code}</code>

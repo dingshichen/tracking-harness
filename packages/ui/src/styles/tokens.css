@@ -80,6 +80,12 @@ body,
 }
 
 /* 与 desktop-design.md 风格一致的纤细低对比度滚动条 */
+/* 标准属性兜底：非 WebKit 内核（如 Firefox）静止时也保留纤细可见的滚动条（Issue #21） */
+.slim-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
 .slim-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;
