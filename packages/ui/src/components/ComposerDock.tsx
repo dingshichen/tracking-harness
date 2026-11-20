@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ComposerPrimitive } from "@assistant-ui/react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
   ChevronRight,
@@ -100,9 +100,10 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     client
   } = useHarnessStore();
 
+  const aui = useAui();
+  const inputValue = useAuiState((s) => (s.composer.isEditing ? s.composer.text : ""));
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [subMenu, setSubMenu] = useState<"connectors" | "plugins" | null>(null);
-  const [inputValue, setInputValue] = useState("");
   const [steerInput, setSteerInput] = useState("");
   const [folderPromptOpen, setFolderPromptOpen] = useState(false);
   const [folderInput, setFolderInput] = useState("");
@@ -110,6 +111,35 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  const focusComposerInput = useCallback((moveCaretToEnd = false) => {
+    const applyFocus = () => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      if (moveCaretToEnd) {
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      }
+    };
+    applyFocus();
+    queueMicrotask(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      if (document.activeElement !== el || moveCaretToEnd) {
+        applyFocus();
+      }
+    });
+  }, []);
+
+  const setComposerText = useCallback(
+    (next: string) => {
+      aui.composer.setText(next);
+    },
+    [aui]
+  );
+
   const composerRef = useRef<HTMLDivElement>(null);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId);
@@ -142,7 +172,6 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const allPaths = useMemo(() => flattenTreePaths(workspaceTree), [workspaceTree]);
   const atMatch = inputValue.match(/@([^\s@]*)$/);
   const slashMode = inputValue.startsWith("/");
-
   const atCandidates = useMemo(() => {
     if (!atMatch) return [];
     const q = (atMatch[1] ?? "").toLowerCase();
@@ -223,21 +252,71 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     setFolderPromptOpen(true);
   };
 
-  const handleSlashExecute = async (cmd: string) => {
-    setPlusMenuOpen(false);
-    if (cmd === "/new") {
-      setInputValue("");
-      await createNewSession();
-    } else if (cmd === "/routines") {
-      setInputValue("");
-      setModalOpen("routines", true);
-    } else if (cmd.startsWith("/mode ")) {
-      setInputValue("");
-      const mode = cmd.slice(6).trim() as PermissionMode;
-      await setPermissionMode(mode);
-    } else if (cmd.startsWith("/side ")) {
-      setInputValue(cmd);
+  /**
+   * Executes a recognized slash command and keeps the composer cleared/focused.
+   * Returns true if handled locally so normal chat submission is skipped.
+   */
+  const executeSlashCommand = (rawCmd: string, fromMenu: boolean): boolean => {
+    if (fromMenu && rawCmd.startsWith("/side ")) {
+      setComposerText(rawCmd);
+      focusComposerInput(true);
+      return true;
     }
+    const trimmed = rawCmd.trim();
+    if (trimmed === "/new") {
+      setComposerText("");
+      void createNewSession();
+      focusComposerInput();
+      return true;
+    }
+    if (trimmed === "/routines") {
+      setComposerText("");
+      setModalOpen("routines", true);
+      return true;
+    }
+    if (/^\/mode\s+(ask|plan|code)$/i.test(trimmed)) {
+      const mode = trimmed.split(/\s+/)[1]!.toLowerCase() as PermissionMode;
+      setComposerText("");
+      void setPermissionMode(mode);
+      focusComposerInput();
+      return true;
+    }
+    if (trimmed === "/side" || trimmed.startsWith("/side ")) {
+      const q = trimmed.slice(5).trim();
+      setComposerText("");
+      setModalOpen("sideChat", true);
+      if (q) {
+        void sendSideChat(q);
+      }
+      focusComposerInput();
+      return true;
+    }
+    return false;
+  };
+
+  const handleSlashExecute = (cmd: string) => {
+    setPlusMenuOpen(false);
+    executeSlashCommand(cmd, true);
+  };
+
+  /**
+   * Intercepts both form submit (Enter) and Send button clicks so slash commands
+   * and missing-model checks behave identically and focus returns to the composer.
+   */
+  const handleSendAttempt = (e: { preventDefault: () => void }) => {
+    if (enabledModels.length === 0) {
+      e.preventDefault();
+      setModelWarning(true);
+      focusComposerInput();
+      return;
+    }
+    if (executeSlashCommand(inputValue, false)) {
+      e.preventDefault();
+      return;
+    }
+    setPlusMenuOpen(false);
+    setSubMenu(null);
+    focusComposerInput();
   };
 
   // Ctrl/Cmd+U 唤起文件上传（阻止浏览器默认“查看源代码”）
@@ -261,11 +340,13 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       else if (item === "folder") void handlePickFolder();
       else if (item === "slash") {
         setPlusMenuOpen(false);
-        setInputValue("/");
+        setComposerText("/");
+        focusComposerInput(true);
       } else setSubMenu((cur) => (cur === item ? null : item));
     } else if (activeMenu === "at") {
       const p = atCandidates[index]!;
-      setInputValue((prev) => prev.replace(/@([^\s@]*)$/, `@${p} `));
+      setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${p} `));
+      focusComposerInput(true);
     } else if (activeMenu === "slash") {
       void handleSlashExecute(slashItems[index]!.cmd);
     }
@@ -480,7 +561,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               type="button"
               onClick={() => {
                 setPlusMenuOpen(false);
-                setInputValue("/");
+                setComposerText("/");
+                focusComposerInput(true);
               }}
               className={itemCls("plus", 2, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
             >
@@ -592,7 +674,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 key={p}
                 type="button"
                 onClick={() => {
-                  setInputValue((prev) => prev.replace(/@([^\s@]*)$/, `@${p} `));
+                  setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${p} `));
+                  focusComposerInput(true);
                 }}
                 className={itemCls("at", i, "font-code block w-full truncate rounded-lg px-2.5 py-1.5 text-left")}
               >
@@ -603,7 +686,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         )}
 
         {/* / Slash Command Palette */}
-        {slashMode && !plusMenuOpen && !paletteDismissed && (
+        {activeMenu === "slash" && (
           <div
             className="absolute bottom-16 left-10 z-30 w-80 rounded-xl p-1.5 text-xs"
             style={{
@@ -629,22 +712,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         )}
 
         <ComposerPrimitive.Root
-          onSubmit={(e) => {
-            if (enabledModels.length === 0) {
-              e.preventDefault();
-              setModelWarning(true);
-              return;
-            }
-            if (inputValue.startsWith("/side ")) {
-              e.preventDefault();
-              const q = inputValue.slice(6).trim();
-              setInputValue("");
-              setModalOpen("sideChat", true);
-              void sendSideChat(q);
-              return;
-            }
-            setInputValue("");
-          }}
+          onSubmit={handleSendAttempt}
           className="flex items-end gap-2 rounded-3xl px-3 py-2"
           style={{
             backgroundColor: "var(--bg-composer)",
@@ -669,8 +737,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </button>
 
           <ComposerPrimitive.Input
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
+            ref={inputRef}
+            autoFocus
             placeholder="Type / for commands"
             rows={1}
             className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] outline-none"
@@ -679,6 +747,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
           <ComposerPrimitive.Send
             aria-label="Send message"
+            onClick={handleSendAttempt}
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition disabled:opacity-35"
             style={{ backgroundColor: "var(--accent)" }}
           >

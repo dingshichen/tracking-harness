@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Check, Code, Copy, Download, Eye, X } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
 
 export const ArtifactsPane: React.FC = () => {
   const { artifacts, activeArtifactId, openArtifact } = useHarnessStore();
@@ -137,9 +138,11 @@ export const ArtifactsPane: React.FC = () => {
             srcDoc={active.content}
             className="h-full w-full rounded-lg border-0 bg-white"
           />
+        ) : active.kind === "code" || active.kind === "json" ? (
+          <CodeBlock code={active.content} language={active.kind} />
         ) : (
-          <article className="font-editorial whitespace-pre-wrap text-[15px] leading-7">
-            {active.content}
+          <article className="font-editorial text-[15px] leading-7" style={{ color: "var(--text-primary)" }}>
+            <MarkdownContent content={active.content} />
           </article>
         )}
       </div>

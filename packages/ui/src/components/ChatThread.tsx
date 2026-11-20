@@ -17,55 +17,13 @@ import {
 } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { MarkdownContent } from "./MarkdownContent.js";
 
 const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
-  // 采用轻量级结构化渲染：围栏代码块使用等宽字体，正文使用衬线字体
-  const segments = text.split(/(```[\s\S]*?```)/g);
+  if (!text.trim()) return null;
   return (
-    <div className="space-y-3">
-      {segments.map((seg, idx) => {
-        if (seg.startsWith("```") && seg.endsWith("```")) {
-          const inner = seg.slice(3, -3);
-          const nl = inner.indexOf("\n");
-          const lang = nl >= 0 ? inner.slice(0, nl).trim() : "";
-          const code = nl >= 0 ? inner.slice(nl + 1) : inner;
-          return (
-            <div
-              key={idx}
-              className="overflow-hidden rounded-xl"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)"
-              }}
-            >
-              {lang && (
-                <div
-                  className="font-code px-3 py-1 text-[11px]"
-                  style={{
-                    color: "var(--text-muted)",
-                    borderBottom: "1px solid var(--border-subtle)"
-                  }}
-                >
-                  {lang}
-                </div>
-              )}
-              <pre className="font-code overflow-x-auto p-3 text-[12.5px] leading-relaxed">
-                {code}
-              </pre>
-            </div>
-          );
-        }
-        if (!seg.trim()) return null;
-        return (
-          <div
-            key={idx}
-            className="font-editorial whitespace-pre-wrap text-[16px] leading-[1.72]"
-            style={{ color: "var(--text-primary)" }}
-          >
-            {seg}
-          </div>
-        );
-      })}
+    <div className="text-[16px] leading-[1.72]" style={{ color: "var(--text-primary)" }}>
+      <MarkdownContent content={text} />
     </div>
   );
 };

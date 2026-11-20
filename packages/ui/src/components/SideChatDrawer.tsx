@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ArrowUp, MessageSquareDashed, X } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { MarkdownContent } from "./MarkdownContent.js";
 
 export const SideChatDrawer: React.FC = () => {
   const {
@@ -72,7 +73,11 @@ export const SideChatDrawer: React.FC = () => {
                   m.role === "user" ? "var(--bg-composer)" : "var(--bg-sidebar)"
               }}
             >
-              {m.text || (sideChatLoading ? "Thinking..." : "")}
+              {m.role === "assistant" && m.text ? (
+                <MarkdownContent content={m.text} compact />
+              ) : (
+                m.text || (sideChatLoading ? "Thinking..." : "")
+              )}
             </div>
           ))
         )}

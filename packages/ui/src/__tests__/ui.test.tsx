@@ -300,6 +300,242 @@ describe("packages/ui Workbench", () => {
       }
     }
   });
+
+  it("clears and keeps focus on Composer after Send click, Enter submit, and /side command", async () => {
+    const sentMessages: string[] = [];
+    const sidePrompts: string[] = [];
+
+    const fakeClient = {
+      call: vi.fn(async (method: string, params?: unknown) => {
+        if (method === "session.send") {
+          const p = params as { content: string };
+          sentMessages.push(p.content);
+          return {};
+        }
+        if (method === "session.list") {
+          return useHarnessStore.getState().sessions;
+        }
+        if (method === "session.sideChat") {
+          const p = params as { prompt: string };
+          sidePrompts.push(p.prompt);
+          return { answer: "Side **verified** with `ok`." };
+        }
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+    };
+
+    const settings: HarnessSettings = {
+      activeModelId: "p1::mock-echo-agent",
+      providers: [
+        {
+          id: "p1",
+          name: "Mock",
+          type: "mock",
+          enabled: true,
+          baseUrl: ""
+        }
+      ],
+      models: [
+        {
+          id: "p1::mock-echo-agent",
+          providerId: "p1",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock Agent",
+          enabled: true,
+          reasoningEffort: "xhigh",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 16_384,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      settings,
+      sideChatOpen: false,
+      sideChatMessages: [],
+      sideChatLoading: false,
+      sessions: [
+        {
+          id: "sess-composer-1",
+          title: "Composer Regression",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-composer-1",
+      activeSessionStatus: "idle",
+      messages: [],
+      artifacts: [],
+      activeArtifactId: null
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const textarea = screen.getByPlaceholderText("Type / for commands") as HTMLTextAreaElement;
+    const sendButton = screen.getByLabelText("Send message");
+
+    // 1. Send via clicking the Send button
+    fireEvent.change(textarea, { target: { value: "Hello via click" } });
+    expect(textarea.value).toBe("Hello via click");
+    fireEvent.click(sendButton);
+
+    await waitFor(() => {
+      expect(sentMessages).toEqual(["Hello via click"]);
+    });
+    expect(textarea.value).toBe("");
+    expect(document.activeElement).toBe(textarea);
+
+    // 2. Send via pressing Enter
+    fireEvent.change(textarea, { target: { value: "Hello via Enter" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(sentMessages).toEqual(["Hello via click", "Hello via Enter"]);
+    });
+    expect(textarea.value).toBe("");
+    expect(document.activeElement).toBe(textarea);
+
+    // 3. Execute /side command via Send button
+    fireEvent.change(textarea, { target: { value: "/side quick check" } });
+    fireEvent.click(sendButton);
+
+    await waitFor(() => {
+      expect(sidePrompts).toEqual(["quick check"]);
+      expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+    });
+    expect(sentMessages).toEqual(["Hello via click", "Hello via Enter"]);
+    expect(textarea.value).toBe("");
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it("renders rich Markdown in Assistant replies and Artifacts preview without raw syntax markers", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true
+    });
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [
+        {
+          id: "sess-md-1",
+          title: "Markdown Rendering",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 2,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-md-1",
+      activeSessionStatus: "idle",
+      messages: [
+        {
+          id: "m-user-1",
+          role: "user",
+          text: "Summarize architecture",
+          attachments: [],
+          toolCalls: [],
+          diffs: [],
+          createdAt: new Date().toISOString()
+        },
+        {
+          id: "m-ast-1",
+          role: "assistant",
+          text: [
+            "## Summary",
+            "",
+            "Running on **Deterministic Mock Agent** with *editorial* typography and `write_todos`.",
+            "",
+            "> Key architectural boundary preserved.",
+            "",
+            "- Engine: `harness-core`",
+            "- Docs: [Design Spec](https://example.com/spec)",
+            "",
+            "```ts",
+            "const ready = true;",
+            "```"
+          ].join("\n"),
+          attachments: [],
+          toolCalls: [],
+          diffs: [],
+          createdAt: new Date().toISOString()
+        }
+      ],
+      artifacts: [
+        {
+          artifactId: "art-md-1",
+          title: "Architecture Summary",
+          kind: "markdown",
+          version: 1,
+          content: "# System Overview\n\n- Engine: `harness-core`\n- Status: **Verified**\n",
+          createdAt: new Date().toISOString()
+        }
+      ],
+      activeArtifactId: "art-md-1"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // Chat Markdown checks
+    const main = screen.getByRole("main");
+    expect(within(main).getByRole("heading", { level: 2, name: "Summary" })).toBeTruthy();
+    const boldEl = within(main).getByText("Deterministic Mock Agent");
+    expect(boldEl.tagName).toBe("STRONG");
+    expect(within(main).getByText("editorial").tagName).toBe("EM");
+    expect(within(main).getAllByText("write_todos")[0]?.tagName).toBe("CODE");
+    expect(within(main).getByText("Key architectural boundary preserved.").closest("blockquote")).toBeTruthy();
+    expect(within(main).getByRole("link", { name: "Design Spec" }).getAttribute("href")).toBe(
+      "https://example.com/spec"
+    );
+    expect(within(main).queryByText(/\*\*Deterministic Mock Agent\*\*/)).toBeNull();
+
+    // Code block copy button
+    const copyCodeBtn = within(main).getByLabelText("Copy code");
+    fireEvent.click(copyCodeBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("const ready = true;");
+      expect(within(main).getByLabelText("Copied code")).toBeTruthy();
+    });
+
+    // Artifacts Preview Pane Markdown checks
+    const artifactPane = screen.getByLabelText("Artifacts Preview Pane");
+    expect(within(artifactPane).getByRole("heading", { level: 1, name: "System Overview" })).toBeTruthy();
+    expect(within(artifactPane).getByText("Verified").tagName).toBe("STRONG");
+    expect(within(artifactPane).getByText("harness-core").tagName).toBe("CODE");
+    expect(within(artifactPane).queryByText(/# System Overview/)).toBeNull();
+    expect(within(artifactPane).queryByText(/\*\*Verified\*\*/)).toBeNull();
+  });
 });
 
 describe("packages/ui form state sync & feedback", () => {
