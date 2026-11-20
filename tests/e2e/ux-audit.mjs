@@ -69,6 +69,21 @@ async function collectDomTelemetry(page) {
       })
       .map((btn) => btn.outerHTML.slice(0, 120));
 
+    // Issue #21：可见的长行代码块必须「完整换行」或「不折行但挂 .slim-scroll 且可横滑到行尾」，
+    // 不允许静止时被 overflow:hidden 或无滚动条视口裁掉行尾。
+    const clippedLongLinePres = Array.from(document.querySelectorAll("pre"))
+      .filter((pre) => {
+        const rect = pre.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return false;
+        if (pre.scrollWidth <= pre.clientWidth + 1) return false;
+        const style = getComputedStyle(pre);
+        const wraps = style.whiteSpace.includes("wrap") || style.whiteSpace === "normal";
+        if (wraps) return false;
+        const scrollableX = style.overflowX === "auto" || style.overflowX === "scroll";
+        return !(scrollableX && pre.classList.contains("slim-scroll"));
+      })
+      .map((pre) => (pre.textContent || "").trim().slice(0, 80));
+
     return {
       viewport: { width: window.innerWidth, height: window.innerHeight },
       horizontalOverflowPx: Math.max(0, doc.scrollWidth - doc.clientWidth),
@@ -81,6 +96,8 @@ async function collectDomTelemetry(page) {
       rightInspectorWidthPx: right ? Math.round(right.getBoundingClientRect().width) : 0,
       unlabeledVisibleButtonsCount: buttonsWithoutLabel.length,
       unlabeledVisibleButtonsSample: buttonsWithoutLabel.slice(0, 5),
+      clippedLongLinePreCount: clippedLongLinePres.length,
+      clippedLongLinePreSample: clippedLongLinePres.slice(0, 5),
       faviconHref: document.querySelector('link[rel~="icon"]')?.getAttribute("href") ?? null,
       disconnectedBannerText:
         Array.from(document.querySelectorAll("header span"))
@@ -88,6 +105,67 @@ async function collectDomTelemetry(page) {
           ?.textContent?.trim() ?? null
     };
   });
+}
+
+/**
+ * Issue #21：断言对话区（Artifacts 面板除外）所有可见 <pre> 的长行可读——
+ * 要么完整换行，要么不折行但挂 .slim-scroll、静止可见滚动条，且 scrollLeft 能滚到行尾、行尾文本完整。
+ */
+async function assertLongLinePresScrollable(page, contextLabel) {
+  const checks = await page.evaluate(() => {
+    const artifactPane = document.querySelector('section[aria-label="Artifacts Preview Pane"]');
+    return Array.from(document.querySelectorAll("pre"))
+      .filter((pre) => {
+        const rect = pre.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return false;
+        if (artifactPane && artifactPane.contains(pre)) return false;
+        return true;
+      })
+      .map((pre) => {
+        const style = getComputedStyle(pre);
+        const overflows = pre.scrollWidth > pre.clientWidth + 1;
+        const wraps = style.whiteSpace.includes("wrap") || style.whiteSpace === "normal";
+        const scrollableX = style.overflowX === "auto" || style.overflowX === "scroll";
+        const hasSlimScroll = pre.classList.contains("slim-scroll");
+        const prevScrollLeft = pre.scrollLeft;
+        pre.scrollLeft = pre.scrollWidth;
+        const maxScrollLeft = pre.scrollLeft;
+        pre.scrollLeft = prevScrollLeft;
+        const text = pre.textContent || "";
+        return {
+          sample: text.trim().slice(0, 60),
+          tail: text.trim().slice(-40),
+          overflows,
+          wraps,
+          scrollableX,
+          hasSlimScroll,
+          maxScrollLeft,
+          expectedMaxScrollLeft: Math.max(0, pre.scrollWidth - pre.clientWidth),
+          // 静止可见性：水平滚动条必须占据布局槽（offsetHeight > clientHeight），
+          // overlay/隐藏式滚动条 gutter 为 0，静止时不可见（Issue #21 缺陷形态）
+          scrollbarGutterPx: pre.offsetHeight - pre.clientHeight
+        };
+      });
+  });
+  for (const c of checks) {
+    if (!c.overflows || c.wraps) continue;
+    if (!c.scrollableX || !c.hasSlimScroll) {
+      throw new Error(
+        `${contextLabel}: 长行代码块被裁切且无可见横滑（scrollableX=${c.scrollableX}, slim-scroll=${c.hasSlimScroll}）: "${c.sample}"`
+      );
+    }
+    if (c.maxScrollLeft < c.expectedMaxScrollLeft - 1) {
+      throw new Error(
+        `${contextLabel}: 代码块无法横滑到行尾（max=${c.maxScrollLeft}, expected=${c.expectedMaxScrollLeft}）: "${c.sample}"`
+      );
+    }
+    if (c.scrollbarGutterPx <= 0) {
+      throw new Error(
+        `${contextLabel}: 代码块横滑滚动条静止不可见（gutter=${c.scrollbarGutterPx}px，overlay/隐藏式）: "${c.sample}"`
+      );
+    }
+  }
+  return checks;
 }
 
 async function closeAnyModal(page) {
@@ -140,13 +218,17 @@ async function main() {
 
   const { chromium } = loadPlaywright(repoRoot);
   async function launchChromiumSmart() {
+    // Issue #21：Playwright headless 默认注入 --hide-scrollbars，会把所有滚动条
+    // （含 .slim-scroll 定制条）隐藏，导致截图无法自审「静止可见横滑」。
+    // 这里显式剔除该默认参数，让截图真实反映用户可见的滚动条状态。
+    const noHideScrollbars = { ignoreDefaultArgs: ["--hide-scrollbars"] };
     const attempts = [
       process.env.PLAYWRIGHT_EXECUTABLE_PATH
-        ? { headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH }
+        ? { headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH, ...noHideScrollbars }
         : null,
-      { headless: true },
-      { headless: true, channel: "chrome" },
-      { headless: true, channel: "msedge" }
+      { headless: true, ...noHideScrollbars },
+      { headless: true, channel: "chrome", ...noHideScrollbars },
+      { headless: true, channel: "msedge", ...noHideScrollbars }
     ].filter(Boolean);
     const errors = [];
     for (const opts of attempts) {
@@ -539,9 +621,34 @@ async function main() {
         throw new Error(`Artifacts Markdown 渲染或 Composer 清空校验失败: ${JSON.stringify(artifactChecks)}`);
       }
 
+      // Issue #21：write_todos 的 Result summary 代码块长行必须能横滑读完（含 "structure" 与闭合结构）
+      const longLineChecks = await assertLongLinePresScrollable(page, "06-artifact-and-todo");
+      const todoSummary = longLineChecks.find((c) => c.sample.startsWith("Updated todo list to"));
+      if (!todoSummary) {
+        throw new Error(`未找到 write_todos 的 Result summary 代码块: ${JSON.stringify(longLineChecks.map((c) => c.sample))}`);
+      }
+      if (!todoSummary.tail.includes("]")) {
+        throw new Error(`Result summary 代码块行尾闭合结构缺失: "${todoSummary.tail}"`);
+      }
+      if (!todoSummary.overflows) {
+        throw new Error(`Result summary 代码块应为不折行长行（overflows=false 说明被换行或裁切）: ${JSON.stringify(todoSummary)}`);
+      }
+      // 实际滚到行尾后截图，供多模态自审确认 "structure" 剩余部分与闭合结构肉眼可读
+      await page.evaluate(() => {
+        const pre = Array.from(document.querySelectorAll("pre")).find((el) =>
+          (el.textContent || "").startsWith("Updated todo list to")
+        );
+        if (pre) {
+          pre.scrollLeft = pre.scrollWidth;
+          pre.scrollIntoView({ block: "center" });
+        }
+      });
+      await page.waitForTimeout(200);
+      const scrolledScreenshot = await snap(page, "06b-codeblock-scrolled-end.png");
+
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "06-artifact-and-todo.png");
-      return { screenshot, telemetry, artifactChecks };
+      return { screenshot, scrolledScreenshot, telemetry, artifactChecks, longLineChecks };
     });
 
     // 7. 行级 Diff 审查 + Code (</>) 多面板网格（深色模式下检视）
@@ -811,9 +918,41 @@ async function main() {
       }
       await page.setViewportSize({ width: 1024, height: 768 });
       await page.waitForTimeout(400);
+
+      // Issue #21：Verbose 密度下 write_file 工具参数长行在 1024 宽必须保留可见横滑并可滚到行尾。
+      // 场景 08 已按 Ctrl+O 从 normal 切到 verbose；这里读取密度按钮文本确认，避免隐式依赖。
+      const densityBtn = page.locator('button[title="Cycle View Density (Ctrl+O)"]');
+      const densityText = (await densityBtn.textContent())?.trim().toLowerCase() ?? "";
+      if (densityText !== "verbose") {
+        // normal -> verbose 一次；summary -> normal -> verbose 两次
+        await densityBtn.click();
+        if (((await densityBtn.textContent())?.trim().toLowerCase() ?? "") !== "verbose") {
+          await densityBtn.click();
+        }
+      }
+      const verboseCapsule = page.locator("span.font-code", { hasText: /^write_file$/ }).first();
+      await verboseCapsule.waitFor({ state: "visible", timeout: 8_000 });
+      const verboseLongLineChecks = await assertLongLinePresScrollable(page, "09-compact-1024 verbose");
+      const verboseOverflowing = verboseLongLineChecks.filter((c) => c.overflows && !c.wraps);
+      if (verboseOverflowing.length === 0) {
+        throw new Error(
+          `Verbose 工具参数应存在不折行长行用于横滑校验: ${JSON.stringify(verboseLongLineChecks.map((c) => c.sample))}`
+        );
+      }
+      // 滚到 write_file 参数行尾并截图，供多模态自审确认 Prompt 后半段可读
+      await page.evaluate(() => {
+        const pres = Array.from(document.querySelectorAll("pre")).filter(
+          (el) => el.scrollWidth > el.clientWidth + 1
+        );
+        for (const pre of pres) pre.scrollLeft = pre.scrollWidth;
+        pres[0]?.scrollIntoView({ block: "center" });
+      });
+      await page.waitForTimeout(200);
+      const verboseScrolledScreenshot = await snap(page, "09b-verbose-params-scrolled-end.png");
+
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "09-compact-1024.png");
-      return { screenshot, telemetry };
+      return { screenshot, verboseScrolledScreenshot, telemetry, verboseLongLineChecks };
     });
 
     // 10. 刷新事件回放验证 + Control Plane 网关与 Routines 弹窗
@@ -1059,6 +1198,11 @@ async function main() {
       }
       if (t.unlabeledVisibleButtonsCount > 0) {
         uxWarnings.push(`${s.name}: 存在 ${t.unlabeledVisibleButtonsCount} 个缺少文字/aria-label/title 的可见按钮`);
+      }
+      if (t.clippedLongLinePreCount > 0) {
+        uxWarnings.push(
+          `${s.name}: 存在 ${t.clippedLongLinePreCount} 个长行被裁切且无可见横滑的代码块（缺少 .slim-scroll）: ${JSON.stringify(t.clippedLongLinePreSample)}`
+        );
       }
     }
 
