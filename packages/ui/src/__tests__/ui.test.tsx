@@ -10,9 +10,12 @@ import type {
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { PendingInterruptCard } from "../components/ChatThread.js";
+import { DiffReviewerPane } from "../components/DiffReviewerPane.js";
+import { FileTreePane } from "../components/FileTreePane.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
+import { buildSplitRows, parseUnifiedDiff } from "../utils/unified-diff.js";
 
 const REAL_INIT = useHarnessStore.getState().init;
 
@@ -1601,6 +1604,347 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
     });
     await waitFor(() => {
       expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
+    });
+  });
+});
+
+describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自动同步 (#8)", () => {
+  const realClient = useHarnessStore.getState().client;
+  const realRefreshTree = useHarnessStore.getState().refreshWorkspaceTree;
+
+  afterEach(() => {
+    useHarnessStore.setState({
+      client: realClient,
+      diffs: [],
+      activeDiffId: null,
+      inlineComments: [],
+      workspaceTree: [],
+      activeSessionId: null,
+      lastSeenSeq: 0,
+      refreshWorkspaceTree: realRefreshTree
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("parseUnifiedDiff 正确过滤元数据头并追踪新增文件与多 hunk 删改的真实行号", () => {
+    const newFilePatch = [
+      "Index: /autopilot-e2e-note.md",
+      "===================================================================",
+      "--- /autopilot-e2e-note.md\tbefore",
+      "+++ /autopilot-e2e-note.md\tafter",
+      "@@ -0,0 +1,3 @@",
+      "+# Generated Note",
+      "+",
+      "+Prompt: [write:/autopilot-e2e-note.md] Write sample verification note",
+      ""
+    ].join("\n");
+
+    const parsedNew = parseUnifiedDiff(newFilePatch);
+    expect(parsedNew.hunks).toHaveLength(1);
+    expect(parsedNew.hunks[0]!.header).toBe("@@ -0,0 +1,3 @@");
+    expect(parsedNew.hunks[0]!.lines.map((l) => ({
+      kind: l.kind,
+      oldLine: l.oldLine,
+      newLine: l.newLine,
+      content: l.content
+    }))).toEqual([
+      { kind: "add", oldLine: null, newLine: 1, content: "# Generated Note" },
+      { kind: "add", oldLine: null, newLine: 2, content: "" },
+      {
+        kind: "add",
+        oldLine: null,
+        newLine: 3,
+        content: "Prompt: [write:/autopilot-e2e-note.md] Write sample verification note"
+      }
+    ]);
+
+    const multiHunkPatch = [
+      "diff --git a/src/app.ts b/src/app.ts",
+      "index 1111111..2222222 100644",
+      "--- a/src/app.ts",
+      "+++ b/src/app.ts",
+      "@@ -2,3 +2,4 @@ function init()",
+      " const a = 1;",
+      "-const b = 2;",
+      "+const b = 20;",
+      "+const c = 30;",
+      " return a + b;",
+      "@@ -18,2 +19,2 @@ function done()",
+      "-return false;",
+      "+return true;",
+      "\\ No newline at end of file",
+      ""
+    ].join("\n");
+
+    const parsedMulti = parseUnifiedDiff(multiHunkPatch);
+    expect(parsedMulti.hunks).toHaveLength(2);
+    expect(parsedMulti.hunks[0]!.lines.map((l) => [l.kind, l.oldLine, l.newLine])).toEqual([
+      ["context", 2, 2],
+      ["del", 3, null],
+      ["add", null, 3],
+      ["add", null, 4],
+      ["context", 4, 5]
+    ]);
+    expect(parsedMulti.hunks[1]!.lines.map((l) => [l.kind, l.oldLine, l.newLine, Boolean(l.noNewlineAtEof)])).toEqual([
+      ["del", 18, null, false],
+      ["add", null, 19, true]
+    ]);
+
+    const splitRows = buildSplitRows(parsedMulti.hunks[0]!.lines);
+    expect(splitRows).toEqual([
+      {
+        left: parsedMulti.hunks[0]!.lines[0]!,
+        right: parsedMulti.hunks[0]!.lines[0]!
+      },
+      {
+        left: parsedMulti.hunks[0]!.lines[1]!,
+        right: parsedMulti.hunks[0]!.lines[2]!
+      },
+      {
+        left: null,
+        right: parsedMulti.hunks[0]!.lines[3]!
+      },
+      {
+        left: parsedMulti.hunks[0]!.lines[4]!,
+        right: parsedMulti.hunks[0]!.lines[4]!
+      }
+    ]);
+  });
+
+  it("DiffReviewerPane 展示真实行号、不强制断词、支持 Enter/Escape 行内批注与 Inline/Split 切换", () => {
+    const newFilePatch = [
+      "Index: /autopilot-e2e-note.md",
+      "===================================================================",
+      "--- /autopilot-e2e-note.md\tbefore",
+      "+++ /autopilot-e2e-note.md\tafter",
+      "@@ -0,0 +1,3 @@",
+      "+# Generated Note",
+      "+",
+      "+Prompt: [write:/autopilot-e2e-note.md] Write sample verification note",
+      ""
+    ].join("\n");
+
+    const editPatch = [
+      "Index: /src/demo.ts",
+      "===================================================================",
+      "--- /src/demo.ts\tbefore",
+      "+++ /src/demo.ts\tafter",
+      "@@ -10,3 +10,3 @@",
+      " const keep = true;",
+      "-const oldName = 'legacy';",
+      "+const newName = 'modern';",
+      " export { keep };",
+      ""
+    ].join("\n");
+
+    useHarnessStore.setState({
+      diffs: [
+        {
+          diffId: "diff-new-1",
+          filePath: "/autopilot-e2e-note.md",
+          additions: 3,
+          deletions: 0,
+          patch: newFilePatch,
+          timestamp: new Date().toISOString()
+        },
+        {
+          diffId: "diff-edit-2",
+          filePath: "/src/demo.ts",
+          additions: 1,
+          deletions: 1,
+          patch: editPatch,
+          timestamp: new Date().toISOString()
+        }
+      ],
+      activeDiffId: "diff-new-1",
+      inlineComments: []
+    });
+
+    render(<DiffReviewerPane />);
+    const pane = screen.getByLabelText("Diff Reviewer");
+
+    // 1. 不得把元数据头作为代码行渲染
+    expect(within(pane).queryByText(/Index: \/autopilot-e2e-note\.md/)).toBeNull();
+    expect(within(pane).queryByText(/===+/)).toBeNull();
+    expect(within(pane).queryByText(/--- \/autopilot-e2e-note\.md/)).toBeNull();
+
+    // 2. Hunk 头独立渲染且不可作为代码行批注
+    const hunkHeader = pane.querySelector("[data-diff-hunk-header]")!;
+    expect(hunkHeader).toBeTruthy();
+    expect(hunkHeader.textContent).toContain("@@ -0,0 +1,3 @@");
+    fireEvent.click(hunkHeader);
+    expect(within(pane).queryByPlaceholderText(/Inline comment on line/)).toBeNull();
+
+    // 3. 真实行号必须为 1, 2, 3（不出现 4..9），且代码行禁用 break-all
+    const codeRows = Array.from(pane.querySelectorAll("[data-diff-line-kind]"));
+    expect(codeRows).toHaveLength(3);
+    expect(codeRows.map((el) => el.getAttribute("data-new-line"))).toEqual(["1", "2", "3"]);
+    const codeSpans = Array.from(pane.querySelectorAll("[data-diff-code]"));
+    for (const span of codeSpans) {
+      expect(span.className).toContain("whitespace-pre");
+      expect(span.className).not.toContain("break-all");
+    }
+
+    // 4. 点击第 1 行并按 Escape 取消，不产生批注
+    fireEvent.click(codeRows[0]!);
+    const inputEsc = within(pane).getByPlaceholderText("Inline comment on line 1...");
+    fireEvent.change(inputEsc, { target: { value: "Draft comment" } });
+    fireEvent.keyDown(inputEsc, { key: "Escape" });
+    expect(within(pane).queryByPlaceholderText("Inline comment on line 1...")).toBeNull();
+    expect(useHarnessStore.getState().inlineComments).toHaveLength(0);
+
+    // 5. 再次点击第 1 行并按 Enter 提交批注，目标行号必须为 1 + side: "after"
+    fireEvent.click(codeRows[0]!);
+    const inputEnter = within(pane).getByPlaceholderText("Inline comment on line 1...");
+    fireEvent.change(inputEnter, { target: { value: "Verify heading format" } });
+    fireEvent.keyDown(inputEnter, { key: "Enter" });
+    expect(useHarnessStore.getState().inlineComments).toEqual([
+      {
+        filePath: "/autopilot-e2e-note.md",
+        line: 1,
+        side: "after",
+        comment: "Verify heading format"
+      }
+    ]);
+
+    // 6. 切换到 /src/demo.ts 并切到 Split 并排视图，分别验证删除行 (oldLine: 11, side: before) 与新增行 (newLine: 11, side: after)
+    fireEvent.change(within(pane).getByLabelText("Select diff file"), {
+      target: { value: "diff-edit-2" }
+    });
+    const splitBtn = within(pane).getByRole("button", { name: "Split" });
+    fireEvent.click(splitBtn);
+    expect(splitBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(pane.querySelector('[data-diff-view="split"]')).toBeTruthy();
+
+    const delCell = pane.querySelector('[data-split-side="left"][data-diff-line-kind="del"]')!;
+    const addCell = pane.querySelector('[data-split-side="right"][data-diff-line-kind="add"]')!;
+    expect(delCell.getAttribute("data-old-line")).toBe("11");
+    expect(addCell.getAttribute("data-new-line")).toBe("11");
+
+    fireEvent.click(delCell);
+    const delInput = within(pane).getByPlaceholderText("Inline comment on line 11...");
+    fireEvent.change(delInput, { target: { value: "Keep legacy fallback?" } });
+    fireEvent.keyDown(delInput, { key: "Enter" });
+
+    fireEvent.click(addCell);
+    const addInput = within(pane).getByPlaceholderText("Inline comment on line 11...");
+    fireEvent.change(addInput, { target: { value: "Export newName" } });
+    fireEvent.keyDown(addInput, { key: "Enter" });
+
+    expect(useHarnessStore.getState().inlineComments).toEqual([
+      {
+        filePath: "/autopilot-e2e-note.md",
+        line: 1,
+        side: "after",
+        comment: "Verify heading format"
+      },
+      {
+        filePath: "/src/demo.ts",
+        line: 11,
+        side: "before",
+        comment: "Keep legacy fallback?"
+      },
+      {
+        filePath: "/src/demo.ts",
+        line: 11,
+        side: "after",
+        comment: "Export newName"
+      }
+    ]);
+  });
+
+  it("收到 diff.recorded / 文件工具完成事件与展开 FileTreePane 时自动刷新 workspaceTree", async () => {
+    let serverTree = [
+      { name: "README.md", path: "/README.md", kind: "file" as const, size: 64 }
+    ];
+    const treeSpy = vi.fn(async () => serverTree);
+    const fakeClient = {
+      call: vi.fn(async (method: string) => {
+        if (method === "workspace.tree") return treeSpy();
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {})
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      activeSessionId: "sess-tree-sync",
+      lastSeenSeq: 0,
+      workspaceTree: serverTree,
+      diffs: [],
+      messages: [],
+      refreshWorkspaceTree: realRefreshTree
+    });
+
+    // 1. 收到 diff.recorded 时防抖自动刷新目录树
+    serverTree = [
+      { name: "README.md", path: "/README.md", kind: "file" as const, size: 64 },
+      { name: "autopilot-e2e-note.md", path: "/autopilot-e2e-note.md", kind: "file" as const, size: 92 }
+    ];
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: "sess-tree-sync",
+        runId: "run-1",
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        event: {
+          type: "diff.recorded",
+          diff: {
+            diffId: "diff-1",
+            filePath: "/autopilot-e2e-note.md",
+            additions: 3,
+            deletions: 0,
+            patch: "@@ -0,0 +1,1 @@\n+# Note\n",
+            timestamp: new Date().toISOString()
+          }
+        }
+      });
+    });
+
+    await waitFor(() => {
+      expect(treeSpy).toHaveBeenCalledTimes(1);
+      expect(
+        useHarnessStore.getState().workspaceTree.some((n) => n.name === "autopilot-e2e-note.md")
+      ).toBe(true);
+    });
+
+    // 2. 收到非错误 write_file tool.completed 事件也自动防抖同步刷新
+    serverTree = [
+      ...serverTree,
+      { name: "extra-note.md", path: "/extra-note.md", kind: "file" as const, size: 12 }
+    ];
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: "sess-tree-sync",
+        runId: "run-1",
+        seq: 2,
+        timestamp: new Date().toISOString(),
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-1",
+          toolName: "write_file",
+          result: "ok",
+          durationMs: 12,
+          isError: false
+        }
+      });
+    });
+
+    await waitFor(() => {
+      expect(treeSpy).toHaveBeenCalledTimes(2);
+      expect(
+        useHarnessStore.getState().workspaceTree.some((n) => n.name === "extra-note.md")
+      ).toBe(true);
+    });
+
+    // 3. FileTreePane 首次打开挂载时主动拉取最新目录树
+    serverTree = [
+      ...serverTree,
+      { name: "opened-sync.md", path: "/opened-sync.md", kind: "file" as const, size: 16 }
+    ];
+    render(<FileTreePane />);
+    await waitFor(() => {
+      expect(screen.getByText("opened-sync.md")).toBeTruthy();
     });
   });
 });

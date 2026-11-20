@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Folder, RefreshCw, X } from "lucide-react";
 import type { WorkspaceTreeNode } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
@@ -123,6 +123,11 @@ export const FileTreePane: React.FC = () => {
   const [previewText, setPreviewText] = useState<string>("");
   const ctxMenu = useOptionalContextMenu();
 
+  // 每次展开打开文件浏览器时主动拉取最新目录树，确保 Agent 刚创建或修改的文件立即可见
+  useEffect(() => {
+    void refreshWorkspaceTree();
+  }, [refreshWorkspaceTree]);
+
   const handleSelectFile = async (filePath: string) => {
     setPreviewPath(filePath);
     try {
@@ -168,6 +173,7 @@ export const FileTreePane: React.FC = () => {
           <button
             type="button"
             title="Refresh files"
+            aria-label="Refresh files"
             onClick={() => void refreshWorkspaceTree()}
             className="rounded p-1 hover:bg-[var(--bg-hover)]"
           >
@@ -186,17 +192,23 @@ export const FileTreePane: React.FC = () => {
       </header>
 
       <div className="slim-scroll flex-1 overflow-y-auto p-1.5">
-        {workspaceTree.map((node) => (
-          <TreeNodeItem
-            key={node.path}
-            node={node}
-            depth={0}
-            onSelectFile={(p) => void handleSelectFile(p)}
-            onRefresh={() => {
-              void refreshWorkspaceTree();
-            }}
-          />
-        ))}
+        {workspaceTree.length === 0 ? (
+          <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+            No files in workspace.
+          </div>
+        ) : (
+          workspaceTree.map((node) => (
+            <TreeNodeItem
+              key={node.path}
+              node={node}
+              depth={0}
+              onSelectFile={(p) => void handleSelectFile(p)}
+              onRefresh={() => {
+                void refreshWorkspaceTree();
+              }}
+            />
+          ))
+        )}
       </div>
 
       {previewPath && (

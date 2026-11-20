@@ -236,6 +236,27 @@ let toastSeq = 0;
 let insertionSeq = 0;
 let inFlightInit: { serverUrl: string; seq: number; promise: Promise<void> } | null = null;
 let initSeq = 0;
+let workspaceTreeTimer: ReturnType<typeof setTimeout> | null = null;
+
+const FILE_MUTATING_TOOLS = new Set([
+  "write_file",
+  "edit_file",
+  "delete",
+  "delete_file",
+  "move_file",
+  "copy_file",
+  "execute"
+]);
+
+function scheduleWorkspaceTreeRefresh(get: () => HarnessUiState, delayMs = 120): void {
+  if (workspaceTreeTimer) {
+    clearTimeout(workspaceTreeTimer);
+  }
+  workspaceTreeTimer = setTimeout(() => {
+    workspaceTreeTimer = null;
+    void get().refreshWorkspaceTree();
+  }, delayMs);
+}
 
 const EMPTY_ACTIVE_SESSION_STATE = {
   activeSessionId: null as string | null,
@@ -1379,8 +1400,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   refreshWorkspaceTree: async () => {
     const { client } = get();
-    const tree = await client.call("workspace.tree", { maxDepth: 3 });
-    set({ workspaceTree: tree });
+    if (!client || typeof client.call !== "function") return;
+    try {
+      const tree = await client.call("workspace.tree", { maxDepth: 3 });
+      if (Array.isArray(tree)) {
+        set({ workspaceTree: tree });
+      }
+    } catch {
+      // 忽略自动刷新期间的网络或离线异常，保留既有目录树避免视图闪断
+    }
   },
 
   applyEventEnvelope: (env: HarnessEventEnvelope) => {
@@ -1435,6 +1463,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           messages: nextMsgs
         };
       });
+      scheduleWorkspaceTreeRefresh(get);
       return;
     }
 
@@ -1603,6 +1632,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         interruptError: nextInterruptError
       };
     });
+
+    if (ev.type === "tool.completed" && !ev.isError && FILE_MUTATING_TOOLS.has(ev.toolName)) {
+      scheduleWorkspaceTreeRefresh(get);
+    }
   }
 }));
 

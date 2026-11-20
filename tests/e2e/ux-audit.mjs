@@ -447,26 +447,114 @@ async function main() {
     await runScenario(scenarios, "07-diff-and-code-workbench", async () => {
       await sendPrompt(page, "[write:/autopilot-e2e-note.md] Write sample verification note");
       await page.locator('button:has-text("/autopilot-e2e-note.md")').first().waitFor({ state: "visible", timeout: 15_000 });
+      await page.waitForTimeout(300);
+
+      // 收起上一场景遗留的 Artifacts 面板，确保 Code 工作台与 Diff 审查获得合理分屏宽度
+      const closeArtifactBtn = page.locator('button[title="Close artifact pane"]');
+      if (await closeArtifactBtn.isVisible().catch(() => false)) {
+        await closeArtifactBtn.click();
+      }
 
       await page.locator('button[title="Switch to dark theme"]').click();
       await page.locator('button[title="Code workbench mode (</>)"]').click();
       await page.locator('button[title="Toggle File Explorer"]').click();
       await page.locator('button[title="Toggle Diff Reviewer"]').click();
-      await page.locator('button[title="Toggle Terminal (Ctrl+`)"]').click();
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(400);
+
+      const diffPane = page.locator('section[aria-label="Diff Reviewer"]');
+      await diffPane.waitFor({ state: "visible", timeout: 8_000 });
+
+      const diffChecks = await diffPane.evaluate((pane) => {
+        const hunkHeaders = Array.from(pane.querySelectorAll("[data-diff-hunk-header]")).map((el) =>
+          (el.textContent || "").trim()
+        );
+        const rows = Array.from(pane.querySelectorAll("[data-diff-line-kind]"));
+        const lineNumbers = rows.map((el) => el.getAttribute("data-new-line"));
+        const rawNoise = rows
+          .map((el) => el.textContent || "")
+          .filter((txt) =>
+            /Index:|={4,}|--- \/autopilot-e2e-note\.md|\+\+\+ \/autopilot-e2e-note\.md|@@ -0,0/.test(txt)
+          );
+        const codeStyles = Array.from(pane.querySelectorAll("[data-diff-code]")).map((el) => {
+          const style = getComputedStyle(el);
+          return { wordBreak: style.wordBreak, whiteSpace: style.whiteSpace };
+        });
+        return { hunkHeaders, lineNumbers, rawNoise, codeStyles };
+      });
+      if (!diffChecks.hunkHeaders.includes("@@ -0,0 +1,3 @@")) {
+        throw new Error(`Diff Review 未独立渲染 hunk 头: ${JSON.stringify(diffChecks)}`);
+      }
+      if (diffChecks.rawNoise.length > 0) {
+        throw new Error(`Diff Review 代码行混入元数据头: ${JSON.stringify(diffChecks)}`);
+      }
+      if (JSON.stringify(diffChecks.lineNumbers) !== JSON.stringify(["1", "2", "3"])) {
+        throw new Error(`Diff Review 真实新增行号应为 1..3，实际为: ${JSON.stringify(diffChecks)}`);
+      }
+      if (
+        diffChecks.codeStyles.length !== 3 ||
+        diffChecks.codeStyles.some((s) => s.wordBreak === "break-all" || s.whiteSpace !== "pre")
+      ) {
+        throw new Error(`Diff Review 代码行断词或空白样式异常: ${JSON.stringify(diffChecks)}`);
+      }
+
+      // Hunk 头不可点击批注
+      await diffPane.locator("[data-diff-hunk-header]").first().click();
+      if ((await diffPane.locator('input[placeholder^="Inline comment on line"]').count()) !== 0) {
+        throw new Error("点击 hunk 头不应弹出代码行内批注框");
+      }
+
+      // 第 1 行支持 Escape 取消与 Enter 添加真实行号批注
+      const firstCodeRow = diffPane.locator('[data-diff-line-kind][data-new-line="1"]').first();
+      await firstCodeRow.click();
+      const commentInput = diffPane.locator('input[placeholder="Inline comment on line 1..."]');
+      await commentInput.waitFor({ state: "visible", timeout: 3_000 });
+      await commentInput.fill("Temp draft comment");
+      await commentInput.press("Escape");
+      await commentInput.waitFor({ state: "hidden", timeout: 3_000 });
+
+      await firstCodeRow.click();
+      await commentInput.waitFor({ state: "visible", timeout: 3_000 });
+      await commentInput.fill("Verify real line 1");
+      await commentInput.press("Enter");
+      await diffPane.getByText("/autopilot-e2e-note.md:1").waitFor({ state: "visible", timeout: 3_000 });
+      await diffPane.locator('button[aria-label="Delete inline comment"]').first().click();
+
+      // 切换 Split 并排视图再切回 Inline 视图
+      await diffPane.getByRole("button", { name: "Split", exact: true }).click();
+      await diffPane.locator('[data-diff-view="split"]').waitFor({ state: "visible", timeout: 3_000 });
+      const splitLineNumbers = await diffPane
+        .locator('[data-split-side="right"][data-diff-line-kind]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute("data-new-line")));
+      if (JSON.stringify(splitLineNumbers) !== JSON.stringify(["1", "2", "3"])) {
+        throw new Error(`Split 并排视图右侧新增行号异常: ${JSON.stringify(splitLineNumbers)}`);
+      }
+      await diffPane.getByRole("button", { name: "Inline", exact: true }).click();
+      await page.waitForTimeout(300);
+
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "07-diff-and-code-workbench.png");
-      return { screenshot, telemetry };
+      return { screenshot, telemetry, diffChecks };
     });
 
-    // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O)
+    // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O) + FileTree 自动同步刷新
     await runScenario(scenarios, "08-sidechat-and-density", async () => {
       await page.locator('button[title="Switch to light theme"]').click();
       await page.locator('button[title="Chat & Cowork mode"]').click();
-      // 关闭多面板，回到融合视图验证 Side Chat 与密度切换
+      // 打开 File Explorer 并关闭 Diff / Terminal，验证无需手动刷新即可看到刚写入的文件
       await page.locator('button[title="Toggle File Explorer"]').click();
       await page.locator('button[title="Toggle Diff Reviewer"]').click();
       await page.locator('button[title="Toggle Terminal (Ctrl+`)"]').click();
+
+      const fileExplorer = page.locator('section[aria-label="File Explorer"]');
+      await fileExplorer.waitFor({ state: "visible", timeout: 5_000 });
+      await fileExplorer.getByText("autopilot-e2e-note.md", { exact: true }).waitFor({
+        state: "visible",
+        timeout: 8_000
+      });
+      await fileExplorer.getByText("README.md", { exact: true }).waitFor({
+        state: "visible",
+        timeout: 5_000
+      });
 
       await page.keyboard.press("Control+KeyO");
       await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
@@ -474,6 +562,10 @@ async function main() {
       await page.waitForTimeout(300);
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "08-sidechat-and-density.png");
+
+      // 先收起 Side Chat 抽屉再从主 Composer 提交 /side 指令，避免抽屉遮挡右下角发送按钮并顺便验证 /side 自动唤起抽屉
+      await page.locator('aside[aria-label="Side Chat Drawer"] button[aria-label="Close side chat"]').click();
+      await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "hidden", timeout: 3_000 });
 
       await sendPrompt(page, "/side Verify composer reset on slash side");
       const sideDrawer = page.locator('aside[aria-label="Side Chat Drawer"]');
@@ -500,6 +592,13 @@ async function main() {
 
     // 9. 1024x768 紧凑屏布局审计
     await runScenario(scenarios, "09-compact-1024", async () => {
+      // 收起 Files 与 Side Chat 浮层，专注检视 1024x768 三栏紧凑布局自适应效果
+      if (await page.locator('section[aria-label="File Explorer"]').isVisible().catch(() => false)) {
+        await page.locator('button[title="Toggle File Explorer"]').click();
+      }
+      if (await page.locator('aside[aria-label="Side Chat Drawer"]').isVisible().catch(() => false)) {
+        await page.locator('aside[aria-label="Side Chat Drawer"] button[aria-label="Close side chat"]').click();
+      }
       await page.setViewportSize({ width: 1024, height: 768 });
       await page.waitForTimeout(400);
       const telemetry = await collectDomTelemetry(page);
