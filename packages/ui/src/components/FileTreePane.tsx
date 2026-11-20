@@ -218,7 +218,12 @@ export const FileTreePane: React.FC = () => {
         >
           <div className="flex items-center justify-between px-2.5 py-1 text-[11px]" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
             <span className="font-code truncate">{previewPath}</span>
-            <button type="button" onClick={() => setPreviewPath(null)}>
+            <button
+              type="button"
+              title="Close file preview"
+              aria-label="Close file preview"
+              onClick={() => setPreviewPath(null)}
+            >
               <X className="h-3 w-3" />
             </button>
           </div>

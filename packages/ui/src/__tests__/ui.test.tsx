@@ -95,6 +95,8 @@ afterEach(() => {
     settingsModalOpen: false,
     sideChatOpen: false
   });
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
 });
 
 describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
@@ -226,6 +228,12 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
 });
 
 describe("packages/ui Workbench", () => {
+  const realResizeObserver = globalThis.ResizeObserver;
+
+  afterEach(() => {
+    globalThis.ResizeObserver = realResizeObserver;
+  });
+
   it("renders LeftSidebar, Center Chat, RightInspector, and switches modes & density", async () => {
     // 在隔离的 UI 组件测试中阻止真实网络初始化请求
     useHarnessStore.setState({
@@ -299,6 +307,65 @@ describe("packages/ui Workbench", () => {
     // 切换 Side Chat 抽屉
     fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
     expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+    expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+    expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[420px]");
+  });
+
+  it("collapses outer navigation at 1024px and preserves the conversation and Side Chat", async () => {
+    let resizeLayout: (() => void) | undefined;
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) { resizeLayout = callback; }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+    const originalWidth = window.innerWidth;
+    try {
+      useHarnessStore.setState({ init: vi.fn(async () => {}), leftSidebarOpen: true, rightInspectorOpen: true, sideChatOpen: false });
+      render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge({ isDesktop: false, platform: "web" })} />);
+      act(() => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+        resizeLayout?.();
+      });
+      await waitFor(() => {
+        expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
+        expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+      });
+      expect(screen.getByTestId("main-conversation-column")).toBeTruthy();
+      fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+      expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
+  });
+
+  it("keeps the conversation visible by making secondary panes mutually exclusive", async () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      sideChatOpen: false,
+      openPanels: ["files", "terminal"],
+      activeArtifactId: null,
+      activeDiffId: null,
+      diffs: [{ diffId: "diff-layout", filePath: "README.md", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-old\n+new", timestamp: new Date().toISOString() }],
+      artifacts: [{ artifactId: "art-layout", title: "Layout", kind: "markdown", content: "Preview", version: 1, createdAt: new Date().toISOString() }]
+    });
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    act(() => useHarnessStore.getState().openDiff("diff-layout"));
+    expect(screen.getByLabelText("Diff Reviewer")).toBeTruthy();
+    expect(screen.queryByLabelText("Artifacts Preview Pane")).toBeNull();
+
+    act(() => useHarnessStore.getState().openArtifact("art-layout"));
+    await waitFor(() => expect(screen.queryByLabelText("Diff Reviewer")).toBeNull());
+    expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy();
+    expect(useHarnessStore.getState().openPanels).not.toContain("diff");
+
+    act(() => useHarnessStore.getState().togglePanel("browser"));
+    expect(useHarnessStore.getState().activeArtifactId).toBeNull();
+    expect(screen.queryByLabelText("Artifacts Preview Pane")).toBeNull();
   });
 
   it("dismisses overlays via Esc/outside click, moves + menu highlight with arrow keys, and Ctrl+U opens uploads", () => {
