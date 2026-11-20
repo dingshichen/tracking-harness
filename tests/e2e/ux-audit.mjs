@@ -1511,6 +1511,184 @@ async function main() {
       }
     });
 
+    // 10c. Built-in Browser 面板可访问名称、iframe sandbox 隔离与同源防护（Issue #27）
+    await runScenario(scenarios, "10c-builtin-browser-pane", async () => {
+      const exampleMatcher = (url) => url.origin === "https://example.com";
+      const probeUrl = `${webUrl}/__sandbox_probe.html`;
+      const exampleHandler = async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "text/html; charset=utf-8",
+          body: "<!doctype html><html><body style='font-family:sans-serif;padding:16px'><h2>Example Preview</h2><p>Default sandboxed external preview.</p></body></html>"
+        });
+      };
+      const probeHandler = async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "text/html; charset=utf-8",
+          body: `<!doctype html>
+<html>
+  <body style="font-family:sans-serif;padding:16px;color:#1f1e1d">
+    <h2 style="margin:0 0 8px 0;font-size:15px">Same-Origin Sandbox Probe</h2>
+    <p id="probe-result" style="font-family:monospace;font-size:12px">checking...</p>
+    <script>
+      let parentBlocked = false;
+      let frameElementBlocked = false;
+      try {
+        void window.parent.document.title;
+      } catch (_err) {
+        parentBlocked = true;
+      }
+      try {
+        if (window.frameElement) {
+          window.frameElement.removeAttribute("sandbox");
+        } else {
+          frameElementBlocked = true;
+        }
+      } catch (_err) {
+        frameElementBlocked = true;
+      }
+      document.getElementById("probe-result").textContent =
+        "origin=" + window.origin +
+        ";parentBlocked=" + parentBlocked +
+        ";frameElementBlocked=" + frameElementBlocked;
+    </script>
+  </body>
+</html>`
+        });
+      };
+
+      await page.route(exampleMatcher, exampleHandler);
+      await page.route(probeUrl, probeHandler);
+
+      try {
+        if (!(await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          await page.getByRole("button", { name: "Expand left sidebar", exact: true }).first().click();
+        }
+        if (!(await page.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
+          await page.locator('button[title="Expand right inspector"]').click();
+          await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+
+        const toggleBtn = page.locator('button[title="Toggle Built-in Browser / noVNC"]');
+        await toggleBtn.click();
+
+        const browserPane = page.locator('section[aria-label="Built-in Browser"]');
+        await browserPane.waitFor({ state: "visible", timeout: 5_000 });
+
+        const closeBtn = browserPane.locator('button[aria-label="Close built-in browser"]');
+        await closeBtn.waitFor({ state: "visible", timeout: 3_000 });
+        const closeBtnTitle = await closeBtn.getAttribute("title");
+        if (closeBtnTitle !== "Close built-in browser") {
+          throw new Error(`Built-in Browser 关闭按钮缺少规范 title: ${closeBtnTitle}`);
+        }
+
+        const addressInput = browserPane.locator('input[aria-label="Browser address"]');
+        await addressInput.waitFor({ state: "visible", timeout: 3_000 });
+        if ((await addressInput.getAttribute("type")) !== "url") {
+          throw new Error("Built-in Browser 地址栏 input type 应为 url");
+        }
+
+        const iframe = browserPane.locator('iframe[title="Built-in Browser"]');
+        await iframe.waitFor({ state: "visible", timeout: 5_000 });
+        const sandboxTokens = ((await iframe.getAttribute("sandbox")) || "")
+          .split(/\s+/)
+          .filter(Boolean);
+        if (
+          !sandboxTokens.includes("allow-scripts") ||
+          !sandboxTokens.includes("allow-forms") ||
+          sandboxTokens.includes("allow-same-origin")
+        ) {
+          throw new Error(`Built-in Browser iframe sandbox 存在不安全组合或缺失必要能力: ${JSON.stringify(sandboxTokens)}`);
+        }
+
+        const paneUnlabeledButtons = await browserPane.evaluate((pane) =>
+          Array.from(pane.querySelectorAll("button"))
+            .filter((btn) => {
+              const rect = btn.getBoundingClientRect();
+              if (rect.width === 0 || rect.height === 0) return false;
+              const text = (btn.textContent || "").trim();
+              const aria = (btn.getAttribute("aria-label") || "").trim();
+              const title = (btn.getAttribute("title") || "").trim();
+              return !text && !aria && !title;
+            })
+            .map((btn) => btn.outerHTML)
+        );
+        if (paneUnlabeledButtons.length > 0) {
+          throw new Error(`Built-in Browser 面板存在无标签按钮: ${JSON.stringify(paneUnlabeledButtons)}`);
+        }
+
+        // 导航到与工作台同源的探测页面，验证无 allow-same-origin 时确实无法访问宿主 DOM 或移除自身 sandbox
+        await addressInput.fill(probeUrl);
+        await browserPane.getByRole("button", { name: "Go", exact: true }).click();
+        await page.waitForFunction(
+          (expected) =>
+            document.querySelector('section[aria-label="Built-in Browser"] iframe')?.getAttribute("src") === expected,
+          probeUrl,
+          { timeout: 5_000 }
+        );
+        const probeResultLocator = page
+          .frameLocator('section[aria-label="Built-in Browser"] iframe')
+          .locator("#probe-result");
+        await probeResultLocator.waitFor({ state: "visible", timeout: 8_000 });
+        await page.waitForFunction(
+          () => {
+            const iframeEl = document.querySelector('section[aria-label="Built-in Browser"] iframe');
+            return Boolean(iframeEl);
+          },
+          undefined,
+          { timeout: 5_000 }
+        );
+        const probeText = ((await probeResultLocator.textContent()) || "").trim();
+        if (probeText !== "origin=null;parentBlocked=true;frameElementBlocked=true") {
+          throw new Error(`Built-in Browser 同源沙箱隔离未生效: "${probeText}"`);
+        }
+
+        const telemetry = await collectDomTelemetry(page);
+        if (telemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`Built-in Browser 打开时存在无标签按钮: ${JSON.stringify(telemetry.unlabeledVisibleButtonsSample)}`);
+        }
+        if (telemetry.horizontalOverflowPx > 0 || !telemetry.composerVisible || !telemetry.composerUnobstructed) {
+          throw new Error(`Built-in Browser 打开时页面布局异常: ${JSON.stringify(telemetry)}`);
+        }
+        const screenshot = await snap(page, "10c-builtin-browser-pane.png");
+
+        // 切换深色主题验证对比度与布局稳定性
+        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.waitForTimeout(200);
+        const darkTelemetry = await collectDomTelemetry(page);
+        if (!darkTelemetry.darkTheme || darkTelemetry.unlabeledVisibleButtonsCount > 0 || darkTelemetry.horizontalOverflowPx > 0) {
+          throw new Error(`Built-in Browser 深色主题遥测异常: ${JSON.stringify(darkTelemetry)}`);
+        }
+        const darkScreenshot = await snap(page, "10d-builtin-browser-dark.png");
+        await page.locator('button[title="Switch to light theme"]').click();
+        await page.waitForTimeout(150);
+
+        // 1024x768 紧凑视口下打开 Built-in Browser 不应溢出或遮挡 Composer
+        await page.setViewportSize({ width: 1024, height: 768 });
+        await page.waitForTimeout(250);
+        const compactTelemetry = await collectDomTelemetry(page);
+        if (
+          compactTelemetry.unlabeledVisibleButtonsCount > 0 ||
+          compactTelemetry.horizontalOverflowPx > 0 ||
+          !compactTelemetry.composerVisible ||
+          !compactTelemetry.composerUnobstructed
+        ) {
+          throw new Error(`Built-in Browser 1024x768 紧凑布局异常: ${JSON.stringify(compactTelemetry)}`);
+        }
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.waitForTimeout(150);
+
+        await closeBtn.click();
+        await browserPane.waitFor({ state: "hidden", timeout: 3_000 });
+
+        return { screenshot, darkScreenshot, telemetry, darkTelemetry, compactTelemetry, sandboxTokens, probeText };
+      } finally {
+        await page.unroute(exampleMatcher, exampleHandler).catch(() => {});
+        await page.unroute(probeUrl, probeHandler).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900）

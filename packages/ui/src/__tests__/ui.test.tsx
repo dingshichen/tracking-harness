@@ -15,6 +15,7 @@ import { CodeBlock, MarkdownContent } from "../components/MarkdownContent.js";
 import { DiffReviewerPane } from "../components/DiffReviewerPane.js";
 import { TerminalPane } from "../components/TerminalPane.js";
 import { FileTreePane } from "../components/FileTreePane.js";
+import { BuiltInBrowserPane } from "../components/BuiltInBrowserPane.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
@@ -3489,5 +3490,97 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
     expect(screen.queryByRole("dialog", { name: "删除对话" })).toBeNull();
     expect(container.hasAttribute("inert")).toBe(false);
     expect(document.activeElement).toBe(sessionRowBtn);
+  });
+});
+
+describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 接管 (#27)", () => {
+  afterEach(() => {
+    useHarnessStore.setState({
+      pendingInterrupt: null,
+      openPanels: [],
+      environment: null
+    });
+  });
+
+  it("关闭按钮与地址栏具备可访问名称，iframe sandbox 默认去除 allow-same-origin 并拦截伪协议", () => {
+    useHarnessStore.setState({
+      pendingInterrupt: null,
+      openPanels: ["browser"],
+      environment: null
+    });
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<BuiltInBrowserPane platformBridge={bridge} />);
+
+    const closeBtn = screen.getByRole("button", { name: "Close built-in browser" });
+    expect(closeBtn.getAttribute("title")).toBe("Close built-in browser");
+
+    const addressInput = screen.getByLabelText("Browser address") as HTMLInputElement;
+    expect(addressInput.type).toBe("url");
+    expect(addressInput.value).toBe("https://example.com");
+
+    // 面板内所有按钮必须有可访问名称或文本
+    const unlabeledButtons = Array.from(container.querySelectorAll("button")).filter((btn) => {
+      const text = (btn.textContent || "").trim();
+      const aria = (btn.getAttribute("aria-label") || "").trim();
+      const title = (btn.getAttribute("title") || "").trim();
+      return !text && !aria && !title;
+    });
+    expect(unlabeledButtons).toHaveLength(0);
+
+    const iframe = screen.getByTitle("Built-in Browser") as HTMLIFrameElement;
+    const sandboxTokens = (iframe.getAttribute("sandbox") || "").split(/\s+/).filter(Boolean);
+    expect(sandboxTokens).toContain("allow-scripts");
+    expect(sandboxTokens).toContain("allow-forms");
+    expect(sandboxTokens).not.toContain("allow-same-origin");
+
+    // 提交同源或合法 HTTP 地址可更新 src，且 sandbox 仍保持严格隔离
+    fireEvent.change(addressInput, { target: { value: "http://127.0.0.1:15173/preview" } });
+    fireEvent.click(screen.getByRole("button", { name: "Go" }));
+    expect(iframe.getAttribute("src")).toBe("http://127.0.0.1:15173/preview");
+    expect((iframe.getAttribute("sandbox") || "").split(/\s+/)).not.toContain("allow-same-origin");
+
+    // 提交 javascript: 等不安全伪协议应被拦截，不更新 iframe src
+    fireEvent.change(addressInput, { target: { value: "javascript:alert(1)" } });
+    fireEvent.submit(addressInput.closest("form")!);
+    expect(screen.getByRole("alert").textContent).toContain("http:// or https://");
+    expect(iframe.getAttribute("src")).toBe("http://127.0.0.1:15173/preview");
+
+    // 点击关闭按钮应关闭 browser 面板
+    fireEvent.click(closeBtn);
+    expect(useHarnessStore.getState().openPanels).not.toContain("browser");
+  });
+
+  it("存在 takeover vncUrl 时保留 noVNC 接管视图与关闭按钮可访问性", () => {
+    const renderTakeoverViewport = vi.fn(({ vncUrl }: { vncUrl: string }) => (
+      <div data-testid="mock-novnc-viewport">{vncUrl}</div>
+    ));
+    useHarnessStore.setState({
+      openPanels: ["browser"],
+      pendingInterrupt: {
+        kind: "takeover",
+        interruptId: "int-takeover-browser",
+        reason: "captcha",
+        url: "https://example.com/login",
+        vncUrl: "ws://127.0.0.1:6080/websockify",
+        message: "Complete verification"
+      }
+    });
+    const bridge = createBrowserPlatformBridge({
+      isDesktop: false,
+      platform: "web",
+      renderTakeoverViewport
+    });
+    render(<BuiltInBrowserPane platformBridge={bridge} />);
+
+    expect(screen.getByText("Remote Takeover (noVNC)")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close built-in browser" })).toBeTruthy();
+    expect(screen.queryByLabelText("Browser address")).toBeNull();
+    expect(screen.queryByTitle("Built-in Browser")).toBeNull();
+    expect(renderTakeoverViewport).toHaveBeenCalledWith({
+      vncUrl: "ws://127.0.0.1:6080/websockify"
+    });
+    expect(screen.getByTestId("mock-novnc-viewport").textContent).toBe(
+      "ws://127.0.0.1:6080/websockify"
+    );
   });
 });
