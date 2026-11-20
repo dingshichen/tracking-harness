@@ -11,16 +11,210 @@ import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { PendingInterruptCard } from "../components/ChatThread.js";
 import { DiffReviewerPane } from "../components/DiffReviewerPane.js";
+import { TerminalPane } from "../components/TerminalPane.js";
 import { FileTreePane } from "../components/FileTreePane.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
 import { buildSplitRows, parseUnifiedDiff } from "../utils/unified-diff.js";
 
+const terminalMocks = vi.hoisted(() => ({
+  terminals: [] as Array<{
+    options: { theme?: { background?: string; foreground?: string } };
+    cols: number;
+    rows: number;
+    clear: ReturnType<typeof vi.fn>;
+    resize: (cols: number, rows: number) => void;
+    onResizeCallback?: (size: { cols: number; rows: number }) => void;
+  }>,
+  nextSize: { cols: 80, rows: 24 }
+}));
+
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    options: { theme?: { background?: string; foreground?: string } };
+    cols = 80;
+    rows = 24;
+    clear = vi.fn();
+    open = vi.fn();
+    loadAddon = vi.fn((addon: { activate: (terminal: unknown) => void }) => addon.activate(this));
+    dispose = vi.fn();
+    write = vi.fn();
+    writeln = vi.fn();
+    onResizeCallback?: (size: { cols: number; rows: number }) => void;
+
+    constructor(options: { theme?: { background?: string; foreground?: string } }) {
+      this.options = options;
+      terminalMocks.terminals.push(this);
+    }
+
+    resize(cols: number, rows: number) {
+      this.cols = cols;
+      this.rows = rows;
+      this.onResizeCallback?.({ cols, rows });
+    }
+
+    onData() {
+      return { dispose: vi.fn() };
+    }
+
+    onResize(callback: (size: { cols: number; rows: number }) => void) {
+      this.onResizeCallback = callback;
+      return { dispose: vi.fn() };
+    }
+  }
+}));
+
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    terminal?: { resize: (cols: number, rows: number) => void };
+
+    activate(terminal: { resize: (cols: number, rows: number) => void }) {
+      this.terminal = terminal;
+    }
+
+    fit = vi.fn(() => {
+      this.terminal?.resize(terminalMocks.nextSize.cols, terminalMocks.nextSize.rows);
+    });
+
+    proposeDimensions() {
+      return terminalMocks.nextSize;
+    }
+  }
+}));
+
 const REAL_INIT = useHarnessStore.getState().init;
 
 afterEach(() => {
   cleanup();
+});
+
+describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
+  const realClient = useHarnessStore.getState().client;
+  const realTogglePanel = useHarnessStore.getState().togglePanel;
+  const realWebSocket = globalThis.WebSocket;
+  const realResizeObserver = globalThis.ResizeObserver;
+  const realRequestAnimationFrame = globalThis.requestAnimationFrame;
+  const realCancelAnimationFrame = globalThis.cancelAnimationFrame;
+  let sockets: Array<{
+    readyState: number;
+    send: ReturnType<typeof vi.fn>;
+    close: ReturnType<typeof vi.fn>;
+    onopen: (() => void) | null;
+    onclose: (() => void) | null;
+    onerror: (() => void) | null;
+    onmessage: ((event: { data: string }) => void) | null;
+  }> = [];
+  let resizeCallback: (() => void) | null = null;
+
+  afterEach(() => {
+    globalThis.WebSocket = realWebSocket;
+    globalThis.ResizeObserver = realResizeObserver;
+    globalThis.requestAnimationFrame = realRequestAnimationFrame;
+    globalThis.cancelAnimationFrame = realCancelAnimationFrame;
+    terminalMocks.terminals.length = 0;
+    terminalMocks.nextSize = { cols: 80, rows: 24 };
+    useHarnessStore.setState({
+      activeSessionId: null,
+      client: realClient,
+      theme: "light",
+      togglePanel: realTogglePanel
+    });
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    vi.restoreAllMocks();
+  });
+
+  it("在连接及容器尺寸变化时同步 PTY，切换主题且支持清屏与拖拽", async () => {
+    sockets = [];
+    resizeCallback = null;
+    class MockWebSocket {
+      static OPEN = 1;
+      readyState = 0;
+      send = vi.fn();
+      close = vi.fn();
+      onopen: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+
+      constructor() {
+        sockets.push(this);
+      }
+    }
+    class MockResizeObserver {
+      constructor(callback: () => void) {
+        resizeCallback = callback;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    globalThis.requestAnimationFrame = (callback: FrameRequestCallback) => {
+      callback(0);
+      return 1;
+    };
+    globalThis.cancelAnimationFrame = vi.fn();
+    useHarnessStore.setState({
+      activeSessionId: "sess-terminal",
+      client: { getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/sess-terminal" } as never,
+      theme: "light"
+    });
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
+
+    render(<TerminalPane />);
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    expect(screen.getByRole("status", { name: "Terminal connection: Connecting" })).toBeTruthy();
+    expect(terminalMocks.terminals[0]!.options.theme).toMatchObject({
+      background: "#f3f1ea",
+      foreground: "#1f1e1d"
+    });
+    expect(sockets[0]!.send).not.toHaveBeenCalled();
+
+    act(() => {
+      sockets[0]!.readyState = MockWebSocket.OPEN;
+      sockets[0]!.onopen?.();
+    });
+    expect(screen.getByRole("status", { name: "Terminal connection: Connected" })).toBeTruthy();
+    expect(sockets[0]!.send).toHaveBeenCalledWith(JSON.stringify({ type: "resize", cols: 80, rows: 24 }));
+
+    act(() => {
+      terminalMocks.nextSize = { cols: 132, rows: 38 };
+      resizeCallback?.();
+    });
+    expect(terminalMocks.terminals[0]!.cols).toBe(132);
+    expect(sockets[0]!.send).toHaveBeenCalledTimes(2);
+    expect(sockets[0]!.send).toHaveBeenLastCalledWith(
+      JSON.stringify({ type: "resize", cols: 132, rows: 38 })
+    );
+
+    act(() => {
+      useHarnessStore.setState({ theme: "dark" });
+    });
+    expect(terminalMocks.terminals[0]!.options.theme).toMatchObject({
+      background: "#161513",
+      foreground: "#eceae4"
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Clear terminal" }));
+    expect(terminalMocks.terminals[0]!.clear).toHaveBeenCalledOnce();
+
+    const separator = screen.getByRole("separator", { name: "Resize terminal" });
+    fireEvent.keyDown(separator, { key: "ArrowUp" });
+    expect(screen.getByRole("region", { name: "Terminal" }).style.height).toBe("256px");
+    fireEvent.pointerDown(separator, { button: 0, clientY: 300, pointerId: 1 });
+    fireEvent.pointerMove(separator, { clientY: 260 });
+    expect(screen.getByRole("region", { name: "Terminal" }).style.height).toBe("296px");
+    fireEvent.pointerUp(separator, { pointerId: 1 });
+    expect(document.body.style.cursor).toBe("");
+
+    act(() => {
+      sockets[0]!.readyState = 3;
+      sockets[0]!.onclose?.();
+    });
+    expect(screen.getByRole("status", { name: "Terminal connection: Disconnected" })).toBeTruthy();
+  });
 });
 
 describe("packages/ui Workbench", () => {
