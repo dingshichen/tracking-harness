@@ -231,11 +231,16 @@ export interface HarnessUiState {
 }
 
 let activeUnsub: (() => void) | null = null;
+function clearActiveSubscription(): void {
+  activeUnsub?.();
+  activeUnsub = null;
+}
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let toastSeq = 0;
 let insertionSeq = 0;
 let inFlightInit: { serverUrl: string; seq: number; promise: Promise<void> } | null = null;
 let initSeq = 0;
+let selectSessionSeq = 0;
 let workspaceTreeTimer: ReturnType<typeof setTimeout> | null = null;
 
 const FILE_MUTATING_TOOLS = new Set([
@@ -603,11 +608,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   lastSeenSeq: 0,
 
   init: async (serverUrl: string) => {
-    if (inFlightInit && inFlightInit.serverUrl === serverUrl) {
+    const normalizedUrl = serverUrl.trim().replace(/\/+$/, "");
+    if (inFlightInit && inFlightInit.serverUrl === normalizedUrl) {
       return inFlightInit.promise;
     }
     const currentSeq = ++initSeq;
-    const client = new HarnessRpcClient(serverUrl);
+    const client = new HarnessRpcClient(normalizedUrl);
     set({ client, connectionError: null });
 
     const run = (async () => {
@@ -664,7 +670,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }
     })();
 
-    inFlightInit = { serverUrl, seq: currentSeq, promise: run };
+    inFlightInit = { serverUrl: normalizedUrl, seq: currentSeq, promise: run };
     return run;
   },
 
@@ -789,16 +795,21 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       modelId: preferred || undefined,
       groupId: options?.groupId
     });
-    set((s) => ({ sessions: [created, ...s.sessions] }));
+    set((s) => ({
+      sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)]
+    }));
     await get().selectSession(created.id, true);
   },
 
   selectSession: async (sessionId: string, pushHistory = true) => {
-    const { client, navHistory, navCursor } = get();
-    activeUnsub?.();
-    activeUnsub = null;
+    const reqSeq = ++selectSessionSeq;
+    const { client } = get();
+    clearActiveSubscription();
 
     const detail: SessionDetail = await client.call("session.get", { sessionId });
+    if (reqSeq !== selectSessionSeq) return;
+
+    const { navHistory, navCursor } = get();
     const built = buildMessagesFromEvents(detail.events);
 
     let nextHistory = navHistory;
@@ -839,6 +850,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       void client.call("session.update", { sessionId, isUnread: false }).catch(() => {});
     }
 
+    clearActiveSubscription();
     activeUnsub = client.subscribe(sessionId, built.lastSeq, (env) => {
       get().applyEventEnvelope(env);
     });
@@ -925,8 +937,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       if (fallback) {
         await get().selectSession(fallback.id, true);
       } else {
-        activeUnsub?.();
-        activeUnsub = null;
+        selectSessionSeq += 1;
+        clearActiveSubscription();
         set(EMPTY_ACTIVE_SESSION_STATE);
       }
     }
@@ -962,8 +974,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     const deletingActive = activeSessionId === sessionId;
     if (deletingActive) {
-      activeUnsub?.();
-      activeUnsub = null;
+      selectSessionSeq += 1;
+      clearActiveSubscription();
     }
 
     set({

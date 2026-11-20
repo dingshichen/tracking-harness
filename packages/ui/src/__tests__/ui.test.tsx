@@ -2060,3 +2060,334 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(within(skillsPanel).getByText(".tracking-harness/skills/")).toBeTruthy();
   });
 });
+
+describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
+  const realClient = useHarnessStore.getState().client;
+
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    useHarnessStore.setState({
+      client: realClient,
+      init: REAL_INIT,
+      connected: false,
+      connectionError: null,
+      sessions: [],
+      sessionGroups: [],
+      activeSessionId: null,
+      openPanels: [],
+      messages: [],
+      settings: null,
+      settingsModalOpen: false,
+      pendingComposerInsertion: null
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("React.StrictMode 双重挂载与尾部斜杠 URL 并发 init 仅创建 1 条初始会话", async () => {
+    const now = new Date().toISOString();
+    const dbSessions: SessionSummary[] = [];
+    let createCalls = 0;
+
+    vi.spyOn(HarnessRpcClient.prototype, "call").mockImplementation((async (
+      method: string,
+      params?: Record<string, unknown>
+    ) => {
+      // 模拟真实网络延迟，确保 StrictMode 第二次挂载时首个 init 仍在飞行中
+      await Promise.resolve();
+      if (method === "session.list") return [...dbSessions];
+      if (method === "sessionGroup.list") return [];
+      if (method === "session.create") {
+        createCalls += 1;
+        const created: SessionSummary = {
+          id: `sess-strict-${createCalls}`,
+          title: "New conversation",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        };
+        dbSessions.push(created);
+        return created;
+      }
+      if (method === "session.get") {
+        const found = dbSessions.find((s) => s.id === params?.sessionId) ?? dbSessions[0]!;
+        return { session: found, events: [], todos: [], diffs: [], artifacts: [] };
+      }
+      if (method === "settings.get") {
+        return {
+          activeModelId: "",
+          providers: [],
+          models: [],
+          systemInstructions: "",
+          permissionMode: "auto",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [],
+          plugins: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        };
+      }
+      if (method === "workspace.env") {
+        return {
+          hostLabel: "This computer",
+          mode: "local",
+          platform: "win32",
+          workspaceRoots: ["/repo"],
+          activeRoot: "/repo",
+          vncAvailable: false
+        };
+      }
+      return [];
+    }) as never);
+    vi.spyOn(HarnessRpcClient.prototype, "subscribe").mockReturnValue(() => {});
+
+    useHarnessStore.setState({ init: REAL_INIT, sessions: [], activeSessionId: null });
+    const bridge = createBrowserPlatformBridge({
+      isDesktop: false,
+      platform: "web",
+      defaultServerUrl: "http://127.0.0.1:19997"
+    });
+
+    render(
+      <React.StrictMode>
+        <WorkbenchLayout platformBridge={bridge} />
+      </React.StrictMode>
+    );
+
+    await waitFor(() => {
+      expect(useHarnessStore.getState().connected).toBe(true);
+      expect(useHarnessStore.getState().activeSessionId).toBe("sess-strict-1");
+    });
+
+    expect(createCalls).toBe(1);
+    expect(useHarnessStore.getState().sessions).toHaveLength(1);
+    const sidebar = screen.getByLabelText("Left Sidebar");
+    expect(sidebar.querySelectorAll("[data-session-id]")).toHaveLength(1);
+
+    // 并发调用仅尾部斜杠差异的相同地址也应复用同一初始化请求
+    await Promise.all([
+      useHarnessStore.getState().init("http://127.0.0.1:19997"),
+      useHarnessStore.getState().init("http://127.0.0.1:19997/")
+    ]);
+    expect(createCalls).toBe(1);
+  });
+
+  it("空会话欢迎页展示快捷提示卡片与无模型温和引导，点击可填入输入框并打开 Settings", async () => {
+    const emptySettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      openPanels: [],
+      settings: emptySettings,
+      settingsModalOpen: false,
+      sessions: [
+        {
+          id: "sess-welcome-1",
+          title: "New conversation",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-welcome-1",
+      messages: []
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 未配置模型时展示温和引导，点击一步直达 Settings
+    expect(screen.getByText("No model configured yet")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Set up a model in Settings" }));
+    expect(useHarnessStore.getState().settingsModalOpen).toBe(true);
+    expect(screen.getByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useHarnessStore.getState().settingsModalOpen).toBe(false);
+
+    // 2. 点击快捷提示卡片后直接填入 Composer 输入框并聚焦
+    const starterBtn = screen.getByRole("button", { name: /Map repository architecture/ });
+    fireEvent.click(starterBtn);
+    const textarea = screen.getByPlaceholderText("Type / for commands") as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(textarea.value).toContain("Map out the architecture of this workspace");
+      expect(document.activeElement).toBe(textarea);
+    });
+
+    // 3. 配置并启用模型后，无模型引导自动消失，快捷提示卡片仍保留
+    act(() => {
+      useHarnessStore.setState({
+        settings: {
+          ...emptySettings,
+          activeModelId: "p1::mock-echo-agent",
+          providers: [
+            { id: "p1", name: "Mock", type: "mock", enabled: true }
+          ],
+          models: [
+            {
+              id: "p1::mock-echo-agent",
+              providerId: "p1",
+              provider: "mock",
+              model: "mock-echo-agent",
+              label: "Mock Agent",
+              enabled: true,
+              reasoningEffort: "xhigh",
+              contextWindowTokens: 128_000,
+              maxOutputTokens: 16_384,
+              temperature: 0.2,
+              fallbackModels: []
+            }
+          ]
+        }
+      });
+    });
+
+    expect(screen.queryByText("No model configured yet")).toBeNull();
+    expect(screen.getByRole("button", { name: /Review local Git changes/ })).toBeTruthy();
+  });
+
+  it("无关滚动容器（如主聊天区切换会话重置 scrollTop）不会误关侧边栏右键菜单，滚动锚点祖先容器时正常关闭", async () => {
+    const now = new Date().toISOString();
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      openPanels: [],
+      sessions: [
+        {
+          id: "sess-ctx-scroll-1",
+          title: "Scroll Isolation Session",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-ctx-scroll-1",
+      messages: []
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const sidebar = screen.getByLabelText("Left Sidebar");
+    const row = sidebar.querySelector('[data-session-id="sess-ctx-scroll-1"]') as HTMLElement;
+    expect(row).toBeTruthy();
+
+    // 右键左侧会话行打开中文上下文菜单
+    fireEvent.contextMenu(row, { clientX: 80, clientY: 160 });
+    expect(screen.getByRole("menu", { name: "上下文菜单" })).toBeTruthy();
+
+    // 模拟主工作区聊天视口因切换会话或流式输出触发 scroll，不应关闭侧边栏右键菜单
+    const chatViewport = document.querySelector("main .slim-scroll") as HTMLElement;
+    expect(chatViewport).toBeTruthy();
+    fireEvent.scroll(chatViewport);
+    expect(screen.getByRole("menu", { name: "上下文菜单" })).toBeTruthy();
+
+    // 滚动左侧边栏自身（菜单锚点的祖先滚动容器）时应自动关闭菜单
+    const sidebarScroll = sidebar.querySelector(".slim-scroll") as HTMLElement;
+    expect(sidebarScroll).toBeTruthy();
+    fireEvent.scroll(sidebarScroll);
+    expect(screen.queryByRole("menu", { name: "上下文菜单" })).toBeNull();
+  });
+
+  it("并发乱序返回的旧 selectSession 不会覆盖后发起的新会话选择", async () => {
+    const now = new Date().toISOString();
+    const s1: SessionSummary = {
+      id: "sess-slow",
+      title: "Slow Session",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const s2: SessionSummary = {
+      id: "sess-fast",
+      title: "Fast Session",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    let resolveSlow!: (val: unknown) => void;
+    const slowPromise = new Promise((resolve) => {
+      resolveSlow = resolve;
+    });
+
+    const mockClient = {
+      call: vi.fn((method: string, params?: Record<string, unknown>) => {
+        if (method === "session.get" && params?.sessionId === "sess-slow") {
+          return slowPromise;
+        }
+        if (method === "session.get" && params?.sessionId === "sess-fast") {
+          return Promise.resolve({
+            session: s2,
+            events: [],
+            todos: [],
+            diffs: [],
+            artifacts: []
+          });
+        }
+        return Promise.resolve({});
+      }),
+      subscribe: vi.fn(() => vi.fn())
+    };
+
+    useHarnessStore.setState({
+      client: mockClient as never,
+      sessions: [s1, s2],
+      activeSessionId: null
+    });
+
+    const pSlow = useHarnessStore.getState().selectSession("sess-slow", true);
+    const pFast = useHarnessStore.getState().selectSession("sess-fast", true);
+    await pFast;
+
+    expect(useHarnessStore.getState().activeSessionId).toBe("sess-fast");
+    expect(mockClient.subscribe).toHaveBeenCalledTimes(1);
+    expect(mockClient.subscribe).toHaveBeenLastCalledWith("sess-fast", 0, expect.any(Function));
+
+    // 旧请求后到达时必须被丢弃，不能覆写 activeSessionId 或重复订阅
+    resolveSlow({
+      session: s1,
+      events: [],
+      todos: [],
+      diffs: [],
+      artifacts: []
+    });
+    await pSlow;
+
+    expect(useHarnessStore.getState().activeSessionId).toBe("sess-fast");
+    expect(mockClient.subscribe).toHaveBeenCalledTimes(1);
+  });
+});

@@ -33,6 +33,7 @@ interface MenuPosition {
   x: number;
   y: number;
   items: ContextMenuItem[];
+  anchorEl?: Element | null;
 }
 
 interface ContextMenuContextValue {
@@ -41,12 +42,19 @@ interface ContextMenuContextValue {
     event: {
       clientX: number;
       clientY: number;
+      target?: EventTarget | null;
+      currentTarget?: EventTarget | null;
       preventDefault?: () => void;
       stopPropagation?: () => void;
     },
     items: ContextMenuItem[]
   ) => void;
-  openContextMenuAt: (x: number, y: number, items: ContextMenuItem[]) => void;
+  openContextMenuAt: (
+    x: number,
+    y: number,
+    items: ContextMenuItem[],
+    anchorEl?: Element | null
+  ) => void;
   closeContextMenu: () => void;
 }
 
@@ -438,21 +446,26 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setSubmenuState(null);
   }, []);
 
-  const openContextMenuAt = useCallback((x: number, y: number, items: ContextMenuItem[]) => {
-    if (items.length === 0) {
-      closeContextMenu();
-      return;
-    }
-    setMenu({ x, y, items });
-    setHighlightedIdx(-1);
-    setSubmenuState(null);
-  }, [closeContextMenu]);
+  const openContextMenuAt = useCallback(
+    (x: number, y: number, items: ContextMenuItem[], anchorEl?: Element | null) => {
+      if (items.length === 0) {
+        closeContextMenu();
+        return;
+      }
+      setMenu({ x, y, items, anchorEl: anchorEl ?? null });
+      setHighlightedIdx(-1);
+      setSubmenuState(null);
+    },
+    [closeContextMenu]
+  );
 
   const openContextMenu = useCallback(
     (
       event: {
         clientX: number;
         clientY: number;
+        target?: EventTarget | null;
+        currentTarget?: EventTarget | null;
         preventDefault?: () => void;
         stopPropagation?: () => void;
       },
@@ -460,12 +473,19 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
     ) => {
       event.preventDefault?.();
       event.stopPropagation?.();
-      openContextMenuAt(event.clientX, event.clientY, items);
+      const rawAnchor = event.target ?? event.currentTarget;
+      const anchorEl =
+        rawAnchor instanceof Element
+          ? rawAnchor
+          : rawAnchor instanceof Node
+            ? rawAnchor.parentElement
+            : null;
+      openContextMenuAt(event.clientX, event.clientY, items, anchorEl);
     },
     [openContextMenuAt]
   );
 
-  // 点击菜单外部、滚动页面、窗口失焦或尺寸变化时自动收起菜单
+  // 点击菜单外部、滚动触发元素所在容器、窗口失焦或尺寸变化时自动收起菜单
   useEffect(() => {
     if (!menu) return;
 
@@ -478,9 +498,24 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
     const onBlur = () => closeContextMenu();
     const onScroll = (e: Event) => {
-      const target = e.target as Node | null;
-      if (mainMenuRef.current?.contains(target) || subMenuRef.current?.contains(target)) {
+      const target = e.target;
+      if (
+        target instanceof Node &&
+        (mainMenuRef.current?.contains(target) || subMenuRef.current?.contains(target))
+      ) {
         return;
+      }
+      const anchor = menu.anchorEl;
+      if (anchor) {
+        // 仅当滚动影响菜单锚点（文档/窗口或锚点祖先容器滚动）时才关闭，
+        // 避免无关面板（如聊天主区域流式输出、切换会话重置 scrollTop）误关当前右键菜单。
+        const affectsAnchor =
+          target === window ||
+          target === document ||
+          (target instanceof Node && target.contains(anchor));
+        if (!affectsAnchor) {
+          return;
+        }
       }
       closeContextMenu();
     };

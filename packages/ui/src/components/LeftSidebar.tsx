@@ -412,7 +412,11 @@ export const LeftSidebar: React.FC = () => {
                 e.stopPropagation();
                 const rect = e.currentTarget.getBoundingClientRect();
                 openContextMenu(
-                  { clientX: rect.right - 4, clientY: rect.bottom + 4 },
+                  {
+                    clientX: rect.right - 4,
+                    clientY: rect.bottom + 4,
+                    currentTarget: e.currentTarget
+                  },
                   buildSessionContextMenu(item)
                 );
               }}
