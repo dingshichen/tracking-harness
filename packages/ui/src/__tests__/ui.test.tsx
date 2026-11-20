@@ -2135,6 +2135,74 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     ]);
   });
 
+  it("Inline 与 Split 的长行均保留不可折行内容宽度并可横向滚动到行尾 (#20)", () => {
+    const longLineTail = "Write sample verification note with a reachable final character.";
+    const longLine = `Prompt: ${"long-line-".repeat(12)}${longLineTail}`;
+    expect(longLine.length).toBeGreaterThanOrEqual(120);
+    useHarnessStore.setState({
+      diffs: [
+        {
+          diffId: "diff-long-line",
+          filePath: "/long-line.md",
+          additions: 1,
+          deletions: 0,
+          patch: [
+            "--- /long-line.md\tbefore",
+            "+++ /long-line.md\tafter",
+            "@@ -0,0 +1 @@",
+            `+${longLine}`,
+            ""
+          ].join("\n"),
+          timestamp: new Date().toISOString()
+        }
+      ],
+      activeDiffId: "diff-long-line"
+    });
+    render(<DiffReviewerPane />);
+    const pane = screen.getByLabelText("Diff Reviewer");
+
+    // happy-dom 不执行真实布局；以不可折行内容的宽度模拟浏览器 scrollWidth。
+    // 这同时校验 Inline 不再以 flex-basis: 0% 裁切代码，Split 保留单元格独立滚动。
+    const setScrollableWidth = (container: Element, code: Element, intrinsicCodeWidth: boolean) => {
+      expect(code.textContent).toContain(longLineTail);
+      expect(code.classList).toContain("whitespace-pre");
+      Object.defineProperties(container, {
+        clientWidth: { configurable: true, value: 320 },
+        scrollWidth: {
+          configurable: true,
+          get: () => intrinsicCodeWidth && !code.classList.contains("min-w-max")
+            ? 320
+            : Math.max(320, (code.textContent?.length ?? 0) * 7)
+        }
+      });
+    };
+
+    const inlineContainer = pane.querySelector('[data-diff-view="inline"]')!;
+    const inlineCode = inlineContainer.querySelector('[data-diff-line-kind="add"] [data-diff-code]')!;
+    expect(inlineCode.classList).toContain("min-w-max");
+    expect(inlineCode.classList).toContain("flex-1");
+    expect(inlineCode.classList).not.toContain("break-all");
+    expect(inlineContainer.classList).toContain("slim-scroll");
+    setScrollableWidth(inlineContainer, inlineCode, true);
+    expect(inlineContainer.scrollWidth).toBeGreaterThan(inlineContainer.clientWidth);
+    inlineContainer.scrollLeft = inlineContainer.scrollWidth - inlineContainer.clientWidth;
+    expect(inlineContainer.scrollLeft).toBe(inlineContainer.scrollWidth - inlineContainer.clientWidth);
+    expect(inlineContainer.textContent).toContain(longLineTail);
+    expect(pane.querySelector('[data-col="new-line"]')?.textContent).toBe("1");
+
+    fireEvent.click(within(pane).getByRole("button", { name: "Split" }));
+    const splitCode = pane.querySelector('[data-split-side="right"][data-diff-line-kind="add"] [data-diff-code]')!;
+    expect(splitCode.textContent).toContain(longLineTail);
+    expect(splitCode.classList).toContain("slim-scroll");
+    expect(splitCode.classList).toContain("overflow-x-auto");
+    expect(splitCode.classList).toContain("whitespace-pre");
+    setScrollableWidth(splitCode, splitCode, false);
+    expect(splitCode.scrollWidth).toBeGreaterThan(splitCode.clientWidth);
+    splitCode.scrollLeft = splitCode.scrollWidth - splitCode.clientWidth;
+    expect(splitCode.scrollLeft).toBe(splitCode.scrollWidth - splitCode.clientWidth);
+    expect(splitCode.textContent).toContain(longLineTail);
+  });
+
   it("收到 diff.recorded / 文件工具完成事件与展开 FileTreePane 时自动刷新 workspaceTree", async () => {
     let serverTree = [
       { name: "README.md", path: "/README.md", kind: "file" as const, size: 64 }

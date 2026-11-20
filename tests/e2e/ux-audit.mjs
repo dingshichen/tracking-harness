@@ -546,7 +546,8 @@ async function main() {
 
     // 7. 行级 Diff 审查 + Code (</>) 多面板网格（深色模式下检视）
     await runScenario(scenarios, "07-diff-and-code-workbench", async () => {
-      await sendPrompt(page, "[write:/autopilot-e2e-note.md] Write sample verification note");
+      const longLineTail = "Write sample verification note with a long-line tail that must remain reachable";
+      await sendPrompt(page, `[write:/autopilot-e2e-note.md] ${"long-line-".repeat(9)}${longLineTail}`);
       await page.locator('button:has-text("/autopilot-e2e-note.md")').first().waitFor({ state: "visible", timeout: 15_000 });
       await page.waitForTimeout(300);
 
@@ -565,6 +566,49 @@ async function main() {
       const diffPane = page.locator('section[aria-label="Diff Reviewer"]');
       await diffPane.waitFor({ state: "visible", timeout: 8_000 });
 
+      const readLongLineScroll = async (mode) => diffPane.locator(`[data-diff-view="${mode}"]`).evaluate((container, { mode: viewMode, tail }) => {
+        const code = Array.from(container.querySelectorAll("[data-diff-code]"))
+          .find((el) => (el.textContent || "").includes(tail));
+        if (!(code instanceof HTMLElement)) return { found: false };
+        const scroller = viewMode === "inline" ? container : code;
+        const style = getComputedStyle(code);
+        const before = {
+          clientWidth: scroller.clientWidth,
+          scrollWidth: scroller.scrollWidth,
+          minWidth: style.minWidth,
+          flexBasis: style.flexBasis,
+          whiteSpace: style.whiteSpace,
+          overflowX: getComputedStyle(scroller).overflowX
+        };
+        scroller.scrollLeft = scroller.scrollWidth - scroller.clientWidth;
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        const tailRight = range.getBoundingClientRect().right;
+        const scrollerRect = scroller.getBoundingClientRect();
+        return {
+          found: true,
+          ...before,
+          scrollLeft: scroller.scrollLeft,
+          lineLength: (code.textContent || "").length,
+          hasLineTail: (code.textContent || "").includes(tail),
+          lineTailVisible: tailRight <= scrollerRect.right + 1 && tailRight >= scrollerRect.left
+        };
+      }, { mode, tail: longLineTail });
+      const assertLongLineScroll = (checks, mode) => {
+        if (
+          !checks.found ||
+          checks.lineLength < 120 ||
+          !checks.hasLineTail ||
+          checks.scrollWidth <= checks.clientWidth ||
+          checks.scrollLeft <= 0 ||
+          !checks.lineTailVisible ||
+          checks.whiteSpace !== "pre" ||
+          checks.overflowX !== "auto"
+        ) {
+          throw new Error(`${mode} Diff 长行无法横向滚动到行尾: ${JSON.stringify(checks)}`);
+        }
+      };
+
       const diffChecks = await diffPane.evaluate((pane) => {
         const hunkHeaders = Array.from(pane.querySelectorAll("[data-diff-hunk-header]")).map((el) =>
           (el.textContent || "").trim()
@@ -582,6 +626,8 @@ async function main() {
         });
         return { hunkHeaders, lineNumbers, rawNoise, codeStyles };
       });
+      diffChecks.inlineLongLine = await readLongLineScroll("inline");
+      assertLongLineScroll(diffChecks.inlineLongLine, "Inline");
       if (!diffChecks.hunkHeaders.includes("@@ -0,0 +1,3 @@")) {
         throw new Error(`Diff Review 未独立渲染 hunk 头: ${JSON.stringify(diffChecks)}`);
       }
@@ -629,6 +675,8 @@ async function main() {
       if (JSON.stringify(splitLineNumbers) !== JSON.stringify(["1", "2", "3"])) {
         throw new Error(`Split 并排视图右侧新增行号异常: ${JSON.stringify(splitLineNumbers)}`);
       }
+      diffChecks.splitLongLine = await readLongLineScroll("split");
+      assertLongLineScroll(diffChecks.splitLongLine, "Split");
       await diffPane.getByRole("button", { name: "Inline", exact: true }).click();
       await page.waitForTimeout(300);
 

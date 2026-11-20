@@ -365,6 +365,7 @@ export const DiffReviewerPane: React.FC = () => {
           </div>
         ) : viewMode === "inline" ? (
           <div
+            data-diff-view="inline"
             className="slim-scroll overflow-x-auto rounded-lg"
             style={{ border: "1px solid var(--border-subtle)" }}
           >
@@ -443,7 +444,7 @@ export const DiffReviewerPane: React.FC = () => {
                           </span>
                           <span
                             data-diff-code=""
-                            className="flex-1 whitespace-pre pr-3"
+                            className="min-w-max flex-1 whitespace-pre pr-3"
                           >
                             {line.content}
                           </span>
