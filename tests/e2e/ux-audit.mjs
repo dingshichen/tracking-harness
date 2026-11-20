@@ -746,6 +746,87 @@ async function main() {
       return { screenshot, controlPlaneHealth: cpHealth };
     });
 
+    // 10b. Routines 非法 Cron 拦截（前端行内报错 + 协议 -32602 拒绝 + 网关存活）
+    await runScenario(scenarios, "10b-routines-invalid-cron", async () => {
+      let routineUpsertCalls = 0;
+      const onRequest = (req) => {
+        if (req.url().endsWith("/rpc") && req.postData()?.includes('"routine.upsert"')) {
+          routineUpsertCalls += 1;
+        }
+      };
+      page.on("request", onRequest);
+      try {
+        await page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")').click();
+        const dialog = page.locator('div[role="dialog"][aria-label="Background Routines & Automations"]');
+        await dialog.waitFor({ state: "visible", timeout: 8_000 });
+
+        await dialog.locator('input[placeholder*="Daily Digest"]').fill("Invalid Cron Probe");
+        const cronInput = dialog.locator('input[placeholder*="Cron expression"]');
+        await cronInput.fill("not a cron at all");
+        await dialog.locator('textarea[placeholder*="Autonomous prompt"]').fill("Should be blocked");
+        await dialog.locator('button:has-text("Add Routine")').click();
+
+        const cronErr = dialog.locator('[data-testid="routine-cron-error"]');
+        await cronErr.waitFor({ state: "visible", timeout: 5_000 });
+        const cronErrText = (await cronErr.textContent()) || "";
+        if (!cronErrText.includes("Invalid cron expression")) {
+          throw new Error(`非法 Cron 错误提示内容异常: ${cronErrText}`);
+        }
+        if ((await dialog.locator("text=Routine added.").count()) > 0) {
+          throw new Error("非法 Cron 提交后不应展示 Routine added.");
+        }
+        if ((await dialog.locator("text=Invalid Cron Probe").count()) > 0) {
+          throw new Error("非法 Cron 提交后不应将任务加入列表");
+        }
+        if (routineUpsertCalls > 0) {
+          throw new Error(`前端校验未拦截非法 Cron，仍发出了 ${routineUpsertCalls} 次 routine.upsert RPC`);
+        }
+
+        const screenshot = await snap(page, "10b-routines-invalid-cron.png");
+
+        // 修正为合法 Cron 后行内错误应立即消失
+        await cronInput.fill("*/5 * * * *");
+        await cronErr.waitFor({ state: "hidden", timeout: 3_000 });
+        await closeAnyModal(page);
+
+        // 校验协议层 -32602 拒绝且 Control Plane 网关仍健康存活
+        const invalidRpcRes = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "e2e-cp-invalid-cron",
+            method: "routine.upsert",
+            params: {
+              id: "rtn-e2e-invalid",
+              name: "Invalid Cron Gateway Probe",
+              prompt: "Should return -32602",
+              scheduleCron: "not a cron at all",
+              webhookEnabled: true,
+              enabled: true,
+              workspaceId: "default",
+              lastStatus: "idle"
+            }
+          })
+        });
+        const invalidRpcJson = await invalidRpcRes.json();
+        if (invalidRpcJson.error?.code !== -32602) {
+          throw new Error(`routine.upsert 对非法 Cron 应返回 -32602，实际为: ${JSON.stringify(invalidRpcJson)}`);
+        }
+
+        await page.waitForTimeout(200);
+        const cpAliveRes = await fetch(`${controlPlaneUrl}/health`);
+        if (!cpAliveRes.ok) {
+          throw new Error(`非法 Cron RPC 后 Control Plane /health 异常: HTTP ${cpAliveRes.status}`);
+        }
+
+        return { screenshot, cronErrText };
+      } finally {
+        page.off("request", onRequest);
+        await closeAnyModal(page);
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900）

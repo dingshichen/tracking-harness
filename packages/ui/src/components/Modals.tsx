@@ -13,10 +13,11 @@ import {
   Trash2,
   X
 } from "lucide-react";
-import type {
-  LlmProviderId,
-  ProviderConfig,
-  ReasoningEffort
+import {
+  validateCronExpression,
+  type LlmProviderId,
+  type ProviderConfig,
+  type ReasoningEffort
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import {
@@ -266,6 +267,13 @@ export const CustomizeModal: React.FC = () => {
   );
 };
 
+function validateRoutineCronField(rawCron: string): string | null {
+  const trimmed = rawCron.trim();
+  if (!trimmed) return null;
+  const result = validateCronExpression(trimmed);
+  return result.valid ? null : (result.error ?? "Invalid cron expression.");
+}
+
 export const RoutinesModal: React.FC = () => {
   const {
     routinesModalOpen,
@@ -278,16 +286,31 @@ export const RoutinesModal: React.FC = () => {
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [cron, setCron] = useState("0 9 * * *");
+  const [cronError, setCronError] = useState<string | null>(null);
   const [webhookEnabled, setWebhookEnabled] = useState(true);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   if (!routinesModalOpen) return null;
 
+  const handleClose = () => {
+    setCronError(null);
+    setFeedback(null);
+    setModalOpen("routines", false);
+  };
+
   const handleAdd = async () => {
+    const nextCronError = validateRoutineCronField(cron);
+    setCronError(nextCronError);
+
     if (!name.trim() || !prompt.trim()) {
       setFeedback({ ok: false, text: "Routine name and prompt are required." });
       return;
     }
+    if (nextCronError) {
+      setFeedback(null);
+      return;
+    }
+
     try {
       await upsertRoutine({
         id: `rtn_${Date.now()}`,
@@ -301,6 +324,7 @@ export const RoutinesModal: React.FC = () => {
       });
       setName("");
       setPrompt("");
+      setCronError(null);
       setFeedback({ ok: true, text: "Routine added." });
     } catch (err) {
       setFeedback({ ok: false, text: `Failed to add routine: ${err instanceof Error ? err.message : String(err)}` });
@@ -308,38 +332,79 @@ export const RoutinesModal: React.FC = () => {
   };
 
   return (
-    <ModalBackdrop title="Background Routines & Automations" onClose={() => setModalOpen("routines", false)}>
+    <ModalBackdrop title="Background Routines & Automations" onClose={handleClose}>
       <div className="space-y-4">
         <div
           className="space-y-2 rounded-xl p-3"
           style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
         >
           <div className="font-semibold">Create Routine</div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 items-start gap-2">
             <input
               type="text"
+              aria-label="Routine name"
               placeholder="Routine name (e.g. Daily Digest)"
               value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="rounded-lg px-2.5 py-1.5 outline-none"
-              style={{ backgroundColor: "var(--bg-elevated)" }}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (feedback) setFeedback(null);
+              }}
+              className="w-full rounded-lg px-2.5 py-1.5 outline-none"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px solid var(--border-subtle)"
+              }}
             />
-            <input
-              type="text"
-              placeholder="Cron expression (e.g. 0 9 * * *)"
-              value={cron}
-              onChange={(e) => setCron(e.target.value)}
-              className="font-code rounded-lg px-2.5 py-1.5 outline-none"
-              style={{ backgroundColor: "var(--bg-elevated)" }}
-            />
+            <div className="flex flex-col gap-1">
+              <input
+                type="text"
+                aria-label="Cron expression"
+                aria-invalid={Boolean(cronError)}
+                aria-describedby={cronError ? "routine-cron-error" : undefined}
+                placeholder="Cron expression (e.g. 0 9 * * *)"
+                value={cron}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCron(next);
+                  if (cronError) {
+                    setCronError(validateRoutineCronField(next));
+                  }
+                  if (feedback?.ok) setFeedback(null);
+                }}
+                onBlur={() => setCronError(validateRoutineCronField(cron))}
+                className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  border: cronError ? "1px solid var(--diff-del-fg)" : "1px solid var(--border-subtle)"
+                }}
+              />
+              {cronError && (
+                <p
+                  id="routine-cron-error"
+                  role="alert"
+                  data-testid="routine-cron-error"
+                  className="text-[11px] leading-snug"
+                  style={{ color: "var(--diff-del-fg)" }}
+                >
+                  {cronError}
+                </p>
+              )}
+            </div>
           </div>
           <textarea
             rows={2}
+            aria-label="Routine prompt"
             placeholder="Autonomous prompt executed by persistent agent..."
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
+            onChange={(e) => {
+              setPrompt(e.target.value);
+              if (feedback) setFeedback(null);
+            }}
             className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-            style={{ backgroundColor: "var(--bg-elevated)" }}
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              border: "1px solid var(--border-subtle)"
+            }}
           />
           <div className="flex items-center justify-between">
             <label className="flex items-center gap-1.5">
@@ -355,7 +420,7 @@ export const RoutinesModal: React.FC = () => {
                 <span
                   role="status"
                   className="text-[12px]"
-                  style={{ color: feedback.ok ? "var(--text-secondary)" : "rgb(239 68 68)" }}
+                  style={{ color: feedback.ok ? "var(--text-secondary)" : "var(--diff-del-fg)" }}
                 >
                   {feedback.text}
                 </span>
@@ -382,7 +447,10 @@ export const RoutinesModal: React.FC = () => {
             >
               <div className="min-w-0">
                 <div className="font-medium">{r.name}</div>
-                <div className="font-code truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <div
+                  className="font-code truncate text-[11px]"
+                  style={{ color: r.lastStatus === "error" ? "var(--diff-del-fg)" : "var(--text-muted)" }}
+                >
                   cron: {r.scheduleCron ?? "manual"} · status: {r.lastStatus}
                 </div>
               </div>

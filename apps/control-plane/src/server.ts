@@ -69,7 +69,11 @@ export async function createControlPlaneServer(
   app.post("/webhooks/:routineId", async (req, reply) => {
     const { routineId } = req.params as { routineId: string };
     const { userId, workspaceId } = resolveUserAndWorkspace(req);
-    await scheduler.syncWorkspaceRoutines(userId, workspaceId);
+    try {
+      await scheduler.syncWorkspaceRoutines(userId, workspaceId);
+    } catch (err) {
+      console.error("[control-plane] Failed to sync workspace routines before webhook:", err);
+    }
     try {
       const triggered = await scheduler.triggerRoutine(routineId, "webhook", userId);
       return { ok: true, ...triggered };
@@ -98,7 +102,9 @@ export async function createControlPlaneServer(
       body?.method === "routine.upsert" ||
       body?.method === "routine.delete"
     ) {
-      void scheduler.syncWorkspaceRoutines(userId, workspaceId);
+      void scheduler.syncWorkspaceRoutines(userId, workspaceId).catch((err) => {
+        console.error("[control-plane] Failed to sync workspace routines after RPC:", err);
+      });
     }
 
     // 将原始沙箱 VNC URL 改写为经过 control-plane 认证的代理路径

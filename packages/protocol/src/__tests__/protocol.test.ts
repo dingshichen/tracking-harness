@@ -5,10 +5,13 @@ import {
   getEnabledModels,
   HarnessEventEnvelopeSchema,
   HarnessSettingsSchema,
+  isValidCronExpression,
   resolveEffectiveModelConfig,
+  RoutineDefinitionSchema,
   RpcMethodSchemas,
   SessionGroupSchema,
-  SessionSummarySchema
+  SessionSummarySchema,
+  validateCronExpression
 } from "../index.js";
 
 describe("protocol state machine & schemas", () => {
@@ -218,5 +221,47 @@ describe("protocol state machine & schemas", () => {
     expect(RpcMethodSchemas["session.delete"].params.parse({ sessionId: "sess_1" }).sessionId).toBe(
       "sess_1"
     );
+  });
+
+  it("validates cron expressions and rejects invalid scheduleCron in RoutineDefinitionSchema", () => {
+    for (const validExpr of ["0 9 * * *", "*/5 * * * *", "0 0 9 * * *", "@daily", " 0 9 * * * "]) {
+      expect(isValidCronExpression(validExpr)).toBe(true);
+      const parsed = RoutineDefinitionSchema.parse({
+        id: "rtn_ok",
+        name: "Valid Routine",
+        prompt: "Check health",
+        scheduleCron: validExpr
+      });
+      expect(parsed.scheduleCron).toBe(validExpr.trim());
+    }
+
+    const manualRoutine = RoutineDefinitionSchema.parse({
+      id: "rtn_manual",
+      name: "Manual Routine",
+      prompt: "Run on demand"
+    });
+    expect(manualRoutine.scheduleCron).toBeUndefined();
+
+    for (const invalidExpr of [
+      "not a cron at all",
+      "* * * *",
+      "* * * * * * * *",
+      "99 * * * *",
+      "2026-01-01T00:00:00Z",
+      "",
+      "   "
+    ]) {
+      const check = validateCronExpression(invalidExpr);
+      expect(check.valid).toBe(false);
+      expect(check.error).toBeTruthy();
+
+      const parsed = RpcMethodSchemas["routine.upsert"].params.safeParse({
+        id: "rtn_bad",
+        name: "Bad Routine",
+        prompt: "Should reject",
+        scheduleCron: invalidExpr
+      });
+      expect(parsed.success).toBe(false);
+    }
   });
 });
