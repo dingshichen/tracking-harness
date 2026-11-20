@@ -49,6 +49,36 @@ describe("protocol state machine & schemas", () => {
 
     expect(parsed.seq).toBe(42);
     expect(parsed.event.type).toBe("context.snapshot");
+
+    const allocatedParsed = HarnessEventEnvelopeSchema.parse({
+      seq: 43,
+      sessionId: "sess-1",
+      runId: "run-1",
+      timestamp: "2026-11-16T08:00:01.000Z",
+      event: {
+        type: "context.snapshot",
+        snapshot: {
+          usedTokens: 405,
+          totalTokens: 1_000_000,
+          usedPercent: 0.04,
+          reservedTokens: 150_000,
+          reservedPercent: 15,
+          allocatedTokens: 150_405,
+          allocatedPercent: 15,
+          freeTokens: 849_595,
+          freePercent: 85,
+          categories: [
+            { key: "messages", label: "Messages", tokens: 142, percent: 0.01, color: "#C96442" },
+            { key: "autocompact_buffer", label: "Autocompact buffer", tokens: 150_000, percent: 15, color: "#A89F91" },
+            { key: "free_space", label: "Free space", tokens: 849_595, percent: 85, color: "#E4E1D8" }
+          ]
+        }
+      }
+    });
+    expect(
+      allocatedParsed.event.type === "context.snapshot" &&
+        allocatedParsed.event.snapshot.allocatedTokens
+    ).toBe(150_405);
   });
 
   it("validates JSON-RPC schemas and default settings", () => {

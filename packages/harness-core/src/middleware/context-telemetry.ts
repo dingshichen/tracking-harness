@@ -41,9 +41,21 @@ export function buildContextSnapshot(
     memoryTokens;
   const freeTokens = Math.max(0, total - usedWithoutBuffer - autocompactTokens);
   const usedTokens = usedWithoutBuffer;
-  const usedPercent = Math.min(100, Math.round((usedTokens / total) * 100));
+  const reservedTokens = autocompactTokens;
+  const allocatedTokens = Math.min(total, usedTokens + reservedTokens);
 
-  const pct = (tokens: number) => Number(((tokens / total) * 100).toFixed(1));
+  const pct = (tokens: number): number => {
+    if (tokens <= 0) return 0;
+    const raw = (tokens / total) * 100;
+    if (raw < 0.1) return Math.max(0.01, Number(raw.toFixed(2)));
+    return Math.min(100, Number(raw.toFixed(1)));
+  };
+
+  const usedPercent = pct(usedTokens);
+  const reservedPercent = pct(reservedTokens);
+  const allocatedPercent = pct(allocatedTokens);
+  const freePercent =
+    freeTokens === 0 ? 0 : Number(Math.max(0, 100 - allocatedPercent).toFixed(1));
 
   const categories: ContextCategoryUsage[] = [
     {
@@ -97,8 +109,8 @@ export function buildContextSnapshot(
     {
       key: "autocompact_buffer",
       label: "Autocompact buffer",
-      tokens: autocompactTokens,
-      percent: pct(autocompactTokens),
+      tokens: reservedTokens,
+      percent: reservedPercent,
       color: "#A89F91",
       detail: "Reserved headroom for automatic summarization compaction"
     },
@@ -106,7 +118,7 @@ export function buildContextSnapshot(
       key: "free_space",
       label: "Free space",
       tokens: freeTokens,
-      percent: pct(freeTokens),
+      percent: freePercent,
       color: "#E4E1D8",
       detail: "Remaining unallocated context window"
     }
@@ -116,6 +128,12 @@ export function buildContextSnapshot(
     usedTokens,
     totalTokens: total,
     usedPercent,
+    reservedTokens,
+    reservedPercent,
+    allocatedTokens,
+    allocatedPercent,
+    freeTokens,
+    freePercent,
     categories,
     mcpToolsList: options.mcpAssets,
     memoryFilesList: options.memoryFiles.map((m) => ({
