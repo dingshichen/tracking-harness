@@ -166,7 +166,7 @@ export interface HarnessUiState {
   renameSession: (sessionId: string, title: string) => Promise<void>;
   moveSessionToGroup: (sessionId: string, groupId: string | null) => Promise<void>;
   toggleSessionArchive: (sessionId: string) => Promise<void>;
-  deleteSession: (sessionId: string) => Promise<void>;
+  deleteSession: (sessionId: string) => Promise<boolean>;
   createSessionGroup: (name: string, assignSessionId?: string) => Promise<SessionGroup | null>;
   renameSessionGroup: (groupId: string, name: string) => Promise<void>;
   deleteSessionGroup: (groupId: string) => Promise<void>;
@@ -232,6 +232,31 @@ let activeUnsub: (() => void) | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let toastSeq = 0;
 let insertionSeq = 0;
+let inFlightInit: { serverUrl: string; seq: number; promise: Promise<void> } | null = null;
+let initSeq = 0;
+
+const EMPTY_ACTIVE_SESSION_STATE = {
+  activeSessionId: null as string | null,
+  activeSessionStatus: "idle" as SessionStatus,
+  messages: [] as UiChatMessage[],
+  todos: [] as TodoItem[],
+  diffs: [] as FileDiffRecord[],
+  artifacts: [] as ArtifactRecord[],
+  contextSnapshot: null as ContextSnapshot | null,
+  pendingInterrupt: null as PendingInterruptState | null,
+  sideChatMessages: [] as SideChatMessage[],
+  inlineComments: [] as InlineDiffComment[],
+  lastSeenSeq: 0,
+  activeArtifactId: null as string | null,
+  activeDiffId: null as string | null
+};
+
+async function ensureActiveSessionId(get: () => HarnessUiState): Promise<string | null> {
+  if (!get().activeSessionId) {
+    await get().createNewSession();
+  }
+  return get().activeSessionId;
+}
 
 function buildMessagesFromEvents(events: HarnessEventEnvelope[]): {
   messages: UiChatMessage[];
@@ -477,53 +502,69 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   lastSeenSeq: 0,
 
   init: async (serverUrl: string) => {
+    if (inFlightInit && inFlightInit.serverUrl === serverUrl) {
+      return inFlightInit.promise;
+    }
+    const currentSeq = ++initSeq;
     const client = new HarnessRpcClient(serverUrl);
     set({ client, connectionError: null });
-    try {
-      const [sessions, sessionGroupsRaw, settings, skills, memories, presets, routines, tree, env] =
-        await Promise.all([
-          client.call("session.list"),
-          client.call("sessionGroup.list").catch(() => [] as SessionGroup[]),
-          client.call("settings.get"),
-          client.call("skills.list"),
-          client.call("memories.list"),
-          client.call("preset.list"),
-          client.call("routine.list"),
-          client.call("workspace.tree", { maxDepth: 3 }),
-          client.call("workspace.env")
-        ]);
-      const sessionGroups = Array.isArray(sessionGroupsRaw) ? sessionGroupsRaw : [];
 
-      set({
-        connected: true,
-        sessions,
-        sessionGroups,
-        settings,
-        skills,
-        memories,
-        presets,
-        routines,
-        workspaceTree: tree,
-        environment: env
-      });
+    const run = (async () => {
+      try {
+        const [sessions, sessionGroupsRaw, settings, skills, memories, presets, routines, tree, env] =
+          await Promise.all([
+            client.call("session.list"),
+            client.call("sessionGroup.list").catch(() => [] as SessionGroup[]),
+            client.call("settings.get"),
+            client.call("skills.list"),
+            client.call("memories.list"),
+            client.call("preset.list"),
+            client.call("routine.list"),
+            client.call("workspace.tree", { maxDepth: 3 }),
+            client.call("workspace.env")
+          ]);
+        if (currentSeq !== initSeq) return;
+        const sessionGroups = Array.isArray(sessionGroupsRaw) ? sessionGroupsRaw : [];
 
-      if (sessions.length > 0) {
-        // 优先恢复上次选中的会话，已不存在则回退到首个非归档会话
-        const lastId = readUiPrefs().activeSessionId;
-        const target =
-          sessions.find((item) => item.id === lastId) ??
-          sessions.find((item) => !item.isArchived) ??
-          sessions[0]!;
-        await get().selectSession(target.id, true);
-      } else {
-        await get().createNewSession();
+        set({
+          connected: true,
+          sessions,
+          sessionGroups,
+          settings,
+          skills,
+          memories,
+          presets,
+          routines,
+          workspaceTree: tree,
+          environment: env
+        });
+
+        if (sessions.length > 0) {
+          // 优先恢复上次选中的会话，已不存在则回退到首个非归档会话
+          const lastId = readUiPrefs().activeSessionId;
+          const target =
+            sessions.find((item) => item.id === lastId) ??
+            sessions.find((item) => !item.isArchived) ??
+            sessions[0]!;
+          await get().selectSession(target.id, true);
+        } else {
+          await get().createNewSession();
+        }
+      } catch (err) {
+        if (currentSeq !== initSeq) return;
+        set({
+          connected: false,
+          connectionError: err instanceof Error ? err.message : String(err)
+        });
+      } finally {
+        if (inFlightInit?.seq === currentSeq) {
+          inFlightInit = null;
+        }
       }
-    } catch (err) {
-      set({
-        connected: false,
-        connectionError: err instanceof Error ? err.message : String(err)
-      });
-    }
+    })();
+
+    inFlightInit = { serverUrl, seq: currentSeq, promise: run };
+    return run;
   },
 
   setServerUrl: async (url: string) => {
@@ -554,8 +595,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   setPermissionMode: async (mode: PermissionMode) => {
-    const { activeSessionId, client } = get();
-    if (!activeSessionId) return;
+    const { activeSessionId, client, settings } = get();
+    if (!activeSessionId) {
+      if (settings) {
+        await get().updateSettings({ permissionMode: mode });
+      }
+      return;
+    }
     const updated = await client.call("session.updateMode", {
       sessionId: activeSessionId,
       permissionMode: mode
@@ -775,36 +821,67 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       if (fallback) {
         await get().selectSession(fallback.id, true);
       } else {
-        await get().createNewSession();
+        activeUnsub?.();
+        activeUnsub = null;
+        set(EMPTY_ACTIVE_SESSION_STATE);
       }
     }
   },
 
-  deleteSession: async (sessionId: string) => {
-    const { client, activeSessionId, navHistory, navCursor, showToast } = get();
-    await client.call("session.delete", { sessionId });
+  deleteSession: async (sessionId: string): Promise<boolean> => {
+    const { client, showToast } = get();
+    try {
+      await client.call("session.delete", { sessionId });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`删除对话失败：${msg}`);
+      return false;
+    }
 
-    const prevSessions = get().sessions;
+    const { activeSessionId, navHistory, navCursor, sessions: prevSessions } = get();
     const nextSessions = prevSessions.filter((item) => item.id !== sessionId);
-    const filteredHistory = navHistory.filter((id) => id !== sessionId);
-    const nextCursor = Math.min(navCursor, filteredHistory.length - 1);
+
+    // 同步清理导航栈并维持当前游标对齐
+    let removedBeforeOrAtCursor = 0;
+    const filteredHistory: string[] = [];
+    navHistory.forEach((id, idx) => {
+      if (id === sessionId) {
+        if (idx <= navCursor) removedBeforeOrAtCursor += 1;
+      } else {
+        filteredHistory.push(id);
+      }
+    });
+    const nextCursor =
+      filteredHistory.length === 0
+        ? -1
+        : Math.max(0, Math.min(navCursor - removedBeforeOrAtCursor, filteredHistory.length - 1));
+
+    const deletingActive = activeSessionId === sessionId;
+    if (deletingActive) {
+      activeUnsub?.();
+      activeUnsub = null;
+    }
 
     set({
       sessions: nextSessions,
       navHistory: filteredHistory,
-      navCursor: nextCursor
+      navCursor: nextCursor,
+      ...(deletingActive ? EMPTY_ACTIVE_SESSION_STATE : {})
     });
     showToast("已删除对话");
 
-    if (activeSessionId === sessionId) {
+    if (deletingActive) {
       const fallback =
         nextSessions.find((item) => !item.isArchived) ?? nextSessions[0];
       if (fallback) {
-        await get().selectSession(fallback.id, false);
-      } else {
-        await get().createNewSession();
+        try {
+          await get().selectSession(fallback.id, false);
+        } catch {
+          // 回退会话加载失败时保持空画布，避免已删除会话残留
+        }
       }
     }
+    return true;
   },
 
   createSessionGroup: async (name: string, assignSessionId?: string) => {
@@ -888,8 +965,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({ pendingAttachments: s.pendingAttachments.filter((a) => a.id !== id) })),
 
   sendMessage: async (content: string) => {
-    const { client, activeSessionId, pendingAttachments } = get();
+    const activeSessionId = await ensureActiveSessionId(get);
     if (!activeSessionId) return;
+    const { client, pendingAttachments } = get();
     set({ pendingAttachments: [] });
     await client.call("session.send", {
       sessionId: activeSessionId,
@@ -949,8 +1027,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   sendSideChat: async (prompt: string) => {
-    const { client, activeSessionId } = get();
-    if (!activeSessionId || !prompt.trim()) return;
+    if (!prompt.trim()) return;
+    const activeSessionId = await ensureActiveSessionId(get);
+    if (!activeSessionId) return;
+    const { client } = get();
     const sideChatId = `side_${Date.now()}`;
     set((s) => ({
       sideChatLoading: true,
@@ -1001,8 +1081,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   mountFolder: async (rootPath: string) => {
-    const { client, activeSessionId } = get();
+    const activeSessionId = await ensureActiveSessionId(get);
     if (!activeSessionId) return;
+    const { client } = get();
     const env = await client.call("workspace.mount", {
       sessionId: activeSessionId,
       rootPath

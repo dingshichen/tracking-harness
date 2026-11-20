@@ -616,5 +616,12 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     const deleted = await engine.deleteSession(session.id);
     expect(deleted.deleted).toBe(true);
     expect(await engine.listSessions()).toHaveLength(0);
+
+    // 验证运行前排队 steer 的会话删除后不会残留事件记录
+    const s2 = await engine.createSession({ title: "待清理运行会话" });
+    await engine.steerTurn(s2.id, "pending steer");
+    const del2 = await engine.deleteSession(s2.id);
+    expect(del2.deleted).toBe(true);
+    expect(await driver.persistence.events.readAfter(s2.id, 0)).toEqual([]);
   });
 });

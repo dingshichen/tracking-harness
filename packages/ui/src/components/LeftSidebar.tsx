@@ -166,6 +166,8 @@ export const LeftSidebar: React.FC = () => {
   const [gatewayOpen, setGatewayOpen] = useState(false);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
+  const [deletingSession, setDeletingSession] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
   const [groupNameInput, setGroupNameInput] = useState("");
   const gatewayRef = useRef<HTMLDivElement>(null);
@@ -225,6 +227,12 @@ export const LeftSidebar: React.FC = () => {
   const openGroupPrompt = (state: GroupDialogState) => {
     setGroupNameInput(state.initialName ?? "");
     setGroupDialog(state);
+  };
+
+  const requestDeleteSession = (item: SessionSummary) => {
+    setDeleteError(null);
+    setDeletingSession(false);
+    setDeleteTarget(item);
   };
 
   /**
@@ -316,7 +324,7 @@ export const LeftSidebar: React.FC = () => {
         shortcutKey: "d",
         danger: true,
         onSelect: () => {
-          setDeleteTarget(item);
+          requestDeleteSession(item);
         }
       }
     ];
@@ -370,9 +378,9 @@ export const LeftSidebar: React.FC = () => {
                 } else if (k === "a") {
                   e.preventDefault();
                   void toggleSessionArchive(item.id);
-                } else if (k === "d") {
+                } else if (k === "d" || e.key === "Delete") {
                   e.preventDefault();
-                  setDeleteTarget(item);
+                  requestDeleteSession(item);
                 }
               }}
               className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-[var(--bg-hover)] ${
@@ -596,6 +604,15 @@ export const LeftSidebar: React.FC = () => {
 
       {/* 3. Pinned, Custom Groups, Chronological History & Archived */}
       <div className="slim-scroll mt-4 flex-1 overflow-y-auto px-2.5 pb-3">
+        {sessions.length === 0 && (
+          <div
+            className="px-2.5 py-6 text-center text-xs"
+            style={{ color: "var(--text-muted)" }}
+          >
+            暂无对话记录
+          </div>
+        )}
+
         {pinnedSessions.length > 0 && (
           <div className="mb-3">
             <button
@@ -895,32 +912,63 @@ export const LeftSidebar: React.FC = () => {
         <ModalBackdrop
           title="删除对话"
           maxWidthClass="max-w-sm"
-          onClose={() => setDeleteTarget(null)}
+          onClose={() => {
+            if (deletingSession) return;
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }}
         >
           <div className="space-y-4">
             <p className="leading-relaxed" style={{ color: "var(--text-secondary)" }}>
               确定要永久删除对话「<strong style={{ color: "var(--text-primary)" }}>{deleteTarget.title}</strong>」吗？删除后聊天记录与检查点将无法恢复。
             </p>
+            {deleteError && (
+              <p role="alert" className="text-xs text-red-500">
+                {deleteError}
+              </p>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setDeleteTarget(null)}
-                className="rounded-lg px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+                disabled={deletingSession}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteError(null);
+                }}
+                className="rounded-lg px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-50"
               >
                 取消
               </button>
               <button
                 type="button"
                 autoFocus
+                disabled={deletingSession}
                 onClick={() => {
+                  if (deletingSession) return;
                   const targetId = deleteTarget.id;
-                  setDeleteTarget(null);
-                  void deleteSession(targetId);
+                  setDeletingSession(true);
+                  setDeleteError(null);
+                  void (async () => {
+                    try {
+                      const res = await deleteSession(targetId);
+                      if (res === false) {
+                        setDeleteError(
+                          useHarnessStore.getState().toastMessage?.text ??
+                            "删除对话失败，请检查服务连接后重试"
+                        );
+                        return;
+                      }
+                      setDeleteTarget(null);
+                    } catch (err) {
+                      setDeleteError(err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setDeletingSession(false);
+                    }
+                  })();
                 }}
-                className="rounded-lg px-3.5 py-1.5 text-xs font-medium text-white"
-                style={{ backgroundColor: "var(--diff-del-fg)" }}
+                className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-red-700 disabled:opacity-50"
               >
-                确认删除
+                {deletingSession ? "删除中..." : "确认删除"}
               </button>
             </div>
           </div>
