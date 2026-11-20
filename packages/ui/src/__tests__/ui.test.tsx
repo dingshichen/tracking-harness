@@ -1997,7 +1997,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
 
   it("DiffReviewerPane 回合运行时禁用提交，失败保留批注且成功后仅清空已提交项", async () => {
     const comments = [
-      { filePath: "/demo.ts", line: 1, side: "after" as const, comment: "保留这条批注" }
+      { id: "cmt-running-1", filePath: "/demo.ts", line: 1, side: "after" as const, comment: "保留这条批注" }
     ];
     const call = vi.fn().mockRejectedValueOnce(new Error("RPC unavailable"));
     useHarnessStore.setState({
@@ -2042,9 +2042,145 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     });
     resolveCall({ runId: "run-review", accepted: true });
     await submitPromise;
+    // 线上载荷必须剥离客户端 id，保持协议 InlineDiffComment 形状
+    expect(call).toHaveBeenLastCalledWith("session.submitDiffComments", {
+      sessionId: "sess-running",
+      comments: [{ filePath: "/demo.ts", line: 1, side: "after", comment: "保留这条批注" }]
+    });
     expect(useHarnessStore.getState().inlineComments).toEqual([
-      { filePath: "/demo.ts", line: 2, side: "after", comment: "等待 RPC 时新增的批注" }
+      expect.objectContaining({
+        filePath: "/demo.ts",
+        line: 2,
+        side: "after",
+        comment: "等待 RPC 时新增的批注"
+      })
     ]);
+  });
+
+  it("Diff 批注列表按文件分组且删除按稳定 id 精确定位，任意顺序不误删他文件批注 (#26)", () => {
+    const patchFor = (filePath: string, content: string) =>
+      [
+        `--- ${filePath}\tbefore`,
+        `+++ ${filePath}\tafter`,
+        "@@ -0,0 +1 @@",
+        `+${content}`,
+        ""
+      ].join("\n");
+
+    useHarnessStore.setState({
+      diffs: [
+        {
+          diffId: "diff-alpha",
+          filePath: "/alpha.md",
+          additions: 1,
+          deletions: 0,
+          patch: patchFor("/alpha.md", "alpha line"),
+          timestamp: new Date().toISOString()
+        },
+        {
+          diffId: "diff-beta",
+          filePath: "/beta.md",
+          additions: 1,
+          deletions: 0,
+          patch: patchFor("/beta.md", "beta line"),
+          timestamp: new Date().toISOString()
+        }
+      ],
+      activeDiffId: "diff-alpha",
+      inlineComments: []
+    });
+
+    const addComment = (filePath: string, comment: string) =>
+      useHarnessStore
+        .getState()
+        .addInlineComment({ filePath, line: 1, side: "after", comment });
+
+    const remainingComments = () =>
+      useHarnessStore
+        .getState()
+        .inlineComments.map(({ filePath, comment }) => `${filePath} — ${comment}`);
+
+    // probe5 顺序：先 beta 后 alpha，查看 alpha 时删除视觉非首条（alpha 组内条目）
+    const betaId = addComment("/beta.md", "KEEP: beta note must survive");
+    const alphaId = addComment("/alpha.md", "DELETE: alpha note should be removed");
+    expect(betaId).not.toBe(alphaId);
+
+    const { unmount } = render(<DiffReviewerPane />);
+    let pane = screen.getByLabelText("Diff Reviewer");
+
+    // 列表按文件分组：当前查看文件置顶并带归属标识，Submit 计数与全局批注一致
+    let groups = Array.from(pane.querySelectorAll("[data-comment-group]"));
+    expect(groups.map((g) => g.getAttribute("data-comment-file"))).toEqual([
+      "/alpha.md",
+      "/beta.md"
+    ]);
+    expect(groups[0]!.getAttribute("data-comment-group-active")).toBe("true");
+    expect(groups[1]!.getAttribute("data-comment-group-active")).toBe("false");
+    expect(groups[0]!.textContent).toContain("当前文件");
+    expect(
+      within(pane).getByRole("button", { name: "Submit 2 Comment(s)" })
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(pane).getByRole("button", {
+        name: "Delete inline comment on /alpha.md:1 (after)"
+      })
+    );
+    expect(remainingComments()).toEqual(["/beta.md — KEEP: beta note must survive"]);
+    expect(
+      within(pane).getByRole("button", { name: "Submit 1 Comment(s)" })
+    ).toBeTruthy();
+
+    // probe1 镜像顺序：重置后先 alpha 后 beta，仍查看 alpha，删除他文件的 beta 批注
+    let alphaId2 = "";
+    let betaId2 = "";
+    act(() => {
+      useHarnessStore.setState({ inlineComments: [], activeDiffId: "diff-alpha" });
+      alphaId2 = addComment("/alpha.md", "KEEP: alpha note must survive");
+      betaId2 = addComment("/beta.md", "DELETE: beta note should be removed");
+    });
+    fireEvent.click(
+      within(pane).getByRole("button", {
+        name: "Delete inline comment on /beta.md:1 (after)"
+      })
+    );
+    expect(remainingComments()).toEqual(["/alpha.md — KEEP: alpha note must survive"]);
+    expect(useHarnessStore.getState().inlineComments[0]!.id).toBe(alphaId2);
+    expect(betaId2).not.toBe(alphaId2);
+
+    // 切换到 beta 文件后分组置顶随之切换；同 target 两条批注按 id 各删各的
+    act(() => {
+      useHarnessStore.getState().openDiff("diff-beta");
+      addComment("/beta.md", "KEEP: beta first note");
+      addComment("/beta.md", "DELETE: second beta note");
+    });
+    groups = Array.from(pane.querySelectorAll("[data-comment-group]"));
+    expect(groups.map((g) => g.getAttribute("data-comment-file"))).toEqual([
+      "/beta.md",
+      "/alpha.md"
+    ]);
+    expect(groups[0]!.getAttribute("data-comment-group-active")).toBe("true");
+    // beta 组两条同 target 批注（aria-label 相同）：点击第二条删除按钮只删第二条
+    fireEvent.click(
+      within(pane).getAllByRole("button", {
+        name: "Delete inline comment on /beta.md:1 (after)"
+      })[1]!
+    );
+    expect(remainingComments()).toEqual([
+      "/alpha.md — KEEP: alpha note must survive",
+      "/beta.md — KEEP: beta first note"
+    ]);
+    fireEvent.click(
+      within(pane).getByRole("button", {
+        name: "Delete inline comment on /beta.md:1 (after)"
+      })
+    );
+    expect(remainingComments()).toEqual(["/alpha.md — KEEP: alpha note must survive"]);
+    unmount();
+
+    // store 级兜底：removeInlineComment 只认稳定 id，未知 id 不影响任何批注
+    useHarnessStore.getState().removeInlineComment("no-such-comment-id");
+    expect(remainingComments()).toEqual(["/alpha.md — KEEP: alpha note must survive"]);
   });
 
   it("DiffReviewerPane 展示真实行号、不强制断词、支持 Enter/Escape 行内批注与 Inline/Split 切换", () => {
@@ -2135,12 +2271,12 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     fireEvent.change(inputEnter, { target: { value: "Verify heading format" } });
     fireEvent.keyDown(inputEnter, { key: "Enter" });
     expect(useHarnessStore.getState().inlineComments).toEqual([
-      {
+      expect.objectContaining({
         filePath: "/autopilot-e2e-note.md",
         line: 1,
         side: "after",
         comment: "Verify heading format"
-      }
+      })
     ]);
 
     // 6. 切换到 /src/demo.ts 并切到 Split 并排视图，分别验证删除行 (oldLine: 11, side: before) 与新增行 (newLine: 11, side: after)
@@ -2168,24 +2304,24 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     fireEvent.keyDown(addInput, { key: "Enter" });
 
     expect(useHarnessStore.getState().inlineComments).toEqual([
-      {
+      expect.objectContaining({
         filePath: "/autopilot-e2e-note.md",
         line: 1,
         side: "after",
         comment: "Verify heading format"
-      },
-      {
+      }),
+      expect.objectContaining({
         filePath: "/src/demo.ts",
         line: 11,
         side: "before",
         comment: "Keep legacy fallback?"
-      },
-      {
+      }),
+      expect.objectContaining({
         filePath: "/src/demo.ts",
         line: 11,
         side: "after",
         comment: "Export newName"
-      }
+      })
     ]);
   });
 
