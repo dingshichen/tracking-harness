@@ -499,6 +499,32 @@ async function submitInterruptAction<K extends PendingInterruptState["kind"]>(
   }
 }
 
+/**
+ * 当会话尚无消息回合时，同步刷新右侧白盒上下文基线快照。
+ * @author ding.shichen
+ */
+async function refreshBaselineContext(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState>) => void
+): Promise<void> {
+  const { client, activeSessionId, messages } = get();
+  if (!client || typeof client.call !== "function" || !activeSessionId || messages.length > 0) {
+    return;
+  }
+  try {
+    const detail = await client.call("session.get", { sessionId: activeSessionId });
+    if (
+      detail?.context &&
+      get().activeSessionId === activeSessionId &&
+      get().messages.length === 0
+    ) {
+      set({ contextSnapshot: detail.context });
+    }
+  } catch {
+    // 忽略离线或测试 mock 环境下的基线刷新异常
+  }
+}
+
 // 工作台偏好持久化：主题、当前会话、视图密度与侧边栏折叠状态，刷新后保持
 const UI_PREFS_KEY = "tracking-harness:ui-prefs";
 const UI_PREF_KEYS = [
@@ -703,6 +729,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       set((s) => ({
         sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item))
       }));
+      await refreshBaselineContext(get, set);
     }
   },
 
@@ -1165,6 +1192,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       client.call("memories.list")
     ]);
     set({ environment: env, workspaceTree: tree, skills, memories });
+    await refreshBaselineContext(get, set);
   },
 
   toggleMcpServer: async (id: string, enabled: boolean) => {
@@ -1172,6 +1200,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     await client.call("mcp.toggle", { id, enabled });
     const settings = await client.call("settings.get");
     set({ settings });
+    await refreshBaselineContext(get, set);
   },
 
   savePreset: async (name: string) => {
@@ -1215,6 +1244,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { client } = get();
     const saved = await client.call("settings.update", patch);
     set({ settings: saved });
+    await refreshBaselineContext(get, set);
   },
 
   upsertProvider: async (provider: ProviderConfig) => {

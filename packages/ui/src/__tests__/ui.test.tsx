@@ -56,10 +56,18 @@ describe("packages/ui Workbench", () => {
       contextSnapshot: {
         usedTokens: 147_200,
         totalTokens: 1_000_000,
-        usedPercent: 15,
+        usedPercent: 14.7,
+        reservedTokens: 150_000,
+        reservedPercent: 15,
+        allocatedTokens: 297_200,
+        allocatedPercent: 29.7,
+        freeTokens: 702_800,
+        freePercent: 70.3,
         categories: [
           { key: "messages", label: "Messages", tokens: 80_000, percent: 8, color: "#C96442" },
-          { key: "autocompact_buffer", label: "Autocompact buffer", tokens: 150_000, percent: 15, color: "#A89F91" }
+          { key: "mcp_tools", label: "MCP tools", tokens: 67_200, percent: 6.7, color: "#5A8F7B" },
+          { key: "autocompact_buffer", label: "Autocompact buffer", tokens: 150_000, percent: 15, color: "#A89F91" },
+          { key: "free_space", label: "Free space", tokens: 702_800, percent: 70.3, color: "#E4E1D8" }
         ],
         mcpToolsList: [{ id: "m1", name: "resolve-library-id", tokens: 400 }],
         memoryFilesList: [{ id: "mem1", name: "AGENTS.md", tokens: 600 }],
@@ -72,9 +80,10 @@ describe("packages/ui Workbench", () => {
 
     // 验证三栏工作台及 desktop-design.md 中的元素
     expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
-    expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
-    expect(screen.getByText("15% used")).toBeTruthy();
-    expect(screen.getByText("Autocompact buffer")).toBeTruthy();
+    const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
+    expect(rightInspector).toBeTruthy();
+    expect(screen.getByTestId("context-allocated-summary").textContent).toBe("29.7% allocated");
+    expect(within(rightInspector).getByText("Autocompact buffer")).toBeTruthy();
     expect(screen.getByText("git:main")).toBeTruthy();
 
     // isDesktop 为 true 时显示桌面端原生窗口控件
@@ -1946,6 +1955,109 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     await waitFor(() => {
       expect(screen.getByText("opened-sync.md")).toBeTruthy();
     });
+  });
+
+  it("renders consistent allocated/active context budget metrics, ring gauge tooltip, and empty asset inventory feedback", () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      rightInspectorOpen: true,
+      sessions: [
+        {
+          id: "sess-ctx-consistency",
+          title: "Context Consistency",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-ctx-consistency",
+      environment: {
+        hostLabel: "This computer",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: ["/repo"],
+        activeRoot: "/repo/tracking_harness",
+        gitBranch: "main",
+        gitDirtyCount: 0,
+        vncAvailable: false
+      },
+      contextSnapshot: {
+        usedTokens: 405,
+        totalTokens: 1_000_000,
+        usedPercent: 0.04,
+        reservedTokens: 150_000,
+        reservedPercent: 15,
+        allocatedTokens: 150_405,
+        allocatedPercent: 15,
+        freeTokens: 849_595,
+        freePercent: 85,
+        categories: [
+          { key: "messages", label: "Messages", tokens: 142, percent: 0.01, color: "#C96442" },
+          { key: "mcp_tools", label: "MCP tools", tokens: 0, percent: 0, color: "#5A8F7B" },
+          { key: "system_tools", label: "System tools", tokens: 60, percent: 0.01, color: "#4F7CAC" },
+          { key: "system_prompt", label: "System prompt", tokens: 203, percent: 0.02, color: "#8E7CC3" },
+          { key: "skills", label: "Skills", tokens: 0, percent: 0, color: "#D19A45" },
+          { key: "memory_files", label: "Memory files", tokens: 0, percent: 0, color: "#7C8B99" },
+          { key: "autocompact_buffer", label: "Autocompact buffer", tokens: 150_000, percent: 15, color: "#A89F91" },
+          { key: "free_space", label: "Free space", tokens: 849_595, percent: 85, color: "#E4E1D8" }
+        ],
+        mcpToolsList: [],
+        memoryFilesList: [],
+        skillsList: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 顶部汇总、子摘要、堆叠进度条与 Composer 环形指示器口径一致
+    expect(screen.getByTestId("context-allocated-summary").textContent).toBe("15% allocated");
+    expect(screen.getByTestId("context-sub-summary").textContent).toContain("Active 405 (<0.1%)");
+    expect(screen.getByTestId("context-sub-summary").textContent).toContain("Buffer 150k (15%)");
+
+    const messagesRow = document.querySelector('[data-context-row="messages"]');
+    expect(messagesRow?.textContent).toContain("<0.1%");
+    const freeRow = document.querySelector('[data-context-row="free_space"]');
+    expect(freeRow?.textContent).toContain("85%");
+
+    const bufferSeg = document.querySelector('[data-context-segment="autocompact_buffer"]') as HTMLElement | null;
+    expect(bufferSeg).toBeTruthy();
+    expect(bufferSeg?.style.backgroundImage).toContain("repeating-linear-gradient");
+
+    const ringGauge = screen.getByTestId("context-ring-gauge");
+    expect(ringGauge.getAttribute("data-allocated-percent")).toBe("15");
+    expect(ringGauge.getAttribute("aria-label")).toContain("15% allocated");
+    expect(ringGauge.getAttribute("aria-label")).toContain("Active 405 (<0.1%)");
+
+    // 2. 空资产清单按钮带 aria-expanded，点击后展示清晰的空态指引
+    const mcpBtn = screen.getByRole("button", { name: /MCP tools/i });
+    const memBtn = screen.getByRole("button", { name: /Memory files/i });
+    const skillsBtn = screen.getByRole("button", { name: /Skills/i });
+
+    expect(mcpBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(memBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(skillsBtn.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(mcpBtn);
+    fireEvent.click(memBtn);
+    fireEvent.click(skillsBtn);
+
+    expect(mcpBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(memBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(skillsBtn.getAttribute("aria-expanded")).toBe("true");
+
+    expect(screen.getByText(/No active MCP tools/i)).toBeTruthy();
+    const memoryPanel = document.getElementById("context-assets-memory")!;
+    const skillsPanel = document.getElementById("context-assets-skills")!;
+    expect(within(memoryPanel).getByText(/No memory files loaded/i)).toBeTruthy();
+    expect(within(memoryPanel).getByText("AGENTS.md")).toBeTruthy();
+    expect(within(skillsPanel).getByText(/No skills loaded/i)).toBeTruthy();
+    expect(within(skillsPanel).getByText(".tracking-harness/skills/")).toBeTruthy();
   });
 });
 

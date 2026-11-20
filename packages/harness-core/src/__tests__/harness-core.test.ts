@@ -29,7 +29,7 @@ import type {
   WorkspaceTreeNode,
   WriteFileResult
 } from "@tracking-harness/protocol";
-import { HarnessEngine } from "../index.js";
+import { buildContextSnapshot, HarnessEngine } from "../index.js";
 
 async function enableMockProviderAndModel(engine: HarnessEngine) {
   await engine.updateSettings({
@@ -623,5 +623,59 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     const del2 = await engine.deleteSession(s2.id);
     expect(del2.deleted).toBe(true);
     expect(await driver.persistence.events.readAfter(s2.id, 0)).toEqual([]);
+  });
+
+  it("computes consistent context allocation metrics and provides baseline snapshot for empty sessions", async () => {
+    const snap = buildContextSnapshot(142, {
+      totalTokens: 1_000_000,
+      autocompactBufferRatio: 0.15,
+      systemPromptText: "System prompt baseline text",
+      mcpAssets: [],
+      skills: [],
+      memoryFiles: [],
+      systemToolDefsText: "ls read_file write_file"
+    });
+
+    expect(snap.usedTokens).toBeGreaterThan(142);
+    expect(snap.usedPercent).toBeGreaterThan(0);
+    expect(snap.reservedTokens).toBe(150_000);
+    expect(snap.reservedPercent).toBe(15);
+    expect(snap.allocatedTokens).toBe(snap.usedTokens + 150_000);
+    expect(snap.freeTokens).toBe(1_000_000 - snap.allocatedTokens!);
+    expect(Number((snap.allocatedPercent! + snap.freePercent!).toFixed(1))).toBe(100);
+
+    const driver = createInMemoryDriver();
+    driver.env.listMemoryFiles = async () => [
+      { path: "/memories/AGENTS.md", title: "Project AGENTS.md", tokensEstimate: 120 }
+    ];
+    driver.env.listSkills = async () => [
+      {
+        id: "qa-skill",
+        name: "qa-skill",
+        description: "QA skill",
+        path: "/skills/qa-skill/SKILL.md",
+        enabled: true,
+        tokensEstimate: 80
+      }
+    ];
+    const engine = new HarnessEngine({ driver });
+    await engine.updateSettings({ systemInstructions: "Always verify context budget." });
+
+    const emptySession = await engine.createSession({ title: "Fresh Session" });
+    const detail = await engine.getSessionDetail(emptySession.id);
+
+    expect(detail.context).toBeDefined();
+    expect(detail.context?.categories).toHaveLength(8);
+    expect(detail.context?.totalTokens).toBe(1_000_000);
+    expect(detail.context?.usedTokens).toBeGreaterThan(200);
+    expect(detail.context?.allocatedTokens).toBe(detail.context!.usedTokens + 150_000);
+    expect(detail.context?.memoryFilesList).toHaveLength(1);
+    expect(detail.context?.skillsList).toHaveLength(1);
+    expect(
+      detail.context?.categories.find((c) => c.key === "autocompact_buffer")?.percent
+    ).toBe(15);
+    expect(detail.context?.categories.find((c) => c.key === "free_space")?.percent).toBe(
+      detail.context?.freePercent
+    );
   });
 });
