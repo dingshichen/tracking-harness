@@ -204,7 +204,34 @@ async function main() {
       await page.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
       await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('[data-testid="context-breakdown-table"]').waitFor({ state: "visible", timeout: 10_000 });
       await page.waitForTimeout(800);
+
+      // 空会话首屏即展示 8 行白盒上下文明细，且空资产清单展开有明确反馈与 aria-expanded
+      const initialRowCount = await page.locator('[data-testid="context-breakdown-table"] [data-context-row]').count();
+      if (initialRowCount !== 8) {
+        throw new Error(`空会话首屏 Context 明细表行数应为 8，实际为 ${initialRowCount}`);
+      }
+      const rightSidebar = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+      for (const [label, expectedText] of [
+        ["Memory files", "AGENTS.md"],
+        ["Skills", ".tracking-harness/skills/"]
+      ]) {
+        const btn = rightSidebar.locator(`button:has-text("${label}")`);
+        if ((await btn.getAttribute("aria-expanded")) !== "false") {
+          throw new Error(`${label} 按钮初始 aria-expanded 应为 false`);
+        }
+        await btn.click();
+        if ((await btn.getAttribute("aria-expanded")) !== "true") {
+          throw new Error(`${label} 按钮点击后 aria-expanded 应为 true`);
+        }
+        const badgeCount = (await btn.locator("span").last().textContent())?.trim();
+        if (badgeCount === "0") {
+          await rightSidebar.getByText(expectedText, { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+        }
+        await btn.click();
+      }
+
       const telemetry = await collectDomTelemetry(page);
       if (!telemetry.faviconHref) {
         throw new Error('Web 首页缺少有效的 <link rel="icon"> favicon 配置');
@@ -294,6 +321,40 @@ async function main() {
       }
       if (!composerAndMarkdown.hasBoldMockAgent || composerAndMarkdown.hasRawAsterisks) {
         throw new Error(`Assistant 回复未正确渲染 Markdown 粗体: ${JSON.stringify(composerAndMarkdown)}`);
+      }
+
+      const contextConsistency = await page.evaluate(() => {
+        const allocText =
+          document.querySelector('[data-testid="context-allocated-summary"]')?.textContent?.trim() ?? "";
+        const subText =
+          document.querySelector('[data-testid="context-sub-summary"]')?.textContent?.trim() ?? "";
+        const msgRowPctText =
+          document
+            .querySelector('[data-context-row="messages"] > span:last-child')
+            ?.textContent?.trim() ?? "";
+        const freeRowText =
+          document.querySelector('[data-context-row="free_space"]')?.textContent?.trim() ?? "";
+        const bufferSeg = document.querySelector('[data-context-segment="autocompact_buffer"]');
+        const ring = document.querySelector('[data-testid="context-ring-gauge"]');
+        return {
+          allocText,
+          subText,
+          msgRowPctText,
+          freeRowText,
+          hasBufferSeg: Boolean(bufferSeg),
+          ringAllocPct: ring?.getAttribute("data-allocated-percent") ?? "",
+          ringLabel: ring?.getAttribute("aria-label") ?? ""
+        };
+      });
+      if (
+        !contextConsistency.allocText.includes("allocated") ||
+        !contextConsistency.subText.includes("Active") ||
+        !contextConsistency.subText.includes("Buffer") ||
+        contextConsistency.msgRowPctText === "0%" ||
+        !contextConsistency.hasBufferSeg ||
+        !contextConsistency.ringLabel.includes(`${contextConsistency.ringAllocPct}% allocated`)
+      ) {
+        throw new Error(`上下文监控口径或环形图不一致: ${JSON.stringify(contextConsistency)}`);
       }
 
       await page.locator('button[aria-label="Add context"]').click();

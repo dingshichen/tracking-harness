@@ -20,6 +20,7 @@ import {
   normalizeHarnessSettings,
   resolveEffectiveModelConfig,
   type AttachmentRef,
+  type ContextSnapshot,
   type DiscoveredModel,
   type EnvironmentInfo,
   type HarnessEvent,
@@ -51,7 +52,10 @@ import {
   createClarifyingCardMiddleware,
   type ClarificationInterruptPayload
 } from "../middleware/clarifying-cards.js";
-import { createContextTelemetryMiddleware } from "../middleware/context-telemetry.js";
+import {
+  buildContextSnapshot,
+  createContextTelemetryMiddleware
+} from "../middleware/context-telemetry.js";
 import { createDiffTrackerMiddleware } from "../middleware/diff-tracker.js";
 import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steering.js";
 import {
@@ -80,6 +84,9 @@ const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant operat
 - If a task has genuinely ambiguous requirements or irreversible side effects, call \`request_clarification\` to present structured choices before proceeding.
 - When producing rich visual reports, charts, HTML/React prototypes, or diagrams, publish them with \`emit_artifact\`.
 - If browser automation encounters a CAPTCHA, MFA, or login wall, invoke \`browser_request_takeover\` so the user can take over via remote desktop.`;
+
+const DEFAULT_SYSTEM_TOOL_DEFS_TEXT =
+  "ls read_file write_file edit_file delete glob grep execute write_todos task request_clarification browser_navigate browser_click browser_type browser_snapshot browser_request_takeover emit_artifact";
 
 export class HarnessEngine {
   private readonly driver: IHarnessDriver;
@@ -334,7 +341,11 @@ export class HarnessEngine {
     }
     const events = await this.driver.persistence.events.readAfter(sessionId, afterSeq);
     const environment = await this.driver.env.getEnvironmentInfo(session.workspaceRoot);
-    return reconstructSessionDetail(session, events, environment);
+    const detail = reconstructSessionDetail(session, events, environment);
+    if (!detail.context && afterSeq === 0) {
+      detail.context = await this.buildBaselineContextSnapshot(session);
+    }
+    return detail;
   }
 
   async updateSessionMode(input: {
@@ -894,10 +905,7 @@ export class HarnessEngine {
       (this.driver.persistence.checkpointer as BaseCheckpointSaver | undefined) ??
       this.fallbackCheckpointer;
 
-    const systemPrompt = [
-      DEFAULT_SYSTEM_PROMPT,
-      settings.systemInstructions ? `\n\n[User Custom Instructions]\n${settings.systemInstructions}` : ""
-    ].join("");
+    const systemPrompt = this.buildSystemPrompt(settings);
 
     const permissions: FilesystemPermission[] =
       session.permissionMode === "plan"
@@ -946,8 +954,7 @@ export class HarnessEngine {
         mcpAssets: mcpToolset.assets,
         skills,
         memoryFiles,
-        systemToolDefsText:
-          "ls read_file write_file edit_file delete glob grep execute write_todos task request_clarification browser_navigate browser_click browser_type browser_snapshot browser_request_takeover emit_artifact",
+        systemToolDefsText: DEFAULT_SYSTEM_TOOL_DEFS_TEXT,
         emit: emitForRun
       })
     ];
@@ -984,6 +991,36 @@ export class HarnessEngine {
       agent: agent as unknown as DeepAgent,
       cleanupMcp: mcpToolset.close
     };
+  }
+
+  private buildSystemPrompt(settings: HarnessSettings): string {
+    return [
+      DEFAULT_SYSTEM_PROMPT,
+      settings.systemInstructions ? `\n\n[User Custom Instructions]\n${settings.systemInstructions}` : ""
+    ].join("");
+  }
+
+  /**
+   * 为尚未产生消息回合的空会话生成初始白盒上下文预算快照。
+   * @author ding.shichen
+   */
+  private async buildBaselineContextSnapshot(session: SessionSummary): Promise<ContextSnapshot> {
+    const settings = await this.getSettings();
+    const resolvedModel = resolveEffectiveModelConfig(settings, session.modelId || undefined);
+    const [skills, memoryFiles] = await Promise.all([
+      this.driver.env.listSkills(session.workspaceRoot),
+      this.driver.env.listMemoryFiles(session.workspaceRoot)
+    ]);
+
+    return buildContextSnapshot(0, {
+      totalTokens: resolvedModel?.contextWindowTokens ?? 1_000_000,
+      autocompactBufferRatio: settings.autocompactBufferRatio,
+      systemPromptText: this.buildSystemPrompt(settings),
+      mcpAssets: [],
+      skills,
+      memoryFiles,
+      systemToolDefsText: DEFAULT_SYSTEM_TOOL_DEFS_TEXT
+    });
   }
 
   private resolveModelConfig(

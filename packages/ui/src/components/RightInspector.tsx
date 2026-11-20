@@ -10,15 +10,74 @@ import {
   Terminal,
   X
 } from "lucide-react";
+import type { ContextAssetItem } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  deriveContextMetrics,
+  formatCompactTokens,
+  formatContextPercent
+} from "../utils/context-metrics.js";
 import { useOptionalContextMenu } from "./ContextMenu.js";
 
-function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
-  return String(tokens);
+interface CollapsibleAssetListProps {
+  id: string;
+  label: string;
+  items: ContextAssetItem[];
+  expanded: boolean;
+  onToggle: () => void;
+  emptyHint: React.ReactNode;
 }
+
+const CollapsibleAssetList: React.FC<CollapsibleAssetListProps> = ({
+  id,
+  label,
+  items,
+  expanded,
+  onToggle,
+  emptyHint
+}) => (
+  <div>
+    <button
+      type="button"
+      aria-expanded={expanded}
+      aria-controls={id}
+      onClick={onToggle}
+      className="flex w-full items-center justify-between rounded px-1 py-1 hover:bg-[var(--bg-hover)]"
+    >
+      <span className="flex items-center gap-1" style={{ color: "var(--text-secondary)" }}>
+        <ChevronRight
+          className={`h-3 w-3 transition-transform ${expanded ? "rotate-90" : ""}`}
+        />
+        <span>{label}</span>
+      </span>
+      <span
+        className="font-code rounded px-1.5 py-0.5 text-[10px]"
+        style={{ backgroundColor: "var(--bg-hover)", color: "var(--text-primary)" }}
+      >
+        {items.length}
+      </span>
+    </button>
+    {expanded && (
+      <div
+        id={id}
+        className="space-y-1 py-1 pl-4 text-[11px] leading-relaxed"
+        style={{ color: "var(--text-muted)" }}
+      >
+        {items.length === 0 ? (
+          <div>{emptyHint}</div>
+        ) : (
+          items.map((item) => (
+            <div key={item.id} className="flex justify-between gap-2" title={item.source}>
+              <span className="truncate">{item.name}</span>
+              <span className="font-code shrink-0">{formatCompactTokens(item.tokens)}</span>
+            </div>
+          ))
+        )}
+      </div>
+    )}
+  </div>
+);
 
 export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
   platformBridge
@@ -54,9 +113,27 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
     .join(" · ");
 
   const categories = contextSnapshot?.categories ?? [];
-  const totalTokens = contextSnapshot?.totalTokens ?? 1_000_000;
-  const usedTokens = contextSnapshot?.usedTokens ?? 0;
-  const usedPercent = contextSnapshot?.usedPercent ?? 0;
+  const metrics = deriveContextMetrics(contextSnapshot);
+  const activeCategories = categories.filter(
+    (c) => c.key !== "free_space" && c.key !== "autocompact_buffer" && c.tokens > 0
+  );
+  const bufferCategory = categories.find(
+    (c) => c.key === "autocompact_buffer" && c.tokens > 0
+  );
+  const allocatedWidthPct =
+    metrics.totalTokens > 0
+      ? Math.min(
+          100,
+          Math.max(
+            metrics.allocatedTokens > 0 ? 1 : 0,
+            (metrics.allocatedTokens / metrics.totalTokens) * 100
+          )
+        )
+      : 0;
+  const activeShareInAllocated =
+    metrics.allocatedTokens > 0
+      ? Math.min(100, (metrics.usedTokens / metrics.allocatedTokens) * 100)
+      : 0;
 
   return (
     <aside
@@ -250,153 +327,177 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
         </section>
 
         {/* 3. Whitebox Context Window Monitor */}
-        <section>
-          <div className="mb-2 flex items-baseline justify-between">
+        <section aria-label="Context Budget Monitor">
+          <div className="mb-1 flex items-baseline justify-between gap-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
               Context
             </h3>
             <div className="font-code text-[11px]" style={{ color: "var(--text-secondary)" }}>
-              <span className="font-semibold" style={{ color: "var(--text-primary)" }}>
-                {usedPercent}% used
+              <span
+                data-testid="context-allocated-summary"
+                className="font-semibold"
+                style={{ color: "var(--text-primary)" }}
+              >
+                {formatContextPercent(metrics.allocatedPercent, metrics.allocatedTokens)} allocated
               </span>{" "}
-              · {formatCompactTokens(usedTokens)} / {formatCompactTokens(totalTokens)}
+              · {formatCompactTokens(metrics.allocatedTokens)} / {formatCompactTokens(metrics.totalTokens)}
             </div>
           </div>
 
-          {/* Multi-color horizontal stacked progress bar */}
+          <div
+            data-testid="context-sub-summary"
+            className="font-code mb-2 flex items-center justify-between text-[10.5px]"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <span>
+              Active {formatCompactTokens(metrics.usedTokens)} (
+              {formatContextPercent(metrics.usedPercent, metrics.usedTokens)})
+            </span>
+            <span>
+              Buffer {formatCompactTokens(metrics.reservedTokens)} (
+              {formatContextPercent(metrics.reservedPercent, metrics.reservedTokens)})
+            </span>
+          </div>
+
+          {/* Multi-color horizontal stacked progress bar (solid active + hatched reserved buffer) */}
           <div
             className="mb-3 flex h-2 w-full overflow-hidden rounded-full"
             style={{ backgroundColor: "var(--bg-hover)" }}
           >
-            {categories
-              .filter((c) => c.key !== "free_space" && c.percent > 0)
-              .map((cat) => (
-                <div
-                  key={cat.key}
-                  title={`${cat.label}: ${formatCompactTokens(cat.tokens)} (${cat.percent}%)`}
-                  style={{
-                    width: `${Math.max(0.8, cat.percent)}%`,
-                    backgroundColor: cat.color
-                  }}
-                />
-              ))}
-          </div>
-
-          {/* 4-column structured breakdown table */}
-          <div className="space-y-1.5">
-            {categories.map((cat) => (
+            {allocatedWidthPct > 0 && (
               <div
-                key={cat.key}
-                title={cat.detail}
-                className="grid grid-cols-[12px_1fr_auto_auto] items-center gap-2 text-[12px]"
+                data-context-bar="allocated"
+                className="flex h-full overflow-hidden"
+                style={{ width: `${allocatedWidthPct}%` }}
               >
-                <span
-                  className="inline-block h-2 w-2 rounded-full"
-                  style={{ backgroundColor: cat.color }}
-                />
-                <span
-                  className={
-                    cat.detail
-                      ? "truncate underline decoration-dotted decoration-[var(--border-strong)] underline-offset-2"
-                      : "truncate"
-                  }
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  {cat.label}
-                </span>
-                <span className="font-code text-right text-[11px]" style={{ color: "var(--text-primary)" }}>
-                  {formatCompactTokens(cat.tokens)}
-                </span>
-                <span className="font-code w-10 text-right text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  {cat.percent}%
-                </span>
-              </div>
-            ))}
-          </div>
-
-          {/* Collapsible Asset Inventories */}
-          <div className="mt-3 space-y-1 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
-            <button
-              type="button"
-              onClick={() => setMcpExpanded((v) => !v)}
-              className="flex w-full items-center justify-between rounded px-1 py-1 hover:bg-[var(--bg-hover)]"
-            >
-              <span className="flex items-center gap-1" style={{ color: "var(--text-secondary)" }}>
-                <ChevronRight
-                  className={`h-3 w-3 transition-transform ${mcpExpanded ? "rotate-90" : ""}`}
-                />
-                <span>MCP tools</span>
-              </span>
-              <span className="font-code rounded px-1.5 py-0.5 text-[10px]" style={{ backgroundColor: "var(--bg-hover)", color: "var(--text-primary)" }}>
-                {contextSnapshot?.mcpToolsList.length ?? 0}
-              </span>
-            </button>
-            {mcpExpanded && (
-              <div className="space-y-1 pl-4 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                {(contextSnapshot?.mcpToolsList ?? []).length === 0 ? (
-                  <div>No active MCP tools</div>
-                ) : (
-                  contextSnapshot!.mcpToolsList.map((t) => (
-                    <div key={t.id} className="flex justify-between gap-2">
-                      <span className="truncate">{t.name}</span>
-                      <span className="font-code">{t.tokens}</span>
-                    </div>
-                  ))
+                {activeCategories.length > 0 && (
+                  <div
+                    className="flex h-full shrink-0 overflow-hidden"
+                    style={{
+                      width: `${activeShareInAllocated}%`,
+                      minWidth: "4px",
+                      maxWidth: "100%"
+                    }}
+                  >
+                    {activeCategories.map((cat) => (
+                      <div
+                        key={cat.key}
+                        data-context-segment={cat.key}
+                        title={`${cat.label}: ${formatCompactTokens(cat.tokens)} (${formatContextPercent(cat.percent, cat.tokens)})`}
+                        style={{
+                          flexGrow: cat.tokens,
+                          minWidth: "1px",
+                          backgroundColor: cat.color
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+                {bufferCategory && (
+                  <div
+                    key={bufferCategory.key}
+                    data-context-segment="autocompact_buffer"
+                    title={`Autocompact buffer (reserved): ${formatCompactTokens(bufferCategory.tokens)} (${formatContextPercent(bufferCategory.percent, bufferCategory.tokens)})`}
+                    className="h-full min-w-0 flex-1"
+                    style={{
+                      backgroundColor: "rgba(168, 159, 145, 0.22)",
+                      backgroundImage:
+                        "repeating-linear-gradient(-45deg, rgba(168, 159, 145, 0.58) 0 3px, rgba(168, 159, 145, 0.14) 3px 6px)",
+                      borderLeft:
+                        activeCategories.length > 0
+                          ? "1px dashed rgba(168, 159, 145, 0.85)"
+                          : undefined
+                    }}
+                  />
                 )}
               </div>
             )}
+          </div>
 
-            <button
-              type="button"
-              onClick={() => setMemoryExpanded((v) => !v)}
-              className="flex w-full items-center justify-between rounded px-1 py-1 hover:bg-[var(--bg-hover)]"
-            >
-              <span className="flex items-center gap-1" style={{ color: "var(--text-secondary)" }}>
-                <ChevronRight
-                  className={`h-3 w-3 transition-transform ${memoryExpanded ? "rotate-90" : ""}`}
-                />
-                <span>Memory files</span>
-              </span>
-              <span className="font-code rounded px-1.5 py-0.5 text-[10px]" style={{ backgroundColor: "var(--bg-hover)", color: "var(--text-primary)" }}>
-                {contextSnapshot?.memoryFilesList.length ?? 0}
-              </span>
-            </button>
-            {memoryExpanded && (
-              <div className="space-y-1 pl-4 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                {(contextSnapshot?.memoryFilesList ?? []).map((m) => (
-                  <div key={m.id} className="flex justify-between gap-2">
-                    <span className="truncate">{m.name}</span>
-                    <span className="font-code">{m.tokens}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+          {/* 4-column structured breakdown table */}
+          {categories.length === 0 ? (
+            <div className="py-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+              Waiting for session context snapshot...
+            </div>
+          ) : (
+            <div className="space-y-1.5" data-testid="context-breakdown-table">
+              {categories.map((cat) => (
+                <div
+                  key={cat.key}
+                  data-context-row={cat.key}
+                  title={cat.detail}
+                  className="grid grid-cols-[12px_1fr_auto_auto] items-center gap-2 text-[12px]"
+                >
+                  <span
+                    className="inline-block h-2 w-2 rounded-full"
+                    style={
+                      cat.key === "autocompact_buffer"
+                        ? {
+                            backgroundColor: "rgba(168, 159, 145, 0.28)",
+                            backgroundImage:
+                              "repeating-linear-gradient(-45deg, rgba(168, 159, 145, 0.75) 0 2px, transparent 2px 4px)",
+                            border: "1px solid rgba(168, 159, 145, 0.7)"
+                          }
+                        : { backgroundColor: cat.color }
+                    }
+                  />
+                  <span
+                    className={
+                      cat.detail
+                        ? "truncate underline decoration-dotted decoration-[var(--border-strong)] underline-offset-2"
+                        : "truncate"
+                    }
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {cat.label}
+                  </span>
+                  <span className="font-code text-right text-[11px]" style={{ color: "var(--text-primary)" }}>
+                    {formatCompactTokens(cat.tokens)}
+                  </span>
+                  <span className="font-code w-12 text-right text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    {formatContextPercent(cat.percent, cat.tokens)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
 
-            <button
-              type="button"
-              onClick={() => setSkillsExpanded((v) => !v)}
-              className="flex w-full items-center justify-between rounded px-1 py-1 hover:bg-[var(--bg-hover)]"
-            >
-              <span className="flex items-center gap-1" style={{ color: "var(--text-secondary)" }}>
-                <ChevronRight
-                  className={`h-3 w-3 transition-transform ${skillsExpanded ? "rotate-90" : ""}`}
-                />
-                <span>Skills</span>
-              </span>
-              <span className="font-code rounded px-1.5 py-0.5 text-[10px]" style={{ backgroundColor: "var(--bg-hover)", color: "var(--text-primary)" }}>
-                {contextSnapshot?.skillsList.length ?? 0}
-              </span>
-            </button>
-            {skillsExpanded && (
-              <div className="space-y-1 pl-4 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                {(contextSnapshot?.skillsList ?? []).map((sk) => (
-                  <div key={sk.id} className="flex justify-between gap-2">
-                    <span className="truncate">{sk.name}</span>
-                    <span className="font-code">{sk.tokens}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+          {/* Collapsible Asset Inventories */}
+          <div className="mt-3 space-y-1 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+            <CollapsibleAssetList
+              id="context-assets-mcp"
+              label="MCP tools"
+              items={contextSnapshot?.mcpToolsList ?? []}
+              expanded={mcpExpanded}
+              onToggle={() => setMcpExpanded((v) => !v)}
+              emptyHint={<>No active MCP tools. Enable connectors in Settings or +.</>}
+            />
+            <CollapsibleAssetList
+              id="context-assets-memory"
+              label="Memory files"
+              items={contextSnapshot?.memoryFilesList ?? []}
+              expanded={memoryExpanded}
+              onToggle={() => setMemoryExpanded((v) => !v)}
+              emptyHint={
+                <>
+                  No memory files loaded. Add <code className="font-code">AGENTS.md</code> or{" "}
+                  <code className="font-code">.tracking-harness/MEMORY.md</code> in workspace.
+                </>
+              }
+            />
+            <CollapsibleAssetList
+              id="context-assets-skills"
+              label="Skills"
+              items={contextSnapshot?.skillsList ?? []}
+              expanded={skillsExpanded}
+              onToggle={() => setSkillsExpanded((v) => !v)}
+              emptyHint={
+                <>
+                  No skills loaded. Place <code className="font-code">SKILL.md</code> folders under{" "}
+                  <code className="font-code">.tracking-harness/skills/</code>.
+                </>
+              }
+            />
           </div>
         </section>
 
