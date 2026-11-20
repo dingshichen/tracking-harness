@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   MessagePrimitive,
   ThreadPrimitive,
@@ -7,6 +7,7 @@ import {
 } from "@assistant-ui/react";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -16,8 +17,9 @@ import {
   MonitorPlay,
   Sparkles
 } from "lucide-react";
+import type { ClarifyingQuestion } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 
@@ -399,67 +401,309 @@ export const LiveTodoStrip: React.FC = () => {
   );
 };
 
-export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }> = ({
-  platformBridge
-}) => {
-  const {
-    pendingInterrupt,
-    submitClarification,
-    submitApproval,
-    submitTakeover
-  } = useHarnessStore();
+function isQuestionAnswered(
+  q: ClarifyingQuestion,
+  answers: Record<string, string | string[]>,
+  freeText: Record<string, string>
+): boolean {
+  const custom = q.allowFreeText ? (freeText[q.id] ?? "").trim() : "";
+  if (custom.length > 0) return true;
+  const val = answers[q.id];
+  if (q.multiSelect) {
+    return Array.isArray(val) && val.length > 0;
+  }
+  return typeof val === "string" && val.trim().length > 0;
+}
+
+function isClarificationValid(
+  questions: ClarifyingQuestion[],
+  answers: Record<string, string | string[]>,
+  freeText: Record<string, string>
+): boolean {
+  return questions.length > 0 && questions.every((q) => isQuestionAnswered(q, answers, freeText));
+}
+
+function buildClarificationPayload(
+  questions: ClarifyingQuestion[],
+  answers: Record<string, string | string[]>,
+  freeText: Record<string, string>
+): Record<string, string | string[]> {
+  const merged: Record<string, string | string[]> = {};
+  for (const q of questions) {
+    const custom = q.allowFreeText ? (freeText[q.id] ?? "").trim() : "";
+    if (q.multiSelect) {
+      const selected = Array.isArray(answers[q.id]) ? (answers[q.id] as string[]) : [];
+      const combined = custom ? [...selected, custom] : [...selected];
+      if (combined.length > 0) {
+        merged[q.id] = combined;
+      }
+    } else if (custom) {
+      merged[q.id] = custom;
+    } else {
+      const selected = answers[q.id];
+      if (typeof selected === "string" && selected.trim().length > 0) {
+        merged[q.id] = selected;
+      }
+    }
+  }
+  return merged;
+}
+
+function useInterruptSubmit(
+  interruptId: string,
+  storeSubmitting: boolean,
+  storeError: string | null
+) {
+  const [submittingAction, setSubmittingAction] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+  const currentIdRef = useRef(interruptId);
+
+  useEffect(() => {
+    currentIdRef.current = interruptId;
+    return () => {
+      currentIdRef.current = "";
+    };
+  }, [interruptId]);
+
+  const runAction = async (actionKey: string, task: () => Promise<void>) => {
+    if (submittingRef.current || storeSubmitting) return;
+    submittingRef.current = true;
+    setSubmittingAction(actionKey);
+    setLocalError(null);
+    try {
+      await task();
+    } catch (err) {
+      if (currentIdRef.current === interruptId) {
+        setLocalError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (currentIdRef.current === interruptId) {
+        submittingRef.current = false;
+        setSubmittingAction(null);
+      }
+    }
+  };
+
+  return {
+    isSubmitting: storeSubmitting || submittingAction !== null,
+    submittingAction,
+    displayError: localError ?? storeError,
+    runAction
+  };
+}
+
+const InterruptErrorAlert: React.FC<{ message: string | null }> = ({ message }) => {
+  if (!message) return null;
+  return (
+    <div
+      role="alert"
+      className="mt-3 break-words rounded-lg px-2.5 py-1.5 text-[11px]"
+      style={{
+        backgroundColor: "var(--diff-del-bg)",
+        color: "var(--diff-del-fg)"
+      }}
+    >
+      {message}
+    </div>
+  );
+};
+
+const InterruptActionButton: React.FC<{
+  variant: "primary" | "secondary";
+  disabled?: boolean;
+  loading?: boolean;
+  muted?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}> = ({ variant, disabled = false, loading = false, muted = false, onClick, children }) => {
+  const baseStyle: React.CSSProperties =
+    variant === "primary"
+      ? muted
+        ? {
+            backgroundColor: "var(--bg-hover)",
+            color: "var(--text-muted)",
+            border: "1px solid var(--border-subtle)"
+          }
+        : {
+            backgroundColor: "var(--accent)",
+            color: "#ffffff"
+          }
+      : {
+          backgroundColor: "var(--bg-hover)",
+          color: "var(--text-primary)"
+        };
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-busy={loading || undefined}
+      onClick={onClick}
+      className={`inline-flex items-center gap-1.5 rounded-xl text-xs ${
+        variant === "primary" ? "px-3.5 py-1.5 font-medium" : "px-3 py-1.5"
+      } ${
+        loading
+          ? "cursor-wait opacity-75"
+          : disabled
+            ? "cursor-not-allowed opacity-65"
+            : "cursor-pointer hover:opacity-90"
+      }`}
+      style={baseStyle}
+    >
+      {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+      <span>{children}</span>
+    </button>
+  );
+};
+
+const ClarificationOptionIndicator: React.FC<{
+  multiSelect: boolean;
+  selected: boolean;
+}> = ({ multiSelect, selected }) => (
+  <span
+    aria-hidden="true"
+    className={`flex h-4 w-4 shrink-0 items-center justify-center ${
+      multiSelect ? "rounded-[5px]" : "rounded-full"
+    }`}
+    style={{
+      backgroundColor: selected ? "var(--accent)" : "transparent",
+      border: selected ? "1.5px solid var(--accent)" : "1.5px solid var(--border-strong)"
+    }}
+  >
+    {selected &&
+      (multiSelect ? (
+        <Check className="h-3 w-3 text-white" strokeWidth={2.5} />
+      ) : (
+        <span className="h-1.5 w-1.5 rounded-full bg-white" />
+      ))}
+  </span>
+);
+
+const ClarificationCard: React.FC<{
+  interrupt: Extract<PendingInterruptState, { kind: "clarification" }>;
+  storeSubmitting: boolean;
+  storeError: string | null;
+  onSubmit: (answers: Record<string, string | string[]>) => Promise<void>;
+}> = ({ interrupt, storeSubmitting, storeError, onSubmit }) => {
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [freeText, setFreeText] = useState<Record<string, string>>({});
+  const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
+    interrupt.interruptId,
+    storeSubmitting,
+    storeError
+  );
 
-  if (!pendingInterrupt) return null;
+  const answeredCount = interrupt.questions.filter((q) =>
+    isQuestionAnswered(q, answers, freeText)
+  ).length;
+  const canSubmit = isClarificationValid(interrupt.questions, answers, freeText);
 
-  if (pendingInterrupt.kind === "clarification") {
-    return (
-      <div
-        className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4"
-        style={{
-          backgroundColor: "var(--bg-elevated)",
-          border: "1px solid var(--border-strong)",
-          boxShadow: "var(--shadow-popover)"
-        }}
-      >
-        <div className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
-          {pendingInterrupt.title}
-        </div>
-        {pendingInterrupt.description && (
-          <div className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-            {pendingInterrupt.description}
+  const handleOptionSelect = (q: ClarifyingQuestion, optionId: string) => {
+    if (isSubmitting) return;
+    if (q.multiSelect) {
+      setAnswers((prev) => {
+        const current = Array.isArray(prev[q.id]) ? (prev[q.id] as string[]) : [];
+        const next = current.includes(optionId)
+          ? current.filter((id) => id !== optionId)
+          : [...current, optionId];
+        return { ...prev, [q.id]: next };
+      });
+      return;
+    }
+
+    setAnswers((prev) => ({ ...prev, [q.id]: optionId }));
+    // 单选切换为预设选项时清空自定义输入，避免视觉选中项与提交文本不一致
+    setFreeText((prev) => {
+      if (!prev[q.id]) return prev;
+      const next = { ...prev };
+      delete next[q.id];
+      return next;
+    });
+  };
+
+  const handleFreeTextChange = (q: ClarifyingQuestion, value: string) => {
+    setFreeText((prev) => ({ ...prev, [q.id]: value }));
+    if (!q.multiSelect && value.trim().length > 0) {
+      setAnswers((prev) => {
+        if (!(q.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[q.id];
+        return next;
+      });
+    }
+  };
+
+  const handleContinue = async () => {
+    if (!canSubmit || isSubmitting) return;
+    const payload = buildClarificationPayload(interrupt.questions, answers, freeText);
+    if (Object.keys(payload).length === 0) return;
+    await runAction("clarify", () => onSubmit(payload));
+  };
+
+  return (
+    <div
+      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4"
+      style={{
+        backgroundColor: "var(--bg-elevated)",
+        border: "1px solid var(--border-strong)",
+        boxShadow: "var(--shadow-popover)"
+      }}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
+            {interrupt.title}
           </div>
+          {interrupt.description && (
+            <div className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+              {interrupt.description}
+            </div>
+          )}
+        </div>
+        {interrupt.questions.length > 1 && (
+          <span className="shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>
+            {answeredCount}/{interrupt.questions.length} answered
+          </span>
         )}
-        <div className="mt-3 space-y-3">
-          {pendingInterrupt.questions.map((q) => (
+      </div>
+
+      <div className="mt-3 space-y-3">
+        {interrupt.questions.map((q) => {
+          const hasFreeText = Boolean(
+            q.allowFreeText && (freeText[q.id] ?? "").trim().length > 0
+          );
+          return (
             <div key={q.id} className="space-y-1.5">
-              <div className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
-                {q.question}
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
+                  {q.question}
+                </div>
+                {q.multiSelect && (
+                  <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    Select all that apply
+                  </span>
+                )}
               </div>
-              <div className="grid gap-1.5">
+              <div
+                role={q.multiSelect ? "group" : "radiogroup"}
+                aria-label={q.question}
+                className="grid gap-1.5"
+              >
                 {q.options.map((opt) => {
                   const selected = q.multiSelect
-                    ? Array.isArray(answers[q.id]) && (answers[q.id] as string[]).includes(opt.id)
+                    ? Array.isArray(answers[q.id]) &&
+                      (answers[q.id] as string[]).includes(opt.id)
                     : answers[q.id] === opt.id;
                   return (
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => {
-                        if (q.multiSelect) {
-                          const prev = Array.isArray(answers[q.id])
-                            ? (answers[q.id] as string[])
-                            : [];
-                          const next = prev.includes(opt.id)
-                            ? prev.filter((x) => x !== opt.id)
-                            : [...prev, opt.id];
-                          setAnswers({ ...answers, [q.id]: next });
-                        } else {
-                          setAnswers({ ...answers, [q.id]: opt.id });
-                        }
-                      }}
-                      className="flex items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition"
+                      role={q.multiSelect ? "checkbox" : "radio"}
+                      aria-checked={selected}
+                      disabled={isSubmitting}
+                      onClick={() => handleOptionSelect(q, opt.id)}
+                      className="flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-65"
                       style={{
                         backgroundColor: selected ? "var(--accent-soft)" : "var(--bg-sidebar)",
                         border: selected
@@ -467,9 +711,38 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
                           : "1px solid var(--border-subtle)"
                       }}
                     >
-                      <span>{opt.label}</span>
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <ClarificationOptionIndicator
+                          multiSelect={q.multiSelect}
+                          selected={selected}
+                        />
+                        <span className="min-w-0">
+                          <span
+                            className="block break-words font-medium"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            {opt.label}
+                          </span>
+                          {opt.description && (
+                            <span
+                              className="mt-0.5 block break-words text-[11px]"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              {opt.description}
+                            </span>
+                          )}
+                        </span>
+                      </span>
                       {opt.recommended && (
-                        <span className="text-[10px] font-medium" style={{ color: "var(--accent)" }}>
+                        <span
+                          className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                          style={{
+                            backgroundColor: selected
+                              ? "var(--accent)"
+                              : "var(--accent-soft)",
+                            color: selected ? "#ffffff" : "var(--accent)"
+                          }}
+                        >
                           Recommended
                         </span>
                       )}
@@ -480,82 +753,120 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
               {q.allowFreeText && (
                 <input
                   type="text"
+                  aria-label={`Custom answer for ${q.question}`}
                   placeholder="Or specify custom preference..."
+                  disabled={isSubmitting}
                   value={freeText[q.id] ?? ""}
-                  onChange={(e) => setFreeText({ ...freeText, [q.id]: e.target.value })}
-                  className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none"
+                  onChange={(e) => handleFreeTextChange(q, e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      void handleContinue();
+                    }
+                  }}
+                  className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none transition disabled:cursor-not-allowed disabled:opacity-65"
                   style={{
                     backgroundColor: "var(--bg-sidebar)",
-                    border: "1px solid var(--border-subtle)"
+                    color: "var(--text-primary)",
+                    border: hasFreeText
+                      ? "1px solid var(--accent)"
+                      : "1px solid var(--border-subtle)"
                   }}
                 />
               )}
             </div>
-          ))}
-        </div>
-        <div className="mt-3 flex justify-end">
-          <button
-            type="button"
-            onClick={() => {
-              const merged: Record<string, string | string[]> = { ...answers };
-              for (const [qid, text] of Object.entries(freeText)) {
-                if (text.trim()) merged[qid] = text.trim();
-              }
-              void submitClarification(merged);
-            }}
-            className="rounded-xl px-3.5 py-1.5 text-xs font-medium text-white"
-            style={{ backgroundColor: "var(--accent)" }}
-          >
-            Continue
-          </button>
-        </div>
+          );
+        })}
       </div>
-    );
-  }
 
-  if (pendingInterrupt.kind === "approval") {
-    return (
-      <div
-        className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4"
-        style={{
-          backgroundColor: "var(--bg-elevated)",
-          border: "1px solid var(--accent)"
-        }}
-      >
-        <div className="flex items-center gap-2 text-sm font-semibold">
-          <AlertTriangle className="h-4 w-4" style={{ color: "var(--accent)" }} />
-          <span>Approval Required: {pendingInterrupt.toolName}</span>
-        </div>
-        <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-          {pendingInterrupt.description}
-        </p>
-        <pre
-          className="font-code mt-2 max-h-36 overflow-auto rounded-lg p-2 text-[11px]"
-          style={{ backgroundColor: "var(--bg-sidebar)" }}
+      <InterruptErrorAlert message={displayError} />
+
+      <div className="mt-3 flex items-center justify-between gap-2">
+        <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+          {!canSubmit ? "Select an option or enter a custom answer to continue." : ""}
+        </span>
+        <InterruptActionButton
+          variant="primary"
+          disabled={!canSubmit || isSubmitting}
+          loading={submittingAction === "clarify"}
+          muted={!canSubmit && !isSubmitting}
+          onClick={() => void handleContinue()}
         >
-          {JSON.stringify(pendingInterrupt.args, null, 2)}
-        </pre>
-        <div className="mt-3 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => void submitApproval("reject")}
-            className="rounded-xl px-3 py-1.5 text-xs"
-            style={{ backgroundColor: "var(--bg-hover)" }}
-          >
-            Reject
-          </button>
-          <button
-            type="button"
-            onClick={() => void submitApproval("approve")}
-            className="rounded-xl px-3.5 py-1.5 text-xs font-medium text-white"
-            style={{ backgroundColor: "var(--accent)" }}
-          >
-            Approve Execution
-          </button>
-        </div>
+          Continue
+        </InterruptActionButton>
       </div>
-    );
-  }
+    </div>
+  );
+};
+
+const ApprovalCard: React.FC<{
+  interrupt: Extract<PendingInterruptState, { kind: "approval" }>;
+  storeSubmitting: boolean;
+  storeError: string | null;
+  onSubmit: (decision: "approve" | "edit" | "reject") => Promise<void>;
+}> = ({ interrupt, storeSubmitting, storeError, onSubmit }) => {
+  const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
+    interrupt.interruptId,
+    storeSubmitting,
+    storeError
+  );
+
+  return (
+    <div
+      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4"
+      style={{
+        backgroundColor: "var(--bg-elevated)",
+        border: "1px solid var(--accent)"
+      }}
+    >
+      <div className="flex items-center gap-2 text-sm font-semibold">
+        <AlertTriangle className="h-4 w-4" style={{ color: "var(--accent)" }} />
+        <span>Approval Required: {interrupt.toolName}</span>
+      </div>
+      <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+        {interrupt.description}
+      </p>
+      <pre
+        className="font-code mt-2 max-h-36 overflow-auto rounded-lg p-2 text-[11px]"
+        style={{ backgroundColor: "var(--bg-sidebar)" }}
+      >
+        {JSON.stringify(interrupt.args, null, 2)}
+      </pre>
+      <InterruptErrorAlert message={displayError} />
+      <div className="mt-3 flex justify-end gap-2">
+        <InterruptActionButton
+          variant="secondary"
+          disabled={isSubmitting}
+          loading={submittingAction === "reject"}
+          onClick={() => void runAction("reject", () => onSubmit("reject"))}
+        >
+          Reject
+        </InterruptActionButton>
+        <InterruptActionButton
+          variant="primary"
+          disabled={isSubmitting}
+          loading={submittingAction === "approve"}
+          onClick={() => void runAction("approve", () => onSubmit("approve"))}
+        >
+          Approve Execution
+        </InterruptActionButton>
+      </div>
+    </div>
+  );
+};
+
+const TakeoverCard: React.FC<{
+  interrupt: Extract<PendingInterruptState, { kind: "takeover" }>;
+  platformBridge: IPlatformBridge;
+  storeSubmitting: boolean;
+  storeError: string | null;
+  onSubmit: (resolution: "resumed" | "aborted") => Promise<void>;
+}> = ({ interrupt, platformBridge, storeSubmitting, storeError, onSubmit }) => {
+  const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
+    interrupt.interruptId,
+    storeSubmitting,
+    storeError
+  );
 
   return (
     <div
@@ -568,47 +879,99 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm font-semibold">
           <MonitorPlay className="h-4 w-4" style={{ color: "var(--accent)" }} />
-          <span>Human Takeover Required ({pendingInterrupt.reason})</span>
+          <span>Human Takeover Required ({interrupt.reason})</span>
         </div>
         <span className="font-code text-xs" style={{ color: "var(--text-muted)" }}>
-          {pendingInterrupt.url}
+          {interrupt.url}
         </span>
       </div>
       <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-        {pendingInterrupt.message}
+        {interrupt.message}
       </p>
 
-      {pendingInterrupt.vncUrl && platformBridge.renderTakeoverViewport ? (
+      {interrupt.vncUrl && platformBridge.renderTakeoverViewport ? (
         <div className="mt-3 h-72 w-full overflow-hidden rounded-xl border border-[var(--border-subtle)]">
-          {platformBridge.renderTakeoverViewport({ vncUrl: pendingInterrupt.vncUrl })}
+          {platformBridge.renderTakeoverViewport({ vncUrl: interrupt.vncUrl })}
         </div>
-      ) : pendingInterrupt.screenshotBase64 ? (
+      ) : interrupt.screenshotBase64 ? (
         <img
           alt="Takeover Screenshot"
-          src={`data:image/png;base64,${pendingInterrupt.screenshotBase64}`}
+          src={`data:image/png;base64,${interrupt.screenshotBase64}`}
           className="mt-3 max-h-60 rounded-xl border border-[var(--border-subtle)]"
         />
       ) : null}
 
+      <InterruptErrorAlert message={displayError} />
+
       <div className="mt-3 flex justify-end gap-2">
-        <button
-          type="button"
-          onClick={() => void submitTakeover("aborted")}
-          className="rounded-xl px-3 py-1.5 text-xs"
-          style={{ backgroundColor: "var(--bg-hover)" }}
+        <InterruptActionButton
+          variant="secondary"
+          disabled={isSubmitting}
+          loading={submittingAction === "aborted"}
+          onClick={() => void runAction("aborted", () => onSubmit("aborted"))}
         >
           Abort Task
-        </button>
-        <button
-          type="button"
-          onClick={() => void submitTakeover("resumed")}
-          className="rounded-xl px-3.5 py-1.5 text-xs font-medium text-white"
-          style={{ backgroundColor: "var(--accent)" }}
+        </InterruptActionButton>
+        <InterruptActionButton
+          variant="primary"
+          disabled={isSubmitting}
+          loading={submittingAction === "resumed"}
+          onClick={() => void runAction("resumed", () => onSubmit("resumed"))}
         >
           I Solved It — Resume Agent
-        </button>
+        </InterruptActionButton>
       </div>
     </div>
+  );
+};
+
+export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }> = ({
+  platformBridge
+}) => {
+  const {
+    pendingInterrupt,
+    interruptSubmitting,
+    interruptError,
+    submitClarification,
+    submitApproval,
+    submitTakeover
+  } = useHarnessStore();
+
+  if (!pendingInterrupt) return null;
+
+  if (pendingInterrupt.kind === "clarification") {
+    return (
+      <ClarificationCard
+        key={pendingInterrupt.interruptId}
+        interrupt={pendingInterrupt}
+        storeSubmitting={interruptSubmitting}
+        storeError={interruptError}
+        onSubmit={submitClarification}
+      />
+    );
+  }
+
+  if (pendingInterrupt.kind === "approval") {
+    return (
+      <ApprovalCard
+        key={pendingInterrupt.interruptId}
+        interrupt={pendingInterrupt}
+        storeSubmitting={interruptSubmitting}
+        storeError={interruptError}
+        onSubmit={submitApproval}
+      />
+    );
+  }
+
+  return (
+    <TakeoverCard
+      key={pendingInterrupt.interruptId}
+      interrupt={pendingInterrupt}
+      platformBridge={platformBridge}
+      storeSubmitting={interruptSubmitting}
+      storeError={interruptError}
+      onSubmit={submitTakeover}
+    />
   );
 };
 

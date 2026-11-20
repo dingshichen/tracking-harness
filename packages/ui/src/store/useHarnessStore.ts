@@ -136,6 +136,8 @@ export interface HarnessUiState {
   routines: RoutineDefinition[];
   workspaceTree: WorkspaceTreeNode[];
   pendingInterrupt: PendingInterruptState | null;
+  interruptSubmitting: boolean;
+  interruptError: string | null;
   inlineComments: InlineDiffComment[];
   lastSeenSeq: number;
 
@@ -396,6 +398,56 @@ function pickNextActiveModelId(
   return enabled[0]?.id ?? "";
 }
 
+/**
+ * 统一提交澄清、审批与人工接管中断结果：提交期间保留卡片并防重，
+ * 成功后再按会话与中断 ID 精准清理；失败时保留卡片并记录错误以便重试。
+ */
+async function submitInterruptAction<K extends PendingInterruptState["kind"]>(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState>) => void,
+  expectedKind: K,
+  callRpc: (client: HarnessRpcClient, sessionId: string, interruptId: string) => Promise<unknown>
+): Promise<void> {
+  const { client, activeSessionId, pendingInterrupt, interruptSubmitting } = get();
+  if (!activeSessionId || pendingInterrupt?.kind !== expectedKind || interruptSubmitting) {
+    return;
+  }
+  const targetSessionId = activeSessionId;
+  const interruptId = pendingInterrupt.interruptId;
+  set({ interruptSubmitting: true, interruptError: null });
+  try {
+    await callRpc(client, targetSessionId, interruptId);
+    const current = get();
+    if (
+      current.activeSessionId === targetSessionId &&
+      current.pendingInterrupt?.interruptId === interruptId
+    ) {
+      set({
+        pendingInterrupt: null,
+        interruptSubmitting: false,
+        interruptError: null
+      });
+    } else if (current.activeSessionId === targetSessionId) {
+      set({ interruptSubmitting: false });
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const current = get();
+    if (
+      current.activeSessionId === targetSessionId &&
+      current.pendingInterrupt?.interruptId === interruptId
+    ) {
+      set({
+        interruptSubmitting: false,
+        interruptError: message
+      });
+    } else if (current.activeSessionId === targetSessionId) {
+      set({ interruptSubmitting: false });
+    }
+    throw err;
+  }
+}
+
 // 工作台偏好持久化：主题、当前会话、视图密度与侧边栏折叠状态，刷新后保持
 const UI_PREFS_KEY = "tracking-harness:ui-prefs";
 const UI_PREF_KEYS = [
@@ -473,6 +525,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   routines: [],
   workspaceTree: [],
   pendingInterrupt: null,
+  interruptSubmitting: false,
+  interruptError: null,
   inlineComments: [],
   lastSeenSeq: 0,
 
@@ -675,6 +729,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       contextSnapshot: detail.context ?? null,
       environment: detail.environment ?? s.environment,
       pendingInterrupt: built.pendingInterrupt,
+      interruptSubmitting: false,
+      interruptError: null,
       lastSeenSeq: built.lastSeq,
       activeArtifactId: detail.artifacts[detail.artifacts.length - 1]?.artifactId ?? null,
       sideChatMessages: [],
@@ -913,39 +969,21 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   submitClarification: async (answers) => {
-    const { client, activeSessionId, pendingInterrupt } = get();
-    if (!activeSessionId || pendingInterrupt?.kind !== "clarification") return;
-    const interruptId = pendingInterrupt.interruptId;
-    set({ pendingInterrupt: null });
-    await client.call("session.resumeClarification", {
-      sessionId: activeSessionId,
-      interruptId,
-      answers
-    });
+    await submitInterruptAction(get, set, "clarification", (client, sessionId, interruptId) =>
+      client.call("session.resumeClarification", { sessionId, interruptId, answers })
+    );
   },
 
   submitApproval: async (decision) => {
-    const { client, activeSessionId, pendingInterrupt } = get();
-    if (!activeSessionId || pendingInterrupt?.kind !== "approval") return;
-    const interruptId = pendingInterrupt.interruptId;
-    set({ pendingInterrupt: null });
-    await client.call("session.resumeApproval", {
-      sessionId: activeSessionId,
-      interruptId,
-      decision
-    });
+    await submitInterruptAction(get, set, "approval", (client, sessionId, interruptId) =>
+      client.call("session.resumeApproval", { sessionId, interruptId, decision })
+    );
   },
 
   submitTakeover: async (resolution) => {
-    const { client, activeSessionId, pendingInterrupt } = get();
-    if (!activeSessionId || pendingInterrupt?.kind !== "takeover") return;
-    const interruptId = pendingInterrupt.interruptId;
-    set({ pendingInterrupt: null });
-    await client.call("session.resumeTakeover", {
-      sessionId: activeSessionId,
-      interruptId,
-      resolution
-    });
+    await submitInterruptAction(get, set, "takeover", (client, sessionId, interruptId) =>
+      client.call("session.resumeTakeover", { sessionId, interruptId, resolution })
+    );
   },
 
   sendSideChat: async (prompt: string) => {
@@ -1323,6 +1361,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       const nextMsgs = [...s.messages];
       let nextStatus = s.activeSessionStatus;
       let nextInterrupt = s.pendingInterrupt;
+      let nextInterruptSubmitting = s.interruptSubmitting;
+      let nextInterruptError = s.interruptError;
 
       const ensureAst = (msgId: string): number => {
         const idx = nextMsgs.findIndex((m) => m.id === msgId);
@@ -1342,7 +1382,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       switch (ev.type) {
         case "session.status":
           nextStatus = ev.status;
-          if (ev.status === "idle") nextInterrupt = null;
+          if (ev.status === "idle") {
+            nextInterrupt = null;
+            nextInterruptSubmitting = false;
+            nextInterruptError = null;
+          }
           break;
         case "message.user":
           nextMsgs.push({
@@ -1422,6 +1466,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           break;
         }
         case "clarification.requested":
+          if (ev.interruptId !== s.pendingInterrupt?.interruptId) {
+            nextInterruptSubmitting = false;
+            nextInterruptError = null;
+          }
           nextInterrupt = {
             kind: "clarification",
             interruptId: ev.interruptId,
@@ -1431,6 +1479,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           };
           break;
         case "approval.requested":
+          if (ev.interruptId !== s.pendingInterrupt?.interruptId) {
+            nextInterruptSubmitting = false;
+            nextInterruptError = null;
+          }
           nextInterrupt = {
             kind: "approval",
             interruptId: ev.interruptId,
@@ -1440,6 +1492,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           };
           break;
         case "takeover.requested":
+          if (ev.interruptId !== s.pendingInterrupt?.interruptId) {
+            nextInterruptSubmitting = false;
+            nextInterruptError = null;
+          }
           nextInterrupt = {
             kind: "takeover",
             interruptId: ev.interruptId,
@@ -1452,6 +1508,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           break;
         case "takeover.resolved":
           nextInterrupt = null;
+          nextInterruptSubmitting = false;
+          nextInterruptError = null;
           break;
       }
 
@@ -1459,7 +1517,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         lastSeenSeq: env.seq,
         messages: nextMsgs,
         activeSessionStatus: nextStatus,
-        pendingInterrupt: nextInterrupt
+        pendingInterrupt: nextInterrupt,
+        interruptSubmitting: nextInterruptSubmitting,
+        interruptError: nextInterruptError
       };
     });
   }
