@@ -285,15 +285,25 @@ async function main() {
         }
       );
 
-      await Promise.all([
-        waitForHttp(`http://127.0.0.1:${ports.server}/health`),
-        waitForHttp(`http://127.0.0.1:${ports.controlPlane}/health`),
-        waitForHttp(`http://127.0.0.1:${ports.web}/`),
-        waitForHttp(`http://127.0.0.1:${ports.desktop}/`)
-      ]);
+      try {
+        await Promise.all([
+          waitForHttp(`http://127.0.0.1:${ports.server}/health`),
+          waitForHttp(`http://127.0.0.1:${ports.controlPlane}/health`),
+          waitForHttp(`http://127.0.0.1:${ports.web}/`),
+          waitForHttp(`http://127.0.0.1:${ports.desktop}/`)
+        ]);
+      } catch (error) {
+        console.error(JSON.stringify({
+          message: "全栈服务就绪失败",
+          error: error instanceof Error ? error.stack : String(error),
+          children: children.map((child) => ({ pid: child.pid, exitCode: child.exitCode })),
+          serviceLogsTail: Object.fromEntries(Object.entries(serviceLogs).map(([label, logs]) => [label, logs.join("").slice(-4000)]))
+        }, null, 2));
+        throw error;
+      }
 
       // 运行 Playwright E2E + 截图采集
-      const auditScript = path.join(REPO_ROOT, "tests", "e2e", "ux-audit.mjs");
+      const auditScript = path.join(targetRoot, "tests", "e2e", "ux-audit.mjs");
       const e2eStep = runStep(
         "playwright ux-audit",
         process.execPath,
