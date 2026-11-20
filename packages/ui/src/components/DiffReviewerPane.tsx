@@ -130,6 +130,7 @@ export const DiffReviewerPane: React.FC = () => {
     openDiff,
     togglePanel,
     inlineComments,
+    activeSessionStatus,
     addInlineComment,
     removeInlineComment,
     submitInlineComments,
@@ -333,12 +334,23 @@ export const DiffReviewerPane: React.FC = () => {
           {inlineComments.length > 0 && (
             <button
               type="button"
+              disabled={activeSessionStatus !== "idle"}
+              data-testid="submit-inline-comments"
+              title={
+                activeSessionStatus !== "idle"
+                  ? "回合进行中，请在回合结束后再提交批注"
+                  : `提交 ${inlineComments.length} 条批注`
+              }
               onClick={() => void submitInlineComments()}
-              className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
+              className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
               style={{ backgroundColor: "var(--accent)" }}
             >
               <Send className="h-3 w-3" />
-              <span>Submit {inlineComments.length} Comment(s)</span>
+              <span>
+                {activeSessionStatus !== "idle"
+                  ? "回合结束后可提交"
+                  : `Submit ${inlineComments.length} Comment(s)`}
+              </span>
             </button>
           )}
 
@@ -611,7 +623,7 @@ export const DiffReviewerPane: React.FC = () => {
                 <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
                   ({c.side})
                 </span>{" "}
-                — {c.comment}
+                <span data-inline-comment-text="">— {c.comment}</span>
               </span>
               <button
                 type="button"
