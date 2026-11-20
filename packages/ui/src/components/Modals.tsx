@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Check,
   ChevronDown,
@@ -26,6 +27,116 @@ import {
   useOptionalContextMenu
 } from "./ContextMenu.js";
 
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "area[href]",
+  "button:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "summary",
+  '[tabindex]:not([tabindex="-1"])',
+  '[contenteditable]:not([contenteditable="false"])'
+].join(", ");
+
+const IGNORED_BODY_TAGS = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "TEMPLATE"]);
+
+interface SavedBackgroundState {
+  inert: boolean;
+  hadInertAttr: boolean;
+  ariaHidden: string | null;
+}
+
+const modalStack: HTMLElement[] = [];
+const savedBackgroundStates = new Map<HTMLElement, SavedBackgroundState>();
+
+function isElementVisibleForFocus(el: HTMLElement, boundary: HTMLElement): boolean {
+  let cur: HTMLElement | null = el;
+  while (cur) {
+    if (cur.hasAttribute("hidden") || cur.hasAttribute("inert")) {
+      return false;
+    }
+    const style = window.getComputedStyle(cur);
+    if (style.display === "none" || style.visibility === "hidden") {
+      return false;
+    }
+    if (cur === boundary) break;
+    cur = cur.parentElement;
+  }
+  return true;
+}
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  const candidates = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+  return candidates.filter((el) => {
+    if (el.hasAttribute("disabled") || el.closest("[disabled], [inert]")) {
+      return false;
+    }
+    const rawTabIndex = el.getAttribute("tabindex");
+    if (rawTabIndex !== null) {
+      const parsed = Number(rawTabIndex);
+      if (!Number.isFinite(parsed) || parsed < 0) return false;
+    } else if (el.tabIndex < 0 && !el.isContentEditable && el.tagName !== "SUMMARY") {
+      return false;
+    }
+    return isElementVisibleForFocus(el, container);
+  });
+}
+
+function restoreBackgroundElementState(el: HTMLElement): void {
+  const prev = savedBackgroundStates.get(el);
+  if (!prev) return;
+  savedBackgroundStates.delete(el);
+  el.inert = prev.inert;
+  if (prev.hadInertAttr) {
+    el.setAttribute("inert", "");
+  } else {
+    el.removeAttribute("inert");
+  }
+  if (prev.ariaHidden === null) {
+    el.removeAttribute("aria-hidden");
+  } else {
+    el.setAttribute("aria-hidden", prev.ariaHidden);
+  }
+}
+
+/**
+ * 同步模态框打开期间的背景 DOM 隔离（inert + aria-hidden），
+ * 仅保留栈顶模态框和上下文菜单可交互，防止键盘焦点与读屏器逃逸到背景工作台。
+ * @author ding.shichen
+ */
+function syncModalBackgroundIsolation(): void {
+  if (typeof document === "undefined") return;
+  const topModal = modalStack[modalStack.length - 1] ?? null;
+  if (!topModal) {
+    for (const el of Array.from(savedBackgroundStates.keys())) {
+      restoreBackgroundElementState(el);
+    }
+    return;
+  }
+
+  for (const child of Array.from(document.body.children)) {
+    if (!(child instanceof HTMLElement)) continue;
+    if (IGNORED_BODY_TAGS.has(child.tagName)) continue;
+    if (child === topModal || child.hasAttribute("data-context-menu-portal")) {
+      restoreBackgroundElementState(child);
+      continue;
+    }
+    if (!savedBackgroundStates.has(child)) {
+      const hadInertAttr = child.hasAttribute("inert");
+      const inertProp = (child as unknown as { inert?: boolean }).inert;
+      savedBackgroundStates.set(child, {
+        inert: typeof inertProp === "boolean" ? inertProp : hadInertAttr,
+        hadInertAttr,
+        ariaHidden: child.getAttribute("aria-hidden")
+      });
+    }
+    child.inert = true;
+    child.setAttribute("inert", "");
+    child.setAttribute("aria-hidden", "true");
+  }
+}
+
 export const ModalBackdrop: React.FC<{
   title: string;
   onClose: () => void;
@@ -35,17 +146,146 @@ export const ModalBackdrop: React.FC<{
   const ctxMenu = useOptionalContextMenu();
   const showToast = useHarnessStore((s) => s.showToast);
 
-  // Esc 关闭；点击遮罩（非弹窗本体）关闭。用 mousedown 避免拖选文本松手落在遮罩上误关。
+  const backdropRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // 在 React 提交 DOM（包括子控件 autoFocus）前捕获打开弹窗时的触发元素
+  const previousFocusRef = useRef<HTMLElement | null | undefined>(undefined);
+  if (previousFocusRef.current === undefined && typeof document !== "undefined") {
+    const active = document.activeElement;
+    previousFocusRef.current = active instanceof HTMLElement ? active : null;
+  }
+  const initialFocusTargetRef = useRef<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    const backdrop = backdropRef.current;
+    const dialog = dialogRef.current;
+    if (!backdrop || !dialog) return;
+
+    modalStack.push(backdrop);
+    syncModalBackgroundIsolation();
+
+    const active = document.activeElement;
+    if (
+      !initialFocusTargetRef.current &&
+      active instanceof HTMLElement &&
+      dialog.contains(active) &&
+      active !== dialog
+    ) {
+      initialFocusTargetRef.current = active;
+    }
+
+    let target: HTMLElement | null = initialFocusTargetRef.current;
+    if (!target || !target.isConnected || !dialog.contains(target)) {
+      const bodyFocusables = bodyRef.current ? getFocusableElements(bodyRef.current) : [];
+      const dialogFocusables = getFocusableElements(dialog);
+      target = bodyFocusables[0] ?? dialogFocusables[0] ?? dialog;
+    }
+    if (document.activeElement !== target) {
+      target.focus({ preventScroll: true });
+    }
+
+    return () => {
+      const idx = modalStack.lastIndexOf(backdrop);
+      if (idx !== -1) {
+        modalStack.splice(idx, 1);
+      }
+      // 先解除背景节点的 inert，否则焦点无法归还给原触发按钮
+      syncModalBackgroundIsolation();
+
+      const prev = previousFocusRef.current;
+      const currentActive = document.activeElement;
+      const shouldRestore =
+        prev instanceof HTMLElement &&
+        prev !== document.body &&
+        prev.isConnected &&
+        !prev.closest("[inert]") &&
+        (!currentActive || currentActive === document.body || dialog.contains(currentActive));
+      if (shouldRestore) {
+        prev.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
+  // Esc 关闭；Tab / Shift+Tab 焦点圈定；拦截意外落到弹窗外的焦点
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+      const backdrop = backdropRef.current;
+      const dialog = dialogRef.current;
+      if (!backdrop || !dialog) return;
+      if (modalStack[modalStack.length - 1] !== backdrop) return;
+      if (e.isComposing) return;
 
-  return (
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === "function") {
+          e.stopImmediatePropagation();
+        }
+        onCloseRef.current();
+        return;
+      }
+
+      if (e.key === "Tab") {
+        const focusables = getFocusableElements(dialog);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialog.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement;
+        const activeIdx = active instanceof HTMLElement ? focusables.indexOf(active) : -1;
+
+        if (e.shiftKey) {
+          if (activeIdx <= 0) {
+            e.preventDefault();
+            last.focus({ preventScroll: true });
+          }
+        } else if (activeIdx === -1 || activeIdx >= focusables.length - 1) {
+          e.preventDefault();
+          first.focus({ preventScroll: true });
+        }
+      }
+    };
+
+    const onFocusIn = (e: FocusEvent) => {
+      const backdrop = backdropRef.current;
+      const dialog = dialogRef.current;
+      if (!backdrop || !dialog) return;
+      if (modalStack[modalStack.length - 1] !== backdrop) return;
+
+      const target = e.target;
+      if (target instanceof Node) {
+        if (dialog.contains(target)) return;
+        if (
+          target instanceof Element &&
+          target.closest('[data-context-menu-portal="true"]')
+        ) {
+          return;
+        }
+      }
+      const focusables = getFocusableElements(dialog);
+      (focusables[0] ?? dialog).focus({ preventScroll: true });
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("focusin", onFocusIn);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("focusin", onFocusIn);
+    };
+  }, []);
+
+  // 点击遮罩（非弹窗本体）关闭。用 mousedown 避免拖选文本松手落在遮罩上误关。
+  const overlay = (
     <div
+      ref={backdropRef}
+      data-modal-backdrop="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -81,11 +321,15 @@ export const ModalBackdrop: React.FC<{
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
+        aria-modal="true"
         aria-label={title}
-        className={`flex max-h-[85vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl`}
+        tabIndex={-1}
+        className={`flex max-h-[85vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl outline-none`}
         style={{
           backgroundColor: "var(--bg-elevated)",
+          color: "var(--text-primary)",
           border: "1px solid var(--border-strong)",
           boxShadow: "var(--shadow-popover)"
         }}
@@ -104,10 +348,14 @@ export const ModalBackdrop: React.FC<{
             <X className="h-4 w-4" />
           </button>
         </header>
-        <div className="slim-scroll flex-1 overflow-y-auto p-5 text-xs">{children}</div>
+        <div ref={bodyRef} className="slim-scroll flex-1 overflow-y-auto p-5 text-xs">
+          {children}
+        </div>
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(overlay, document.body) : overlay;
 };
 
 export const SearchModal: React.FC = () => {

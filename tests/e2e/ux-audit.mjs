@@ -526,6 +526,127 @@ async function main() {
       return { screenshot };
     });
 
+    // 4c. 模态弹窗 aria-modal、初始焦点、Tab >= 30 次焦点圈定与关闭归还（Issue #25）
+    await runScenario(scenarios, "04c-modal-focus-trap", async () => {
+      const routinesBtn = page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")');
+      await routinesBtn.focus();
+      await routinesBtn.click();
+
+      const dialog = page.locator('div[role="dialog"][aria-label="Background Routines & Automations"]');
+      await dialog.waitFor({ state: "visible", timeout: 5_000 });
+
+      const openCheck = await page.evaluate(() => {
+        const dlg = document.querySelector('div[role="dialog"][aria-label="Background Routines & Automations"]');
+        const root = document.getElementById("root");
+        const active = document.activeElement;
+        return {
+          ariaModal: dlg?.getAttribute("aria-modal") ?? null,
+          initialFocusInsideDialog: Boolean(dlg && active && dlg.contains(active) && active !== dlg),
+          initialFocusLabel:
+            active?.getAttribute("aria-label") || active?.getAttribute("placeholder") || active?.textContent?.trim() || "",
+          rootInert: Boolean(root?.hasAttribute("inert")),
+          rootAriaHidden: root?.getAttribute("aria-hidden") ?? null
+        };
+      });
+
+      if (openCheck.ariaModal !== "true") {
+        throw new Error(`Routines 弹窗缺少 aria-modal="true": ${JSON.stringify(openCheck)}`);
+      }
+      if (!openCheck.initialFocusInsideDialog) {
+        throw new Error(`打开 Routines 弹窗后初始焦点未移入弹窗内: ${JSON.stringify(openCheck)}`);
+      }
+      if (!openCheck.rootInert || openCheck.rootAriaHidden !== "true") {
+        throw new Error(`打开模态弹窗时背景 #root 未启用 inert/aria-hidden 隔离: ${JSON.stringify(openCheck)}`);
+      }
+
+      const visitedLabels = [];
+      for (let step = 0; step < 35; step += 1) {
+        await page.keyboard.press("Tab");
+        const stepCheck = await page.evaluate(() => {
+          const dlg = document.querySelector('div[role="dialog"][aria-label="Background Routines & Automations"]');
+          const active = document.activeElement;
+          return {
+            insideDialog: Boolean(dlg && active && dlg.contains(active)),
+            label:
+              active?.getAttribute("aria-label") ||
+              active?.getAttribute("title") ||
+              active?.textContent?.trim() ||
+              active?.tagName ||
+              ""
+          };
+        });
+        if (!stepCheck.insideDialog) {
+          throw new Error(`第 ${step + 1} 次按 Tab 后焦点逃逸出弹窗: ${JSON.stringify(stepCheck)}`);
+        }
+        visitedLabels.push(stepCheck.label);
+      }
+
+      for (let step = 0; step < 10; step += 1) {
+        await page.keyboard.press("Shift+Tab");
+        const inside = await page.evaluate(() => {
+          const dlg = document.querySelector('div[role="dialog"][aria-label="Background Routines & Automations"]');
+          return Boolean(dlg && document.activeElement && dlg.contains(document.activeElement));
+        });
+        if (!inside) {
+          throw new Error(`第 ${step + 1} 次按 Shift+Tab 后焦点逃逸出弹窗`);
+        }
+      }
+
+      const browserPaneCount = await page.locator('section[aria-label="Built-in Browser"]').count();
+      if (browserPaneCount > 0) {
+        throw new Error("模态弹窗打开期间背景 Built-in Browser 面板不应被误激活");
+      }
+
+      const screenshot = await snap(page, "04c-modal-focus-trap.png");
+
+      // Esc 关闭并归还焦点给触发按钮
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+      const afterEsc = await page.evaluate(() => {
+        const root = document.getElementById("root");
+        return {
+          rootInert: Boolean(root?.hasAttribute("inert")),
+          rootAriaHidden: root?.getAttribute("aria-hidden") ?? null,
+          activeText: document.activeElement?.textContent?.trim() || ""
+        };
+      });
+      if (afterEsc.rootInert || afterEsc.rootAriaHidden !== null || !afterEsc.activeText.includes("Routines")) {
+        throw new Error(`Esc 关闭弹窗后背景未恢复或焦点未归还触发按钮: ${JSON.stringify(afterEsc)}`);
+      }
+
+      // 遮罩点击关闭与 Customize / Settings 弹窗初始焦点抽检
+      await routinesBtn.click();
+      await dialog.waitFor({ state: "visible", timeout: 3_000 });
+      const dlgBox = await dialog.boundingBox();
+      if (!dlgBox) throw new Error("无法获取 Routines 弹窗边界框");
+      await page.mouse.click(Math.max(10, dlgBox.x - 24), dlgBox.y + 24);
+      await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+
+      for (const [btnSelector, dlgLabel] of [
+        ['aside[aria-label="Left Sidebar"] button:has-text("Customize")', "Customize Instructions, Skills & Memory"],
+        ['aside[aria-label="Left Sidebar"] button[title="Settings"]', "Settings · Providers & Gateway"]
+      ]) {
+        await page.locator(btnSelector).click();
+        const modal = page.locator(`div[role="dialog"][aria-label="${dlgLabel}"]`);
+        await modal.waitFor({ state: "visible", timeout: 3_000 });
+        const check = await page.evaluate((label) => {
+          const dlg = document.querySelector(`div[role="dialog"][aria-label="${label}"]`);
+          const active = document.activeElement;
+          return {
+            ariaModal: dlg?.getAttribute("aria-modal") ?? null,
+            inside: Boolean(dlg && active && dlg.contains(active) && active !== dlg)
+          };
+        }, dlgLabel);
+        if (check.ariaModal !== "true" || !check.inside) {
+          throw new Error(`${dlgLabel} 弹窗 aria-modal 或初始焦点校验失败: ${JSON.stringify(check)}`);
+        }
+        await page.keyboard.press("Escape");
+        await modal.waitFor({ state: "hidden", timeout: 3_000 });
+      }
+
+      return { screenshot, visitedCount: new Set(visitedLabels).size };
+    });
+
     // 5. 澄清式卡片中断与点选恢复
     await runScenario(scenarios, "05-clarify-card", async () => {
       let resumeClarificationCalls = 0;

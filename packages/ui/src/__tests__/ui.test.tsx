@@ -88,6 +88,13 @@ const REAL_INIT = useHarnessStore.getState().init;
 
 afterEach(() => {
   cleanup();
+  useHarnessStore.setState({
+    searchModalOpen: false,
+    customizeModalOpen: false,
+    routinesModalOpen: false,
+    settingsModalOpen: false,
+    sideChatOpen: false
+  });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
 });
@@ -3013,5 +3020,219 @@ describe("packages/ui 对话代码块与 Verbose 工具参数长行可见横滑�
     expect(pre!.className).toContain("slim-scroll");
     stubViewportMetrics(pre as HTMLPreElement);
     expect((pre as HTMLPreElement).scrollWidth).toBeGreaterThan((pre as HTMLPreElement).clientWidth);
+  });
+});
+
+describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定与关闭归还 (#25)", () => {
+  const setupWorkbench = () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      openPanels: [],
+      sideChatOpen: false,
+      searchModalOpen: false,
+      customizeModalOpen: false,
+      routinesModalOpen: false,
+      settingsModalOpen: false,
+      routines: [],
+      skills: [],
+      memories: [],
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      },
+      sessions: [
+        {
+          id: "sess-modal-1",
+          title: "Modal Focus Trap Session",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-modal-1",
+      messages: []
+    });
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    return render(<WorkbenchLayout platformBridge={bridge} />);
+  };
+
+  it("Search / Customize / Routines / Settings 均声明 aria-modal=true、打开移入初始焦点、隔离背景并在关闭后归还焦点", () => {
+    const { container } = setupWorkbench();
+
+    const cases: Array<{
+      getTrigger: () => HTMLElement;
+      dialogName: string;
+      checkInitialFocus: (dialog: HTMLElement) => void;
+    }> = [
+      {
+        getTrigger: () => screen.getByRole("button", { name: "Search" }),
+        dialogName: "Search Conversations",
+        checkInitialFocus: (dialog) => {
+          expect(document.activeElement).toBe(
+            within(dialog).getByPlaceholderText("Search by session title...")
+          );
+        }
+      },
+      {
+        getTrigger: () => screen.getByRole("button", { name: "Customize" }),
+        dialogName: "Customize Instructions, Skills & Memory",
+        checkInitialFocus: (dialog) => {
+          expect(document.activeElement).toBe(
+            within(dialog).getByPlaceholderText(/Define coding conventions/)
+          );
+        }
+      },
+      {
+        getTrigger: () => screen.getByRole("button", { name: "Routines" }),
+        dialogName: "Background Routines & Automations",
+        checkInitialFocus: (dialog) => {
+          expect(document.activeElement).toBe(within(dialog).getByLabelText("Routine name"));
+        }
+      },
+      {
+        getTrigger: () => screen.getByTitle("Settings"),
+        dialogName: "Settings · Providers & Gateway",
+        checkInitialFocus: (dialog) => {
+          expect(document.activeElement).toBe(within(dialog).getByLabelText("Provider Protocol"));
+        }
+      }
+    ];
+
+    for (const c of cases) {
+      const trigger = c.getTrigger();
+      trigger.focus();
+      expect(document.activeElement).toBe(trigger);
+
+      fireEvent.click(trigger);
+
+      const dialog = screen.getByRole("dialog", { name: c.dialogName });
+      expect(dialog.getAttribute("aria-modal")).toBe("true");
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).not.toBe(trigger);
+      c.checkInitialFocus(dialog);
+
+      // 背景工作台容器必须被 inert + aria-hidden 隔离
+      expect(container.hasAttribute("inert")).toBe(true);
+      expect(container.getAttribute("aria-hidden")).toBe("true");
+
+      // Esc 关闭后恢复背景可交互性，并将焦点归还触发按钮
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: c.dialogName })).toBeNull();
+      expect(container.hasAttribute("inert")).toBe(false);
+      expect(container.getAttribute("aria-hidden")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    }
+  });
+
+  it("Routines 弹窗圈定 Tab / Shift+Tab 循环并拦截 focusin 逃逸，右键菜单仍保持可交互", () => {
+    const { container } = setupWorkbench();
+    const routinesBtn = screen.getByRole("button", { name: "Routines" });
+    routinesBtn.focus();
+    fireEvent.click(routinesBtn);
+
+    const dialog = screen.getByRole("dialog", { name: "Background Routines & Automations" });
+    const closeBtn = within(dialog).getByRole("button", { name: "Close modal" });
+    const routineNameInput = within(dialog).getByLabelText("Routine name");
+    const addRoutineBtn = within(dialog).getByRole("button", { name: "Add Routine" });
+
+    expect(document.activeElement).toBe(routineNameInput);
+
+    // 首控件（header 关闭按钮）按 Shift+Tab 回绕到尾控件（Add Routine）
+    closeBtn.focus();
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(addRoutineBtn);
+
+    // 尾控件按 Tab 回绕到首控件（Close modal），连续循环不逃逸
+    for (let i = 0; i < 6; i++) {
+      fireEvent.keyDown(window, { key: "Tab" });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).toBe(closeBtn);
+
+      fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).toBe(addRoutineBtn);
+    }
+
+    // 即使外部尝试 focusin 到背景按钮，也必须被立刻拉回 dialog 内
+    const browserToggle = container.querySelector(
+      'button[title="Toggle Built-in Browser / noVNC"]'
+    ) as HTMLElement;
+    expect(browserToggle).toBeTruthy();
+    fireEvent.focusIn(browserToggle);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // 弹窗内打开右键菜单不应被标记为 inert
+    fireEvent.contextMenu(routineNameInput, { clientX: 200, clientY: 200 });
+    const menu = screen.getByRole("menu", { name: "上下文菜单" });
+    expect(menu.closest("[inert]")).toBeNull();
+    // 先按 Esc 关闭右键菜单，弹窗仍保持打开；再按 Esc 才关闭弹窗
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Background Routines & Automations" })).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(routinesBtn);
+  });
+
+  it("LeftSidebar 删除确认弹窗在 StrictMode 下保留确认按钮 autoFocus 并隔离背景侧栏", () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [
+        {
+          id: "sess-del-focus",
+          title: "Delete Focus Guard",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-del-focus",
+      sessionGroups: [],
+      settings: null
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(
+      <React.StrictMode>
+        <WorkbenchLayout platformBridge={bridge} />
+      </React.StrictMode>
+    );
+
+    const sidebar = screen.getByLabelText("Left Sidebar");
+    const sessionRowBtn = within(sidebar).getByRole("button", { name: "Delete Focus Guard" });
+    sessionRowBtn.focus();
+    // 使用键盘快捷键 d 触发删除确认弹窗
+    fireEvent.keyDown(sessionRowBtn, { key: "d" });
+
+    const delDialog = screen.getByRole("dialog", { name: "删除对话" });
+    expect(delDialog.getAttribute("aria-modal")).toBe("true");
+    expect(document.activeElement).toBe(within(delDialog).getByRole("button", { name: "确认删除" }));
+    expect(container.hasAttribute("inert")).toBe(true);
+
+    // 取消关闭后焦点归还原会话行按钮
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "删除对话" })).toBeNull();
+    expect(container.hasAttribute("inert")).toBe(false);
+    expect(document.activeElement).toBe(sessionRowBtn);
   });
 });
