@@ -87,6 +87,14 @@ export interface SideChatMessage {
 
 export type AuxPanelKind = "terminal" | "diff" | "browser" | "files";
 
+/**
+ * UI 本地待提交批注：在协议 InlineDiffComment 基础上附加客户端稳定 id，
+ * 删除按 id 精确定位，避免渲染索引与全局数组索引耦合导致误删他文件批注。
+ */
+export interface PendingInlineComment extends InlineDiffComment {
+  id: string;
+}
+
 export interface HarnessUiState {
   client: HarnessRpcClient;
   theme: "light" | "dark";
@@ -138,7 +146,7 @@ export interface HarnessUiState {
   pendingInterrupt: PendingInterruptState | null;
   interruptSubmitting: boolean;
   interruptError: string | null;
-  inlineComments: InlineDiffComment[];
+  inlineComments: PendingInlineComment[];
   lastSeenSeq: number;
 
   // 操作
@@ -189,8 +197,8 @@ export interface HarnessUiState {
   submitTakeover: (resolution: "resumed" | "aborted") => Promise<void>;
 
   sendSideChat: (prompt: string) => Promise<void>;
-  addInlineComment: (comment: InlineDiffComment) => void;
-  removeInlineComment: (idx: number) => void;
+  addInlineComment: (comment: InlineDiffComment) => string;
+  removeInlineComment: (id: string) => void;
   submitInlineComments: () => Promise<void>;
 
   mountFolder: (rootPath: string) => Promise<void>;
@@ -238,6 +246,7 @@ function clearActiveSubscription(): void {
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let toastSeq = 0;
 let insertionSeq = 0;
+let inlineCommentSeq = 0;
 let inFlightInit: { serverUrl: string; seq: number; promise: Promise<void> } | null = null;
 let initSeq = 0;
 let selectSessionSeq = 0;
@@ -273,7 +282,7 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   contextSnapshot: null as ContextSnapshot | null,
   pendingInterrupt: null as PendingInterruptState | null,
   sideChatMessages: [] as SideChatMessage[],
-  inlineComments: [] as InlineDiffComment[],
+  inlineComments: [] as PendingInlineComment[],
   lastSeenSeq: 0,
   activeArtifactId: null as string | null,
   activeDiffId: null as string | null
@@ -1177,11 +1186,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
   },
 
-  addInlineComment: (comment) =>
-    set((s) => ({ inlineComments: [...s.inlineComments, comment] })),
+  addInlineComment: (comment) => {
+    const id =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `inline_${Date.now()}_${++inlineCommentSeq}`;
+    set((s) => ({ inlineComments: [...s.inlineComments, { ...comment, id }] }));
+    return id;
+  },
 
-  removeInlineComment: (idx) =>
-    set((s) => ({ inlineComments: s.inlineComments.filter((_, i) => i !== idx) })),
+  removeInlineComment: (id) =>
+    set((s) => ({ inlineComments: s.inlineComments.filter((c) => c.id !== id) })),
 
   submitInlineComments: async () => {
     const { client, activeSessionId, activeSessionStatus, inlineComments, showToast } = get();
@@ -1193,7 +1208,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     try {
       await client.call("session.submitDiffComments", {
         sessionId: activeSessionId,
-        comments: inlineComments
+        // 剥离客户端 id，保持线上载荷与协议 InlineDiffComment 形状一致
+        comments: inlineComments.map(({ id: _id, ...comment }) => comment)
       });
       set((state) => ({
         inlineComments: state.inlineComments.filter(

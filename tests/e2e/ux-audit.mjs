@@ -903,7 +903,7 @@ async function main() {
       await commentInput.fill("Verify real line 1");
       await commentInput.press("Enter");
       await diffPane.getByText("/autopilot-e2e-note.md:1").waitFor({ state: "visible", timeout: 3_000 });
-      await diffPane.locator('button[aria-label="Delete inline comment"]').first().click();
+      await diffPane.locator('button[aria-label^="Delete inline comment"]').first().click();
       await firstCodeRow.click();
       await commentInput.fill("running 期间应保留这条审查意见");
       await commentInput.press("Enter");
@@ -1006,6 +1006,100 @@ async function main() {
         { timeout: 5_000 }
       ).catch(() => {});
 
+      // Issue #26：跨文件批注按文件分组归属 + 删除按稳定 id 精确定位（probe5 / probe1 双顺序）
+      const addFirstLineComment = async (text) => {
+        const row = diffPane.locator('[data-diff-line-kind][data-new-line="1"]').first();
+        await row.click();
+        const input = diffPane.locator('input[placeholder="Inline comment on line 1..."]');
+        await input.waitFor({ state: "visible", timeout: 3_000 });
+        await input.fill(text);
+        await input.press("Enter");
+        await diffPane.locator(`span[data-inline-comment-text]:has-text("${text}")`).waitFor({
+          state: "visible", timeout: 5_000
+        });
+      };
+      const readCommentGroups = () => diffPane.evaluate((pane) => {
+        const groups = Array.from(pane.querySelectorAll("[data-comment-group]")).map((g) => ({
+          file: g.getAttribute("data-comment-file"),
+          active: g.getAttribute("data-comment-group-active") === "true",
+          rows: Array.from(g.querySelectorAll("span[data-inline-comment-text]")).map((el) =>
+            (el.textContent || "").trim()
+          )
+        }));
+        const submitText =
+          pane.querySelector('button[data-testid="submit-inline-comments"]')?.textContent?.trim() ?? "";
+        return { groups, submitText };
+      });
+
+      // 生成第二个文件 beta 的 diff（mock write_file），等待选择器出现两个文件
+      await sendPrompt(page, "[write:/autopilot-e2e-beta.md] Generate second file for cross-file comment probe");
+      await page.waitForFunction(
+        () => document.querySelectorAll('section[aria-label="Diff Reviewer"] select[aria-label="Select diff file"] option').length >= 2,
+        undefined,
+        { timeout: 20_000 }
+      );
+      // 清空 mutex 探测遗留批注，保证跨文件计数从干净现场开始
+      while ((await diffPane.locator('button[aria-label^="Delete inline comment"]').count()) > 0) {
+        await diffPane.locator('button[aria-label^="Delete inline comment"]').first().click();
+      }
+      const fileSelect = diffPane.locator('select[aria-label="Select diff file"]');
+      const betaOptionValue = await fileSelect.locator('option:has-text("/autopilot-e2e-beta.md")').getAttribute("value");
+      const alphaOptionValue = await fileSelect.locator('option:has-text("/autopilot-e2e-note.md")').getAttribute("value");
+      if (!betaOptionValue || !alphaOptionValue) throw new Error("跨文件批注探测缺少 alpha/beta diff 选项");
+
+      // probe5 顺序：先给 beta 加 KEEP，再切回 alpha 加 DELETE；alpha 组必须置顶带归属
+      await fileSelect.selectOption(betaOptionValue);
+      await addFirstLineComment("KEEP: beta note must survive");
+      await fileSelect.selectOption(alphaOptionValue);
+      await addFirstLineComment("DELETE: alpha note should be removed");
+      const crossFileBefore = await readCommentGroups();
+      const crossFileScreenshot = await snap(page, "07c-diff-comments-cross-file-groups.png");
+      if (
+        crossFileBefore.groups.length !== 2 ||
+        crossFileBefore.groups[0].file !== "/autopilot-e2e-note.md" ||
+        !crossFileBefore.groups[0].active ||
+        crossFileBefore.groups[1].file !== "/autopilot-e2e-beta.md" ||
+        crossFileBefore.groups[1].active ||
+        !crossFileBefore.submitText.includes("Submit 2 Comment(s)")
+      ) {
+        throw new Error(`跨文件批注分组归属或计数异常: ${JSON.stringify(crossFileBefore)}`);
+      }
+      await diffPane.locator('button[aria-label="Delete inline comment on /autopilot-e2e-note.md:1 (after)"]').click();
+      const crossFileAfter = await readCommentGroups();
+      if (
+        crossFileAfter.groups.length !== 1 ||
+        crossFileAfter.groups[0].file !== "/autopilot-e2e-beta.md" ||
+        !crossFileAfter.groups[0].rows.some((t) => t.includes("KEEP: beta note must survive")) ||
+        !crossFileAfter.submitText.includes("Submit 1 Comment(s)")
+      ) {
+        throw new Error(`probe5 删除 alpha 批注后误删他文件批注: ${JSON.stringify(crossFileAfter)}`);
+      }
+
+      // probe1 镜像顺序：清空后先 alpha KEEP 再 beta DELETE，查看 alpha 时删除 beta 那条
+      await diffPane.locator('button[aria-label^="Delete inline comment"]').first().click();
+      await fileSelect.selectOption(alphaOptionValue);
+      await addFirstLineComment("KEEP: alpha note must survive");
+      await fileSelect.selectOption(betaOptionValue);
+      await addFirstLineComment("DELETE: beta note should be removed");
+      await fileSelect.selectOption(alphaOptionValue);
+      await diffPane.locator('button[aria-label="Delete inline comment on /autopilot-e2e-beta.md:1 (after)"]').click();
+      const crossFileMirror = await readCommentGroups();
+      if (
+        crossFileMirror.groups.length !== 1 ||
+        crossFileMirror.groups[0].file !== "/autopilot-e2e-note.md" ||
+        !crossFileMirror.groups[0].active ||
+        !crossFileMirror.groups[0].rows.some((t) => t.includes("KEEP: alpha note must survive")) ||
+        !crossFileMirror.submitText.includes("Submit 1 Comment(s)")
+      ) {
+        throw new Error(`probe1 镜像删除 beta 批注后误删他文件批注: ${JSON.stringify(crossFileMirror)}`);
+      }
+
+      // 恢复单文件现场：清空批注并切回 note 文件，后续 Split 行号断言不受影响
+      await diffPane.locator('button[aria-label^="Delete inline comment"]').first().click();
+      await fileSelect.selectOption(alphaOptionValue);
+      await page.waitForTimeout(200);
+      const crossFileChecks = { crossFileBefore, crossFileAfter, crossFileMirror };
+
       // 切换 Split 并排视图再切回 Inline 视图
       await diffPane.getByRole("button", { name: "Split", exact: true }).click();
       await diffPane.locator('[data-diff-view="split"]').waitFor({ state: "visible", timeout: 3_000 });
@@ -1022,7 +1116,7 @@ async function main() {
 
       const telemetry = await collectDomTelemetry(page);
       const finalScreenshot = await snap(page, "07-diff-and-code-workbench.png");
-      return { screenshot, finalScreenshot, runningTelemetry, telemetry, diffChecks, mutexChecks };
+      return { screenshot, finalScreenshot, crossFileScreenshot, runningTelemetry, telemetry, diffChecks, mutexChecks, crossFileChecks };
     });
 
     // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O) + FileTree 自动同步刷新

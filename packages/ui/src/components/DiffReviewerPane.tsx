@@ -192,6 +192,25 @@ export const DiffReviewerPane: React.FC = () => {
     setCommentTarget(null);
   };
 
+  const commentsByFile = useMemo(() => {
+    const groups = new Map<string, typeof inlineComments>();
+    for (const comment of inlineComments) {
+      const group = groups.get(comment.filePath);
+      if (group) {
+        group.push(comment);
+      } else {
+        groups.set(comment.filePath, [comment]);
+      }
+    }
+    // 当前查看的文件置顶，其余文件按首次批注顺序排列，归属一目了然
+    if (active && groups.has(active.filePath)) {
+      const activeGroup = groups.get(active.filePath)!;
+      groups.delete(active.filePath);
+      return [[active.filePath, activeGroup] as const, ...groups];
+    }
+    return [...groups];
+  }, [inlineComments, active]);
+
   const openLineContextMenu = (
     e: React.MouseEvent,
     line: ParsedDiffLine,
@@ -611,30 +630,71 @@ export const DiffReviewerPane: React.FC = () => {
 
       {inlineComments.length > 0 && (
         <div
-          className="max-h-32 shrink-0 space-y-1 overflow-y-auto px-3 py-2 text-xs"
+          className="slim-scroll max-h-32 shrink-0 space-y-1.5 overflow-y-auto px-3 py-2 text-xs"
           style={{ borderTop: "1px solid var(--border-subtle)" }}
         >
-          {inlineComments.map((c, idx) => (
-            <div key={idx} className="flex items-center justify-between gap-2">
-              <span className="truncate">
-                <code className="font-code">
-                  {c.filePath}:{c.line}
-                </code>{" "}
-                <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-                  ({c.side})
-                </span>{" "}
-                <span data-inline-comment-text="">— {c.comment}</span>
-              </span>
-              <button
-                type="button"
-                title="Delete inline comment"
-                aria-label="Delete inline comment"
-                onClick={() => removeInlineComment(idx)}
+          {commentsByFile.map(([filePath, comments]) => {
+            const isActiveFile = active?.filePath === filePath;
+            return (
+              <div
+                key={filePath}
+                data-comment-group=""
+                data-comment-file={filePath}
+                data-comment-group-active={isActiveFile ? "true" : "false"}
+                className="space-y-0.5"
               >
-                <Trash2 className="h-3 w-3" style={{ color: "var(--text-muted)" }} />
-              </button>
-            </div>
-          ))}
+                <div
+                  className="flex items-center gap-1.5 text-[10px] font-semibold"
+                  style={{ color: isActiveFile ? "var(--accent)" : "var(--text-muted)" }}
+                >
+                  <span className="font-code truncate" title={filePath}>
+                    {filePath}
+                  </span>
+                  <span
+                    className="shrink-0 rounded px-1 tabular-nums"
+                    style={{
+                      backgroundColor: "var(--bg-hover)",
+                      color: isActiveFile ? "var(--accent)" : "var(--text-muted)"
+                    }}
+                  >
+                    {comments.length}
+                  </span>
+                  {isActiveFile && <span className="shrink-0 font-normal">当前文件</span>}
+                </div>
+                {comments.map((c) => (
+                  <div
+                    key={c.id}
+                    data-comment-file={filePath}
+                    className="flex items-center justify-between gap-2 rounded px-1.5 py-0.5"
+                    style={{
+                      backgroundColor: isActiveFile ? "var(--bg-hover)" : undefined,
+                      borderLeft: isActiveFile
+                        ? "2px solid var(--accent)"
+                        : "2px solid transparent"
+                    }}
+                  >
+                    <span className="truncate">
+                      <code className="font-code">
+                        {c.filePath}:{c.line}
+                      </code>{" "}
+                      <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                        ({c.side})
+                      </span>{" "}
+                      <span data-inline-comment-text="">— {c.comment}</span>
+                    </span>
+                    <button
+                      type="button"
+                      title="Delete inline comment"
+                      aria-label={`Delete inline comment on ${c.filePath}:${c.line} (${c.side})`}
+                      onClick={() => removeInlineComment(c.id)}
+                    >
+                      <Trash2 className="h-3 w-3" style={{ color: "var(--text-muted)" }} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            );
+          })}
         </div>
       )}
     </section>
