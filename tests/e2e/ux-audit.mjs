@@ -204,13 +204,28 @@ async function main() {
       await page.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
       await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
+        state: "visible",
+        timeout: 15_000
+      });
       await page.waitForTimeout(800);
+      const initialSessionCount = await page
+        .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
+        .count();
+      if (initialSessionCount !== 1) {
+        throw new Error(`冷启动初始会话数应为 1（禁止 StrictMode 重复创建），实际为: ${initialSessionCount}`);
+      }
+      const starterPromptCount = await page.locator("button[data-starter-prompt]").count();
+      if (starterPromptCount < 3) {
+        throw new Error(`空会话首屏应展示至少 3 个快捷提示卡片，实际为: ${starterPromptCount}`);
+      }
+      await page.locator("[data-welcome-model-setup]").waitFor({ state: "visible", timeout: 5_000 });
       const telemetry = await collectDomTelemetry(page);
       if (!telemetry.faviconHref) {
         throw new Error('Web 首页缺少有效的 <link rel="icon"> favicon 配置');
       }
       const screenshot = await snap(page, "01-web-light-1440.png");
-      return { screenshot, telemetry };
+      return { screenshot, telemetry, initialSessionCount, starterPromptCount };
     });
 
     // 2. 深色模式切换（1440x900）
@@ -226,12 +241,21 @@ async function main() {
       // 刷新后深色主题必须保持，且原生控件 color-scheme 同步为 dark
       await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
       await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+      await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
+        state: "visible",
+        timeout: 10_000
+      });
+      await page.waitForTimeout(300);
       const afterReload = await page.evaluate(() => ({
         dark: document.documentElement.classList.contains("dark"),
-        colorScheme: getComputedStyle(document.documentElement).colorScheme
+        colorScheme: getComputedStyle(document.documentElement).colorScheme,
+        sessionCount: document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length
       }));
       if (!afterReload.dark || afterReload.colorScheme !== "dark") {
         throw new Error(`刷新后深色主题未保持: ${JSON.stringify(afterReload)}`);
+      }
+      if (afterReload.sessionCount !== 1) {
+        throw new Error(`刷新后初始会话数应仍为 1，实际为: ${afterReload.sessionCount}`);
       }
       // 切回浅色继续后续检查，保留两种主题覆盖
       await page.locator('button[title="Switch to light theme"]').click();
@@ -241,7 +265,7 @@ async function main() {
 
     // 3. Settings 弹窗配置 Mock 供应商并启用模型
     await runScenario(scenarios, "03-settings-provider-mock", async () => {
-      await page.locator('button[title="Settings"]').click();
+      await page.locator('button[aria-label="Set up a model in Settings"]').click();
       await page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]').waitFor({ state: "visible" });
       await page.locator('select[aria-label="Provider Protocol"]').selectOption("mock");
       await page.locator('input[aria-label="Provider Name"]').fill("Mock Offline E2E");
@@ -264,6 +288,22 @@ async function main() {
 
       await closeAnyModal(page);
       await page.locator('select[aria-label="Active Model"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator("[data-welcome-model-setup]").waitFor({ state: "hidden", timeout: 5_000 });
+
+      // 验证点击空态快捷提示卡片可直接填入 Composer 并聚焦
+      const firstStarter = page.locator("button[data-starter-prompt]").first();
+      await firstStarter.click();
+      const composerState = await page.evaluate(() => {
+        const el = document.querySelector('textarea[placeholder="Type / for commands"]');
+        return {
+          value: el instanceof HTMLTextAreaElement ? el.value : "",
+          focused: el === document.activeElement
+        };
+      });
+      if (!composerState.value.trim() || !composerState.focused) {
+        throw new Error(`点击快捷提示卡片后未填入 Composer 或未聚焦: ${JSON.stringify(composerState)}`);
+      }
+      await page.locator('textarea[placeholder="Type / for commands"]').fill("");
       return { screenshot };
     });
 

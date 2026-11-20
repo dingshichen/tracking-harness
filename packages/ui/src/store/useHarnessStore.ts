@@ -577,11 +577,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   lastSeenSeq: 0,
 
   init: async (serverUrl: string) => {
-    if (inFlightInit && inFlightInit.serverUrl === serverUrl) {
+    const normalizedUrl = serverUrl.trim().replace(/\/+$/, "");
+    if (inFlightInit && inFlightInit.serverUrl === normalizedUrl) {
       return inFlightInit.promise;
     }
     const currentSeq = ++initSeq;
-    const client = new HarnessRpcClient(serverUrl);
+    const client = new HarnessRpcClient(normalizedUrl);
     set({ client, connectionError: null });
 
     const run = (async () => {
@@ -638,7 +639,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }
     })();
 
-    inFlightInit = { serverUrl, seq: currentSeq, promise: run };
+    inFlightInit = { serverUrl: normalizedUrl, seq: currentSeq, promise: run };
     return run;
   },
 
@@ -762,7 +763,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       modelId: preferred || undefined,
       groupId: options?.groupId
     });
-    set((s) => ({ sessions: [created, ...s.sessions] }));
+    set((s) => ({
+      sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)]
+    }));
     await get().selectSession(created.id, true);
   },
 

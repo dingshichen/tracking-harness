@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   MessagePrimitive,
   ThreadPrimitive,
@@ -7,17 +7,23 @@ import {
 } from "@assistant-ui/react";
 import {
   AlertTriangle,
+  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Circle,
+  Compass,
   FileDiff,
+  FileText,
+  GitCompare,
   Loader2,
   MonitorPlay,
-  Sparkles
+  SlidersHorizontal,
+  Sparkles,
+  Terminal
 } from "lucide-react";
-import type { ClarifyingQuestion } from "@tracking-harness/protocol";
+import { getEnabledModels, type ClarifyingQuestion } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
@@ -975,6 +981,172 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
   );
 };
 
+interface StarterPromptItem {
+  id: string;
+  title: string;
+  description: string;
+  prompt: string;
+  Icon: React.FC<{ className?: string; style?: React.CSSProperties }>;
+}
+
+const STARTER_PROMPTS: StarterPromptItem[] = [
+  {
+    id: "architecture",
+    title: "Map repository architecture",
+    description: "Inspect packages, entry points, and event flow",
+    prompt:
+      "Map out the architecture of this workspace, key packages, entry points, and request/event flow.",
+    Icon: Compass
+  },
+  {
+    id: "git-review",
+    title: "Review local Git changes",
+    description: "Summarize diffs and spot potential edge cases",
+    prompt:
+      "Review current local Git changes in this workspace and highlight any edge cases or regressions.",
+    Icon: GitCompare
+  },
+  {
+    id: "diagnostics",
+    title: "Diagnose build & tests",
+    description: "Run checks and pinpoint failing root causes",
+    prompt:
+      "Check the project build, typecheck, and test suite, and summarize any issues with root causes.",
+    Icon: Terminal
+  },
+  {
+    id: "plan-artifact",
+    title: "Draft an implementation plan",
+    description: "Break down scope and emit a Markdown artifact",
+    prompt:
+      "Help me plan a new feature step by step and produce a structured Markdown summary artifact.",
+    Icon: FileText
+  }
+];
+
+/**
+ * 空会话首屏欢迎态：提供克制的模型配置一步直达引导与可点击快捷提示卡片。
+ * @author ding.shichen
+ */
+const EmptySessionWelcome: React.FC = () => {
+  const settings = useHarnessStore((s) => s.settings);
+  const connected = useHarnessStore((s) => s.connected);
+  const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
+  const setModalOpen = useHarnessStore((s) => s.setModalOpen);
+
+  const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
+  const showModelSetup = (settings !== null || connected) && enabledModels.length === 0;
+
+  return (
+    <div className="mx-auto flex min-h-full w-full max-w-[640px] flex-col items-center justify-center py-4 text-center">
+      <div
+        className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl"
+        style={{ backgroundColor: "var(--accent-soft)" }}
+      >
+        <Sparkles className="h-5 w-5" style={{ color: "var(--accent)" }} />
+      </div>
+
+      <h1
+        className="font-editorial text-[26px] font-normal leading-tight"
+        style={{ color: "var(--text-primary)" }}
+      >
+        What shall we work on today?
+      </h1>
+      <p
+        className="mt-2 max-w-lg text-[12.5px] leading-relaxed"
+        style={{ color: "var(--text-secondary)" }}
+      >
+        Start with a quick question, type <code className="font-code">@</code> to reference workspace
+        files, or press <code className="font-code">+</code> to mount a local repository,
+        connectors, or plugins.
+      </p>
+
+      {showModelSetup && (
+        <div
+          role="region"
+          aria-label="Model setup guidance"
+          data-welcome-model-setup
+          className="mt-5 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left"
+          style={{
+            backgroundColor: "var(--bg-sidebar)",
+            border: "1px solid var(--border-strong)"
+          }}
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <span
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
+                No model configured yet
+              </div>
+              <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                Connect an API provider or local model in Settings to start chatting.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="Set up a model in Settings"
+            onClick={() => setModalOpen("settings", true)}
+            className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium text-white transition hover:opacity-90"
+            style={{ backgroundColor: "var(--accent)" }}
+          >
+            Set up model
+          </button>
+        </div>
+      )}
+
+      <div className="mt-5 w-full @container">
+        <div
+          aria-label="Starter prompts"
+          className="grid grid-cols-1 gap-2.5 @md:grid-cols-2"
+        >
+          {STARTER_PROMPTS.map((item) => {
+            const Icon = item.Icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-starter-prompt={item.id}
+                onClick={() => insertIntoComposer(item.prompt, "replace")}
+                className="group flex flex-col justify-between rounded-2xl px-3.5 py-3 text-left transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                style={{
+                  backgroundColor: "var(--bg-sidebar)",
+                  border: "1px solid var(--border-subtle)"
+                }}
+              >
+                <div className="flex w-full items-center gap-2">
+                  <Icon className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+                  <span
+                    className="truncate text-[13px] font-medium"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    {item.title}
+                  </span>
+                  <ArrowUpRight
+                    className="ml-auto h-3.5 w-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-70 group-focus-visible:opacity-70"
+                    style={{ color: "var(--text-secondary)" }}
+                  />
+                </div>
+                <span
+                  className="mt-1 text-[11.5px] leading-snug"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  {item.description}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   platformBridge
 }) => {
@@ -1045,15 +1217,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
     >
       <ThreadPrimitive.Viewport className="slim-scroll flex-1 overflow-y-auto px-6 py-6">
         {messages.length === 0 ? (
-          <div className="mx-auto flex h-full max-w-[680px] flex-col items-center justify-center text-center">
-            <Sparkles className="mb-3 h-7 w-7" style={{ color: "var(--accent)" }} />
-            <h1 className="font-editorial text-2xl font-normal" style={{ color: "var(--text-primary)" }}>
-              What shall we work on today?
-            </h1>
-            <p className="mt-2 max-w-md text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-              Start with a quick question, type <code className="font-code">@</code> to reference workspace files, or press <code className="font-code">+</code> to mount a local repository, connectors, or plugins.
-            </p>
-          </div>
+          <EmptySessionWelcome />
         ) : (
           <div className="mx-auto max-w-[740px]">
             <LiveTodoStrip />
