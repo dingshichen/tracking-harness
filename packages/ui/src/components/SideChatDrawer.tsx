@@ -47,10 +47,10 @@ export const SideChatDrawer: React.FC = () => {
           }
         ]);
       }}
-      className="fixed bottom-4 right-4 z-40 flex h-[480px] w-[360px] flex-col rounded-2xl"
+      className="flex h-full w-[360px] shrink-0 flex-col"
       style={{
         backgroundColor: "var(--bg-elevated)",
-        border: "1px solid var(--border-strong)",
+        borderLeft: "1px solid var(--border-subtle)",
         boxShadow: "var(--shadow-popover)"
       }}
     >
