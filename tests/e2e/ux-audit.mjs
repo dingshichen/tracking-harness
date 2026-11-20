@@ -223,6 +223,16 @@ async function main() {
         throw new Error("点击暗色主题按钮后 html.dark 未生效");
       }
       const screenshot = await snap(page, "02-web-dark-1440.png");
+      // 刷新后深色主题必须保持，且原生控件 color-scheme 同步为 dark
+      await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+      const afterReload = await page.evaluate(() => ({
+        dark: document.documentElement.classList.contains("dark"),
+        colorScheme: getComputedStyle(document.documentElement).colorScheme
+      }));
+      if (!afterReload.dark || afterReload.colorScheme !== "dark") {
+        throw new Error(`刷新后深色主题未保持: ${JSON.stringify(afterReload)}`);
+      }
       // 切回浅色继续后续检查，保留两种主题覆盖
       await page.locator('button[title="Switch to light theme"]').click();
       await page.waitForTimeout(200);

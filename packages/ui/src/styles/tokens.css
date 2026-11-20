@@ -2,6 +2,8 @@
 @import "@xterm/xterm/css/xterm.css";
 
 :root {
+  color-scheme: light;
+  accent-color: var(--accent);
   --bg-canvas: #faf9f5;
   --bg-sidebar: #f3f1ea;
   --bg-elevated: #ffffff;
@@ -28,6 +30,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --bg-canvas: #1c1b19;
   --bg-sidebar: #161513;
   --bg-elevated: #242320;
@@ -91,4 +94,9 @@ body,
 
 .slim-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
+}
+
+select option {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
 }
