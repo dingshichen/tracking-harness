@@ -780,6 +780,7 @@ async function main() {
       });
       await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
       await sidebar.waitFor({ state: "visible", timeout: 10_000 });
+      await sidebar.locator("[data-session-id]").first().waitFor({ state: "visible", timeout: 10_000 });
       const persistedDeletedCount = await sidebar.locator(`[data-session-id="${targetId}"]`).count();
       if (persistedDeletedCount !== 0) {
         throw new Error(`删除的会话 ${targetId} 在刷新后仍出现在左侧边栏`);

@@ -2154,4 +2154,128 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
     expect(screen.queryByText("No model configured yet")).toBeNull();
     expect(screen.getByRole("button", { name: /Review local Git changes/ })).toBeTruthy();
   });
+
+  it("无关滚动容器（如主聊天区切换会话重置 scrollTop）不会误关侧边栏右键菜单，滚动锚点祖先容器时正常关闭", async () => {
+    const now = new Date().toISOString();
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      openPanels: [],
+      sessions: [
+        {
+          id: "sess-ctx-scroll-1",
+          title: "Scroll Isolation Session",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-ctx-scroll-1",
+      messages: []
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const sidebar = screen.getByLabelText("Left Sidebar");
+    const row = sidebar.querySelector('[data-session-id="sess-ctx-scroll-1"]') as HTMLElement;
+    expect(row).toBeTruthy();
+
+    // 右键左侧会话行打开中文上下文菜单
+    fireEvent.contextMenu(row, { clientX: 80, clientY: 160 });
+    expect(screen.getByRole("menu", { name: "上下文菜单" })).toBeTruthy();
+
+    // 模拟主工作区聊天视口因切换会话或流式输出触发 scroll，不应关闭侧边栏右键菜单
+    const chatViewport = document.querySelector("main .slim-scroll") as HTMLElement;
+    expect(chatViewport).toBeTruthy();
+    fireEvent.scroll(chatViewport);
+    expect(screen.getByRole("menu", { name: "上下文菜单" })).toBeTruthy();
+
+    // 滚动左侧边栏自身（菜单锚点的祖先滚动容器）时应自动关闭菜单
+    const sidebarScroll = sidebar.querySelector(".slim-scroll") as HTMLElement;
+    expect(sidebarScroll).toBeTruthy();
+    fireEvent.scroll(sidebarScroll);
+    expect(screen.queryByRole("menu", { name: "上下文菜单" })).toBeNull();
+  });
+
+  it("并发乱序返回的旧 selectSession 不会覆盖后发起的新会话选择", async () => {
+    const now = new Date().toISOString();
+    const s1: SessionSummary = {
+      id: "sess-slow",
+      title: "Slow Session",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const s2: SessionSummary = {
+      id: "sess-fast",
+      title: "Fast Session",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    let resolveSlow!: (val: unknown) => void;
+    const slowPromise = new Promise((resolve) => {
+      resolveSlow = resolve;
+    });
+
+    const mockClient = {
+      call: vi.fn((method: string, params?: Record<string, unknown>) => {
+        if (method === "session.get" && params?.sessionId === "sess-slow") {
+          return slowPromise;
+        }
+        if (method === "session.get" && params?.sessionId === "sess-fast") {
+          return Promise.resolve({
+            session: s2,
+            events: [],
+            todos: [],
+            diffs: [],
+            artifacts: []
+          });
+        }
+        return Promise.resolve({});
+      }),
+      subscribe: vi.fn(() => vi.fn())
+    };
+
+    useHarnessStore.setState({
+      client: mockClient as never,
+      sessions: [s1, s2],
+      activeSessionId: null
+    });
+
+    const pSlow = useHarnessStore.getState().selectSession("sess-slow", true);
+    const pFast = useHarnessStore.getState().selectSession("sess-fast", true);
+    await pFast;
+
+    expect(useHarnessStore.getState().activeSessionId).toBe("sess-fast");
+    expect(mockClient.subscribe).toHaveBeenCalledTimes(1);
+    expect(mockClient.subscribe).toHaveBeenLastCalledWith("sess-fast", 0, expect.any(Function));
+
+    // 旧请求后到达时必须被丢弃，不能覆写 activeSessionId 或重复订阅
+    resolveSlow({
+      session: s1,
+      events: [],
+      todos: [],
+      diffs: [],
+      artifacts: []
+    });
+    await pSlow;
+
+    expect(useHarnessStore.getState().activeSessionId).toBe("sess-fast");
+    expect(mockClient.subscribe).toHaveBeenCalledTimes(1);
+  });
 });

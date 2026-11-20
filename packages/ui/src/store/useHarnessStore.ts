@@ -231,11 +231,16 @@ export interface HarnessUiState {
 }
 
 let activeUnsub: (() => void) | null = null;
+function clearActiveSubscription(): void {
+  activeUnsub?.();
+  activeUnsub = null;
+}
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let toastSeq = 0;
 let insertionSeq = 0;
 let inFlightInit: { serverUrl: string; seq: number; promise: Promise<void> } | null = null;
 let initSeq = 0;
+let selectSessionSeq = 0;
 let workspaceTreeTimer: ReturnType<typeof setTimeout> | null = null;
 
 const FILE_MUTATING_TOOLS = new Set([
@@ -770,11 +775,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   selectSession: async (sessionId: string, pushHistory = true) => {
-    const { client, navHistory, navCursor } = get();
-    activeUnsub?.();
-    activeUnsub = null;
+    const reqSeq = ++selectSessionSeq;
+    const { client } = get();
+    clearActiveSubscription();
 
     const detail: SessionDetail = await client.call("session.get", { sessionId });
+    if (reqSeq !== selectSessionSeq) return;
+
+    const { navHistory, navCursor } = get();
     const built = buildMessagesFromEvents(detail.events);
 
     let nextHistory = navHistory;
@@ -815,6 +823,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       void client.call("session.update", { sessionId, isUnread: false }).catch(() => {});
     }
 
+    clearActiveSubscription();
     activeUnsub = client.subscribe(sessionId, built.lastSeq, (env) => {
       get().applyEventEnvelope(env);
     });
@@ -901,8 +910,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       if (fallback) {
         await get().selectSession(fallback.id, true);
       } else {
-        activeUnsub?.();
-        activeUnsub = null;
+        selectSessionSeq += 1;
+        clearActiveSubscription();
         set(EMPTY_ACTIVE_SESSION_STATE);
       }
     }
@@ -938,8 +947,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     const deletingActive = activeSessionId === sessionId;
     if (deletingActive) {
-      activeUnsub?.();
-      activeUnsub = null;
+      selectSessionSeq += 1;
+      clearActiveSubscription();
     }
 
     set({
