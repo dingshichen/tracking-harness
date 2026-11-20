@@ -67,6 +67,34 @@ class ConfigAndAuthTests(unittest.TestCase):
     def test_redact_masks_token(self) -> None:
         self.assertEqual(github_cli.redact("Bearer secret_123 failed", "secret_123"), "Bearer ***REDACTED*** failed")
 
+    def test_find_repo_root_resolves_main_repo_from_worktrees(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            main_repo = base / "repo"
+            (main_repo / ".git" / "worktrees" / "wt1").mkdir(parents=True)
+            (main_repo / ".agents" / "skills").mkdir(parents=True)
+            (main_repo / ".env.autopilot.local").write_text("GITHUB_TOKEN=ghp_main\n", encoding="utf-8")
+
+            claude_wt = main_repo / ".claude" / "worktrees" / "friendly-hypatia"
+            (claude_wt / ".agents" / "skills").mkdir(parents=True)
+            (claude_wt / ".git").write_text(
+                f"gitdir: {main_repo / '.git' / 'worktrees' / 'wt1'}\n",
+                encoding="utf-8",
+            )
+
+            external_wt = base / "external-wt"
+            (external_wt / ".agents" / "skills").mkdir(parents=True)
+            (external_wt / ".git").write_text(
+                f"gitdir: {main_repo / '.git' / 'worktrees' / 'wt1'}\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.dict(os.environ, {}, clear=True):
+                with mock.patch("pathlib.Path.cwd", return_value=claude_wt):
+                    self.assertEqual(github_cli.find_repo_root(), main_repo)
+                with mock.patch("pathlib.Path.cwd", return_value=external_wt):
+                    self.assertEqual(github_cli.find_repo_root(), main_repo)
+
 
 class GitHubClientTests(unittest.TestCase):
     def setUp(self) -> None:

@@ -76,14 +76,14 @@ GITHUB_REMOTE_RE = re.compile(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", re.
 
 
 def find_repo_root() -> Path:
-    """向上查找仓库根目录（兼容在 git worktree 内执行）。"""
+    """向上查找仓库根目录（兼容在 .worktrees / .claude/worktrees 内执行）。"""
     env_root = os.environ.get("AUTOPILOT_REPO_ROOT")
     if env_root:
         return Path(env_root).resolve()
 
     cur = Path.cwd().resolve()
     for candidate in (cur, *cur.parents):
-        if (candidate / ".agents" / "skills").is_dir() or (candidate / ".env.autopilot.local").exists():
+        if (candidate / ".env.autopilot.local").exists():
             return candidate
     for candidate in (cur, *cur.parents):
         git_marker = candidate / ".git"
@@ -94,12 +94,15 @@ def find_repo_root() -> Path:
                     gitdir = Path(raw.split(":", 1)[1].strip())
                     if not gitdir.is_absolute():
                         gitdir = (candidate / gitdir).resolve()
-                    main_repo = gitdir.parent.parent.parent
-                    if (main_repo / ".agents" / "skills").is_dir():
-                        return main_repo
+                    for parent in (gitdir, *gitdir.parents):
+                        if parent.name == ".git" and parent.parent.is_dir():
+                            main_repo = parent.parent
+                            if (main_repo / ".env.autopilot.local").exists() or (main_repo / ".agents" / "skills").is_dir():
+                                return main_repo
             except OSError:
                 pass
-        if git_marker.exists():
+    for candidate in (cur, *cur.parents):
+        if (candidate / ".agents" / "skills").is_dir() or (candidate / ".git").exists():
             return candidate
     return Path(__file__).resolve().parents[2]
 
