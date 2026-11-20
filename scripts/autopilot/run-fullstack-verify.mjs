@@ -77,10 +77,25 @@ function killTree(child) {
   }
 }
 
-async function waitForHttp(url, timeoutMs = 25_000) {
+function assertManagedServicesRunning(children, serviceLogs) {
+  const exited = children.find((child) => child.exitCode !== null || child.signalCode !== null);
+  if (exited) {
+    throw new Error(`全栈服务在 UX 审计前退出: ${JSON.stringify({
+      pid: exited.pid,
+      exitCode: exited.exitCode,
+      signalCode: exited.signalCode,
+      serviceLogsTail: Object.fromEntries(Object.entries(serviceLogs).map(([label, logs]) => [label, logs.join("").slice(-4000)]))
+    })}`);
+  }
+}
+
+async function waitForHttp(url, timeoutMs = 25_000, child, logs) {
   const deadline = Date.now() + timeoutMs;
   let lastErr = "";
   while (Date.now() < deadline) {
+    if (child?.exitCode !== null || child?.signalCode !== null) {
+      throw new Error(`服务在就绪前退出 (${url}): ${(logs || []).join("").slice(-4000)}`);
+    }
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(2000) });
       if (res.status < 500) {
@@ -225,7 +240,7 @@ async function main() {
       };
 
       // 拉起隔离端口本地守护进程
-      spawnManaged(
+      const serverProcess = spawnManaged(
         "server",
         process.execPath,
         [
@@ -245,7 +260,7 @@ async function main() {
       );
 
       // 拉起隔离端口 Control Plane 网关
-      spawnManaged("controlPlane", process.execPath, [gatewayEntry], {
+      const controlPlaneProcess = spawnManaged("controlPlane", process.execPath, [gatewayEntry], {
         cwd: targetRoot,
         env: {
           ...env,
@@ -257,7 +272,7 @@ async function main() {
 
       // 拉起 Web Vite
       const webVite = resolveViteBin(targetRoot, path.join("apps", "web"));
-      spawnManaged(
+      const webProcess = spawnManaged(
         "web",
         process.execPath,
         [webVite, "--host", "127.0.0.1", "--port", String(ports.web), "--strictPort"],
@@ -272,7 +287,7 @@ async function main() {
 
       // 拉起 Desktop 渲染器 Vite
       const desktopVite = resolveViteBin(targetRoot, path.join("apps", "desktop"));
-      spawnManaged(
+      const desktopProcess = spawnManaged(
         "desktop",
         process.execPath,
         [desktopVite, "--host", "127.0.0.1", "--port", String(ports.desktop), "--strictPort"],
@@ -287,10 +302,10 @@ async function main() {
 
       try {
         await Promise.all([
-          waitForHttp(`http://127.0.0.1:${ports.server}/health`),
-          waitForHttp(`http://127.0.0.1:${ports.controlPlane}/health`),
-          waitForHttp(`http://127.0.0.1:${ports.web}/`),
-          waitForHttp(`http://127.0.0.1:${ports.desktop}/`)
+          waitForHttp(`http://127.0.0.1:${ports.server}/health`, 25_000, serverProcess, serviceLogs.server),
+          waitForHttp(`http://127.0.0.1:${ports.controlPlane}/health`, 25_000, controlPlaneProcess, serviceLogs.controlPlane),
+          waitForHttp(`http://127.0.0.1:${ports.web}/`, 25_000, webProcess, serviceLogs.web),
+          waitForHttp(`http://127.0.0.1:${ports.desktop}/`, 25_000, desktopProcess, serviceLogs.desktop)
         ]);
       } catch (error) {
         console.error(JSON.stringify({
@@ -301,6 +316,10 @@ async function main() {
         }, null, 2));
         throw error;
       }
+
+      // Windows 下需等待退出事件落实在 ChildProcess 上，再进入耗时 UX 审计。
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assertManagedServicesRunning(children, serviceLogs);
 
       // 运行 Playwright E2E + 截图采集
       const auditScript = path.join(targetRoot, "tests", "e2e", "ux-audit.mjs");

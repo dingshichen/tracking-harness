@@ -50,6 +50,7 @@ export interface UiChatMessage {
   attachments?: AttachmentRef[];
   toolCalls: UiToolCallRecord[];
   diffs: FileDiffRecord[];
+  artifacts: ArtifactRecord[];
   createdAt: string;
   isStreaming?: boolean;
 }
@@ -304,6 +305,7 @@ function buildMessagesFromEvents(events: HarnessEventEnvelope[]): {
         text: "",
         toolCalls: [],
         diffs: [],
+        artifacts: [],
         createdAt: ts,
         isStreaming: true
       };
@@ -321,6 +323,7 @@ function buildMessagesFromEvents(events: HarnessEventEnvelope[]): {
       text: "",
       toolCalls: [],
       diffs: [],
+      artifacts: [],
       createdAt: ts,
       isStreaming: true
     };
@@ -341,6 +344,7 @@ function buildMessagesFromEvents(events: HarnessEventEnvelope[]): {
           attachments: ev.attachments,
           toolCalls: [],
           diffs: [],
+          artifacts: [],
           createdAt: env.timestamp
         });
         break;
@@ -390,6 +394,11 @@ function buildMessagesFromEvents(events: HarnessEventEnvelope[]): {
       case "diff.recorded": {
         const msg = ensureLatestAssistant(env.timestamp);
         msg.diffs.push(ev.diff);
+        break;
+      }
+      case "artifact.emitted": {
+        const msg = ensureLatestAssistant(env.timestamp);
+        msg.artifacts.push(ev.artifact);
         break;
       }
       case "clarification.requested":
@@ -1493,11 +1502,22 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
 
     if (ev.type === "artifact.emitted") {
-      set((s) => ({
-        lastSeenSeq: env.seq,
-        artifacts: [...s.artifacts, ev.artifact],
-        activeArtifactId: ev.artifact.artifactId
-      }));
+      set((s) => {
+        const messages = [...s.messages];
+        const last = messages[messages.length - 1];
+        if (last?.role === "assistant") {
+          messages[messages.length - 1] = {
+            ...last,
+            artifacts: [...last.artifacts, ev.artifact]
+          };
+        }
+        return {
+          lastSeenSeq: env.seq,
+          messages,
+          artifacts: [...s.artifacts, ev.artifact],
+          activeArtifactId: ev.artifact.artifactId
+        };
+      });
       return;
     }
 
@@ -1537,6 +1557,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           text: "",
           toolCalls: [],
           diffs: [],
+          artifacts: [],
           createdAt: env.timestamp,
           isStreaming: true
         });
@@ -1560,6 +1581,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             attachments: ev.attachments,
             toolCalls: [],
             diffs: [],
+            artifacts: [],
             createdAt: env.timestamp
           });
           break;

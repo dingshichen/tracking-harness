@@ -3,6 +3,7 @@ import React from "react";
 import { act, cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+  HarnessEventEnvelope,
   HarnessSettings,
   SessionGroup,
   SessionSummary
@@ -219,6 +220,120 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
 });
 
 describe("packages/ui Workbench", () => {
+  it("仅渲染所属助手消息的 Diff/Artifact，并在实时事件与回放中保持一致", async () => {
+    const timestamp = new Date().toISOString();
+    const session = {
+      id: "sess-scoped-pills",
+      title: "Scoped pills",
+      status: "idle" as const,
+      workbenchMode: "cowork" as const,
+      permissionMode: "auto" as const,
+      workspaceRoot: "/repo",
+      lastSeq: 12,
+      createdAt: timestamp,
+      updatedAt: timestamp
+    };
+    const artifact = {
+      artifactId: "art-scoped-1",
+      title: "Architecture Summary",
+      kind: "markdown" as const,
+      version: 1,
+      content: "# System Overview",
+      createdAt: timestamp
+    };
+    const diff = {
+      diffId: "diff-scoped-1",
+      filePath: "/autopilot-e2e-note.md",
+      additions: 3,
+      deletions: 0,
+      patch: "@@ -0,0 +1,3 @@\n+# Note",
+      timestamp
+    };
+    const events: HarnessEventEnvelope[] = [
+      { seq: 1, sessionId: session.id, runId: "run-1", timestamp, event: { type: "message.user", messageId: "u-todo", content: "Plan architecture", attachments: [] } },
+      { seq: 2, sessionId: session.id, runId: "run-1", timestamp, event: { type: "reasoning.delta", messageId: "ast-todo", delta: "Planning." } },
+      { seq: 3, sessionId: session.id, runId: "run-1", timestamp, event: { type: "tool.started", toolCallId: "tc-todo", toolName: "write_todos", args: {}, category: "planning" } },
+      { seq: 4, sessionId: session.id, runId: "run-1", timestamp, event: { type: "message.user", messageId: "u-artifact", content: "Produce artifact", attachments: [] } },
+      { seq: 5, sessionId: session.id, runId: "run-1", timestamp, event: { type: "reasoning.delta", messageId: "ast-artifact", delta: "Creating artifact." } },
+      { seq: 6, sessionId: session.id, runId: "run-1", timestamp, event: { type: "tool.started", toolCallId: "tc-artifact", toolName: "emit_artifact", args: {}, category: "system" } },
+      { seq: 7, sessionId: session.id, runId: "run-1", timestamp, event: { type: "artifact.emitted", artifact } },
+      { seq: 8, sessionId: session.id, runId: "run-1", timestamp, event: { type: "message.user", messageId: "u-file", content: "Write file", attachments: [] } },
+      { seq: 9, sessionId: session.id, runId: "run-1", timestamp, event: { type: "reasoning.delta", messageId: "ast-file", delta: "Writing file." } },
+      { seq: 10, sessionId: session.id, runId: "run-1", timestamp, event: { type: "tool.started", toolCallId: "tc-file", toolName: "write_file", args: {}, category: "filesystem" } },
+      { seq: 11, sessionId: session.id, runId: "run-1", timestamp, event: { type: "diff.recorded", diff } },
+      { seq: 12, sessionId: session.id, runId: "run-1", timestamp, event: { type: "session.status", status: "idle" } }
+    ];
+    const todos = [
+      { id: "todo-1", content: "Inspect workspace structure", status: "completed" as const },
+      { id: "todo-2", content: "Prepare summary artifact", status: "in_progress" as const },
+      { id: "todo-3", content: "Review final changes", status: "pending" as const }
+    ];
+    const fakeClient = {
+      call: vi.fn(async (method: string) => {
+        if (method === "session.get") {
+          return { session, events, todos, diffs: [diff], artifacts: [artifact] };
+        }
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {})
+    };
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [session],
+      activeSessionId: session.id,
+      activeSessionStatus: "idle",
+      messages: [],
+      diffs: [],
+      artifacts: [],
+      todos,
+      openPanels: []
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    await screen.findByRole("region", { name: "Live Execution Plan" });
+
+    act(() => {
+      for (const event of events) {
+        useHarnessStore.getState().applyEventEnvelope(event);
+      }
+    });
+    await waitFor(() => expect(document.querySelectorAll("[data-message-id]")).toHaveLength(3));
+
+    const rows = document.querySelectorAll("[data-message-id]");
+    const todoRow = document.querySelector('[data-message-id="ast-todo"]')!;
+    const artifactRow = document.querySelector('[data-message-id="ast-artifact"]')!;
+    const fileRow = document.querySelector('[data-message-id="ast-file"]')!;
+    expect(rows).toHaveLength(3);
+    expect(within(todoRow as HTMLElement).queryByRole("button", { name: "Architecture Summary (v1)" })).toBeNull();
+    expect(within(todoRow as HTMLElement).queryByText("/autopilot-e2e-note.md")).toBeNull();
+    expect(within(artifactRow as HTMLElement).getByRole("button", { name: "Architecture Summary (v1)" })).toBeTruthy();
+    expect(within(artifactRow as HTMLElement).queryByText("/autopilot-e2e-note.md")).toBeNull();
+    expect(within(fileRow as HTMLElement).getByText("/autopilot-e2e-note.md")).toBeTruthy();
+    expect(within(fileRow as HTMLElement).queryByRole("button", { name: "Architecture Summary (v1)" })).toBeNull();
+
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(session.id, false);
+    });
+    expect(useHarnessStore.getState().messages.find((m) => m.id === "ast-artifact")?.artifacts).toEqual([artifact]);
+    expect(useHarnessStore.getState().messages.find((m) => m.id === "ast-file")?.diffs).toEqual([diff]);
+    expect(within(document.querySelector('[data-message-id="ast-todo"]') as HTMLElement).queryByRole("button", { name: "Architecture Summary (v1)" })).toBeNull();
+    expect(within(document.querySelector('[data-message-id="ast-artifact"]') as HTMLElement).getByRole("button", { name: "Architecture Summary (v1)" })).toBeTruthy();
+    expect(within(document.querySelector('[data-message-id="ast-file"]') as HTMLElement).getByText("/autopilot-e2e-note.md")).toBeTruthy();
+
+    // 执行清单不属于消息滚动视口，滚到底部仍固定保留，可一键收起再展开。
+    const plan = screen.getByRole("region", { name: "Live Execution Plan" });
+    expect(plan.closest(".overflow-y-auto")).toBeNull();
+    const togglePlan = screen.getByRole("button", { name: "Collapse execution plan" });
+    expect(within(togglePlan).getByText("1/3 completed")).toBeTruthy();
+    fireEvent.click(togglePlan);
+    expect(screen.queryByText("Inspect workspace structure")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand execution plan" }));
+    expect(screen.getByText("Inspect workspace structure")).toBeTruthy();
+  });
+
   it("renders LeftSidebar, Center Chat, RightInspector, and switches modes & density", async () => {
     // 在隔离的 UI 组件测试中阻止真实网络初始化请求
     useHarnessStore.setState({
@@ -680,6 +795,7 @@ describe("packages/ui Workbench", () => {
           attachments: [],
           toolCalls: [],
           diffs: [],
+          artifacts: [],
           createdAt: new Date().toISOString()
         },
         {
@@ -702,6 +818,7 @@ describe("packages/ui Workbench", () => {
           attachments: [],
           toolCalls: [],
           diffs: [],
+          artifacts: [],
           createdAt: new Date().toISOString()
         }
       ],
@@ -1016,6 +1133,7 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
           attachments: [],
           toolCalls: [],
           diffs: [],
+          artifacts: [],
           createdAt: new Date().toISOString()
         }
       ],
@@ -2893,6 +3011,7 @@ describe("packages/ui 对话代码块与 Verbose 工具参数长行可见横滑�
             }
           ],
           diffs: [],
+          artifacts: [],
           createdAt: new Date().toISOString()
         }
       ]

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   MessagePrimitive,
   ThreadPrimitive,
@@ -88,6 +89,7 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
 
   return (
     <div
+      data-tool-name={toolName}
       className="my-1.5 rounded-xl px-3 py-2 text-xs"
       style={{
         backgroundColor: "var(--bg-sidebar)",
@@ -226,9 +228,13 @@ const UserMessageRow: React.FC = () => {
 
 const AssistantMessageRow: React.FC = () => {
   const message = useAuiState((s) => s.message);
-  const diffs = useHarnessStore((s) => s.diffs);
+  const diffs = useHarnessStore(
+    useShallow((s) => s.messages.find((m) => m.id === message.id)?.diffs ?? [])
+  );
+  const artifacts = useHarnessStore(
+    useShallow((s) => s.messages.find((m) => m.id === message.id)?.artifacts ?? [])
+  );
   const openDiff = useHarnessStore((s) => s.openDiff);
-  const artifacts = useHarnessStore((s) => s.artifacts);
   const openArtifact = useHarnessStore((s) => s.openArtifact);
   const viewDensity = useHarnessStore((s) => s.viewDensity);
   const cycleViewDensity = useHarnessStore((s) => s.cycleViewDensity);
@@ -241,6 +247,8 @@ const AssistantMessageRow: React.FC = () => {
   return (
     <div
       className="py-3"
+      data-message-id={message.id}
+      data-message-role="assistant"
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         const selected = window.getSelection()?.toString().trim() ?? "";
@@ -323,11 +331,12 @@ const AssistantMessageRow: React.FC = () => {
 
       {/* Inline Diff & Artifact Pills */}
       {(diffs.length > 0 || artifacts.length > 0) && (
-        <div className="mt-2.5 flex flex-wrap gap-2">
+        <div className="mt-2.5 flex flex-wrap gap-2" data-message-pills>
           {diffs.slice(-3).map((d) => (
             <button
               key={d.diffId}
               type="button"
+              data-pill-kind="diff"
               onClick={() => openDiff(d.diffId)}
               className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition hover:opacity-85"
               style={{
@@ -349,6 +358,7 @@ const AssistantMessageRow: React.FC = () => {
             <button
               key={a.artifactId}
               type="button"
+              data-pill-kind="artifact"
               onClick={() => openArtifact(a.artifactId)}
               className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition hover:opacity-85"
               style={{
@@ -368,42 +378,74 @@ const AssistantMessageRow: React.FC = () => {
   );
 };
 
-export const LiveTodoStrip: React.FC = () => {
+export const LiveTodoStrip: React.FC<{ narrow?: boolean }> = ({ narrow = false }) => {
   const todos = useHarnessStore((s) => s.todos);
+  const [expanded, setExpanded] = useState(true);
+  const contentId = React.useId();
   if (todos.length === 0) return null;
 
   return (
-    <div
-      className="mx-auto mb-3 w-full max-w-[740px] rounded-2xl px-4 py-2.5 text-xs"
-      style={{
-        backgroundColor: "var(--bg-sidebar)",
-        border: "1px solid var(--border-subtle)"
-      }}
-    >
-      <div className="mb-1.5 font-medium" style={{ color: "var(--text-secondary)" }}>
-        Live Execution Plan
-      </div>
-      <div className="space-y-1">
-        {todos.map((t) => (
-          <div key={t.id} className="flex items-center gap-2">
-            {t.status === "completed" ? (
-              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--diff-add-fg)" }} />
-            ) : t.status === "in_progress" ? (
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
-            ) : (
-              <Circle className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
-            )}
-            <span
-              style={{
-                color: t.status === "completed" ? "var(--text-muted)" : "var(--text-primary)",
-                textDecoration: t.status === "completed" ? "line-through" : "none"
-              }}
-            >
-              {t.content}
+    <div data-live-todo-container className={`min-w-0 shrink-0 pb-3 ${narrow ? "px-2" : "px-6"}`}>
+      <section
+        aria-label="Live Execution Plan"
+        className="mx-auto w-full min-w-0 max-w-[740px] rounded-xl px-3 py-2"
+        style={{
+          backgroundColor: "var(--bg-sidebar)",
+          border: "1px solid var(--border-subtle)"
+        }}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+          <span
+            className="min-w-0 truncate text-[11px] font-medium uppercase tracking-[0.12em]"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            Live Execution Plan
+          </span>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={contentId}
+            aria-label={expanded ? "Collapse execution plan" : "Expand execution plan"}
+            onClick={() => setExpanded((v) => !v)}
+            className="ml-auto flex min-h-6 shrink-0 items-center gap-1 rounded-md px-1.5 py-1 transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <span className="text-[10px]">
+              {todos.filter((t) => t.status === "completed").length}/{todos.length} completed
             </span>
+            {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          </button>
+        </div>
+        {expanded && (
+          <div
+            id={contentId}
+            className="slim-scroll mt-1.5 max-h-[128px] space-y-1 overflow-y-auto pr-0.5"
+            data-todo-list
+          >
+            {todos.map((todo) => (
+              <div key={todo.id} className="flex min-w-0 items-start gap-2 text-[12px] leading-5">
+                {todo.status === "completed" ? (
+                  <CheckCircle2 className="mt-[3px] h-3.5 w-3.5 shrink-0" style={{ color: "var(--diff-add-fg)" }} />
+                ) : todo.status === "in_progress" ? (
+                  <Loader2 className="mt-[3px] h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                ) : (
+                  <Circle className="mt-[3px] h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+                )}
+                <span
+                  className="min-w-0 break-words"
+                  style={{
+                    color: todo.status === "completed" ? "var(--text-muted)" : "var(--text-primary)",
+                    textDecoration: todo.status === "completed" ? "line-through" : "none"
+                  }}
+                >
+                  {todo.content}
+                </span>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        )}
+      </section>
     </div>
   );
 };
@@ -1152,6 +1194,8 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   platformBridge
 }) => {
   const messages = useHarnessStore((s) => s.messages);
+  const [narrow, setNarrow] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
   const createNewSession = useHarnessStore((s) => s.createNewSession);
   const setModalOpen = useHarnessStore((s) => s.setModalOpen);
   const sideChatOpen = useHarnessStore((s) => s.sideChatOpen);
@@ -1159,8 +1203,19 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const togglePanel = useHarnessStore((s) => s.togglePanel);
   const ctxMenu = useOptionalContextMenu();
 
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setNarrow(entry.contentRect.width < 480);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <ThreadPrimitive.Root
+      ref={rootRef}
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         const selected = window.getSelection()?.toString().trim() ?? "";
@@ -1214,14 +1269,13 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
           }
         ]);
       }}
-      className="flex h-full flex-col overflow-hidden"
+      className="@container flex h-full min-w-0 flex-col overflow-hidden"
     >
-      <ThreadPrimitive.Viewport className="slim-scroll flex-1 overflow-y-auto px-6 py-6">
+      <ThreadPrimitive.Viewport className={`slim-scroll flex-1 overflow-y-auto py-6 ${narrow ? "px-2" : "px-6"}`}>
         {messages.length === 0 ? (
           <EmptySessionWelcome />
         ) : (
           <div className="mx-auto max-w-[740px]">
-            <LiveTodoStrip />
             <ThreadPrimitive.Messages
               components={{
                 UserMessage: UserMessageRow,
@@ -1232,6 +1286,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
         )}
       </ThreadPrimitive.Viewport>
+      <LiveTodoStrip narrow={narrow} />
     </ThreadPrimitive.Root>
   );
 };
