@@ -165,8 +165,8 @@ export const HarnessSettingsSchema = z.object({
 export type HarnessSettings = z.infer<typeof HarnessSettingsSchema>;
 
 /**
- * Partial update schema for settings.update without default-value injection,
- * ensuring omitted fields stay undefined instead of overwriting persisted config.
+ * settings.update 的部分更新 schema，不注入默认值，
+ * 确保省略的字段保持 undefined，而不是覆盖已持久化的配置。
  * @author ding.shichen
  */
 export const HarnessSettingsPatchSchema = z.object({
@@ -185,7 +185,7 @@ export const HarnessSettingsPatchSchema = z.object({
 export type HarnessSettingsPatch = z.infer<typeof HarnessSettingsPatchSchema>;
 
 /**
- * Return only models that are explicitly enabled and whose parent provider (if any) is enabled.
+ * 仅返回显式启用且其所属 provider（若有）也已启用的模型。
  * @author ding.shichen
  */
 export function getEnabledModels(settings?: HarnessSettings | null): ModelConfig[] {
@@ -202,7 +202,7 @@ export function getEnabledModels(settings?: HarnessSettings | null): ModelConfig
 }
 
 /**
- * Resolve an enabled model configuration and merge credentials/baseUrl from its parent provider.
+ * 解析已启用的模型配置，并合并其所属 provider 的凭据和 baseUrl。
  * @author ding.shichen
  */
 export function resolveEffectiveModelConfig(
@@ -233,7 +233,7 @@ export function resolveEffectiveModelConfig(
 }
 
 /**
- * Normalize legacy or partial settings payloads against current defaults.
+ * 根据当前默认值规范化旧版或部分 settings 数据。
  * @author ding.shichen
  */
 export function normalizeHarnessSettings(

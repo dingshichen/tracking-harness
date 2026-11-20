@@ -358,7 +358,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
       engine.sendMessage({ sessionId: emptySession.id, content: "Should fail without enabled model" })
     ).rejects.toThrow(/No enabled model configured/);
 
-    // Fetch OpenAI-compatible models
+    // 获取兼容 OpenAI 的模型
     const openaiFetched = await engine.fetchProviderModels({
       type: "openai",
       baseUrl: "https://relay.example.com/v1/",
@@ -367,7 +367,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     expect(openaiFetched.models.map((m) => m.model)).toEqual(["gpt-4o", "gpt-4o-mini"]);
     expect(fetchCalls[0]?.url).toBe("https://relay.example.com/v1/models");
 
-    // Fetch Anthropic models
+    // 获取 Anthropic 模型
     const anthropicFetched = await engine.fetchProviderModels({
       type: "anthropic",
       apiKey: "sk-ant-test"
@@ -382,7 +382,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
       }
     ]);
 
-    // Fetch Gemini models (filters out non-generateContent models)
+    // 获取 Gemini 模型（过滤掉不支持 generateContent 的模型）
     const geminiFetched = await engine.fetchProviderModels({
       type: "google-genai",
       apiKey: "gem-test"
@@ -391,7 +391,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     expect(geminiFetched.models[0]?.model).toBe("gemini-2.5-pro");
     expect(geminiFetched.models[0]?.contextWindowTokens).toBe(1_048_576);
 
-    // Fetch Mock models and save provider with one disabled and one enabled model
+    // 获取 Mock 模型，并保存包含一个禁用模型和一个启用模型的 provider
     const mockFetched = await engine.fetchProviderModels({ type: "mock" });
     expect(mockFetched.models[0]?.model).toBe("mock-echo-agent");
 
@@ -455,7 +455,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     await enableMockProviderAndModel(engine);
     const session = await engine.createSession();
 
-    // 1. Clarifying card flow
+    // 1. 澄清卡片流程
     await engine.sendMessage({ sessionId: session.id, content: "[clarify] generate report" });
     await waitForStatus(engine, session.id, "awaiting_clarification");
 
@@ -471,7 +471,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     }
     await waitForStatus(engine, session.id, "idle");
 
-    // 2. Live Todos + File Write Diff + Artifact emission
+    // 2. Live Todos + 文件写入 Diff + Artifact 生成
     await engine.sendMessage({ sessionId: session.id, content: "[todo] plan work" });
     await waitForStatus(engine, session.id, "idle");
 
@@ -537,7 +537,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     await waitForStatus(engine, session.id, "idle");
     expect(driver.files.get("/guarded.txt")).toContain("[write:/guarded.txt]");
 
-    // Steering queued before next turn
+    // Steering 在下一轮开始前排队
     const steerRes = await engine.steerTurn(session.id, "Focus on security checks");
     expect(steerRes.queued).toBe(true);
     await engine.sendMessage({ sessionId: session.id, content: "Continue audit" });

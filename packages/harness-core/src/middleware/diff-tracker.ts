@@ -4,8 +4,8 @@ import type { HarnessEvent, IFileSystemDriver } from "@tracking-harness/protocol
 import { createId, normalizePosixPath, nowIso } from "../utils/id.js";
 
 /**
- * Wraps `write_file` and `edit_file` tool calls to record accurate line-level diffs
- * (`+additions -deletions` + unified patch) for inline review & diff comments.
+ * 封装 `write_file` 和 `edit_file` 工具调用，以记录准确的逐行 Diff
+ * （`+additions -deletions` + unified patch），用于行内审查和 Diff 评论。
  */
 export function createDiffTrackerMiddleware(
   fsDriver: IFileSystemDriver,

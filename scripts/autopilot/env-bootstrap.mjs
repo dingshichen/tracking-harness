@@ -1,6 +1,6 @@
 /**
  * 环境自举、文件互斥锁与隔离 git worktree 管理工具。
- * 解决 Windows 下用户目录工具链（node / pnpm / cargo / glab）路径探测与主工作区零干扰问题。
+ * 解决 Windows 下用户目录工具链（node / pnpm / cargo / gh）路径探测与主工作区零干扰问题。
  *
  * @author ding.shichen
  */
@@ -20,7 +20,7 @@ export const WORKTREES_DIR = path.join(REPO_ROOT, ".worktrees");
 const HOME = os.homedir();
 
 /**
- * 收集本机常见工具链目录并拼入 PATH，确保定时任务与子进程都能找到 node/pnpm/cargo/glab/python。
+ * 收集本机常见工具链目录并拼入 PATH，确保定时任务与子进程都能找到 node/pnpm/cargo/gh/python。
  */
 export function buildEnhancedEnv(extra = {}) {
   const candidates = [
@@ -31,10 +31,10 @@ export function buildEnhancedEnv(extra = {}) {
     path.join(HOME, "AppData", "Local", "pnpm"),
     path.join(HOME, "AppData", "Roaming", "npm"),
     path.join(HOME, ".cargo", "bin"),
-    path.join(HOME, "AppData", "Local", "Programs", "glab"),
+    path.join(HOME, "AppData", "Local", "Programs", "GitHub CLI"),
     path.join(HOME, "scoop", "shims"),
-    "C:\\Program Files\\glab",
     "C:\\Program Files\\GitHub CLI",
+    "C:\\Program Files (x86)\\GitHub CLI",
     "D:\\Application\\Git\\Git\\cmd",
     "D:\\Application\\Python\\3.13.3",
     "D:\\Application\\Python\\3.13.3\\Scripts"
@@ -185,7 +185,7 @@ export function createIssueWorktree({ iid, slug = "fix", baseRef = "origin/main"
   };
 }
 
-export function removeIssueWorktree(iid, deleteBranch = false) {
+export function removeIssueWorktree(iid, deleteBranch = false, branchName = "") {
   const env = buildEnhancedEnv();
   const worktreePath = path.join(WORKTREES_DIR, `issue-${iid}`);
   if (fs.existsSync(worktreePath)) {
@@ -200,10 +200,15 @@ export function removeIssueWorktree(iid, deleteBranch = false) {
   }
   runGit(["worktree", "prune"], REPO_ROOT, env);
   if (deleteBranch) {
-    const branches = runGit(["branch", "--list", `auto/issue-${iid}-*`], REPO_ROOT, env)
-      .split(/\r?\n/)
-      .map((s) => s.replace(/^\*\s*/, "").trim())
-      .filter(Boolean);
+    const branches = new Set(
+      runGit(["branch", "--list", `auto/issue-${iid}-*`], REPO_ROOT, env)
+        .split(/\r?\n/)
+        .map((s) => s.replace(/^\*\s*/, "").trim())
+        .filter(Boolean)
+    );
+    if (branchName && branchName.trim()) {
+      branches.add(branchName.trim());
+    }
     for (const b of branches) {
       spawnSync("git", ["branch", "-D", b], { cwd: REPO_ROOT, env });
     }
@@ -290,12 +295,22 @@ export function syncLocalMain({ remote = "origin", branch = "main" } = {}) {
   };
 }
 
+function getFlagValue(rest, names) {
+  for (const flag of names) {
+    const idx = rest.indexOf(flag);
+    if (idx >= 0 && rest[idx + 1] !== undefined) {
+      return rest[idx + 1];
+    }
+  }
+  return "";
+}
+
 function cliMain() {
   const [cmd, ...rest] = process.argv.slice(2);
   const env = buildEnhancedEnv();
 
   if (cmd === "doctor") {
-    const tools = ["node", "pnpm", "git", "python", "cargo", "rustc", "glab", "docker"];
+    const tools = ["node", "pnpm", "git", "python", "cargo", "rustc", "gh", "docker"];
     const found = {};
     for (const t of tools) {
       found[t] = resolveCommand(t, env);
@@ -317,13 +332,11 @@ function cliMain() {
   }
 
   if (cmd === "worktree-create") {
-    const iidArg = rest[rest.indexOf("--iid") + 1];
-    const slugIdx = rest.indexOf("--slug");
-    const slug = slugIdx >= 0 ? rest[slugIdx + 1] : "fix";
-    const branchIdx = rest.indexOf("--branch");
-    const existingBranch = branchIdx >= 0 ? rest[branchIdx + 1] : "";
+    const iidArg = getFlagValue(rest, ["--number", "--iid"]);
+    const slug = getFlagValue(rest, ["--slug"]) || "fix";
+    const existingBranch = getFlagValue(rest, ["--branch"]);
     if (!iidArg) {
-      throw new Error("缺少参数 --iid <number>");
+      throw new Error("缺少参数 --number <number>");
     }
     const res = createIssueWorktree({ iid: iidArg, slug, existingBranch });
     console.log(JSON.stringify(res, null, 2));
@@ -331,12 +344,13 @@ function cliMain() {
   }
 
   if (cmd === "worktree-remove") {
-    const iidArg = rest[rest.indexOf("--iid") + 1];
+    const iidArg = getFlagValue(rest, ["--number", "--iid"]);
+    const branchName = getFlagValue(rest, ["--branch"]);
     const deleteBranch = rest.includes("--delete-branch");
     if (!iidArg) {
-      throw new Error("缺少参数 --iid <number>");
+      throw new Error("缺少参数 --number <number>");
     }
-    const res = removeIssueWorktree(iidArg, deleteBranch);
+    const res = removeIssueWorktree(iidArg, deleteBranch, branchName);
     console.log(JSON.stringify(res, null, 2));
     return;
   }

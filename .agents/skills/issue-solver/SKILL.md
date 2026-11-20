@@ -1,17 +1,17 @@
 ---
 name: issue-solver
 description: >-
-  Claim the highest-priority autopilot::ready GitLab issue (or a specified issue IID),
+  Claim the highest-priority autopilot::ready GitHub issue (or a specified issue number),
   implement the fix/UX improvement inside an isolated git worktree branch, add regression
   tests, run full-stack verification with before/after visual checks, push the branch, and
-  open a GitLab Merge Request with verification evidence.
+  open a GitHub Pull Request with verification evidence.
 ---
 
 # Tracking Harness Issue 自治开发与全栈验证 SOP
 
 ## 安全红线（必须严格遵守）
 - **永不直接推送 `main` / `master`**，永不使用 `--force` / `-f`；
-- **永不修改主工作区未提交文件**，所有代码改动必须在独立 `.worktrees/issue-<iid>` 中进行；
+- **永不修改主工作区未提交文件**，所有代码改动必须在独立 `.worktrees/issue-<number>` 中进行；
 - **单 Issue 最多自动修复验证 2 轮**，第 2 轮仍失败必须立即停止并流转到 `autopilot::blocked`；
 - 代码注释如填写作者必须为 `ding.shichen`，Commit 遵循 Conventional Commits（`feat:` / `fix:` / `style:` / `refactor:` / `test:` / `perf:` / `docs:`），全程 UTF-8。
 
@@ -19,22 +19,22 @@ description: >-
 
 ### 1. 拉取队列并原子认领 Issue
 ```powershell
-python scripts/autopilot/gitlab_cli.py issue-list --state opened --label "autopilot::ready"
+python scripts/autopilot/github_cli.py issue-list --state open --label "autopilot::ready"
 ```
-- 若用户未指定 `--iid`，取列表中第一条（已按 `P0 > P1 > P2` + 创建时间排序）。若无待办 Issue，则直接汇报“队列为空”并正常结束。
+- 若用户未指定 `--number`，取列表中第一条（已按 `P0 > P1 > P2` + 创建时间排序）。若无待办 Issue，则按 **步骤 6** 发送 `status: "skipped"` 飞书摘要通知后，汇报“队列为空”并正常结束。
 - 检查文件锁并认领：
   ```powershell
   node scripts/autopilot/env-bootstrap.mjs lock-status
-  python scripts/autopilot/gitlab_cli.py issue-claim --iid <IID> --worker "antigravity-solver"
-  python scripts/autopilot/gitlab_cli.py issue-get --iid <IID>
+  python scripts/autopilot/github_cli.py issue-claim --number <NUMBER> --worker "antigravity-solver"
+  python scripts/autopilot/github_cli.py issue-get --number <NUMBER>
   ```
-- 若 `claimed: false`，停止退出，防止并发冲突。
+- 若 `claimed: false`，按 **步骤 6** 发送 `status: "skipped"` 飞书摘要通知后停止退出，防止并发冲突。
 
 ### 2. 创建隔离 Worktree 并准备依赖
 ```powershell
-node scripts/autopilot/env-bootstrap.mjs worktree-create --iid <IID> --slug "<english-slug>"
+node scripts/autopilot/env-bootstrap.mjs worktree-create --number <NUMBER> --slug "<english-slug>"
 ```
-- 进入返回的 `worktreePath`（如 `.worktrees/issue-<IID>`）：
+- 进入返回的 `worktreePath`（如 `.worktrees/issue-<NUMBER>`）：
   - 若该目录尚无 `node_modules`，执行 `pnpm install --offline`（失败则 `pnpm install`）快速通过 pnpm store 硬链接就绪依赖。
   - 若改动涉及共享包（`packages/protocol` / `harness-core` / `driver-*` / `harness-server`），改动后必须重新 `pnpm build`。
 
@@ -60,40 +60,65 @@ node scripts/autopilot/run-fullstack-verify.mjs --mode full --cwd "<worktreePath
 - 若第 1 轮失败：分析报错并修复，再跑第 2 轮验证。
 - **熔断条件**：若第 2 轮仍失败，执行：
   ```powershell
-  python scripts/autopilot/gitlab_cli.py issue-transition --iid <IID> --to blocked --comment "连续 2 轮全栈验证未通过，已触发熔断等待人工介入。失败摘要：..."
-  node scripts/autopilot/env-bootstrap.mjs worktree-remove --iid <IID>
+  python scripts/autopilot/github_cli.py issue-transition --number <NUMBER> --to blocked --comment "连续 2 轮全栈验证未通过，已触发熔断等待人工介入。失败摘要：..."
+  node scripts/autopilot/env-bootstrap.mjs worktree-remove --number <NUMBER>
   ```
-  随后结束任务并向用户汇报详细根因。
+  随后按 **步骤 6** 发送 `status: "blocked"` 飞书通知并向用户汇报详细根因。
 
-### 5. 提交、推送分支、上传证据并创建 MR
+### 5. 提交、推送分支、上传证据并创建 PR
 全部验证通过后，在 `<worktreePath>` 内执行：
 1. 检查 `git status` 和 `git diff --stat`，还原构建过程附带改动的生成产物行尾（如 `apps/desktop/dist-electron`、`apps/desktop/src-tauri/gen`），仅精准暂存本次真实修改的源码与测试文件；
 2. 提交符合规范的 commit（中文清晰描述）：
    ```powershell
    git add <具体修改的源码与测试文件列表>
-   git commit -m "fix: 解决 #<IID> <简明中文说明>"
+   git commit -m "fix: 解决 #<NUMBER> <简明中文说明>"
    git push -u origin <branchName>
    ```
-3. 将验证后的 **After 截图**（以及如有必要的 Before 对比图）上传至 GitLab：
+3. 将验证后的 **After 截图**（以及如有必要的 Before 对比图）上传至 GitHub `autopilot-assets` Release：
    ```powershell
-   python scripts/autopilot/gitlab_cli.py upload-asset --file "<after截图路径>"
+   python scripts/autopilot/github_cli.py upload-asset --file "<after截图路径>"
    ```
-4. 编写 MR 描述文件（含 `Closes #<IID>`、改动说明、全栈验证矩阵表格、Before/After 截图对比），创建 MR 并更新 Issue 状态为 `autopilot::in-review`：
+4. 编写 PR 描述文件（含 `Closes #<NUMBER>`、改动说明、全栈验证矩阵表格、Before/After 截图对比），创建 PR 并更新 Issue 状态为 `autopilot::in-review`：
    ```powershell
-   python scripts/autopilot/gitlab_cli.py mr-create `
+   python scripts/autopilot/github_cli.py pr-create `
      --source-branch "<branchName>" `
      --target-branch "main" `
-     --title "<commit 风格标题> (#<IID>)" `
-     --body-file ".autopilot-artifacts/mr-<IID>.md" `
+     --title "<commit 风格标题> (#<NUMBER>)" `
+     --body-file ".autopilot-artifacts/pr-<NUMBER>.md" `
      --labels "autopilot::in-review" `
-     --issue-iid <IID>
+     --issue-number <NUMBER>
 
-   python scripts/autopilot/gitlab_cli.py issue-transition `
-     --iid <IID> `
+   python scripts/autopilot/github_cli.py issue-transition `
+     --number <NUMBER> `
      --to in-review `
-     --comment "已完成修复与全栈验证，MR 已提交等待审批：<MR_URL>"
+     --comment "已完成修复与全栈验证，PR 已提交等待审批：<PR_URL>"
    ```
-5. 清理隔离 worktree（保留远端分支供 MR 审批）：
+5. 清理隔离 worktree（保留远端分支供 PR 审批）：
    ```powershell
-   node scripts/autopilot/env-bootstrap.mjs worktree-remove --iid <IID>
+   node scripts/autopilot/env-bootstrap.mjs worktree-remove --number <NUMBER>
    ```
+
+### 6. 推送飞书群通知摘要（所有结束分支必执行）
+无论本轮以 `in-review`（成功提交 PR）、`blocked`（2 轮验证熔断）还是 `skipped`（队列为空/认领冲突）收尾，退出前均需在主工作区根目录执行飞书群机器人推送（模板见 [templates/feishu-card.json](./templates/feishu-card.json)，自动校验并保障包含 `"issue"` / `"完成"` / `"解决"` / `"代码"` 关键词）：
+1. 将本次结果写入主工作区 `.autopilot-artifacts/feishu-issue-solver.json`（UTF-8 编码，避免 PowerShell 引号转义问题），示例字段：
+   ```json
+   {
+     "status": "in-review",
+     "issue_number": 12,
+     "issue_title": "Issue 标题",
+     "issue_url": "https://github.com/dingshichen/tracking-harness/issues/12",
+     "branch": "auto/issue-12-slug",
+     "pr_number": 18,
+     "pr_url": "https://github.com/dingshichen/tracking-harness/pull/18",
+     "verify_summary": "build / typecheck / test / tauri / ux-audit 全部通过",
+     "changes_summary": "代码修复点与新增回归测试说明",
+     "files_changed": ["packages/..."],
+     "summary": "一句话总结本次处理结果"
+   }
+   ```
+   - `blocked` 分支可补充 `"error_reason"`；`skipped` 分支可仅传 `"status": "skipped"`、`"error_reason"` 与 `"summary"`。
+2. 调用推送脚本并核对输出中 `ok === true`：
+   ```powershell
+   python scripts/autopilot/feishu_notify.py send --skill issue-solver --data-file ".autopilot-artifacts/feishu-issue-solver.json"
+   ```
+3. 若推送失败，检查网络与报错日志并重试；最终向用户汇报时附上飞书通知回执（`ok` / `hit_keywords`）。

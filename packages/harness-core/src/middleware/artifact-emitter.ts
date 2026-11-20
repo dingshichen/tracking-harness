@@ -5,8 +5,8 @@ import type { HarnessEvent } from "@tracking-harness/protocol";
 import { createId, nowIso } from "../utils/id.js";
 
 /**
- * Registers the `emit_artifact` tool to publish structured Artifacts
- * (Markdown, HTML, React, SVG, Chart, Code) into the split-screen Preview/Code pane.
+ * 注册 `emit_artifact` 工具，用于发布结构化 Artifacts
+ * （Markdown、HTML、React、SVG、Chart、Code）到分屏 Preview/Code 面板。
  */
 export function createArtifactEmitterMiddleware(emit: (event: HarnessEvent) => void) {
   const versionMap = new Map<string, number>();

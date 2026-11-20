@@ -34,7 +34,7 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
       });
       gitDirtyCount = stOut.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
     } catch {
-      // Not a git repo
+      // 不是 git 仓库
     }
 
     return {

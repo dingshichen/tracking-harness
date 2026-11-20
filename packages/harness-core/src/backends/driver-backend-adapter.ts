@@ -20,7 +20,7 @@ import type { IFileSystemDriver, IShellDriver } from "@tracking-harness/protocol
 import { normalizePosixPath } from "../utils/id.js";
 
 /**
- * Bridges platform-agnostic IFileSystemDriver + IShellDriver to Deep Agents SandboxBackendProtocolV2.
+ * 将平台无关的 IFileSystemDriver 和 IShellDriver 接入 Deep Agents SandboxBackendProtocolV2。
  */
 export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
   readonly id: string;
@@ -159,10 +159,10 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
 }
 
 /**
- * Builds the composite Deep Agents backend:
- * - default: DriverSandboxBackend (workspace FS + shell execution)
- * - /memories/: persistent LangGraph StoreBackend (cross-thread memory & AGENTS.md)
- * - /scratch/: ephemeral thread-scoped StateBackend
+ * 构建组合式 Deep Agents backend：
+ * - default：DriverSandboxBackend（工作区文件系统 + shell 执行）
+ * - /memories/：持久化的 LangGraph StoreBackend（跨线程记忆和 AGENTS.md）
+ * - /scratch/：线程级临时 StateBackend
  */
 export function createHarnessCompositeBackend(
   fsDriver: IFileSystemDriver,

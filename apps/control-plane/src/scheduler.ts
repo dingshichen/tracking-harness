@@ -23,7 +23,7 @@ export class RoutineScheduler {
     const json = (await res.json()) as JsonRpcResponse;
     const list = (json.result as RoutineDefinition[] | undefined) ?? [];
 
-    // Clear old jobs for this workspace
+    // 清除该工作区的旧任务
     for (const [id, routine] of this.routinesById.entries()) {
       if (routine.workspaceId === workspaceId) {
         this.jobs.get(id)?.stop();

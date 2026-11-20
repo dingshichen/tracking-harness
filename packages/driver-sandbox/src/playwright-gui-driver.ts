@@ -13,8 +13,8 @@ export interface SandboxPlaywrightGuiOptions {
 }
 
 /**
- * Headed Playwright GUI browser driver running inside the Xvfb + x11vnc + websockify
- * cloud sandbox so users can visually take over via noVNC when hitting CAPTCHA/login gates.
+ * 运行在 Xvfb + x11vnc + websockify 中的有头 Playwright GUI 浏览器驱动
+ * 云端沙箱；遇到 CAPTCHA 或登录验证时，用户可通过 noVNC 接管浏览器。
  */
 export class SandboxPlaywrightGuiDriver implements IBrowserDriver {
   readonly isGuiCapable = true;

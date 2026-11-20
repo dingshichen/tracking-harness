@@ -134,8 +134,8 @@ export function buildContextSnapshot(
 }
 
 /**
- * Custom LangChain middleware computing 8-bucket whitebox context telemetry
- * on every model turn for the Right Inspector Context Monitor.
+ * 自定义 LangChain middleware，计算分为 8 桶的白盒上下文遥测数据
+ * 并在每轮模型调用时提供给 Right Inspector Context Monitor。
  */
 export function createContextTelemetryMiddleware(options: ContextTelemetryOptions) {
   return createMiddleware({

@@ -111,7 +111,7 @@ export class HarnessRpcClient {
             this.eventListener?.(data.envelope);
           }
         } catch {
-          // Ignore malformed message
+          // 忽略格式错误的消息
         }
       };
 

@@ -169,9 +169,9 @@ export interface ISettingsRepository {
 }
 
 export interface IPersistenceDriver {
-  /** LangGraph BaseCheckpointSaver instance supplied by driver-local (SqliteSaver) or driver-sandbox (PostgresSaver) */
+  /** 由 driver-local（SqliteSaver）或 driver-sandbox（PostgresSaver）提供的 LangGraph BaseCheckpointSaver 实例 */
   readonly checkpointer: unknown;
-  /** Optional LangGraph BaseStore instance; if omitted, harness-core adapts `kvStore` */
+  /** 可选的 LangGraph BaseStore 实例；若未提供，harness-core 会适配 `kvStore` */
   readonly langgraphStore?: unknown;
   readonly kvStore: IKeyValueStore;
   readonly sessions: ISessionRepository;

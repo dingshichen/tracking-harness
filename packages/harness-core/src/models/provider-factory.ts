@@ -156,7 +156,7 @@ async function fetchJsonWithFallback(
       lastStatus = res.status;
       lastBody = (await res.text().catch(() => "")).slice(0, 240);
 
-      // Try next header variant only on auth rejection, or next URL on 404
+      // 仅在认证被拒绝时尝试下一种请求头；遇到 404 时尝试下一个 URL
       if (res.status === 401 || res.status === 403) {
         continue;
       }
@@ -244,7 +244,7 @@ function parseOpenAiCompatibleModels(payload: unknown): DiscoveredModel[] {
 }
 
 /**
- * Fetch available model catalog directly from a configured LLM provider endpoint.
+ * 直接从已配置的 LLM provider endpoint 获取可用模型列表。
  * @author ding.shichen
  */
 export async function fetchProviderModels(

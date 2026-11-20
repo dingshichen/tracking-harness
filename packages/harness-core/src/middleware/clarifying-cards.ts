@@ -37,8 +37,8 @@ export interface ClarificationInterruptPayload {
 }
 
 /**
- * Registers the `request_clarification` tool backed by LangGraph `interrupt()`,
- * enabling structured Clarifying Cards before executing ambiguous multi-step tasks.
+ * 注册由 LangGraph `interrupt()` 支持的 `request_clarification` 工具，
+ * 以便在执行含糊的多步骤任务前展示结构化 Clarifying Cards。
  */
 export function createClarifyingCardMiddleware() {
   const requestClarificationTool = tool(

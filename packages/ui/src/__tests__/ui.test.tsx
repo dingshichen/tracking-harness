@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import React from "react";
-import { cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessSettings } from "@tracking-harness/protocol";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
+import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 
 afterEach(() => {
@@ -13,7 +14,7 @@ afterEach(() => {
 
 describe("packages/ui Workbench", () => {
   it("renders LeftSidebar, Center Chat, RightInspector, and switches modes & density", async () => {
-    // Prevent real network init calls during isolated UI component test
+    // 在隔离的 UI 组件测试中阻止真实网络初始化请求
     useHarnessStore.setState({
       init: vi.fn(async () => {}),
       connected: true,
@@ -58,24 +59,102 @@ describe("packages/ui Workbench", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // Verify 3-column workbench & desktop-design.md elements
+    // 验证三栏工作台及 desktop-design.md 中的元素
     expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
     expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
     expect(screen.getByText("15% used")).toBeTruthy();
     expect(screen.getByText("Autocompact buffer")).toBeTruthy();
     expect(screen.getByText("git:main")).toBeTruthy();
 
-    // Desktop native window controls appear when isDesktop: true
+    // isDesktop 为 true 时显示桌面端原生窗口控件
     expect(screen.getByLabelText("Minimize")).toBeTruthy();
 
-    // Cycle view density: normal -> verbose -> summary
+    // 循环切换视图密度：normal -> verbose -> summary
     const densityBtn = screen.getByTitle("Cycle View Density (Ctrl+O)");
     fireEvent.click(densityBtn);
     expect(useHarnessStore.getState().viewDensity).toBe("verbose");
 
-    // Toggle Side Chat drawer
+    // 切换 Side Chat 抽屉
     fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
     expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+  });
+
+  it("dismisses overlays via Esc/outside click, moves + menu highlight with arrow keys, and Ctrl+U opens uploads", () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [
+        {
+          id: "sess-ui-overlay",
+          title: "Overlay Review",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-ui-overlay",
+      environment: {
+        hostLabel: "This computer",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: ["/repo"],
+        activeRoot: "/repo/tracking_harness",
+        gitBranch: "main",
+        gitDirtyCount: 0,
+        vncAvailable: false
+      },
+      contextSnapshot: {
+        usedTokens: 0,
+        totalTokens: 1_000_000,
+        usedPercent: 0,
+        categories: [],
+        mcpToolsList: [],
+        memoryFilesList: [],
+        skillsList: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 模态弹窗（ModalBackdrop 共用）：Esc 关闭
+    act(() => useHarnessStore.getState().setModalOpen("search", true));
+    expect(screen.getByRole("dialog", { name: "Search Conversations" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useHarnessStore.getState().searchModalOpen).toBe(false);
+
+    // 模态弹窗：点击遮罩（弹窗外侧）关闭
+    act(() => useHarnessStore.getState().setModalOpen("search", true));
+    fireEvent.mouseDown(screen.getByRole("dialog", { name: "Search Conversations" }).parentElement!);
+    expect(useHarnessStore.getState().searchModalOpen).toBe(false);
+
+    // Side Chat 抽屉：Esc 关闭
+    act(() => useHarnessStore.getState().setModalOpen("sideChat", true));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useHarnessStore.getState().sideChatOpen).toBe(false);
+
+    // + 菜单：Esc 收起
+    const textarea = screen.getByPlaceholderText("Type / for commands");
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    expect(screen.getByText("Add folder")).toBeTruthy();
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(screen.queryByText("Add folder")).toBeNull();
+
+    // + 菜单：方向键移动高亮（默认首项，ArrowDown 后为第二项 Add folder）
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    expect(screen.getByText("Add folder").closest("button")!.className.endsWith("bg-[var(--bg-hover)]")).toBe(true);
+
+    // + 菜单：外部点击收起
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByText("Add folder")).toBeNull();
+
+    // Ctrl+U：阻止浏览器默认行为（fireEvent 返回 false 表示已 preventDefault）
+    expect(fireEvent.keyDown(window, { key: "u", ctrlKey: true })).toBe(false);
   });
 
   it("lets user add provider, fetch models in one click, and only shows enabled models in chat selector", async () => {
@@ -148,12 +227,12 @@ describe("packages/ui Workbench", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. Initially no model is enabled: chat dialog should NOT list hardcoded models
+    // 1. 初始没有启用模型：聊天对话框不应列出硬编码模型
     expect(screen.queryByLabelText("Active Model")).toBeNull();
     const configureBtn = screen.getByLabelText("Configure Model in Settings");
     expect(configureBtn).toBeTruthy();
 
-    // 2. Open Settings modal, add a provider, and click Save & Fetch Models
+    // 2. 打开 Settings 弹窗，添加 provider 并点击 Save & Fetch Models
     fireEvent.click(configureBtn);
     const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
 
@@ -168,14 +247,14 @@ describe("packages/ui Workbench", () => {
     });
     fireEvent.click(within(dialog).getByText("Save & Fetch Models"));
 
-    // 3. Fetched models appear in Settings (disabled by default) and STILL not in chat selector
+    // 3. 获取的模型显示在 Settings 中（默认禁用），且仍不出现在聊天选择器中
     await waitFor(() => {
       expect(within(dialog).getByLabelText("Enable model gpt-4o")).toBeTruthy();
       expect(within(dialog).getByLabelText("Enable model gpt-4o-mini")).toBeTruthy();
     });
     expect(screen.queryByLabelText("Active Model")).toBeNull();
 
-    // 4. Enable only gpt-4o
+    // 4. 仅启用 gpt-4o
     fireEvent.click(within(dialog).getByLabelText("Enable model gpt-4o"));
 
     await waitFor(() => {
@@ -184,7 +263,7 @@ describe("packages/ui Workbench", () => {
       expect(optionLabels).toEqual(["GPT-4o · xhigh"]);
     });
 
-    // 5. Disabling the provider removes its enabled models from the chat selector
+    // 5. 禁用 provider 后，其已启用模型会从聊天选择器中移除
     fireEvent.click(within(dialog).getByLabelText("Enable provider My OpenAI"));
     await waitFor(() => {
       expect(screen.queryByLabelText("Active Model")).toBeNull();
@@ -455,5 +534,97 @@ describe("packages/ui Workbench", () => {
     expect(within(artifactPane).getByText("harness-core").tagName).toBe("CODE");
     expect(within(artifactPane).queryByText(/# System Overview/)).toBeNull();
     expect(within(artifactPane).queryByText(/\*\*Verified\*\*/)).toBeNull();
+  });
+});
+
+describe("packages/ui form state sync & feedback", () => {
+  const baseSettings: HarnessSettings = {
+    activeModelId: "",
+    providers: [],
+    models: [],
+    systemInstructions: "",
+    permissionMode: "auto",
+    autocompactThresholdRatio: 0.82,
+    autocompactBufferRatio: 0.15,
+    mcpServers: [],
+    plugins: [],
+    activeGatewayId: "local-daemon",
+    gateways: []
+  };
+
+  it("Customize 回显服务端已保存的系统指令，并给出保存结果", async () => {
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "settings.update") {
+        return { ...baseSettings, ...(params as Partial<HarnessSettings>) };
+      }
+      return {};
+    });
+    useHarnessStore.setState({
+      client: { call } as never,
+      settings: { ...baseSettings, systemInstructions: "Always answer in concise Chinese." },
+      customizeModalOpen: true,
+      skills: [],
+      memories: []
+    });
+
+    render(<CustomizeModal />);
+    expect(screen.getByDisplayValue("Always answer in concise Chinese.")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Save Instructions"));
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    expect(call).toHaveBeenCalledWith("settings.update", {
+      systemInstructions: "Always answer in concise Chinese."
+    });
+  });
+
+  it("Routines 空表单提交时给出必填提示且不调用保存", () => {
+    const upsertRoutine = vi.fn(async () => {});
+    useHarnessStore.setState({ routinesModalOpen: true, routines: [], upsertRoutine });
+
+    render(<RoutinesModal />);
+    fireEvent.click(screen.getByText("Add Routine"));
+
+    expect(screen.getByText("Routine name and prompt are required.")).toBeTruthy();
+    expect(upsertRoutine).not.toHaveBeenCalled();
+  });
+
+  it("Settings 连接失败时在弹窗内展示错误，即使未加载 settings 也可见网关输入", async () => {
+    useHarnessStore.setState({
+      settingsModalOpen: true,
+      settings: null,
+      connected: false,
+      connectionError: null,
+      setServerUrl: vi.fn(async () => {
+        useHarnessStore.setState({ connected: false, connectionError: "Failed to fetch" });
+      })
+    });
+
+    render(<SettingsModal />);
+    fireEvent.change(screen.getByPlaceholderText(/http:\/\/127\.0\.0\.1:14310 or/), {
+      target: { value: "http://127.0.0.1:19999" }
+    });
+    fireEvent.click(screen.getByText("Connect"));
+
+    expect(await screen.findByText("Failed to connect: Failed to fetch")).toBeTruthy();
+  });
+
+  it("断线顶部状态条提供 Retry 按钮，以当前网关地址重新初始化", async () => {
+    const init = vi.fn(async () => {});
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    useHarnessStore.setState({
+      init,
+      connected: false,
+      connectionError: "Failed to fetch",
+      client: { getBaseUrl: () => "http://127.0.0.1:19999", call: vi.fn(async () => ({})) } as never,
+      sessions: [],
+      activeSessionId: null,
+      settings: baseSettings
+    });
+
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    init.mockClear();
+    fireEvent.click(screen.getByText("Retry"));
+
+    expect(init).toHaveBeenCalledWith("http://127.0.0.1:19999");
   });
 });

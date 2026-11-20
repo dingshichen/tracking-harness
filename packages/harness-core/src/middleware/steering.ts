@@ -30,8 +30,8 @@ export class SteeringMailbox {
 }
 
 /**
- * Injects mid-flight user steering directives into the next model invocation
- * without aborting or restarting the active LangGraph thread.
+ * 将执行中的用户 steering 指令注入下一次模型调用
+ * 而不中止或重启当前 LangGraph thread。
  */
 export function createSteeringMiddleware(
   sessionId: string,

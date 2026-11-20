@@ -26,9 +26,9 @@ export interface DeterministicMockChatModelOptions extends BaseChatModelParams {
 }
 
 /**
- * Deterministic mock ChatModel supporting LangChain tool binding, streaming chunks,
- * reasoning traces, and scripted or prompt-driven behaviors (clarifying cards, todos,
- * file edits, browser takeover) for zero-API-key testing and offline demos.
+ * 确定性 mock ChatModel，支持 LangChain 工具绑定、流式数据块、
+ * 推理轨迹，以及通过脚本或提示词驱动的行为（澄清卡片、todos、
+ * 文件编辑、浏览器接管），用于无需 API key 的测试和离线演示。
  */
 export class DeterministicMockChatModel extends BaseChatModel {
   readonly modelName: string;
@@ -162,7 +162,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
     }
 
     const lastMsg = messages[messages.length - 1];
-    // If the previous message is already a tool result, summarize completion cleanly
+    // 如果上一条消息已经是工具结果，则简洁地总结完成状态
     if (lastMsg instanceof ToolMessage || lastMsg?.getType() === "tool") {
       const toolOutput = extractTextContent(lastMsg.content).slice(0, 280);
       return {

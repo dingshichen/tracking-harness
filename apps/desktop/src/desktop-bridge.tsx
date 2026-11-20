@@ -25,7 +25,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
     <DesktopVncViewport vncUrl={vncUrl} />
   );
 
-  // 1. Tauri v2 runtime (Windows & macOS)
+  // 1. Tauri v2 运行时（Windows 和 macOS）
   if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
     const [{ getCurrentWindow }, { invoke }, { open }] = await Promise.all([
       import("@tauri-apps/api/window"),
@@ -61,7 +61,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
     };
   }
 
-  // 2. Electron runtime (Linux)
+  // 2. Electron 运行时（Linux）
   if (typeof window !== "undefined" && window.electronAPI) {
     const api = window.electronAPI;
     const daemonUrl = await api.getDaemonUrl().catch(() => "http://127.0.0.1:14310");
@@ -79,7 +79,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
     };
   }
 
-  // 3. Browser dev fallback
+  // 3. 浏览器开发回退方案
   return createBrowserPlatformBridge({
     isDesktop: false,
     defaultServerUrl: import.meta.env.VITE_HARNESS_URL,

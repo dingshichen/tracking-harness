@@ -186,7 +186,7 @@ export class PostgresRedisPersistenceDriver implements IPersistenceDriver {
         const envelope: HarnessEventEnvelope = { seq, sessionId, runId, timestamp, event };
         const serialized = JSON.stringify(envelope);
 
-        // Store in Redis list for fast replay + Postgres for durable cold replay
+        // 存入 Redis 列表以便快速回放，同时写入 Postgres 以支持持久化回放
         await this.redis
           .multi()
           .rpush(`th:events:${sessionId}`, serialized)

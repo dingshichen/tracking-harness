@@ -160,7 +160,7 @@ export async function createHarnessServer(
           return;
         }
 
-        // Otherwise treat as JSON-RPC 2.0 frame
+        // 否则将其视为 JSON-RPC 2.0 帧
         const rpcRes = await dispatchJsonRpc(msg, { engine, driver });
         socket.send(JSON.stringify(rpcRes));
       } catch (err) {
@@ -215,7 +215,7 @@ export async function createHarnessServer(
           return;
         }
       } catch {
-        // Plain terminal input
+        // 普通终端输入
       }
       pty.write(text);
     });

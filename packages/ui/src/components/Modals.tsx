@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -25,36 +25,52 @@ const ModalBackdrop: React.FC<{
   onClose: () => void;
   maxWidthClass?: string;
   children: React.ReactNode;
-}> = ({ title, onClose, maxWidthClass = "max-w-2xl", children }) => (
-  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]">
+}> = ({ title, onClose, maxWidthClass = "max-w-2xl", children }) => {
+  // Esc 关闭；点击遮罩（非弹窗本体）关闭。用 mousedown 避免拖选文本松手落在遮罩上误关。
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  return (
     <div
-      role="dialog"
-      aria-label={title}
-      className={`flex max-h-[85vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl`}
-      style={{
-        backgroundColor: "var(--bg-elevated)",
-        border: "1px solid var(--border-strong)",
-        boxShadow: "var(--shadow-popover)"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
       }}
     >
-      <header
-        className="flex items-center justify-between px-5 py-3.5"
-        style={{ borderBottom: "1px solid var(--border-subtle)" }}
+      <div
+        role="dialog"
+        aria-label={title}
+        className={`flex max-h-[85vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl`}
+        style={{
+          backgroundColor: "var(--bg-elevated)",
+          border: "1px solid var(--border-strong)",
+          boxShadow: "var(--shadow-popover)"
+        }}
       >
-        <h2 className="text-sm font-semibold">{title}</h2>
-        <button
-          type="button"
-          aria-label="Close modal"
-          onClick={onClose}
-          className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
+        <header
+          className="flex items-center justify-between px-5 py-3.5"
+          style={{ borderBottom: "1px solid var(--border-subtle)" }}
         >
-          <X className="h-4 w-4" />
-        </button>
-      </header>
-      <div className="slim-scroll flex-1 overflow-y-auto p-5 text-xs">{children}</div>
+          <h2 className="text-sm font-semibold">{title}</h2>
+          <button
+            type="button"
+            aria-label="Close modal"
+            onClick={onClose}
+            className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </header>
+        <div className="slim-scroll flex-1 overflow-y-auto p-5 text-xs">{children}</div>
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 export const SearchModal: React.FC = () => {
   const { searchModalOpen, setModalOpen, sessions, selectSession } = useHarnessStore();
@@ -107,8 +123,30 @@ export const CustomizeModal: React.FC = () => {
     skills,
     memories
   } = useHarnessStore();
-  const [instructions, setInstructions] = useState(settings?.systemInstructions ?? "");
+  const savedInstructions = settings?.systemInstructions ?? "";
+  const [instructions, setInstructions] = useState(savedInstructions);
+  const [saving, setSaving] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // 组件常驻挂载，需在打开弹窗或服务端指令变化时回显最新已保存内容
+  useEffect(() => {
+    setInstructions(savedInstructions);
+  }, [customizeModalOpen, savedInstructions]);
+
   if (!customizeModalOpen) return null;
+
+  const handleSave = async () => {
+    setSaving(true);
+    setSaveFeedback(null);
+    try {
+      await updateSettings({ systemInstructions: instructions });
+      setSaveFeedback({ ok: true, text: "Saved" });
+    } catch (err) {
+      setSaveFeedback({ ok: false, text: `Save failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <ModalBackdrop
@@ -121,19 +159,32 @@ export const CustomizeModal: React.FC = () => {
           <textarea
             rows={4}
             value={instructions}
-            onChange={(e) => setInstructions(e.target.value)}
+            onChange={(e) => {
+              setInstructions(e.target.value);
+              setSaveFeedback(null);
+            }}
             placeholder="Define coding conventions, preferred tone, or domain constraints..."
             className="w-full rounded-xl p-3 outline-none"
             style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
           />
-          <div className="mt-2 flex justify-end">
+          <div className="mt-2 flex items-center justify-end gap-2">
+            {saveFeedback && (
+              <span
+                role="status"
+                className="text-[12px]"
+                style={{ color: saveFeedback.ok ? "var(--text-secondary)" : "rgb(239 68 68)" }}
+              >
+                {saveFeedback.text}
+              </span>
+            )}
             <button
               type="button"
-              onClick={() => void updateSettings({ systemInstructions: instructions })}
-              className="rounded-xl px-3 py-1.5 font-medium text-white"
+              disabled={saving}
+              onClick={() => void handleSave()}
+              className="rounded-xl px-3 py-1.5 font-medium text-white disabled:opacity-60"
               style={{ backgroundColor: "var(--accent)" }}
             >
-              Save Instructions
+              {saving ? "Saving..." : "Save Instructions"}
             </button>
           </div>
         </div>
@@ -191,8 +242,33 @@ export const RoutinesModal: React.FC = () => {
   const [prompt, setPrompt] = useState("");
   const [cron, setCron] = useState("0 9 * * *");
   const [webhookEnabled, setWebhookEnabled] = useState(true);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   if (!routinesModalOpen) return null;
+
+  const handleAdd = async () => {
+    if (!name.trim() || !prompt.trim()) {
+      setFeedback({ ok: false, text: "Routine name and prompt are required." });
+      return;
+    }
+    try {
+      await upsertRoutine({
+        id: `rtn_${Date.now()}`,
+        name: name.trim(),
+        prompt: prompt.trim(),
+        scheduleCron: cron.trim() || undefined,
+        webhookEnabled,
+        enabled: true,
+        workspaceId: "default",
+        lastStatus: "idle"
+      });
+      setName("");
+      setPrompt("");
+      setFeedback({ ok: true, text: "Routine added." });
+    } catch (err) {
+      setFeedback({ ok: false, text: `Failed to add routine: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
 
   return (
     <ModalBackdrop title="Background Routines & Automations" onClose={() => setModalOpen("routines", false)}>
@@ -237,29 +313,26 @@ export const RoutinesModal: React.FC = () => {
               />
               <span>Enable Webhook Trigger</span>
             </label>
-            <button
-              type="button"
-              onClick={() => {
-                if (!name.trim() || !prompt.trim()) return;
-                void upsertRoutine({
-                  id: `rtn_${Date.now()}`,
-                  name: name.trim(),
-                  prompt: prompt.trim(),
-                  scheduleCron: cron.trim() || undefined,
-                  webhookEnabled,
-                  enabled: true,
-                  workspaceId: "default",
-                  lastStatus: "idle"
-                });
-                setName("");
-                setPrompt("");
-              }}
-              className="flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white"
-              style={{ backgroundColor: "var(--accent)" }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Add Routine</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {feedback && (
+                <span
+                  role="status"
+                  className="text-[12px]"
+                  style={{ color: feedback.ok ? "var(--text-secondary)" : "rgb(239 68 68)" }}
+                >
+                  {feedback.text}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleAdd()}
+                className="flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Routine</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -370,12 +443,32 @@ export const SettingsModal: React.FC = () => {
   const [modelFilterByProvider, setModelFilterByProvider] = useState<Record<string, string>>({});
   const [onlyEnabledByProvider, setOnlyEnabledByProvider] = useState<Record<string, boolean>>({});
   const [customModelByProvider, setCustomModelByProvider] = useState<Record<string, string>>({});
+  const [gatewayBusy, setGatewayBusy] = useState(false);
+  const [gatewayFeedback, setGatewayFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  if (!settingsModalOpen || !settings) return null;
+  if (!settingsModalOpen) return null;
 
-  const providers = settings.providers ?? [];
-  const allModels = settings.models ?? [];
+  // 未连接时 settings 为空，但网关输入区仍需可见，便于用户修正地址
+  const providers = settings?.providers ?? [];
+  const allModels = settings?.models ?? [];
   const shouldShowForm = formOpen || providers.length === 0;
+
+  // init() 内部吞掉连接错误，这里通过 store 的 connected / connectionError 判定结果
+  const handleConnectGateway = async () => {
+    const url = gatewayInput.trim();
+    if (!url) return;
+    setGatewayBusy(true);
+    setGatewayFeedback(null);
+    await setServerUrl(url);
+    setGatewayBusy(false);
+    const { connected, connectionError } = useHarnessStore.getState();
+    if (connected) {
+      setGatewayFeedback({ ok: true, text: `Connected to ${url}` });
+      setGatewayInput("");
+    } else {
+      setGatewayFeedback({ ok: false, text: `Failed to connect: ${connectionError ?? "unknown error"}` });
+    }
+  };
 
   const resetForm = () => {
     setFormOpen(false);
@@ -481,6 +574,7 @@ export const SettingsModal: React.FC = () => {
     >
       <div className="space-y-5">
         {/* 1. Model Providers Section */}
+        {settings && (
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div>
@@ -995,6 +1089,7 @@ export const SettingsModal: React.FC = () => {
             })}
           </div>
         </section>
+        )}
 
         {/* 2. Remote Gateway / Local Daemon Section */}
         <section
@@ -1006,22 +1101,33 @@ export const SettingsModal: React.FC = () => {
             <input
               type="text"
               value={gatewayInput}
-              onChange={(e) => setGatewayInput(e.target.value)}
+              onChange={(e) => {
+                setGatewayInput(e.target.value);
+                setGatewayFeedback(null);
+              }}
               placeholder="http://127.0.0.1:14310 or https://cloud-control-plane..."
               className="font-code flex-1 rounded-lg px-2.5 py-1.5 outline-none"
               style={{ backgroundColor: "var(--bg-elevated)" }}
             />
             <button
               type="button"
-              onClick={() => {
-                if (gatewayInput.trim()) void setServerUrl(gatewayInput.trim());
-              }}
-              className="rounded-lg px-3 py-1.5 font-medium text-white"
+              disabled={gatewayBusy}
+              onClick={() => void handleConnectGateway()}
+              className="rounded-lg px-3 py-1.5 font-medium text-white disabled:opacity-60"
               style={{ backgroundColor: "var(--accent)" }}
             >
-              Connect
+              {gatewayBusy ? "Connecting..." : "Connect"}
             </button>
           </div>
+          {gatewayFeedback && (
+            <div
+              role="status"
+              className="text-[12px]"
+              style={{ color: gatewayFeedback.ok ? "var(--text-secondary)" : "rgb(239 68 68)" }}
+            >
+              {gatewayFeedback.text}
+            </div>
+          )}
         </section>
       </div>
     </ModalBackdrop>

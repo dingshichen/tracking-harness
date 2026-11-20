@@ -11,8 +11,8 @@ export interface LoadedMcpToolset {
 }
 
 /**
- * Wraps @langchain/mcp-adapters MCPAdapter to dynamically connect enabled MCP servers
- * and report per-tool token overhead for Context Window whitebox telemetry.
+ * 封装 @langchain/mcp-adapters 的 MCPAdapter，以动态连接已启用的 MCP 服务器
+ * 并统计每个工具的 token 开销，用于 Context Window 白盒遥测。
  */
 export class HarnessMcpManager {
   async loadEnabledTools(servers: readonly McpServerConfig[]): Promise<LoadedMcpToolset> {

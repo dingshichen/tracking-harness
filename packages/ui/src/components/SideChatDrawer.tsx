@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ArrowUp, MessageSquareDashed, X } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { MarkdownContent } from "./MarkdownContent.js";
@@ -12,6 +12,16 @@ export const SideChatDrawer: React.FC = () => {
     sendSideChat
   } = useHarnessStore();
   const [prompt, setPrompt] = useState("");
+
+  // 抽屉非模态，但 Esc 应可收起；浮层（+/slash/@）若已消费 Esc 会 stopPropagation，不会走到这里。
+  useEffect(() => {
+    if (!sideChatOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setModalOpen("sideChat", false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [sideChatOpen, setModalOpen]);
 
   if (!sideChatOpen) return null;
 

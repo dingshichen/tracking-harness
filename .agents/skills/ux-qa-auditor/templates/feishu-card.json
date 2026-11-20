@@ -1,0 +1,112 @@
+{
+  "$schema": "feishu-card-template/v1",
+  "skill": "ux-qa-auditor",
+  "description": "ux-qa-auditor 工作完成后的飞书群机器人通知卡片模板",
+  "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/8c5ded34-2715-4d9a-8d4b-3856709bd17f",
+  "env_webhook_var": "FEISHU_WEBHOOK_UX_QA_AUDITOR",
+  "required_keywords": [
+    "issue",
+    "测试",
+    "ui",
+    "ux",
+    "检查",
+    "提交"
+  ],
+  "default_status": "issues-filed",
+  "statuses": {
+    "passed": {
+      "header_template": "green",
+      "title": "[ux-qa-auditor] 全栈测试与 ui/ux 检查完成（未新增 issue）",
+      "badge": "<font color='green'>检查通过 · 全栈测试与体验审计达标</font>"
+    },
+    "issues-filed": {
+      "header_template": "orange",
+      "title": "[ux-qa-auditor] 全栈测试与 ui/ux 检查完成：已提交 issue",
+      "badge": "<font color='orange'>巡检完成 · 已提交或去重更新 GitHub issue</font>"
+    },
+    "failed": {
+      "header_template": "red",
+      "title": "[ux-qa-auditor] 全栈测试与 ui/ux 检查发现阻断异常",
+      "badge": "<font color='red'>检查异常 · 存在失败的门禁或端到端测试</font>"
+    }
+  },
+  "card_template": {
+    "msg_type": "interactive",
+    "card": {
+      "config": {
+        "wide_screen_mode": true,
+        "enable_forward": true
+      },
+      "header": {
+        "template": "{{header_template}}",
+        "title": {
+          "tag": "plain_text",
+          "content": "{{card_title}}"
+        }
+      },
+      "elements": [
+        {
+          "tag": "div",
+          "text": {
+            "tag": "lark_md",
+            "content": "{{body_markdown}}"
+          }
+        },
+        {
+          "tag": "hr"
+        },
+        {
+          "tag": "note",
+          "elements": [
+            {
+              "tag": "plain_text",
+              "content": "{{note_text}}"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "body_sections": [
+    "**巡检状态**：{{badge}}",
+    "{{#verify_result_text}}**全栈测试结果**：{{verify_result_text}}{{/verify_result_text}}",
+    "{{#backlog_display}}**存量 issue 队列**：{{backlog_display}}{{/backlog_display}}",
+    "{{#gates_summary_text}}**门禁明细**：\n{{gates_summary_text}}{{/gates_summary_text}}",
+    "{{#e2e_summary_text}}**E2E 遥测指标**：{{e2e_summary_text}}{{/e2e_summary_text}}",
+    "{{#ux_review}}**7 维度 ui/ux 视觉检查**：\n{{ux_review}}{{/ux_review}}",
+    "{{#filed_issues_text}}**本轮提交 / 更新 issue**：\n{{filed_issues_text}}{{/filed_issues_text}}",
+    "{{#summary}}**巡检摘要**：\n{{summary}}{{/summary}}"
+  ],
+  "note_template": "Tracking Harness Autopilot · skill: ux-qa-auditor · {{timestamp}}",
+  "example_data": {
+    "status": "issues-filed",
+    "verify_ok": true,
+    "backlog_count": 3,
+    "backlog_mode": "常规模式",
+    "gates_summary": [
+      { "name": "build", "ok": true, "durationMs": 4200 },
+      { "name": "typecheck", "ok": true, "durationMs": 3100 },
+      { "name": "test", "ok": true, "durationMs": 5400 },
+      { "name": "desktop build:tauri", "ok": true, "durationMs": 6800 },
+      { "name": "playwright ux-audit", "ok": true, "durationMs": 18500 }
+    ],
+    "e2e_summary": {
+      "consoleErrorsCount": 0,
+      "pageErrorsCount": 0,
+      "httpErrorsCount": 0,
+      "failedRequestsCount": 0,
+      "uxWarningsCount": 1
+    },
+    "ux_review": "整体信息层级清晰，浅/深双主题一致；仅在 1024px 窄屏下会话侧栏按钮存在轻微挤压与提示缺失。",
+    "filed_issues": [
+      {
+        "number": 15,
+        "priority": "P1",
+        "action": "created",
+        "title": "[UX][P1] 1024px 紧凑视口下侧边栏操作按钮缺少 aria-label 与间距不足",
+        "html_url": "https://github.com/dingshichen/tracking-harness/issues/15"
+      }
+    ],
+    "summary": "已完成全栈测试与 10+ 张截图多模态 ui/ux 检查，本轮提交 1 个去重 issue。"
+  }
+}

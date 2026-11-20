@@ -20,7 +20,7 @@ SECRET_FILE_PATTERN = re.compile(r"(^|[\\/])\.env(\.autopilot\.local|\.local)?$"
 DANGEROUS_CMD_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(r"\bgit\s+push\b[^\n]*\b(main|master)\b", re.IGNORECASE),
-        "安全护栏拦截：禁止向 main/master 分支直接 git push，请推送到隔离分支 auto/issue-* 并创建 MR。",
+        "安全护栏拦截：禁止向 main/master 分支直接 git push，请推送到隔离分支 auto/issue-* 并创建 PR。",
     ),
     (
         re.compile(r"\bgit\s+push\b[^\n]*(\s--force\b|\s-f\b|\s--force-with-lease\b)", re.IGNORECASE),
@@ -36,11 +36,14 @@ DANGEROUS_CMD_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
     (
         re.compile(r"\.env\.autopilot\.local", re.IGNORECASE),
-        "安全护栏拦截：禁止在终端命令中直接访问或输出 .env.autopilot.local，请通过 scripts/autopilot/gitlab_cli.py 静默调用。",
+        "安全护栏拦截：禁止在终端命令中直接访问或输出 .env.autopilot.local，请通过 scripts/autopilot/github_cli.py 静默调用。",
     ),
     (
-        re.compile(r"(echo|Write-Output|Write-Host|printenv|Get-ChildItem\s+Env:).*TRACKING_HARNESS_GITLAB_TOKEN", re.IGNORECASE),
-        "安全护栏拦截：禁止打印 GitLab Token 环境变量。",
+        re.compile(
+            r"(echo|Write-Output|Write-Host|printenv|Get-ChildItem\s+Env:).*(TRACKING_HARNESS_GITHUB_TOKEN|GITHUB_TOKEN|GH_TOKEN|TRACKING_HARNESS_GITLAB_TOKEN)",
+            re.IGNORECASE,
+        ),
+        "安全护栏拦截：禁止打印 GitHub/GitLab Token 环境变量。",
     ),
     (
         re.compile(r"(Remove-Item|rm|del)\b[^\n]*harness\.db", re.IGNORECASE),

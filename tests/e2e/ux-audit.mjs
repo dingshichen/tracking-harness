@@ -294,6 +294,34 @@ async function main() {
       return { screenshot, telemetry, composerAndMarkdown };
     });
 
+    // 4b. 浮层 Esc / 外部点击收起、Side Chat Esc 关闭、Ctrl+U 默认行为拦截
+    await runScenario(scenarios, "04b-overlay-dismissal", async () => {
+      const addBtn = page.locator('button[aria-label="Add context"]');
+      const addFolder = page.locator("text=Add folder").first();
+      await addBtn.click();
+      await addFolder.waitFor({ state: "visible", timeout: 3_000 });
+      await page.locator('textarea[placeholder="Type / for commands"]').press("Escape");
+      await addFolder.waitFor({ state: "hidden", timeout: 3_000 });
+
+      await addBtn.click();
+      await addFolder.waitFor({ state: "visible", timeout: 3_000 });
+      await page.mouse.click(700, 20);
+      await addFolder.waitFor({ state: "hidden", timeout: 3_000 });
+
+      await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
+      await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.keyboard.press("Escape");
+      await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "hidden", timeout: 3_000 });
+
+      // dispatchEvent 返回 false 表示事件已被 preventDefault
+      const ctrlUPrevented = await page.evaluate(
+        () => !window.dispatchEvent(new KeyboardEvent("keydown", { key: "u", ctrlKey: true, cancelable: true }))
+      );
+      if (!ctrlUPrevented) throw new Error("Ctrl+U 未被拦截，浏览器默认行为仍会触发");
+      const screenshot = await snap(page, "04b-overlay-dismissal.png");
+      return { screenshot };
+    });
+
     // 5. 澄清式卡片中断与点选恢复
     await runScenario(scenarios, "05-clarify-card", async () => {
       await sendPrompt(page, "[clarify] Generate a project UX audit report");

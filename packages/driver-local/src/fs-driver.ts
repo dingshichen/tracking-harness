@@ -45,7 +45,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
     const normalizedInput = targetPath.replaceAll("\\", "/");
     let candidate: string;
 
-    // Allow passing exact absolute path only if it sits inside rootPath
+    // 仅当精确的绝对路径位于 rootPath 内时才允许传入
     if (path.isAbsolute(targetPath) && !normalizedInput.startsWith("/")) {
       candidate = path.resolve(targetPath);
     } else if (

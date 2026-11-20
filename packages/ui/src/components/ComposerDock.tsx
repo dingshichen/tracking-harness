@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
@@ -38,6 +38,10 @@ const SLASH_COMMANDS = [
   { cmd: "/mode code", desc: "Switch execution permission to Code" },
   { cmd: "/routines", desc: "Open background Routines manager" }
 ];
+
+// + 菜单主项顺序即键盘导航顺序（与渲染顺序一致）
+const PLUS_ITEMS = ["files", "folder", "slash", "connectors", "plugins"] as const;
+type PlusItem = (typeof PLUS_ITEMS)[number];
 
 export const ContextRingGauge: React.FC<{ percent: number }> = ({ percent }) => {
   const r = 7;
@@ -104,6 +108,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const [folderPromptOpen, setFolderPromptOpen] = useState(false);
   const [folderInput, setFolderInput] = useState("");
   const [modelWarning, setModelWarning] = useState(false);
+  const [paletteDismissed, setPaletteDismissed] = useState(false);
+  const [highlight, setHighlight] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -133,6 +139,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     },
     [aui]
   );
+
+  const composerRef = useRef<HTMLDivElement>(null);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId);
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
@@ -164,16 +172,43 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const allPaths = useMemo(() => flattenTreePaths(workspaceTree), [workspaceTree]);
   const atMatch = inputValue.match(/@([^\s@]*)$/);
   const slashMode = inputValue.startsWith("/");
-  const filteredSlashCommands = useMemo(() => {
-    if (!slashMode || plusMenuOpen) return [];
-    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(inputValue));
-  }, [slashMode, plusMenuOpen, inputValue]);
-
   const atCandidates = useMemo(() => {
     if (!atMatch) return [];
     const q = (atMatch[1] ?? "").toLowerCase();
     return allPaths.filter((p) => p.toLowerCase().includes(q)).slice(0, 8);
   }, [atMatch, allPaths]);
+
+  const slashItems = slashMode ? SLASH_COMMANDS.filter((c) => c.cmd.startsWith(inputValue)) : [];
+  // 键盘可导航的浮层：+ 菜单优先，其次 @ 补全，再次 / 命令面板；无条目则不接管按键
+  const activeMenu: "plus" | "at" | "slash" | null = plusMenuOpen
+    ? "plus"
+    : !paletteDismissed && atCandidates.length > 0
+      ? "at"
+      : !paletteDismissed && !plusMenuOpen && slashItems.length > 0
+        ? "slash"
+        : null;
+  const menuLength =
+    activeMenu === "plus" ? PLUS_ITEMS.length : activeMenu === "at" ? atCandidates.length : activeMenu === "slash" ? slashItems.length : 0;
+  const hl = menuLength > 0 ? Math.min(highlight, menuLength - 1) : 0;
+
+  // 输入变化或开关 + 菜单时，重新打开被 Esc/外部点击收起的浮层并回到首项
+  useEffect(() => {
+    setPaletteDismissed(false);
+    setHighlight(0);
+  }, [inputValue, plusMenuOpen]);
+
+  // 浮层激活时：外部点击收起
+  useEffect(() => {
+    if (!activeMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (composerRef.current?.contains(e.target as Node)) return;
+      setPlusMenuOpen(false);
+      setSubMenu(null);
+      setPaletteDismissed(true);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, [activeMenu]);
 
   const handlePickFiles = async () => {
     setPlusMenuOpen(false);
@@ -284,7 +319,72 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     focusComposerInput();
   };
 
+  // Ctrl/Cmd+U 唤起文件上传（阻止浏览器默认“查看源代码”）
+  const pickFilesRef = useRef(handlePickFiles);
+  pickFilesRef.current = handlePickFiles;
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "u") {
+        e.preventDefault();
+        void pickFilesRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const runMenuItem = (index: number) => {
+    if (activeMenu === "plus") {
+      const item: PlusItem = PLUS_ITEMS[index]!;
+      if (item === "files") void handlePickFiles();
+      else if (item === "folder") void handlePickFolder();
+      else if (item === "slash") {
+        setPlusMenuOpen(false);
+        setComposerText("/");
+        focusComposerInput(true);
+      } else setSubMenu((cur) => (cur === item ? null : item));
+    } else if (activeMenu === "at") {
+      const p = atCandidates[index]!;
+      setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${p} `));
+      focusComposerInput(true);
+    } else if (activeMenu === "slash") {
+      void handleSlashExecute(slashItems[index]!.cmd);
+    }
+  };
+
+  // 捕获阶段拦截：先于输入框自身的 Enter 发送逻辑执行
+  const onComposerKeyDownCapture = (e: React.KeyboardEvent) => {
+    if (!activeMenu) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (activeMenu === "plus") {
+        setPlusMenuOpen(false);
+        setSubMenu(null);
+      } else setPaletteDismissed(true);
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      setHighlight((hl + step + menuLength) % menuLength);
+      return;
+    }
+    // Tab 仅用于确认 @/slash 补全；+ 菜单保留 Tab 的默认焦点切换
+    const accepts = e.key === "Enter" || (e.key === "Tab" && activeMenu !== "plus");
+    if (accepts && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      runMenuItem(hl);
+    }
+  };
+
   const isRunning = activeSessionStatus === "running";
+
+  // 当前高亮项用 hover 同款背景突出显示（键盘与鼠标共用视觉）
+  const itemCls = (menu: "plus" | "at" | "slash", i: number, base: string) =>
+    `${base} ${activeMenu === menu && hl === i ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"}`;
 
   return (
     <div className="mx-auto w-full max-w-[760px] px-5 pb-3 pt-1">
@@ -421,7 +521,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       )}
 
       {/* Main Capsule Composer */}
-      <div className="relative">
+      <div className="relative" ref={composerRef} onKeyDownCapture={onComposerKeyDownCapture}>
         {/* + Context Extension Popover Menu */}
         {plusMenuOpen && (
           <div
@@ -435,7 +535,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             <button
               type="button"
               onClick={() => void handlePickFiles()}
-              className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-[var(--bg-hover)]"
+              className={itemCls("plus", 0, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
             >
               <span className="flex items-center gap-2">
                 <ImagePlus className="h-3.5 w-3.5" />
@@ -449,7 +549,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             <button
               type="button"
               onClick={() => void handlePickFolder()}
-              className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-[var(--bg-hover)]"
+              className={itemCls("plus", 1, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
             >
               <span className="flex items-center gap-2">
                 <FolderPlus className="h-3.5 w-3.5" />
@@ -464,7 +564,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 setComposerText("/");
                 focusComposerInput(true);
               }}
-              className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-[var(--bg-hover)]"
+              className={itemCls("plus", 2, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
             >
               <span className="flex items-center gap-2">
                 <Slash className="h-3.5 w-3.5" />
@@ -478,7 +578,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               type="button"
               onMouseEnter={() => setSubMenu("connectors")}
               onClick={() => setSubMenu(subMenu === "connectors" ? null : "connectors")}
-              className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-[var(--bg-hover)]"
+              className={itemCls("plus", 3, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
             >
               <span className="flex items-center gap-2">
                 <Plug className="h-3.5 w-3.5" />
@@ -491,7 +591,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               type="button"
               onMouseEnter={() => setSubMenu("plugins")}
               onClick={() => setSubMenu(subMenu === "plugins" ? null : "plugins")}
-              className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-[var(--bg-hover)]"
+              className={itemCls("plus", 4, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
             >
               <span className="flex items-center gap-2">
                 <Puzzle className="h-3.5 w-3.5" />
@@ -560,7 +660,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         )}
 
         {/* @ File Autocomplete Menu */}
-        {atCandidates.length > 0 && (
+        {atCandidates.length > 0 && !paletteDismissed && (
           <div
             className="absolute bottom-16 left-10 z-30 w-80 rounded-xl p-1.5 text-xs"
             style={{
@@ -569,7 +669,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               boxShadow: "var(--shadow-popover)"
             }}
           >
-            {atCandidates.map((p) => (
+            {atCandidates.map((p, i) => (
               <button
                 key={p}
                 type="button"
@@ -577,7 +677,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                   setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${p} `));
                   focusComposerInput(true);
                 }}
-                className="font-code block w-full truncate rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                className={itemCls("at", i, "font-code block w-full truncate rounded-lg px-2.5 py-1.5 text-left")}
               >
                 {p}
               </button>
@@ -586,7 +686,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         )}
 
         {/* / Slash Command Palette */}
-        {filteredSlashCommands.length > 0 && (
+        {activeMenu === "slash" && (
           <div
             className="absolute bottom-16 left-10 z-30 w-80 rounded-xl p-1.5 text-xs"
             style={{
@@ -595,12 +695,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               boxShadow: "var(--shadow-popover)"
             }}
           >
-            {filteredSlashCommands.map((c) => (
+            {slashItems.map((c, i) => (
               <button
                 key={c.cmd}
                 type="button"
                 onClick={() => void handleSlashExecute(c.cmd)}
-                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-hover)]"
+                className={itemCls("slash", i, "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5")}
               >
                 <span className="font-code font-medium">{c.cmd}</span>
                 <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
