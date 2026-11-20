@@ -20,6 +20,7 @@ import {
   type ReasoningEffort,
   type RoutineDefinition,
   type SessionDetail,
+  type SessionGroup,
   type SessionStatus,
   type SessionSummary,
   type SkillSummary,
@@ -116,10 +117,13 @@ export interface HarnessUiState {
 
   // 数据
   sessions: SessionSummary[];
+  sessionGroups: SessionGroup[];
   activeSessionId: string | null;
   activeSessionStatus: SessionStatus;
   messages: UiChatMessage[];
   pendingAttachments: AttachmentRef[];
+  pendingComposerInsertion: { text: string; mode: "append" | "replace"; seq: number } | null;
+  toastMessage: { id: number; text: string } | null;
   todos: TodoItem[];
   diffs: FileDiffRecord[];
   artifacts: ArtifactRecord[];
@@ -155,8 +159,20 @@ export interface HarnessUiState {
     open: boolean
   ) => void;
 
-  createNewSession: () => Promise<void>;
+  createNewSession: (options?: { groupId?: string }) => Promise<void>;
   selectSession: (sessionId: string, pushHistory?: boolean) => Promise<void>;
+  toggleSessionUnread: (sessionId: string) => Promise<void>;
+  toggleSessionPin: (sessionId: string) => Promise<void>;
+  renameSession: (sessionId: string, title: string) => Promise<void>;
+  moveSessionToGroup: (sessionId: string, groupId: string | null) => Promise<void>;
+  toggleSessionArchive: (sessionId: string) => Promise<void>;
+  deleteSession: (sessionId: string) => Promise<void>;
+  createSessionGroup: (name: string, assignSessionId?: string) => Promise<SessionGroup | null>;
+  renameSessionGroup: (groupId: string, name: string) => Promise<void>;
+  deleteSessionGroup: (groupId: string) => Promise<void>;
+  insertIntoComposer: (text: string, mode?: "append" | "replace") => void;
+  clearPendingComposerInsertion: () => void;
+  showToast: (text: string) => void;
   navigateBack: () => Promise<void>;
   navigateForward: () => Promise<void>;
 
@@ -213,6 +229,9 @@ export interface HarnessUiState {
 }
 
 let activeUnsub: (() => void) | null = null;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let toastSeq = 0;
+let insertionSeq = 0;
 
 function buildMessagesFromEvents(events: HarnessEventEnvelope[]): {
   messages: UiChatMessage[];
@@ -435,10 +454,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   navCursor: -1,
 
   sessions: [],
+  sessionGroups: [],
   activeSessionId: null,
   activeSessionStatus: "idle",
   messages: [],
   pendingAttachments: [],
+  pendingComposerInsertion: null,
+  toastMessage: null,
   todos: [],
   diffs: [],
   artifacts: [],
@@ -458,9 +480,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const client = new HarnessRpcClient(serverUrl);
     set({ client, connectionError: null });
     try {
-      const [sessions, settings, skills, memories, presets, routines, tree, env] =
+      const [sessions, sessionGroupsRaw, settings, skills, memories, presets, routines, tree, env] =
         await Promise.all([
           client.call("session.list"),
+          client.call("sessionGroup.list").catch(() => [] as SessionGroup[]),
           client.call("settings.get"),
           client.call("skills.list"),
           client.call("memories.list"),
@@ -469,10 +492,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           client.call("workspace.tree", { maxDepth: 3 }),
           client.call("workspace.env")
         ]);
+      const sessionGroups = Array.isArray(sessionGroupsRaw) ? sessionGroupsRaw : [];
 
       set({
         connected: true,
         sessions,
+        sessionGroups,
         settings,
         skills,
         memories,
@@ -483,9 +508,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       });
 
       if (sessions.length > 0) {
-        // 优先恢复上次选中的会话，已不存在则回退到第一个
+        // 优先恢复上次选中的会话，已不存在则回退到首个非归档会话
         const lastId = readUiPrefs().activeSessionId;
-        const target = sessions.find((item) => item.id === lastId) ?? sessions[0]!;
+        const target =
+          sessions.find((item) => item.id === lastId) ??
+          sessions.find((item) => !item.isArchived) ??
+          sessions[0]!;
         await get().selectSession(target.id, true);
       } else {
         await get().createNewSession();
@@ -601,7 +629,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
   },
 
-  createNewSession: async () => {
+  createNewSession: async (options) => {
     const { client, workbenchMode, settings } = get();
     const enabled = getEnabledModels(settings);
     const preferred =
@@ -610,7 +638,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         : enabled[0]?.id;
     const created = await client.call("session.create", {
       workbenchMode,
-      modelId: preferred || undefined
+      modelId: preferred || undefined,
+      groupId: options?.groupId
     });
     set((s) => ({ sessions: [created, ...s.sessions] }));
     await get().selectSession(created.id, true);
@@ -631,7 +660,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       nextCursor = nextHistory.length - 1;
     }
 
-    set({
+    const wasUnread =
+      detail.session.isUnread ||
+      get().sessions.find((s) => s.id === sessionId)?.isUnread === true;
+
+    set((s) => ({
       activeSessionId: sessionId,
       activeSessionStatus: detail.session.status,
       workbenchMode: detail.session.workbenchMode,
@@ -640,18 +673,194 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       diffs: detail.diffs,
       artifacts: detail.artifacts,
       contextSnapshot: detail.context ?? null,
-      environment: detail.environment ?? get().environment,
+      environment: detail.environment ?? s.environment,
       pendingInterrupt: built.pendingInterrupt,
       lastSeenSeq: built.lastSeq,
       activeArtifactId: detail.artifacts[detail.artifacts.length - 1]?.artifactId ?? null,
       sideChatMessages: [],
       navHistory: nextHistory,
-      navCursor: nextCursor
-    });
+      navCursor: nextCursor,
+      sessions: wasUnread
+        ? s.sessions.map((item) => (item.id === sessionId ? { ...item, isUnread: false } : item))
+        : s.sessions
+    }));
+
+    if (wasUnread) {
+      void client.call("session.update", { sessionId, isUnread: false }).catch(() => {});
+    }
 
     activeUnsub = client.subscribe(sessionId, built.lastSeq, (env) => {
       get().applyEventEnvelope(env);
     });
+  },
+
+  toggleSessionUnread: async (sessionId: string) => {
+    const { client, sessions, showToast } = get();
+    const target = sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    const nextUnread = !target.isUnread;
+    const updated = await client.call("session.update", {
+      sessionId,
+      isUnread: nextUnread
+    });
+    set((s) => ({
+      sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
+    }));
+    showToast(nextUnread ? "已标记为未读" : "已标记为已读");
+  },
+
+  toggleSessionPin: async (sessionId: string) => {
+    const { client, sessions, showToast } = get();
+    const target = sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    const nextPinned = !target.isPinned;
+    const updated = await client.call("session.update", {
+      sessionId,
+      isPinned: nextPinned
+    });
+    set((s) => ({
+      sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
+    }));
+    showToast(nextPinned ? "已置顶对话" : "已取消置顶");
+  },
+
+  renameSession: async (sessionId: string, title: string) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    const { client, sessions, showToast } = get();
+    const target = sessions.find((s) => s.id === sessionId);
+    if (target && target.title === trimmed) return;
+    const updated = await client.call("session.update", {
+      sessionId,
+      title: trimmed
+    });
+    set((s) => ({
+      sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
+    }));
+    showToast("已重命名对话");
+  },
+
+  moveSessionToGroup: async (sessionId: string, groupId: string | null) => {
+    const { client, sessionGroups, showToast } = get();
+    const updated = await client.call("session.update", {
+      sessionId,
+      groupId
+    });
+    set((s) => ({
+      sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
+    }));
+    if (groupId) {
+      const grp = sessionGroups.find((g) => g.id === groupId);
+      showToast(grp ? `已移动到分组「${grp.name}」` : "已移动到分组");
+    } else {
+      showToast("已移出分组");
+    }
+  },
+
+  toggleSessionArchive: async (sessionId: string) => {
+    const { client, sessions, activeSessionId, showToast } = get();
+    const target = sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    const nextArchived = !target.isArchived;
+    const updated = await client.call("session.update", {
+      sessionId,
+      isArchived: nextArchived
+    });
+    const nextSessions = sessions.map((item) => (item.id === sessionId ? updated : item));
+    set({ sessions: nextSessions });
+    showToast(nextArchived ? "已归档对话" : "已取消归档");
+
+    if (nextArchived && activeSessionId === sessionId) {
+      const fallback = nextSessions.find((item) => !item.isArchived && item.id !== sessionId);
+      if (fallback) {
+        await get().selectSession(fallback.id, true);
+      } else {
+        await get().createNewSession();
+      }
+    }
+  },
+
+  deleteSession: async (sessionId: string) => {
+    const { client, activeSessionId, navHistory, navCursor, showToast } = get();
+    await client.call("session.delete", { sessionId });
+
+    const prevSessions = get().sessions;
+    const nextSessions = prevSessions.filter((item) => item.id !== sessionId);
+    const filteredHistory = navHistory.filter((id) => id !== sessionId);
+    const nextCursor = Math.min(navCursor, filteredHistory.length - 1);
+
+    set({
+      sessions: nextSessions,
+      navHistory: filteredHistory,
+      navCursor: nextCursor
+    });
+    showToast("已删除对话");
+
+    if (activeSessionId === sessionId) {
+      const fallback =
+        nextSessions.find((item) => !item.isArchived) ?? nextSessions[0];
+      if (fallback) {
+        await get().selectSession(fallback.id, false);
+      } else {
+        await get().createNewSession();
+      }
+    }
+  },
+
+  createSessionGroup: async (name: string, assignSessionId?: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    const { client, showToast } = get();
+    const created = await client.call("sessionGroup.create", { name: trimmed });
+    set((s) => ({ sessionGroups: [...s.sessionGroups, created] }));
+    if (assignSessionId) {
+      await get().moveSessionToGroup(assignSessionId, created.id);
+    } else {
+      showToast(`已创建分组「${created.name}」`);
+    }
+    return created;
+  },
+
+  renameSessionGroup: async (groupId: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const { client, showToast } = get();
+    const updated = await client.call("sessionGroup.rename", { groupId, name: trimmed });
+    set((s) => ({
+      sessionGroups: s.sessionGroups.map((g) => (g.id === groupId ? updated : g))
+    }));
+    showToast("已重命名分组");
+  },
+
+  deleteSessionGroup: async (groupId: string) => {
+    const { client, showToast } = get();
+    await client.call("sessionGroup.delete", { groupId });
+    set((s) => ({
+      sessionGroups: s.sessionGroups.filter((g) => g.id !== groupId),
+      sessions: s.sessions.map((item) =>
+        item.groupId === groupId ? { ...item, groupId: undefined } : item
+      )
+    }));
+    showToast("已解散分组");
+  },
+
+  insertIntoComposer: (text: string, mode: "append" | "replace" = "append") => {
+    insertionSeq += 1;
+    set({ pendingComposerInsertion: { text, mode, seq: insertionSeq } });
+  },
+
+  clearPendingComposerInsertion: () => set({ pendingComposerInsertion: null }),
+
+  showToast: (text: string) => {
+    toastSeq += 1;
+    const currentId = toastSeq;
+    if (toastTimer) clearTimeout(toastTimer);
+    set({ toastMessage: { id: currentId, text } });
+    toastTimer = setTimeout(() => {
+      if (get().toastMessage?.id === currentId) {
+        set({ toastMessage: null });
+      }
+    }, 2200);
   },
 
   navigateBack: async () => {

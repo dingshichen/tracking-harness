@@ -8,7 +8,7 @@ import type {
 } from "./models.js";
 import type { HarnessEventEnvelope } from "./events.js";
 import type { WorkspaceTreeNode } from "./rpc.js";
-import type { SessionStatus, SessionSummary } from "./state-machine.js";
+import type { SessionGroup, SessionStatus, SessionSummary } from "./state-machine.js";
 
 export interface FileEntryInfo {
   path: string;
@@ -130,15 +130,44 @@ export interface IKeyValueStore {
   list(namespacePrefix: string[], limit?: number, offset?: number): Promise<StoreEntryRecord[]>;
 }
 
+export type SessionUpdatePatch = Partial<
+  Pick<
+    SessionSummary,
+    | "title"
+    | "status"
+    | "workbenchMode"
+    | "permissionMode"
+    | "workspaceRoot"
+    | "modelId"
+    | "lastSeq"
+    | "isUnread"
+    | "isPinned"
+    | "isArchived"
+    | "updatedAt"
+  >
+> & {
+  groupId?: string | null;
+};
+
 export interface ISessionRepository {
   create(session: SessionSummary): Promise<SessionSummary>;
   get(sessionId: string): Promise<SessionSummary | null>;
   list(): Promise<SessionSummary[]>;
-  update(
-    sessionId: string,
-    patch: Partial<Pick<SessionSummary, "title" | "status" | "workbenchMode" | "permissionMode" | "workspaceRoot" | "modelId" | "lastSeq" | "updatedAt">>
-  ): Promise<SessionSummary>;
+  update(sessionId: string, patch: SessionUpdatePatch): Promise<SessionSummary>;
+  delete(sessionId: string): Promise<boolean>;
   setStatus(sessionId: string, status: SessionStatus): Promise<SessionSummary>;
+}
+
+/**
+ * 会话自定义分组持久化仓储接口。
+ * @author ding.shichen
+ */
+export interface ISessionGroupRepository {
+  list(): Promise<SessionGroup[]>;
+  get(groupId: string): Promise<SessionGroup | null>;
+  create(group: SessionGroup): Promise<SessionGroup>;
+  rename(groupId: string, name: string): Promise<SessionGroup>;
+  delete(groupId: string): Promise<boolean>;
 }
 
 export interface IEventLogStore {
@@ -175,6 +204,7 @@ export interface IPersistenceDriver {
   readonly langgraphStore?: unknown;
   readonly kvStore: IKeyValueStore;
   readonly sessions: ISessionRepository;
+  readonly sessionGroups: ISessionGroupRepository;
   readonly events: IEventLogStore;
   readonly routines: IRoutineRepository;
   readonly settings: ISettingsRepository;

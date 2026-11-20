@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { MessageSquarePlus, Send, Trash2, X } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 
 export const DiffReviewerPane: React.FC = () => {
   const {
@@ -11,9 +12,11 @@ export const DiffReviewerPane: React.FC = () => {
     inlineComments,
     addInlineComment,
     removeInlineComment,
-    submitInlineComments
+    submitInlineComments,
+    showToast
   } = useHarnessStore();
 
+  const ctxMenu = useOptionalContextMenu();
   const [commentLine, setCommentLine] = useState<number | null>(null);
   const [commentText, setCommentText] = useState("");
 
@@ -23,6 +26,35 @@ export const DiffReviewerPane: React.FC = () => {
   return (
     <section
       aria-label="Diff Reviewer"
+      onContextMenu={(e) => {
+        if (!ctxMenu) return;
+        ctxMenu.openContextMenu(e, [
+          ...(active
+            ? [
+                {
+                  id: "diff-copy-path",
+                  label: "复制文件路径",
+                  onSelect: () => {
+                    void copyTextToClipboard(active.filePath, showToast, "已复制文件路径");
+                  }
+                },
+                {
+                  id: "diff-copy-patch",
+                  label: "复制完整 Diff",
+                  onSelect: () => {
+                    void copyTextToClipboard(active.patch, showToast, "已复制 Diff 内容");
+                  }
+                },
+                { id: "diff-div-1", type: "divider" as const }
+              ]
+            : []),
+          {
+            id: "diff-close",
+            label: "关闭变更审查面板",
+            onSelect: () => togglePanel("diff")
+          }
+        ]);
+      }}
       className="flex h-full flex-col"
       style={{
         backgroundColor: "var(--bg-elevated)",
@@ -64,6 +96,8 @@ export const DiffReviewerPane: React.FC = () => {
           )}
           <button
             type="button"
+            title="Close diff reviewer"
+            aria-label="Close diff reviewer"
             onClick={() => togglePanel("diff")}
             className="rounded p-1 hover:bg-[var(--bg-hover)]"
           >
@@ -87,6 +121,30 @@ export const DiffReviewerPane: React.FC = () => {
                 <div key={idx}>
                   <div
                     onClick={() => setCommentLine(commentLine === lineNum ? null : lineNum)}
+                    onContextMenu={(e) => {
+                      if (!ctxMenu) return;
+                      ctxMenu.openContextMenu(e, [
+                        {
+                          id: "diff-line-comment",
+                          label: `在第 ${lineNum} 行添加批注`,
+                          onSelect: () => setCommentLine(lineNum)
+                        },
+                        {
+                          id: "diff-line-copy",
+                          label: "复制当前行",
+                          onSelect: () => {
+                            void copyTextToClipboard(line, showToast, "已复制该行内容");
+                          }
+                        },
+                        {
+                          id: "diff-line-path",
+                          label: "复制文件路径",
+                          onSelect: () => {
+                            void copyTextToClipboard(active.filePath, showToast, "已复制文件路径");
+                          }
+                        }
+                      ]);
+                    }}
                     className="group flex cursor-pointer items-center gap-2 px-2 hover:bg-[var(--bg-hover)]"
                     style={{
                       backgroundColor: isAdd
@@ -165,7 +223,12 @@ export const DiffReviewerPane: React.FC = () => {
                 </code>{" "}
                 — {c.comment}
               </span>
-              <button type="button" onClick={() => removeInlineComment(idx)}>
+              <button
+                type="button"
+                title="Delete inline comment"
+                aria-label="Delete inline comment"
+                onClick={() => removeInlineComment(idx)}
+              >
                 <Trash2 className="h-3 w-3" style={{ color: "var(--text-muted)" }} />
               </button>
             </div>

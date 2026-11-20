@@ -8,6 +8,13 @@ import { ArtifactsPane } from "./ArtifactsPane.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
 import { ChatThread } from "./ChatThread.js";
 import { ComposerDock } from "./ComposerDock.js";
+import {
+  buildEditableContextMenuItems,
+  ContextMenuProvider,
+  copyTextToClipboard,
+  isTextEditableElement,
+  useContextMenu
+} from "./ContextMenu.js";
 import { DiffReviewerPane } from "./DiffReviewerPane.js";
 import { FileTreePane } from "./FileTreePane.js";
 import { LeftSidebar } from "./LeftSidebar.js";
@@ -21,10 +28,9 @@ import { RightInspector } from "./RightInspector.js";
 import { SideChatDrawer } from "./SideChatDrawer.js";
 import { TerminalPane } from "./TerminalPane.js";
 
-export const WorkbenchLayout: React.FC<{ platformBridge: IPlatformBridge }> = ({
+const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   platformBridge
 }) => {
-  const runtime = useHarnessRuntime();
   const {
     init,
     leftSidebarOpen,
@@ -41,8 +47,17 @@ export const WorkbenchLayout: React.FC<{ platformBridge: IPlatformBridge }> = ({
     workbenchMode,
     connected,
     connectionError,
-    client
+    client,
+    theme,
+    toggleTheme,
+    createNewSession,
+    insertIntoComposer,
+    sendSideChat,
+    toastMessage,
+    showToast
   } = useHarnessStore();
+
+  const { openContextMenu } = useContextMenu();
 
   useEffect(() => {
     void init(platformBridge.defaultServerUrl);
@@ -66,133 +81,245 @@ export const WorkbenchLayout: React.FC<{ platformBridge: IPlatformBridge }> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [cycleViewDensity, setModalOpen, sideChatOpen, togglePanel]);
 
+  // 兜底屏蔽浏览器/WebView 原生右键菜单
+  useEffect(() => {
+    const suppressNativeMenu = (e: MouseEvent) => {
+      if (!e.defaultPrevented) {
+        e.preventDefault();
+      }
+    };
+    document.addEventListener("contextmenu", suppressNativeMenu);
+    return () => document.removeEventListener("contextmenu", suppressNativeMenu);
+  }, []);
+
+  const handleFallbackContextMenu = (e: React.MouseEvent) => {
+    const editable = isTextEditableElement(e.target);
+    if (editable) {
+      openContextMenu(e, buildEditableContextMenuItems(editable, { onToast: showToast }));
+      return;
+    }
+
+    const selected = window.getSelection()?.toString().trim() ?? "";
+    if (selected) {
+      openContextMenu(e, [
+        {
+          id: "fb-copy-sel",
+          label: "复制选中内容",
+          shortcut: "Ctrl+C",
+          onSelect: () => {
+            void copyTextToClipboard(selected, showToast);
+          }
+        },
+        {
+          id: "fb-quote-sel",
+          label: "引用到输入框",
+          onSelect: () => {
+            insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
+          }
+        },
+        {
+          id: "fb-side-sel",
+          label: "在侧边对话中追问",
+          shortcut: "Ctrl+;",
+          onSelect: () => {
+            setModalOpen("sideChat", true);
+            void sendSideChat(`请解释以下内容：\n\n${selected}`);
+          }
+        }
+      ]);
+      return;
+    }
+
+    openContextMenu(e, [
+      {
+        id: "ws-new-chat",
+        label: "新建对话",
+        onSelect: () => {
+          void createNewSession();
+        }
+      },
+      {
+        id: "ws-sidechat",
+        label: sideChatOpen ? "收起侧边对话" : "打开侧边对话",
+        shortcut: "Ctrl+;",
+        onSelect: () => setModalOpen("sideChat", !sideChatOpen)
+      },
+      {
+        id: "ws-density",
+        label: "切换视图密度",
+        shortcut: "Ctrl+O",
+        onSelect: cycleViewDensity
+      },
+      { id: "ws-div-1", type: "divider" },
+      {
+        id: "ws-theme",
+        label: theme === "light" ? "切换到深色主题" : "切换到浅色主题",
+        onSelect: toggleTheme
+      },
+      {
+        id: "ws-settings",
+        label: "打开全局设置",
+        onSelect: () => setModalOpen("settings", true)
+      }
+    ]);
+  };
+
   const showFiles = openPanels.includes("files");
   const showDiff = openPanels.includes("diff");
   const showBrowser = openPanels.includes("browser");
   const showTerminal = openPanels.includes("terminal");
 
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <div
-        className="flex h-screen w-screen overflow-hidden"
-        style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
-      >
-        <LeftSidebar />
+    <div
+      onContextMenu={handleFallbackContextMenu}
+      className="flex h-screen w-screen overflow-hidden"
+      style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+    >
+      <LeftSidebar />
 
-        {/* Central Dynamic Main Workspace */}
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {/* Minimal Frameless Header Bar */}
-          <header
-            data-tauri-drag-region
-            className="flex h-11 shrink-0 items-center justify-between px-3 text-xs"
-            style={{ borderBottom: "1px solid var(--border-subtle)" }}
-          >
-            <div className="flex items-center gap-2">
-              {!leftSidebarOpen && (
+      {/* Central Dynamic Main Workspace */}
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Minimal Frameless Header Bar */}
+        <header
+          data-tauri-drag-region
+          className="flex h-11 shrink-0 items-center justify-between px-3 text-xs"
+          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+        >
+          <div className="flex items-center gap-2">
+            {!leftSidebarOpen && (
+              <button
+                type="button"
+                title="Expand left sidebar"
+                onClick={toggleLeftSidebar}
+                className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+            )}
+            <span className="font-medium" style={{ color: "var(--text-secondary)" }}>
+              {workbenchMode === "code" ? "Code Workbench" : "Cowork"}
+            </span>
+            {!connected && connectionError && (
+              <span className="flex items-center gap-1 rounded-full bg-red-500/15 py-0.5 pl-2 pr-1 text-[11px] text-red-500">
+                <span>Disconnected ({connectionError})</span>
                 <button
                   type="button"
-                  title="Expand left sidebar"
-                  onClick={toggleLeftSidebar}
-                  className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                  onClick={() => void init(client.getBaseUrl())}
+                  className="rounded-full px-1.5 py-0.5 font-medium hover:bg-red-500/15"
                 >
-                  <PanelLeftOpen className="h-4 w-4" />
+                  Retry
                 </button>
-              )}
-              <span className="font-medium" style={{ color: "var(--text-secondary)" }}>
-                {workbenchMode === "code" ? "Code Workbench" : "Cowork"}
+                <button
+                  type="button"
+                  onClick={() => setModalOpen("settings", true)}
+                  className="rounded-full px-1.5 py-0.5 font-medium hover:bg-red-500/15"
+                >
+                  Settings
+                </button>
               </span>
-              {!connected && connectionError && (
-                <span className="flex items-center gap-1 rounded-full bg-red-500/15 py-0.5 pl-2 pr-1 text-[11px] text-red-500">
-                  <span>Disconnected ({connectionError})</span>
-                  <button
-                    type="button"
-                    onClick={() => void init(client.getBaseUrl())}
-                    className="rounded-full px-1.5 py-0.5 font-medium hover:bg-red-500/15"
-                  >
-                    Retry
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen("settings", true)}
-                    className="rounded-full px-1.5 py-0.5 font-medium hover:bg-red-500/15"
-                  >
-                    Settings
-                  </button>
-                </span>
-              )}
-            </div>
+            )}
+          </div>
 
-            <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              title="Cycle View Density (Ctrl+O)"
+              onClick={cycleViewDensity}
+              className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] capitalize transition hover:bg-[var(--bg-hover)]"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>{viewDensity}</span>
+            </button>
+
+            <button
+              type="button"
+              title="Open Side Chat (Ctrl+;)"
+              onClick={() => setModalOpen("sideChat", !sideChatOpen)}
+              className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
+              style={{
+                backgroundColor: sideChatOpen ? "var(--accent-soft)" : "transparent",
+                color: sideChatOpen ? "var(--accent)" : "var(--text-secondary)"
+              }}
+            >
+              <MessageSquareDashed className="h-3.5 w-3.5" />
+              <span>Side Chat</span>
+            </button>
+
+            {!rightInspectorOpen && (
               <button
                 type="button"
-                title="Cycle View Density (Ctrl+O)"
-                onClick={cycleViewDensity}
-                className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] capitalize transition hover:bg-[var(--bg-hover)]"
-                style={{ color: "var(--text-secondary)" }}
+                title="Expand right inspector"
+                onClick={toggleRightInspector}
+                className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
               >
-                <Eye className="h-3.5 w-3.5" />
-                <span>{viewDensity}</span>
+                <PanelRightOpen className="h-4 w-4" />
               </button>
+            )}
+          </div>
+        </header>
 
-              <button
-                type="button"
-                title="Open Side Chat (Ctrl+;)"
-                onClick={() => setModalOpen("sideChat", !sideChatOpen)}
-                className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
-                style={{
-                  backgroundColor: sideChatOpen ? "var(--accent-soft)" : "transparent",
-                  color: sideChatOpen ? "var(--accent)" : "var(--text-secondary)"
-                }}
-              >
-                <MessageSquareDashed className="h-3.5 w-3.5" />
-                <span>Side Chat</span>
-              </button>
+        {/* Elastic Multi-Panel Workspace Area */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {showFiles && <FileTreePane />}
 
-              {!rightInspectorOpen && (
-                <button
-                  type="button"
-                  title="Expand right inspector"
-                  onClick={toggleRightInspector}
-                  className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-                >
-                  <PanelRightOpen className="h-4 w-4" />
-                </button>
-              )}
-            </div>
-          </header>
-
-          {/* Elastic Multi-Panel Workspace Area */}
-          <div className="flex min-h-0 flex-1 overflow-hidden">
-            {showFiles && <FileTreePane />}
-
-            <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-              <div className="flex min-h-0 flex-1 overflow-hidden">
-                <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-                  <div className="min-h-0 flex-1 overflow-hidden">
-                    <ChatThread platformBridge={platformBridge} />
-                  </div>
-                  <ComposerDock platformBridge={platformBridge} />
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  <ChatThread platformBridge={platformBridge} />
                 </div>
-
-                {activeArtifactId && <ArtifactsPane />}
-                {showDiff && <DiffReviewerPane />}
-                {showBrowser && <BuiltInBrowserPane platformBridge={platformBridge} />}
+                <ComposerDock platformBridge={platformBridge} />
               </div>
 
-              {showTerminal && <TerminalPane />}
+              {activeArtifactId && <ArtifactsPane />}
+              {showDiff && <DiffReviewerPane />}
+              {showBrowser && <BuiltInBrowserPane platformBridge={platformBridge} />}
             </div>
+
+            {showTerminal && <TerminalPane />}
           </div>
-        </main>
+        </div>
+      </main>
 
-        <RightInspector platformBridge={platformBridge} />
+      <RightInspector platformBridge={platformBridge} />
 
-        {/* Modals & Side Chat Drawer */}
-        <SideChatDrawer />
-        <SearchModal />
-        <CustomizeModal />
-        <RoutinesModal />
-        <SettingsModal />
-      </div>
+      {/* Modals & Side Chat Drawer */}
+      <SideChatDrawer />
+      <SearchModal />
+      <CustomizeModal />
+      <RoutinesModal />
+      <SettingsModal />
+
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-5 left-1/2 z-[100] -translate-x-1/2 rounded-full px-4 py-1.5 text-xs font-medium"
+          style={{
+            backgroundColor: "var(--bg-elevated)",
+            border: "1px solid var(--border-strong)",
+            boxShadow: "var(--shadow-popover)",
+            color: "var(--text-primary)"
+          }}
+        >
+          {toastMessage.text}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const WorkbenchLayout: React.FC<{ platformBridge: IPlatformBridge }> = ({
+  platformBridge
+}) => {
+  const runtime = useHarnessRuntime();
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <ContextMenuProvider>
+        <WorkbenchShell platformBridge={platformBridge} />
+      </ContextMenuProvider>
     </AssistantRuntimeProvider>
   );
 };

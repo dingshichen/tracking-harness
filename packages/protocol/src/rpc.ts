@@ -21,7 +21,7 @@ import {
   HarnessEventEnvelopeSchema,
   TodoItemSchema
 } from "./events.js";
-import { SessionSummarySchema } from "./state-machine.js";
+import { SessionGroupSchema, SessionSummarySchema } from "./state-machine.js";
 
 export const JsonRpcRequestSchema = z.object({
   jsonrpc: z.literal("2.0"),
@@ -90,9 +90,50 @@ export const RpcMethodSchemas = {
       workspaceRoot: z.string().optional(),
       workbenchMode: WorkbenchModeSchema.optional(),
       permissionMode: PermissionModeSchema.optional(),
-      modelId: z.string().optional()
+      modelId: z.string().optional(),
+      groupId: z.string().optional()
     }),
     result: SessionSummarySchema
+  },
+  "session.update": {
+    params: z.object({
+      sessionId: z.string(),
+      title: z.string().min(1).optional(),
+      isUnread: z.boolean().optional(),
+      isPinned: z.boolean().optional(),
+      isArchived: z.boolean().optional(),
+      groupId: z.string().nullable().optional()
+    }),
+    result: SessionSummarySchema
+  },
+  "session.delete": {
+    params: z.object({
+      sessionId: z.string()
+    }),
+    result: z.object({ deleted: z.boolean() })
+  },
+  "sessionGroup.list": {
+    params: z.object({}).optional(),
+    result: z.array(SessionGroupSchema)
+  },
+  "sessionGroup.create": {
+    params: z.object({
+      name: z.string().min(1)
+    }),
+    result: SessionGroupSchema
+  },
+  "sessionGroup.rename": {
+    params: z.object({
+      groupId: z.string(),
+      name: z.string().min(1)
+    }),
+    result: SessionGroupSchema
+  },
+  "sessionGroup.delete": {
+    params: z.object({
+      groupId: z.string()
+    }),
+    result: z.object({ deleted: z.boolean() })
   },
   "session.list": {
     params: z.object({}).optional(),

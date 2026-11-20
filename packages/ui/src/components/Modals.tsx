@@ -19,13 +19,21 @@ import type {
   ReasoningEffort
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  buildEditableContextMenuItems,
+  isTextEditableElement,
+  useOptionalContextMenu
+} from "./ContextMenu.js";
 
-const ModalBackdrop: React.FC<{
+export const ModalBackdrop: React.FC<{
   title: string;
   onClose: () => void;
   maxWidthClass?: string;
   children: React.ReactNode;
 }> = ({ title, onClose, maxWidthClass = "max-w-2xl", children }) => {
+  const ctxMenu = useOptionalContextMenu();
+  const showToast = useHarnessStore((s) => s.showToast);
+
   // Esc 关闭；点击遮罩（非弹窗本体）关闭。用 mousedown 避免拖选文本松手落在遮罩上误关。
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -40,6 +48,35 @@ const ModalBackdrop: React.FC<{
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!ctxMenu) return;
+        const editable = isTextEditableElement(e.target);
+        if (editable) {
+          ctxMenu.openContextMenu(
+            e,
+            buildEditableContextMenuItems(editable, { onToast: showToast })
+          );
+        } else {
+          const selected = window.getSelection()?.toString().trim() ?? "";
+          if (selected) {
+            ctxMenu.openContextMenu(e, [
+              {
+                id: "modal-copy",
+                label: "复制",
+                shortcut: "Ctrl+C",
+                onSelect: () => {
+                  void navigator.clipboard?.writeText(selected);
+                  showToast("已复制到剪贴板");
+                }
+              }
+            ]);
+          } else {
+            ctxMenu.closeContextMenu();
+          }
+        }
       }}
     >
       <div

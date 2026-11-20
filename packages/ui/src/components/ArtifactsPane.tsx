@@ -1,12 +1,15 @@
 import React, { useState } from "react";
 import { Check, Code, Copy, Download, Eye, X } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
 
 export const ArtifactsPane: React.FC = () => {
-  const { artifacts, activeArtifactId, openArtifact } = useHarnessStore();
+  const { artifacts, activeArtifactId, openArtifact, insertIntoComposer, showToast } =
+    useHarnessStore();
   const [tab, setTab] = useState<"preview" | "code">("preview");
   const [copied, setCopied] = useState(false);
+  const ctxMenu = useOptionalContextMenu();
 
   const active =
     artifacts.find((a) => a.artifactId === activeArtifactId) ??
@@ -42,6 +45,55 @@ export const ArtifactsPane: React.FC = () => {
   return (
     <section
       aria-label="Artifacts Preview Pane"
+      onContextMenu={(e) => {
+        if (!ctxMenu) return;
+        const selected = window.getSelection()?.toString().trim() ?? "";
+        ctxMenu.openContextMenu(e, [
+          ...(selected
+            ? [
+                {
+                  id: "art-copy-sel",
+                  label: "复制选中内容",
+                  shortcut: "Ctrl+C",
+                  onSelect: () => {
+                    void copyTextToClipboard(selected, showToast);
+                  }
+                },
+                {
+                  id: "art-quote-sel",
+                  label: "引用到输入框",
+                  onSelect: () => {
+                    insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
+                  }
+                },
+                { id: "art-div-sel", type: "divider" as const }
+              ]
+            : []),
+          {
+            id: "art-copy",
+            label: "复制产物内容",
+            onSelect: () => {
+              void handleCopy();
+            }
+          },
+          {
+            id: "art-export",
+            label: "导出产物文件",
+            onSelect: handleDownload
+          },
+          {
+            id: "art-toggle-tab",
+            label: tab === "preview" ? "切换到源码视图" : "切换到预览视图",
+            onSelect: () => setTab((cur) => (cur === "preview" ? "code" : "preview"))
+          },
+          { id: "art-div-1", type: "divider" },
+          {
+            id: "art-close",
+            label: "关闭产物面板",
+            onSelect: () => openArtifact(null)
+          }
+        ]);
+      }}
       className="flex h-full w-[44%] min-w-[340px] flex-col"
       style={{
         backgroundColor: "var(--bg-elevated)",

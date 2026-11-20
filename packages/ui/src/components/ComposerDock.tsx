@@ -20,6 +20,10 @@ import {
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  buildEditableContextMenuItems,
+  useOptionalContextMenu
+} from "./ContextMenu.js";
 
 function flattenTreePaths(nodes: WorkspaceTreeNode[]): string[] {
   const out: string[] = [];
@@ -97,9 +101,13 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     createNewSession,
     setModalOpen,
     sendSideChat,
+    pendingComposerInsertion,
+    clearPendingComposerInsertion,
+    showToast,
     client
   } = useHarnessStore();
 
+  const ctxMenu = useOptionalContextMenu();
   const aui = useAui();
   const inputValue = useAuiState((s) => (s.composer.isEditing ? s.composer.text : ""));
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
@@ -139,6 +147,25 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     },
     [aui]
   );
+
+  // 响应外部区域（对话引用、代码块、文件树 @路径）向输入框插入文本
+  useEffect(() => {
+    if (!pendingComposerInsertion) return;
+    const { text, mode } = pendingComposerInsertion;
+    const nextText =
+      mode === "replace" || !inputValue.trim()
+        ? text
+        : `${inputValue}${inputValue.endsWith("\n") || inputValue.endsWith(" ") ? "" : "\n"}${text}`;
+    setComposerText(nextText);
+    clearPendingComposerInsertion();
+    focusComposerInput(true);
+  }, [
+    pendingComposerInsertion,
+    inputValue,
+    setComposerText,
+    clearPendingComposerInsertion,
+    focusComposerInput
+  ]);
 
   const composerRef = useRef<HTMLDivElement>(null);
 
@@ -418,6 +445,13 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             type="text"
             value={steerInput}
             onChange={(e) => setSteerInput(e.target.value)}
+            onContextMenu={(e) => {
+              if (!ctxMenu) return;
+              ctxMenu.openContextMenu(
+                e,
+                buildEditableContextMenuItems(e.currentTarget, { onToast: showToast })
+              );
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && steerInput.trim()) {
                 void steerRun(steerInput);
@@ -741,6 +775,37 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             autoFocus
             placeholder="Type / for commands"
             rows={1}
+            onContextMenu={(e) => {
+              if (!ctxMenu) return;
+              const target = e.currentTarget;
+              ctxMenu.openContextMenu(
+                e,
+                buildEditableContextMenuItems(target, {
+                  onToast: showToast,
+                  extraItems: [
+                    {
+                      id: "composer-slash",
+                      label: "打开斜杠指令菜单",
+                      shortcut: "/",
+                      onSelect: () => {
+                        setPlusMenuOpen(false);
+                        setComposerText("/");
+                        focusComposerInput(true);
+                      }
+                    },
+                    {
+                      id: "composer-clear",
+                      label: "清空输入框",
+                      disabled: !inputValue,
+                      onSelect: () => {
+                        setComposerText("");
+                        focusComposerInput();
+                      }
+                    }
+                  ]
+                })
+              );
+            }}
             className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] outline-none"
             style={{ color: "var(--text-primary)" }}
           />

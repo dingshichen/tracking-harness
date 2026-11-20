@@ -15,11 +15,13 @@ import type {
   IHarnessDriver,
   IKeyValueStore,
   IRoutineRepository,
+  ISessionGroupRepository,
   ISessionRepository,
   ISettingsRepository,
   IShellDriver,
   MemoryFileSummary,
   RoutineDefinition,
+  SessionGroup,
   SessionStatus,
   SessionSummary,
   SkillSummary,
@@ -168,15 +170,45 @@ function createInMemoryDriver(): IHarnessDriver & { files: Map<string, string> }
     list: async () => Array.from(sessionMap.values()),
     update: async (id, patch) => {
       const prev = sessionMap.get(id)!;
-      const next = { ...prev, ...patch };
+      const nextGroupId =
+        patch.groupId === null ? undefined : (patch.groupId ?? prev.groupId);
+      const next = { ...prev, ...patch, groupId: nextGroupId };
       sessionMap.set(id, next);
       return next;
+    },
+    delete: async (id) => {
+      eventMap.delete(id);
+      return sessionMap.delete(id);
     },
     setStatus: async (id, status: SessionStatus) => {
       const prev = sessionMap.get(id)!;
       const next = { ...prev, status, updatedAt: new Date().toISOString() };
       sessionMap.set(id, next);
       return next;
+    }
+  };
+
+  const groupMap = new Map<string, SessionGroup>();
+  const sessionGroups: ISessionGroupRepository = {
+    list: async () => Array.from(groupMap.values()),
+    get: async (id) => groupMap.get(id) ?? null,
+    create: async (g) => {
+      groupMap.set(g.id, g);
+      return g;
+    },
+    rename: async (id, name) => {
+      const prev = groupMap.get(id)!;
+      const next = { ...prev, name, updatedAt: new Date().toISOString() };
+      groupMap.set(id, next);
+      return next;
+    },
+    delete: async (id) => {
+      for (const [sid, s] of sessionMap.entries()) {
+        if (s.groupId === id) {
+          sessionMap.set(sid, { ...s, groupId: undefined });
+        }
+      }
+      return groupMap.delete(id);
     }
   };
 
@@ -257,6 +289,7 @@ function createInMemoryDriver(): IHarnessDriver & { files: Map<string, string> }
       checkpointer: new MemorySaver(),
       kvStore,
       sessions,
+      sessionGroups,
       events,
       routines,
       settings,
@@ -552,5 +585,36 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
       lastCompleted?.event.type === "message.completed" &&
         lastCompleted.event.content.includes("incorporating your live steering update")
     ).toBe(true);
+  });
+
+  it("supports session metadata updates (unread/pin/rename/group/archive) and deletion", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    const group = await engine.createSessionGroup("研发项目");
+    const session = await engine.createSession({ title: "初始会话" });
+
+    const updated = await engine.updateSession({
+      sessionId: session.id,
+      title: "重构右键菜单",
+      isUnread: true,
+      isPinned: true,
+      isArchived: false,
+      groupId: group.id
+    });
+    expect(updated.title).toBe("重构右键菜单");
+    expect(updated.isUnread).toBe(true);
+    expect(updated.isPinned).toBe(true);
+    expect(updated.groupId).toBe(group.id);
+
+    const renamedGroup = await engine.renameSessionGroup(group.id, "核心工作流");
+    expect(renamedGroup.name).toBe("核心工作流");
+
+    await engine.deleteSessionGroup(group.id);
+    const afterGroupDelete = await engine.getSessionDetail(session.id);
+    expect(afterGroupDelete.session.groupId).toBeUndefined();
+
+    const deleted = await engine.deleteSession(session.id);
+    expect(deleted.deleted).toBe(true);
+    expect(await engine.listSessions()).toHaveLength(0);
   });
 });

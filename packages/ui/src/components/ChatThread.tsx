@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import {
   MessagePrimitive,
   ThreadPrimitive,
+  useAuiState,
   type ToolCallMessagePartProps
 } from "@assistant-ui/react";
 import {
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 
 const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
@@ -120,9 +122,85 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
   );
 };
 
+function extractAuiMessageText(msg: { id?: string; content?: ReadonlyArray<{ type?: string; text?: string }> } | undefined): string {
+  if (!msg) return "";
+  const stored = useHarnessStore.getState().messages.find((m) => m.id === msg.id);
+  if (stored?.text) return stored.text;
+  if (!Array.isArray(msg.content)) return "";
+  return msg.content
+    .filter((p): p is { type: "text"; text: string } => p.type === "text" && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("\n\n");
+}
+
+const VIEW_DENSITY_LABEL: Record<string, string> = {
+  summary: "摘要",
+  normal: "标准",
+  verbose: "详细"
+};
+
 const UserMessageRow: React.FC = () => {
+  const message = useAuiState((s) => s.message);
+  const ctxMenu = useOptionalContextMenu();
+  const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
+  const showToast = useHarnessStore((s) => s.showToast);
+
   return (
-    <div className="flex justify-end py-2">
+    <div
+      className="flex justify-end py-2"
+      onContextMenu={(e) => {
+        if (!ctxMenu) return;
+        const selected = window.getSelection()?.toString().trim() ?? "";
+        const msgText = extractAuiMessageText(message);
+        if (selected) {
+          ctxMenu.openContextMenu(e, [
+            {
+              id: "msg-user-copy-sel",
+              label: "复制选中内容",
+              shortcut: "Ctrl+C",
+              onSelect: () => {
+                void copyTextToClipboard(selected, showToast);
+              }
+            },
+            {
+              id: "msg-user-quote-sel",
+              label: "引用到输入框",
+              onSelect: () => {
+                insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
+              }
+            },
+            { id: "msg-user-div", type: "divider" },
+            {
+              id: "msg-user-copy-all",
+              label: "复制整条消息",
+              onSelect: () => {
+                void copyTextToClipboard(msgText, showToast, "已复制消息");
+              }
+            }
+          ]);
+          return;
+        }
+        ctxMenu.openContextMenu(e, [
+          {
+            id: "msg-user-copy",
+            label: "复制消息",
+            disabled: !msgText,
+            onSelect: () => {
+              void copyTextToClipboard(msgText, showToast, "已复制消息");
+            }
+          },
+          {
+            id: "msg-user-reuse",
+            label: "重新填入输入框",
+            disabled: !msgText,
+            onSelect: () => {
+              insertIntoComposer(msgText, "replace");
+              showToast("已填入输入框");
+            }
+          }
+        ]);
+      }}
+    >
       <div
         className="max-w-[82%] rounded-2xl px-4 py-2.5 text-[14.5px] leading-relaxed"
         style={{
@@ -138,13 +216,92 @@ const UserMessageRow: React.FC = () => {
 };
 
 const AssistantMessageRow: React.FC = () => {
+  const message = useAuiState((s) => s.message);
   const diffs = useHarnessStore((s) => s.diffs);
   const openDiff = useHarnessStore((s) => s.openDiff);
   const artifacts = useHarnessStore((s) => s.artifacts);
   const openArtifact = useHarnessStore((s) => s.openArtifact);
+  const viewDensity = useHarnessStore((s) => s.viewDensity);
+  const cycleViewDensity = useHarnessStore((s) => s.cycleViewDensity);
+  const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
+  const setModalOpen = useHarnessStore((s) => s.setModalOpen);
+  const sendSideChat = useHarnessStore((s) => s.sendSideChat);
+  const showToast = useHarnessStore((s) => s.showToast);
+  const ctxMenu = useOptionalContextMenu();
 
   return (
-    <div className="py-3">
+    <div
+      className="py-3"
+      onContextMenu={(e) => {
+        if (!ctxMenu) return;
+        const selected = window.getSelection()?.toString().trim() ?? "";
+        const msgText = extractAuiMessageText(message);
+        if (selected) {
+          ctxMenu.openContextMenu(e, [
+            {
+              id: "msg-ast-copy-sel",
+              label: "复制选中内容",
+              shortcut: "Ctrl+C",
+              onSelect: () => {
+                void copyTextToClipboard(selected, showToast);
+              }
+            },
+            {
+              id: "msg-ast-quote",
+              label: "引用到输入框",
+              onSelect: () => {
+                insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
+              }
+            },
+            {
+              id: "msg-ast-side",
+              label: "在侧边对话中追问",
+              shortcut: "Ctrl+;",
+              onSelect: () => {
+                setModalOpen("sideChat", true);
+                void sendSideChat(`请结合上下文进一步解释：\n\n${selected}`);
+              }
+            },
+            { id: "msg-ast-div-1", type: "divider" },
+            {
+              id: "msg-ast-copy-full",
+              label: "复制整条回复",
+              disabled: !msgText,
+              onSelect: () => {
+                void copyTextToClipboard(msgText, showToast, "已复制回复内容");
+              }
+            }
+          ]);
+          return;
+        }
+
+        ctxMenu.openContextMenu(e, [
+          {
+            id: "msg-ast-copy",
+            label: "复制回复内容",
+            disabled: !msgText,
+            onSelect: () => {
+              void copyTextToClipboard(msgText, showToast, "已复制回复内容");
+            }
+          },
+          {
+            id: "msg-ast-side-open",
+            label: "在侧边对话中继续追问",
+            shortcut: "Ctrl+;",
+            onSelect: () => {
+              setModalOpen("sideChat", true);
+            }
+          },
+          { id: "msg-ast-div-2", type: "divider" },
+          {
+            id: "msg-ast-density",
+            label: `切换视图密度（当前：${VIEW_DENSITY_LABEL[viewDensity] ?? viewDensity}）`,
+            shortcut: "Ctrl+O",
+            onSelect: cycleViewDensity
+          }
+        ]);
+      }}
+    >
       <MessagePrimitive.Parts
         components={{
           Text: EditorialTextPart,
@@ -459,9 +616,70 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   platformBridge
 }) => {
   const messages = useHarnessStore((s) => s.messages);
+  const createNewSession = useHarnessStore((s) => s.createNewSession);
+  const setModalOpen = useHarnessStore((s) => s.setModalOpen);
+  const sideChatOpen = useHarnessStore((s) => s.sideChatOpen);
+  const cycleViewDensity = useHarnessStore((s) => s.cycleViewDensity);
+  const togglePanel = useHarnessStore((s) => s.togglePanel);
+  const ctxMenu = useOptionalContextMenu();
 
   return (
-    <ThreadPrimitive.Root className="flex h-full flex-col overflow-hidden">
+    <ThreadPrimitive.Root
+      onContextMenu={(e) => {
+        if (!ctxMenu) return;
+        const selected = window.getSelection()?.toString().trim() ?? "";
+        if (selected) {
+          ctxMenu.openContextMenu(e, [
+            {
+              id: "thread-copy-sel",
+              label: "复制选中内容",
+              shortcut: "Ctrl+C",
+              onSelect: () => {
+                void copyTextToClipboard(selected, useHarnessStore.getState().showToast);
+              }
+            },
+            {
+              id: "thread-quote-sel",
+              label: "引用到输入框",
+              onSelect: () => {
+                useHarnessStore
+                  .getState()
+                  .insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
+              }
+            }
+          ]);
+          return;
+        }
+        ctxMenu.openContextMenu(e, [
+          {
+            id: "thread-new-chat",
+            label: "新建对话",
+            onSelect: () => {
+              void createNewSession();
+            }
+          },
+          {
+            id: "thread-sidechat",
+            label: sideChatOpen ? "收起侧边对话" : "打开侧边对话",
+            shortcut: "Ctrl+;",
+            onSelect: () => setModalOpen("sideChat", !sideChatOpen)
+          },
+          {
+            id: "thread-density",
+            label: "切换视图密度",
+            shortcut: "Ctrl+O",
+            onSelect: cycleViewDensity
+          },
+          {
+            id: "thread-terminal",
+            label: "切换内置终端",
+            shortcut: "Ctrl+`",
+            onSelect: () => togglePanel("terminal")
+          }
+        ]);
+      }}
+      className="flex h-full flex-col overflow-hidden"
+    >
       <ThreadPrimitive.Viewport className="slim-scroll flex-1 overflow-y-auto px-6 py-6">
         {messages.length === 0 ? (
           <div className="mx-auto flex h-full max-w-[680px] flex-col items-center justify-center text-center">

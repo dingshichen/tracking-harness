@@ -11,9 +11,11 @@ import type {
   IKeyValueStore,
   IPersistenceDriver,
   IRoutineRepository,
+  ISessionGroupRepository,
   ISessionRepository,
   ISettingsRepository,
   RoutineDefinition,
+  SessionGroup,
   SessionStatus,
   SessionSummary,
   StoreEntryRecord
@@ -32,6 +34,7 @@ export class PostgresRedisPersistenceDriver implements IPersistenceDriver {
   readonly checkpointer: PostgresSaver;
   readonly kvStore: IKeyValueStore;
   readonly sessions: ISessionRepository;
+  readonly sessionGroups: ISessionGroupRepository;
   readonly events: IEventLogStore;
   readonly routines: IRoutineRepository;
   readonly settings: ISettingsRepository;
@@ -119,23 +122,34 @@ export class PostgresRedisPersistenceDriver implements IPersistenceDriver {
     this.sessions = {
       create: async (s) => {
         await this.ensureSetup();
+        const normalized: SessionSummary = {
+          ...s,
+          isUnread: Boolean(s.isUnread),
+          isPinned: Boolean(s.isPinned),
+          isArchived: Boolean(s.isArchived),
+          groupId: s.groupId || undefined
+        };
         await this.pool.query(
-          `INSERT INTO th_sessions (id, title, status, workbench_mode, permission_mode, workspace_root, model_id, last_seq, created_at, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+          `INSERT INTO th_sessions (id, title, status, workbench_mode, permission_mode, workspace_root, model_id, last_seq, is_unread, is_pinned, is_archived, group_id, created_at, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
           [
-            s.id,
-            s.title,
-            s.status,
-            s.workbenchMode,
-            s.permissionMode,
-            s.workspaceRoot,
-            s.modelId ?? null,
-            s.lastSeq,
-            s.createdAt,
-            s.updatedAt
+            normalized.id,
+            normalized.title,
+            normalized.status,
+            normalized.workbenchMode,
+            normalized.permissionMode,
+            normalized.workspaceRoot,
+            normalized.modelId ?? null,
+            normalized.lastSeq,
+            normalized.isUnread ?? false,
+            normalized.isPinned ?? false,
+            normalized.isArchived ?? false,
+            normalized.groupId ?? null,
+            normalized.createdAt,
+            normalized.updatedAt
           ]
         );
-        return s;
+        return normalized;
       },
       get: async (sessionId) => {
         await this.ensureSetup();
@@ -151,11 +165,20 @@ export class PostgresRedisPersistenceDriver implements IPersistenceDriver {
       update: async (sessionId, patch) => {
         const existing = await this.sessions.get(sessionId);
         if (!existing) throw new Error(`Session not found: ${sessionId}`);
-        const merged: SessionSummary = { ...existing, ...patch };
+        const nextGroupId =
+          patch.groupId === null ? undefined : (patch.groupId ?? existing.groupId);
+        const merged: SessionSummary = {
+          ...existing,
+          ...patch,
+          isUnread: patch.isUnread ?? Boolean(existing.isUnread),
+          isPinned: patch.isPinned ?? Boolean(existing.isPinned),
+          isArchived: patch.isArchived ?? Boolean(existing.isArchived),
+          groupId: nextGroupId
+        };
         await this.pool.query(
           `UPDATE th_sessions
-           SET title=$1, status=$2, workbench_mode=$3, permission_mode=$4, workspace_root=$5, model_id=$6, last_seq=$7, updated_at=$8
-           WHERE id=$9`,
+           SET title=$1, status=$2, workbench_mode=$3, permission_mode=$4, workspace_root=$5, model_id=$6, last_seq=$7, is_unread=$8, is_pinned=$9, is_archived=$10, group_id=$11, updated_at=$12
+           WHERE id=$13`,
           [
             merged.title,
             merged.status,
@@ -164,17 +187,92 @@ export class PostgresRedisPersistenceDriver implements IPersistenceDriver {
             merged.workspaceRoot,
             merged.modelId ?? null,
             merged.lastSeq,
+            merged.isUnread ?? false,
+            merged.isPinned ?? false,
+            merged.isArchived ?? false,
+            merged.groupId ?? null,
             merged.updatedAt,
             sessionId
           ]
         );
         return merged;
       },
+      delete: async (sessionId) => {
+        await this.ensureSetup();
+        await this.pool.query("DELETE FROM th_event_log WHERE session_id = $1", [sessionId]);
+        await this.pool
+          .query("DELETE FROM checkpoints WHERE thread_id = $1", [sessionId])
+          .catch(() => {});
+        await this.pool
+          .query("DELETE FROM checkpoint_blobs WHERE thread_id = $1", [sessionId])
+          .catch(() => {});
+        await this.pool
+          .query("DELETE FROM checkpoint_writes WHERE thread_id = $1", [sessionId])
+          .catch(() => {});
+        await this.redis
+          .del(`th:seq:${sessionId}`, `th:events:${sessionId}`)
+          .catch(() => {});
+        const res = await this.pool.query("DELETE FROM th_sessions WHERE id = $1", [sessionId]);
+        return (res.rowCount ?? 0) > 0;
+      },
       setStatus: async (sessionId, status: SessionStatus) => {
         return this.sessions.update(sessionId, {
           status,
           updatedAt: new Date().toISOString()
         });
+      }
+    };
+
+    this.sessionGroups = {
+      list: async () => {
+        await this.ensureSetup();
+        const res = await this.pool.query(
+          "SELECT * FROM th_session_groups ORDER BY sort_order ASC, created_at ASC"
+        );
+        return (res.rows as PgSessionGroupRow[]).map(mapSessionGroupRow);
+      },
+      get: async (groupId) => {
+        await this.ensureSetup();
+        const res = await this.pool.query("SELECT * FROM th_session_groups WHERE id = $1", [
+          groupId
+        ]);
+        const row = res.rows[0] as PgSessionGroupRow | undefined;
+        return row ? mapSessionGroupRow(row) : null;
+      },
+      create: async (group) => {
+        await this.ensureSetup();
+        await this.pool.query(
+          `INSERT INTO th_session_groups (id, name, sort_order, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [group.id, group.name, group.sortOrder, group.createdAt, group.updatedAt]
+        );
+        return group;
+      },
+      rename: async (groupId, name) => {
+        await this.ensureSetup();
+        const existing = await this.sessionGroups.get(groupId);
+        if (!existing) throw new Error(`Session group not found: ${groupId}`);
+        const updated: SessionGroup = {
+          ...existing,
+          name,
+          updatedAt: new Date().toISOString()
+        };
+        await this.pool.query(
+          "UPDATE th_session_groups SET name = $1, updated_at = $2 WHERE id = $3",
+          [updated.name, updated.updatedAt, groupId]
+        );
+        return updated;
+      },
+      delete: async (groupId) => {
+        await this.ensureSetup();
+        await this.pool.query(
+          "UPDATE th_sessions SET group_id = NULL WHERE group_id = $1",
+          [groupId]
+        );
+        const res = await this.pool.query("DELETE FROM th_session_groups WHERE id = $1", [
+          groupId
+        ]);
+        return (res.rowCount ?? 0) > 0;
       }
     };
 
@@ -320,9 +418,25 @@ export class PostgresRedisPersistenceDriver implements IPersistenceDriver {
         workspace_root TEXT NOT NULL,
         model_id TEXT,
         last_seq INTEGER NOT NULL DEFAULT 0,
+        is_unread BOOLEAN NOT NULL DEFAULT FALSE,
+        is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
+        is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+        group_id TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS th_session_groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      ALTER TABLE th_sessions ADD COLUMN IF NOT EXISTS is_unread BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE th_sessions ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE th_sessions ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE th_sessions ADD COLUMN IF NOT EXISTS group_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_th_sessions_group_id ON th_sessions (group_id);
       CREATE TABLE IF NOT EXISTS th_event_log (
         session_id TEXT NOT NULL,
         seq INTEGER NOT NULL,
@@ -368,6 +482,18 @@ interface PgSessionRow {
   workspace_root: string;
   model_id: string | null;
   last_seq: number;
+  is_unread?: boolean | null;
+  is_pinned?: boolean | null;
+  is_archived?: boolean | null;
+  group_id?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface PgSessionGroupRow {
+  id: string;
+  name: string;
+  sort_order: number;
   created_at: string;
   updated_at: string;
 }
@@ -382,6 +508,20 @@ function mapSessionRow(row: PgSessionRow): SessionSummary {
     workspaceRoot: row.workspace_root,
     modelId: row.model_id ?? undefined,
     lastSeq: row.last_seq,
+    isUnread: Boolean(row.is_unread),
+    isPinned: Boolean(row.is_pinned),
+    isArchived: Boolean(row.is_archived),
+    groupId: row.group_id ?? undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapSessionGroupRow(row: PgSessionGroupRow): SessionGroup {
+  return {
+    id: row.id,
+    name: row.name,
+    sortOrder: row.sort_order,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };

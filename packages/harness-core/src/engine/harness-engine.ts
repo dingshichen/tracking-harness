@@ -32,6 +32,7 @@ import {
   type PermissionMode,
   type RoutineDefinition,
   type SessionDetail,
+  type SessionGroup,
   type SessionStatus,
   type SessionSummary,
   type TodoItem,
@@ -194,12 +195,19 @@ export class HarnessEngine {
     workbenchMode?: WorkbenchMode;
     permissionMode?: PermissionMode;
     modelId?: string;
+    groupId?: string;
   } = {}): Promise<SessionSummary> {
     const settings = await this.getSettings();
     const now = nowIso();
     const workspaceRoot = input.workspaceRoot ?? this.driver.fs.getRootPath();
     if (workspaceRoot && workspaceRoot !== this.driver.fs.getRootPath()) {
       await this.driver.fs.setRootPath(workspaceRoot);
+    }
+    if (input.groupId) {
+      const group = await this.driver.persistence.sessionGroups.get(input.groupId);
+      if (!group) {
+        throw new Error(`Session group not found: ${input.groupId}`);
+      }
     }
 
     const summary: SessionSummary = {
@@ -211,6 +219,10 @@ export class HarnessEngine {
       workspaceRoot: this.driver.fs.getRootPath(),
       modelId: (input.modelId || settings.activeModelId) || undefined,
       lastSeq: 0,
+      isUnread: false,
+      isPinned: false,
+      isArchived: false,
+      groupId: input.groupId,
       createdAt: now,
       updatedAt: now
     };
@@ -219,6 +231,96 @@ export class HarnessEngine {
 
   async listSessions(): Promise<SessionSummary[]> {
     return this.driver.persistence.sessions.list();
+  }
+
+  /**
+   * 更新会话标题、未读、置顶、归档或所属分组等元数据，保持时间轴 updatedAt 稳定。
+   * @author ding.shichen
+   */
+  async updateSession(input: {
+    sessionId: string;
+    title?: string;
+    isUnread?: boolean;
+    isPinned?: boolean;
+    isArchived?: boolean;
+    groupId?: string | null;
+  }): Promise<SessionSummary> {
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+    let nextTitle: string | undefined;
+    if (input.title !== undefined) {
+      const trimmed = input.title.trim();
+      if (!trimmed) {
+        throw new Error("Session title cannot be empty");
+      }
+      nextTitle = trimmed;
+    }
+    if (typeof input.groupId === "string" && input.groupId.length > 0) {
+      const group = await this.driver.persistence.sessionGroups.get(input.groupId);
+      if (!group) {
+        throw new Error(`Session group not found: ${input.groupId}`);
+      }
+    }
+    return this.driver.persistence.sessions.update(input.sessionId, {
+      ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+      ...(input.isUnread !== undefined ? { isUnread: input.isUnread } : {}),
+      ...(input.isPinned !== undefined ? { isPinned: input.isPinned } : {}),
+      ...(input.isArchived !== undefined ? { isArchived: input.isArchived } : {}),
+      ...(input.groupId !== undefined ? { groupId: input.groupId } : {})
+    });
+  }
+
+  /**
+   * 中止并彻底删除会话及其关联事件和检查点状态。
+   * @author ding.shichen
+   */
+  async deleteSession(sessionId: string): Promise<{ deleted: boolean }> {
+    const controller = this.activeAbortControllers.get(sessionId);
+    if (controller) {
+      controller.abort();
+      this.activeAbortControllers.delete(sessionId);
+    }
+    this.activeAgents.delete(sessionId);
+    this.pendingInterrupts.delete(sessionId);
+    this.emitQueues.delete(sessionId);
+    const deleted = await this.driver.persistence.sessions.delete(sessionId);
+    return { deleted };
+  }
+
+  async listSessionGroups(): Promise<SessionGroup[]> {
+    return this.driver.persistence.sessionGroups.list();
+  }
+
+  async createSessionGroup(name: string): Promise<SessionGroup> {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error("Session group name cannot be empty");
+    }
+    const existing = await this.driver.persistence.sessionGroups.list();
+    const now = nowIso();
+    const group: SessionGroup = {
+      id: createId("grp"),
+      name: trimmed,
+      sortOrder: existing.length,
+      createdAt: now,
+      updatedAt: now
+    };
+    return this.driver.persistence.sessionGroups.create(group);
+  }
+
+  async renameSessionGroup(groupId: string, name: string): Promise<SessionGroup> {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error("Session group name cannot be empty");
+    }
+    return this.driver.persistence.sessionGroups.rename(groupId, trimmed);
+  }
+
+  async deleteSessionGroup(groupId: string): Promise<{ deleted: boolean }> {
+    const deleted = await this.driver.persistence.sessionGroups.delete(groupId);
+    return { deleted };
   }
 
   async getSessionDetail(sessionId: string, afterSeq = 0): Promise<SessionDetail> {

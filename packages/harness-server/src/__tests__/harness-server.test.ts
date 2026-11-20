@@ -202,5 +202,41 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
 
     expect(sseChunk).toContain('"replay":true');
     expect(sseChunk).toContain("message.completed");
+
+    // 6. 验证 session.update / session.delete / sessionGroup.* RPC
+    const rpcCall = async (id: number, method: string, params: unknown) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    const createdGroup = await rpcCall(20, "sessionGroup.create", { name: "产品需求" });
+    const groupObj = createdGroup.result as { id: string; name: string };
+    expect(groupObj.name).toBe("产品需求");
+
+    const updatedSess = await rpcCall(21, "session.update", {
+      sessionId: session.id,
+      title: "新对话标题",
+      isUnread: true,
+      isPinned: true,
+      groupId: groupObj.id
+    });
+    expect((updatedSess.result as { title: string; isPinned: boolean }).title).toBe("新对话标题");
+    expect((updatedSess.result as { isPinned: boolean }).isPinned).toBe(true);
+
+    const archivedSess = await rpcCall(22, "session.update", {
+      sessionId: session.id,
+      isArchived: true
+    });
+    expect((archivedSess.result as { isArchived: boolean }).isArchived).toBe(true);
+
+    const deletedSess = await rpcCall(23, "session.delete", { sessionId: session.id });
+    expect((deletedSess.result as { deleted: boolean }).deleted).toBe(true);
+
+    const listAfter = await rpcCall(24, "session.list", {});
+    expect((listAfter.result as unknown[]).length).toBe(0);
   });
 });

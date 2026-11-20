@@ -7,6 +7,8 @@
  */
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
+import { useHarnessStore } from "../store/useHarnessStore.js";
+import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 
 type BlockNode =
   | { type: "heading"; level: 1 | 2 | 3 | 4 | 5 | 6; text: string }
@@ -35,6 +37,11 @@ export interface CodeBlockProps {
 export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = "", compact = false }) => {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ctxMenu = useOptionalContextMenu();
+  const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
+  const setModalOpen = useHarnessStore((s) => s.setModalOpen);
+  const sendSideChat = useHarnessStore((s) => s.sendSideChat);
+  const showToast = useHarnessStore((s) => s.showToast);
 
   useEffect(() => {
     return () => {
@@ -43,18 +50,60 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = "", compa
   }, []);
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard?.writeText(code);
+    const ok = await copyTextToClipboard(code, showToast, "已复制代码块");
+    if (ok) {
       setCopied(true);
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Ignore clipboard failures in restricted contexts
     }
   };
 
   return (
     <div
+      onContextMenu={(e) => {
+        if (!ctxMenu) return;
+        const selected = window.getSelection()?.toString().trim() ?? "";
+        const fenced = `\`\`\`${language}\n${code}\n\`\`\`\n`;
+        ctxMenu.openContextMenu(e, [
+          ...(selected
+            ? [
+                {
+                  id: "code-copy-sel",
+                  label: "复制选中内容",
+                  shortcut: "Ctrl+C",
+                  onSelect: () => {
+                    void copyTextToClipboard(selected, showToast);
+                  }
+                }
+              ]
+            : []),
+          {
+            id: "code-copy-all",
+            label: "复制整段代码",
+            onSelect: () => {
+              void handleCopy();
+            }
+          },
+          {
+            id: "code-insert-composer",
+            label: "插入代码到输入框",
+            onSelect: () => {
+              insertIntoComposer(fenced, "append");
+              showToast("已插入代码到输入框");
+            }
+          },
+          { id: "code-div-1", type: "divider" },
+          {
+            id: "code-explain-side",
+            label: "在侧边对话中解释此代码",
+            shortcut: "Ctrl+;",
+            onSelect: () => {
+              setModalOpen("sideChat", true);
+              void sendSideChat(`请简要解释以下 ${language || "代码"} 的作用：\n\n${fenced}`);
+            }
+          }
+        ]);
+      }}
       className="overflow-hidden rounded-xl"
       style={{
         backgroundColor: "var(--bg-sidebar)",

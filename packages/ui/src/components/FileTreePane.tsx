@@ -2,13 +2,18 @@ import React, { useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Folder, RefreshCw, X } from "lucide-react";
 import type { WorkspaceTreeNode } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 
 const TreeNodeItem: React.FC<{
   node: WorkspaceTreeNode;
   depth: number;
   onSelectFile: (path: string) => void;
-}> = ({ node, depth, onSelectFile }) => {
+  onRefresh: () => void;
+}> = ({ node, depth, onSelectFile, onRefresh }) => {
   const [open, setOpen] = useState(depth < 1);
+  const ctxMenu = useOptionalContextMenu();
+  const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
+  const showToast = useHarnessStore((s) => s.showToast);
 
   if (node.kind === "directory") {
     return (
@@ -16,6 +21,37 @@ const TreeNodeItem: React.FC<{
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
+          onContextMenu={(e) => {
+            if (!ctxMenu) return;
+            ctxMenu.openContextMenu(e, [
+              {
+                id: "ft-dir-toggle",
+                label: open ? "收起文件夹" : "展开文件夹",
+                onSelect: () => setOpen((v) => !v)
+              },
+              {
+                id: "ft-dir-mention",
+                label: "在对话中引用 (@路径)",
+                onSelect: () => {
+                  insertIntoComposer(`@${node.path} `, "append");
+                  showToast("已引用路径到输入框");
+                }
+              },
+              {
+                id: "ft-dir-copy",
+                label: "复制相对路径",
+                onSelect: () => {
+                  void copyTextToClipboard(node.path, showToast, "已复制文件路径");
+                }
+              },
+              { id: "ft-dir-div", type: "divider" },
+              {
+                id: "ft-dir-refresh",
+                label: "刷新文件树",
+                onSelect: onRefresh
+              }
+            ]);
+          }}
           style={{ paddingLeft: `${8 + depth * 12}px` }}
           className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-[var(--bg-hover)]"
         >
@@ -30,6 +66,7 @@ const TreeNodeItem: React.FC<{
               node={child}
               depth={depth + 1}
               onSelectFile={onSelectFile}
+              onRefresh={onRefresh}
             />
           ))}
       </div>
@@ -40,6 +77,37 @@ const TreeNodeItem: React.FC<{
     <button
       type="button"
       onClick={() => onSelectFile(node.path)}
+      onContextMenu={(e) => {
+        if (!ctxMenu) return;
+        ctxMenu.openContextMenu(e, [
+          {
+            id: "ft-file-preview",
+            label: "预览文件内容",
+            onSelect: () => onSelectFile(node.path)
+          },
+          {
+            id: "ft-file-mention",
+            label: "在对话中引用 (@路径)",
+            onSelect: () => {
+              insertIntoComposer(`@${node.path} `, "append");
+              showToast("已引用路径到输入框");
+            }
+          },
+          {
+            id: "ft-file-copy",
+            label: "复制相对路径",
+            onSelect: () => {
+              void copyTextToClipboard(node.path, showToast, "已复制文件路径");
+            }
+          },
+          { id: "ft-file-div", type: "divider" },
+          {
+            id: "ft-file-refresh",
+            label: "刷新文件树",
+            onSelect: onRefresh
+          }
+        ]);
+      }}
       style={{ paddingLeft: `${22 + depth * 12}px` }}
       className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-[var(--bg-hover)]"
     >
@@ -53,6 +121,7 @@ export const FileTreePane: React.FC = () => {
   const { workspaceTree, refreshWorkspaceTree, togglePanel, client } = useHarnessStore();
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState<string>("");
+  const ctxMenu = useOptionalContextMenu();
 
   const handleSelectFile = async (filePath: string) => {
     setPreviewPath(filePath);
@@ -67,6 +136,23 @@ export const FileTreePane: React.FC = () => {
   return (
     <section
       aria-label="File Explorer"
+      onContextMenu={(e) => {
+        if (!ctxMenu) return;
+        ctxMenu.openContextMenu(e, [
+          {
+            id: "ft-bg-refresh",
+            label: "刷新文件树",
+            onSelect: () => {
+              void refreshWorkspaceTree();
+            }
+          },
+          {
+            id: "ft-bg-close",
+            label: "关闭文件浏览器",
+            onSelect: () => togglePanel("files")
+          }
+        ]);
+      }}
       className="flex h-full w-72 shrink-0 flex-col"
       style={{
         backgroundColor: "var(--bg-sidebar)",
@@ -89,6 +175,8 @@ export const FileTreePane: React.FC = () => {
           </button>
           <button
             type="button"
+            title="Close file explorer"
+            aria-label="Close file explorer"
             onClick={() => togglePanel("files")}
             className="rounded p-1 hover:bg-[var(--bg-hover)]"
           >
@@ -104,6 +192,9 @@ export const FileTreePane: React.FC = () => {
             node={node}
             depth={0}
             onSelectFile={(p) => void handleSelectFile(p)}
+            onRefresh={() => {
+              void refreshWorkspaceTree();
+            }}
           />
         ))}
       </div>
