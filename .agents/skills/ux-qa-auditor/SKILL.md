@@ -22,7 +22,7 @@ python scripts/autopilot/github_cli.py auth-check
 python scripts/autopilot/github_cli.py issue-list --state open
 ```
 - 记录当前 `counts.active_backlog`（`ready + in_progress`）与已存在的 `fingerprint` 列表。
-- 若 `active_backlog >= 10`：本轮进入**存量保护模式**，仅上报 `priority::P0` 阻断性缺陷，暂缓新增 `P2` 体验打磨单。
+- 若 `active_backlog >= 20`：本轮进入**存量保护模式**，仅上报 `priority::P0` 阻断性缺陷，暂缓新增 `P2` 体验打磨单。
 
 ### 2. 运行单命令全栈体检与截图采集
 ```powershell
