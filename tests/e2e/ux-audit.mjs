@@ -197,6 +197,100 @@ async function sendPrompt(page, text) {
   await sendBtn.click({ timeout: 8_000 });
 }
 
+/** Issue #6：按助手回合校验徽章归属，避免全局计数被新增历史消息掩盖。 */
+async function assertScopedMessagePills(page, { includeFile = false } = {}) {
+  const rows = page.locator('[data-message-role="assistant"]');
+  const rowForTool = (toolName) => rows.filter({
+    has: page.locator(`[data-tool-name="${toolName}"]`)
+  });
+  const todoRow = rowForTool("write_todos");
+  const artifactRow = rowForTool("emit_artifact");
+  await artifactRow.locator('[data-pill-kind="artifact"]').waitFor({ state: "attached", timeout: 15_000 });
+  const telemetry = {
+    assistantMessageCount: await rows.count(),
+    todoArtifactPills: await todoRow.locator('[data-pill-kind="artifact"]').count(),
+    todoDiffPills: await todoRow.locator('[data-pill-kind="diff"]').count(),
+    artifactArtifactPills: await artifactRow.locator('[data-pill-kind="artifact"]').count(),
+    artifactDiffPills: await artifactRow.locator('[data-pill-kind="diff"]').count(),
+    fileArtifactPills: null,
+    fileDiffPills: null,
+    totalArtifactPills: await page.locator('[data-message-role="assistant"] [data-pill-kind="artifact"]').count()
+  };
+  if (includeFile) {
+    const fileRow = rowForTool("write_file");
+    await fileRow.locator('[data-pill-kind="diff"]').first().waitFor({ state: "attached", timeout: 15_000 });
+    telemetry.fileArtifactPills = await fileRow.locator('[data-pill-kind="artifact"]').count();
+    telemetry.fileDiffPills = await fileRow.locator('[data-pill-kind="diff"]').count();
+  }
+  const valid = telemetry.todoArtifactPills === 0 &&
+    telemetry.todoDiffPills === 0 &&
+    telemetry.artifactArtifactPills === 1 &&
+    telemetry.artifactDiffPills === 0 &&
+    telemetry.totalArtifactPills === 1 &&
+    (!includeFile || (telemetry.fileArtifactPills === 0 && telemetry.fileDiffPills >= 1));
+  if (!valid) {
+    throw new Error(`Diff/Artifact 徽章跨消息重复或缺失: ${JSON.stringify(telemetry)}`);
+  }
+  return telemetry;
+}
+
+async function assertLiveTodoVisibleAfterScroll(page) {
+  const telemetry = await page.evaluate(() => {
+    const root = document.querySelector("[data-live-todo-container]")?.parentElement;
+    const viewport = root?.querySelector(":scope > .overflow-y-auto");
+    const plan = root?.querySelector('[aria-label="Live Execution Plan"]');
+    if (!(viewport instanceof HTMLElement) || !(plan instanceof HTMLElement)) {
+      return { found: false, scrollable: false, fullyVisible: false, planCount: 0 };
+    }
+    viewport.scrollTop = viewport.scrollHeight;
+    const rect = plan.getBoundingClientRect();
+    const parent = root.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(plan);
+    const textRects = Array.from(range.getClientRects());
+    const sample = document.elementFromPoint(rect.left + rect.width / 2, rect.top + 12);
+    return {
+      found: true,
+      scrollable: viewport.scrollHeight > viewport.clientHeight,
+      fullyVisible: rect.top >= parent.top && rect.bottom <= parent.bottom,
+      topmostVisible: sample !== null && (plan === sample || plan.contains(sample)),
+      planCount: document.querySelectorAll('[aria-label="Live Execution Plan"]').length,
+      textHeight: textRects.reduce((max, item) => Math.max(max, item.bottom), rect.top) - rect.top
+    };
+  });
+  if (!telemetry.found || !telemetry.scrollable || !telemetry.fullyVisible || !telemetry.topmostVisible || telemetry.planCount !== 1) {
+    throw new Error(`滚动到底部后执行清单不可见或被遮挡: ${JSON.stringify(telemetry)}`);
+  }
+  return telemetry;
+}
+
+
+async function assertLiveTodoDocked(page) {
+  const dock = page.locator("[data-live-todo-container]");
+  await dock.waitFor({ state: "visible", timeout: 15_000 });
+  const telemetry = await dock.evaluate((el) => {
+    const container = el.parentElement;
+    return {
+      outsideMessageViewport: !el.closest(".overflow-y-auto"),
+      hasProgress: /\d+\/\d+\s+completed/.test(el.textContent || ""),
+      nextToComposer: container?.nextElementSibling?.querySelector('textarea[placeholder="Type / for commands"]') !== null
+    };
+  });
+  if (!telemetry.outsideMessageViewport || !telemetry.hasProgress || !telemetry.nextToComposer) {
+    throw new Error(`执行清单未固定在 Composer 上方或缺少进度计数: ${JSON.stringify(telemetry)}`);
+  }
+  await page.getByRole("button", { name: "Collapse execution plan" }).click();
+  await dock.locator("[data-todo-list]").waitFor({ state: "hidden", timeout: 5_000 });
+  await page.getByRole("button", { name: "Expand execution plan" }).click();
+  await dock.locator("[data-todo-list]").waitFor({ state: "visible", timeout: 5_000 });
+  await page.evaluate(() => {
+    const root = document.querySelector("[data-live-todo-container]")?.parentElement;
+    const viewport = root?.querySelector(":scope > .overflow-y-auto");
+    if (viewport instanceof HTMLElement) viewport.scrollTop = viewport.scrollHeight;
+  });
+  return telemetry;
+}
+
 async function runScenario(results, name, fn) {
   const startedAt = Date.now();
   try {
@@ -778,9 +872,11 @@ async function main() {
       await page.waitForTimeout(200);
       const scrolledScreenshot = await snap(page, "06b-codeblock-scrolled-end.png");
 
+      const scopedPills = await assertScopedMessagePills(page);
+      const liveTodo = await assertLiveTodoDocked(page);
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "06-artifact-and-todo.png");
-      return { screenshot, scrolledScreenshot, telemetry, artifactChecks, longLineChecks };
+      return { screenshot, scrolledScreenshot, telemetry, artifactChecks, longLineChecks, scopedPills, liveTodo };
     });
 
     // 7. 行级 Diff 审查 + Code (</>) 多面板网格（深色模式下检视）
@@ -789,6 +885,9 @@ async function main() {
       await sendPrompt(page, `[write:/autopilot-e2e-note.md] ${"long-line-".repeat(9)}${longLineTail}`);
       await page.locator('button:has-text("/autopilot-e2e-note.md")').first().waitFor({ state: "visible", timeout: 15_000 });
       await page.waitForTimeout(300);
+
+      const scopedPills = await assertScopedMessagePills(page, { includeFile: true });
+      const liveTodo = await assertLiveTodoDocked(page);
 
       // 收起上一场景遗留的 Artifacts 面板，确保 Code 工作台与 Diff 审查获得合理分屏宽度
       const closeArtifactBtn = page.locator('button[title="Close artifact pane"]');
@@ -1116,7 +1215,7 @@ async function main() {
 
       const telemetry = await collectDomTelemetry(page);
       const finalScreenshot = await snap(page, "07-diff-and-code-workbench.png");
-      return { screenshot, finalScreenshot, crossFileScreenshot, runningTelemetry, telemetry, diffChecks, mutexChecks, crossFileChecks };
+      return { screenshot, finalScreenshot, crossFileScreenshot, runningTelemetry, telemetry, diffChecks, mutexChecks, crossFileChecks, scopedPills, liveTodo };
     });
 
     // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O) + FileTree 自动同步刷新
@@ -1425,6 +1524,13 @@ async function main() {
       await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.waitForTimeout(600);
       const telemetry = await collectDomTelemetry(desktopPage);
+      const scopedPills = await assertScopedMessagePills(desktopPage, { includeFile: true });
+      const liveTodo = await assertLiveTodoDocked(desktopPage);
+      const bottomVisibleBeforeReload = await assertLiveTodoVisibleAfterScroll(desktopPage);
+      await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+      const replayScopedPills = await assertScopedMessagePills(desktopPage, { includeFile: true });
+      const replayLiveTodo = await assertLiveTodoDocked(desktopPage);
+      const bottomVisibleAfterReload = await assertLiveTodoVisibleAfterScroll(desktopPage);
       if (!telemetry.faviconHref) {
         throw new Error('Desktop 渲染器首页缺少有效的 <link rel="icon"> favicon 配置');
       }
@@ -1432,7 +1538,7 @@ async function main() {
         throw new Error(`Desktop 渲染器未成功连接服务端 (${telemetry.disconnectedBannerText})`);
       }
       const screenshot = await snap(desktopPage, "11-desktop-renderer-1440.png");
-      return { screenshot, telemetry };
+      return { screenshot, telemetry, scopedPills, liveTodo, bottomVisibleBeforeReload, replayScopedPills, replayLiveTodo, bottomVisibleAfterReload };
     });
 
     // 12. Desktop 渲染器中文右键菜单与会话管理 E2E 验证（深色主题截图对标）

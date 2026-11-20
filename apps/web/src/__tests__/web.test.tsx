@@ -30,6 +30,7 @@ describe("apps/web", () => {
           text: "Open portal",
           toolCalls: [],
           diffs: [],
+          artifacts: [],
           createdAt: new Date().toISOString()
         }
       ]
