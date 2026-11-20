@@ -3491,3 +3491,140 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
     expect(document.activeElement).toBe(sessionRowBtn);
   });
 });
+
+describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () => {
+  it("isDesktop 为 true 时在默认展开 / 折叠右侧栏 / Side Chat / 1024px 窄屏四种状态下始终仅渲染一组窗口控制按钮并触发回调", async () => {
+    let resizeLayout: (() => void) | undefined;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) {
+        resizeLayout = callback;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+
+    const minimizeWindow = vi.fn(async () => {});
+    const toggleMaximizeWindow = vi.fn(async () => {});
+    const closeWindow = vi.fn(async () => {});
+
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        sessions: [],
+        settings: null
+      });
+
+      const bridge = createBrowserPlatformBridge({
+        isDesktop: true,
+        platform: "windows",
+        minimizeWindow,
+        toggleMaximizeWindow,
+        closeWindow
+      });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      const assertSingleControlsAndClick = (expectedContainer: HTMLElement, clickIndex: number) => {
+        const groups = screen.getAllByTestId("desktop-window-controls");
+        expect(groups).toHaveLength(1);
+        expect(expectedContainer.contains(groups[0]!)).toBe(true);
+
+        const minBtns = screen.getAllByRole("button", { name: "Minimize" });
+        const maxBtns = screen.getAllByRole("button", { name: "Maximize" });
+        const closeBtns = screen.getAllByRole("button", { name: "Close" });
+        expect(minBtns).toHaveLength(1);
+        expect(maxBtns).toHaveLength(1);
+        expect(closeBtns).toHaveLength(1);
+
+        fireEvent.click(minBtns[0]!);
+        fireEvent.click(maxBtns[0]!);
+        fireEvent.click(closeBtns[0]!);
+        expect(minimizeWindow).toHaveBeenCalledTimes(clickIndex);
+        expect(toggleMaximizeWindow).toHaveBeenCalledTimes(clickIndex);
+        expect(closeWindow).toHaveBeenCalledTimes(clickIndex);
+      };
+
+      // 1. 默认展开状态：控件位于 RightInspector 顶栏
+      const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
+      expect(rightInspector.querySelector("[data-tauri-drag-region]")).toBeTruthy();
+      assertSingleControlsAndClick(rightInspector, 1);
+
+      // 2. 折叠右侧检查器：控件迁移至主工作区顶栏
+      fireEvent.click(screen.getByTitle("Collapse inspector"));
+      expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+      const mainHeader = document.querySelector("main > header") as HTMLElement;
+      expect(mainHeader).toBeTruthy();
+      expect(mainHeader.hasAttribute("data-tauri-drag-region")).toBe(true);
+      assertSingleControlsAndClick(mainHeader, 2);
+
+      // 3. 在折叠态下打开 Side Chat：控件迁移至 Side Chat 抽屉顶栏且保留拖拽属性与关闭按钮
+      fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+      const sideDrawer = screen.getByLabelText("Side Chat Drawer");
+      const sideHeader = sideDrawer.querySelector("header") as HTMLElement;
+      expect(sideHeader).toBeTruthy();
+      expect(sideHeader.hasAttribute("data-tauri-drag-region")).toBe(true);
+      expect(within(sideHeader).getByRole("button", { name: "Close side chat" })).toBeTruthy();
+      assertSingleControlsAndClick(sideHeader, 3);
+
+      // 关闭 Side Chat 后再展开右侧检查器，然后直接从展开态打开 Side Chat，仍仅一组控件
+      fireEvent.click(within(sideHeader).getByRole("button", { name: "Close side chat" }));
+      fireEvent.click(screen.getByTitle("Expand right inspector"));
+      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+      fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+      const sideHeaderReopened = screen.getByLabelText("Side Chat Drawer").querySelector("header") as HTMLElement;
+      assertSingleControlsAndClick(sideHeaderReopened, 4);
+
+      // 4. 1024px 紧凑屏自动折叠左右栏：关闭 Side Chat 后控件仍常驻主工作区顶栏
+      fireEvent.click(within(sideHeaderReopened).getByRole("button", { name: "Close side chat" }));
+      act(() => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+        resizeLayout?.();
+      });
+      await waitFor(() => {
+        expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
+        expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+      });
+      const compactMainHeader = document.querySelector("main > header") as HTMLElement;
+      assertSingleControlsAndClick(compactMainHeader, 5);
+
+      // 在 1024px 紧凑屏再次打开 Side Chat，主工作区不再重复渲染控件
+      fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+      const compactSideHeader = screen.getByLabelText("Side Chat Drawer").querySelector("header") as HTMLElement;
+      assertSingleControlsAndClick(compactSideHeader, 6);
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it("Web 模式 (isDesktop: false) 在所有面板状态下均不渲染桌面窗口控制按钮", () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      sideChatOpen: false,
+      sessions: [],
+      settings: null
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    expect(screen.queryByTestId("desktop-window-controls")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Minimize" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Maximize" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+
+    // 折叠右侧检查器
+    fireEvent.click(screen.getByTitle("Collapse inspector"));
+    expect(screen.queryByTestId("desktop-window-controls")).toBeNull();
+
+    // 打开 Side Chat
+    fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+    expect(screen.queryByTestId("desktop-window-controls")).toBeNull();
+  });
+});

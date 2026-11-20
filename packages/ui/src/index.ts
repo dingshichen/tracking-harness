@@ -3,6 +3,7 @@ export * from "./client/harness-client.js";
 export * from "./store/useHarnessStore.js";
 export * from "./runtime/useHarnessRuntime.js";
 export * from "./components/WorkbenchLayout.js";
+export * from "./components/DesktopWindowControls.js";
 export * from "./components/LeftSidebar.js";
 export * from "./components/RightInspector.js";
 export * from "./components/ChatThread.js";
