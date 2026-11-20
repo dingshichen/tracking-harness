@@ -154,6 +154,7 @@ export const ArtifactsPane: React.FC = () => {
           <button
             type="button"
             title="Copy artifact"
+            aria-label="Copy artifact"
             onClick={() => void handleCopy()}
             className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
           >
@@ -162,6 +163,7 @@ export const ArtifactsPane: React.FC = () => {
           <button
             type="button"
             title="Export artifact"
+            aria-label="Export artifact"
             onClick={handleDownload}
             className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
           >
@@ -170,6 +172,7 @@ export const ArtifactsPane: React.FC = () => {
           <button
             type="button"
             title="Close artifact pane"
+            aria-label="Close artifact pane"
             onClick={() => openArtifact(null)}
             className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
           >

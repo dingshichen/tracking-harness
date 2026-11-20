@@ -55,6 +55,13 @@ async function collectDomTelemetry(page) {
     const bodyStyle = getComputedStyle(body);
     const main = document.querySelector("main");
     const mainRect = main ? main.getBoundingClientRect() : null;
+    const conversation = document.querySelector('[data-testid="main-conversation-column"]');
+    const conversationRect = conversation ? conversation.getBoundingClientRect() : null;
+    const composer = document.querySelector('textarea[placeholder="Type / for commands"]');
+    const composerRect = composer ? composer.getBoundingClientRect() : null;
+    const hitAtComposerCenter = composerRect
+      ? document.elementFromPoint(composerRect.left + composerRect.width / 2, composerRect.top + composerRect.height / 2)
+      : null;
     const left = document.querySelector('aside[aria-label="Left Sidebar"]');
     const right = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
     const editorial = document.querySelector(".font-editorial");
@@ -92,6 +99,10 @@ async function collectDomTelemetry(page) {
       fontFamily: bodyStyle.fontFamily,
       editorialFontFamily: editorial ? getComputedStyle(editorial).fontFamily : null,
       mainWidthPx: mainRect ? Math.round(mainRect.width) : 0,
+      conversationWidthPx: conversationRect ? Math.round(conversationRect.width) : 0,
+      conversationVisible: Boolean(conversationRect && conversationRect.width >= 420 && conversationRect.height > 0),
+      composerVisible: Boolean(composerRect && composerRect.width > 0 && composerRect.height > 0 && composerRect.top >= 0 && composerRect.bottom <= window.innerHeight),
+      composerUnobstructed: Boolean(composer && hitAtComposerCenter && composer.contains(hitAtComposerCenter)),
       leftSidebarWidthPx: left ? Math.round(left.getBoundingClientRect().width) : 0,
       rightInspectorWidthPx: right ? Math.round(right.getBoundingClientRect().width) : 0,
       unlabeledVisibleButtonsCount: buttonsWithoutLabel.length,
@@ -900,7 +911,7 @@ async function main() {
       // 打开 File Explorer 并关闭 Diff / Terminal，验证无需手动刷新即可看到刚写入的文件
       await page.locator('button[title="Toggle File Explorer"]').click();
       await page.locator('button[title="Toggle Diff Reviewer"]').click();
-      await page.locator('button[title="Toggle Terminal (Ctrl+`)"]').click();
+      await page.keyboard.press("Control+`");
 
       const fileExplorer = page.locator('section[aria-label="File Explorer"]');
       await fileExplorer.waitFor({ state: "visible", timeout: 5_000 });
@@ -916,16 +927,23 @@ async function main() {
       await page.keyboard.press("Control+KeyO");
       await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
       await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('textarea[placeholder="Type / for commands"]').fill("Layout draft must remain editable");
+      const mainSend = page.getByRole("button", { name: "Send message" });
+      await mainSend.click();
+      await page.locator('textarea[placeholder="Type / for commands"]').inputValue().then((value) => {
+        if (value !== "") throw new Error("Side Chat 与 Files 同开时主发送按钮未成功提交草稿");
+      });
+      await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 3_000 });
+      await page.keyboard.press("Control+`");
+      await page.locator('section[aria-label="Terminal"]').waitFor({ state: "visible", timeout: 5_000 });
       await page.waitForTimeout(300);
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "08-sidechat-and-density.png");
-
-      // 先收起 Side Chat，避免浮层遮挡终端右侧工具栏
-      await page.locator('aside[aria-label="Side Chat Drawer"] button[aria-label="Close side chat"]').click();
-      await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "hidden", timeout: 3_000 });
+      if (telemetry.conversationWidthPx < 420 || !telemetry.composerVisible || !telemetry.composerUnobstructed) {
+        throw new Error(`Files + Side Chat + Terminal 同开时主对话仍不可用: ${JSON.stringify(telemetry)}`);
+      }
 
       // 终端：真实 PTY 随面板尺寸重排，浅/深主题材质一致，支持拖拽调高及清屏
-      await page.locator('button[title="Toggle Terminal (Ctrl+`)"]').click();
       const terminal = page.locator('section[aria-label="Terminal"]');
       await terminal.waitFor({ state: "visible", timeout: 5_000 });
       await terminal.locator('span[role="status"][aria-label="Terminal connection: Connected"]').waitFor({
@@ -954,7 +972,7 @@ async function main() {
       if (terminalLight.viewportScrollWidth > terminalLight.viewportClientWidth + 1) {
         throw new Error(`终端未随容器自适应，存在横向裁切: ${JSON.stringify(terminalLight)}`);
       }
-      await page.locator('button[title="Toggle File Explorer"]').click();
+      await page.locator('section[aria-label="File Explorer"] button[aria-label="Close file explorer"]').click();
       await page.waitForTimeout(250);
       const terminalResized = await readTerminalTelemetry();
       if (Math.abs(terminalResized.screenWidth - terminalResized.viewportWidth) > 20) {
@@ -1012,7 +1030,7 @@ async function main() {
     await runScenario(scenarios, "09-compact-1024", async () => {
       // 收起 Files 与 Side Chat 浮层，专注检视 1024x768 三栏紧凑布局自适应效果
       if (await page.locator('section[aria-label="File Explorer"]').isVisible().catch(() => false)) {
-        await page.locator('button[title="Toggle File Explorer"]').click();
+        await page.locator('section[aria-label="File Explorer"] button[aria-label="Close file explorer"]').click();
       }
       if (await page.locator('aside[aria-label="Side Chat Drawer"]').isVisible().catch(() => false)) {
         await page.locator('aside[aria-label="Side Chat Drawer"] button[aria-label="Close side chat"]').click();
@@ -1060,8 +1078,11 @@ async function main() {
     await runScenario(scenarios, "10-web-control-plane-routines", async () => {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+      await page.locator('main').waitFor({ state: "visible", timeout: 10_000 });
       await page.waitForTimeout(600);
+      if (!await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false)) {
+        await page.getByRole("button", { name: "Expand left sidebar", exact: true }).first().click();
+      }
 
       // 打开 Routines 弹窗创建一条例行任务
       await page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")').click();
@@ -1296,6 +1317,12 @@ async function main() {
       }
       if (t.mainWidthPx > 0 && t.mainWidthPx < 360) {
         uxWarnings.push(`${s.name}: 主工作区宽度过窄 (${t.mainWidthPx}px)`);
+      }
+      if (!t.conversationVisible || t.conversationWidthPx < 420) {
+        uxWarnings.push(`${s.name}: 实际主对话区不可见或宽度不足 (${t.conversationWidthPx}px)`);
+      }
+      if (!t.composerVisible || !t.composerUnobstructed) {
+        uxWarnings.push(`${s.name}: Composer 不可见或被辅助面板遮挡`);
       }
       if (t.unlabeledVisibleButtonsCount > 0) {
         uxWarnings.push(`${s.name}: 存在 ${t.unlabeledVisibleButtonsCount} 个缺少文字/aria-label/title 的可见按钮`);

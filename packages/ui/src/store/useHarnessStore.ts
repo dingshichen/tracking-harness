@@ -748,19 +748,34 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   togglePanel: (panel: AuxPanelKind) =>
     set((s) => {
       const exists = s.openPanels.includes(panel);
+      const rightPanes = ["diff", "browser"];
+      const openPanels = exists
+        ? s.openPanels.filter((p) => p !== panel)
+        : [
+            ...s.openPanels.filter((p) => !rightPanes.includes(panel) || !rightPanes.includes(p)),
+            panel
+          ];
       return {
-        openPanels: exists
-          ? s.openPanels.filter((p) => p !== panel)
-          : [...s.openPanels, panel]
+        openPanels,
+        activeArtifactId:
+          !exists && rightPanes.includes(panel) ? null : s.activeArtifactId
       };
     }),
 
-  openArtifact: (artifactId: string | null) => set({ activeArtifactId: artifactId }),
+  openArtifact: (artifactId: string | null) =>
+    set((s) => ({
+      activeArtifactId: artifactId,
+      openPanels: artifactId
+        ? s.openPanels.filter((p) => p !== "diff" && p !== "browser")
+        : s.openPanels
+    })),
   openDiff: (diffId: string | null) =>
     set((s) => ({
       activeDiffId: diffId,
-      openPanels:
-        diffId && !s.openPanels.includes("diff") ? [...s.openPanels, "diff"] : s.openPanels
+      activeArtifactId: diffId ? null : s.activeArtifactId,
+      openPanels: diffId
+        ? [...s.openPanels.filter((p) => p !== "diff" && p !== "browser"), "diff"]
+        : s.openPanels.filter((p) => p !== "diff")
     })),
 
   setModalOpen: (modal, open) => {
