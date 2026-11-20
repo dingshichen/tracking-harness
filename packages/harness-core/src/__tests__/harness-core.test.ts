@@ -587,6 +587,24 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     ).toBe(true);
   });
 
+  it("rejects Diff comment submission while a session is active", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+    const session = await engine.createSession({ title: "Review turn mutex" });
+    const comments = [{ filePath: "/notes.md", line: 1, side: "after" as const, comment: "Expand this" }];
+
+    await engine.sendMessage({ sessionId: session.id, content: "[clarify] review notes" });
+    await waitForStatus(engine, session.id, "awaiting_clarification");
+    await expect(engine.submitDiffComments(session.id, comments)).rejects.toThrow(
+      "当前回合进行中"
+    );
+
+    const detail = await engine.getSessionDetail(session.id);
+    expect(detail.events.filter((event) => event.event.type === "message.user")).toHaveLength(1);
+    expect(detail.session.status).toBe("awaiting_clarification");
+  });
+
   it("supports session metadata updates (unread/pin/rename/group/archive) and deletion", async () => {
     const driver = createInMemoryDriver();
     const engine = new HarnessEngine({ driver });

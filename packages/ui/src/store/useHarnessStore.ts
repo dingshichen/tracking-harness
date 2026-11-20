@@ -1169,13 +1169,25 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({ inlineComments: s.inlineComments.filter((_, i) => i !== idx) })),
 
   submitInlineComments: async () => {
-    const { client, activeSessionId, inlineComments } = get();
+    const { client, activeSessionId, activeSessionStatus, inlineComments, showToast } = get();
     if (!activeSessionId || inlineComments.length === 0) return;
-    set({ inlineComments: [] });
-    await client.call("session.submitDiffComments", {
-      sessionId: activeSessionId,
-      comments: inlineComments
-    });
+    if (activeSessionStatus !== "idle") {
+      showToast("回合进行中，请在回合结束后再提交批注");
+      return;
+    }
+    try {
+      await client.call("session.submitDiffComments", {
+        sessionId: activeSessionId,
+        comments: inlineComments
+      });
+      set((state) => ({
+        inlineComments: state.inlineComments.filter(
+          (comment) => !inlineComments.includes(comment)
+        )
+      }));
+    } catch (error) {
+      showToast(`批注提交失败：${error instanceof Error ? error.message : String(error)}`);
+    }
   },
 
   mountFolder: async (rootPath: string) => {

@@ -609,6 +609,14 @@ export class HarnessEngine {
     sessionId: string,
     comments: InlineDiffComment[]
   ): Promise<{ runId: string; accepted: boolean }> {
+    const session = await this.driver.persistence.sessions.get(sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+    if (session.status !== "idle" || this.activeAbortControllers.has(sessionId)) {
+      throw new Error("当前回合进行中，请在回合结束后再提交 Diff 批注");
+    }
+
     const formatted = comments
       .map(
         (c, idx) =>

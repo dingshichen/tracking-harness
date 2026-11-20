@@ -1902,6 +1902,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
       inlineComments: [],
       workspaceTree: [],
       activeSessionId: null,
+      activeSessionStatus: "idle",
       lastSeenSeq: 0,
       refreshWorkspaceTree: realRefreshTree
     });
@@ -1990,6 +1991,58 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
         left: parsedMulti.hunks[0]!.lines[4]!,
         right: parsedMulti.hunks[0]!.lines[4]!
       }
+    ]);
+  });
+
+  it("DiffReviewerPane 回合运行时禁用提交，失败保留批注且成功后仅清空已提交项", async () => {
+    const comments = [
+      { filePath: "/demo.ts", line: 1, side: "after" as const, comment: "保留这条批注" }
+    ];
+    const call = vi.fn().mockRejectedValueOnce(new Error("RPC unavailable"));
+    useHarnessStore.setState({
+      client: { call } as unknown as HarnessRpcClient,
+      activeSessionId: "sess-running",
+      activeSessionStatus: "running",
+      inlineComments: comments,
+      showToast: vi.fn()
+    });
+
+    const { rerender } = render(<DiffReviewerPane />);
+    const disabledButton = screen.getByRole("button", { name: "回合结束后可提交" }) as HTMLButtonElement;
+    expect(disabledButton.disabled).toBe(true);
+    expect(disabledButton.title).toBe("回合进行中，请在回合结束后再提交批注");
+    fireEvent.click(disabledButton);
+    expect(call).not.toHaveBeenCalled();
+
+    await useHarnessStore.getState().submitInlineComments();
+    expect(useHarnessStore.getState().inlineComments).toEqual(comments);
+    expect(useHarnessStore.getState().showToast).toHaveBeenCalledWith(
+      "回合进行中，请在回合结束后再提交批注"
+    );
+
+    useHarnessStore.setState({ activeSessionStatus: "idle" });
+    rerender(<DiffReviewerPane />);
+    await useHarnessStore.getState().submitInlineComments();
+    expect(useHarnessStore.getState().inlineComments).toEqual(comments);
+    expect(useHarnessStore.getState().showToast).toHaveBeenCalledWith(
+      "批注提交失败：RPC unavailable"
+    );
+
+    let resolveCall!: (value: { runId: string; accepted: boolean }) => void;
+    call.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveCall = resolve; })
+    );
+    const submitPromise = useHarnessStore.getState().submitInlineComments();
+    useHarnessStore.getState().addInlineComment({
+      filePath: "/demo.ts",
+      line: 2,
+      side: "after",
+      comment: "等待 RPC 时新增的批注"
+    });
+    resolveCall({ runId: "run-review", accepted: true });
+    await submitPromise;
+    expect(useHarnessStore.getState().inlineComments).toEqual([
+      { filePath: "/demo.ts", line: 2, side: "after", comment: "等待 RPC 时新增的批注" }
     ]);
   });
 

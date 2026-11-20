@@ -665,6 +665,107 @@ async function main() {
       await commentInput.press("Enter");
       await diffPane.getByText("/autopilot-e2e-note.md:1").waitFor({ state: "visible", timeout: 3_000 });
       await diffPane.locator('button[aria-label="Delete inline comment"]').first().click();
+      await firstCodeRow.click();
+      await commentInput.fill("running 期间应保留这条审查意见");
+      await commentInput.press("Enter");
+      await diffPane.locator('button[data-testid="submit-inline-comments"]').waitFor({ state: "visible", timeout: 5_000 });
+      await diffPane.locator('span[data-inline-comment-text]:has-text("running 期间应保留这条审查意见")').waitFor({
+        state: "visible", timeout: 5_000
+      });
+
+      const sessionsResult = await page.evaluate(async (rpcUrl) => {
+        const response = await fetch(rpcUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: "diff-mutex-list", method: "session.list", params: {} })
+        });
+        const payload = await response.json();
+        if (payload.error) throw new Error(JSON.stringify(payload.error));
+        return payload.result;
+      }, `${serverUrl}/rpc`);
+      const activeSessionId = sessionsResult[0]?.id;
+      if (!activeSessionId) throw new Error("运行中批注互斥探测找不到活跃会话");
+      const rpc = (method, params, id) => page.evaluate(async ({ rpcUrl, method, params, id }) => {
+        const response = await fetch(rpcUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        return response.json();
+      }, { rpcUrl: `${serverUrl}/rpc`, method, params, id });
+
+      const sent = await rpc("session.send", {
+        sessionId: activeSessionId,
+        content: "[clarify] hold turn for diff comment mutex"
+      }, "diff-mutex-send");
+      if (sent.error) throw new Error(`启动批注互斥探测回合失败: ${JSON.stringify(sent.error)}`);
+      let sessionStatus = "";
+      let interruptId = "";
+      for (let attempt = 0; attempt < 100 && !["running", "awaiting_clarification"].includes(sessionStatus); attempt += 1) {
+        const detail = await rpc("session.get", { sessionId: activeSessionId, afterSeq: 0 }, `diff-mutex-status-${attempt}`);
+        if (detail.error) throw new Error(`读取运行状态失败: ${JSON.stringify(detail.error)}`);
+        sessionStatus = detail.result?.session?.status ?? "";
+        const clarification = detail.result?.events?.find((event) =>
+          event.runId === sent.result?.runId && event.event?.type === "clarification.requested"
+        );
+        interruptId = clarification?.event?.interruptId ?? "";
+        if (!["running", "awaiting_clarification"].includes(sessionStatus)) await page.waitForTimeout(50);
+      }
+      if (!["running", "awaiting_clarification"].includes(sessionStatus)) {
+        throw new Error(`批注互斥探测未进入活跃状态: ${sessionStatus}`);
+      }
+      const runningSubmit = diffPane.locator('button[data-testid="submit-inline-comments"]');
+      await runningSubmit.waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForFunction(
+        () => document.querySelector('section[aria-label="Diff Reviewer"] button[data-testid="submit-inline-comments"]')?.disabled === true,
+        undefined,
+        { timeout: 5_000 }
+      ).catch(async (error) => {
+        await snap(page, "07b-diff-comments-running-mutex-failure.png");
+        throw new Error(`按钮运行态禁用超时: ${await runningSubmit.evaluate((button) => button.outerHTML)}; ${String(error)}`);
+      });
+      await runningSubmit.waitFor({ state: "visible", timeout: 5_000 });
+      const runningSubmitDisabled = await runningSubmit.isDisabled();
+      const runningButtonChecks = {
+        disabled: runningSubmitDisabled,
+        title: await runningSubmit.getAttribute("title"),
+        commentPreserved: await diffPane.locator('span[data-inline-comment-text]:has-text("running 期间应保留这条审查意见")').count() === 1
+      };
+      const runningButtonDom = await diffPane.locator("header").innerText();
+      if (!runningSubmitDisabled || !runningButtonChecks.commentPreserved) {
+        await snap(page, "07b-diff-comments-running-mutex-failure.png");
+        throw new Error(`运行中 Diff 提交按钮与批注保留异常: ${JSON.stringify({ ...runningButtonChecks, runningButtonDom })}`);
+      }
+      await runningSubmit.click({ force: true }).catch(() => {});
+      const rejected = await rpc("session.submitDiffComments", {
+        sessionId: activeSessionId,
+        comments: [{ filePath: "/autopilot-e2e-note.md", line: 1, side: "after", comment: "不应创建第二个回合" }]
+      }, "diff-mutex-reject");
+      const mutexChecks = {
+        runningSubmitDisabled,
+        commentPreserved: await diffPane.locator('span[data-inline-comment-text]:has-text("running 期间应保留这条审查意见")').count() === 1,
+        rejectionCode: rejected.error?.code,
+        rejectionMessage: rejected.error?.message,
+        secondRunRejected: !rejected.result
+      };
+      if (!runningSubmitDisabled || !mutexChecks.commentPreserved || !rejected.error || rejected.result) {
+        throw new Error(`运行中 Diff 批注未正确互斥或丢失: ${JSON.stringify(mutexChecks)}`);
+      }
+      const runningTelemetry = await collectDomTelemetry(page);
+      const screenshot = await snap(page, "07b-diff-comments-running-mutex.png");
+      const stopped = interruptId
+        ? await rpc("session.resumeClarification", {
+          sessionId: activeSessionId,
+          interruptId,
+          answers: { output_format: "Markdown Report" }
+        }, "diff-mutex-abort")
+        : await rpc("session.abort", { sessionId: activeSessionId }, "diff-mutex-abort");
+      if (stopped.error) throw new Error(`清理运行中批注探测回合失败: ${JSON.stringify(stopped.error)}`);
+      await page.waitForFunction(
+        () => document.querySelector('section[aria-label="Diff Reviewer"] button[data-testid="submit-inline-comments"]')?.disabled === false,
+        undefined,
+        { timeout: 5_000 }
+      ).catch(() => {});
 
       // 切换 Split 并排视图再切回 Inline 视图
       await diffPane.getByRole("button", { name: "Split", exact: true }).click();
@@ -681,8 +782,8 @@ async function main() {
       await page.waitForTimeout(300);
 
       const telemetry = await collectDomTelemetry(page);
-      const screenshot = await snap(page, "07-diff-and-code-workbench.png");
-      return { screenshot, telemetry, diffChecks };
+      const finalScreenshot = await snap(page, "07-diff-and-code-workbench.png");
+      return { screenshot, finalScreenshot, runningTelemetry, telemetry, diffChecks, mutexChecks };
     });
 
     // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O) + FileTree 自动同步刷新
