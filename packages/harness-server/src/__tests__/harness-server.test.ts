@@ -238,5 +238,35 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
 
     const listAfter = await rpcCall(24, "session.list", {});
     expect((listAfter.result as unknown[]).length).toBe(0);
+
+    // 7. 验证 routine.upsert 对非法 Cron 返回 -32602 且不入库
+    const invalidRoutine = await rpcCall(25, "routine.upsert", {
+      id: "rtn-invalid-1",
+      name: "Invalid Cron Probe",
+      prompt: "Should not persist",
+      scheduleCron: "not a cron at all",
+      webhookEnabled: true,
+      enabled: true,
+      workspaceId: "default",
+      lastStatus: "idle"
+    });
+    expect(invalidRoutine.error?.code).toBe(-32602);
+    expect(invalidRoutine.error?.message).toContain("Invalid params for routine.upsert");
+
+    const validRoutine = await rpcCall(26, "routine.upsert", {
+      id: "rtn-valid-1",
+      name: "Valid Cron Probe",
+      prompt: "Check workspace",
+      scheduleCron: "*/5 * * * *",
+      webhookEnabled: true,
+      enabled: true,
+      workspaceId: "default",
+      lastStatus: "idle"
+    });
+    expect(validRoutine.error).toBeUndefined();
+
+    const routineList = await rpcCall(27, "routine.list", {});
+    const savedRoutines = routineList.result as Array<{ id: string }>;
+    expect(savedRoutines.map((r) => r.id)).toEqual(["rtn-valid-1"]);
   });
 });

@@ -608,6 +608,85 @@ describe("packages/ui form state sync & feedback", () => {
     expect(upsertRoutine).not.toHaveBeenCalled();
   });
 
+  it("Routines 非法 Cron 提交时行内红字报错、不发送 RPC 且不显示成功提示", () => {
+    const upsertRoutine = vi.fn(async () => {});
+    useHarnessStore.setState({ routinesModalOpen: true, routines: [], upsertRoutine });
+
+    render(<RoutinesModal />);
+    fireEvent.change(screen.getByLabelText("Routine name"), {
+      target: { value: "Invalid Cron Probe" }
+    });
+    const cronInput = screen.getByLabelText("Cron expression");
+    fireEvent.change(cronInput, {
+      target: { value: "not a cron at all" }
+    });
+    fireEvent.change(screen.getByLabelText("Routine prompt"), {
+      target: { value: "Should be blocked" }
+    });
+    fireEvent.click(screen.getByText("Add Routine"));
+
+    const errorEl = screen.getByTestId("routine-cron-error");
+    expect(errorEl.textContent).toContain("Invalid cron expression");
+    expect(cronInput.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.queryByText("Routine added.")).toBeNull();
+    expect(upsertRoutine).not.toHaveBeenCalled();
+  });
+
+  it("Routines 修正非法 Cron 或清空为手动触发后可正常保存", async () => {
+    const upsertRoutine = vi.fn(async () => {});
+    useHarnessStore.setState({ routinesModalOpen: true, routines: [], upsertRoutine });
+
+    render(<RoutinesModal />);
+    fireEvent.change(screen.getByLabelText("Routine name"), {
+      target: { value: "Recovered Routine" }
+    });
+    const cronInput = screen.getByLabelText("Cron expression");
+    fireEvent.change(cronInput, {
+      target: { value: "99 * * * *" }
+    });
+    fireEvent.change(screen.getByLabelText("Routine prompt"), {
+      target: { value: "Run check" }
+    });
+    fireEvent.click(screen.getByText("Add Routine"));
+    expect(screen.getByTestId("routine-cron-error")).toBeTruthy();
+    expect(upsertRoutine).not.toHaveBeenCalled();
+
+    fireEvent.change(cronInput, { target: { value: "*/5 * * * *" } });
+    expect(screen.queryByTestId("routine-cron-error")).toBeNull();
+    expect(cronInput.getAttribute("aria-invalid")).toBe("false");
+
+    fireEvent.click(screen.getByText("Add Routine"));
+    await waitFor(() => {
+      expect(screen.getByText("Routine added.")).toBeTruthy();
+    });
+    expect(upsertRoutine).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Recovered Routine",
+        prompt: "Run check",
+        scheduleCron: "*/5 * * * *"
+      })
+    );
+
+    // 清空 Cron 作为手动例行任务也应放行并传 undefined
+    fireEvent.change(screen.getByLabelText("Routine name"), {
+      target: { value: "Manual Routine" }
+    });
+    fireEvent.change(cronInput, { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Routine prompt"), {
+      target: { value: "Manual run" }
+    });
+    fireEvent.click(screen.getByText("Add Routine"));
+    await waitFor(() => {
+      expect(upsertRoutine).toHaveBeenCalledTimes(2);
+    });
+    expect(upsertRoutine).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        name: "Manual Routine",
+        scheduleCron: undefined
+      })
+    );
+  });
+
   it("Settings 连接失败时在弹窗内展示错误，即使未加载 settings 也可见网关输入", async () => {
     useHarnessStore.setState({
       settingsModalOpen: true,

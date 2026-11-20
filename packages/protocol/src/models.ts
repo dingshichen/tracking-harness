@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { validateCronExpression } from "./cron.js";
 
 export const LlmProviderIdSchema = z.enum([
   "anthropic",
@@ -106,7 +107,19 @@ export const RoutineDefinitionSchema = z.object({
   id: z.string(),
   name: z.string(),
   prompt: z.string(),
-  scheduleCron: z.string().optional(),
+  scheduleCron: z
+    .string()
+    .trim()
+    .superRefine((val, ctx) => {
+      const result = validateCronExpression(val);
+      if (!result.valid) {
+        ctx.addIssue({
+          code: "custom",
+          message: result.error ?? "Invalid cron expression."
+        });
+      }
+    })
+    .optional(),
   webhookEnabled: z.boolean().default(false),
   webhookSecret: z.string().optional(),
   enabled: z.boolean().default(true),
