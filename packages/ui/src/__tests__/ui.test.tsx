@@ -2202,9 +2202,9 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     });
 
     const { rerender } = render(<DiffReviewerPane />);
-    const disabledButton = screen.getByRole("button", { name: "回合结束后可提交" }) as HTMLButtonElement;
+    const disabledButton = screen.getByRole("button", { name: "Wait for turn to finish" }) as HTMLButtonElement;
     expect(disabledButton.disabled).toBe(true);
-    expect(disabledButton.title).toBe("回合进行中，请在回合结束后再提交批注");
+    expect(disabledButton.title).toBe("Wait for the current turn to finish before submitting comments");
     fireEvent.click(disabledButton);
     expect(call).not.toHaveBeenCalled();
 
@@ -2309,7 +2309,8 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     ]);
     expect(groups[0]!.getAttribute("data-comment-group-active")).toBe("true");
     expect(groups[1]!.getAttribute("data-comment-group-active")).toBe("false");
-    expect(groups[0]!.textContent).toContain("当前文件");
+    expect(groups[0]!.textContent).toContain("Current file");
+    expect(groups[0]!.textContent).not.toContain("当前文件");
     expect(
       within(pane).getByRole("button", { name: "Submit 2 Comment(s)" })
     ).toBeTruthy();
@@ -2584,6 +2585,121 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     splitCode.scrollLeft = splitCode.scrollWidth - splitCode.clientWidth;
     expect(splitCode.scrollLeft).toBe(splitCode.scrollWidth - splitCode.clientWidth);
     expect(splitCode.textContent).toContain(longLineTail);
+  });
+
+  it("DiffReviewerPane 独立文件选择器不被批注挤压、带完整路径 title、文案统一英文且 Inline 行号与 Hunk 粘性固定 (#38)", () => {
+    const longLineTail = "END_OF_VERY_LONG_DIFF_LINE";
+    const longLine = `${"segment_".repeat(20)}${longLineTail}`;
+    useHarnessStore.setState({
+      diffs: [
+        {
+          diffId: "diff-alpha-38",
+          filePath: "/autopilot-e2e-note.md",
+          additions: 2,
+          deletions: 0,
+          patch: [
+            "--- /autopilot-e2e-note.md\tbefore",
+            "+++ /autopilot-e2e-note.md\tafter",
+            "@@ -0,0 +1,2 @@",
+            "+# Title",
+            `+${longLine}`,
+            ""
+          ].join("\n"),
+          timestamp: new Date().toISOString()
+        },
+        {
+          diffId: "diff-beta-38",
+          filePath: "/packages/ui/src/components/VeryLongComponentName.tsx",
+          additions: 1,
+          deletions: 0,
+          patch: [
+            "--- /packages/ui/src/components/VeryLongComponentName.tsx\tbefore",
+            "+++ /packages/ui/src/components/VeryLongComponentName.tsx\tafter",
+            "@@ -0,0 +1 @@",
+            "+export const ok = true;",
+            ""
+          ].join("\n"),
+          timestamp: new Date().toISOString()
+        }
+      ],
+      activeDiffId: "diff-alpha-38",
+      activeSessionStatus: "idle",
+      inlineComments: [
+        {
+          id: "c1",
+          filePath: "/autopilot-e2e-note.md",
+          line: 1,
+          side: "after",
+          comment: "First review note"
+        },
+        {
+          id: "c2",
+          filePath: "/packages/ui/src/components/VeryLongComponentName.tsx",
+          line: 1,
+          side: "after",
+          comment: "Second review note"
+        }
+      ]
+    });
+
+    const { rerender } = render(<DiffReviewerPane />);
+    const pane = screen.getByLabelText("Diff Reviewer");
+    const header = pane.querySelector("header")!;
+    const fileSelect = within(header).getByLabelText("Select diff file") as HTMLSelectElement;
+    const submitBtn = within(header).getByTestId("submit-inline-comments");
+
+    // 1. 文件选择器位于独立整行，不与 Submit 按钮并排挤压，且附带完整路径 title tooltip
+    expect(fileSelect.getAttribute("title")).toBe("/autopilot-e2e-note.md");
+    expect(fileSelect.className).toContain("w-full");
+    expect(fileSelect.className).toContain("min-w-[140px]");
+    expect(fileSelect.className).not.toContain("max-w-[210px]");
+    expect(fileSelect.parentElement?.contains(submitBtn)).toBe(false);
+
+    // 2. 切换文件后 title 同步更新，且面板主界面文案统一为英文
+    fireEvent.change(fileSelect, { target: { value: "diff-beta-38" } });
+    expect(fileSelect.getAttribute("title")).toBe("/packages/ui/src/components/VeryLongComponentName.tsx");
+    fireEvent.change(fileSelect, { target: { value: "diff-alpha-38" } });
+    expect(pane.textContent).toContain("Submit 2 Comment(s)");
+    expect(pane.textContent).toContain("Current file");
+    expect(pane.textContent).not.toContain("回合结束后可提交");
+    expect(pane.textContent).not.toContain("当前文件");
+
+    useHarnessStore.setState({ activeSessionStatus: "running" });
+    rerender(<DiffReviewerPane />);
+    expect(within(header).getByTestId("submit-inline-comments").textContent).toContain("Wait for turn to finish");
+    expect(pane.textContent).not.toContain("回合结束后可提交");
+
+    // 3. Inline 视图 Hunk 头文字与左侧行号+符号列均具备 sticky left-0 与不透明背景，横滑至行尾不滚出
+    const inlineContainer = pane.querySelector('[data-diff-view="inline"]') as HTMLElement;
+    const hunkText = pane.querySelector("[data-diff-hunk-header] [data-diff-hunk-text]") as HTMLElement;
+    const gutters = Array.from(pane.querySelectorAll("[data-diff-gutter]")) as HTMLElement[];
+    expect(hunkText).toBeTruthy();
+    expect(hunkText.classList).toContain("sticky");
+    expect(hunkText.classList).toContain("left-0");
+    expect(hunkText.style.backgroundColor).toBe("var(--bg-sidebar)");
+
+    expect(gutters).toHaveLength(2);
+    for (const gutter of gutters) {
+      expect(gutter.classList).toContain("sticky");
+      expect(gutter.classList).toContain("left-0");
+      expect(gutter.classList).toContain("z-10");
+      expect(gutter.style.backgroundColor).toBe("var(--bg-elevated)");
+      expect(gutter.querySelector('[data-col="old-line"]')).toBeTruthy();
+      expect(gutter.querySelector('[data-col="new-line"]')).toBeTruthy();
+    }
+
+    Object.defineProperties(inlineContainer, {
+      clientWidth: { configurable: true, value: 320 },
+      scrollWidth: { configurable: true, value: 1400 }
+    });
+    inlineContainer.scrollLeft = inlineContainer.scrollWidth - inlineContainer.clientWidth;
+    expect(inlineContainer.scrollLeft).toBe(1080);
+    expect(gutters[0]!.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+      inlineContainer.getBoundingClientRect().left
+    );
+    expect(hunkText.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+      inlineContainer.getBoundingClientRect().left
+    );
   });
 
   it("收到 diff.recorded / 文件工具完成事件与展开 FileTreePane 时自动刷新 workspaceTree", async () => {
