@@ -953,6 +953,101 @@ async function main() {
         }
       };
 
+      const assertHeaderAndStickyInline = async (contextLabel, { expectedTitle, expectStickyScrolled = true, expectedSubmitText = null, expectCurrentFileBadge = false } = {}) => {
+        const result = await diffPane.evaluate((pane, opts) => {
+          const select = pane.querySelector('select[aria-label="Select diff file"]');
+          const selectRect = select ? select.getBoundingClientRect() : null;
+          const submitBtn = pane.querySelector('button[data-testid="submit-inline-comments"]');
+          const activeGroup = pane.querySelector('[data-comment-group][data-comment-group-active="true"]');
+          const scroller = pane.querySelector('[data-diff-view="inline"]');
+          const scrollerRect = scroller ? scroller.getBoundingClientRect() : null;
+          const hunkText = pane.querySelector('[data-diff-hunk-header] [data-diff-hunk-text]');
+          const hunkRect = hunkText ? hunkText.getBoundingClientRect() : null;
+          const gutters = Array.from(pane.querySelectorAll('[data-diff-gutter]')).map((gutter) => {
+            const gRect = gutter.getBoundingClientRect();
+            const oldEl = gutter.querySelector('[data-col="old-line"]');
+            const newEl = gutter.querySelector('[data-col="new-line"]');
+            const oldRect = oldEl ? oldEl.getBoundingClientRect() : null;
+            const newRect = newEl ? newEl.getBoundingClientRect() : null;
+            const hit = newRect
+              ? document.elementFromPoint(newRect.left + newRect.width / 2, newRect.top + newRect.height / 2)
+              : null;
+            const bgColor = getComputedStyle(gutter).backgroundColor;
+            return {
+              position: getComputedStyle(gutter).position,
+              bgColor,
+              gutterLeft: Math.round(gRect.left),
+              oldLeft: oldRect ? Math.round(oldRect.left) : -1,
+              newLeft: newRect ? Math.round(newRect.left) : -1,
+              hitInsideGutter: Boolean(hit && (gutter === hit || gutter.contains(hit)))
+            };
+          });
+          return {
+            paneText: pane.textContent || "",
+            selectWidthPx: selectRect ? Math.round(selectRect.width) : 0,
+            selectTitle: select?.getAttribute("title") ?? null,
+            submitText: submitBtn?.textContent?.trim() ?? null,
+            activeGroupText: activeGroup?.textContent?.trim() ?? null,
+            scrollLeft: scroller ? scroller.scrollLeft : 0,
+            scrollWidth: scroller ? scroller.scrollWidth : 0,
+            clientWidth: scroller ? scroller.clientWidth : 0,
+            scrollerLeft: scrollerRect ? Math.round(scrollerRect.left) : 0,
+            scrollerRight: scrollerRect ? Math.round(scrollerRect.right) : 0,
+            hunkPosition: hunkText ? getComputedStyle(hunkText).position : null,
+            hunkLeft: hunkRect ? Math.round(hunkRect.left) : -1,
+            hunkRight: hunkRect ? Math.round(hunkRect.right) : -1,
+            gutters
+          };
+        }, { expectedTitle, expectStickyScrolled, expectedSubmitText, expectCurrentFileBadge });
+
+        if (result.selectWidthPx < 140) {
+          throw new Error(`${contextLabel}: 文件选择器宽度被挤压过窄 (${result.selectWidthPx}px < 140px): ${JSON.stringify(result)}`);
+        }
+        if (expectedTitle && result.selectTitle !== expectedTitle) {
+          throw new Error(`${contextLabel}: 文件选择器 title tooltip 异常 (${result.selectTitle} !== ${expectedTitle})`);
+        }
+        if (result.paneText.includes("回合结束后可提交") || result.paneText.includes("当前文件")) {
+          throw new Error(`${contextLabel}: Diff Review 面板存在残留中文文案: ${JSON.stringify({ submitText: result.submitText, activeGroupText: result.activeGroupText })}`);
+        }
+        if (expectedSubmitText && !result.submitText?.includes(expectedSubmitText)) {
+          throw new Error(`${contextLabel}: 提交按钮文案异常 (${result.submitText} !includes ${expectedSubmitText})`);
+        }
+        if (expectCurrentFileBadge && !result.activeGroupText?.includes("Current file")) {
+          throw new Error(`${contextLabel}: 活跃文件批注组缺少 "Current file" 标识: ${result.activeGroupText}`);
+        }
+        if (expectStickyScrolled) {
+          if (result.scrollLeft <= 0) {
+            throw new Error(`${contextLabel}: Inline Diff 未处于横向滚动状态 (scrollLeft=${result.scrollLeft})`);
+          }
+          if (
+            result.hunkPosition !== "sticky" ||
+            result.hunkLeft < result.scrollerLeft - 2 ||
+            result.hunkLeft > result.scrollerLeft + 24 ||
+            result.hunkRight > result.scrollerRight + 2
+          ) {
+            throw new Error(`${contextLabel}: Hunk 标题横滑后未粘性保持在可视左边界内: ${JSON.stringify(result)}`);
+          }
+          if (result.gutters.length === 0) {
+            throw new Error(`${contextLabel}: 未找到 [data-diff-gutter] 行号容器`);
+          }
+          for (const g of result.gutters) {
+            const transparentBg = !g.bgColor || g.bgColor === "transparent" || /rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0(\.0+)?\s*\)/i.test(g.bgColor);
+            if (
+              g.position !== "sticky" ||
+              transparentBg ||
+              g.oldLeft < result.scrollerLeft - 2 ||
+              g.oldLeft >= result.scrollerRight ||
+              g.newLeft < result.scrollerLeft - 2 ||
+              g.newLeft >= result.scrollerRight ||
+              !g.hitInsideGutter
+            ) {
+              throw new Error(`${contextLabel}: Inline 行号 Gutter 横滑后未粘性固定或不透明: ${JSON.stringify({ scrollerLeft: result.scrollerLeft, scrollerRight: result.scrollerRight, gutter: g })}`);
+            }
+          }
+        }
+        return result;
+      };
+
       const diffChecks = await diffPane.evaluate((pane) => {
         const hunkHeaders = Array.from(pane.querySelectorAll("[data-diff-hunk-header]")).map((el) =>
           (el.textContent || "").trim()
@@ -972,6 +1067,10 @@ async function main() {
       });
       diffChecks.inlineLongLine = await readLongLineScroll("inline");
       assertLongLineScroll(diffChecks.inlineLongLine, "Inline");
+      diffChecks.inlineSticky = await assertHeaderAndStickyInline("07-inline-scrolled", {
+        expectedTitle: "/autopilot-e2e-note.md",
+        expectStickyScrolled: true
+      });
       if (!diffChecks.hunkHeaders.includes("@@ -0,0 +1,3 @@")) {
         throw new Error(`Diff Review 未独立渲染 hunk 头: ${JSON.stringify(diffChecks)}`);
       }
@@ -1095,6 +1194,12 @@ async function main() {
       if (!runningSubmitDisabled || !mutexChecks.commentPreserved || !rejected.error || rejected.result) {
         throw new Error(`运行中 Diff 批注未正确互斥或丢失: ${JSON.stringify(mutexChecks)}`);
       }
+      const runningHeaderAndSticky = await assertHeaderAndStickyInline("07b-running-mutex", {
+        expectedTitle: "/autopilot-e2e-note.md",
+        expectStickyScrolled: true,
+        expectedSubmitText: "Wait for turn to finish",
+        expectCurrentFileBadge: true
+      });
       const runningTelemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "07b-diff-comments-running-mutex.png");
       const stopped = interruptId
@@ -1157,6 +1262,13 @@ async function main() {
       await addFirstLineComment("KEEP: beta note must survive");
       await fileSelect.selectOption(alphaOptionValue);
       await addFirstLineComment("DELETE: alpha note should be removed");
+      await readLongLineScroll("inline");
+      const crossFileHeaderAndSticky = await assertHeaderAndStickyInline("07c-cross-file-groups", {
+        expectedTitle: "/autopilot-e2e-note.md",
+        expectStickyScrolled: true,
+        expectedSubmitText: "Submit 2 Comment(s)",
+        expectCurrentFileBadge: true
+      });
       const crossFileBefore = await readCommentGroups();
       const crossFileScreenshot = await snap(page, "07c-diff-comments-cross-file-groups.png");
       if (
@@ -1221,7 +1333,7 @@ async function main() {
 
       const telemetry = await collectDomTelemetry(page);
       const finalScreenshot = await snap(page, "07-diff-and-code-workbench.png");
-      return { screenshot, finalScreenshot, crossFileScreenshot, runningTelemetry, telemetry, diffChecks, mutexChecks, crossFileChecks, scopedPills, liveTodo };
+      return { screenshot, finalScreenshot, crossFileScreenshot, runningTelemetry, telemetry, diffChecks, runningHeaderAndSticky, crossFileHeaderAndSticky, mutexChecks, crossFileChecks, scopedPills, liveTodo };
     });
 
     // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O) + FileTree 自动同步刷新
