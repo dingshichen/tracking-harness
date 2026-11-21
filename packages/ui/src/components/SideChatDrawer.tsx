@@ -10,8 +10,12 @@ import {
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 
-export const SideChatDrawer: React.FC<{ platformBridge?: IPlatformBridge }> = ({
-  platformBridge
+export const SideChatDrawer: React.FC<{
+  platformBridge?: IPlatformBridge;
+  compact?: boolean;
+}> = ({
+  platformBridge,
+  compact = false
 }) => {
   const {
     sideChatOpen,
@@ -52,7 +56,7 @@ export const SideChatDrawer: React.FC<{ platformBridge?: IPlatformBridge }> = ({
           }
         ]);
       }}
-      className="flex h-full w-[360px] shrink-0 flex-col"
+      className={`flex h-full ${compact ? "w-[280px]" : "w-[360px]"} shrink-0 flex-col`}
       style={{
         backgroundColor: "var(--bg-elevated)",
         borderLeft: "1px solid var(--border-subtle)",
@@ -168,7 +172,7 @@ export const SideChatDrawer: React.FC<{ platformBridge?: IPlatformBridge }> = ({
             );
           }}
           placeholder="Ask side question..."
-          className="flex-1 rounded-xl px-3 py-1.5 text-xs outline-none"
+          className="min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs outline-none"
           style={{ backgroundColor: "var(--bg-composer)" }}
         />
         <button

@@ -4259,4 +4259,106 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
     }
   });
+
+  it("1024px 紧凑屏同时打开 Artifacts 与 Side Chat 时自适应收敛宽度且允许正文与标题完整展示 (#50)", async () => {
+    let resizeLayout: (() => void) | undefined;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const originalWidth = window.innerWidth;
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) {
+        resizeLayout = callback;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: true,
+        sessions: [],
+        settings: null,
+        artifacts: [
+          {
+            artifactId: "art-50",
+            title: "Architecture Summary",
+            kind: "markdown",
+            version: 1,
+            content:
+              "# System Overview\n\n- Engine: `harness-core`\n- Prompt: [artifact] Produce architecture overview artifact\n",
+            createdAt: new Date().toISOString()
+          }
+        ],
+        activeArtifactId: "art-50"
+      });
+
+      render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge({ isDesktop: true, platform: "windows" })} />);
+
+      const sideDrawerWide = screen.getByLabelText("Side Chat Drawer");
+      expect(sideDrawerWide.className).toContain("w-[360px]");
+
+      // 切换至 1024px 紧凑视口，同时保留 Artifacts 与 Side Chat
+      act(() => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+        resizeLayout?.();
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
+        expect(screen.getByLabelText("Side Chat Drawer").className).toContain("w-[280px]");
+      });
+
+      const sideDrawerCompact = screen.getByLabelText("Side Chat Drawer");
+      expect(sideDrawerCompact.querySelector("input")?.className).toContain("min-w-0");
+
+      const artifactPane = screen.getByLabelText("Artifacts Preview Pane");
+      expect(artifactPane.className).toContain("min-w-0");
+      expect(artifactPane.className).not.toContain("min-w-[340px]");
+      expect(artifactPane.querySelector("header")?.className).toContain("flex-wrap");
+
+      const titleSpan = within(artifactPane).getByText("Architecture Summary");
+      expect(titleSpan.getAttribute("title")).toBe("Architecture Summary");
+
+      const previewBody = screen.getByTestId("artifacts-preview-body");
+      expect(previewBody.className).toContain("min-w-0");
+      expect(previewBody.querySelector("article")?.className).toContain("break-words");
+      expect(previewBody.textContent).toContain("Prompt: [artifact] Produce architecture overview artifact");
+
+      // 主对话列保持 420px 最小可用宽度且与同屏辅助面板互不挤压
+      expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[420px]");
+
+      // 同屏切到 Diff Reviewer / Built-in Browser 时同样允许收缩而不强制溢出
+      act(() => {
+        useHarnessStore.setState({
+          diffs: [
+            {
+              diffId: "diff-50",
+              filePath: "packages/ui/src/components/ArtifactsPane.tsx",
+              additions: 2,
+              deletions: 1,
+              patch: "@@ -1 +1 @@\n-old\n+new",
+              timestamp: new Date().toISOString()
+            }
+          ]
+        });
+        useHarnessStore.getState().openDiff("diff-50");
+      });
+      expect(screen.getByLabelText("Diff Reviewer").className).toContain("min-w-0");
+      expect(screen.getByLabelText("Diff Reviewer").className).not.toContain("min-w-[340px]");
+
+      act(() => {
+        useHarnessStore.getState().togglePanel("browser");
+      });
+      const browserPane = screen.getByLabelText("Built-in Browser");
+      expect(browserPane.className).toContain("min-w-0");
+      expect(browserPane.className).not.toContain("shrink-0");
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
+  });
 });
