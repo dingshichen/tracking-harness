@@ -661,7 +661,8 @@ export const DiffReviewerPane: React.FC = () => {
 
       {inlineComments.length > 0 && (
         <div
-          className="slim-scroll max-h-32 shrink-0 space-y-1.5 overflow-y-auto px-3 py-2 text-xs"
+          data-inline-comment-list=""
+          className="slim-scroll max-h-[min(15rem,45%)] shrink-0 space-y-2 overflow-y-auto px-3 py-2 text-xs"
           style={{ borderTop: "1px solid var(--border-subtle)" }}
         >
           {commentsByFile.map(([filePath, comments]) => {
@@ -672,7 +673,7 @@ export const DiffReviewerPane: React.FC = () => {
                 data-comment-group=""
                 data-comment-file={filePath}
                 data-comment-group-active={isActiveFile ? "true" : "false"}
-                className="space-y-0.5"
+                className="space-y-1"
               >
                 <div
                   className="flex items-center gap-1.5 text-[10px] font-semibold"
@@ -696,7 +697,8 @@ export const DiffReviewerPane: React.FC = () => {
                   <div
                     key={c.id}
                     data-comment-file={filePath}
-                    className="flex items-center justify-between gap-2 rounded px-1.5 py-0.5"
+                    data-inline-comment-item=""
+                    className="rounded px-2 py-1.5"
                     style={{
                       backgroundColor: isActiveFile ? "var(--bg-hover)" : undefined,
                       borderLeft: isActiveFile
@@ -704,23 +706,43 @@ export const DiffReviewerPane: React.FC = () => {
                         : "2px solid transparent"
                     }}
                   >
-                    <span className="truncate">
-                      <code className="font-code">
-                        {c.filePath}:{c.line}
-                      </code>{" "}
-                      <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-                        ({c.side})
-                      </span>{" "}
-                      <span data-inline-comment-text="">— {c.comment}</span>
-                    </span>
-                    <button
-                      type="button"
-                      title="Delete inline comment"
-                      aria-label={`Delete inline comment on ${c.filePath}:${c.line} (${c.side})`}
-                      onClick={() => removeInlineComment(c.id)}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[11px] leading-4">
+                        <code
+                          className="font-code min-w-0 max-w-full break-words font-medium"
+                          style={{
+                            color: "var(--text-secondary)",
+                            overflowWrap: "anywhere"
+                          }}
+                          title={`${c.filePath}:${c.line}`}
+                        >
+                          {c.filePath}:{c.line}
+                        </code>
+                        <span className="shrink-0 text-[10px]" style={{ color: "var(--text-muted)" }}>
+                          ({c.side})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        title="Delete inline comment"
+                        aria-label={`Delete inline comment on ${c.filePath}:${c.line} (${c.side})`}
+                        onClick={() => removeInlineComment(c.id)}
+                        className="shrink-0 rounded p-0.5 transition hover:bg-[var(--bg-active)]"
+                      >
+                        <Trash2 className="h-3 w-3" style={{ color: "var(--text-muted)" }} />
+                      </button>
+                    </div>
+                    <span
+                      data-inline-comment-text=""
+                      title={c.comment}
+                      className="mt-0.5 block whitespace-pre-wrap break-words text-xs leading-relaxed"
+                      style={{
+                        color: "var(--text-primary)",
+                        overflowWrap: "anywhere"
+                      }}
                     >
-                      <Trash2 className="h-3 w-3" style={{ color: "var(--text-muted)" }} />
-                    </button>
+                      {c.comment}
+                    </span>
                   </div>
                 ))}
               </div>

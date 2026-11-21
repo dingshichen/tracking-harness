@@ -982,6 +982,24 @@ async function main() {
               hitInsideGutter: Boolean(hit && (gutter === hit || gutter.contains(hit)))
             };
           });
+          const listEl = pane.querySelector('[data-inline-comment-list]');
+          const listRect = listEl ? listEl.getBoundingClientRect() : null;
+          const commentTexts = Array.from(pane.querySelectorAll('span[data-inline-comment-text]')).map((el) => {
+            const style = getComputedStyle(el);
+            const rect = el.getBoundingClientRect();
+            return {
+              text: (el.textContent || "").trim(),
+              title: el.getAttribute("title") ?? "",
+              whiteSpace: style.whiteSpace,
+              textOverflow: style.textOverflow,
+              scrollWidth: Math.round(el.scrollWidth),
+              clientWidth: Math.round(el.clientWidth),
+              height: Math.round(rect.height),
+              scrollHeight: Math.round(el.scrollHeight),
+              clientHeight: Math.round(el.clientHeight),
+              clippedInList: Boolean(listRect && rect.bottom > listRect.bottom + 1)
+            };
+          });
           return {
             paneText: pane.textContent || "",
             selectWidthPx: selectRect ? Math.round(selectRect.width) : 0,
@@ -996,9 +1014,23 @@ async function main() {
             hunkPosition: hunkText ? getComputedStyle(hunkText).position : null,
             hunkLeft: hunkRect ? Math.round(hunkRect.left) : -1,
             hunkRight: hunkRect ? Math.round(hunkRect.right) : -1,
-            gutters
+            gutters,
+            commentTexts
           };
         }, { expectedTitle, expectStickyScrolled, expectedSubmitText, expectCurrentFileBadge });
+
+        for (const ct of result.commentTexts) {
+          if (
+            !ct.text ||
+            ct.title !== ct.text ||
+            ct.textOverflow === "ellipsis" ||
+            ct.whiteSpace === "nowrap" ||
+            ct.scrollWidth > ct.clientWidth + 2 ||
+            ct.scrollHeight > ct.clientHeight + 2
+          ) {
+            throw new Error(`${contextLabel}: Diff 批注正文被截断或缺少完整 title: ${JSON.stringify(ct)}`);
+          }
+        }
 
         if (result.selectWidthPx < 140) {
           throw new Error(`${contextLabel}: 文件选择器宽度被挤压过窄 (${result.selectWidthPx}px < 140px): ${JSON.stringify(result)}`);
@@ -1311,11 +1343,31 @@ async function main() {
         throw new Error(`probe1 镜像删除 beta 批注后误删他文件批注: ${JSON.stringify(crossFileMirror)}`);
       }
 
+      // Issue #49：超长批注正文自动换行可读、不省略且保留完整 title 与精确删除
+      const longReviewNote =
+        "Long review note: keep backward compatibility for existing callers and validate https://example.com/long/unbroken/endpoint/segment_without_spaces before submit END_OF_LONG_NOTE";
+      await addFirstLineComment(longReviewNote);
+      const longCommentHeaderAndSticky = await assertHeaderAndStickyInline("07d-long-comment-wrap", {
+        expectedTitle: "/autopilot-e2e-note.md",
+        expectStickyScrolled: true,
+        expectedSubmitText: "Submit 2 Comment(s)",
+        expectCurrentFileBadge: true
+      });
+      const wrappedNote = longCommentHeaderAndSticky.commentTexts.find((ct) =>
+        ct.text.includes("END_OF_LONG_NOTE")
+      );
+      if (!wrappedNote || wrappedNote.height <= 24 || wrappedNote.clippedInList) {
+        throw new Error(`超长 Diff 批注未自动换行或被列表底缘裁切: ${JSON.stringify(longCommentHeaderAndSticky.commentTexts)}`);
+      }
+      const longCommentScreenshot = await snap(page, "07d-diff-long-comment-wrap.png");
+
       // 恢复单文件现场：清空批注并切回 note 文件，后续 Split 行号断言不受影响
-      await diffPane.locator('button[aria-label^="Delete inline comment"]').first().click();
+      while ((await diffPane.locator('button[aria-label^="Delete inline comment"]').count()) > 0) {
+        await diffPane.locator('button[aria-label^="Delete inline comment"]').first().click();
+      }
       await fileSelect.selectOption(alphaOptionValue);
       await page.waitForTimeout(200);
-      const crossFileChecks = { crossFileBefore, crossFileAfter, crossFileMirror };
+      const crossFileChecks = { crossFileBefore, crossFileAfter, crossFileMirror, wrappedNote };
 
       // 切换 Split 并排视图再切回 Inline 视图
       await diffPane.getByRole("button", { name: "Split", exact: true }).click();
@@ -1333,7 +1385,7 @@ async function main() {
 
       const telemetry = await collectDomTelemetry(page);
       const finalScreenshot = await snap(page, "07-diff-and-code-workbench.png");
-      return { screenshot, finalScreenshot, crossFileScreenshot, runningTelemetry, telemetry, diffChecks, runningHeaderAndSticky, crossFileHeaderAndSticky, mutexChecks, crossFileChecks, scopedPills, liveTodo };
+      return { screenshot, finalScreenshot, crossFileScreenshot, longCommentScreenshot, runningTelemetry, telemetry, diffChecks, runningHeaderAndSticky, crossFileHeaderAndSticky, mutexChecks, crossFileChecks, scopedPills, liveTodo };
     });
 
     // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O) + FileTree 自动同步刷新
