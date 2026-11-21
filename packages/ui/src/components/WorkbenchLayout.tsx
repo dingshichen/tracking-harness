@@ -343,7 +343,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       </main>
 
       {sideChatOpen ? (
-        <SideChatDrawer platformBridge={platformBridge} />
+        <SideChatDrawer platformBridge={platformBridge} compact={compactWorkspace} />
       ) : (
         <RightInspector platformBridge={platformBridge} />
       )}

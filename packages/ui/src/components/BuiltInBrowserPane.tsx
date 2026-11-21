@@ -38,7 +38,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
   return (
     <section
       aria-label="Built-in Browser"
-      className="flex h-full w-[420px] max-w-full shrink-0 flex-col"
+      className="flex h-full w-[420px] min-w-0 max-w-full flex-col"
       style={{
         backgroundColor: "var(--bg-elevated)",
         borderLeft: "1px solid var(--border-subtle)"

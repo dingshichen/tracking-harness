@@ -286,8 +286,8 @@ export const DiffReviewerPane: React.FC = () => {
       }}
       className={`flex h-full max-w-full flex-col ${
         viewMode === "split"
-          ? "w-[56%] min-w-[340px] max-w-[820px]"
-          : "w-[46%] min-w-[300px] max-w-[660px]"
+          ? "w-[56%] min-w-0 max-w-[820px]"
+          : "w-[46%] min-w-0 max-w-[660px]"
       }`}
       style={{
         backgroundColor: "var(--bg-elevated)",

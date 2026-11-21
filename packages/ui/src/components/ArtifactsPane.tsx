@@ -94,24 +94,29 @@ export const ArtifactsPane: React.FC = () => {
           }
         ]);
       }}
-      className="flex h-full w-[44%] min-w-[340px] flex-col"
+      className="flex h-full w-[44%] min-w-0 max-w-full flex-col"
       style={{
         backgroundColor: "var(--bg-elevated)",
         borderLeft: "1px solid var(--border-subtle)"
       }}
     >
       <header
-        className="flex h-11 items-center justify-between px-3"
+        className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5"
         style={{ borderBottom: "1px solid var(--border-subtle)" }}
       >
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-sm font-medium">{active.title}</span>
+        <div className="flex min-w-[min(100%,180px)] max-w-full flex-1 items-center gap-2">
+          <span
+            title={active.title}
+            className="truncate text-sm font-medium"
+          >
+            {active.title}
+          </span>
           {versions.length > 1 && (
             <select
               aria-label="Artifact Version"
               value={active.artifactId}
               onChange={(e) => openArtifact(e.target.value)}
-              className="rounded px-1.5 py-0.5 text-xs"
+              className="shrink-0 rounded px-1.5 py-0.5 text-xs"
               style={{ backgroundColor: "var(--bg-hover)" }}
             >
               {versions.map((v) => (
@@ -123,7 +128,7 @@ export const ArtifactsPane: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           <div
             className="flex rounded-lg p-0.5 text-xs"
             style={{ backgroundColor: "var(--bg-hover)" }}
@@ -181,9 +186,12 @@ export const ArtifactsPane: React.FC = () => {
         </div>
       </header>
 
-      <div className="slim-scroll flex-1 overflow-auto p-4">
+      <div
+        data-testid="artifacts-preview-body"
+        className="slim-scroll min-h-0 min-w-0 flex-1 overflow-auto p-4"
+      >
         {tab === "code" ? (
-          <pre className="font-code whitespace-pre-wrap text-xs leading-relaxed">
+          <pre className="font-code whitespace-pre-wrap break-words text-xs leading-relaxed">
             {active.content}
           </pre>
         ) : active.kind === "html" || active.kind === "svg" ? (
@@ -196,7 +204,10 @@ export const ArtifactsPane: React.FC = () => {
         ) : active.kind === "code" || active.kind === "json" ? (
           <CodeBlock code={active.content} language={active.kind} />
         ) : (
-          <article className="font-editorial text-[15px] leading-7" style={{ color: "var(--text-primary)" }}>
+          <article
+            className="font-editorial min-w-0 break-words text-[15px] leading-7"
+            style={{ color: "var(--text-primary)" }}
+          >
             <MarkdownContent content={active.content} />
           </article>
         )}

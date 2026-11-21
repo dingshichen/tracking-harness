@@ -2345,9 +2345,10 @@ async function main() {
       const compactTelemetry = await collectDomTelemetry(desktopPage);
       const compactScreenshot = await snap(desktopPage, "13c-desktop-compact-1024.png");
 
-      // 13d. 1024x768 紧凑屏打开 Side Chat -> Side Chat 顶栏唯一承接窗口控件
+      // 13d. 1024x768 紧凑屏打开 Side Chat -> Side Chat 顶栏唯一承接窗口控件，且同步验证 Artifacts 正文与标题不被裁切 (#50)
       await desktopPage.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
       await desktopPage.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.locator('section[aria-label="Artifacts Preview Pane"]').waitFor({ state: "visible", timeout: 5_000 });
       await desktopPage.waitForTimeout(250);
       const compactSideChatCheck = await assertDesktopControlsState(
         "13d-compact-1024-sidechat",
@@ -2355,6 +2356,68 @@ async function main() {
         'button[aria-label="Close side chat"]'
       );
       const compactSideChatTelemetry = await collectDomTelemetry(desktopPage);
+      const compactArtifactSideChatCheck = await desktopPage.evaluate(() => {
+        const main = document.querySelector("main");
+        const conv = document.querySelector('[data-testid="main-conversation-column"]');
+        const pane = document.querySelector('section[aria-label="Artifacts Preview Pane"]');
+        const side = document.querySelector('aside[aria-label="Side Chat Drawer"]');
+        const body = pane?.querySelector('[data-testid="artifacts-preview-body"]');
+        const titleEl = pane?.querySelector("header span");
+        const headerButtons = Array.from(pane?.querySelectorAll("header button") ?? []);
+        const mainRect = main?.getBoundingClientRect() ?? null;
+        const convRect = conv?.getBoundingClientRect() ?? null;
+        const paneRect = pane?.getBoundingClientRect() ?? null;
+        const sideRect = side?.getBoundingClientRect() ?? null;
+        const titleRect = titleEl?.getBoundingClientRect() ?? null;
+        const bodyRect = body?.getBoundingClientRect() ?? null;
+        const bodyText = body instanceof HTMLElement ? body.innerText : "";
+        const titleText = titleEl instanceof HTMLElement ? titleEl.innerText.trim() : "";
+        const allButtonsWithinPane = headerButtons.length >= 5 && headerButtons.every((btn) => {
+          const r = btn.getBoundingClientRect();
+          return Boolean(paneRect && r.width > 0 && r.left >= paneRect.left - 0.5 && r.right <= paneRect.right + 0.5);
+        });
+        const listItems = Array.from(body?.querySelectorAll("li") ?? []);
+        const promptItem = listItems.find((li) => (li.textContent || "").includes("Produce architecture overview artifact"));
+        const promptRect = promptItem?.getBoundingClientRect() ?? null;
+        return {
+          mainWidth: mainRect ? Math.round(mainRect.width) : 0,
+          convWidth: convRect ? Math.round(convRect.width) : 0,
+          paneWidth: paneRect ? Math.round(paneRect.width) : 0,
+          sideWidth: sideRect ? Math.round(sideRect.width) : 0,
+          paneFitsInMain: Boolean(mainRect && paneRect && paneRect.left >= mainRect.left - 0.5 && paneRect.right <= mainRect.right + 0.5),
+          paneClearOfSideChat: Boolean(paneRect && sideRect && paneRect.right <= sideRect.left + 0.5),
+          titleText,
+          titleNotTruncated: Boolean(titleEl && titleEl.scrollWidth <= titleEl.clientWidth + 1),
+          titleWithinPane: Boolean(paneRect && titleRect && titleRect.right <= paneRect.right + 0.5),
+          allButtonsWithinPane,
+          bodyScrollWidth: body ? body.scrollWidth : 0,
+          bodyClientWidth: body ? body.clientWidth : 0,
+          bodyFitsHorizontally: Boolean(body && body.scrollWidth <= body.clientWidth + 1),
+          hasFullPromptText: bodyText.includes("Produce architecture overview artifact"),
+          promptFitsInBody: Boolean(bodyRect && promptRect && promptRect.right <= bodyRect.right + 0.5)
+        };
+      });
+      if (
+        compactSideChatTelemetry.horizontalOverflowPx > 0 ||
+        !compactSideChatTelemetry.conversationVisible ||
+        !compactSideChatTelemetry.composerVisible ||
+        !compactSideChatTelemetry.composerUnobstructed ||
+        compactSideChatTelemetry.unlabeledVisibleButtonsCount > 0 ||
+        compactArtifactSideChatCheck.convWidth < 380 ||
+        !compactArtifactSideChatCheck.paneFitsInMain ||
+        !compactArtifactSideChatCheck.paneClearOfSideChat ||
+        compactArtifactSideChatCheck.titleText !== "Architecture Summary" ||
+        !compactArtifactSideChatCheck.titleNotTruncated ||
+        !compactArtifactSideChatCheck.titleWithinPane ||
+        !compactArtifactSideChatCheck.allButtonsWithinPane ||
+        !compactArtifactSideChatCheck.bodyFitsHorizontally ||
+        !compactArtifactSideChatCheck.hasFullPromptText ||
+        !compactArtifactSideChatCheck.promptFitsInBody
+      ) {
+        throw new Error(
+          `1024px 同时打开 Artifacts 与 Side Chat 布局裁切校验失败: ${JSON.stringify({ compactArtifactSideChatCheck, compactSideChatTelemetry })}`
+        );
+      }
       const compactSideChatScreenshot = await snap(desktopPage, "13d-desktop-compact-1024-sidechat.png");
 
       return {
@@ -2371,6 +2434,7 @@ async function main() {
         sideChatCheck,
         compactCheck,
         compactSideChatCheck,
+        compactArtifactSideChatCheck,
         hoverFeedback: { beforeHoverStyle, afterHoverStyle }
       };
     });
