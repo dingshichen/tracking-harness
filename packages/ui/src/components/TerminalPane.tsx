@@ -3,6 +3,9 @@ import { Eraser, GripHorizontal, X } from "lucide-react";
 import type { ITheme } from "@xterm/xterm";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
+import { clearTerminal } from "../utils/terminal-clear.js";
+
+export { clearTerminal };
 
 type ConnectionStatus = "connecting" | "connected" | "disconnected";
 
@@ -165,6 +168,7 @@ export const TerminalPane: React.FC = () => {
         term = new Terminal({
           fontFamily: "var(--font-mono)",
           fontSize: 12,
+          screenReaderMode: true,
           theme: TERMINAL_THEMES[useHarnessStore.getState().theme]
         });
         termRef.current = term;
@@ -285,7 +289,9 @@ export const TerminalPane: React.FC = () => {
           {
             id: "term-clear",
             label: "清屏",
-            onSelect: () => termRef.current?.clear()
+            onSelect: () => {
+              void clearTerminal(termRef.current);
+            }
           },
           { id: "term-div-1", type: "divider" },
           {
@@ -356,7 +362,9 @@ export const TerminalPane: React.FC = () => {
             title="Clear terminal"
             aria-label="Clear terminal"
             className="rounded p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            onClick={() => termRef.current?.clear()}
+            onClick={() => {
+              void clearTerminal(termRef.current);
+            }}
           >
             <Eraser className="h-3.5 w-3.5" />
           </button>

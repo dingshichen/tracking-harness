@@ -14,6 +14,7 @@ import { PendingInterruptCard } from "../components/ChatThread.js";
 import { CodeBlock, MarkdownContent } from "../components/MarkdownContent.js";
 import { DiffReviewerPane } from "../components/DiffReviewerPane.js";
 import { TerminalPane } from "../components/TerminalPane.js";
+import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { FileTreePane } from "../components/FileTreePane.js";
 import { BuiltInBrowserPane } from "../components/BuiltInBrowserPane.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
@@ -23,10 +24,13 @@ import { buildSplitRows, parseUnifiedDiff } from "../utils/unified-diff.js";
 
 const terminalMocks = vi.hoisted(() => ({
   terminals: [] as Array<{
-    options: { theme?: { background?: string; foreground?: string } };
+    options: { theme?: { background?: string; foreground?: string }; screenReaderMode?: boolean };
     cols: number;
     rows: number;
     clear: ReturnType<typeof vi.fn>;
+    scrollToBottom: ReturnType<typeof vi.fn>;
+    write: ReturnType<typeof vi.fn>;
+    buffer?: unknown;
     resize: (cols: number, rows: number) => void;
     onResizeCallback?: (size: { cols: number; rows: number }) => void;
   }>,
@@ -35,10 +39,14 @@ const terminalMocks = vi.hoisted(() => ({
 
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
-    options: { theme?: { background?: string; foreground?: string } };
+    options: { theme?: { background?: string; foreground?: string }; screenReaderMode?: boolean };
     cols = 80;
     rows = 24;
     clear = vi.fn();
+    scrollToBottom = vi.fn();
+    hasSelection = vi.fn(() => false);
+    getSelection = vi.fn(() => "");
+    buffer?: unknown;
     open = vi.fn();
     loadAddon = vi.fn((addon: { activate: (terminal: unknown) => void }) => addon.activate(this));
     dispose = vi.fn();
@@ -46,7 +54,7 @@ vi.mock("@xterm/xterm", () => ({
     writeln = vi.fn();
     onResizeCallback?: (size: { cols: number; rows: number }) => void;
 
-    constructor(options: { theme?: { background?: string; foreground?: string } }) {
+    constructor(options: { theme?: { background?: string; foreground?: string }; screenReaderMode?: boolean }) {
       this.options = options;
       terminalMocks.terminals.push(this);
     }
@@ -226,6 +234,112 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
       sockets[0]!.onclose?.();
     });
     expect(screen.getByRole("status", { name: "Terminal connection: Disconnected" })).toBeTruthy();
+  });
+
+  it("顶栏清屏按钮与右键清屏菜单均调用 clearTerminal 保留折行提示符前缀", async () => {
+    sockets = [];
+    class MockWebSocket {
+      static OPEN = 1;
+      readyState = 0;
+      send = vi.fn();
+      close = vi.fn();
+      onopen: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      constructor() {
+        sockets.push(this);
+      }
+    }
+    class MockResizeObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    globalThis.requestAnimationFrame = (callback: FrameRequestCallback) => {
+      callback(0);
+      return 1;
+    };
+    globalThis.cancelAnimationFrame = vi.fn();
+    useHarnessStore.setState({
+      activeSessionId: "sess-terminal-clear",
+      client: { getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/sess-terminal-clear" } as never
+    });
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
+
+    render(
+      <ContextMenuProvider>
+        <TerminalPane />
+      </ContextMenuProvider>
+    );
+    await waitFor(() => expect(terminalMocks.terminals).toHaveLength(1));
+
+    const makeRow = (text: string, isWrapped: boolean) => ({
+      isWrapped,
+      length: text.length,
+      getCell: (x: number) => {
+        const ch = text[x] ?? "";
+        return {
+          getWidth: () => (ch ? 1 : 1),
+          getChars: () => ch,
+          getCode: () => (ch ? ch.charCodeAt(0) : 0),
+          getFgColorMode: () => 0,
+          getBgColorMode: () => 0,
+          getFgColor: () => 0,
+          getBgColor: () => 0,
+          isBold: () => 0,
+          isItalic: () => 0,
+          isDim: () => 0,
+          isUnderline: () => 0,
+          isBlink: () => 0,
+          isInverse: () => 0,
+          isInvisible: () => 0,
+          isStrikethrough: () => 0,
+          isOverline: () => 0,
+          isFgRGB: () => false,
+          isBgRGB: () => false,
+          isFgPalette: () => false,
+          isBgPalette: () => false,
+          isFgDefault: () => true,
+          isBgDefault: () => true,
+          isAttributeDefault: () => true
+        };
+      }
+    });
+    const rows = [
+      makeRow("old history line", false),
+      makeRow("PS C:\\Users\\forev\\AppData\\Local\\Temp\\th-autopilot-e2e-", false),
+      makeRow("WCM02B\\workspace> ", true)
+    ];
+    const termMock = terminalMocks.terminals[0]!;
+    termMock.cols = 54;
+    termMock.buffer = {
+      active: {
+        type: "normal",
+        baseY: 0,
+        cursorY: 2,
+        cursorX: 18,
+        length: rows.length,
+        getLine: (y: number) => rows[y],
+        getNullCell: () => rows[0]!.getCell(999)
+      }
+    };
+    termMock.write.mockImplementation((_data: string, cb?: () => void) => cb?.());
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear terminal" }));
+    expect(termMock.clear).toHaveBeenCalledTimes(1);
+    expect(termMock.write).toHaveBeenCalledTimes(1);
+    expect(String(termMock.write.mock.calls[0]![0])).toContain(
+      "PS C:\\Users\\forev\\AppData\\Local\\Temp\\th-autopilot-e2e-WCM02B\\workspace> "
+    );
+
+    fireEvent.contextMenu(screen.getByRole("region", { name: "Terminal" }));
+    const clearMenuItem = await screen.findByRole("menuitem", { name: "清屏" });
+    fireEvent.click(clearMenuItem);
+    expect(termMock.clear).toHaveBeenCalledTimes(2);
+    expect(termMock.write).toHaveBeenCalledTimes(2);
   });
 });
 

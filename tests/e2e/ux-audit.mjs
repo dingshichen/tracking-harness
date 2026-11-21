@@ -1386,6 +1386,9 @@ async function main() {
       const readTerminalTelemetry = () => terminal.evaluate((pane) => {
         const viewport = pane.querySelector(".xterm-viewport");
         const screen = pane.querySelector(".xterm-screen");
+        const lines = Array.from(pane.querySelectorAll('.xterm-accessibility-tree [role="listitem"]'))
+          .map((item) => item.textContent ?? "")
+          .filter((line) => line !== "\u00a0" && line.length > 0);
         return {
           background: getComputedStyle(pane).backgroundColor,
           viewportClientWidth: viewport?.clientWidth ?? 0,
@@ -1394,7 +1397,9 @@ async function main() {
           viewportScrollHeight: viewport?.scrollHeight ?? 0,
           screenWidth: screen?.getBoundingClientRect().width ?? 0,
           viewportWidth: viewport?.getBoundingClientRect().width ?? 0,
-          height: pane.getBoundingClientRect().height
+          height: pane.getBoundingClientRect().height,
+          lines,
+          text: lines.join("")
         };
       });
       const terminalLight = await readTerminalTelemetry();
@@ -1416,6 +1421,21 @@ async function main() {
       if (terminalDark.background !== "rgb(22, 21, 19)") {
         throw new Error(`深色终端背景未实时切换: ${JSON.stringify(terminalDark)}`);
       }
+      await page.waitForFunction(
+        () => {
+          const pane = document.querySelector('section[aria-label="Terminal"]');
+          if (!pane) return false;
+          const items = Array.from(pane.querySelectorAll('.xterm-accessibility-tree [role="listitem"]'));
+          const text = items
+            .map((el) => el.textContent ?? "")
+            .filter((line) => line !== "\u00a0")
+            .join("");
+          return /PS\s+[A-Za-z]:\\.*>|[$#>]\s*$/.test(text);
+        },
+        undefined,
+        { timeout: 5_000 }
+      );
+      const terminalBeforeClear = await readTerminalTelemetry();
       const darkScreenshot = await snap(page, "08b-terminal-dark-resized.png");
       await terminal.locator('button[aria-label="Clear terminal"]').click();
       const separator = terminal.locator('[role="separator"][aria-label="Resize terminal"]');
@@ -1430,6 +1450,18 @@ async function main() {
       const terminalDragged = await readTerminalTelemetry();
       if (terminalDragged.height < terminalDark.height + 40) {
         throw new Error(`终端拖拽或键盘调高未生效: ${JSON.stringify({ terminalDark, terminalDragged })}`);
+      }
+      const expectedPrompt = terminalBeforeClear.text.trimEnd();
+      if (!expectedPrompt || terminalDragged.text.trimEnd() !== expectedPrompt) {
+        throw new Error(
+          `终端清屏后提示符前缀或完整性丢失: ${JSON.stringify({
+            before: terminalBeforeClear.lines,
+            after: terminalDragged.lines
+          })}`
+        );
+      }
+      if (process.platform === "win32" && !terminalDragged.lines[0]?.startsWith("PS ")) {
+        throw new Error(`终端清屏后首行缺少 PS 盘符前缀: ${JSON.stringify(terminalDragged.lines)}`);
       }
       await page.locator('button[title="Switch to light theme"]').click();
       await page.waitForTimeout(200);
