@@ -535,12 +535,22 @@ export const RoutinesModal: React.FC = () => {
   const [prompt, setPrompt] = useState("");
   const [cron, setCron] = useState("0 9 * * *");
   const [cronError, setCronError] = useState<string | null>(null);
-  const [webhookEnabled, setWebhookEnabled] = useState(true);
+  const [webhookEnabled, setWebhookEnabled] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // 组件常驻挂载，弹窗关闭后重置 Webhook 开关与表单提示，避免再次打开时沿用上次勾选
+  useEffect(() => {
+    if (!routinesModalOpen) {
+      setWebhookEnabled(false);
+      setCronError(null);
+      setFeedback(null);
+    }
+  }, [routinesModalOpen]);
 
   if (!routinesModalOpen) return null;
 
   const handleClose = () => {
+    setWebhookEnabled(false);
     setCronError(null);
     setFeedback(null);
     setModalOpen("routines", false);
@@ -572,6 +582,7 @@ export const RoutinesModal: React.FC = () => {
       });
       setName("");
       setPrompt("");
+      setWebhookEnabled(false);
       setCronError(null);
       setFeedback({ ok: true, text: "Routine added." });
     } catch (err) {
@@ -654,8 +665,8 @@ export const RoutinesModal: React.FC = () => {
               border: "1px solid var(--border-subtle)"
             }}
           />
-          <div className="flex items-center justify-between">
-            <label className="flex items-center gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex cursor-pointer items-center gap-1.5">
               <input
                 type="checkbox"
                 checked={webhookEnabled}
@@ -687,42 +698,70 @@ export const RoutinesModal: React.FC = () => {
         </div>
 
         <div className="space-y-2">
-          {routines.map((r) => (
-            <div
-              key={r.id}
-              className="flex items-center justify-between rounded-xl px-3 py-2.5"
-              style={{ backgroundColor: "var(--bg-sidebar)" }}
-            >
-              <div className="min-w-0">
-                <div className="font-medium">{r.name}</div>
-                <div
-                  className="font-code truncate text-[11px]"
-                  style={{ color: r.lastStatus === "error" ? "var(--diff-del-fg)" : "var(--text-muted)" }}
-                >
-                  cron: {r.scheduleCron ?? "manual"} · status: {r.lastStatus}
+          {routines.map((r) => {
+            const promptSummary = r.prompt.replace(/\s+/g, " ").trim();
+            return (
+              <div
+                key={r.id}
+                data-testid={`routine-item-${r.id}`}
+                className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5"
+                style={{ backgroundColor: "var(--bg-sidebar)" }}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate font-medium">{r.name}</span>
+                    {r.webhookEnabled && (
+                      <span
+                        data-testid="routine-webhook-badge"
+                        className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          color: "var(--accent)"
+                        }}
+                      >
+                        webhook on
+                      </span>
+                    )}
+                  </div>
+                  {promptSummary && (
+                    <div
+                      data-testid="routine-prompt-summary"
+                      title={promptSummary}
+                      className="mt-0.5 truncate text-[11px]"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {promptSummary}
+                    </div>
+                  )}
+                  <div
+                    className="font-code mt-0.5 truncate text-[11px]"
+                    style={{ color: r.lastStatus === "error" ? "var(--diff-del-fg)" : "var(--text-muted)" }}
+                  >
+                    cron: {r.scheduleCron ?? "manual"} · status: {r.lastStatus}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    title="Run now"
+                    onClick={() => void triggerRoutine(r.id)}
+                    className="rounded-lg p-1.5 text-white"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  >
+                    <Play className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Delete"
+                    onClick={() => void deleteRoutine(r.id)}
+                    className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  title="Run now"
-                  onClick={() => void triggerRoutine(r.id)}
-                  className="rounded-lg p-1.5 text-white"
-                  style={{ backgroundColor: "var(--accent)" }}
-                >
-                  <Play className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  title="Delete"
-                  onClick={() => void deleteRoutine(r.id)}
-                  className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </ModalBackdrop>

@@ -1666,13 +1666,79 @@ async function main() {
         await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
       }
 
-      // 打开 Routines 弹窗创建一条例行任务
-      await page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")').click();
-      await page.locator('div[role="dialog"][aria-label="Background Routines & Automations"]').waitFor({ state: "visible" });
-      await page.locator('input[placeholder*="Daily Digest"]').fill("E2E Morning Check");
-      await page.locator('textarea[placeholder*="Autonomous prompt"]').fill("Check repository health");
-      await page.locator('button:has-text("Add Routine")').click();
-      await page.locator('text=E2E Morning Check').waitFor({ state: "visible", timeout: 8_000 });
+      // 打开 Routines 弹窗：校验 Webhook 默认关闭、关闭重开不沿用上次勾选，以及列表触发器标记与提示词摘要（Issue #47）
+      const routinesBtn = page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")');
+      await routinesBtn.click();
+      const dialog = page.locator('div[role="dialog"][aria-label="Background Routines & Automations"]');
+      await dialog.waitFor({ state: "visible" });
+
+      const webhookCheckbox = dialog.getByLabel("Enable Webhook Trigger");
+      if (await webhookCheckbox.isChecked()) {
+        throw new Error("新建 Routine 表单中 Enable Webhook Trigger 应默认不勾选");
+      }
+
+      // 勾选后关闭再重开，默认值必须恢复未勾选
+      await webhookCheckbox.check();
+      if (!(await webhookCheckbox.isChecked())) {
+        throw new Error("Enable Webhook Trigger 勾选后未生效");
+      }
+      await closeAnyModal(page);
+      await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+      await routinesBtn.click();
+      await dialog.waitFor({ state: "visible" });
+      if (await webhookCheckbox.isChecked()) {
+        throw new Error("关闭 Routines 弹窗再打开后，Enable Webhook Trigger 应恢复默认不勾选");
+      }
+
+      // 1) 未勾选 Webhook 创建一条 Routine：列表无 webhook on 标记且有提示词摘要
+      await dialog.locator('input[placeholder*="Daily Digest"]').fill("E2E Morning Check");
+      await dialog.locator('textarea[placeholder*="Autonomous prompt"]').fill("Check repository health");
+      await dialog.locator('button:has-text("Add Routine")').click();
+      const morningRow = dialog.locator('[data-testid^="routine-item-"]', { hasText: "E2E Morning Check" });
+      await morningRow.waitFor({ state: "visible", timeout: 8_000 });
+      if ((await morningRow.locator('[data-testid="routine-webhook-badge"]').count()) > 0) {
+        throw new Error("未开启 Webhook 的 Routine 列表行不应显示 webhook on 标记");
+      }
+      const morningPrompt = (await morningRow.locator('[data-testid="routine-prompt-summary"]').textContent()) || "";
+      if (!morningPrompt.includes("Check repository health")) {
+        throw new Error(`Routine 列表行未显示提示词摘要: ${morningPrompt}`);
+      }
+
+      // 2) 显式勾选 Webhook 再创建一条 Routine：列表显示 webhook on 标记与提示词摘要，且表单重置为未勾选
+      await webhookCheckbox.check();
+      await dialog.locator('input[placeholder*="Daily Digest"]').fill("E2E Webhook Triggered");
+      await dialog.locator('textarea[placeholder*="Autonomous prompt"]').fill("Trigger CI check on external POST");
+      await dialog.locator('button:has-text("Add Routine")').click();
+      const webhookRow = dialog.locator('[data-testid^="routine-item-"]', { hasText: "E2E Webhook Triggered" });
+      await webhookRow.waitFor({ state: "visible", timeout: 8_000 });
+      const badgeText = (await webhookRow.locator('[data-testid="routine-webhook-badge"]').textContent()) || "";
+      if (!badgeText.includes("webhook on")) {
+        throw new Error(`开启 Webhook 的 Routine 列表行应显示 webhook on 标记，实际为: ${badgeText}`);
+      }
+      const webhookPrompt = (await webhookRow.locator('[data-testid="routine-prompt-summary"]').textContent()) || "";
+      if (!webhookPrompt.includes("Trigger CI check on external POST")) {
+        throw new Error(`Webhook Routine 列表行未显示提示词摘要: ${webhookPrompt}`);
+      }
+      if (await webhookCheckbox.isChecked()) {
+        throw new Error("成功添加 Routine 后，Enable Webhook Trigger 应重置为默认不勾选");
+      }
+
+      const routineListRes = await fetch(`${serverUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-routine-list", method: "routine.list", params: {} })
+      });
+      const routineListJson = await routineListRes.json();
+      const routinesSaved = Array.isArray(routineListJson.result) ? routineListJson.result : [];
+      const savedMorning = routinesSaved.find((r) => r.name === "E2E Morning Check");
+      const savedWebhook = routinesSaved.find((r) => r.name === "E2E Webhook Triggered");
+      if (!savedMorning || savedMorning.webhookEnabled !== false) {
+        throw new Error(`未勾选 Webhook 提交后后端 webhookEnabled 应为 false，实际: ${JSON.stringify(savedMorning)}`);
+      }
+      if (!savedWebhook || savedWebhook.webhookEnabled !== true) {
+        throw new Error(`勾选 Webhook 提交后后端 webhookEnabled 应为 true，实际: ${JSON.stringify(savedWebhook)}`);
+      }
+
       const screenshot = await snap(page, "10-web-control-plane-routines.png");
       await closeAnyModal(page);
 
@@ -1711,6 +1777,9 @@ async function main() {
         await page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")').click();
         const dialog = page.locator('div[role="dialog"][aria-label="Background Routines & Automations"]');
         await dialog.waitFor({ state: "visible", timeout: 8_000 });
+        if (await dialog.getByLabel("Enable Webhook Trigger").isChecked()) {
+          throw new Error("非法 Cron 场景打开 Routines 弹窗时，Enable Webhook Trigger 应默认不勾选");
+        }
 
         await dialog.locator('input[placeholder*="Daily Digest"]').fill("Invalid Cron Probe");
         const cronInput = dialog.locator('input[placeholder*="Cron expression"]');

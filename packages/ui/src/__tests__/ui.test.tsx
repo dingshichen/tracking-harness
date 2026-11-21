@@ -1188,6 +1188,133 @@ describe("packages/ui form state sync & feedback", () => {
     );
   });
 
+  it("Routines 新建表单默认不勾选 Webhook，仅在显式勾选后提交 webhookEnabled: true，并在关闭重开后恢复默认关闭", async () => {
+    const realUpsertRoutine = useHarnessStore.getState().upsertRoutine;
+    const upsertRoutine = vi.fn(async () => {});
+    useHarnessStore.setState({ routinesModalOpen: true, routines: [], upsertRoutine });
+
+    try {
+      render(<RoutinesModal />);
+      const getWebhookCheckbox = () =>
+        screen.getByLabelText("Enable Webhook Trigger") as HTMLInputElement;
+
+      expect(getWebhookCheckbox().checked).toBe(false);
+
+      fireEvent.change(screen.getByLabelText("Routine name"), {
+        target: { value: "Daily Summary" }
+      });
+      fireEvent.change(screen.getByLabelText("Routine prompt"), {
+        target: { value: "Summarize commits" }
+      });
+      fireEvent.click(screen.getByText("Add Routine"));
+
+      await waitFor(() => {
+        expect(upsertRoutine).toHaveBeenCalledTimes(1);
+      });
+      expect(upsertRoutine).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Daily Summary",
+          prompt: "Summarize commits",
+          webhookEnabled: false
+        })
+      );
+
+      // 勾选后通过关闭按钮关闭再打开，应重置为未勾选
+      fireEvent.click(getWebhookCheckbox());
+      expect(getWebhookCheckbox().checked).toBe(true);
+      fireEvent.click(screen.getByLabelText("Close modal"));
+      expect(useHarnessStore.getState().routinesModalOpen).toBe(false);
+
+      act(() => {
+        useHarnessStore.getState().setModalOpen("routines", true);
+      });
+      expect(getWebhookCheckbox().checked).toBe(false);
+
+      // 勾选后经 store 直接关闭（如 Esc / 遮罩 / triggerRoutine）再打开，同样应重置为未勾选
+      fireEvent.click(getWebhookCheckbox());
+      expect(getWebhookCheckbox().checked).toBe(true);
+      act(() => {
+        useHarnessStore.getState().setModalOpen("routines", false);
+      });
+      act(() => {
+        useHarnessStore.getState().setModalOpen("routines", true);
+      });
+      expect(getWebhookCheckbox().checked).toBe(false);
+
+      // 显式勾选并提交后，payload 的 webhookEnabled 为 true 且表单复选框恢复默认关闭
+      fireEvent.click(getWebhookCheckbox());
+      expect(getWebhookCheckbox().checked).toBe(true);
+      fireEvent.change(screen.getByLabelText("Routine name"), {
+        target: { value: "Webhook Release Watch" }
+      });
+      fireEvent.change(screen.getByLabelText("Routine prompt"), {
+        target: { value: "Deploy preview on webhook" }
+      });
+      fireEvent.click(screen.getByText("Add Routine"));
+
+      await waitFor(() => {
+        expect(upsertRoutine).toHaveBeenCalledTimes(2);
+      });
+      expect(upsertRoutine).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          name: "Webhook Release Watch",
+          prompt: "Deploy preview on webhook",
+          webhookEnabled: true
+        })
+      );
+      expect(getWebhookCheckbox().checked).toBe(false);
+    } finally {
+      useHarnessStore.setState({ upsertRoutine: realUpsertRoutine });
+    }
+  });
+
+  it("Routines 列表行区分 Webhook 开启状态并展示一行提示词摘要", () => {
+    useHarnessStore.setState({
+      routinesModalOpen: true,
+      routines: [
+        {
+          id: "r-cron-only",
+          name: "Cron Only Job",
+          prompt: "Run nightly lint\nand unit tests",
+          scheduleCron: "0 2 * * *",
+          webhookEnabled: false,
+          enabled: true,
+          workspaceId: "default",
+          lastStatus: "idle"
+        },
+        {
+          id: "r-webhook-on",
+          name: "External Webhook Job",
+          prompt: "Handle external CI dispatch",
+          scheduleCron: "0 9 * * *",
+          webhookEnabled: true,
+          enabled: true,
+          workspaceId: "default",
+          lastStatus: "success"
+        }
+      ]
+    });
+
+    render(<RoutinesModal />);
+
+    const offRow = within(screen.getByTestId("routine-item-r-cron-only"));
+    expect(offRow.getByText("Cron Only Job")).toBeTruthy();
+    expect(offRow.queryByTestId("routine-webhook-badge")).toBeNull();
+    expect(offRow.queryByText("webhook on")).toBeNull();
+    expect(offRow.getByTestId("routine-prompt-summary").textContent).toBe(
+      "Run nightly lint and unit tests"
+    );
+    expect(offRow.getByText("cron: 0 2 * * * · status: idle")).toBeTruthy();
+
+    const onRow = within(screen.getByTestId("routine-item-r-webhook-on"));
+    expect(onRow.getByText("External Webhook Job")).toBeTruthy();
+    expect(onRow.getByTestId("routine-webhook-badge").textContent).toBe("webhook on");
+    expect(onRow.getByTestId("routine-prompt-summary").textContent).toBe(
+      "Handle external CI dispatch"
+    );
+    expect(onRow.getByText("cron: 0 9 * * * · status: success")).toBeTruthy();
+  });
+
   it("Settings 连接失败时在弹窗内展示错误，即使未加载 settings 也可见网关输入", async () => {
     useHarnessStore.setState({
       settingsModalOpen: true,
