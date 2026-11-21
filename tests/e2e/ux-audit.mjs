@@ -438,6 +438,12 @@ async function main() {
       if (!telemetry.faviconHref) {
         throw new Error('Web 首页缺少有效的 <link rel="icon"> favicon 配置');
       }
+      const webWindowControls = await page
+        .locator('[data-testid="desktop-window-controls"], button[aria-label="Minimize"], button[aria-label="Maximize"], button[aria-label="Close"]')
+        .count();
+      if (webWindowControls !== 0) {
+        throw new Error(`Web 模式下不应渲染桌面窗口控制按钮，实际发现 ${webWindowControls} 个`);
+      }
       const screenshot = await snap(page, "01-web-light-1440.png");
       return { screenshot, telemetry, initialSessionCount, starterPromptCount };
     });
@@ -1691,8 +1697,27 @@ async function main() {
 
     await context.close();
 
-    // 11. Desktop 渲染器界面校验（1440x900）
+    // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）
     const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await desktopCtx.addInitScript((daemonUrl) => {
+      window.__desktopControlCalls = { minimize: 0, maximize: 0, close: 0 };
+      window.electronAPI = {
+        platform: "win32",
+        minimizeWindow: async () => {
+          window.__desktopControlCalls.minimize += 1;
+        },
+        toggleMaximizeWindow: async () => {
+          window.__desktopControlCalls.maximize += 1;
+        },
+        closeWindow: async () => {
+          window.__desktopControlCalls.close += 1;
+        },
+        pickFolder: async () => null,
+        pickFiles: async () => [],
+        getDaemonUrl: async () => daemonUrl,
+        openExternalUrl: async () => {}
+      };
+    }, serverUrl);
     const desktopPage = await desktopCtx.newPage();
     attachListeners(desktopPage, "desktop");
 
@@ -1798,6 +1823,219 @@ async function main() {
       }
 
       return { screenshot, telemetry: menuTelemetry };
+    });
+
+    // 13. Desktop 无边框窗口控制按钮常驻、对齐、跨壳拖拽区与双主题悬停反馈校验（Issue #37）
+    await runScenario(scenarios, "13-desktop-frameless-controls", async () => {
+      const assertDesktopControlsState = async (label, expectedHostSelector, siblingSelector) => {
+        const check = await desktopPage.evaluate(({ hostSelector, siblingSel }) => {
+          const host = document.querySelector(hostSelector);
+          const groups = Array.from(document.querySelectorAll('[data-testid="desktop-window-controls"]'));
+          const minBtns = Array.from(document.querySelectorAll('button[aria-label="Minimize"]'));
+          const maxBtns = Array.from(document.querySelectorAll('button[aria-label="Maximize"]'));
+          const closeBtns = Array.from(document.querySelectorAll('button[aria-label="Close"]'));
+          const group = groups[0] ?? null;
+          const hostRect = host?.getBoundingClientRect() ?? null;
+          const groupRect = group?.getBoundingClientRect() ?? null;
+          const closeRect = closeBtns[0]?.getBoundingClientRect() ?? null;
+          const sibling = siblingSel ? document.querySelector(siblingSel) : null;
+          const siblingRect = sibling?.getBoundingClientRect() ?? null;
+
+          const centerHit = (btn) => {
+            if (!btn) return false;
+            const r = btn.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return Boolean(hit && (btn === hit || btn.contains(hit)));
+          };
+
+          const collectCssRules = () => {
+            const texts = [];
+            const walk = (list) => {
+              for (const rule of Array.from(list || [])) {
+                if (rule.cssText) texts.push(rule.cssText);
+                if ("cssRules" in rule && rule.cssRules) walk(rule.cssRules);
+              }
+            };
+            for (const sheet of Array.from(document.styleSheets)) {
+              try {
+                walk(sheet.cssRules);
+              } catch {
+                // 忽略跨域样式表
+              }
+            }
+            return texts;
+          };
+          const cssTexts = collectCssRules();
+          const hasDragRule = cssTexts.some(
+            (txt) => txt.includes("data-tauri-drag-region") && /(-webkit-)?app-region:\s*drag/i.test(txt)
+          );
+          const hasNoDragRule = cssTexts.some(
+            (txt) => txt.includes("data-tauri-drag-region") && txt.includes("button") && /(-webkit-)?app-region:\s*no-drag/i.test(txt)
+          );
+
+          const verticalDeltaPx =
+            hostRect && groupRect
+              ? Math.abs((hostRect.top + hostRect.height / 2) - (groupRect.top + groupRect.height / 2))
+              : 999;
+
+          const overlapWithSibling =
+            siblingRect && groupRect
+              ? !(siblingRect.right <= groupRect.left + 0.5 || groupRect.right <= siblingRect.left + 0.5)
+              : false;
+
+          return {
+            hostFound: Boolean(host),
+            hostHasDragAttr: Boolean(host?.hasAttribute("data-tauri-drag-region")),
+            hostHeightPx: hostRect ? Math.round(hostRect.height) : 0,
+            groupCount: groups.length,
+            insideHost: Boolean(host && group && host.contains(group)),
+            minCount: minBtns.length,
+            maxCount: maxBtns.length,
+            closeCount: closeBtns.length,
+            rightEdgeGapPx: closeRect ? Math.round(window.innerWidth - closeRect.right) : 999,
+            verticalDeltaPx: Math.round(verticalDeltaPx * 10) / 10,
+            overlapWithSibling,
+            minHit: centerHit(minBtns[0]),
+            maxHit: centerHit(maxBtns[0]),
+            closeHit: centerHit(closeBtns[0]),
+            hasDragRule,
+            hasNoDragRule
+          };
+        }, { hostSelector: expectedHostSelector, siblingSel: siblingSelector });
+
+        if (
+          !check.hostFound ||
+          !check.hostHasDragAttr ||
+          check.hostHeightPx < 42 ||
+          check.hostHeightPx > 46 ||
+          check.groupCount !== 1 ||
+          !check.insideHost ||
+          check.minCount !== 1 ||
+          check.maxCount !== 1 ||
+          check.closeCount !== 1 ||
+          check.rightEdgeGapPx > 24 ||
+          check.verticalDeltaPx > 2.5 ||
+          check.overlapWithSibling ||
+          !check.minHit ||
+          !check.maxHit ||
+          !check.closeHit ||
+          !check.hasDragRule ||
+          !check.hasNoDragRule
+        ) {
+          throw new Error(`${label} 无边框窗口控制或拖拽区校验失败: ${JSON.stringify(check)}`);
+        }
+
+        const beforeCalls = await desktopPage.evaluate(() => ({ ...window.__desktopControlCalls }));
+        await desktopPage.locator('button[aria-label="Minimize"]').click();
+        await desktopPage.locator('button[aria-label="Maximize"]').click();
+        await desktopPage.locator('button[aria-label="Close"]').click();
+        const afterCalls = await desktopPage.evaluate(() => ({ ...window.__desktopControlCalls }));
+        if (
+          afterCalls.minimize !== beforeCalls.minimize + 1 ||
+          afterCalls.maximize !== beforeCalls.maximize + 1 ||
+          afterCalls.close !== beforeCalls.close + 1
+        ) {
+          throw new Error(`${label} 窗口控制按钮点击未正确触发回调: ${JSON.stringify({ beforeCalls, afterCalls })}`);
+        }
+        return check;
+      };
+
+      // 先切到浅色主题并展开右侧检查器，验证默认桌面展开态
+      const lightBtn = desktopPage.locator('button[title="Switch to light theme"]');
+      if (await lightBtn.isVisible().catch(() => false)) {
+        await lightBtn.click();
+        await desktopPage.waitForTimeout(200);
+      }
+      if (!(await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
+        await desktopPage.locator('button[title="Expand right inspector"]').click();
+        await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+      }
+      const expandedCheck = await assertDesktopControlsState(
+        "13-expanded-inspector",
+        'aside[aria-label="Right Inspector Sidebar"] > div[data-tauri-drag-region]',
+        'button[title="More options / Settings"]'
+      );
+
+      // 13a. 浅色折叠右侧检查器 -> 控件常驻主工作区顶栏最右侧
+      await desktopPage.locator('button[title="Collapse inspector"]').click();
+      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "hidden", timeout: 3_000 });
+      await desktopPage.waitForTimeout(200);
+      const collapsedCheck = await assertDesktopControlsState(
+        "13a-collapsed-inspector-light",
+        "main > header",
+        'button[title="Expand right inspector"]'
+      );
+      const collapsedTelemetry = await collectDomTelemetry(desktopPage);
+      const collapsedScreenshot = await snap(desktopPage, "13a-desktop-collapsed-inspector-light.png");
+
+      // 13b. 深色打开 Side Chat -> 控件位于 Side Chat 顶栏，且关闭按钮悬停红色高亮
+      await desktopPage.locator('button[title="Switch to dark theme"]').click();
+      await desktopPage.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
+      await desktopPage.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.waitForTimeout(250);
+      const sideChatCheck = await assertDesktopControlsState(
+        "13b-sidechat-dark",
+        'aside[aria-label="Side Chat Drawer"] > header',
+        'button[aria-label="Close side chat"]'
+      );
+      const closeBtn = desktopPage.locator('button[aria-label="Close"]');
+      const beforeHoverStyle = await closeBtn.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return { color: s.color, bg: s.backgroundColor };
+      });
+      await closeBtn.hover();
+      await desktopPage.waitForTimeout(200);
+      const afterHoverStyle = await closeBtn.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return { color: s.color, bg: s.backgroundColor };
+      });
+      if (afterHoverStyle.color === beforeHoverStyle.color || afterHoverStyle.bg === beforeHoverStyle.bg) {
+        throw new Error(`桌面 Close 按钮悬停红色高亮未生效: ${JSON.stringify({ beforeHoverStyle, afterHoverStyle })}`);
+      }
+      const sideChatTelemetry = await collectDomTelemetry(desktopPage);
+      const sideChatScreenshot = await snap(desktopPage, "13b-desktop-sidechat-dark-hover.png");
+
+      // 13c. 1024x768 紧凑屏（浅色，关闭 Side Chat 后）-> 主工作区顶栏仍常驻唯一窗口控件
+      await desktopPage.locator('button[aria-label="Close side chat"]').click();
+      await desktopPage.locator('button[title="Switch to light theme"]').click();
+      await desktopPage.setViewportSize({ width: 1024, height: 768 });
+      await desktopPage.waitForTimeout(350);
+      const compactCheck = await assertDesktopControlsState(
+        "13c-compact-1024",
+        "main > header",
+        'button[title="Expand right inspector"]'
+      );
+      const compactTelemetry = await collectDomTelemetry(desktopPage);
+      const compactScreenshot = await snap(desktopPage, "13c-desktop-compact-1024.png");
+
+      // 13d. 1024x768 紧凑屏打开 Side Chat -> Side Chat 顶栏唯一承接窗口控件
+      await desktopPage.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
+      await desktopPage.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.waitForTimeout(250);
+      const compactSideChatCheck = await assertDesktopControlsState(
+        "13d-compact-1024-sidechat",
+        'aside[aria-label="Side Chat Drawer"] > header',
+        'button[aria-label="Close side chat"]'
+      );
+      const compactSideChatTelemetry = await collectDomTelemetry(desktopPage);
+      const compactSideChatScreenshot = await snap(desktopPage, "13d-desktop-compact-1024-sidechat.png");
+
+      return {
+        screenshot: sideChatScreenshot,
+        collapsedScreenshot,
+        compactScreenshot,
+        compactSideChatScreenshot,
+        telemetry: compactTelemetry,
+        sideChatTelemetry,
+        collapsedTelemetry,
+        compactSideChatTelemetry,
+        expandedCheck,
+        collapsedCheck,
+        sideChatCheck,
+        compactCheck,
+        compactSideChatCheck,
+        hoverFeedback: { beforeHoverStyle, afterHoverStyle }
+      };
     });
 
     await desktopCtx.close();

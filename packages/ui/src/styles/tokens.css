@@ -108,3 +108,21 @@ select option {
   background-color: var(--bg-elevated);
   color: var(--text-primary);
 }
+
+/* 无边框桌面窗口（Tauri / Electron）顶部拖拽区与内部交互控件豁免 */
+[data-tauri-drag-region] {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+[data-tauri-drag-region] button,
+[data-tauri-drag-region] input,
+[data-tauri-drag-region] select,
+[data-tauri-drag-region] textarea,
+[data-tauri-drag-region] a,
+[data-tauri-drag-region] [role="button"],
+[data-tauri-drag-region] [role="tab"],
+[data-tauri-drag-region] [data-no-drag] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
