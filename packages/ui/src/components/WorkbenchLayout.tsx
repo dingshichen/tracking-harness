@@ -220,18 +220,6 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
         </>
       )}
-      {compactWorkspace && !leftSidebarOpen && (
-        <button
-          type="button"
-          title="Expand left sidebar"
-          aria-label="Expand left sidebar"
-          onClick={toggleLeftSidebar}
-          className="absolute left-3 top-3 z-30 rounded-lg p-2"
-          style={{ backgroundColor: "var(--bg-elevated)", boxShadow: "var(--shadow-popover)" }}
-        >
-          <PanelLeftOpen className="h-4 w-4" />
-        </button>
-      )}
 
       {/* Central Dynamic Main Workspace */}
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -246,6 +234,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <button
                 type="button"
                 title="Expand left sidebar"
+                aria-label="Expand left sidebar"
                 onClick={toggleLeftSidebar}
                 className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
               >
@@ -306,6 +295,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <button
                 type="button"
                 title="Expand right inspector"
+                aria-label="Expand right inspector"
                 onClick={toggleRightInspector}
                 className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
               >

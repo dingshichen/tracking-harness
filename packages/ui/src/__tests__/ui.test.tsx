@@ -3836,4 +3836,93 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
     fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
     expect(screen.queryByTestId("desktop-window-controls")).toBeNull();
   });
+
+  it("1024px 紧凑屏与常规屏折叠侧边栏时仅在顶栏渲染唯一的 Expand left sidebar 按钮且补齐无障碍标签", async () => {
+    let resizeLayout: (() => void) | undefined;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const originalWidth = window.innerWidth;
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) {
+        resizeLayout = callback;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        sessions: [],
+        settings: null
+      });
+      render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge({ isDesktop: false, platform: "web" })} />);
+
+      // 1. 常规宽屏手动折叠左、右栏：顶栏内各自仅有 1 个带 aria-label 与 title 的展开按钮
+      fireEvent.click(screen.getByTitle("Collapse sidebar"));
+      fireEvent.click(screen.getByTitle("Collapse inspector"));
+      const mainHeader = document.querySelector("main > header") as HTMLElement;
+      expect(mainHeader).toBeTruthy();
+
+      const wideLeftButtons = screen.getAllByRole("button", { name: "Expand left sidebar" });
+      const wideRightButtons = screen.getAllByRole("button", { name: "Expand right inspector" });
+      expect(wideLeftButtons).toHaveLength(1);
+      expect(wideRightButtons).toHaveLength(1);
+      expect(mainHeader.contains(wideLeftButtons[0]!)).toBe(true);
+      expect(mainHeader.contains(wideRightButtons[0]!)).toBe(true);
+      expect(wideLeftButtons[0]!.getAttribute("title")).toBe("Expand left sidebar");
+      expect(wideLeftButtons[0]!.getAttribute("aria-label")).toBe("Expand left sidebar");
+      expect(wideRightButtons[0]!.getAttribute("title")).toBe("Expand right inspector");
+      expect(wideRightButtons[0]!.getAttribute("aria-label")).toBe("Expand right inspector");
+
+      // 重新展开后切到 1024px 紧凑屏触发自动收起
+      fireEvent.click(wideLeftButtons[0]!);
+      fireEvent.click(wideRightButtons[0]!);
+      expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
+      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+
+      act(() => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+        resizeLayout?.();
+      });
+      await waitFor(() => {
+        expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
+        expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+      });
+
+      // 2. 1024px 紧凑屏折叠态：有且仅有 1 个 Expand left sidebar 与 1 个 Expand right inspector，且均位于顶栏内
+      const compactLeftButtons = screen.getAllByRole("button", { name: "Expand left sidebar" });
+      const compactRightButtons = screen.getAllByRole("button", { name: "Expand right inspector" });
+      expect(compactLeftButtons).toHaveLength(1);
+      expect(compactRightButtons).toHaveLength(1);
+      expect(mainHeader.contains(compactLeftButtons[0]!)).toBe(true);
+      expect(mainHeader.contains(compactRightButtons[0]!)).toBe(true);
+      expect(compactLeftButtons[0]!.getAttribute("title")).toBe("Expand left sidebar");
+      expect(compactLeftButtons[0]!.getAttribute("aria-label")).toBe("Expand left sidebar");
+      expect(compactRightButtons[0]!.getAttribute("title")).toBe("Expand right inspector");
+      expect(compactRightButtons[0]!.getAttribute("aria-label")).toBe("Expand right inspector");
+
+      // 3. 点击唯一按钮滑出覆盖式抽屉，并可通过遮罩或折叠按钮收起
+      fireEvent.click(compactLeftButtons[0]!);
+      expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
+      const backdrop = screen.getByRole("button", { name: "Close compact navigation" });
+      expect(screen.queryAllByRole("button", { name: "Expand left sidebar" })).toHaveLength(0);
+
+      fireEvent.click(backdrop);
+      expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
+      expect(screen.getAllByRole("button", { name: "Expand left sidebar" })).toHaveLength(1);
+
+      fireEvent.click(screen.getByRole("button", { name: "Expand left sidebar" }));
+      expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
+      fireEvent.click(screen.getByTitle("Collapse sidebar"));
+      expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
+      expect(screen.getAllByRole("button", { name: "Expand left sidebar" })).toHaveLength(1);
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
+  });
 });

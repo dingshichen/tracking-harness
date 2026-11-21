@@ -1470,6 +1470,66 @@ async function main() {
       await page.setViewportSize({ width: 1024, height: 768 });
       await page.waitForTimeout(400);
 
+      // Issue #39：1024px 紧凑屏折叠态下，顶栏内只能有唯一 1 个 Expand left sidebar（及对称的 Expand right inspector）
+      const expandLeftBtn = page.getByRole("button", { name: "Expand left sidebar", exact: true });
+      const expandRightBtn = page.getByRole("button", { name: "Expand right inspector", exact: true });
+      const expandLeftCount = await expandLeftBtn.count();
+      const expandRightCount = await expandRightBtn.count();
+      if (expandLeftCount !== 1) {
+        throw new Error(`1024px 紧凑屏 Expand left sidebar 按钮数量应为 1，实际为 ${expandLeftCount}`);
+      }
+      if (expandRightCount !== 1) {
+        throw new Error(`1024px 紧凑屏 Expand right inspector 按钮数量应为 1，实际为 ${expandRightCount}`);
+      }
+
+      const [headerBox, leftToggleBox, rightToggleBox] = await Promise.all([
+        page.locator("main > header").boundingBox(),
+        expandLeftBtn.boundingBox(),
+        expandRightBtn.boundingBox()
+      ]);
+      if (!headerBox || !leftToggleBox || !rightToggleBox) {
+        throw new Error(`紧凑屏顶栏或展开按钮边界不可见: ${JSON.stringify({ headerBox, leftToggleBox, rightToggleBox })}`);
+      }
+      const leftInsideHeaderY =
+        leftToggleBox.y >= headerBox.y - 0.5 &&
+        leftToggleBox.y + leftToggleBox.height <= headerBox.y + headerBox.height + 0.5;
+      const rightInsideHeaderY =
+        rightToggleBox.y >= headerBox.y - 0.5 &&
+        rightToggleBox.y + rightToggleBox.height <= headerBox.y + headerBox.height + 0.5;
+      const leftCenterY = leftToggleBox.y + leftToggleBox.height / 2;
+      const rightCenterY = rightToggleBox.y + rightToggleBox.height / 2;
+      if (!leftInsideHeaderY || !rightInsideHeaderY || Math.abs(leftCenterY - rightCenterY) > 1.5) {
+        throw new Error(
+          `紧凑屏左右展开按钮未完全对齐在顶栏内: ${JSON.stringify({ headerBox, leftToggleBox, rightToggleBox })}`
+        );
+      }
+
+      const [leftTitle, leftAria, rightTitle, rightAria] = await Promise.all([
+        expandLeftBtn.getAttribute("title"),
+        expandLeftBtn.getAttribute("aria-label"),
+        expandRightBtn.getAttribute("title"),
+        expandRightBtn.getAttribute("aria-label")
+      ]);
+      if (
+        leftTitle !== "Expand left sidebar" ||
+        leftAria !== "Expand left sidebar" ||
+        rightTitle !== "Expand right inspector" ||
+        rightAria !== "Expand right inspector"
+      ) {
+        throw new Error(
+          `顶栏展开按钮缺少完整 title/aria-label: ${JSON.stringify({ leftTitle, leftAria, rightTitle, rightAria })}`
+        );
+      }
+
+      // 验证点击唯一按钮可滑出覆盖式导航抽屉，点击遮罩可正常收起
+      await expandLeftBtn.click();
+      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('button[aria-label="Close compact navigation"]').click();
+      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "hidden", timeout: 5_000 });
+      if ((await expandLeftBtn.count()) !== 1) {
+        throw new Error("紧凑屏抽屉收起后 Expand left sidebar 数量应恢复为 1");
+      }
+
       // Issue #21：Verbose 密度下 write_file 工具参数长行在 1024 宽必须保留可见横滑并可滚到行尾。
       // 场景 08 已按 Ctrl+O 从 normal 切到 verbose；这里读取密度按钮文本确认，避免隐式依赖。
       const densityBtn = page.locator('button[title="Cycle View Density (Ctrl+O)"]');
@@ -1503,7 +1563,13 @@ async function main() {
 
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "09-compact-1024.png");
-      return { screenshot, verboseScrolledScreenshot, telemetry, verboseLongLineChecks };
+      return {
+        screenshot,
+        verboseScrolledScreenshot,
+        telemetry,
+        verboseLongLineChecks,
+        compactToggleCheck: { expandLeftCount, expandRightCount, headerBox, leftToggleBox, rightToggleBox }
+      };
     });
 
     // 10. 刷新事件回放验证 + Control Plane 网关与 Routines 弹窗
@@ -1513,7 +1579,7 @@ async function main() {
       await page.locator('main').waitFor({ state: "visible", timeout: 10_000 });
       await page.waitForTimeout(600);
       if (!await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false)) {
-        await page.getByRole("button", { name: "Expand left sidebar", exact: true }).first().click();
+        await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
       }
 
       // 打开 Routines 弹窗创建一条例行任务
@@ -1681,7 +1747,7 @@ async function main() {
 
       try {
         if (!(await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-          await page.getByRole("button", { name: "Expand left sidebar", exact: true }).first().click();
+          await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
         }
         if (!(await page.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
           await page.locator('button[title="Expand right inspector"]').click();
@@ -2112,6 +2178,12 @@ async function main() {
       await desktopPage.locator('button[title="Switch to light theme"]').click();
       await desktopPage.setViewportSize({ width: 1024, height: 768 });
       await desktopPage.waitForTimeout(350);
+      const desktopExpandLeftCount = await desktopPage
+        .getByRole("button", { name: "Expand left sidebar", exact: true })
+        .count();
+      if (desktopExpandLeftCount !== 1) {
+        throw new Error(`Desktop 1024px 紧凑屏 Expand left sidebar 按钮数量应为 1，实际为 ${desktopExpandLeftCount}`);
+      }
       const compactCheck = await assertDesktopControlsState(
         "13c-compact-1024",
         "main > header",
