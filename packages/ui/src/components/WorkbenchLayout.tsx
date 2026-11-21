@@ -16,6 +16,7 @@ import {
   useContextMenu
 } from "./ContextMenu.js";
 import { DiffReviewerPane } from "./DiffReviewerPane.js";
+import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { FileTreePane } from "./FileTreePane.js";
 import { LeftSidebar } from "./LeftSidebar.js";
 import {
@@ -237,7 +238,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         {/* Minimal Frameless Header Bar */}
         <header
           data-tauri-drag-region
-          className="flex h-11 shrink-0 items-center justify-between px-3 text-xs"
+          className="flex h-11 shrink-0 items-center justify-between px-3 text-xs select-none"
           style={{ borderBottom: "1px solid var(--border-subtle)" }}
         >
           <div className="flex items-center gap-2">
@@ -275,7 +276,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               title="Cycle View Density (Ctrl+O)"
@@ -311,6 +312,17 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 <PanelRightOpen className="h-4 w-4" />
               </button>
             )}
+
+            {!sideChatOpen && !rightInspectorOpen && platformBridge.isDesktop && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="mx-0.5 h-3.5 w-px"
+                  style={{ backgroundColor: "var(--border-subtle)" }}
+                />
+                <DesktopWindowControls platformBridge={platformBridge} />
+              </>
+            )}
           </div>
         </header>
 
@@ -340,7 +352,11 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         </div>
       </main>
 
-      {sideChatOpen ? <SideChatDrawer /> : <RightInspector platformBridge={platformBridge} />}
+      {sideChatOpen ? (
+        <SideChatDrawer platformBridge={platformBridge} />
+      ) : (
+        <RightInspector platformBridge={platformBridge} />
+      )}
 
       {/* Modals */}
       <SearchModal />

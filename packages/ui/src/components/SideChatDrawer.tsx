@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from "react";
 import { ArrowUp, MessageSquareDashed, X } from "lucide-react";
+import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import {
   buildEditableContextMenuItems,
   copyTextToClipboard,
   useOptionalContextMenu
 } from "./ContextMenu.js";
+import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 
-export const SideChatDrawer: React.FC = () => {
+export const SideChatDrawer: React.FC<{ platformBridge?: IPlatformBridge }> = ({
+  platformBridge
+}) => {
   const {
     sideChatOpen,
     sideChatMessages,
@@ -56,22 +60,35 @@ export const SideChatDrawer: React.FC = () => {
       }}
     >
       <header
-        className="flex items-center justify-between px-3.5 py-2.5"
+        data-tauri-drag-region
+        className="flex h-11 shrink-0 items-center justify-between gap-2 px-3 select-none"
         style={{ borderBottom: "1px solid var(--border-subtle)" }}
       >
-        <div className="flex items-center gap-2 text-xs font-semibold">
-          <MessageSquareDashed className="h-4 w-4" style={{ color: "var(--accent)" }} />
-          <span>Side Chat (Isolated · Ctrl+;)</span>
+        <div className="flex min-w-0 items-center gap-2 text-xs font-semibold">
+          <MessageSquareDashed className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+          <span className="truncate">Side Chat (Isolated · Ctrl+;)</span>
         </div>
-        <button
-          type="button"
-          title="Close side chat"
-          aria-label="Close side chat"
-          onClick={() => setModalOpen("sideChat", false)}
-          className="rounded p-1 hover:bg-[var(--bg-hover)]"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            title="Close side chat"
+            aria-label="Close side chat"
+            onClick={() => setModalOpen("sideChat", false)}
+            className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+          {platformBridge?.isDesktop && (
+            <>
+              <span
+                aria-hidden="true"
+                className="mx-0.5 h-3.5 w-px"
+                style={{ backgroundColor: "var(--border-subtle)" }}
+              />
+              <DesktopWindowControls platformBridge={platformBridge} />
+            </>
+          )}
+        </div>
       </header>
 
       <div className="px-3.5 py-1.5 text-[11px]" style={{ color: "var(--text-muted)", backgroundColor: "var(--bg-sidebar)" }}>

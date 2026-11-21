@@ -3,12 +3,9 @@ import {
   ChevronRight,
   Folder,
   Globe,
-  Maximize2,
-  Minus,
   MoreHorizontal,
   PanelRightClose,
-  Terminal,
-  X
+  Terminal
 } from "lucide-react";
 import type { ContextAssetItem } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
@@ -19,6 +16,7 @@ import {
   formatContextPercent
 } from "../utils/context-metrics.js";
 import { useOptionalContextMenu } from "./ContextMenu.js";
+import { DesktopWindowControls } from "./DesktopWindowControls.js";
 
 interface CollapsibleAssetListProps {
   id: string;
@@ -179,7 +177,7 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
       {/* 1. Top Panel Quick-Toggles & OS Window Controls */}
       <div
         data-tauri-drag-region
-        className="flex h-11 items-center justify-between px-2.5 pt-1"
+        className="flex h-11 shrink-0 items-center justify-between px-2.5"
       >
         <button
           type="button"
@@ -254,35 +252,7 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
         {/* Native frameless window controls for Tauri / Electron */}
         {platformBridge.isDesktop ? (
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              aria-label="Minimize"
-              onClick={() => void platformBridge.minimizeWindow?.()}
-              className="rounded p-1 transition hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              <Minus className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label="Maximize"
-              onClick={() => void platformBridge.toggleMaximizeWindow?.()}
-              className="rounded p-1 transition hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              <Maximize2 className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              aria-label="Close"
-              onClick={() => void platformBridge.closeWindow?.()}
-              className="rounded p-1 transition hover:bg-red-500/20 hover:text-red-500"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
+          <DesktopWindowControls platformBridge={platformBridge} />
         ) : (
           <div className="w-4" />
         )}
