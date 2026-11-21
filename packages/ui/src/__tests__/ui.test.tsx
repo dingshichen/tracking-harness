@@ -2816,6 +2816,99 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     );
   });
 
+  it("Diff 批注列表超长正文自动换行展示全文、带完整 title 提示且保留路径/行号/side 与精确删除 (#49)", () => {
+    const longComment =
+      "Please preserve backward compatibility for callers using legacy options and verify https://example.com/very/long/unbroken/endpoint/segment_without_spaces before submitting END_OF_LONG_REVIEW_COMMENT";
+    const secondComment = "Keep original validation guard for empty input payloads";
+
+    useHarnessStore.setState({
+      diffs: [
+        {
+          diffId: "diff-49-a",
+          filePath: "/packages/ui/src/components/DiffReviewerPane.tsx",
+          additions: 1,
+          deletions: 1,
+          patch: [
+            "--- /packages/ui/src/components/DiffReviewerPane.tsx\tbefore",
+            "+++ /packages/ui/src/components/DiffReviewerPane.tsx\tafter",
+            "@@ -10,1 +10,1 @@",
+            "-const oldMode = true;",
+            "+const newMode = true;",
+            ""
+          ].join("\n"),
+          timestamp: new Date().toISOString()
+        }
+      ],
+      activeDiffId: "diff-49-a",
+      inlineComments: [
+        {
+          id: "c-49-long",
+          filePath: "/packages/ui/src/components/DiffReviewerPane.tsx",
+          line: 10,
+          side: "after",
+          comment: longComment
+        },
+        {
+          id: "c-49-before",
+          filePath: "/packages/ui/src/components/DiffReviewerPane.tsx",
+          line: 10,
+          side: "before",
+          comment: secondComment
+        }
+      ]
+    });
+
+    render(<DiffReviewerPane />);
+    const pane = screen.getByLabelText("Diff Reviewer");
+    const list = pane.querySelector("[data-inline-comment-list]") as HTMLElement;
+    expect(list).toBeTruthy();
+    expect(list.classList).toContain("overflow-y-auto");
+
+    const items = Array.from(list.querySelectorAll("[data-inline-comment-item]")) as HTMLElement[];
+    expect(items).toHaveLength(2);
+
+    const firstItem = items[0]!;
+    const firstText = firstItem.querySelector("span[data-inline-comment-text]") as HTMLElement;
+    expect(firstText).toBeTruthy();
+    expect(firstText.textContent).toBe(longComment);
+    expect(firstText.textContent).toContain("END_OF_LONG_REVIEW_COMMENT");
+    expect(firstText.getAttribute("title")).toBe(longComment);
+    expect(firstText.classList).toContain("whitespace-pre-wrap");
+    expect(firstText.classList).toContain("break-words");
+    expect(firstText.classList).not.toContain("truncate");
+    expect(firstText.classList).not.toContain("whitespace-nowrap");
+    expect(firstText.style.overflowWrap).toBe("anywhere");
+    expect(firstText.parentElement?.classList.contains("truncate")).toBe(false);
+
+    expect(firstItem.textContent).toContain(
+      "/packages/ui/src/components/DiffReviewerPane.tsx:10"
+    );
+    expect(firstItem.textContent).toContain("(after)");
+
+    const secondItem = items[1]!;
+    const secondText = secondItem.querySelector("span[data-inline-comment-text]") as HTMLElement;
+    expect(secondText.textContent).toBe(secondComment);
+    expect(secondText.getAttribute("title")).toBe(secondComment);
+    expect(secondItem.textContent).toContain("(before)");
+
+    fireEvent.click(
+      within(list).getByRole("button", {
+        name: "Delete inline comment on /packages/ui/src/components/DiffReviewerPane.tsx:10 (after)"
+      })
+    );
+    expect(useHarnessStore.getState().inlineComments).toEqual([
+      expect.objectContaining({
+        id: "c-49-before",
+        comment: secondComment
+      })
+    ]);
+    expect(
+      list.querySelectorAll("[data-inline-comment-item]")
+    ).toHaveLength(1);
+    expect(list.textContent).toContain(secondComment);
+    expect(list.textContent).not.toContain("END_OF_LONG_REVIEW_COMMENT");
+  });
+
   it("收到 diff.recorded / 文件工具完成事件与展开 FileTreePane 时自动刷新 workspaceTree", async () => {
     let serverTree = [
       { name: "README.md", path: "/README.md", kind: "file" as const, size: 64 }
