@@ -16,6 +16,7 @@ import { DiffReviewerPane } from "../components/DiffReviewerPane.js";
 import { TerminalPane } from "../components/TerminalPane.js";
 import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { FileTreePane } from "../components/FileTreePane.js";
+import { ArtifactsPane } from "../components/ArtifactsPane.js";
 import { BuiltInBrowserPane } from "../components/BuiltInBrowserPane.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
@@ -3948,7 +3949,10 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     useHarnessStore.setState({
       pendingInterrupt: null,
       openPanels: [],
-      environment: null
+      environment: null,
+      theme: "light",
+      artifacts: [],
+      activeArtifactId: null
     });
   });
 
@@ -3956,7 +3960,8 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     useHarnessStore.setState({
       pendingInterrupt: null,
       openPanels: ["browser"],
-      environment: null
+      environment: null,
+      theme: "light"
     });
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     const { container } = render(<BuiltInBrowserPane platformBridge={bridge} />);
@@ -3966,7 +3971,10 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
 
     const addressInput = screen.getByLabelText("Browser address") as HTMLInputElement;
     expect(addressInput.type).toBe("url");
-    expect(addressInput.value).toBe("https://example.com");
+    expect(addressInput.value).toBe("");
+
+    // 默认空态不预先挂载 iframe，避免无条件请求外网
+    expect(screen.queryByTitle("Built-in Browser")).toBeNull();
 
     // 面板内所有按钮必须有可访问名称或文本
     const unlabeledButtons = Array.from(container.querySelectorAll("button")).filter((btn) => {
@@ -3977,17 +3985,16 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     });
     expect(unlabeledButtons).toHaveLength(0);
 
+    // 提交同源或合法 HTTP 地址可挂载并更新 iframe src，且 sandbox 仍保持严格隔离
+    fireEvent.change(addressInput, { target: { value: "http://127.0.0.1:15173/preview" } });
+    fireEvent.click(screen.getByRole("button", { name: "Go" }));
     const iframe = screen.getByTitle("Built-in Browser") as HTMLIFrameElement;
     const sandboxTokens = (iframe.getAttribute("sandbox") || "").split(/\s+/).filter(Boolean);
     expect(sandboxTokens).toContain("allow-scripts");
     expect(sandboxTokens).toContain("allow-forms");
     expect(sandboxTokens).not.toContain("allow-same-origin");
-
-    // 提交同源或合法 HTTP 地址可更新 src，且 sandbox 仍保持严格隔离
-    fireEvent.change(addressInput, { target: { value: "http://127.0.0.1:15173/preview" } });
-    fireEvent.click(screen.getByRole("button", { name: "Go" }));
     expect(iframe.getAttribute("src")).toBe("http://127.0.0.1:15173/preview");
-    expect((iframe.getAttribute("sandbox") || "").split(/\s+/)).not.toContain("allow-same-origin");
+    expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
 
     // 提交 javascript: 等不安全伪协议应被拦截，不更新 iframe src
     fireEvent.change(addressInput, { target: { value: "javascript:alert(1)" } });
@@ -3998,6 +4005,121 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     // 点击关闭按钮应关闭 browser 面板
     fireEvent.click(closeBtn);
     expect(useHarnessStore.getState().openPanels).not.toContain("browser");
+  });
+
+  it("空态默认不发起外网请求，支持快捷本地预览、刷新与返回空态，且双主题无 bg-white 硬编码 (#59)", () => {
+    useHarnessStore.setState({
+      pendingInterrupt: null,
+      openPanels: ["browser"],
+      environment: null,
+      theme: "dark"
+    });
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<BuiltInBrowserPane platformBridge={bridge} />);
+
+    // 1. 面板内任何元素都不应硬编码 bg-white，视口容器跟随 --bg-canvas 与 dark colorScheme
+    expect(container.querySelector(".bg-white")).toBeNull();
+    const viewport = screen.getByTestId("browser-viewport-container");
+    expect(viewport.style.backgroundColor).toBe("var(--bg-canvas)");
+    expect(viewport.style.colorScheme).toBe("dark");
+
+    // 2. 空态默认不向 example.com 发起请求，且刷新/返回空态按钮带可访问标签并处于禁用态
+    expect(screen.getByTestId("browser-empty-state")).toBeTruthy();
+    expect(screen.queryByTitle("Built-in Browser")).toBeNull();
+    expect(container.querySelector('iframe[src*="example.com"]')).toBeNull();
+
+    const reloadBtn = screen.getByRole("button", { name: "Reload page" }) as HTMLButtonElement;
+    const clearBtn = screen.getByRole("button", { name: "Return to start page" }) as HTMLButtonElement;
+    expect(reloadBtn.getAttribute("title")).toBe("Reload page");
+    expect(clearBtn.getAttribute("title")).toBe("Return to start page");
+    expect(reloadBtn.disabled).toBe(true);
+    expect(clearBtn.disabled).toBe(true);
+
+    // 3. 点击空态本地预览示例提示加载对应 iframe 并激活刷新与清除控制
+    const presetBtn = container.querySelector(
+      'button[data-browser-preset="http://127.0.0.1:3000"]'
+    ) as HTMLButtonElement;
+    expect(presetBtn).toBeTruthy();
+    fireEvent.click(presetBtn);
+
+    const addressInput = screen.getByLabelText("Browser address") as HTMLInputElement;
+    expect(addressInput.value).toBe("http://127.0.0.1:3000");
+    expect(reloadBtn.disabled).toBe(false);
+    expect(clearBtn.disabled).toBe(false);
+
+    const firstIframe = screen.getByTitle("Built-in Browser") as HTMLIFrameElement;
+    expect(firstIframe.getAttribute("src")).toBe("http://127.0.0.1:3000");
+    expect(firstIframe.className).not.toContain("bg-white");
+    expect(firstIframe.style.backgroundColor).toBe("var(--bg-canvas)");
+    expect(firstIframe.style.colorScheme).toBe("dark");
+
+    // 4. 点击刷新按钮安全重载 iframe（通过 key 变更重新挂载，保持无 allow-same-origin 隔离）
+    fireEvent.click(reloadBtn);
+    const reloadedIframe = screen.getByTitle("Built-in Browser") as HTMLIFrameElement;
+    expect(reloadedIframe).not.toBe(firstIframe);
+    expect(reloadedIframe.getAttribute("src")).toBe("http://127.0.0.1:3000");
+    expect((reloadedIframe.getAttribute("sandbox") || "").split(/\s+/)).not.toContain(
+      "allow-same-origin"
+    );
+
+    // 5. 切回浅色模式后 iframe colorScheme 同步跟随
+    act(() => {
+      useHarnessStore.setState({ theme: "light" });
+    });
+    expect(screen.getByTestId("browser-viewport-container").style.colorScheme).toBe("light");
+    expect((screen.getByTitle("Built-in Browser") as HTMLIFrameElement).style.colorScheme).toBe(
+      "light"
+    );
+
+    // 6. 点击返回空态应卸载 iframe 并清空地址栏
+    fireEvent.click(clearBtn);
+    expect(screen.queryByTitle("Built-in Browser")).toBeNull();
+    expect(screen.getByTestId("browser-empty-state")).toBeTruthy();
+    expect(addressInput.value).toBe("");
+    expect(reloadBtn.disabled).toBe(true);
+    expect(clearBtn.disabled).toBe(true);
+  });
+
+  it("ArtifactsPane HTML 与 SVG 预览 iframe 移除 bg-white 并跟随主题背景与 colorScheme (#59)", () => {
+    useHarnessStore.setState({
+      theme: "dark",
+      artifacts: [
+        {
+          artifactId: "art-html-59",
+          title: "Theme Card",
+          kind: "html",
+          content: "<div>Preview</div>",
+          version: 1,
+          createdAt: new Date().toISOString()
+        },
+        {
+          artifactId: "art-svg-59",
+          title: "Vector Diagram",
+          kind: "svg",
+          content: "<svg viewBox='0 0 10 10'><circle cx='5' cy='5' r='4'/></svg>",
+          version: 1,
+          createdAt: new Date().toISOString()
+        }
+      ],
+      activeArtifactId: "art-html-59"
+    });
+
+    render(<ArtifactsPane />);
+    const previewBody = screen.getByTestId("artifacts-preview-body");
+    const htmlIframe = within(previewBody).getByTitle("Theme Card") as HTMLIFrameElement;
+    expect(htmlIframe.className).not.toContain("bg-white");
+    expect(htmlIframe.style.backgroundColor).toBe("var(--bg-canvas)");
+    expect(htmlIframe.style.colorScheme).toBe("dark");
+    expect(htmlIframe.getAttribute("sandbox")).toBe("allow-scripts");
+
+    act(() => {
+      useHarnessStore.setState({ activeArtifactId: "art-svg-59", theme: "light" });
+    });
+    const svgIframe = within(previewBody).getByTitle("Vector Diagram") as HTMLIFrameElement;
+    expect(svgIframe.className).not.toContain("bg-white");
+    expect(svgIframe.style.backgroundColor).toBe("var(--bg-canvas)");
+    expect(svgIframe.style.colorScheme).toBe("light");
+    expect(svgIframe.getAttribute("sandbox")).toBe("allow-scripts");
   });
 
   it("存在 takeover vncUrl 时保留 noVNC 接管视图与关闭按钮可访问性", () => {
