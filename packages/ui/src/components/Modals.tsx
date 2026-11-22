@@ -9,6 +9,7 @@ import {
   Loader2,
   Pencil,
   Play,
+  Plug,
   Plus,
   RefreshCw,
   Trash2,
@@ -17,6 +18,7 @@ import {
 import {
   validateCronExpression,
   type LlmProviderId,
+  type McpServerConfig,
   type ProviderConfig,
   type ReasoningEffort
 } from "@tracking-harness/protocol";
@@ -799,10 +801,118 @@ const PROVIDER_TYPE_META: Record<
   }
 };
 
+type McpTransport = McpServerConfig["transport"];
+
+const MCP_TRANSPORT_META: Record<
+  McpTransport,
+  { label: string; shortLabel: string; urlPlaceholder?: string }
+> = {
+  stdio: {
+    label: "Stdio (Local Process)",
+    shortLabel: "stdio"
+  },
+  streamable_http: {
+    label: "Streamable HTTP",
+    shortLabel: "HTTP",
+    urlPlaceholder: "https://mcp.example.com/mcp"
+  },
+  sse: {
+    label: "SSE (Server-Sent Events)",
+    shortLabel: "SSE",
+    urlPlaceholder: "https://mcp.example.com/sse"
+  }
+};
+
+/**
+ * 解析命令行空格分隔参数，支持单双引号包裹含空格的片段（保留 Windows 路径反斜杠）。
+ * @author ding.shichen
+ */
+function parseMcpArgs(raw: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  let hasToken = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        out.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (hasToken) {
+    out.push(current);
+  }
+  return out;
+}
+
+function formatMcpArgs(args?: string[]): string {
+  if (!args || args.length === 0) return "";
+  return args
+    .map((arg) => (/[\s"']/.test(arg) ? `"${arg.replace(/"/g, "'")}"` : arg))
+    .join(" ");
+}
+
+function validateMcpHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return "Server URL is required for HTTP/SSE transport.";
+  }
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return "Server URL must start with http:// or https://.";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.hostname) {
+      return "Please enter a valid http(s):// URL.";
+    }
+  } catch {
+    return "Please enter a valid http(s):// URL.";
+  }
+  return null;
+}
+
+function createMcpServerId(name: string, existingIds: Set<string>): string {
+  const base =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 24) || "mcp";
+  let candidate = base;
+  let idx = 2;
+  while (existingIds.has(candidate)) {
+    candidate = `${base}-${idx}`;
+    idx += 1;
+  }
+  return candidate;
+}
+
 export const SettingsModal: React.FC = () => {
   const {
     settingsModalOpen,
+    settingsFocusSection,
     setModalOpen,
+    clearSettingsFocusSection,
     settings,
     setServerUrl,
     setActiveModel,
@@ -813,7 +923,10 @@ export const SettingsModal: React.FC = () => {
     addCustomModel,
     toggleModelEnabled,
     updateModelConfig,
-    deleteModel
+    deleteModel,
+    upsertMcpServer,
+    deleteMcpServer,
+    toggleMcpServer
   } = useHarnessStore();
 
   const [gatewayInput, setGatewayInput] = useState("");
@@ -838,11 +951,97 @@ export const SettingsModal: React.FC = () => {
   const [gatewayBusy, setGatewayBusy] = useState(false);
   const [gatewayFeedback, setGatewayFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const [mcpFormOpen, setMcpFormOpen] = useState(false);
+  const [editingMcpId, setEditingMcpId] = useState<string | null>(null);
+  const [mcpName, setMcpName] = useState("");
+  const [mcpDescription, setMcpDescription] = useState("");
+  const [mcpTransport, setMcpTransport] = useState<McpTransport>("stdio");
+  const [mcpCommand, setMcpCommand] = useState("");
+  const [mcpArgsInput, setMcpArgsInput] = useState("");
+  const [mcpUrl, setMcpUrl] = useState("");
+  const [mcpEnabled, setMcpEnabled] = useState(true);
+  const [mcpFormBusy, setMcpFormBusy] = useState(false);
+  const [mcpFormError, setMcpFormError] = useState<string | null>(null);
+  const [mcpFeedback, setMcpFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const mcpSectionRef = useRef<HTMLElement>(null);
+  const addMcpButtonRef = useRef<HTMLButtonElement>(null);
+  const mcpNameInputRef = useRef<HTMLInputElement>(null);
+  const pendingFocusMcpNameRef = useRef(false);
+
+  const resetMcpForm = () => {
+    setMcpFormOpen(false);
+    setEditingMcpId(null);
+    setMcpName("");
+    setMcpDescription("");
+    setMcpTransport("stdio");
+    setMcpCommand("");
+    setMcpArgsInput("");
+    setMcpUrl("");
+    setMcpEnabled(true);
+    setMcpFormError(null);
+    pendingFocusMcpNameRef.current = false;
+  };
+
+  const openAddMcpForm = () => {
+    setEditingMcpId(null);
+    setMcpName("");
+    setMcpDescription("");
+    setMcpTransport("stdio");
+    setMcpCommand("");
+    setMcpArgsInput("");
+    setMcpUrl("");
+    setMcpEnabled(true);
+    setMcpFormError(null);
+    pendingFocusMcpNameRef.current = true;
+    setMcpFormOpen(true);
+  };
+
+  const openEditMcpForm = (srv: McpServerConfig) => {
+    setEditingMcpId(srv.id);
+    setMcpName(srv.name);
+    setMcpDescription(srv.description ?? "");
+    setMcpTransport(srv.transport);
+    setMcpCommand(srv.command ?? "");
+    setMcpArgsInput(formatMcpArgs(srv.args));
+    setMcpUrl(srv.url ?? "");
+    setMcpEnabled(srv.enabled);
+    setMcpFormError(null);
+    pendingFocusMcpNameRef.current = true;
+    setMcpFormOpen(true);
+  };
+
+  // 组件常驻挂载，弹窗关闭时重置 MCP 表单，从外部入口跳转时自动滚动并聚焦到 MCP 区域
+  useEffect(() => {
+    if (!settingsModalOpen) {
+      resetMcpForm();
+      setMcpFeedback(null);
+      return;
+    }
+    if (settingsFocusSection === "mcp") {
+      clearSettingsFocusSection();
+      mcpSectionRef.current?.scrollIntoView?.({ block: "nearest" });
+      if ((settings?.mcpServers ?? []).length === 0) {
+        openAddMcpForm();
+      } else {
+        addMcpButtonRef.current?.focus();
+      }
+    }
+  }, [settingsModalOpen, settingsFocusSection, settings?.mcpServers?.length, clearSettingsFocusSection]);
+
+  useEffect(() => {
+    if (mcpFormOpen && pendingFocusMcpNameRef.current) {
+      pendingFocusMcpNameRef.current = false;
+      mcpNameInputRef.current?.focus();
+    }
+  }, [mcpFormOpen]);
+
   if (!settingsModalOpen) return null;
 
   // 未连接时 settings 为空，但网关输入区仍需可见，便于用户修正地址
   const providers = settings?.providers ?? [];
   const allModels = settings?.models ?? [];
+  const mcpServers = settings?.mcpServers ?? [];
   const shouldShowForm = formOpen || providers.length === 0;
 
   // init() 内部吞掉连接错误，这里通过 store 的 connected / connectionError 判定结果
@@ -955,6 +1154,88 @@ export const SettingsModal: React.FC = () => {
       setFormError(err instanceof Error ? err.message : String(err));
     } finally {
       setFormBusy(false);
+    }
+  };
+
+  const handleSaveMcpServer = async () => {
+    const trimmedName = mcpName.trim();
+    if (!trimmedName) {
+      setMcpFormError("Connector name is required.");
+      return;
+    }
+
+    if (mcpTransport === "stdio") {
+      if (!mcpCommand.trim()) {
+        setMcpFormError("Command is required for stdio transport.");
+        return;
+      }
+    } else {
+      const urlErr = validateMcpHttpUrl(mcpUrl);
+      if (urlErr) {
+        setMcpFormError(urlErr);
+        return;
+      }
+    }
+
+    setMcpFormBusy(true);
+    setMcpFormError(null);
+    setMcpFeedback(null);
+    try {
+      const existing = editingMcpId
+        ? mcpServers.find((s) => s.id === editingMcpId)
+        : undefined;
+      const existingIds = new Set(mcpServers.map((s) => s.id));
+      const id = existing?.id ?? createMcpServerId(trimmedName, existingIds);
+      const parsedArgs = mcpTransport === "stdio" ? parseMcpArgs(mcpArgsInput) : [];
+      const nextServer: McpServerConfig = {
+        id,
+        name: trimmedName,
+        description: mcpDescription.trim() || undefined,
+        transport: mcpTransport,
+        command: mcpTransport === "stdio" ? mcpCommand.trim() : undefined,
+        args: mcpTransport === "stdio" && parsedArgs.length > 0 ? parsedArgs : undefined,
+        env: mcpTransport === "stdio" ? existing?.env : undefined,
+        url: mcpTransport !== "stdio" ? mcpUrl.trim() : undefined,
+        headers: mcpTransport !== "stdio" ? existing?.headers : undefined,
+        enabled: mcpEnabled,
+        toolCount: existing?.toolCount ?? 0
+      };
+      await upsertMcpServer(nextServer);
+      resetMcpForm();
+      setMcpFeedback({
+        ok: true,
+        text: existing ? `Updated connector "${nextServer.name}".` : `Added connector "${nextServer.name}".`
+      });
+    } catch (err) {
+      setMcpFormError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMcpFormBusy(false);
+    }
+  };
+
+  const handleToggleMcpServer = async (srv: McpServerConfig, enabled: boolean) => {
+    setMcpFeedback(null);
+    try {
+      await toggleMcpServer(srv.id, enabled);
+    } catch (err) {
+      setMcpFeedback({
+        ok: false,
+        text: `Failed to toggle "${srv.name}": ${err instanceof Error ? err.message : String(err)}`
+      });
+    }
+  };
+
+  const handleDeleteMcpServer = async (srv: McpServerConfig) => {
+    setMcpFeedback(null);
+    try {
+      if (editingMcpId === srv.id) resetMcpForm();
+      await deleteMcpServer(srv.id);
+      setMcpFeedback({ ok: true, text: `Removed connector "${srv.name}".` });
+    } catch (err) {
+      setMcpFeedback({
+        ok: false,
+        text: `Failed to remove "${srv.name}": ${err instanceof Error ? err.message : String(err)}`
+      });
     }
   };
 
@@ -1176,6 +1457,12 @@ export const SettingsModal: React.FC = () => {
                     <div className="flex min-w-0 items-center gap-2">
                       <button
                         type="button"
+                        aria-label={
+                          isExpanded
+                            ? `Collapse provider ${prov.name}`
+                            : `Expand provider ${prov.name}`
+                        }
+                        title={isExpanded ? "Collapse provider" : "Expand provider"}
                         onClick={() =>
                           setExpandedProviders((prev) => ({
                             ...prev,
@@ -1483,7 +1770,386 @@ export const SettingsModal: React.FC = () => {
         </section>
         )}
 
-        {/* 2. Remote Gateway / Local Daemon Section */}
+        {/* 2. MCP Connectors Section */}
+        {settings && (
+        <section
+          ref={mcpSectionRef}
+          tabIndex={-1}
+          data-testid="settings-mcp-section"
+          className="space-y-3 pt-4 outline-none"
+          style={{ borderTop: "1px solid var(--border-subtle)" }}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                <Plug className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                <span>MCP Connectors</span>
+              </h3>
+              <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                Connect local stdio commands or remote SSE / Streamable HTTP MCP servers to expose external tools.
+              </p>
+            </div>
+            {!mcpFormOpen && (
+              <button
+                ref={addMcpButtonRef}
+                type="button"
+                onClick={openAddMcpForm}
+                className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Connector</span>
+              </button>
+            )}
+          </div>
+
+          {mcpFormOpen && (
+            <div
+              className="space-y-2.5 rounded-xl p-3.5"
+              style={{
+                backgroundColor: "var(--bg-sidebar)",
+                border: "1px solid var(--border-strong)"
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <div className="font-semibold">
+                  {editingMcpId ? "Edit MCP Connector" : "Add MCP Connector"}
+                </div>
+                <button
+                  type="button"
+                  onClick={resetMcpForm}
+                  className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  Cancel
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label
+                    className="mb-1 block text-[11px]"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    Connector Name
+                  </label>
+                  <input
+                    ref={mcpNameInputRef}
+                    type="text"
+                    aria-label="MCP Connector Name"
+                    placeholder="e.g. Context7 or Filesystem"
+                    value={mcpName}
+                    onChange={(e) => {
+                      setMcpName(e.target.value);
+                      if (mcpFormError) setMcpFormError(null);
+                    }}
+                    className="w-full rounded-lg px-2.5 py-1.5 outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      color: "var(--text-primary)",
+                      border: "1px solid var(--border-subtle)"
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    className="mb-1 block text-[11px]"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    Transport
+                  </label>
+                  <select
+                    aria-label="MCP Transport"
+                    value={mcpTransport}
+                    onChange={(e) => {
+                      setMcpTransport(e.target.value as McpTransport);
+                      if (mcpFormError) setMcpFormError(null);
+                    }}
+                    className="w-full rounded-lg px-2.5 py-1.5 outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      color: "var(--text-primary)",
+                      border: "1px solid var(--border-subtle)"
+                    }}
+                  >
+                    {(Object.keys(MCP_TRANSPORT_META) as McpTransport[]).map((key) => (
+                      <option key={key} value={key}>
+                        {MCP_TRANSPORT_META[key].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  className="mb-1 block text-[11px]"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  Description (optional)
+                </label>
+                <input
+                  type="text"
+                  aria-label="MCP Description"
+                  placeholder="Optional note about what tools this connector provides"
+                  value={mcpDescription}
+                  onChange={(e) => setMcpDescription(e.target.value)}
+                  className="w-full rounded-lg px-2.5 py-1.5 outline-none"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    color: "var(--text-primary)",
+                    border: "1px solid var(--border-subtle)"
+                  }}
+                />
+              </div>
+
+              {mcpTransport === "stdio" ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label
+                      className="mb-1 block text-[11px]"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      Command
+                    </label>
+                    <input
+                      type="text"
+                      aria-label="MCP Command"
+                      placeholder="e.g. npx, uvx, node"
+                      value={mcpCommand}
+                      onChange={(e) => {
+                        setMcpCommand(e.target.value);
+                        if (mcpFormError) setMcpFormError(null);
+                      }}
+                      className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
+                      style={{
+                        backgroundColor: "var(--bg-elevated)",
+                        color: "var(--text-primary)",
+                        border: "1px solid var(--border-subtle)"
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      className="mb-1 block text-[11px]"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      Arguments (optional)
+                    </label>
+                    <input
+                      type="text"
+                      aria-label="MCP Arguments"
+                      placeholder="e.g. -y @upstash/context7-mcp"
+                      value={mcpArgsInput}
+                      onChange={(e) => setMcpArgsInput(e.target.value)}
+                      className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
+                      style={{
+                        backgroundColor: "var(--bg-elevated)",
+                        color: "var(--text-primary)",
+                        border: "1px solid var(--border-subtle)"
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label
+                    className="mb-1 block text-[11px]"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    Server URL
+                  </label>
+                  <input
+                    type="url"
+                    aria-label="MCP Server URL"
+                    placeholder={MCP_TRANSPORT_META[mcpTransport].urlPlaceholder}
+                    value={mcpUrl}
+                    onChange={(e) => {
+                      setMcpUrl(e.target.value);
+                      if (mcpFormError) setMcpFormError(null);
+                    }}
+                    className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      color: "var(--text-primary)",
+                      border: "1px solid var(--border-subtle)"
+                    }}
+                  />
+                </div>
+              )}
+
+              <label className="flex cursor-pointer items-center gap-1.5 text-[11px]">
+                <input
+                  type="checkbox"
+                  aria-label="Enable MCP Connector"
+                  checked={mcpEnabled}
+                  onChange={(e) => setMcpEnabled(e.target.checked)}
+                />
+                <span>Enable connector</span>
+              </label>
+
+              {mcpFormError && (
+                <div
+                  role="alert"
+                  data-testid="mcp-form-error"
+                  className="rounded-lg bg-red-500/10 px-2.5 py-1.5 text-[11px]"
+                  style={{ color: "var(--diff-del-fg)" }}
+                >
+                  {mcpFormError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={resetMcpForm}
+                  className="rounded-lg px-3 py-1.5 font-medium hover:bg-[var(--bg-hover)]"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    border: "1px solid var(--border-subtle)"
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={mcpFormBusy}
+                  onClick={() => void handleSaveMcpServer()}
+                  className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-white disabled:opacity-50"
+                  style={{ backgroundColor: "var(--accent)" }}
+                >
+                  {mcpFormBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{editingMcpId ? "Update Connector" : "Save Connector"}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {mcpFeedback && (
+            <div
+              role="status"
+              className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+                mcpFeedback.ok ? "" : "bg-red-500/10"
+              }`}
+              style={
+                mcpFeedback.ok
+                  ? { backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }
+                  : { color: "var(--diff-del-fg)" }
+              }
+            >
+              {mcpFeedback.text}
+            </div>
+          )}
+
+          {mcpServers.length === 0 ? (
+            !mcpFormOpen && (
+              <div
+                className="rounded-xl px-3.5 py-3 text-[11px]"
+                style={{
+                  backgroundColor: "var(--bg-sidebar)",
+                  border: "1px dashed var(--border-strong)",
+                  color: "var(--text-muted)"
+                }}
+              >
+                No MCP connectors configured yet. Click &quot;Add Connector&quot; to connect local stdio or remote HTTP/SSE servers.
+              </div>
+            )
+          ) : (
+            <div className="space-y-2">
+              {mcpServers.map((srv) => {
+                const detailLine =
+                  srv.transport === "stdio"
+                    ? [srv.command, formatMcpArgs(srv.args)].filter(Boolean).join(" ")
+                    : (srv.url ?? "");
+                return (
+                  <div
+                    key={srv.id}
+                    data-testid={`mcp-item-${srv.id}`}
+                    className="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5"
+                    style={{
+                      backgroundColor: "var(--bg-sidebar)",
+                      border: "1px solid var(--border-subtle)"
+                    }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="checkbox"
+                          aria-label={`Enable connector ${srv.name}`}
+                          checked={srv.enabled}
+                          onChange={(e) => void handleToggleMcpServer(srv, e.target.checked)}
+                        />
+                        <span className="truncate font-semibold">{srv.name}</span>
+                        <span
+                          className="font-code rounded px-1.5 py-0.5 text-[10px]"
+                          style={{
+                            backgroundColor: "var(--bg-elevated)",
+                            color: "var(--text-secondary)"
+                          }}
+                        >
+                          {MCP_TRANSPORT_META[srv.transport].shortLabel}
+                        </span>
+                        <span
+                          className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                          style={
+                            srv.enabled
+                              ? { backgroundColor: "var(--accent-soft)", color: "var(--accent)" }
+                              : { backgroundColor: "var(--bg-elevated)", color: "var(--text-muted)" }
+                          }
+                        >
+                          {srv.enabled ? "Active" : "Off"}
+                        </span>
+                      </div>
+                      {srv.description && (
+                        <div
+                          className="mt-1 truncate pl-6 text-[11px]"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          {srv.description}
+                        </div>
+                      )}
+                      {detailLine && (
+                        <div
+                          title={detailLine}
+                          className="font-code mt-0.5 truncate pl-6 text-[11px]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {detailLine}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        title="Edit connector"
+                        aria-label={`Edit connector ${srv.name}`}
+                        onClick={() => openEditMcpForm(srv)}
+                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Delete connector"
+                        aria-label={`Delete connector ${srv.name}`}
+                        onClick={() => void handleDeleteMcpServer(srv)}
+                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+        )}
+
+        {/* 3. Remote Gateway / Local Daemon Section */}
         <section
           className="space-y-2 rounded-xl p-3"
           style={{ backgroundColor: "var(--bg-sidebar)" }}

@@ -5,6 +5,8 @@ import {
   Globe,
   MoreHorizontal,
   PanelRightClose,
+  Plus,
+  Settings,
   Terminal
 } from "lucide-react";
 import type { ContextAssetItem } from "@tracking-harness/protocol";
@@ -91,6 +93,7 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
     savePreset,
     toggleMcpServer,
     setModalOpen,
+    openSettings,
     refreshWorkspaceTree,
     showToast
   } = useHarnessStore();
@@ -440,7 +443,19 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
               items={contextSnapshot?.mcpToolsList ?? []}
               expanded={mcpExpanded}
               onToggle={() => setMcpExpanded((v) => !v)}
-              emptyHint={<>No active MCP tools. Enable connectors in Settings or +.</>}
+              emptyHint={
+                <div className="space-y-1">
+                  <div>No active MCP tools. Enable connectors in Settings or +.</div>
+                  <button
+                    type="button"
+                    onClick={() => openSettings("mcp")}
+                    className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80"
+                    style={{ color: "var(--accent)" }}
+                  >
+                    <span>Configure MCP in Settings</span>
+                  </button>
+                </div>
+              }
             />
             <CollapsibleAssetList
               id="context-assets-memory"
@@ -473,12 +488,45 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
         {/* 4. Connectors Section */}
         <section className="pt-3" style={{ borderTop: "1px solid var(--border-subtle)" }}>
-          <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-            Connectors
-          </h3>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+              Connectors
+            </h3>
+            <button
+              type="button"
+              title="Manage MCP Connectors in Settings"
+              aria-label="Manage MCP Connectors in Settings"
+              onClick={() => openSettings("mcp")}
+              className="rounded p-1 transition hover:bg-[var(--bg-hover)]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <Settings className="h-3 w-3" />
+            </button>
+          </div>
           {(settings?.mcpServers ?? []).length === 0 ? (
-            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-              No connectors configured. Add MCP servers in Settings or +.
+            <div
+              className="space-y-2 rounded-xl p-2.5 text-[11px]"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px dashed var(--border-strong)",
+                color: "var(--text-muted)"
+              }}
+            >
+              <div>No connectors configured. Add MCP servers in Settings or +.</div>
+              <button
+                type="button"
+                aria-label="Add MCP connector in Settings"
+                onClick={() => openSettings("mcp")}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
+                style={{
+                  color: "var(--accent)",
+                  border: "1px solid var(--border-subtle)",
+                  backgroundColor: "var(--bg-sidebar)"
+                }}
+              >
+                <Plus className="h-3 w-3" />
+                <span>Add MCP connector</span>
+              </button>
             </div>
           ) : (
             <div className="space-y-1.5">
@@ -486,12 +534,14 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 <button
                   key={srv.id}
                   type="button"
+                  aria-label={`Toggle connector ${srv.name}`}
+                  title={srv.description || srv.name}
                   onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 transition hover:bg-[var(--bg-hover)]"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition hover:bg-[var(--bg-hover)]"
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
                     <span
-                      className="flex h-5 w-5 items-center justify-center rounded-md text-[10px] font-semibold"
+                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold"
                       style={{
                         backgroundColor: srv.enabled ? "var(--accent-soft)" : "var(--bg-hover)",
                         color: srv.enabled ? "var(--accent)" : "var(--text-muted)"
@@ -499,10 +549,12 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     >
                       {srv.name.slice(0, 1).toUpperCase()}
                     </span>
-                    <span style={{ color: "var(--text-primary)" }}>{srv.name}</span>
+                    <span className="truncate" style={{ color: "var(--text-primary)" }}>
+                      {srv.name}
+                    </span>
                   </div>
                   <span
-                    className="text-[10px]"
+                    className="shrink-0 text-[10px]"
                     style={{ color: srv.enabled ? "var(--accent)" : "var(--text-muted)" }}
                   >
                     {srv.enabled ? "Active" : "Off"}
