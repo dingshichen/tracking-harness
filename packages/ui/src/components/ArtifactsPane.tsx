@@ -5,7 +5,7 @@ import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
 
 export const ArtifactsPane: React.FC = () => {
-  const { artifacts, activeArtifactId, openArtifact, insertIntoComposer, showToast } =
+  const { artifacts, activeArtifactId, openArtifact, insertIntoComposer, showToast, theme } =
     useHarnessStore();
   const [tab, setTab] = useState<"preview" | "code">("preview");
   const [copied, setCopied] = useState(false);
@@ -199,7 +199,11 @@ export const ArtifactsPane: React.FC = () => {
             title={active.title}
             sandbox="allow-scripts"
             srcDoc={active.content}
-            className="h-full w-full rounded-lg border-0 bg-white"
+            className="h-full w-full rounded-lg border-0"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              colorScheme: theme
+            }}
           />
         ) : active.kind === "code" || active.kind === "json" ? (
           <CodeBlock code={active.content} language={active.kind} />

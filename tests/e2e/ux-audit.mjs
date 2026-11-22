@@ -1848,10 +1848,17 @@ async function main() {
       }
     });
 
-    // 10c. Built-in Browser 面板可访问名称、iframe sandbox 隔离与同源防护（Issue #27）
+    // 10c. Built-in Browser 面板空态优先、导航/刷新/清除控制、iframe sandbox 隔离与双主题材质一致性（Issue #27 / #59）
     await runScenario(scenarios, "10c-builtin-browser-pane", async () => {
       const exampleMatcher = (url) => url.origin === "https://example.com";
       const probeUrl = `${webUrl}/__sandbox_probe.html`;
+      let exampleRequestCount = 0;
+      let probeHitCount = 0;
+      const onExampleRequest = (req) => {
+        if (req.url().startsWith("https://example.com")) {
+          exampleRequestCount += 1;
+        }
+      };
       const exampleHandler = async (route) => {
         await route.fulfill({
           status: 200,
@@ -1860,6 +1867,7 @@ async function main() {
         });
       };
       const probeHandler = async (route) => {
+        probeHitCount += 1;
         await route.fulfill({
           status: 200,
           contentType: "text/html; charset=utf-8",
@@ -1895,6 +1903,7 @@ async function main() {
         });
       };
 
+      page.on("request", onExampleRequest);
       await page.route(exampleMatcher, exampleHandler);
       await page.route(probeUrl, probeHandler);
 
@@ -1925,18 +1934,48 @@ async function main() {
         if ((await addressInput.getAttribute("type")) !== "url") {
           throw new Error("Built-in Browser 地址栏 input type 应为 url");
         }
+        if ((await addressInput.inputValue()) !== "") {
+          throw new Error(`Built-in Browser 首次打开地址栏应为空态，实际值: ${await addressInput.inputValue()}`);
+        }
 
-        const iframe = browserPane.locator('iframe[title="Built-in Browser"]');
-        await iframe.waitFor({ state: "visible", timeout: 5_000 });
-        const sandboxTokens = ((await iframe.getAttribute("sandbox")) || "")
-          .split(/\s+/)
-          .filter(Boolean);
+        // Issue #59：首次打开空态不应挂载 iframe 也不应自动请求 example.com
+        await page.waitForTimeout(200);
+        if (exampleRequestCount > 0) {
+          throw new Error(`Built-in Browser 空态自动发起了 ${exampleRequestCount} 次外网 example.com 请求`);
+        }
+        if ((await browserPane.locator("iframe").count()) !== 0) {
+          throw new Error("Built-in Browser 空态不应提前挂载 iframe");
+        }
+        const emptyState = browserPane.locator('[data-testid="browser-empty-state"]');
+        await emptyState.waitFor({ state: "visible", timeout: 3_000 });
+        await browserPane.locator('button[data-browser-preset="http://127.0.0.1:3000"]').waitFor({
+          state: "visible",
+          timeout: 3_000
+        });
+
+        const reloadBtn = browserPane.locator('button[aria-label="Reload page"]');
+        const clearBtn = browserPane.locator('button[aria-label="Return to start page"]');
+        await reloadBtn.waitFor({ state: "visible", timeout: 3_000 });
+        await clearBtn.waitFor({ state: "visible", timeout: 3_000 });
+        if (!(await reloadBtn.isDisabled()) || !(await clearBtn.isDisabled())) {
+          throw new Error("Built-in Browser 空态下刷新/返回空态按钮应为禁用状态");
+        }
+
+        const lightEmptyStyle = await browserPane.evaluate((pane) => {
+          const vp = pane.querySelector('[data-testid="browser-viewport-container"]');
+          const cs = vp ? getComputedStyle(vp) : null;
+          return {
+            hasBgWhiteClass: Boolean(pane.querySelector(".bg-white")),
+            viewportBg: cs?.backgroundColor ?? null,
+            colorScheme: cs?.colorScheme ?? null
+          };
+        });
         if (
-          !sandboxTokens.includes("allow-scripts") ||
-          !sandboxTokens.includes("allow-forms") ||
-          sandboxTokens.includes("allow-same-origin")
+          lightEmptyStyle.hasBgWhiteClass ||
+          lightEmptyStyle.viewportBg !== "rgb(250, 249, 245)" ||
+          lightEmptyStyle.colorScheme !== "light"
         ) {
-          throw new Error(`Built-in Browser iframe sandbox 存在不安全组合或缺失必要能力: ${JSON.stringify(sandboxTokens)}`);
+          throw new Error(`Built-in Browser 浅色空态材质或 colorScheme 异常: ${JSON.stringify(lightEmptyStyle)}`);
         }
 
         const paneUnlabeledButtons = await browserPane.evaluate((pane) =>
@@ -1958,6 +1997,18 @@ async function main() {
         // 导航到与工作台同源的探测页面，验证无 allow-same-origin 时确实无法访问宿主 DOM 或移除自身 sandbox
         await addressInput.fill(probeUrl);
         await browserPane.getByRole("button", { name: "Go", exact: true }).click();
+        const iframe = browserPane.locator('iframe[title="Built-in Browser"]');
+        await iframe.waitFor({ state: "visible", timeout: 5_000 });
+        const sandboxTokens = ((await iframe.getAttribute("sandbox")) || "")
+          .split(/\s+/)
+          .filter(Boolean);
+        if (
+          !sandboxTokens.includes("allow-scripts") ||
+          !sandboxTokens.includes("allow-forms") ||
+          sandboxTokens.includes("allow-same-origin")
+        ) {
+          throw new Error(`Built-in Browser iframe sandbox 存在不安全组合或缺失必要能力: ${JSON.stringify(sandboxTokens)}`);
+        }
         await page.waitForFunction(
           (expected) =>
             document.querySelector('section[aria-label="Built-in Browser"] iframe')?.getAttribute("src") === expected,
@@ -1968,6 +2019,14 @@ async function main() {
           .frameLocator('section[aria-label="Built-in Browser"] iframe')
           .locator("#probe-result");
         await probeResultLocator.waitFor({ state: "visible", timeout: 8_000 });
+        const probeText = ((await probeResultLocator.textContent()) || "").trim();
+        if (probeText !== "origin=null;parentBlocked=true;frameElementBlocked=true") {
+          throw new Error(`Built-in Browser 同源沙箱隔离未生效: "${probeText}"`);
+        }
+
+        // 校验刷新（Reload）功能可重新加载页面
+        const hitsBeforeReload = probeHitCount;
+        await reloadBtn.click();
         await page.waitForFunction(
           () => {
             const iframeEl = document.querySelector('section[aria-label="Built-in Browser"] iframe');
@@ -1976,9 +2035,9 @@ async function main() {
           undefined,
           { timeout: 5_000 }
         );
-        const probeText = ((await probeResultLocator.textContent()) || "").trim();
-        if (probeText !== "origin=null;parentBlocked=true;frameElementBlocked=true") {
-          throw new Error(`Built-in Browser 同源沙箱隔离未生效: "${probeText}"`);
+        await probeResultLocator.waitFor({ state: "visible", timeout: 8_000 });
+        if (probeHitCount <= hitsBeforeReload) {
+          throw new Error(`Built-in Browser 刷新按钮未触发重新加载 (${hitsBeforeReload} -> ${probeHitCount})`);
         }
 
         const telemetry = await collectDomTelemetry(page);
@@ -1990,9 +2049,48 @@ async function main() {
         }
         const screenshot = await snap(page, "10c-builtin-browser-pane.png");
 
-        // 切换深色主题验证对比度与布局稳定性
+        // 切换深色主题验证 iframe colorScheme 跟随、返回空态与无纯白块材质一致性
         await page.locator('button[title="Switch to dark theme"]').click();
         await page.waitForTimeout(200);
+        const darkLoadedCheck = await browserPane.evaluate((pane) => {
+          const iframeEl = pane.querySelector("iframe");
+          const cs = iframeEl ? getComputedStyle(iframeEl) : null;
+          return {
+            hasBgWhiteClass: Boolean(pane.querySelector(".bg-white")),
+            iframeBg: cs?.backgroundColor ?? null,
+            iframeColorScheme: cs?.colorScheme ?? null
+          };
+        });
+        if (
+          darkLoadedCheck.hasBgWhiteClass ||
+          darkLoadedCheck.iframeBg !== "rgb(28, 27, 25)" ||
+          darkLoadedCheck.iframeColorScheme !== "dark"
+        ) {
+          throw new Error(`Built-in Browser 深色主题 iframe 样式异常: ${JSON.stringify(darkLoadedCheck)}`);
+        }
+
+        await clearBtn.click();
+        await emptyState.waitFor({ state: "visible", timeout: 3_000 });
+        if ((await browserPane.locator("iframe").count()) !== 0 || (await addressInput.inputValue()) !== "") {
+          throw new Error("Built-in Browser 点击返回空态后未卸载 iframe 或清空地址栏");
+        }
+        const darkEmptyStyle = await browserPane.evaluate((pane) => {
+          const vp = pane.querySelector('[data-testid="browser-viewport-container"]');
+          const cs = vp ? getComputedStyle(vp) : null;
+          return {
+            hasBgWhiteClass: Boolean(pane.querySelector(".bg-white")),
+            viewportBg: cs?.backgroundColor ?? null,
+            colorScheme: cs?.colorScheme ?? null
+          };
+        });
+        if (
+          darkEmptyStyle.hasBgWhiteClass ||
+          darkEmptyStyle.viewportBg !== "rgb(28, 27, 25)" ||
+          darkEmptyStyle.colorScheme !== "dark"
+        ) {
+          throw new Error(`Built-in Browser 深色空态材质或 colorScheme 异常: ${JSON.stringify(darkEmptyStyle)}`);
+        }
+
         const darkTelemetry = await collectDomTelemetry(page);
         if (!darkTelemetry.darkTheme || darkTelemetry.unlabeledVisibleButtonsCount > 0 || darkTelemetry.horizontalOverflowPx > 0) {
           throw new Error(`Built-in Browser 深色主题遥测异常: ${JSON.stringify(darkTelemetry)}`);
@@ -2019,8 +2117,22 @@ async function main() {
         await closeBtn.click();
         await browserPane.waitFor({ state: "hidden", timeout: 3_000 });
 
-        return { screenshot, darkScreenshot, telemetry, darkTelemetry, compactTelemetry, sandboxTokens, probeText };
+        return {
+          screenshot,
+          darkScreenshot,
+          telemetry,
+          darkTelemetry,
+          compactTelemetry,
+          lightEmptyStyle,
+          darkLoadedCheck,
+          darkEmptyStyle,
+          exampleRequestCount,
+          probeHitCount,
+          sandboxTokens,
+          probeText
+        };
       } finally {
+        page.off("request", onExampleRequest);
         await page.unroute(exampleMatcher, exampleHandler).catch(() => {});
         await page.unroute(probeUrl, probeHandler).catch(() => {});
       }
