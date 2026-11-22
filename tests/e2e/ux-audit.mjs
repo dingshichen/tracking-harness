@@ -2026,6 +2026,322 @@ async function main() {
       }
     });
 
+    // 10e. 分屏与紧凑屏下 + 菜单 Connectors/Plugins 级联子菜单零裁切与完整键盘导航（Issue #52）
+    await runScenario(scenarios, "10e-plus-submenu-split-and-kbd", async () => {
+      const rpcCall = async (method, params, id) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const origSettings = await rpcCall("settings.get", {}, "plus-52-orig");
+      const origMcpServers = origSettings?.mcpServers ?? [];
+      const origPlugins = origSettings?.plugins ?? [];
+
+      const assertSubmenuBounds = async (label, kind) => {
+        const check = await page.evaluate((subKind) => {
+          const conv = document.querySelector('[data-testid="main-conversation-column"]');
+          const mainMenu = document.querySelector('[data-testid="composer-plus-menu"]');
+          const subMenu = document.querySelector(`[data-testid="composer-plus-submenu-${subKind}"]`);
+          if (!conv || !mainMenu || !subMenu) {
+            return {
+              found: false,
+              hasConv: Boolean(conv),
+              hasMain: Boolean(mainMenu),
+              hasSub: Boolean(subMenu)
+            };
+          }
+
+          const convRect = conv.getBoundingClientRect();
+          const mainRect = mainMenu.getBoundingClientRect();
+          const subRect = subMenu.getBoundingClientRect();
+          const vw = window.innerWidth;
+          const vh = window.innerHeight;
+
+          const clippingAncestors = [];
+          let cur = subMenu.parentElement;
+          while (cur && cur !== document.documentElement) {
+            const st = getComputedStyle(cur);
+            if (["hidden", "clip"].includes(st.overflow) || ["hidden", "clip"].includes(st.overflowX) || ["hidden", "clip"].includes(st.overflowY)) {
+              const r = cur.getBoundingClientRect();
+              if (
+                subRect.left < r.left - 0.5 ||
+                subRect.right > r.right + 0.5 ||
+                subRect.top < r.top - 0.5 ||
+                subRect.bottom > r.bottom + 0.5
+              ) {
+                clippingAncestors.push({ tag: cur.tagName, testId: cur.getAttribute("data-testid"), rect: r });
+              }
+            }
+            cur = cur.parentElement;
+          }
+
+          const items = Array.from(subMenu.querySelectorAll('button[role="menuitem"]')).map((btn) => {
+            const r = btn.getBoundingClientRect();
+            const spans = Array.from(btn.querySelectorAll("span"));
+            const nameSpan = spans[0];
+            const statusSpan = spans[spans.length - 1];
+            const statusRect = statusSpan ? statusSpan.getBoundingClientRect() : r;
+            const hitX = statusRect.left + statusRect.width / 2;
+            const hitY = statusRect.top + statusRect.height / 2;
+            const hitEl = document.elementFromPoint(hitX, hitY);
+            return {
+              text: (btn.textContent || "").trim(),
+              statusText: (statusSpan?.textContent || "").trim(),
+              insideSubMenu:
+                r.left >= subRect.left - 0.5 &&
+                r.right <= subRect.right + 0.5 &&
+                statusRect.right <= subRect.right + 0.5,
+              statusClickable: Boolean(hitEl && (btn === hitEl || btn.contains(hitEl))),
+              highlighted: btn.getAttribute("data-highlighted") === "true"
+            };
+          });
+
+          return {
+            found: true,
+            conversationWidthPx: Math.round(convRect.width),
+            mainInConvColumn: conv.contains(mainMenu),
+            subInConvColumn: conv.contains(subMenu),
+            clippingAncestors,
+            mainInViewport:
+              mainRect.width > 0 &&
+              mainRect.left >= 0 &&
+              mainRect.top >= 0 &&
+              mainRect.right <= vw + 0.5 &&
+              mainRect.bottom <= vh + 0.5,
+            subInViewport:
+              subRect.width > 0 &&
+              subRect.height > 0 &&
+              subRect.left >= 0 &&
+              subRect.top >= 0 &&
+              subRect.right <= vw + 0.5 &&
+              subRect.bottom <= vh + 0.5,
+            mainRect: { left: Math.round(mainRect.left), right: Math.round(mainRect.right), top: Math.round(mainRect.top), bottom: Math.round(mainRect.bottom) },
+            subRect: { left: Math.round(subRect.left), right: Math.round(subRect.right), top: Math.round(subRect.top), bottom: Math.round(subRect.bottom) },
+            items
+          };
+        }, kind);
+
+        if (
+          !check.found ||
+          check.mainInConvColumn ||
+          check.subInConvColumn ||
+          check.clippingAncestors.length > 0 ||
+          !check.mainInViewport ||
+          !check.subInViewport ||
+          check.items.length < 2 ||
+          check.items.some((item) => !item.insideSubMenu || !item.statusClickable)
+        ) {
+          throw new Error(`${label} (+ 级联子菜单 ${kind}) 边界或可点击性校验失败: ${JSON.stringify(check)}`);
+        }
+        return check;
+      };
+
+      try {
+        await rpcCall(
+          "settings.update",
+          {
+            mcpServers: [
+              { id: "e2e-mcp-1", name: "Context7", transport: "stdio", enabled: true, toolCount: 2 },
+              { id: "e2e-mcp-2", name: "Playwright MCP", transport: "stdio", enabled: false, toolCount: 4 }
+            ],
+            plugins: [
+              { id: "e2e-plg-1", name: "Code Reviewer", description: "Review assistant", enabled: true, skills: [], mcpServerIds: [] },
+              { id: "e2e-plg-2", name: "Docs Sync", description: "Sync workspace docs", enabled: false, skills: [], mcpServerIds: [] }
+            ]
+          },
+          "plus-52-seed"
+        );
+
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await page.locator("main").waitFor({ state: "visible", timeout: 10_000 });
+        await page.waitForTimeout(500);
+
+        if (!(await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        }
+        if (!(await page.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
+          await page.locator('button[title="Expand right inspector"]').click();
+        }
+
+        // A. 1440x900 深色模式 + Diff Review 分屏（主对话栏 < 500px，曾发生右侧硬裁切）
+        const darkBtn = page.locator('button[title="Switch to dark theme"]');
+        if (await darkBtn.isVisible().catch(() => false)) {
+          await darkBtn.click();
+          await page.waitForTimeout(200);
+        }
+        await page.locator('button[title="Toggle Diff Reviewer"]').click();
+        await page.locator('section[aria-label="Diff Reviewer"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page.waitForTimeout(250);
+
+        await page.locator('button[aria-label="Add context"]').click();
+        const plusMenu = page.locator('[data-testid="composer-plus-menu"]');
+        await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
+        await plusMenu.getByRole("menuitem", { name: /Connectors/ }).click();
+        await page.locator('[data-testid="composer-plus-submenu-connectors"]').waitFor({ state: "visible", timeout: 3_000 });
+        const diffConnectors = await assertSubmenuBounds("1440-diff-dark-connectors", "connectors");
+        if (diffConnectors.conversationWidthPx >= 500) {
+          throw new Error(`1440px Diff 分屏下主对话栏应 < 500px 以复现窄栏边界，实际为 ${diffConnectors.conversationWidthPx}px`);
+        }
+        const diffDarkScreenshot = await snap(page, "10e-plus-connectors-diff-dark.png");
+
+        await plusMenu.getByRole("menuitem", { name: /Plugins/ }).click();
+        await page.locator('[data-testid="composer-plus-submenu-plugins"]').waitFor({ state: "visible", timeout: 3_000 });
+        const diffPlugins = await assertSubmenuBounds("1440-diff-dark-plugins", "plugins");
+        await page.keyboard.press("Escape");
+        await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
+        await page.locator('button[title="Toggle Diff Reviewer"]').click();
+        await page.locator('button[title="Switch to light theme"]').click();
+        await page.waitForTimeout(200);
+
+        // B. 1440x900 浅色模式 + Built-in Browser 与 Artifacts 分屏验证
+        await page.locator('button[title="Toggle Built-in Browser / noVNC"]').click();
+        await page.locator('section[aria-label="Built-in Browser"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page.waitForTimeout(200);
+        await page.locator('button[aria-label="Add context"]').click();
+        await plusMenu.getByRole("menuitem", { name: /Connectors/ }).click();
+        const browserConnectors = await assertSubmenuBounds("1440-browser-connectors", "connectors");
+        await plusMenu.getByRole("menuitem", { name: /Plugins/ }).click();
+        const browserPlugins = await assertSubmenuBounds("1440-browser-plugins", "plugins");
+        await page.keyboard.press("Escape");
+        await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
+        await page.locator('section[aria-label="Built-in Browser"] button[aria-label="Close built-in browser"]').click();
+
+        const artifactPill = page.locator('button[data-pill-kind="artifact"]').first();
+        await artifactPill.click();
+        await page.locator('section[aria-label="Artifacts Preview Pane"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page.waitForTimeout(200);
+        await page.locator('button[aria-label="Add context"]').click();
+        await plusMenu.getByRole("menuitem", { name: /Connectors/ }).click();
+        const artifactConnectors = await assertSubmenuBounds("1440-artifact-connectors", "connectors");
+        await plusMenu.getByRole("menuitem", { name: /Plugins/ }).click();
+        const artifactPlugins = await assertSubmenuBounds("1440-artifact-plugins", "plugins");
+        await page.keyboard.press("Escape");
+        await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
+        await page.locator('button[title="Close artifact pane"]').click();
+
+        // C. 1024x768 紧凑屏 + Side Chat（及叠加 Artifacts 极限窄栏）验证零裁切与 Esc 不误关 Side Chat
+        await page.setViewportSize({ width: 1024, height: 768 });
+        await page.waitForTimeout(300);
+        await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
+        const sideDrawer = page.locator('aside[aria-label="Side Chat Drawer"]');
+        await sideDrawer.waitFor({ state: "visible", timeout: 5_000 });
+        await page.waitForTimeout(250);
+
+        await page.locator('button[aria-label="Add context"]').click();
+        await plusMenu.getByRole("menuitem", { name: /Connectors/ }).click();
+        const compactSideConnectors = await assertSubmenuBounds("1024-sidechat-connectors", "connectors");
+        await plusMenu.getByRole("menuitem", { name: /Plugins/ }).click();
+        const compactSidePlugins = await assertSubmenuBounds("1024-sidechat-plugins", "plugins");
+        const compactSideScreenshot = await snap(page, "10f-plus-plugins-1024-sidechat.png");
+
+        // Esc 仅收起 + 浮层，不得误关 Side Chat 抽屉
+        await page.keyboard.press("Escape");
+        await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
+        if (!(await sideDrawer.isVisible())) {
+          throw new Error("1024px 打开 Side Chat 时按 Escape 收起 + 菜单不应误关 Side Chat 抽屉");
+        }
+        await page.locator('button[aria-label="Close side chat"]').click();
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.waitForTimeout(250);
+
+        // D. 纯键盘导航完整闭环：ArrowDown -> ArrowRight -> ArrowDown -> Enter(切换) -> ArrowLeft -> ArrowDown -> Enter -> ArrowUp -> Escape
+        const composerInput = page.locator('textarea[placeholder="Type / for commands"]');
+        await page.locator('button[aria-label="Add context"]').click();
+        await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
+        await composerInput.focus();
+        await composerInput.press("ArrowDown");
+        await composerInput.press("ArrowDown");
+        await composerInput.press("ArrowDown");
+        await composerInput.press("ArrowRight");
+
+        const connSub = page.locator('[data-testid="composer-plus-submenu-connectors"]');
+        await connSub.waitFor({ state: "visible", timeout: 3_000 });
+        await composerInput.press("ArrowDown");
+        const secondConn = connSub.locator('button[role="menuitem"]').nth(1);
+        if ((await secondConn.getAttribute("data-highlighted")) !== "true") {
+          throw new Error("Connectors 子菜单按 ArrowDown 后第 2 项未获得键盘高亮");
+        }
+        await composerInput.press("Enter");
+        await page.waitForFunction(
+          () =>
+            document
+              .querySelectorAll('[data-testid="composer-plus-submenu-connectors"] button[role="menuitem"]')[1]
+              ?.textContent?.includes("On"),
+          undefined,
+          { timeout: 5_000 }
+        );
+
+        await composerInput.press("ArrowLeft");
+        await connSub.waitFor({ state: "hidden", timeout: 3_000 });
+        await composerInput.press("ArrowDown");
+        await composerInput.press("Enter");
+
+        const plgSub = page.locator('[data-testid="composer-plus-submenu-plugins"]');
+        await plgSub.waitFor({ state: "visible", timeout: 3_000 });
+        await composerInput.press("ArrowDown");
+        const secondPlg = plgSub.locator('button[role="menuitem"]').nth(1);
+        if ((await secondPlg.getAttribute("data-highlighted")) !== "true") {
+          throw new Error("Plugins 子菜单按 ArrowDown 后第 2 项未获得键盘高亮");
+        }
+        await composerInput.press("Enter");
+        await page.waitForFunction(
+          () =>
+            document
+              .querySelectorAll('[data-testid="composer-plus-submenu-plugins"] button[role="menuitem"]')[1]
+              ?.textContent?.includes("Enabled"),
+          undefined,
+          { timeout: 5_000 }
+        );
+
+        await composerInput.press("ArrowUp");
+        if ((await plgSub.locator('button[role="menuitem"]').nth(0).getAttribute("data-highlighted")) !== "true") {
+          throw new Error("Plugins 子菜单按 ArrowUp 后未回到第 1 项高亮");
+        }
+        await composerInput.press("Escape");
+        await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
+
+        const updatedSettings = await rpcCall("settings.get", {}, "plus-52-verify");
+        const toggledMcp = updatedSettings?.mcpServers?.find((s) => s.id === "e2e-mcp-2");
+        const toggledPlg = updatedSettings?.plugins?.find((p) => p.id === "e2e-plg-2");
+        if (!toggledMcp?.enabled || !toggledPlg?.enabled) {
+          throw new Error(`键盘 Enter 切换状态未持久化到服务端: ${JSON.stringify({ toggledMcp, toggledPlg })}`);
+        }
+
+        // E. 外部点击收起验证
+        await page.locator('button[aria-label="Add context"]').click();
+        await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
+        await page.mouse.click(700, 20);
+        await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
+
+        return {
+          screenshot: diffDarkScreenshot,
+          compactSideScreenshot,
+          diffConnectors,
+          diffPlugins,
+          browserConnectors,
+          browserPlugins,
+          artifactConnectors,
+          artifactPlugins,
+          compactSideConnectors,
+          compactSidePlugins
+        };
+      } finally {
+        await rpcCall(
+          "settings.update",
+          { mcpServers: origMcpServers, plugins: origPlugins },
+          "plus-52-restore"
+        ).catch(() => {});
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）

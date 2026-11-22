@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react";
+import { createPortal } from "react-dom";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
@@ -52,6 +60,77 @@ const SLASH_COMMANDS = [
 // + 菜单主项顺序即键盘导航顺序（与渲染顺序一致）
 const PLUS_ITEMS = ["files", "folder", "slash", "connectors", "plugins"] as const;
 type PlusItem = (typeof PLUS_ITEMS)[number];
+
+export interface MenuRectLike {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * 计算 `+` 主菜单相对锚点的视口安全坐标，优先置于输入框左上方并在空间不足时自适应夹紧。
+ * @author ding.shichen
+ */
+export function computePlusMenuPosition(
+  anchorRect: Pick<MenuRectLike, "left" | "top" | "bottom">,
+  menuSize: { width: number; height: number },
+  viewport: { width: number; height: number },
+  margin = 8,
+  gap = 8
+): { left: number; top: number } {
+  const width = menuSize.width > 0 ? menuSize.width : 256;
+  const height = menuSize.height > 0 ? menuSize.height : 200;
+  const maxLeft = Math.max(margin, viewport.width - width - margin);
+  const left = Math.min(Math.max(margin, anchorRect.left), maxLeft);
+
+  const aboveTop = anchorRect.top - gap - height;
+  let top = aboveTop;
+  if (aboveTop < margin) {
+    const belowTop = anchorRect.bottom + gap;
+    if (belowTop + height <= viewport.height - margin) {
+      top = belowTop;
+    } else {
+      top = Math.max(margin, Math.min(aboveTop, viewport.height - height - margin));
+    }
+  }
+  return { left, top };
+}
+
+/**
+ * 计算 `+` 级联子菜单的视口安全坐标：默认在主菜单右侧展开，右侧空间不足时向左翻转并纵向夹紧。
+ * @author ding.shichen
+ */
+export function computePlusSubMenuPosition(
+  mainRect: MenuRectLike,
+  triggerRect: Pick<MenuRectLike, "top" | "bottom"> | null,
+  subSize: { width: number; height: number },
+  viewport: { width: number; height: number },
+  margin = 8,
+  gap = 4
+): { left: number; top: number } {
+  const width = subSize.width > 0 ? subSize.width : 224;
+  const height = subSize.height > 0 ? subSize.height : 84;
+
+  const rightCandidate = mainRect.right + gap;
+  const leftCandidate = mainRect.left - width - gap;
+  let left = rightCandidate;
+  if (rightCandidate + width + margin > viewport.width) {
+    if (leftCandidate >= margin) {
+      left = leftCandidate;
+    } else {
+      left = Math.max(margin, Math.min(rightCandidate, viewport.width - width - margin));
+    }
+  }
+  left = Math.max(margin, Math.min(left, Math.max(margin, viewport.width - width - margin)));
+
+  const baseTop = (triggerRect ? triggerRect.top : mainRect.top) - 6;
+  const maxTop = Math.max(margin, viewport.height - height - margin);
+  const top = Math.max(margin, Math.min(baseTop, maxTop));
+  return { left, top };
+}
 
 export const ContextRingGauge: React.FC<{
   percent?: number;
@@ -211,6 +290,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     workspaceTree,
     mountFolder,
     toggleMcpServer,
+    togglePlugin,
     setPermissionMode,
     setActiveModel,
     steerRun,
@@ -229,6 +309,10 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const inputValue = useAuiState((s) => (s.composer.isEditing ? s.composer.text : ""));
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [subMenu, setSubMenu] = useState<"connectors" | "plugins" | null>(null);
+  const [subMenuFocused, setSubMenuFocused] = useState(false);
+  const [subHighlight, setSubHighlight] = useState(0);
+  const [mainCoords, setMainCoords] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const [subCoords, setSubCoords] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const [steerInput, setSteerInput] = useState("");
   const [folderPromptOpen, setFolderPromptOpen] = useState(false);
   const [folderInput, setFolderInput] = useState("");
@@ -237,6 +321,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const [highlight, setHighlight] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const plusPortalRef = useRef<HTMLDivElement>(null);
+  const mainMenuRef = useRef<HTMLDivElement>(null);
+  const subMenuRef = useRef<HTMLDivElement>(null);
+  const connectorsBtnRef = useRef<HTMLButtonElement>(null);
+  const pluginsBtnRef = useRef<HTMLButtonElement>(null);
 
   const focusComposerInput = useCallback((moveCaretToEnd = false) => {
     const applyFocus = () => {
@@ -335,27 +424,156 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeMenu === "plus" ? PLUS_ITEMS.length : activeMenu === "at" ? atCandidates.length : activeMenu === "slash" ? slashItems.length : 0;
   const hl = menuLength > 0 ? Math.min(highlight, menuLength - 1) : 0;
 
+  const closePlusMenu = useCallback(() => {
+    setPlusMenuOpen(false);
+    setSubMenu(null);
+    setSubMenuFocused(false);
+  }, []);
+
+  const openSubMenu = useCallback((item: "connectors" | "plugins", enterFocus: boolean) => {
+    const itemIdx = PLUS_ITEMS.indexOf(item);
+    if (itemIdx >= 0) setHighlight(itemIdx);
+    setSubMenu(item);
+    setSubMenuFocused(enterFocus);
+    setSubHighlight(0);
+  }, []);
+
+  const activeSubMenuItems = useMemo(() => {
+    if (subMenu === "connectors") {
+      return (settings?.mcpServers ?? []).map((srv) => ({
+        id: srv.id,
+        label: srv.name,
+        statusText: srv.enabled ? "On" : "Off",
+        enabled: srv.enabled,
+        onToggle: () => void toggleMcpServer(srv.id, !srv.enabled)
+      }));
+    }
+    if (subMenu === "plugins") {
+      return (settings?.plugins ?? []).map((pl) => ({
+        id: pl.id,
+        label: pl.name,
+        statusText: pl.enabled ? "Enabled" : "Disabled",
+        enabled: pl.enabled,
+        onToggle: () => void togglePlugin(pl.id, !pl.enabled)
+      }));
+    }
+    return [];
+  }, [subMenu, settings?.mcpServers, settings?.plugins, toggleMcpServer, togglePlugin]);
+
+  const safeSubHl =
+    activeSubMenuItems.length > 0 ? Math.min(subHighlight, activeSubMenuItems.length - 1) : 0;
+
   // 输入变化或开关 + 菜单时，重新打开被 Esc/外部点击收起的浮层并回到首项
   useEffect(() => {
     setPaletteDismissed(false);
     setHighlight(0);
+    if (!plusMenuOpen) {
+      setSubMenu(null);
+      setSubMenuFocused(false);
+      setSubHighlight(0);
+    }
   }, [inputValue, plusMenuOpen]);
 
-  // 浮层激活时：外部点击收起
+  // 浮层激活时：外部点击收起（排除 Portal 内的 + 菜单及子菜单）
   useEffect(() => {
     if (!activeMenu) return;
     const onMouseDown = (e: MouseEvent) => {
-      if (composerRef.current?.contains(e.target as Node)) return;
-      setPlusMenuOpen(false);
-      setSubMenu(null);
+      const target = e.target as Node | null;
+      if (
+        target &&
+        (composerRef.current?.contains(target) || plusPortalRef.current?.contains(target))
+      ) {
+        return;
+      }
+      closePlusMenu();
       setPaletteDismissed(true);
     };
     document.addEventListener("mousedown", onMouseDown);
     return () => document.removeEventListener("mousedown", onMouseDown);
-  }, [activeMenu]);
+  }, [activeMenu, closePlusMenu]);
+
+  // 动态计算并更新 Portal 菜单与级联子菜单坐标，规避 overflow-hidden 裁切与视口越界
+  const updatePlusMenuPositions = useCallback(() => {
+    if (!plusMenuOpen) return;
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+    const anchorEl = composerRef.current;
+    const mainEl = mainMenuRef.current;
+    if (!anchorEl || !mainEl) return;
+
+    const anchorRect = anchorEl.getBoundingClientRect();
+    const mainRect = mainEl.getBoundingClientRect();
+    const nextMain = computePlusMenuPosition(
+      anchorRect,
+      { width: mainRect.width, height: mainRect.height },
+      { width: vw, height: vh }
+    );
+    setMainCoords((prev) =>
+      prev.left === nextMain.left && prev.top === nextMain.top ? prev : nextMain
+    );
+
+    if (subMenu && subMenuRef.current) {
+      const subRect = subMenuRef.current.getBoundingClientRect();
+      const triggerEl =
+        subMenu === "connectors" ? connectorsBtnRef.current : pluginsBtnRef.current;
+      const triggerRect = triggerEl ? triggerEl.getBoundingClientRect() : null;
+      const effWidth = mainRect.width > 0 ? mainRect.width : 256;
+      const effHeight = mainRect.height > 0 ? mainRect.height : 200;
+      const effectiveMainRect: MenuRectLike = {
+        left: nextMain.left,
+        top: nextMain.top,
+        width: effWidth,
+        height: effHeight,
+        right: nextMain.left + effWidth,
+        bottom: nextMain.top + effHeight
+      };
+      const deltaY = nextMain.top - mainRect.top;
+      const effectiveTriggerRect = triggerRect
+        ? { top: triggerRect.top + deltaY, bottom: triggerRect.bottom + deltaY }
+        : null;
+      const nextSub = computePlusSubMenuPosition(
+        effectiveMainRect,
+        effectiveTriggerRect,
+        { width: subRect.width, height: subRect.height },
+        { width: vw, height: vh }
+      );
+      setSubCoords((prev) =>
+        prev.left === nextSub.left && prev.top === nextSub.top ? prev : nextSub
+      );
+    }
+  }, [plusMenuOpen, subMenu]);
+
+  useLayoutEffect(() => {
+    updatePlusMenuPositions();
+  }, [updatePlusMenuPositions, activeSubMenuItems.length, inputValue]);
+
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    const onRelayout = () => updatePlusMenuPositions();
+    window.addEventListener("resize", onRelayout);
+    window.addEventListener("scroll", onRelayout, true);
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver === "function" && composerRef.current) {
+      observer = new ResizeObserver(onRelayout);
+      observer.observe(composerRef.current);
+      if (document.documentElement) observer.observe(document.documentElement);
+    }
+    return () => {
+      window.removeEventListener("resize", onRelayout);
+      window.removeEventListener("scroll", onRelayout, true);
+      observer?.disconnect();
+    };
+  }, [plusMenuOpen, updatePlusMenuPositions]);
+
+  // 子菜单键盘导航时确保当前高亮项滚入可视区
+  useEffect(() => {
+    if (!plusMenuOpen || !subMenu || !subMenuFocused) return;
+    const items = subMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]');
+    items?.[safeSubHl]?.scrollIntoView?.({ block: "nearest" });
+  }, [plusMenuOpen, subMenu, subMenuFocused, safeSubHl]);
 
   const handlePickFiles = async () => {
-    setPlusMenuOpen(false);
+    closePlusMenu();
     if (platformBridge.pickFiles) {
       const picked = await platformBridge.pickFiles();
       for (const f of picked) {
@@ -387,7 +605,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   };
 
   const handlePickFolder = async () => {
-    setPlusMenuOpen(false);
+    closePlusMenu();
     if (platformBridge.pickFolder) {
       const dir = await platformBridge.pickFolder();
       if (dir) await mountFolder(dir);
@@ -439,7 +657,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   };
 
   const handleSlashExecute = (cmd: string) => {
-    setPlusMenuOpen(false);
+    closePlusMenu();
     executeSlashCommand(cmd, true);
   };
 
@@ -458,8 +676,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       e.preventDefault();
       return;
     }
-    setPlusMenuOpen(false);
-    setSubMenu(null);
+    closePlusMenu();
     focusComposerInput();
   };
 
@@ -483,10 +700,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       if (item === "files") void handlePickFiles();
       else if (item === "folder") void handlePickFolder();
       else if (item === "slash") {
-        setPlusMenuOpen(false);
+        closePlusMenu();
         setComposerText("/");
         focusComposerInput(true);
-      } else setSubMenu((cur) => (cur === item ? null : item));
+      } else {
+        openSubMenu(item, true);
+      }
     } else if (activeMenu === "at") {
       const p = atCandidates[index]!;
       setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${p} `));
@@ -496,16 +715,139 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     }
   };
 
-  // 捕获阶段拦截：先于输入框自身的 Enter 发送逻辑执行
+  // 为 Portal 中的 + 主菜单与级联子菜单提供全局捕获阶段键盘导航（不依赖焦点是否在 composerRef 内）
+  const plusKeyStateRef = useRef({
+    hl,
+    subMenu,
+    subMenuFocused,
+    safeSubHl,
+    activeSubMenuItems,
+    runMenuItem,
+    closePlusMenu,
+    openSubMenu,
+    focusComposerInput
+  });
+  plusKeyStateRef.current = {
+    hl,
+    subMenu,
+    subMenuFocused,
+    safeSubHl,
+    activeSubMenuItems,
+    runMenuItem,
+    closePlusMenu,
+    openSubMenu,
+    focusComposerInput
+  };
+
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[data-modal-backdrop="true"]')) return;
+      const st = plusKeyStateRef.current;
+
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        const wasInPortal = Boolean(
+          document.activeElement && plusPortalRef.current?.contains(document.activeElement)
+        );
+        st.closePlusMenu();
+        if (wasInPortal) {
+          st.focusComposerInput();
+        }
+        return;
+      }
+
+      if (st.subMenu && st.subMenuFocused) {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          e.stopPropagation();
+          setSubMenuFocused(false);
+          setSubMenu(null);
+          return;
+        }
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          e.stopPropagation();
+          const len = st.activeSubMenuItems.length;
+          if (len > 0) {
+            const step = e.key === "ArrowDown" ? 1 : -1;
+            setSubHighlight((st.safeSubHl + step + len) % len);
+          }
+          return;
+        }
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        const isInputTarget =
+          document.activeElement instanceof HTMLTextAreaElement ||
+          document.activeElement instanceof HTMLInputElement;
+        if ((e.key === "Enter" || (e.key === " " && !isInputTarget)) && !e.isComposing) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (st.activeSubMenuItems.length > 0) {
+            st.activeSubMenuItems[st.safeSubHl]?.onToggle();
+          }
+          return;
+        }
+        return;
+      }
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        setHighlight((st.hl + step + PLUS_ITEMS.length) % PLUS_ITEMS.length);
+        setSubMenu(null);
+        setSubMenuFocused(false);
+        return;
+      }
+
+      const currentItem = PLUS_ITEMS[st.hl];
+      if (e.key === "ArrowRight") {
+        if (currentItem === "connectors" || currentItem === "plugins") {
+          e.preventDefault();
+          e.stopPropagation();
+          st.openSubMenu(currentItem, true);
+        }
+        return;
+      }
+
+      if (e.key === "ArrowLeft" && st.subMenu) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSubMenu(null);
+        setSubMenuFocused(false);
+        return;
+      }
+
+      const isInputTarget =
+        document.activeElement instanceof HTMLTextAreaElement ||
+        document.activeElement instanceof HTMLInputElement;
+      if ((e.key === "Enter" || (e.key === " " && !isInputTarget)) && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (currentItem === "connectors" || currentItem === "plugins") {
+          st.openSubMenu(currentItem, true);
+        } else {
+          st.runMenuItem(st.hl);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [plusMenuOpen]);
+
+  // 捕获阶段拦截：先于输入框自身的 Enter 发送逻辑执行（+ 菜单已由 window 捕获监听器统一处理）
   const onComposerKeyDownCapture = (e: React.KeyboardEvent) => {
-    if (!activeMenu) return;
+    if (!activeMenu || activeMenu === "plus") return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      if (activeMenu === "plus") {
-        setPlusMenuOpen(false);
-        setSubMenu(null);
-      } else setPaletteDismissed(true);
+      setPaletteDismissed(true);
       return;
     }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -515,8 +857,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       setHighlight((hl + step + menuLength) % menuLength);
       return;
     }
-    // Tab 仅用于确认 @/slash 补全；+ 菜单保留 Tab 的默认焦点切换
-    const accepts = e.key === "Enter" || (e.key === "Tab" && activeMenu !== "plus");
+    const accepts = e.key === "Enter" || e.key === "Tab";
     if (accepts && !e.nativeEvent.isComposing) {
       e.preventDefault();
       e.stopPropagation();
@@ -529,6 +870,180 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   // 当前高亮项用 hover 同款背景突出显示（键盘与鼠标共用视觉）
   const itemCls = (menu: "plus" | "at" | "slash", i: number, base: string) =>
     `${base} ${activeMenu === menu && hl === i ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"}`;
+
+  const plusMenuPortal = plusMenuOpen ? (
+    <div ref={plusPortalRef} data-plus-menu-portal="true">
+      <div
+        ref={mainMenuRef}
+        role="menu"
+        aria-label="Context extension menu"
+        data-testid="composer-plus-menu"
+        className="slim-scroll w-64 rounded-2xl p-1.5 text-xs"
+        style={{
+          position: "fixed",
+          left: mainCoords.left,
+          top: mainCoords.top,
+          zIndex: 45,
+          maxWidth: "calc(100vw - 16px)",
+          maxHeight: "calc(100vh - 16px)",
+          overflowY: "auto",
+          backgroundColor: "var(--bg-elevated)",
+          border: "1px solid var(--border-strong)",
+          boxShadow: "var(--shadow-popover)"
+        }}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          onMouseEnter={() => {
+            setHighlight(0);
+            setSubMenu(null);
+            setSubMenuFocused(false);
+          }}
+          onClick={() => void handlePickFiles()}
+          className={itemCls("plus", 0, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
+        >
+          <span className="flex items-center gap-2">
+            <ImagePlus className="h-3.5 w-3.5" />
+            <span>Add files or photos</span>
+          </span>
+          <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+            Ctrl+U
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          onMouseEnter={() => {
+            setHighlight(1);
+            setSubMenu(null);
+            setSubMenuFocused(false);
+          }}
+          onClick={() => void handlePickFolder()}
+          className={itemCls("plus", 1, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
+        >
+          <span className="flex items-center gap-2">
+            <FolderPlus className="h-3.5 w-3.5" />
+            <span>Add folder</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          onMouseEnter={() => {
+            setHighlight(2);
+            setSubMenu(null);
+            setSubMenuFocused(false);
+          }}
+          onClick={() => {
+            closePlusMenu();
+            setComposerText("/");
+            focusComposerInput(true);
+          }}
+          className={itemCls("plus", 2, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
+        >
+          <span className="flex items-center gap-2">
+            <Slash className="h-3.5 w-3.5" />
+            <span>Slash commands</span>
+          </span>
+        </button>
+
+        <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+        <button
+          ref={connectorsBtnRef}
+          type="button"
+          role="menuitem"
+          aria-haspopup="menu"
+          aria-expanded={subMenu === "connectors"}
+          onMouseEnter={() => openSubMenu("connectors", false)}
+          onClick={() => openSubMenu("connectors", true)}
+          className={itemCls("plus", 3, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
+        >
+          <span className="flex items-center gap-2">
+            <Plug className="h-3.5 w-3.5" />
+            <span>Connectors</span>
+          </span>
+          <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          ref={pluginsBtnRef}
+          type="button"
+          role="menuitem"
+          aria-haspopup="menu"
+          aria-expanded={subMenu === "plugins"}
+          onMouseEnter={() => openSubMenu("plugins", false)}
+          onClick={() => openSubMenu("plugins", true)}
+          className={itemCls("plus", 4, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
+        >
+          <span className="flex items-center gap-2">
+            <Puzzle className="h-3.5 w-3.5" />
+            <span>Plugins</span>
+          </span>
+          <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {subMenu && (
+        <div
+          ref={subMenuRef}
+          role="menu"
+          aria-label={subMenu === "connectors" ? "Connectors submenu" : "Plugins submenu"}
+          data-testid={`composer-plus-submenu-${subMenu}`}
+          className="slim-scroll w-56 rounded-2xl p-1.5 text-xs"
+          style={{
+            position: "fixed",
+            left: subCoords.left,
+            top: subCoords.top,
+            zIndex: 46,
+            maxWidth: "calc(100vw - 16px)",
+            maxHeight: "calc(100vh - 16px)",
+            overflowY: "auto",
+            backgroundColor: "var(--bg-elevated)",
+            border: "1px solid var(--border-strong)",
+            boxShadow: "var(--shadow-popover)"
+          }}
+        >
+          {activeSubMenuItems.length === 0 ? (
+            <div className="px-2.5 py-2" style={{ color: "var(--text-muted)" }}>
+              {subMenu === "connectors" ? "No MCP connectors configured" : "No session plugins loaded"}
+            </div>
+          ) : (
+            activeSubMenuItems.map((item, idx) => {
+              const isSubHighlighted = subMenuFocused && safeSubHl === idx;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  data-highlighted={isSubHighlighted ? "true" : "false"}
+                  onMouseEnter={() => {
+                    setSubMenuFocused(true);
+                    setSubHighlight(idx);
+                  }}
+                  onClick={() => item.onToggle()}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                    isSubHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <span className="min-w-0 truncate">{item.label}</span>
+                  <span
+                    className="shrink-0"
+                    style={{ color: item.enabled ? "var(--accent)" : "var(--text-muted)" }}
+                  >
+                    {item.statusText}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  ) : null;
 
   return (
     <div className="mx-auto w-full max-w-[760px] px-5 pb-3 pt-1">
@@ -673,142 +1188,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
       {/* Main Capsule Composer */}
       <div className="relative" ref={composerRef} onKeyDownCapture={onComposerKeyDownCapture}>
-        {/* + Context Extension Popover Menu */}
-        {plusMenuOpen && (
-          <div
-            className="absolute bottom-16 left-0 z-30 w-64 rounded-2xl p-1.5 text-xs"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: "1px solid var(--border-strong)",
-              boxShadow: "var(--shadow-popover)"
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => void handlePickFiles()}
-              className={itemCls("plus", 0, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
-            >
-              <span className="flex items-center gap-2">
-                <ImagePlus className="h-3.5 w-3.5" />
-                <span>Add files or photos</span>
-              </span>
-              <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-                Ctrl+U
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handlePickFolder()}
-              className={itemCls("plus", 1, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
-            >
-              <span className="flex items-center gap-2">
-                <FolderPlus className="h-3.5 w-3.5" />
-                <span>Add folder</span>
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setPlusMenuOpen(false);
-                setComposerText("/");
-                focusComposerInput(true);
-              }}
-              className={itemCls("plus", 2, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
-            >
-              <span className="flex items-center gap-2">
-                <Slash className="h-3.5 w-3.5" />
-                <span>Slash commands</span>
-              </span>
-            </button>
-
-            <div className="my-1 border-t border-[var(--border-subtle)]" />
-
-            <button
-              type="button"
-              onMouseEnter={() => setSubMenu("connectors")}
-              onClick={() => setSubMenu(subMenu === "connectors" ? null : "connectors")}
-              className={itemCls("plus", 3, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
-            >
-              <span className="flex items-center gap-2">
-                <Plug className="h-3.5 w-3.5" />
-                <span>Connectors</span>
-              </span>
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onMouseEnter={() => setSubMenu("plugins")}
-              onClick={() => setSubMenu(subMenu === "plugins" ? null : "plugins")}
-              className={itemCls("plus", 4, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
-            >
-              <span className="flex items-center gap-2">
-                <Puzzle className="h-3.5 w-3.5" />
-                <span>Plugins</span>
-              </span>
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-
-            {subMenu === "connectors" && (
-              <div
-                className="absolute left-64 top-24 w-56 rounded-2xl p-1.5"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-strong)",
-                  boxShadow: "var(--shadow-popover)"
-                }}
-              >
-                {(settings?.mcpServers ?? []).length === 0 ? (
-                  <div className="px-2.5 py-2" style={{ color: "var(--text-muted)" }}>
-                    No MCP connectors configured
-                  </div>
-                ) : (
-                  settings!.mcpServers.map((srv) => (
-                    <button
-                      key={srv.id}
-                      type="button"
-                      onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-hover)]"
-                    >
-                      <span>{srv.name}</span>
-                      <span style={{ color: srv.enabled ? "var(--accent)" : "var(--text-muted)" }}>
-                        {srv.enabled ? "On" : "Off"}
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
-
-            {subMenu === "plugins" && (
-              <div
-                className="absolute left-64 top-32 w-56 rounded-2xl p-1.5"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-strong)",
-                  boxShadow: "var(--shadow-popover)"
-                }}
-              >
-                {(settings?.plugins ?? []).length === 0 ? (
-                  <div className="px-2.5 py-2" style={{ color: "var(--text-muted)" }}>
-                    No session plugins loaded
-                  </div>
-                ) : (
-                  settings!.plugins.map((pl) => (
-                    <div key={pl.id} className="flex items-center justify-between px-2.5 py-1.5">
-                      <span>{pl.name}</span>
-                      <span style={{ color: pl.enabled ? "var(--accent)" : "var(--text-muted)" }}>
-                        {pl.enabled ? "Enabled" : "Disabled"}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
-        )}
+        {/* + Context Extension Popover Menu (Portal 渲染避免被主对话栏 overflow-hidden 裁切) */}
+        {plusMenuPortal &&
+          (typeof document !== "undefined"
+            ? createPortal(plusMenuPortal, document.body)
+            : plusMenuPortal)}
 
         {/* @ File Autocomplete Menu */}
         {atCandidates.length > 0 && !paletteDismissed && (
@@ -874,8 +1258,13 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             type="button"
             aria-label="Add context"
             onClick={() => {
-              setPlusMenuOpen((v) => !v);
-              setSubMenu(null);
+              if (plusMenuOpen) {
+                closePlusMenu();
+              } else {
+                setPlusMenuOpen(true);
+                setSubMenu(null);
+                setSubMenuFocused(false);
+              }
             }}
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-base font-medium transition hover:bg-[var(--bg-hover)]"
             style={{
@@ -905,7 +1294,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                       label: "打开斜杠指令菜单",
                       shortcut: "/",
                       onSelect: () => {
-                        setPlusMenuOpen(false);
+                        closePlusMenu();
                         setComposerText("/");
                         focusComposerInput(true);
                       }
