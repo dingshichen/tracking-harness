@@ -13,6 +13,7 @@ import {
   type HarnessSettings,
   type InlineDiffComment,
   type LlmProviderId,
+  type McpServerConfig,
   type MemoryFileSummary,
   type ModelConfig,
   type PermissionMode,
@@ -88,6 +89,8 @@ export interface SideChatMessage {
 
 export type AuxPanelKind = "terminal" | "diff" | "browser" | "files";
 
+export type SettingsSection = "providers" | "mcp" | "gateway";
+
 /**
  * UI 本地待提交批注：在协议 InlineDiffComment 基础上附加客户端稳定 id，
  * 删除按 id 精确定位，避免渲染索引与全局数组索引耦合导致误删他文件批注。
@@ -119,6 +122,7 @@ export interface HarnessUiState {
   customizeModalOpen: boolean;
   routinesModalOpen: boolean;
   settingsModalOpen: boolean;
+  settingsFocusSection: SettingsSection | null;
 
   // 历史记录导航（< >）
   navHistory: string[];
@@ -169,6 +173,8 @@ export interface HarnessUiState {
     modal: "sideChat" | "search" | "customize" | "routines" | "settings",
     open: boolean
   ) => void;
+  openSettings: (section?: SettingsSection) => void;
+  clearSettingsFocusSection: () => void;
 
   createNewSession: (options?: { groupId?: string }) => Promise<void>;
   selectSession: (sessionId: string, pushHistory?: boolean) => Promise<void>;
@@ -204,6 +210,8 @@ export interface HarnessUiState {
 
   mountFolder: (rootPath: string) => Promise<void>;
   toggleMcpServer: (id: string, enabled: boolean) => Promise<void>;
+  upsertMcpServer: (server: McpServerConfig) => Promise<void>;
+  deleteMcpServer: (serverId: string) => Promise<void>;
   savePreset: (name: string) => Promise<void>;
   upsertRoutine: (routine: RoutineDefinition) => Promise<void>;
   deleteRoutine: (id: string) => Promise<void>;
@@ -596,6 +604,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   customizeModalOpen: false,
   routinesModalOpen: false,
   settingsModalOpen: false,
+  settingsFocusSection: null,
 
   navHistory: [],
   navCursor: -1,
@@ -811,10 +820,18 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         set({ routinesModalOpen: open });
         break;
       case "settings":
-        set({ settingsModalOpen: open });
+        set({ settingsModalOpen: open, settingsFocusSection: null });
         break;
     }
   },
+
+  openSettings: (section) =>
+    set({
+      settingsModalOpen: true,
+      settingsFocusSection: section ?? null
+    }),
+
+  clearSettingsFocusSection: () => set({ settingsFocusSection: null }),
 
   createNewSession: async (options) => {
     const { client, workbenchMode, settings } = get();
@@ -1253,6 +1270,24 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const settings = await client.call("settings.get");
     set({ settings });
     await refreshBaselineContext(get, set);
+  },
+
+  upsertMcpServer: async (server: McpServerConfig) => {
+    const settings = get().settings;
+    if (!settings) return;
+    const existing = settings.mcpServers ?? [];
+    const exists = existing.some((s) => s.id === server.id);
+    const nextMcpServers = exists
+      ? existing.map((s) => (s.id === server.id ? server : s))
+      : [...existing, server];
+    await get().updateSettings({ mcpServers: nextMcpServers });
+  },
+
+  deleteMcpServer: async (serverId: string) => {
+    const settings = get().settings;
+    if (!settings) return;
+    const nextMcpServers = (settings.mcpServers ?? []).filter((s) => s.id !== serverId);
+    await get().updateSettings({ mcpServers: nextMcpServers });
   },
 
   savePreset: async (name: string) => {

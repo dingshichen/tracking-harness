@@ -104,6 +104,7 @@ afterEach(() => {
     customizeModalOpen: false,
     routinesModalOpen: false,
     settingsModalOpen: false,
+    settingsFocusSection: null,
     sideChatOpen: false
   });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
@@ -4482,5 +4483,366 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       globalThis.ResizeObserver = originalResizeObserver;
       Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
     }
+  });
+});
+
+describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () => {
+  const realClient = useHarnessStore.getState().client;
+
+  function createStatefulSettingsClient(initial?: Partial<HarnessSettings>) {
+    let serverSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      activeGatewayId: "local-daemon",
+      gateways: [],
+      ...initial
+    };
+
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "settings.get") {
+        return serverSettings;
+      }
+      if (method === "settings.update") {
+        serverSettings = { ...serverSettings, ...(params as Partial<HarnessSettings>) };
+        return serverSettings;
+      }
+      if (method === "mcp.toggle") {
+        const p = params as { id: string; enabled: boolean };
+        serverSettings = {
+          ...serverSettings,
+          mcpServers: serverSettings.mcpServers.map((s) =>
+            s.id === p.id ? { ...s, enabled: p.enabled } : s
+          )
+        };
+        return serverSettings.mcpServers.find((s) => s.id === p.id);
+      }
+      return {};
+    });
+
+    const fakeClient = {
+      call,
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+    };
+
+    return {
+      fakeClient,
+      call,
+      getServerSettings: () => serverSettings
+    };
+  }
+
+  afterEach(() => {
+    useHarnessStore.setState({
+      client: realClient,
+      init: REAL_INIT,
+      settings: null,
+      settingsModalOpen: false,
+      settingsFocusSection: null,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("右侧栏与 + 菜单空态入口均可一步直达 Settings MCP Connectors 表单并聚焦输入框", async () => {
+    const { fakeClient } = createStatefulSettingsClient();
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      },
+      sessions: [],
+      activeSessionId: null
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 从右侧检查器 CONNECTORS 空态快捷按钮直达
+    const inspector = screen.getByLabelText("Right Inspector Sidebar");
+    expect(within(inspector).getByText("No connectors configured. Add MCP servers in Settings or +.")).toBeTruthy();
+    fireEvent.click(within(inspector).getByRole("button", { name: "Add MCP connector in Settings" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+    const nameInput = within(dialog).getByLabelText("MCP Connector Name");
+    expect(nameInput).toBeTruthy();
+    expect(document.activeElement).toBe(nameInput);
+
+    // 关闭弹窗，再验证 Composer + -> Connectors > 空态快捷按钮
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close modal" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connectors" }));
+    const connectorsSubmenu = screen.getByTestId("composer-connectors-submenu");
+    expect(within(connectorsSubmenu).getByText("No MCP connectors configured")).toBeTruthy();
+    fireEvent.click(within(connectorsSubmenu).getByRole("button", { name: "Add Connector in Settings" }));
+
+    const reopenedDialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+    const reopenedNameInput = within(reopenedDialog).getByLabelText("MCP Connector Name");
+    expect(document.activeElement).toBe(reopenedNameInput);
+    expect(screen.queryByText("No MCP connectors configured")).toBeNull();
+
+    // 3. 验证右侧栏 MCP tools 折叠清单空态同样提供跳转按钮
+    fireEvent.click(within(reopenedDialog).getByRole("button", { name: "Close modal" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeNull();
+    });
+    fireEvent.click(within(inspector).getByRole("button", { name: /MCP tools/i }));
+    fireEvent.click(within(inspector).getByRole("button", { name: "Configure MCP in Settings" }));
+    expect(await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeTruthy();
+  });
+
+  it("Settings MCP 表单拦截空名称、stdio 缺 command 与非法 http(s) URL，不发送 settings.update", async () => {
+    const { fakeClient, call } = createStatefulSettingsClient();
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      settingsModalOpen: true,
+      settingsFocusSection: null,
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    render(<SettingsModal />);
+    fireEvent.click(screen.getByRole("button", { name: "Add Connector" }));
+
+    // 空名称拦截
+    fireEvent.click(screen.getByRole("button", { name: "Save Connector" }));
+    expect(screen.getByTestId("mcp-form-error").textContent).toBe("Connector name is required.");
+    expect(call).not.toHaveBeenCalled();
+
+    // stdio 缺 command 拦截
+    fireEvent.change(screen.getByLabelText("MCP Connector Name"), { target: { value: "Context7" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Connector" }));
+    expect(screen.getByTestId("mcp-form-error").textContent).toBe(
+      "Command is required for stdio transport."
+    );
+    expect(call).not.toHaveBeenCalled();
+
+    // streamable_http 缺 URL / 非 http(s):// 拦截
+    fireEvent.change(screen.getByLabelText("MCP Transport"), {
+      target: { value: "streamable_http" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Connector" }));
+    expect(screen.getByTestId("mcp-form-error").textContent).toBe(
+      "Server URL is required for HTTP/SSE transport."
+    );
+
+    fireEvent.change(screen.getByLabelText("MCP Server URL"), {
+      target: { value: "ftp://invalid.local/mcp" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Connector" }));
+    expect(screen.getByTestId("mcp-form-error").textContent).toBe(
+      "Server URL must start with http:// or https://."
+    );
+
+    fireEvent.change(screen.getByLabelText("MCP Server URL"), {
+      target: { value: "https://" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Connector" }));
+    expect(screen.getByTestId("mcp-form-error").textContent).toBe(
+      "Please enter a valid http(s):// URL."
+    );
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("Settings 支持 stdio / streamable_http / sse 增删改启停，并与右侧检查器及 + 菜单实时联动", async () => {
+    const { fakeClient, call, getServerSettings } = createStatefulSettingsClient();
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      settings: getServerSettings(),
+      sessions: [
+        {
+          id: "sess-mcp-1",
+          title: "MCP Sync Test",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-mcp-1"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 打开 Settings，添加 stdio MCP Server
+    fireEvent.click(screen.getByTitle("Settings"));
+    const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add Connector" }));
+
+    fireEvent.change(within(dialog).getByLabelText("MCP Connector Name"), {
+      target: { value: "Context7" }
+    });
+    fireEvent.change(within(dialog).getByLabelText("MCP Description"), {
+      target: { value: "Docs lookup MCP" }
+    });
+    fireEvent.change(within(dialog).getByLabelText("MCP Command"), {
+      target: { value: "npx" }
+    });
+    fireEvent.change(within(dialog).getByLabelText("MCP Arguments"), {
+      target: { value: '-y @upstash/context7-mcp --root "D:\\My Docs"' }
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save Connector" }));
+
+    await waitFor(() => {
+      expect(getServerSettings().mcpServers).toHaveLength(1);
+    });
+    expect(getServerSettings().mcpServers[0]).toMatchObject({
+      id: "context7",
+      name: "Context7",
+      description: "Docs lookup MCP",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@upstash/context7-mcp", "--root", "D:\\My Docs"],
+      enabled: true
+    });
+
+    // 2. 再添加一个 streamable_http MCP Server，然后编辑为 sse
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add Connector" }));
+    fireEvent.change(within(dialog).getByLabelText("MCP Connector Name"), {
+      target: { value: "Remote Docs" }
+    });
+    fireEvent.change(within(dialog).getByLabelText("MCP Transport"), {
+      target: { value: "streamable_http" }
+    });
+    fireEvent.change(within(dialog).getByLabelText("MCP Server URL"), {
+      target: { value: "https://mcp.example.com/mcp" }
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save Connector" }));
+
+    await waitFor(() => {
+      expect(getServerSettings().mcpServers).toHaveLength(2);
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Edit connector Remote Docs" }));
+    fireEvent.change(within(dialog).getByLabelText("MCP Connector Name"), {
+      target: { value: "Remote Docs SSE" }
+    });
+    fireEvent.change(within(dialog).getByLabelText("MCP Transport"), {
+      target: { value: "sse" }
+    });
+    fireEvent.change(within(dialog).getByLabelText("MCP Server URL"), {
+      target: { value: "https://mcp.example.com/sse" }
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update Connector" }));
+
+    await waitFor(() => {
+      const edited = getServerSettings().mcpServers.find((s) => s.id === "remote-docs");
+      expect(edited?.name).toBe("Remote Docs SSE");
+      expect(edited?.transport).toBe("sse");
+      expect(edited?.url).toBe("https://mcp.example.com/sse");
+    });
+
+    // 关闭 Settings，验证右侧检查器与 + 菜单实时同步并支持一键启停
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close modal" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeNull();
+    });
+
+    const inspector = screen.getByLabelText("Right Inspector Sidebar");
+    const c7InspectorBtn = within(inspector).getByRole("button", { name: "Toggle connector Context7" });
+    expect(within(c7InspectorBtn).getByText("Active")).toBeTruthy();
+
+    // 在右侧检查器停用 Context7
+    fireEvent.click(c7InspectorBtn);
+    await waitFor(() => {
+      expect(within(within(inspector).getByRole("button", { name: "Toggle connector Context7" })).getByText("Off")).toBeTruthy();
+    });
+    expect(call).toHaveBeenCalledWith("mcp.toggle", { id: "context7", enabled: false });
+
+    // 打开 + -> Connectors > 子菜单确认同步为 Off，再点击切换回 On
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connectors" }));
+    const connectorsSubmenu = screen.getByTestId("composer-connectors-submenu");
+    const c7MenuBtn = within(connectorsSubmenu).getByRole("button", {
+      name: "Toggle connector Context7"
+    });
+    expect(within(c7MenuBtn).getByText("Off")).toBeTruthy();
+    fireEvent.click(c7MenuBtn);
+
+    await waitFor(() => {
+      expect(
+        within(
+          within(screen.getByTestId("composer-connectors-submenu")).getByRole("button", {
+            name: "Toggle connector Context7"
+          })
+        ).getByText("On")
+      ).toBeTruthy();
+      expect(
+        within(within(inspector).getByRole("button", { name: "Toggle connector Context7" })).getByText(
+          "Active"
+        )
+      ).toBeTruthy();
+    });
+
+    // 从 + -> Connectors > 点击 Manage Connectors in Settings 删除连接器并还原空态
+    fireEvent.click(
+      within(screen.getByTestId("composer-connectors-submenu")).getByRole("button", {
+        name: "Manage Connectors in Settings"
+      })
+    );
+    const reopened = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+    fireEvent.click(within(reopened).getByRole("button", { name: "Delete connector Context7" }));
+    await waitFor(() => {
+      expect(getServerSettings().mcpServers).toHaveLength(1);
+    });
+    fireEvent.click(within(reopened).getByRole("button", { name: "Delete connector Remote Docs SSE" }));
+    await waitFor(() => {
+      expect(getServerSettings().mcpServers).toHaveLength(0);
+    });
+
+    fireEvent.click(within(reopened).getByRole("button", { name: "Close modal" }));
+    await waitFor(() => {
+      expect(within(inspector).getByText("No connectors configured. Add MCP servers in Settings or +.")).toBeTruthy();
+    });
   });
 });

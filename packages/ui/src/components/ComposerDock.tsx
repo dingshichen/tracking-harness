@@ -6,8 +6,10 @@ import {
   FolderPlus,
   ImagePlus,
   Plug,
+  Plus,
   Puzzle,
   Send,
+  Settings,
   Slash,
   Square,
   X
@@ -217,6 +219,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     abortRun,
     createNewSession,
     setModalOpen,
+    openSettings,
     sendSideChat,
     pendingComposerInsertion,
     clearPendingComposerInsertion,
@@ -753,7 +756,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
             {subMenu === "connectors" && (
               <div
-                className="absolute left-64 top-24 w-56 rounded-2xl p-1.5"
+                data-testid="composer-connectors-submenu"
+                className="slim-scroll absolute left-64 top-24 max-h-64 w-60 overflow-y-auto rounded-2xl p-1.5"
                 style={{
                   backgroundColor: "var(--bg-elevated)",
                   border: "1px solid var(--border-strong)",
@@ -761,23 +765,60 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 }}
               >
                 {(settings?.mcpServers ?? []).length === 0 ? (
-                  <div className="px-2.5 py-2" style={{ color: "var(--text-muted)" }}>
-                    No MCP connectors configured
+                  <div className="space-y-1.5 p-1">
+                    <div className="px-2 pt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      No MCP connectors configured
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        setSubMenu(null);
+                        openSettings("mcp");
+                      }}
+                      className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--accent)" }}
+                    >
+                      <Plus className="h-3.5 w-3.5 shrink-0" />
+                      <span>Add Connector in Settings</span>
+                    </button>
                   </div>
                 ) : (
-                  settings!.mcpServers.map((srv) => (
+                  <>
+                    <div className="space-y-0.5">
+                      {settings!.mcpServers.map((srv) => (
+                        <button
+                          key={srv.id}
+                          type="button"
+                          aria-label={`Toggle connector ${srv.name}`}
+                          onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-hover)]"
+                        >
+                          <span className="truncate">{srv.name}</span>
+                          <span
+                            className="shrink-0"
+                            style={{ color: srv.enabled ? "var(--accent)" : "var(--text-muted)" }}
+                          >
+                            {srv.enabled ? "On" : "Off"}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="my-1 border-t border-[var(--border-subtle)]" />
                     <button
-                      key={srv.id}
                       type="button"
-                      onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-hover)]"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        setSubMenu(null);
+                        openSettings("mcp");
+                      }}
+                      className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-secondary)" }}
                     >
-                      <span>{srv.name}</span>
-                      <span style={{ color: srv.enabled ? "var(--accent)" : "var(--text-muted)" }}>
-                        {srv.enabled ? "On" : "Off"}
-                      </span>
+                      <Settings className="h-3 w-3 shrink-0" />
+                      <span>Manage Connectors in Settings</span>
                     </button>
-                  ))
+                  </>
                 )}
               </div>
             )}

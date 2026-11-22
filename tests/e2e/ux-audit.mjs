@@ -527,6 +527,200 @@ async function main() {
       return { screenshot };
     });
 
+    // 3b. Settings MCP Connectors 全链路 CRUD、校验拦截、空态直达与双主题联动 (#53)
+    await runScenario(scenarios, "03b-settings-mcp-connectors", async () => {
+      try {
+        // 1) Composer + -> Connectors > 空态直达入口
+        await page.locator('button[aria-label="Add context"]').click();
+        await page.getByRole("button", { name: "Connectors", exact: true }).click();
+        const connectorsSubmenu = page.locator('[data-testid="composer-connectors-submenu"]');
+        await connectorsSubmenu.waitFor({ state: "visible", timeout: 3_000 });
+        await connectorsSubmenu.getByText("No MCP connectors configured", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 3_000
+        });
+        await connectorsSubmenu.getByRole("button", { name: "Add Connector in Settings", exact: true }).click();
+
+        const dialog = page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await connectorsSubmenu.waitFor({ state: "hidden", timeout: 3_000 });
+        const nameInput = dialog.locator('input[aria-label="MCP Connector Name"]');
+        await nameInput.waitFor({ state: "visible", timeout: 3_000 });
+        const focusedFromPlus = await page.evaluate(
+          () => document.activeElement?.getAttribute("aria-label") === "MCP Connector Name"
+        );
+        if (!focusedFromPlus) {
+          throw new Error("从 + -> Connectors 空态跳转 Settings 后未自动聚焦 MCP Connector Name 输入框");
+        }
+        await closeAnyModal(page);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+
+        // 2) 右侧检查器 CONNECTORS 空态直达入口
+        const rightSidebar = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+        await rightSidebar.locator('button[aria-label="Add MCP connector in Settings"]').click();
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await nameInput.waitFor({ state: "visible", timeout: 3_000 });
+        const focusedFromInspector = await page.evaluate(
+          () => document.activeElement?.getAttribute("aria-label") === "MCP Connector Name"
+        );
+        if (!focusedFromInspector) {
+          throw new Error("从右侧栏 CONNECTORS 空态跳转 Settings 后未自动聚焦 MCP Connector Name 输入框");
+        }
+
+        // 3) 校验拦截：非法 http(s) URL 不发送 settings.update
+        let settingsUpdateCalls = 0;
+        const onRpcReq = (req) => {
+          if (req.url().endsWith("/rpc") && req.postData()?.includes('"settings.update"')) {
+            settingsUpdateCalls += 1;
+          }
+        };
+        page.on("request", onRpcReq);
+        try {
+          await dialog.locator('select[aria-label="MCP Transport"]').selectOption("streamable_http");
+          await nameInput.fill("Invalid URL Probe");
+          await dialog.locator('input[aria-label="MCP Server URL"]').fill("ftp://invalid.local/mcp");
+          await dialog.getByRole("button", { name: "Save Connector", exact: true }).click();
+          const formErr = dialog.locator('[data-testid="mcp-form-error"]');
+          await formErr.waitFor({ state: "visible", timeout: 3_000 });
+          const errText = (await formErr.textContent()) || "";
+          if (!errText.includes("http:// or https://")) {
+            throw new Error(`非法 MCP URL 错误提示异常: ${errText}`);
+          }
+          if (settingsUpdateCalls > 0) {
+            throw new Error(`前端校验未拦截非法 MCP URL，仍发出了 ${settingsUpdateCalls} 次 settings.update`);
+          }
+        } finally {
+          page.off("request", onRpcReq);
+        }
+
+        // 4) 新增 stdio 与 streamable_http，并将后者编辑为 sse
+        await dialog.locator('select[aria-label="MCP Transport"]').selectOption("stdio");
+        await nameInput.fill("Context7 E2E");
+        await dialog.locator('input[aria-label="MCP Description"]').fill("Docs lookup MCP");
+        await dialog.locator('input[aria-label="MCP Command"]').fill("npx");
+        await dialog.locator('input[aria-label="MCP Arguments"]').fill("-y @upstash/context7-mcp");
+        await dialog.getByRole("button", { name: "Save Connector", exact: true }).click();
+        const c7Card = dialog.locator('[data-testid="mcp-item-context7-e2e"]');
+        await c7Card.waitFor({ state: "visible", timeout: 5_000 });
+
+        await dialog.getByRole("button", { name: "Add Connector", exact: true }).click();
+        await nameInput.fill("Remote Docs");
+        await dialog.locator('select[aria-label="MCP Transport"]').selectOption("streamable_http");
+        await dialog.locator('input[aria-label="MCP Server URL"]').fill("https://mcp.example.com/mcp");
+        await dialog.getByRole("button", { name: "Save Connector", exact: true }).click();
+        const remoteCard = dialog.locator('[data-testid="mcp-item-remote-docs"]');
+        await remoteCard.waitFor({ state: "visible", timeout: 5_000 });
+
+        await dialog.locator('button[aria-label="Edit connector Remote Docs"]').click();
+        await nameInput.fill("Remote Docs SSE");
+        await dialog.locator('select[aria-label="MCP Transport"]').selectOption("sse");
+        await dialog.locator('input[aria-label="MCP Server URL"]').fill("https://mcp.example.com/sse");
+        await dialog.getByRole("button", { name: "Update Connector", exact: true }).click();
+        await remoteCard.getByText("Remote Docs SSE", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        await remoteCard.getByText("SSE", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+
+        await dialog.locator('[data-testid="settings-mcp-section"]').evaluate((el) => {
+          el.scrollIntoView({ block: "center" });
+        });
+        await page.waitForTimeout(200);
+        const lightTelemetry = await collectDomTelemetry(page);
+        if (lightTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`Settings MCP 浅色模式存在无标签按钮: ${JSON.stringify(lightTelemetry.unlabeledVisibleButtonsSample)}`);
+        }
+        const screenshot = await snap(page, "03b-settings-mcp-connectors.png");
+
+        // 5) 深色模式下检查 MCP 表单控件无泛白（select/input 不得为纯白背景）
+        await closeAnyModal(page);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.waitForTimeout(200);
+        await rightSidebar.locator('button[aria-label="Manage MCP Connectors in Settings"]').click();
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByRole("button", { name: "Add Connector", exact: true }).click();
+        await dialog.locator('[data-testid="settings-mcp-section"]').evaluate((el) => {
+          el.scrollIntoView({ block: "center" });
+        });
+        await page.waitForTimeout(200);
+        const darkControls = await dialog.evaluate(() => {
+          const select = document.querySelector('select[aria-label="MCP Transport"]');
+          const input = document.querySelector('input[aria-label="MCP Connector Name"]');
+          return {
+            dark: document.documentElement.classList.contains("dark"),
+            selectBg: select ? getComputedStyle(select).backgroundColor : "",
+            inputBg: input ? getComputedStyle(input).backgroundColor : ""
+          };
+        });
+        if (
+          !darkControls.dark ||
+          darkControls.selectBg === "rgb(255, 255, 255)" ||
+          darkControls.inputBg === "rgb(255, 255, 255)"
+        ) {
+          throw new Error(`深色模式 Settings MCP 控件背景异常泛白: ${JSON.stringify(darkControls)}`);
+        }
+        const darkScreenshot = await snap(page, "03c-settings-mcp-connectors-dark.png");
+        await closeAnyModal(page);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+        await page.locator('button[title="Switch to light theme"]').click();
+        await page.waitForTimeout(150);
+
+        // 6) 页面重载校验 SQLite 持久化，随后验证 RightInspector 与 + 菜单联动启停
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await rightSidebar.waitFor({ state: "visible", timeout: 10_000 });
+        const c7InspectorBtn = rightSidebar.locator('button[aria-label="Toggle connector Context7 E2E"]');
+        const remoteInspectorBtn = rightSidebar.locator('button[aria-label="Toggle connector Remote Docs SSE"]');
+        await c7InspectorBtn.waitFor({ state: "visible", timeout: 10_000 });
+        await remoteInspectorBtn.waitFor({ state: "visible", timeout: 10_000 });
+        await c7InspectorBtn.getByText("Active", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+
+        await c7InspectorBtn.click();
+        await c7InspectorBtn.getByText("Off", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+
+        await page.locator('button[aria-label="Add context"]').click();
+        await page.getByRole("button", { name: "Connectors", exact: true }).click();
+        await connectorsSubmenu.waitFor({ state: "visible", timeout: 3_000 });
+        const c7MenuBtn = connectorsSubmenu.locator('button[aria-label="Toggle connector Context7 E2E"]');
+        await c7MenuBtn.getByText("Off", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+        await c7MenuBtn.click();
+        await c7MenuBtn.getByText("On", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        await c7InspectorBtn.getByText("Active", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+
+        const syncTelemetry = await collectDomTelemetry(page);
+        const syncScreenshot = await snap(page, "03d-mcp-connectors-sync.png");
+
+        // 7) 通过 Manage Connectors in Settings 清理 E2E 临时连接器，恢复干净空态
+        await connectorsSubmenu.getByRole("button", { name: "Manage Connectors in Settings", exact: true }).click();
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('button[aria-label="Delete connector Context7 E2E"]').click();
+        await c7Card.waitFor({ state: "detached", timeout: 5_000 });
+        await dialog.locator('button[aria-label="Delete connector Remote Docs SSE"]').click();
+        await remoteCard.waitFor({ state: "detached", timeout: 5_000 });
+        await closeAnyModal(page);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+        await rightSidebar.locator('button[aria-label="Add MCP connector in Settings"]').waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+
+        return { screenshot, darkScreenshot, syncScreenshot, darkControls, telemetry: syncTelemetry };
+      } finally {
+        await closeAnyModal(page).catch(() => {});
+        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "cleanup-mcp-e2e",
+            method: "settings.update",
+            params: { mcpServers: [] }
+          })
+        }).catch(() => {});
+      }
+    });
+
     // 4. 流式对话 + Composer 扩展浮层
     await runScenario(scenarios, "04-chat-streaming-composer", async () => {
       await sendPrompt(page, "Hello Tracking Harness, summarize current workspace design.");
