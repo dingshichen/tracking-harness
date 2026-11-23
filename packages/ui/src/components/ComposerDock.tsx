@@ -323,8 +323,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const [folderInput, setFolderInput] = useState("");
   const [mountingFolder, setMountingFolder] = useState(false);
   const [folderError, setFolderError] = useState<string | null>(null);
-  const [uploadingCount, setUploadingCount] = useState(0);
+  const [uploadingBySession, setUploadingBySession] = useState<Record<string, number>>({});
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const uploadingCount = uploadingBySession[activeSessionId ?? "__none__"] ?? 0;
   const [modelWarning, setModelWarning] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);
@@ -604,25 +605,39 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const uploadAttachmentBatch = async <T,>(
     items: T[],
     resolvePayload: (item: T) => Promise<{ name: string; contentBase64: string; mimeType?: string }>,
-    getItemName: (item: T) => string
+    getItemName: (item: T) => string,
+    originSessionId: string | null = useHarnessStore.getState().activeSessionId
   ) => {
     if (items.length === 0) return;
+    const originKey = originSessionId ?? "__none__";
     setUploadError(null);
-    setUploadingCount((count) => count + items.length);
+    setUploadingBySession((prev) => ({
+      ...prev,
+      [originKey]: (prev[originKey] ?? 0) + items.length
+    }));
     const failures: string[] = [];
     for (const item of items) {
       try {
         const payload = await resolvePayload(item);
         const ref = await client.uploadFile(payload);
-        addPendingAttachment(ref);
+        addPendingAttachment(ref, originSessionId);
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
         failures.push(`${getItemName(item)} (${reason || "upload failed"})`);
       } finally {
-        setUploadingCount((count) => Math.max(0, count - 1));
+        setUploadingBySession((prev) => {
+          const nextCount = Math.max(0, (prev[originKey] ?? 0) - 1);
+          if (nextCount === 0) {
+            if (!(originKey in prev)) return prev;
+            const next = { ...prev };
+            delete next[originKey];
+            return next;
+          }
+          return { ...prev, [originKey]: nextCount };
+        });
       }
     }
-    if (failures.length > 0) {
+    if (failures.length > 0 && useHarnessStore.getState().activeSessionId === originSessionId) {
       setUploadError(`Failed to upload ${failures.join("; ")}`);
     }
   };
@@ -630,6 +645,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const handlePickFiles = async () => {
     closePlusMenu();
     if (platformBridge.pickFiles) {
+      const originSessionId = useHarnessStore.getState().activeSessionId;
       setUploadError(null);
       try {
         const picked = await platformBridge.pickFiles();
@@ -640,11 +656,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             contentBase64: f.contentBase64,
             mimeType: f.mimeType
           }),
-          (f) => f.name
+          (f) => f.name,
+          originSessionId
         );
       } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
-        setUploadError(`Failed to pick files: ${reason || "unknown error"}`);
+        if (useHarnessStore.getState().activeSessionId === originSessionId) {
+          const reason = err instanceof Error ? err.message : String(err);
+          setUploadError(`Failed to pick files: ${reason || "unknown error"}`);
+        }
       }
       return;
     }

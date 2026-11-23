@@ -2801,6 +2801,295 @@ async function main() {
       }
     });
 
+    // 10f. 切换会话时未提交 Diff 批注与待发送附件严格隔离、切回恢复及删除清理（Issue #51）
+    await runScenario(scenarios, "10f-session-switch-draft-isolation", async () => {
+      const rpcCall = async (method, params, id) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const ensureDesktopChrome = async () => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.waitForTimeout(200);
+        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click();
+          await page.waitForTimeout(150);
+        }
+        const leftSidebar = page.locator('aside[aria-label="Left Sidebar"]');
+        if (!(await leftSidebar.isVisible().catch(() => false))) {
+          await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+          await leftSidebar.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        const rightInspector = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+        if (!(await rightInspector.isVisible().catch(() => false))) {
+          await page.locator('button[title="Expand right inspector"]').click();
+          await rightInspector.waitFor({ state: "visible", timeout: 5_000 });
+        }
+      };
+
+      let sessionBId = null;
+      let sessionBDeleted = false;
+
+      try {
+        await ensureDesktopChrome();
+        const sidebar = page.locator('aside[aria-label="Left Sidebar"]');
+        const diffPane = page.locator('section[aria-label="Diff Reviewer"]');
+        const diffToggle = page.locator('button[title="Toggle Diff Reviewer"]');
+        const attachBar = page.locator('[data-testid="composer-attachments-bar"]');
+        const fileInput = page.locator('input[aria-label="Upload files or photos"]');
+
+        const initialSessionInfo = await page.evaluate(() => {
+          const rows = Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]'));
+          const ids = rows.map((el) => el.getAttribute("data-session-id")).filter(Boolean);
+          const active = rows.find((el) => el instanceof HTMLElement && el.style.backgroundColor.includes("bg-active"));
+          return {
+            ids,
+            activeId: (active || rows[0])?.getAttribute("data-session-id") ?? null
+          };
+        });
+        const sessionAId = initialSessionInfo.activeId;
+        if (!sessionAId) {
+          throw new Error("未找到会话 A 的活跃 sessionId");
+        }
+
+        // 1) 在会话 A 中打开 Diff Reviewer，添加 1 条未提交行内批注与 1 个待发附件
+        if (!(await diffPane.isVisible().catch(() => false))) {
+          await diffToggle.click();
+          await diffPane.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        while ((await diffPane.locator('button[aria-label^="Delete inline comment"]').count()) > 0) {
+          await diffPane.locator('button[aria-label^="Delete inline comment"]').first().click();
+        }
+        const draftCommentText = "Session A draft comment must not leak to B";
+        const firstCodeRow = diffPane.locator('[data-diff-line-kind][data-new-line="1"]').first();
+        await firstCodeRow.waitFor({ state: "visible", timeout: 5_000 });
+        await firstCodeRow.click();
+        const commentInput = diffPane.locator('input[placeholder="Inline comment on line 1..."]');
+        await commentInput.waitFor({ state: "visible", timeout: 3_000 });
+        await commentInput.fill(draftCommentText);
+        await commentInput.press("Enter");
+        await diffPane.locator('button[data-testid="submit-inline-comments"]').waitFor({ state: "visible", timeout: 5_000 });
+        await diffPane.locator(`span[data-inline-comment-text]:has-text("${draftCommentText}")`).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+
+        const uploadAPromise = page.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 10_000 }
+        );
+        await fileInput.setInputFiles({
+          name: "session-a-secret.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("Confidential session A attachment payload")
+        });
+        const uploadARes = await uploadAPromise;
+        if (uploadARes.status() !== 200) {
+          throw new Error(`会话 A 上传附件返回 HTTP ${uploadARes.status()}`);
+        }
+        await attachBar.getByText("session-a-secret.txt", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+
+        const sessionATelemetry = await collectDomTelemetry(page);
+        const sessionAScreenshot = await snap(page, "10f-session-a-drafts-light.png");
+
+        // 2) 点击左侧栏 + New 新建会话 B，验证 Diff 批注与待发附件彻底隔离
+        await sidebar.getByRole("button", { name: "New", exact: true }).click();
+        await page.waitForFunction(
+          (prevCount) =>
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === prevCount + 1,
+          initialSessionInfo.ids.length,
+          { timeout: 8_000 }
+        );
+        sessionBId = await page.evaluate((oldIds) => {
+          const oldSet = new Set(oldIds);
+          const rows = Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]'));
+          const created = rows.find((el) => {
+            const id = el.getAttribute("data-session-id");
+            return Boolean(id && !oldSet.has(id));
+          });
+          return created?.getAttribute("data-session-id") ?? null;
+        }, initialSessionInfo.ids);
+        if (!sessionBId || sessionBId === sessionAId) {
+          throw new Error(`未能识别新建会话 B 的 ID: ${JSON.stringify({ sessionAId, sessionBId })}`);
+        }
+
+        // 等待会话 B 成为当前激活会话
+        await page.waitForFunction(
+          (targetId) => {
+            const row = document.querySelector(`aside[aria-label="Left Sidebar"] [data-session-id="${targetId}"]`);
+            return Boolean(row instanceof HTMLElement && row.style.backgroundColor.includes("bg-active"));
+          },
+          sessionBId,
+          { timeout: 8_000 }
+        );
+        await attachBar.waitFor({ state: "hidden", timeout: 5_000 });
+        if (!(await diffPane.isVisible().catch(() => false))) {
+          await diffToggle.click();
+          await diffPane.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        await diffPane.getByText("No file edits recorded in this session yet.", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+        const leakedInB = await page.evaluate((forbidden) => ({
+          submitBtnCount: document.querySelectorAll('button[data-testid="submit-inline-comments"]').length,
+          commentListCount: document.querySelectorAll('[data-inline-comment-list]').length,
+          attachmentsBarCount: document.querySelectorAll('[data-testid="composer-attachments-bar"]').length,
+          bodyHasForbiddenComment: (document.body.textContent || "").includes(forbidden),
+          bodyHasForbiddenFile: (document.body.textContent || "").includes("session-a-secret.txt")
+        }), draftCommentText);
+        if (
+          leakedInB.submitBtnCount !== 0 ||
+          leakedInB.commentListCount !== 0 ||
+          leakedInB.attachmentsBarCount !== 0 ||
+          leakedInB.bodyHasForbiddenComment ||
+          leakedInB.bodyHasForbiddenFile
+        ) {
+          throw new Error(`新建会话 B 存在来自会话 A 的草稿泄漏: ${JSON.stringify(leakedInB)}`);
+        }
+
+        await page.mouse.move(700, 20);
+        await page.waitForTimeout(250);
+        const sessionBTelemetry = await collectDomTelemetry(page);
+        const sessionBScreenshot = await snap(page, "10g-session-b-isolated-light.png");
+
+        // 在会话 B 上传专属附件，验证与会话 A 互不污染
+        const uploadBPromise = page.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 10_000 }
+        );
+        await fileInput.setInputFiles({
+          name: "session-b-only.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("Session B isolated attachment")
+        });
+        const uploadBRes = await uploadBPromise;
+        if (uploadBRes.status() !== 200) {
+          throw new Error(`会话 B 上传附件返回 HTTP ${uploadBRes.status()}`);
+        }
+        await attachBar.getByText("session-b-only.txt", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+        if ((await attachBar.getByText("session-a-secret.txt", { exact: true }).count()) !== 0) {
+          throw new Error("会话 B 的待发附件栏混入了会话 A 的文件");
+        }
+
+        // 3) 切回会话 A：先验证待发附件立即恢复，再展开 Diff Reviewer（含 Artifact 的会话切回时默认优先显示 Artifact）验证批注恢复
+        await sidebar.locator(`[data-session-id="${sessionAId}"] button`).first().click();
+        await page.waitForFunction(
+          (targetId) => {
+            const row = document.querySelector(`aside[aria-label="Left Sidebar"] [data-session-id="${targetId}"]`);
+            return Boolean(row instanceof HTMLElement && row.style.backgroundColor.includes("bg-active"));
+          },
+          sessionAId,
+          { timeout: 8_000 }
+        );
+        await attachBar.getByText("session-a-secret.txt", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+        if ((await attachBar.getByText("session-b-only.txt", { exact: true }).count()) !== 0) {
+          throw new Error("切回会话 A 后待发附件栏混入了会话 B 的文件");
+        }
+
+        if (!(await diffPane.isVisible().catch(() => false))) {
+          await diffToggle.click();
+          await diffPane.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        await diffPane.locator('button[data-testid="submit-inline-comments"]').waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+        await diffPane.locator(`span[data-inline-comment-text]:has-text("${draftCommentText}")`).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+
+        // 切深色主题核验恢复态视觉与对比度
+        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.waitForTimeout(200);
+        const restoredDarkTelemetry = await collectDomTelemetry(page);
+        const restoredDarkScreenshot = await snap(page, "10h-session-a-drafts-restored-dark.png");
+        await page.locator('button[title="Switch to light theme"]').click();
+        await page.waitForTimeout(150);
+
+        // 4) 切回会话 B 并通过右键菜单删除会话 B，验证自动回退到会话 A 且不泄漏 B 的附件
+        await sidebar.locator(`[data-session-id="${sessionBId}"] button`).first().click();
+        await attachBar.getByText("session-b-only.txt", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+        const rowB = sidebar.locator(`[data-session-id="${sessionBId}"]`);
+        await rowB.click({ button: "right" });
+        const ctxMenu = page.locator('div[role="menu"][aria-label="上下文菜单"]');
+        await ctxMenu.waitFor({ state: "visible", timeout: 5_000 });
+        await ctxMenu.getByText("删除", { exact: true }).click();
+        const delDialog = page.locator('div[role="dialog"][aria-label="删除对话"]');
+        await delDialog.waitFor({ state: "visible", timeout: 5_000 });
+        await delDialog.getByRole("button", { name: "确认删除" }).click();
+        await sidebar.locator(`[data-session-id="${sessionBId}"]`).waitFor({
+          state: "detached",
+          timeout: 8_000
+        });
+        sessionBDeleted = true;
+
+        // 回退到会话 A 后确认仅剩 A 自身草稿
+        await attachBar.getByText("session-a-secret.txt", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+        if ((await attachBar.getByText("session-b-only.txt", { exact: true }).count()) !== 0) {
+          throw new Error("删除会话 B 回退到会话 A 后仍残留会话 B 的附件");
+        }
+
+        // 清理会话 A 的临时测试附件与批注，保持后续 Desktop 渲染器校验干净现场
+        const removeBtnA = attachBar.locator('button[aria-label="Remove session-a-secret.txt"]');
+        if (await removeBtnA.isVisible().catch(() => false)) {
+          await removeBtnA.click();
+        }
+        await attachBar.waitFor({ state: "hidden", timeout: 3_000 });
+        if (!(await diffPane.isVisible().catch(() => false))) {
+          await diffToggle.click();
+          await diffPane.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        while ((await diffPane.locator('button[aria-label^="Delete inline comment"]').count()) > 0) {
+          await diffPane.locator('button[aria-label^="Delete inline comment"]').first().click();
+        }
+        await diffToggle.click();
+        await diffPane.waitFor({ state: "hidden", timeout: 3_000 });
+
+        return {
+          screenshot: sessionBScreenshot,
+          sessionAScreenshot,
+          restoredDarkScreenshot,
+          telemetry: sessionBTelemetry,
+          sessionATelemetry,
+          restoredDarkTelemetry,
+          leakedInB
+        };
+      } finally {
+        if (sessionBId && !sessionBDeleted) {
+          await rpcCall("session.delete", { sessionId: sessionBId }, "cleanup-51-session-b").catch(() => {});
+        }
+        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）

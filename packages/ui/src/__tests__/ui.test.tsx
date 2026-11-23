@@ -5778,3 +5778,505 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
     }
   });
 });
+
+describe("packages/ui 会话切换 Diff 批注与待发附件草稿隔离 (#51)", () => {
+  const realClient = useHarnessStore.getState().client;
+
+  const makeSessionSummary = (
+    id: string,
+    title: string,
+    extra: Partial<{ isArchived: boolean }> = {}
+  ) => ({
+    id,
+    title,
+    status: "idle" as const,
+    workbenchMode: "cowork" as const,
+    permissionMode: "auto" as const,
+    workspaceRoot: "/repo",
+    lastSeq: 0,
+    isArchived: extra.isArchived ?? false,
+    createdAt: "2026-11-23T09:00:00.000Z",
+    updatedAt: "2026-11-23T09:00:00.000Z"
+  });
+
+  const makeDiffRecord = (diffId: string, filePath: string, lineContent: string) => ({
+    diffId,
+    filePath,
+    additions: 1,
+    deletions: 0,
+    patch: [
+      `--- ${filePath}\tbefore`,
+      `+++ ${filePath}\tafter`,
+      "@@ -0,0 +1 @@",
+      `+${lineContent}`,
+      ""
+    ].join("\n"),
+    timestamp: "2026-11-23T09:00:00.000Z"
+  });
+
+  const makeAttachment = (id: string, name: string) => ({
+    id,
+    kind: "file" as const,
+    name,
+    path: `/.tracking-harness/uploads/${name}`,
+    mimeType: "text/plain",
+    sizeBytes: 128
+  });
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      client: realClient,
+      init: REAL_INIT,
+      showToast: REAL_SHOW_TOAST,
+      sessions: [],
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      messages: [],
+      pendingAttachments: [],
+      todos: [],
+      diffs: [],
+      artifacts: [],
+      activeArtifactId: null,
+      activeDiffId: null,
+      openPanels: [],
+      inlineComments: [],
+      sessionDrafts: {},
+      sideChatMessages: [],
+      navHistory: [],
+      navCursor: -1,
+      toastMessage: null
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("切换会话与新建会话严格隔离 inlineComments / pendingAttachments / activeDiffId，禁止误提交并在切回时恢复草稿", async () => {
+    const sessA = makeSessionSummary("sess-51-a", "Session A");
+    const sessB = makeSessionSummary("sess-51-b", "Session B");
+    const sessC = makeSessionSummary("sess-51-c", "Session C (New)");
+    const diffA = makeDiffRecord("diff-51-a", "/src/alpha.ts", "export const a = 1;");
+    const diffB = makeDiffRecord("diff-51-b", "/src/beta.ts", "export const b = 2;");
+
+    const details: Record<string, Record<string, unknown>> = {
+      [sessA.id]: {
+        session: sessA,
+        events: [],
+        todos: [],
+        diffs: [diffA],
+        artifacts: [],
+        context: null
+      },
+      [sessB.id]: {
+        session: sessB,
+        events: [],
+        todos: [],
+        diffs: [diffB],
+        artifacts: [],
+        context: null
+      },
+      [sessC.id]: {
+        session: sessC,
+        events: [],
+        todos: [],
+        diffs: [],
+        artifacts: [],
+        context: null
+      }
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get") {
+        return details[String(params?.sessionId)];
+      }
+      if (method === "session.create") {
+        return sessC;
+      }
+      if (method === "session.send") {
+        return { runId: "run-b-1" };
+      }
+      if (method === "session.list") {
+        return [sessC, sessB, sessA];
+      }
+      if (method === "session.submitDiffComments") {
+        return { runId: "run-diff-1", accepted: true };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      sessions: [sessA, sessB],
+      activeSessionId: sessA.id,
+      activeSessionStatus: "idle",
+      diffs: [diffA],
+      activeDiffId: diffA.diffId,
+      inlineComments: [],
+      pendingAttachments: [],
+      sessionDrafts: {}
+    });
+
+    // 1. 在会话 A 添加未提交 Diff 批注与待发附件
+    const commentAId = useHarnessStore.getState().addInlineComment({
+      filePath: "/src/alpha.ts",
+      line: 1,
+      side: "after",
+      comment: "Session A private review comment"
+    });
+    const attA = makeAttachment("att-a-1", "secret-a.txt");
+    useHarnessStore.getState().addPendingAttachment(attA);
+    expect(useHarnessStore.getState().inlineComments).toHaveLength(1);
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([attA]);
+
+    // 2. 切换到会话 B：批注、附件、activeDiffId 必须完全隔离清空
+    await useHarnessStore.getState().selectSession(sessB.id, true);
+    let state = useHarnessStore.getState();
+    expect(state.activeSessionId).toBe(sessB.id);
+    expect(state.inlineComments).toEqual([]);
+    expect(state.pendingAttachments).toEqual([]);
+    expect(state.activeDiffId).toBeNull();
+    expect(state.diffs).toEqual([diffB]);
+
+    // 3. 在会话 B 调用 submitInlineComments 不得误发会话 A 的批注
+    await useHarnessStore.getState().submitInlineComments();
+    expect(
+      call.mock.calls.filter(([method]) => method === "session.submitDiffComments")
+    ).toHaveLength(0);
+
+    // 4. 在会话 B 添加 B 自己的附件并发送消息，确认仅携带 B 自己的附件
+    const attB = makeAttachment("att-b-1", "public-b.txt");
+    useHarnessStore.getState().addPendingAttachment(attB);
+    await useHarnessStore.getState().sendMessage("Hello from session B");
+    expect(call).toHaveBeenCalledWith("session.send", {
+      sessionId: sessB.id,
+      content: "Hello from session B",
+      attachments: [attB]
+    });
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([]);
+
+    // 5. 新建会话 C：同样保持干净空态，零残留
+    await useHarnessStore.getState().createNewSession();
+    state = useHarnessStore.getState();
+    expect(state.activeSessionId).toBe(sessC.id);
+    expect(state.inlineComments).toEqual([]);
+    expect(state.pendingAttachments).toEqual([]);
+    expect(state.activeDiffId).toBeNull();
+
+    // 6. 切回会话 A：完整恢复 A 未提交的批注与附件，不混入 B/C 数据
+    await useHarnessStore.getState().selectSession(sessA.id, true);
+    state = useHarnessStore.getState();
+    expect(state.activeSessionId).toBe(sessA.id);
+    expect(state.inlineComments).toEqual([
+      expect.objectContaining({
+        id: commentAId,
+        filePath: "/src/alpha.ts",
+        comment: "Session A private review comment"
+      })
+    ]);
+    expect(state.pendingAttachments).toEqual([attA]);
+    expect(state.activeDiffId).toBeNull();
+  });
+
+  it("DiffReviewerPane 与 ComposerDock 在切会话时立即清空未添加编辑框、隐藏前会话批注与附件，切回后恢复", async () => {
+    const sessA = makeSessionSummary("sess-ui-a", "UI Session A");
+    const sessB = makeSessionSummary("sess-ui-b", "UI Session B");
+    const diffA = makeDiffRecord("diff-ui-a", "/ui/a.ts", "const fromA = true;");
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get") {
+        if (params?.sessionId === sessA.id) {
+          return {
+            session: sessA,
+            events: [],
+            todos: [],
+            diffs: [diffA],
+            artifacts: [],
+            context: null
+          };
+        }
+        return {
+          session: sessB,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: null
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sessA, sessB],
+      activeSessionId: sessA.id,
+      activeSessionStatus: "idle",
+      diffs: [diffA],
+      activeDiffId: diffA.diffId,
+      openPanels: ["diff"],
+      activeArtifactId: null,
+      inlineComments: [],
+      pendingAttachments: [],
+      sessionDrafts: {}
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 在会话 A 添加一条正式批注 + 打开第二条未提交半成品编辑器 + 添加待发附件
+    const diffPane = screen.getByLabelText("Diff Reviewer");
+    const lineBtn = within(diffPane).getByRole("button", { name: /Comment on line 1/ });
+    fireEvent.click(lineBtn);
+    const editorInput = within(diffPane).getByLabelText("Inline comment on line 1");
+    fireEvent.change(editorInput, { target: { value: "Committed draft on A" } });
+    fireEvent.keyDown(editorInput, { key: "Enter" });
+
+    expect(within(diffPane).getByRole("button", { name: "Submit 1 Comment(s)" })).toBeTruthy();
+    expect(within(diffPane).getByText("Committed draft on A")).toBeTruthy();
+
+    // 重新点开第 1 行并键入半成品文字（不按 Enter）
+    fireEvent.click(lineBtn);
+    const halfEditor = within(diffPane).getByLabelText("Inline comment on line 1") as HTMLInputElement;
+    fireEvent.change(halfEditor, { target: { value: "Unfinished typing in A" } });
+    expect(halfEditor.value).toBe("Unfinished typing in A");
+
+    act(() => {
+      useHarnessStore.getState().addPendingAttachment(makeAttachment("att-ui-a", "a-spec.pdf"));
+    });
+    expect(within(screen.getByTestId("composer-attachments-bar")).getByText("a-spec.pdf")).toBeTruthy();
+
+    // 切换到会话 B：A 的批注、按钮、半成品编辑器、附件条必须全部消失
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessB.id, true);
+    });
+    expect(within(diffPane).queryByTestId("submit-inline-comments")).toBeNull();
+    expect(within(diffPane).queryByText("Committed draft on A")).toBeNull();
+    expect(within(diffPane).queryByLabelText("Inline comment on line 1")).toBeNull();
+    expect(within(diffPane).getByText("No file edits recorded in this session yet.")).toBeTruthy();
+    expect(screen.queryByTestId("composer-attachments-bar")).toBeNull();
+
+    // 切回会话 A：已添加批注与待发附件恢复，半成品输入框保持干净关闭态
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessA.id, true);
+    });
+    expect(within(diffPane).getByRole("button", { name: "Submit 1 Comment(s)" })).toBeTruthy();
+    expect(within(diffPane).getByText("Committed draft on A")).toBeTruthy();
+    expect(within(diffPane).queryByLabelText("Inline comment on line 1")).toBeNull();
+    expect(within(screen.getByTestId("composer-attachments-bar")).getByText("a-spec.pdf")).toBeTruthy();
+  });
+
+  it("归档与删除会话回退到另一会话或空画布时不泄漏草稿，且删除会话同步清除其草稿缓存", async () => {
+    const sessA = makeSessionSummary("sess-arch-a", "Archive A");
+    const sessB = makeSessionSummary("sess-arch-b", "Archive B");
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.update") {
+        const id = String(params?.sessionId);
+        const base = id === sessA.id ? sessA : sessB;
+        return { ...base, isArchived: Boolean(params?.isArchived) };
+      }
+      if (method === "session.get") {
+        const id = String(params?.sessionId);
+        const target = id === sessA.id ? sessA : sessB;
+        return {
+          session: target,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: null
+        };
+      }
+      if (method === "session.delete") {
+        return { deleted: true };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      sessions: [sessA, sessB],
+      activeSessionId: sessA.id,
+      activeDiffId: "diff-arch-a",
+      inlineComments: [],
+      pendingAttachments: [],
+      sessionDrafts: {}
+    });
+
+    useHarnessStore.getState().addInlineComment({
+      filePath: "/arch.ts",
+      line: 3,
+      side: "after",
+      comment: "Draft on A before archive"
+    });
+    useHarnessStore.getState().addPendingAttachment(makeAttachment("att-arch-a", "arch-a.png"));
+
+    // 1. 归档当前会话 A -> 自动回退到会话 B，零泄漏
+    await useHarnessStore.getState().toggleSessionArchive(sessA.id);
+    let state = useHarnessStore.getState();
+    expect(state.activeSessionId).toBe(sessB.id);
+    expect(state.inlineComments).toEqual([]);
+    expect(state.pendingAttachments).toEqual([]);
+    expect(state.activeDiffId).toBeNull();
+    expect(state.sessionDrafts[sessA.id]?.inlineComments).toHaveLength(1);
+    expect(state.sessionDrafts[sessA.id]?.pendingAttachments).toHaveLength(1);
+
+    // 2. 在会话 B 添加草稿后也归档 B -> 无可用回退会话，落入空画布且全部清空
+    useHarnessStore.getState().addInlineComment({
+      filePath: "/arch-b.ts",
+      line: 5,
+      side: "after",
+      comment: "Draft on B before empty canvas"
+    });
+    useHarnessStore.getState().addPendingAttachment(makeAttachment("att-arch-b", "arch-b.png"));
+    useHarnessStore.setState({ activeDiffId: "diff-arch-b" });
+
+    await useHarnessStore.getState().toggleSessionArchive(sessB.id);
+    state = useHarnessStore.getState();
+    expect(state.activeSessionId).toBeNull();
+    expect(state.inlineComments).toEqual([]);
+    expect(state.pendingAttachments).toEqual([]);
+    expect(state.activeDiffId).toBeNull();
+
+    // 3. 删除非活跃会话 A：立即清除 sessionDrafts[sessA.id]
+    const deletedA = await useHarnessStore.getState().deleteSession(sessA.id);
+    expect(deletedA).toBe(true);
+    expect(useHarnessStore.getState().sessionDrafts[sessA.id]).toBeUndefined();
+
+    // 4. 选中会话 B 恢复其草稿后删除当前活跃会话 B：落回空画布且彻底清除草稿缓存
+    await useHarnessStore.getState().selectSession(sessB.id, false);
+    expect(useHarnessStore.getState().inlineComments).toHaveLength(1);
+    expect(useHarnessStore.getState().pendingAttachments).toHaveLength(1);
+
+    const deletedB = await useHarnessStore.getState().deleteSession(sessB.id);
+    expect(deletedB).toBe(true);
+    state = useHarnessStore.getState();
+    expect(state.activeSessionId).toBeNull();
+    expect(state.inlineComments).toEqual([]);
+    expect(state.pendingAttachments).toEqual([]);
+    expect(state.activeDiffId).toBeNull();
+    expect(state.sessionDrafts[sessB.id]).toBeUndefined();
+  });
+
+  it("异步提交批注与异步文件上传期间切换会话时不会跨会话串扰或复活已提交批注", async () => {
+    const sessA = makeSessionSummary("sess-race-a", "Race A");
+    const sessB = makeSessionSummary("sess-race-b", "Race B");
+
+    let resolveSubmit!: (value: { runId: string; accepted: boolean }) => void;
+    let resolveUpload!: (att: ReturnType<typeof makeAttachment>) => void;
+
+    const call = vi.fn((method: string, params?: Record<string, unknown>) => {
+      if (method === "session.submitDiffComments") {
+        return new Promise((resolve) => {
+          resolveSubmit = resolve as typeof resolveSubmit;
+        });
+      }
+      if (method === "session.get") {
+        const target = params?.sessionId === sessA.id ? sessA : sessB;
+        return Promise.resolve({
+          session: target,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: null
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    const uploadFile = vi.fn(
+      () =>
+        new Promise<ReturnType<typeof makeAttachment>>((resolve) => {
+          resolveUpload = resolve;
+        })
+    );
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile,
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sessA, sessB],
+      activeSessionId: sessA.id,
+      activeSessionStatus: "idle",
+      inlineComments: [],
+      pendingAttachments: [],
+      sessionDrafts: {}
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 在会话 A 添加批注并发起异步提交，同时发起异步文件上传
+    useHarnessStore.getState().addInlineComment({
+      filePath: "/race.ts",
+      line: 10,
+      side: "after",
+      comment: "Submitting from A"
+    });
+    const submitPromise = useHarnessStore.getState().submitInlineComments();
+
+    const fileInput = screen.getByLabelText("Upload files or photos") as HTMLInputElement;
+    const raw = new Uint8Array([1, 2, 3, 4]);
+    const file = new File([raw], "race-from-a.txt", { type: "text/plain" });
+    Object.defineProperty(file, "arrayBuffer", { value: async () => raw.buffer });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await screen.findByTestId("composer-upload-loading");
+
+    // 2. RPC 与上传尚未完成时切换到会话 B，并在 B 添加 B 自己的批注
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessB.id, true);
+    });
+    expect(screen.queryByTestId("composer-upload-loading")).toBeNull();
+    useHarnessStore.getState().addInlineComment({
+      filePath: "/race-b.ts",
+      line: 2,
+      side: "after",
+      comment: "Keep on B"
+    });
+
+    // 3. 此时会话 A 的提交与上传先后返回：不得影响会话 B，且切回 A 时已提交批注不复活、上传附件归属 A
+    await act(async () => {
+      resolveSubmit({ runId: "run-race-a", accepted: true });
+      await submitPromise;
+      resolveUpload(makeAttachment("att-race-a", "race-from-a.txt"));
+    });
+
+    await waitFor(() => {
+      expect(useHarnessStore.getState().sessionDrafts[sessA.id]?.pendingAttachments).toHaveLength(1);
+    });
+    expect(useHarnessStore.getState().activeSessionId).toBe(sessB.id);
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([]);
+    expect(useHarnessStore.getState().inlineComments).toEqual([
+      expect.objectContaining({ comment: "Keep on B" })
+    ]);
+
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessA.id, true);
+    });
+    expect(useHarnessStore.getState().inlineComments).toEqual([]);
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([
+      expect.objectContaining({ name: "race-from-a.txt" })
+    ]);
+  });
+});
