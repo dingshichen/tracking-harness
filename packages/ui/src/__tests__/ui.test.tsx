@@ -5103,6 +5103,128 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
       expect(within(inspector).getByText("No connectors configured. Add MCP servers in Settings or +.")).toBeTruthy();
     });
   });
+
+  it("保存连接器后在 refreshBaselineContext 挂起期间立即点开编辑，异步收尾不会误关闭或锁死编辑表单", async () => {
+    const { fakeClient, call: baseCall, getServerSettings } = createStatefulSettingsClient();
+    const sessionGetResolvers: Array<() => void> = [];
+
+    const raceCall = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "session.get") {
+        await new Promise<void>((resolve) => {
+          sessionGetResolvers.push(resolve);
+        });
+        return {
+          session: {
+            id: "sess-mcp-race",
+            title: "MCP Race",
+            status: "idle",
+            workbenchMode: "cowork",
+            permissionMode: "auto",
+            workspaceRoot: "/repo",
+            lastSeq: 0,
+            createdAt: "2026-11-23T09:00:00.000Z",
+            updatedAt: "2026-11-23T09:00:00.000Z"
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: null
+        };
+      }
+      return baseCall(method, params);
+    });
+    fakeClient.call = raceCall;
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      activeSessionId: "sess-mcp-race",
+      messages: [],
+      settingsModalOpen: true,
+      settingsFocusSection: null,
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    try {
+      render(<SettingsModal />);
+      const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+
+      // 1. 新增 Remote Docs，此时 settings.update 先落库触发卡片渲染，而后续 session.get 仍挂起
+      fireEvent.click(within(dialog).getByRole("button", { name: "Add Connector" }));
+      fireEvent.change(within(dialog).getByLabelText("MCP Connector Name"), {
+        target: { value: "Remote Docs" }
+      });
+      fireEvent.change(within(dialog).getByLabelText("MCP Transport"), {
+        target: { value: "streamable_http" }
+      });
+      fireEvent.change(within(dialog).getByLabelText("MCP Server URL"), {
+        target: { value: "https://mcp.example.com/mcp" }
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save Connector" }));
+
+      await within(dialog).findByTestId("mcp-item-remote-docs");
+      await waitFor(() => {
+        expect(sessionGetResolvers).toHaveLength(1);
+      });
+
+      // 2. 在上一次保存的 refreshBaselineContext 尚未完成时立即点开 Edit 并修改字段
+      fireEvent.click(within(dialog).getByRole("button", { name: "Edit connector Remote Docs" }));
+      fireEvent.change(within(dialog).getByLabelText("MCP Connector Name"), {
+        target: { value: "Remote Docs SSE" }
+      });
+      fireEvent.change(within(dialog).getByLabelText("MCP Transport"), {
+        target: { value: "sse" }
+      });
+      fireEvent.change(within(dialog).getByLabelText("MCP Server URL"), {
+        target: { value: "https://mcp.example.com/sse" }
+      });
+
+      // 3. 释放挂起中的 session.get，确认旧提交收尾不会关闭当前编辑表单或置灰 Update 按钮
+      await act(async () => {
+        sessionGetResolvers.shift()?.();
+        await Promise.resolve();
+      });
+
+      const nameInput = within(dialog).getByLabelText("MCP Connector Name") as HTMLInputElement;
+      expect(nameInput.value).toBe("Remote Docs SSE");
+      const updateBtn = within(dialog).getByRole("button", { name: "Update Connector" }) as HTMLButtonElement;
+      expect(updateBtn.disabled).toBe(false);
+
+      // 4. 点击 Update Connector 完成二次保存并释放第二次 session.get
+      fireEvent.click(updateBtn);
+      await waitFor(() => {
+        expect(sessionGetResolvers.length).toBeGreaterThanOrEqual(1);
+      });
+      await act(async () => {
+        while (sessionGetResolvers.length > 0) {
+          sessionGetResolvers.shift()?.();
+        }
+      });
+
+      await waitFor(() => {
+        const updated = getServerSettings().mcpServers.find((s) => s.id === "remote-docs");
+        expect(updated?.name).toBe("Remote Docs SSE");
+        expect(updated?.transport).toBe("sse");
+        expect(updated?.url).toBe("https://mcp.example.com/sse");
+      });
+    } finally {
+      useHarnessStore.setState({ activeSessionId: null, messages: [] });
+    }
+  });
 });
 
 describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => {
@@ -6278,5 +6400,527 @@ describe("packages/ui 会话切换 Diff 批注与待发附件草稿隔离 (#51)"
     expect(useHarnessStore.getState().pendingAttachments).toEqual([
       expect.objectContaining({ name: "race-from-a.txt" })
     ]);
+  });
+});
+
+describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 sendMessage 附件保护 (#64)", () => {
+  const realClient = useHarnessStore.getState().client;
+
+  const makeSessionSummary = (id: string, title: string, status: SessionSummary["status"] = "idle"): SessionSummary => ({
+    id,
+    title,
+    status,
+    workbenchMode: "cowork",
+    permissionMode: "auto",
+    workspaceRoot: "/repo",
+    lastSeq: 0,
+    createdAt: "2026-11-23T09:00:00.000Z",
+    updatedAt: "2026-11-23T09:00:00.000Z"
+  });
+
+  const makeMockSettings = (): HarnessSettings => ({
+    activeModelId: "prov-mock::mock-echo-agent",
+    providers: [
+      {
+        id: "prov-mock",
+        type: "mock",
+        name: "Mock Provider",
+        enabled: true
+      }
+    ],
+    models: [
+      {
+        id: "prov-mock::mock-echo-agent",
+        providerId: "prov-mock",
+        provider: "mock",
+        model: "mock-echo-agent",
+        label: "Mock Agent",
+        enabled: true,
+        reasoningEffort: "medium",
+        contextWindowTokens: 128_000,
+        maxOutputTokens: 8192,
+        temperature: 0.2,
+        fallbackModels: []
+      }
+    ],
+    systemInstructions: "",
+    permissionMode: "auto",
+    autocompactThresholdRatio: 0.82,
+    autocompactBufferRatio: 0.15,
+    mcpServers: [],
+    plugins: [],
+    activeGatewayId: "local-daemon",
+    gateways: []
+  });
+
+  const makeAttachment = (id: string, name: string) => ({
+    id,
+    kind: "file" as const,
+    name,
+    path: `/.tracking-harness/uploads/${name}`,
+    mimeType: "text/plain",
+    sizeBytes: 256
+  });
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      client: realClient,
+      init: REAL_INIT,
+      showToast: REAL_SHOW_TOAST,
+      sessions: [],
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      messages: [],
+      pendingAttachments: [],
+      todos: [],
+      diffs: [],
+      artifacts: [],
+      settings: null,
+      viewDensity: "normal",
+      sessionError: null,
+      pendingInterrupt: null,
+      sessionDrafts: {},
+      lastSeenSeq: 0,
+      toastMessage: null,
+      settingsModalOpen: false,
+      settingsFocusSection: null
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("实时 error 事件与刷新回放均渲染 role=\"alert\" 错误卡片、结束 isStreaming，并在恢复或打开设置时正常交互", async () => {
+    const sessLive = makeSessionSummary("sess-64-live", "Live Error");
+    const sessReplay = makeSessionSummary("sess-64-replay", "Replay Error", "error");
+    const sessRecovered = makeSessionSummary("sess-64-recovered", "Recovered Session", "idle");
+
+    const replayEvents: HarnessEventEnvelope[] = [
+      {
+        seq: 1,
+        sessionId: sessReplay.id,
+        runId: "run-r1",
+        timestamp: "2026-11-23T09:10:00.000Z",
+        event: {
+          type: "message.user",
+          messageId: "u-r1",
+          content: "Inspect model quota",
+          attachments: []
+        }
+      },
+      {
+        seq: 2,
+        sessionId: sessReplay.id,
+        runId: "run-r1",
+        timestamp: "2026-11-23T09:10:01.000Z",
+        event: {
+          type: "token.delta",
+          messageId: "ast-r1",
+          delta: "Partial response before crash..."
+        }
+      },
+      {
+        seq: 3,
+        sessionId: sessReplay.id,
+        runId: "run-r1",
+        timestamp: "2026-11-23T09:10:02.000Z",
+        event: {
+          type: "error",
+          code: "ENGINE_EXECUTION_ERROR",
+          message: "Rate limit exceeded (429)",
+          recoverable: true
+        }
+      },
+      {
+        seq: 4,
+        sessionId: sessReplay.id,
+        runId: "run-r1",
+        timestamp: "2026-11-23T09:10:03.000Z",
+        event: {
+          type: "session.status",
+          status: "error",
+          reason: "Rate limit exceeded (429)"
+        }
+      }
+    ];
+
+    const recoveredEvents: HarnessEventEnvelope[] = [
+      {
+        seq: 1,
+        sessionId: sessRecovered.id,
+        runId: "run-rec-1",
+        timestamp: "2026-11-23T09:11:00.000Z",
+        event: {
+          type: "error",
+          code: "ENGINE_EXECUTION_ERROR",
+          message: "Old transient failure",
+          recoverable: true
+        }
+      },
+      {
+        seq: 2,
+        sessionId: sessRecovered.id,
+        runId: "run-rec-2",
+        timestamp: "2026-11-23T09:12:00.000Z",
+        event: {
+          type: "session.status",
+          status: "running"
+        }
+      },
+      {
+        seq: 3,
+        sessionId: sessRecovered.id,
+        runId: "run-rec-2",
+        timestamp: "2026-11-23T09:12:01.000Z",
+        event: {
+          type: "message.completed",
+          messageId: "ast-rec-2",
+          content: "All good now."
+        }
+      },
+      {
+        seq: 4,
+        sessionId: sessRecovered.id,
+        runId: "run-rec-2",
+        timestamp: "2026-11-23T09:12:02.000Z",
+        event: {
+          type: "session.status",
+          status: "idle"
+        }
+      }
+    ];
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get") {
+        const id = String(params?.sessionId);
+        const session =
+          id === sessReplay.id ? sessReplay : id === sessRecovered.id ? sessRecovered : sessLive;
+        const events =
+          id === sessReplay.id ? replayEvents : id === sessRecovered.id ? recoveredEvents : [];
+        return { session, events, todos: [], diffs: [], artifacts: [], context: null };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sessLive, sessReplay, sessRecovered],
+      activeSessionId: sessLive.id,
+      activeSessionStatus: "running",
+      settings: makeMockSettings(),
+      lastSeenSeq: 0
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 实时推送流式片段与未完成工具，随后推送 error 与 session.status: "error"
+    act(() => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 1,
+        sessionId: sessLive.id,
+        runId: "run-1",
+        timestamp: "2026-11-23T09:00:01.000Z",
+        event: { type: "message.user", messageId: "u-1", content: "Run check", attachments: [] }
+      });
+      apply({
+        seq: 2,
+        sessionId: sessLive.id,
+        runId: "run-1",
+        timestamp: "2026-11-23T09:00:02.000Z",
+        event: { type: "token.delta", messageId: "ast-1", delta: "Checking provider..." }
+      });
+      apply({
+        seq: 3,
+        sessionId: sessLive.id,
+        runId: "run-1",
+        timestamp: "2026-11-23T09:00:03.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-hanging",
+          toolName: "read_file",
+          args: { file_path: "/secret" },
+          category: "filesystem"
+        }
+      });
+      apply({
+        seq: 4,
+        sessionId: sessLive.id,
+        runId: "run-1",
+        timestamp: "2026-11-23T09:00:04.000Z",
+        event: {
+          type: "error",
+          code: "ENGINE_EXECUTION_ERROR",
+          message: "Invalid API key (401)",
+          recoverable: true
+        }
+      });
+      apply({
+        seq: 5,
+        sessionId: sessLive.id,
+        runId: "run-1",
+        timestamp: "2026-11-23T09:00:05.000Z",
+        event: { type: "session.status", status: "error", reason: "Invalid API key (401)" }
+      });
+    });
+
+    let state = useHarnessStore.getState();
+    expect(state.activeSessionStatus).toBe("error");
+    expect(state.messages[1]?.isStreaming).toBe(false);
+    expect(state.messages[1]?.toolCalls[0]).toMatchObject({ status: "complete", isError: true });
+    expect(state.sessionError).toMatchObject({
+      code: "ENGINE_EXECUTION_ERROR",
+      message: "Invalid API key (401)"
+    });
+
+    const alertCard = await screen.findByTestId("session-error-card");
+    expect(alertCard.getAttribute("role")).toBe("alert");
+    expect(within(alertCard).getByTestId("session-error-code").textContent).toBe("ENGINE_EXECUTION_ERROR");
+    expect(within(alertCard).getByTestId("session-error-message").textContent).toBe("Invalid API key (401)");
+
+    // 点击 Open Settings 非侵入式引导进入设置弹窗
+    fireEvent.click(within(alertCard).getByRole("button", { name: /Open Settings/i }));
+    expect(useHarnessStore.getState().settingsModalOpen).toBe(true);
+    act(() => {
+      useHarnessStore.getState().setModalOpen("settings", false);
+    });
+
+    // 下一轮收到 session.status: "running" 或 "idle" 时自动清除错误卡片
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 6,
+        sessionId: sessLive.id,
+        runId: "run-2",
+        timestamp: "2026-11-23T09:01:00.000Z",
+        event: { type: "session.status", status: "running" }
+      });
+    });
+    expect(screen.queryByTestId("session-error-card")).toBeNull();
+
+    // 2. 历史回放路径：选中包含未收尾流式片段与 error 事件的会话
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessReplay.id, false);
+    });
+    state = useHarnessStore.getState();
+    expect(state.messages.find((m) => m.id === "ast-r1")?.isStreaming).toBe(false);
+    expect(state.sessionError).toMatchObject({
+      code: "ENGINE_EXECUTION_ERROR",
+      message: "Rate limit exceeded (429)"
+    });
+    const replayAlert = await screen.findByTestId("session-error-card");
+    expect(within(replayAlert).getByTestId("session-error-message").textContent).toBe(
+      "Rate limit exceeded (429)"
+    );
+
+    // 3. 历史已恢复到 running -> idle 的会话不保留旧错误卡片
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessRecovered.id, false);
+    });
+    expect(useHarnessStore.getState().sessionError).toBeNull();
+    expect(screen.queryByTestId("session-error-card")).toBeNull();
+  });
+
+  it("tool.completed (isError: true) 在胶囊与 Summary 密度下展示明确失败图标、Failed 徽章及错误输出底色", async () => {
+    const sess = makeSessionSummary("sess-64-tools", "Tool Failure");
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async () => ({})),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      viewDensity: "normal",
+      settings: makeMockSettings(),
+      lastSeenSeq: 0
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+
+    act(() => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 1,
+        sessionId: sess.id,
+        runId: "run-t1",
+        timestamp: "2026-11-23T09:20:00.000Z",
+        event: { type: "message.user", messageId: "u-t1", content: "Check files", attachments: [] }
+      });
+      apply({
+        seq: 2,
+        sessionId: sess.id,
+        runId: "run-t1",
+        timestamp: "2026-11-23T09:20:01.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-ok",
+          toolName: "ls",
+          args: { path: "/" },
+          category: "filesystem"
+        }
+      });
+      apply({
+        seq: 3,
+        sessionId: sess.id,
+        runId: "run-t1",
+        timestamp: "2026-11-23T09:20:02.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-ok",
+          toolName: "ls",
+          result: "README.md",
+          durationMs: 12,
+          isError: false
+        }
+      });
+      apply({
+        seq: 4,
+        sessionId: sess.id,
+        runId: "run-t1",
+        timestamp: "2026-11-23T09:20:03.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-err",
+          toolName: "write_file",
+          args: { file_path: "/readonly/out.txt", content: "hi" },
+          category: "filesystem"
+        }
+      });
+      apply({
+        seq: 5,
+        sessionId: sess.id,
+        runId: "run-t1",
+        timestamp: "2026-11-23T09:20:04.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-err",
+          toolName: "write_file",
+          result: "Error: EACCES permission denied writing /readonly/out.txt",
+          durationMs: 18,
+          isError: true
+        }
+      });
+      apply({
+        seq: 6,
+        sessionId: sess.id,
+        runId: "run-t1",
+        timestamp: "2026-11-23T09:20:05.000Z",
+        event: {
+          type: "message.completed",
+          messageId: "ast_run-t1",
+          content: "Write failed due to permissions."
+        }
+      });
+    });
+
+    const okCapsule = container.querySelector('[data-tool-name="ls"]') as HTMLElement;
+    const errCapsule = container.querySelector('[data-tool-name="write_file"]') as HTMLElement;
+    expect(okCapsule).toBeTruthy();
+    expect(errCapsule).toBeTruthy();
+
+    expect(okCapsule.getAttribute("data-tool-status")).toBe("complete");
+    expect(within(okCapsule).queryByTestId("tool-call-failed-badge")).toBeNull();
+    expect((okCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-add-fg)");
+
+    expect(errCapsule.getAttribute("data-tool-status")).toBe("error");
+    expect(errCapsule.style.borderColor).toBe("var(--diff-del-fg)");
+    expect(within(errCapsule).getByTestId("tool-call-failed-badge").textContent).toBe("Failed");
+    expect((errCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-del-fg)");
+
+    // 展开失败胶囊，断言输出区带错误态底色、边框与 .slim-scroll
+    fireEvent.click(within(errCapsule).getByRole("button"));
+    const errorOutput = within(errCapsule).getByTestId("tool-call-error-output");
+    expect(errorOutput.textContent).toContain("EACCES permission denied");
+    expect(errorOutput.className).toContain("slim-scroll");
+    expect(errorOutput.style.backgroundColor).toBe("var(--diff-del-bg)");
+    expect(errorOutput.style.borderColor).toBe("var(--diff-del-fg)");
+
+    // 切换到 Summary 视图密度：成功胶囊折叠隐藏，失败胶囊仍保持可见
+    act(() => {
+      useHarnessStore.getState().setViewDensity("summary");
+    });
+    expect(container.querySelector('[data-tool-name="ls"]')).toBeNull();
+    expect(container.querySelector('[data-tool-name="write_file"][data-tool-status="error"]')).toBeTruthy();
+  });
+
+  it("session.send RPC 失败时保留 pendingAttachments 与输入文本，并展示明确 Toast 与错误卡片", async () => {
+    const sess = makeSessionSummary("sess-64-send-fail", "Send Failure");
+    const att = makeAttachment("att-64-1", "diagnostic-log.txt");
+
+    const call = vi.fn(async (method: string) => {
+      if (method === "session.send") {
+        throw new Error("Gateway timeout (504)");
+      }
+      if (method === "session.list") {
+        return [sess];
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      pendingAttachments: [att],
+      sessionDrafts: {
+        [sess.id]: { inlineComments: [], pendingAttachments: [att] }
+      },
+      settings: makeMockSettings()
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 直接调用 store.sendMessage 失败：不抛未捕获异常、保留附件并给出 Toast 与错误卡片
+    let sentOk = true;
+    await act(async () => {
+      sentOk = await useHarnessStore.getState().sendMessage("Analyze log attachment");
+    });
+    expect(sentOk).toBe(false);
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([att]);
+    expect(useHarnessStore.getState().sessionDrafts[sess.id]?.pendingAttachments).toEqual([att]);
+    expect(useHarnessStore.getState().toastMessage?.text).toContain("Gateway timeout (504)");
+    expect(useHarnessStore.getState().sessionError).toMatchObject({
+      code: "SEND_MESSAGE_ERROR",
+      message: "Gateway timeout (504)"
+    });
+    expect(within(screen.getByTestId("composer-attachments-bar")).getByText("diagnostic-log.txt")).toBeTruthy();
+    expect(within(screen.getByTestId("session-error-card")).getByText("Gateway timeout (504)")).toBeTruthy();
+
+    // 2. 通过 Composer UI 点击发送失败：输入文字与附件条均自动保留
+    const textarea = screen.getByPlaceholderText("Type / for commands") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Retry sending with attachment" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect((screen.getByPlaceholderText("Type / for commands") as HTMLTextAreaElement).value).toBe(
+        "Retry sending with attachment"
+      );
+    });
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([att]);
+    expect(within(screen.getByTestId("composer-attachments-bar")).getByText("diagnostic-log.txt")).toBeTruthy();
   });
 });

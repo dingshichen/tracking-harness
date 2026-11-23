@@ -22,7 +22,9 @@ import {
   MonitorPlay,
   SlidersHorizontal,
   Sparkles,
-  Terminal
+  Terminal,
+  X,
+  XCircle
 } from "lucide-react";
 import { getEnabledModels, type ClarifyingQuestion } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
@@ -78,40 +80,72 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
   toolName,
   args,
   result,
+  isError,
   status
 }) => {
   const density = useHarnessStore((s) => s.viewDensity);
   const [expanded, setExpanded] = useState(false);
 
-  if (density === "summary") return null;
+  const isRunning = status.type === "running" || status.type === "requires-action";
+  const isFailed = !isRunning && (Boolean(isError) || status.type === "incomplete");
+
+  // Summary 视图折叠常规工具胶囊，但保留失败的工具调用以便用户及时排查问题
+  if (density === "summary" && !isFailed) return null;
   const isVerbose = density === "verbose" || expanded;
-  const isRunning = status.type === "running";
 
   return (
     <div
       data-tool-name={toolName}
+      data-tool-status={isRunning ? "running" : isFailed ? "error" : "complete"}
       className="my-1.5 rounded-xl px-3 py-2 text-xs"
       style={{
         backgroundColor: "var(--bg-sidebar)",
-        border: "1px solid var(--border-subtle)"
+        border: isFailed ? "1px solid var(--diff-del-fg)" : "1px solid var(--border-subtle)"
       }}
     >
       <button
         type="button"
+        aria-expanded={isVerbose}
         onClick={() => setExpanded((v) => !v)}
         className="flex w-full items-center justify-between gap-2"
       >
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           {isRunning ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--accent)" }} />
+            <Loader2
+              className="h-3.5 w-3.5 shrink-0 animate-spin"
+              style={{ color: "var(--accent)" }}
+              aria-hidden="true"
+            />
+          ) : isFailed ? (
+            <XCircle
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: "var(--diff-del-fg)" }}
+              aria-hidden="true"
+            />
           ) : (
-            <CheckCircle2 className="h-3.5 w-3.5" style={{ color: "var(--diff-add-fg)" }} />
+            <CheckCircle2
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: "var(--diff-add-fg)" }}
+              aria-hidden="true"
+            />
           )}
-          <span className="font-code font-medium" style={{ color: "var(--text-primary)" }}>
+          <span className="truncate font-code font-medium" style={{ color: "var(--text-primary)" }}>
             {toolName}
           </span>
+          {isFailed && (
+            <span
+              data-testid="tool-call-failed-badge"
+              className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+              style={{
+                backgroundColor: "var(--diff-del-bg)",
+                color: "var(--diff-del-fg)"
+              }}
+            >
+              Failed
+            </span>
+          )}
         </div>
-        <span style={{ color: "var(--text-muted)" }}>
+        <span className="shrink-0" style={{ color: isFailed ? "var(--diff-del-fg)" : "var(--text-muted)" }}>
           {isVerbose ? "Hide" : "Details"}
         </span>
       </button>
@@ -123,7 +157,21 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
             {JSON.stringify(args, null, 2)}
           </pre>
           {result !== undefined && (
-            <pre className="font-code slim-scroll max-h-40 overflow-auto text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <pre
+              data-testid={isFailed ? "tool-call-error-output" : "tool-call-output"}
+              className={`font-code slim-scroll max-h-40 overflow-auto text-[11px] ${
+                isFailed ? "rounded-lg p-2" : ""
+              }`}
+              style={
+                isFailed
+                  ? {
+                      backgroundColor: "var(--diff-del-bg)",
+                      border: "1px solid var(--diff-del-fg)",
+                      color: "var(--diff-del-fg)"
+                    }
+                  : { color: "var(--text-muted)" }
+              }
+            >
               {typeof result === "string" ? result : JSON.stringify(result, null, 2)}
             </pre>
           )}
@@ -1024,6 +1072,104 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
   );
 };
 
+/**
+ * 会话或回合执行失败时在对话流尾部渲染的温暖低对比度语义化错误卡片（role="alert"），
+ * 展示错误码、可读消息与非侵入式恢复引导。
+ *
+ * @author ding.shichen
+ */
+export const SessionErrorCard: React.FC = () => {
+  const sessionError = useHarnessStore((s) => s.sessionError);
+  const openSettings = useHarnessStore((s) => s.openSettings);
+  const clearSessionError = useHarnessStore((s) => s.clearSessionError);
+
+  if (!sessionError) return null;
+
+  const isSendFailure = sessionError.code === "SEND_MESSAGE_ERROR";
+  const titleText = isSendFailure ? "Failed to send message" : "Execution failed";
+  const guidanceText = isSendFailure
+    ? "Check your gateway connection or model settings, then try sending again."
+    : "Review your provider credentials or model settings, or send a message to retry.";
+
+  return (
+    <div
+      role="alert"
+      data-testid="session-error-card"
+      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl px-4 py-3 text-xs"
+      style={{
+        backgroundColor: "var(--diff-del-bg)",
+        border: "1px solid var(--diff-del-fg)",
+        color: "var(--text-primary)"
+      }}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <AlertTriangle
+            className="mt-0.5 h-4 w-4 shrink-0"
+            style={{ color: "var(--diff-del-fg)" }}
+            aria-hidden="true"
+          />
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[13px] font-semibold" style={{ color: "var(--diff-del-fg)" }}>
+                {titleText}
+              </span>
+              {sessionError.code && (
+                <span
+                  data-testid="session-error-code"
+                  className="font-code rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    border: "1px solid var(--border-subtle)",
+                    color: "var(--text-secondary)"
+                  }}
+                >
+                  {sessionError.code}
+                </span>
+              )}
+            </div>
+            <p
+              data-testid="session-error-message"
+              className="break-words text-[12.5px] leading-relaxed"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {sessionError.message}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                {guidanceText}
+              </span>
+              <button
+                type="button"
+                onClick={() => openSettings("providers")}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  border: "1px solid var(--border-strong)",
+                  color: "var(--text-primary)"
+                }}
+              >
+                <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+                <span>Open Settings</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          aria-label="Dismiss error"
+          title="Dismiss error"
+          onClick={clearSessionError}
+          className="shrink-0 rounded-lg p-1 transition hover:bg-[var(--bg-hover)]"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
 interface StarterPromptItem {
   id: string;
   title: string;
@@ -1260,7 +1406,12 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
     >
       <ThreadPrimitive.Viewport className="slim-scroll flex-1 overflow-y-auto px-6 py-6">
         {messages.length === 0 ? (
-          <EmptySessionWelcome />
+          <div className="mx-auto flex min-h-full w-full max-w-[740px] flex-col">
+            <div className="flex flex-1 items-center justify-center">
+              <EmptySessionWelcome />
+            </div>
+            <SessionErrorCard />
+          </div>
         ) : (
           <div className="mx-auto max-w-[740px]">
             <ThreadPrimitive.Messages
@@ -1270,6 +1421,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
               }}
             />
             <PendingInterruptCard platformBridge={platformBridge} />
+            <SessionErrorCard />
           </div>
         )}
       </ThreadPrimitive.Viewport>

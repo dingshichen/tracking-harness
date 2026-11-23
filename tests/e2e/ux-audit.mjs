@@ -3090,6 +3090,309 @@ async function main() {
       }
     });
 
+    // 10g. 错误事件双路径展示、失败工具胶囊区分与 sendMessage 附件保护 (#64)
+    await runScenario(scenarios, "10g-error-card-and-tool-failure", async () => {
+      const rpcCall = async (method, params, id) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const origSettings = await rpcCall("settings.get", {}, "err64-orig-settings");
+      const healthRes = await fetch(`${serverUrl}/health`);
+      const healthJson = await healthRes.json();
+      const workspaceRoot = String(healthJson.workspaceRoot || "");
+      const probeFileAbs = workspaceRoot ? path.join(workspaceRoot, "autopilot-e2e-probe-64.txt") : null;
+
+      let testSessionId = null;
+      const errProviderId = "prov-err-probe-64";
+      const errModelId = "prov-err-probe-64::claude-err-probe";
+      let routeRegistered = false;
+
+      const ensureDensity = async (target) => {
+        const densityBtn = page.locator('button[title="Cycle View Density (Ctrl+O)"]');
+        for (let i = 0; i < 3; i++) {
+          const cur = (await densityBtn.textContent())?.trim().toLowerCase() ?? "";
+          if (cur === target) return;
+          await densityBtn.click();
+          await page.waitForTimeout(100);
+        }
+        throw new Error(`无法将视图密度切换到 ${target}`);
+      };
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click();
+          await page.waitForTimeout(150);
+        }
+        await ensureDensity("normal");
+
+        // 新建独立测试会话，避免影响已有会话与后续 Desktop 场景
+        const beforeIds = new Set(
+          (await rpcCall("session.list", {}, "err64-list-before")).map((s) => s.id)
+        );
+        await page
+          .locator('aside[aria-label="Left Sidebar"]')
+          .getByRole("button", { name: "New", exact: true })
+          .click();
+        await page.waitForFunction(
+          (prevCount) =>
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length > prevCount,
+          beforeIds.size,
+          { timeout: 8_000 }
+        );
+        const afterList = await rpcCall("session.list", {}, "err64-list-after");
+        const created = afterList.find((s) => !beforeIds.has(s.id));
+        testSessionId = created?.id ?? null;
+        if (!testSessionId) {
+          throw new Error("未能定位 #64 新建的独立测试会话 ID");
+        }
+
+        // 1) 工具调用失败 (isError: true)：先创建普通文件，再尝试把该文件路径当作父目录写入，触发确定性 EEXIST/ENOTDIR 错误
+        await sendPrompt(page, "[write:/autopilot-e2e-probe-64.txt] Seed regular file for #64");
+        await page
+          .locator('[data-tool-name="write_file"][data-tool-status="complete"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 15_000 });
+
+        await sendPrompt(
+          page,
+          "[write:/autopilot-e2e-probe-64.txt/sub/fail.txt] Trigger deterministic tool failure"
+        );
+        const errCapsule = page.locator('[data-tool-name="write_file"][data-tool-status="error"]').first();
+        await errCapsule.waitFor({ state: "visible", timeout: 15_000 });
+        const failedBadgeText = (
+          await errCapsule.locator('[data-testid="tool-call-failed-badge"]').textContent()
+        )?.trim();
+        if (failedBadgeText !== "Failed") {
+          throw new Error(`失败工具胶囊缺少 Failed 状态标识，实际: ${failedBadgeText}`);
+        }
+
+        // 展开失败工具胶囊，断言错误输出区可见且具备 .slim-scroll
+        await errCapsule.locator("button").click();
+        const errOutput = errCapsule.locator('[data-testid="tool-call-error-output"]');
+        await errOutput.waitFor({ state: "visible", timeout: 5_000 });
+        const hasSlimScroll = await errOutput.evaluate((el) => el.classList.contains("slim-scroll"));
+        if (!hasSlimScroll) {
+          throw new Error("失败工具输出区缺少 .slim-scroll 类");
+        }
+
+        // Summary 视图密度下：常规工具胶囊折叠隐藏，失败工具胶囊依然保持可见
+        await ensureDensity("summary");
+        const okCountInSummary = await page
+          .locator('[data-tool-name="write_file"][data-tool-status="complete"]')
+          .count();
+        const errCountInSummary = await page
+          .locator('[data-tool-name="write_file"][data-tool-status="error"]')
+          .count();
+        if (okCountInSummary !== 0 || errCountInSummary < 1) {
+          throw new Error(
+            `Summary 视图密度工具可见性异常: ${JSON.stringify({ okCountInSummary, errCountInSummary })}`
+          );
+        }
+        await ensureDensity("normal");
+
+        // 2) 真实后端 error 事件：临时绑定缺少 apiKey 的 Anthropic 模型并发送消息，触发服务端 ENGINE_EXECUTION_ERROR
+        const nextProviders = [
+          ...(origSettings.providers ?? []).filter((p) => p.id !== errProviderId),
+          { id: errProviderId, type: "anthropic", name: "Error Probe", enabled: true }
+        ];
+        const nextModels = [
+          ...(origSettings.models ?? []).filter((m) => m.id !== errModelId),
+          {
+            id: errModelId,
+            providerId: errProviderId,
+            provider: "anthropic",
+            model: "claude-err-probe",
+            label: "Claude Err Probe",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 128000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ];
+        await rpcCall(
+          "settings.update",
+          { providers: nextProviders, models: nextModels },
+          "err64-add-probe-model"
+        );
+        await rpcCall(
+          "session.updateMode",
+          { sessionId: testSessionId, modelId: errModelId },
+          "err64-bind-probe-model"
+        );
+
+        await sendPrompt(page, "Trigger real missing API key execution error");
+        const errCard = page.locator('[data-testid="session-error-card"]');
+        await errCard.waitFor({ state: "visible", timeout: 15_000 });
+        const errCardInfo = await errCard.evaluate((el) => ({
+          role: el.getAttribute("role"),
+          code: el.querySelector('[data-testid="session-error-code"]')?.textContent?.trim() ?? "",
+          message: el.querySelector('[data-testid="session-error-message"]')?.textContent?.trim() ?? ""
+        }));
+        if (
+          errCardInfo.role !== "alert" ||
+          errCardInfo.code !== "ENGINE_EXECUTION_ERROR" ||
+          !errCardInfo.message.includes("Missing API key")
+        ) {
+          throw new Error(`SessionErrorCard 渲染内容异常: ${JSON.stringify(errCardInfo)}`);
+        }
+
+        // 重新确保失败工具胶囊展开便于在双主题截图中同时核验错误胶囊与会话告警卡片
+        if (!(await errOutput.isVisible().catch(() => false))) {
+          await errCapsule.locator("button").click();
+          await errOutput.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        await errCard.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(200);
+        const lightTelemetry = await collectDomTelemetry(page);
+        const lightScreenshot = await snap(page, "10g-error-card-light.png");
+
+        // 切到深色模式并核验与截图
+        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.waitForTimeout(250);
+        const darkTelemetry = await collectDomTelemetry(page);
+        if (!darkTelemetry.darkTheme || darkTelemetry.horizontalOverflowPx > 0 || darkTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`深色主题下错误态遥测异常: ${JSON.stringify(darkTelemetry)}`);
+        }
+        const darkScreenshot = await snap(page, "10h-error-card-dark.png");
+        await page.locator('button[title="Switch to light theme"]').click();
+        await page.waitForTimeout(200);
+
+        // 3) 刷新页面回放历史事件，确认 error 卡片与失败工具胶囊均持久可见
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
+          state: "visible",
+          timeout: 10_000
+        });
+        const targetRow = page.locator(`aside[aria-label="Left Sidebar"] [data-session-id="${testSessionId}"] button`).first();
+        if (await targetRow.isVisible().catch(() => false)) {
+          await targetRow.click();
+        }
+        await errCard.waitFor({ state: "visible", timeout: 10_000 });
+        await page.locator('[data-tool-name="write_file"][data-tool-status="error"]').first().waitFor({
+          state: "visible",
+          timeout: 10_000
+        });
+
+        // 4) session.send RPC 失败时保留待发送附件与输入框文字，并展示 SEND_MESSAGE_ERROR
+        const fileInput = page.locator('input[type="file"][aria-label="Upload files or photos"]');
+        await fileInput.setInputFiles([
+          {
+            name: "error-retry-spec.txt",
+            mimeType: "text/plain",
+            buffer: Buffer.from("Retry spec attachment for #64", "utf8")
+          }
+        ]);
+        const attachBar = page.locator('[data-testid="composer-attachments-bar"]');
+        await attachBar.waitFor({ state: "visible", timeout: 8_000 });
+        await attachBar.getByText("error-retry-spec.txt", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+
+        await page.route("**/rpc", async (route) => {
+          const req = route.request();
+          let parsed = null;
+          try {
+            parsed = req.postDataJSON();
+          } catch {
+            parsed = null;
+          }
+          if (parsed && parsed.method === "session.send") {
+            await route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id,
+                error: { code: -32000, message: "Simulated gateway timeout (504)" }
+              })
+            });
+            return;
+          }
+          await route.continue();
+        });
+        routeRegistered = true;
+
+        await sendPrompt(page, "Keep draft and attachment on RPC failure");
+        await page.waitForFunction(
+          () => {
+            const code = document.querySelector('[data-testid="session-error-code"]')?.textContent?.trim();
+            const msg = document.querySelector('[data-testid="session-error-message"]')?.textContent?.trim();
+            return code === "SEND_MESSAGE_ERROR" && Boolean(msg?.includes("Simulated gateway timeout (504)"));
+          },
+          null,
+          { timeout: 10_000 }
+        );
+        const composerRetained = await page.evaluate(() => {
+          const textarea = document.querySelector('textarea[placeholder="Type / for commands"]');
+          const attachText = document.querySelector('[data-testid="composer-attachments-bar"]')?.textContent ?? "";
+          return {
+            value: textarea instanceof HTMLTextAreaElement ? textarea.value : null,
+            hasAttachment: attachText.includes("error-retry-spec.txt")
+          };
+        });
+        if (
+          composerRetained.value !== "Keep draft and attachment on RPC failure" ||
+          !composerRetained.hasAttachment
+        ) {
+          throw new Error(`session.send 失败后未保留输入文本或待发附件: ${JSON.stringify(composerRetained)}`);
+        }
+
+        const sendFailTelemetry = await collectDomTelemetry(page);
+        return {
+          screenshot: lightScreenshot,
+          darkScreenshot,
+          telemetry: lightTelemetry,
+          darkTelemetry,
+          sendFailTelemetry,
+          errCardInfo,
+          composerRetained
+        };
+      } finally {
+        if (routeRegistered) {
+          await page.unroute("**/rpc").catch(() => {});
+        }
+        await page.locator('textarea[placeholder="Type / for commands"]').fill("").catch(() => {});
+        const removeProbeAtt = page.locator('button[aria-label="Remove error-retry-spec.txt"]');
+        if (await removeProbeAtt.isVisible().catch(() => false)) {
+          await removeProbeAtt.click().catch(() => {});
+        }
+        await rpcCall(
+          "settings.update",
+          {
+            providers: origSettings.providers ?? [],
+            models: origSettings.models ?? [],
+            activeModelId: origSettings.activeModelId ?? ""
+          },
+          "err64-restore-settings"
+        ).catch(() => {});
+        if (testSessionId) {
+          await rpcCall("session.delete", { sessionId: testSessionId }, "err64-delete-session").catch(() => {});
+          await page.waitForTimeout(200);
+        }
+        if (probeFileAbs && fs.existsSync(probeFileAbs)) {
+          fs.rmSync(probeFileAbs, { force: true });
+        }
+        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        await ensureDensity("normal").catch(() => {});
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）
