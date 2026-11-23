@@ -127,6 +127,7 @@ export const DiffReviewerPane: React.FC = () => {
   const {
     diffs,
     activeDiffId,
+    activeSessionId,
     openDiff,
     togglePanel,
     inlineComments,
@@ -148,7 +149,7 @@ export const DiffReviewerPane: React.FC = () => {
   useEffect(() => {
     setCommentTarget(null);
     setCommentText("");
-  }, [active?.diffId]);
+  }, [active?.diffId, activeSessionId]);
 
   const parsed = useMemo(
     () => parseUnifiedDiff(active?.patch ?? ""),
