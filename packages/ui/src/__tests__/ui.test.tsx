@@ -6923,4 +6923,315 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(useHarnessStore.getState().pendingAttachments).toEqual([att]);
     expect(within(screen.getByTestId("composer-attachments-bar")).getByText("diagnostic-log.txt")).toBeTruthy();
   });
+
+  it("用户消息气泡在实时事件与刷新回放中均展示附件胶囊、类型图标与完整文件名 tooltip（Issue #65）", async () => {
+    const sessLive = makeSessionSummary("sess-65-live", "Live Attachments");
+    const sessReplay = makeSessionSummary("sess-65-replay", "Replay Attachments");
+    const longFileName =
+      "very-long-architecture-specification-document-v2-final-reviewed-2026-edition.pdf";
+    const fileAtt = {
+      id: "att-65-file",
+      kind: "file" as const,
+      name: longFileName,
+      path: `/.tracking-harness/uploads/${longFileName}`,
+      mimeType: "application/pdf",
+      sizeBytes: 15360
+    };
+    const imgAtt = {
+      id: "att-65-img",
+      kind: "image" as const,
+      name: "wireframe-preview.png",
+      path: "/.tracking-harness/uploads/wireframe-preview.png",
+      mimeType: "image/png",
+      sizeBytes: 24576
+    };
+
+    const replayEvents: HarnessEventEnvelope[] = [
+      {
+        seq: 1,
+        sessionId: sessReplay.id,
+        runId: "run-replay-65",
+        timestamp: "2026-11-23T10:00:00.000Z",
+        event: {
+          type: "message.user",
+          messageId: "u-replay-att-only",
+          content: "",
+          attachments: [imgAtt]
+        }
+      },
+      {
+        seq: 2,
+        sessionId: sessReplay.id,
+        runId: "run-replay-65",
+        timestamp: "2026-11-23T10:00:01.000Z",
+        event: {
+          type: "message.completed",
+          messageId: "ast-replay-65",
+          content: "Inspected wireframe-preview.png."
+        }
+      },
+      {
+        seq: 3,
+        sessionId: sessReplay.id,
+        runId: "run-replay-65-2",
+        timestamp: "2026-11-23T10:00:02.000Z",
+        event: {
+          type: "message.user",
+          messageId: "u-replay-text-att",
+          content: "Please review both files",
+          attachments: [fileAtt, imgAtt]
+        }
+      }
+    ];
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get") {
+        if (params?.sessionId === sessReplay.id) {
+          return {
+            session: sessReplay,
+            events: replayEvents,
+            todos: [],
+            diffs: [],
+            artifacts: [],
+            context: null
+          };
+        }
+        return {
+          session: sessLive,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: null
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sessLive, sessReplay],
+      activeSessionId: sessLive.id,
+      activeSessionStatus: "idle",
+      messages: [],
+      settings: makeMockSettings()
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 实时推送带文本与附件的用户消息，以及纯附件用户消息
+    act(() => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 1,
+        sessionId: sessLive.id,
+        runId: "run-live-65",
+        timestamp: "2026-11-23T10:01:00.000Z",
+        event: {
+          type: "message.user",
+          messageId: "u-live-text-att",
+          content: "Check attached spec and mockup",
+          attachments: [fileAtt, imgAtt]
+        }
+      });
+      apply({
+        seq: 2,
+        sessionId: sessLive.id,
+        runId: "run-live-65-2",
+        timestamp: "2026-11-23T10:01:05.000Z",
+        event: {
+          type: "message.user",
+          messageId: "u-live-att-only",
+          content: "",
+          attachments: [imgAtt]
+        }
+      });
+    });
+
+    const liveTextAttRow = container.querySelector('[data-user-message-id="u-live-text-att"]') as HTMLElement;
+    expect(liveTextAttRow).toBeTruthy();
+    expect(within(liveTextAttRow).getByText("Check attached spec and mockup")).toBeTruthy();
+    const livePills = within(liveTextAttRow).getByTestId("user-message-attachments");
+    const longPill = livePills.querySelector(`[data-attachment-id="${fileAtt.id}"]`) as HTMLElement;
+    expect(longPill).toBeTruthy();
+    expect(longPill.getAttribute("title")).toBe(longFileName);
+    expect(longPill.querySelector("span.truncate")?.textContent).toBe(longFileName);
+    expect(within(longPill).getByText("15 KB")).toBeTruthy();
+    const imgPill = livePills.querySelector(`[data-attachment-id="${imgAtt.id}"]`) as HTMLElement;
+    expect(imgPill.getAttribute("data-attachment-kind")).toBe("image");
+    expect(imgPill.getAttribute("title")).toBe("wireframe-preview.png");
+    expect(within(imgPill).getByText("24 KB")).toBeTruthy();
+
+    // 纯附件用户消息不应渲染多余空白 <p> 段落
+    const liveAttOnlyRow = container.querySelector('[data-user-message-id="u-live-att-only"]') as HTMLElement;
+    expect(liveAttOnlyRow).toBeTruthy();
+    expect(liveAttOnlyRow.querySelector("p")).toBeNull();
+    expect(within(liveAttOnlyRow).getByText("wireframe-preview.png")).toBeTruthy();
+
+    // 2. 切换/回放历史会话：通过 buildMessagesFromEvents 渲染完全一致的附件胶囊
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessReplay.id, true);
+    });
+
+    const replayAttOnlyRow = container.querySelector('[data-user-message-id="u-replay-att-only"]') as HTMLElement;
+    expect(replayAttOnlyRow).toBeTruthy();
+    expect(replayAttOnlyRow.querySelector("p")).toBeNull();
+    expect(within(replayAttOnlyRow).getByTestId("user-message-attachments")).toBeTruthy();
+    expect(within(replayAttOnlyRow).getByText("wireframe-preview.png")).toBeTruthy();
+
+    const replayTextAttRow = container.querySelector('[data-user-message-id="u-replay-text-att"]') as HTMLElement;
+    expect(replayTextAttRow).toBeTruthy();
+    expect(within(replayTextAttRow).getByText("Please review both files")).toBeTruthy();
+    const replayPills = within(replayTextAttRow).getByTestId("user-message-attachments");
+    expect(replayPills.querySelector(`[data-attachment-id="${fileAtt.id}"]`)?.getAttribute("title")).toBe(
+      longFileName
+    );
+    expect(replayPills.querySelector(`[data-attachment-id="${imgAtt.id}"]`)).toBeTruthy();
+  });
+
+  it("仅挂载附件不输入文字时可点击发送与按 Enter 发送，兼顾未配置模型提示、isRunning 禁用与失败保留（Issue #65）", async () => {
+    const sess = makeSessionSummary("sess-65-send-only", "Attachment Only Send");
+    const att1 = {
+      id: "att-65-only-1",
+      kind: "image" as const,
+      name: "diagram-only.png",
+      path: "/.tracking-harness/uploads/diagram-only.png",
+      mimeType: "image/png",
+      sizeBytes: 4096
+    };
+    const att2 = makeAttachment("att-65-only-2", "notes-only.txt");
+    let failNextSend = false;
+    const sentPayloads: Array<Record<string, unknown>> = [];
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.send") {
+        if (failNextSend) {
+          throw new Error("Simulated network error");
+        }
+        sentPayloads.push(params ?? {});
+        const attachments = (params?.attachments as Array<typeof att1>) ?? [];
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: sentPayloads.length,
+          sessionId: sess.id,
+          runId: `run-65-${sentPayloads.length}`,
+          timestamp: new Date().toISOString(),
+          event: {
+            type: "message.user",
+            messageId: `u-65-${sentPayloads.length}`,
+            content: String(params?.content ?? ""),
+            attachments
+          }
+        });
+        return { runId: `run-65-${sentPayloads.length}`, accepted: true };
+      }
+      if (method === "session.list") {
+        return [sess];
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      pendingAttachments: [],
+      settings: {
+        ...makeMockSettings(),
+        activeModelId: "",
+        models: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+    const sendButton = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+    const textarea = screen.getByPlaceholderText("Type / for commands") as HTMLTextAreaElement;
+
+    // 1. 无文本且无附件时按钮禁用
+    expect(sendButton.disabled).toBe(true);
+
+    // 2. 挂载附件后即使无文本也解锁发送；未配置模型时点击发送提示配置模型而非发出 RPC
+    act(() => {
+      useHarnessStore.getState().addPendingAttachment(att1);
+    });
+    expect(sendButton.disabled).toBe(false);
+    fireEvent.click(sendButton);
+    expect(
+      screen.getByText("No enabled model configured. Add a provider and enable a model in Settings first.")
+    ).toBeTruthy();
+    expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
+
+    // 3. 运行态（isRunning）下即使有附件仍禁用发送按钮
+    act(() => {
+      useHarnessStore.setState({
+        settings: makeMockSettings(),
+        activeSessionStatus: "running"
+      });
+    });
+    expect(sendButton.disabled).toBe(true);
+
+    // 4. 恢复 idle 后点击 Send 按钮发送纯附件消息
+    act(() => {
+      useHarnessStore.setState({ activeSessionStatus: "idle" });
+    });
+    expect(sendButton.disabled).toBe(false);
+    fireEvent.click(sendButton);
+
+    await waitFor(() => {
+      expect(sentPayloads).toHaveLength(1);
+    });
+    expect(sentPayloads[0]).toEqual({
+      sessionId: sess.id,
+      content: "",
+      attachments: [att1]
+    });
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([]);
+    expect(sendButton.disabled).toBe(true);
+    const firstBubble = container.querySelector('[data-user-message-id="u-65-1"]') as HTMLElement;
+    expect(firstBubble).toBeTruthy();
+    expect(firstBubble.querySelector("p")).toBeNull();
+    expect(within(firstBubble).getByText("diagram-only.png")).toBeTruthy();
+
+    // 5. 仅挂载附件且仅输入空格后按 Enter：先测试 RPC 失败时保留附件，再测试重试成功发送
+    act(() => {
+      useHarnessStore.getState().addPendingAttachment(att2);
+    });
+    failNextSend = true;
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.getByTestId("session-error-card")).toBeTruthy();
+    });
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([att2]);
+
+    failNextSend = false;
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(sentPayloads).toHaveLength(2);
+    });
+    expect(sentPayloads[1]).toEqual({
+      sessionId: sess.id,
+      content: "",
+      attachments: [att2]
+    });
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([]);
+    const secondBubble = container.querySelector('[data-user-message-id="u-65-2"]') as HTMLElement;
+    expect(secondBubble).toBeTruthy();
+    expect(within(secondBubble).getByText("notes-only.txt")).toBeTruthy();
+  });
 });

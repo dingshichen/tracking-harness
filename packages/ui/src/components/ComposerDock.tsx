@@ -297,6 +297,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     togglePlugin,
     setPermissionMode,
     setActiveModel,
+    sendMessage,
     steerRun,
     abortRun,
     createNewSession,
@@ -325,7 +326,18 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const [folderError, setFolderError] = useState<string | null>(null);
   const [uploadingBySession, setUploadingBySession] = useState<Record<string, number>>({});
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const uploadingCount = uploadingBySession[activeSessionId ?? "__none__"] ?? 0;
+  const currentSessionKey = activeSessionId ?? "__none__";
+  const uploadingCount = uploadingBySession[currentSessionKey] ?? 0;
+  const [sendingAttachmentsBySession, setSendingAttachmentsBySession] = useState<
+    Record<string, boolean>
+  >({});
+  const sendingAttachmentsRef = useRef<Set<string>>(new Set());
+  const isSendingAttachmentsOnly = Boolean(sendingAttachmentsBySession[currentSessionKey]);
+  const isRunning = activeSessionStatus === "running";
+  const hasText = inputValue.trim().length > 0;
+  const hasPendingAttachments = pendingAttachments.length > 0;
+  const sendDisabled =
+    isRunning || isSendingAttachmentsOnly || (!hasText && !hasPendingAttachments);
   const [modelWarning, setModelWarning] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);
@@ -791,22 +803,81 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   };
 
   /**
-   * Intercepts both form submit (Enter) and Send button clicks so slash commands
-   * and missing-model checks behave identically and focus returns to the composer.
+   * 仅附带附件发送（输入框无有效正文）时直接通过 store 提交，绕过 ComposerPrimitive 对纯文本的空校验。
+   *
+   * @author ding.shichen
    */
-  const handleSendAttempt = (e: { preventDefault: () => void }) => {
+  const submitAttachmentsOnlyMessage = useCallback(async () => {
+    const sessionKey = useHarnessStore.getState().activeSessionId ?? "__none__";
+    if (sendingAttachmentsRef.current.has(sessionKey)) return;
+    const rawInput = aui.composer.getState().text;
+    if (rawInput) {
+      setComposerText("");
+    }
+    sendingAttachmentsRef.current.add(sessionKey);
+    setSendingAttachmentsBySession((prev) => ({ ...prev, [sessionKey]: true }));
+    try {
+      const ok = await sendMessage("");
+      if (!ok && rawInput && !aui.composer.getState().text) {
+        setComposerText(rawInput);
+      }
+    } finally {
+      sendingAttachmentsRef.current.delete(sessionKey);
+      setSendingAttachmentsBySession((prev) => {
+        if (!(sessionKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionKey];
+        return next;
+      });
+      focusComposerInput();
+    }
+  }, [aui, focusComposerInput, sendMessage, setComposerText]);
+
+  /**
+   * Intercepts both form submit (Enter) and Send button clicks so slash commands,
+   * attachment-only submissions, and missing-model checks behave identically.
+   */
+  const runPreSendChecks = (e: {
+    preventDefault: () => void;
+  }): "blocked" | "attachment-only" | "text" => {
+    if (isRunning || sendingAttachmentsRef.current.has(currentSessionKey)) {
+      e.preventDefault();
+      return "blocked";
+    }
     if (enabledModels.length === 0) {
       e.preventDefault();
       setModelWarning(true);
       focusComposerInput();
-      return;
+      return "blocked";
     }
     if (executeSlashCommand(inputValue, false)) {
       e.preventDefault();
-      return;
+      return "blocked";
+    }
+    if (!hasText && !hasPendingAttachments) {
+      e.preventDefault();
+      return "blocked";
     }
     closePlusMenu();
     focusComposerInput();
+    return hasText ? "text" : "attachment-only";
+  };
+
+  const handleSendAttempt = (e: { preventDefault: () => void }) => {
+    const mode = runPreSendChecks(e);
+    if (mode === "attachment-only") {
+      e.preventDefault();
+      void submitAttachmentsOnlyMessage();
+    }
+  };
+
+  const handleSendButtonClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const mode = runPreSendChecks(e);
+    if (mode === "attachment-only") {
+      void submitAttachmentsOnlyMessage();
+    } else if (mode === "text") {
+      aui.composer.send();
+    }
   };
 
   // Ctrl/Cmd+U 唤起文件上传（阻止浏览器默认“查看源代码”）
@@ -993,8 +1064,6 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       runMenuItem(hl);
     }
   };
-
-  const isRunning = activeSessionStatus === "running";
 
   // 当前高亮项用 hover 同款背景突出显示（键盘与鼠标共用视觉）
   const itemCls = (menu: "plus" | "at" | "slash", i: number, base: string) =>
@@ -1286,13 +1355,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           {pendingAttachments.map((att) => (
             <span
               key={att.id}
-              className="flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs"
+              title={att.name}
+              className="flex max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs"
               style={{
                 backgroundColor: "var(--bg-sidebar)",
                 border: "1px solid var(--border-subtle)"
               }}
             >
-              <span>{att.name}</span>
+              <span className="min-w-0 truncate">{att.name}</span>
               <button
                 type="button"
                 aria-label={`Remove ${att.name}`}
@@ -1597,14 +1667,16 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             style={{ color: "var(--text-primary)" }}
           />
 
-          <ComposerPrimitive.Send
+          <button
+            type="button"
             aria-label="Send message"
-            onClick={handleSendAttempt}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition disabled:opacity-35"
+            disabled={sendDisabled}
+            onClick={handleSendButtonClick}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition disabled:cursor-not-allowed disabled:opacity-35"
             style={{ backgroundColor: "var(--accent)" }}
           >
             <ArrowUp className="h-4 w-4" />
-          </ComposerPrimitive.Send>
+          </button>
         </ComposerPrimitive.Root>
       </div>
 

@@ -409,12 +409,17 @@ export class HarnessEngine {
     const messageId = createId("msg_user");
     const attachments = input.attachments ?? [];
 
-    if (session.title === "New conversation" && input.content.trim()) {
-      const compactTitle = input.content.trim().slice(0, 48);
-      await this.driver.persistence.sessions.update(input.sessionId, {
-        title: compactTitle,
-        updatedAt: nowIso()
-      });
+    if (session.title === "New conversation") {
+      const compactTitle = (
+        input.content.trim() ||
+        attachments.map((a) => a.name).join(", ")
+      ).slice(0, 48);
+      if (compactTitle) {
+        await this.driver.persistence.sessions.update(input.sessionId, {
+          title: compactTitle,
+          updatedAt: nowIso()
+        });
+      }
     }
 
     await this.emitEvent(input.sessionId, runId, {
@@ -573,7 +578,14 @@ export class HarnessEngine {
 
     for (const env of existingEvents.slice(-30)) {
       if (env.event.type === "message.user") {
-        contextMessages.push(new HumanMessage(env.event.content));
+        const attachmentNames = env.event.attachments?.map((a) => a.name).join(", ");
+        const content = [
+          env.event.content,
+          attachmentNames ? `[Attachments: ${attachmentNames}]` : ""
+        ]
+          .filter(Boolean)
+          .join("\n");
+        contextMessages.push(new HumanMessage(content));
       } else if (env.event.type === "message.completed") {
         contextMessages.push(new AIMessage(env.event.content));
       }

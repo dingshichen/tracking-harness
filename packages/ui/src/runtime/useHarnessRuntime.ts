@@ -14,7 +14,8 @@ function toThreadMessageLike(msg: UiChatMessage): ThreadMessageLike {
       id: msg.id,
       role: "user",
       createdAt: new Date(msg.createdAt),
-      content: [{ type: "text", text: msg.text }]
+      // 仅附带附件而无文本时不塞入空文本段落，避免气泡多出空白高度
+      content: msg.text.trim() ? [{ type: "text", text: msg.text }] : []
     };
   }
 
@@ -70,8 +71,8 @@ export function useHarnessRuntime() {
         .map((part) => part.text)
         .join("\n")
         .trim();
-      if (!text) return;
       const store = useHarnessStore.getState();
+      if (!text && store.pendingAttachments.length === 0) return;
       if (getEnabledModels(store.settings).length === 0) {
         store.setModalOpen("settings", true);
         return;
