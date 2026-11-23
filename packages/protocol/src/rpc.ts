@@ -12,7 +12,8 @@ import {
   PermissionModeSchema,
   RoutineDefinitionSchema,
   SkillSummarySchema,
-  WorkbenchModeSchema
+  WorkbenchModeSchema,
+  WorkspaceStorageStatsSchema
 } from "./models.js";
 import {
   ArtifactRecordSchema,
@@ -262,6 +263,10 @@ export const RpcMethodSchemas = {
       sessionId: z.string().optional()
     }).optional(),
     result: EnvironmentInfoSchema
+  },
+  "workspace.storageStats": {
+    params: z.object({}).optional(),
+    result: WorkspaceStorageStatsSchema
   },
   "mcp.list": {
     params: z.object({}).optional(),

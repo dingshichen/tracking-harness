@@ -11,9 +11,33 @@ afterEach(() => {
 });
 
 describe("apps/web", () => {
+  it("renders LoginView when unauthenticated on web", () => {
+    const bootstrapSpy = vi.fn(async () => {});
+    useHarnessStore.setState({
+      bootstrapControlCenter: bootstrapSpy,
+      checkControlCenterStatus: vi.fn(async () => ({
+        initialized: true,
+        oidcEnabled: false,
+        registrationAllowed: false
+      })),
+      authStatus: "unauthenticated",
+      authError: null,
+      connected: false,
+      pendingInterrupt: null,
+      messages: []
+    });
+
+    render(<App />);
+    expect(screen.getByTestId("control-center-login-view")).toBeTruthy();
+    expect(screen.getByText(/Sign in to Tracking Harness/)).toBeTruthy();
+    expect(bootstrapSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("renders WorkbenchLayout with noVNC takeover support", () => {
     useHarnessStore.setState({
       init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      authStatus: "authenticated",
       connected: true,
       pendingInterrupt: {
         kind: "takeover",
@@ -41,17 +65,26 @@ describe("apps/web", () => {
     expect(screen.getByText(/noVNC/)).toBeTruthy();
   });
 
-  it("passes VITE_HARNESS_URL to store init when configured", () => {
-    const initSpy = vi.fn(async () => {});
+  it("passes VITE_CONTROL_CENTER_URL and VITE_HARNESS_URL to bootstrapControlCenter", () => {
+    const bootstrapSpy = vi.fn(async () => {});
+    vi.stubEnv("VITE_CONTROL_CENTER_URL", "http://127.0.0.1:14490");
     vi.stubEnv("VITE_HARNESS_URL", "http://127.0.0.1:14390");
     useHarnessStore.setState({
-      init: initSpy,
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: bootstrapSpy,
+      authStatus: "authenticated",
       connected: true,
       pendingInterrupt: null,
       messages: []
     });
 
     render(<App />);
-    expect(initSpy).toHaveBeenCalledWith("http://127.0.0.1:14390");
+    expect(bootstrapSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        defaultControlCenterUrl: "http://127.0.0.1:14490",
+        defaultServerUrl: "http://127.0.0.1:14390",
+        requireControlCenterAuth: true
+      })
+    );
   });
 });

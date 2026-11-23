@@ -730,4 +730,70 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
       att
     ]);
   });
+
+  it("enforces ManagedRuntimeContext policy, strips local provider mutations, and routes models via gateway", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+
+    engine.setManagedContext({
+      managed: true,
+      llmGatewayBaseUrl: "http://127.0.0.1:14400/llm",
+      llmToken: "short-lived-token-abc",
+      models: [
+        {
+          id: "mdl_org_1",
+          providerId: "prov_org_1",
+          providerName: "Org OpenAI",
+          providerType: "openai",
+          scope: "org",
+          modelKey: "gpt-4o",
+          label: "GPT-4o (Managed)",
+          enabled: true,
+          reasoningEffort: "high",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 16_384,
+          temperature: 0.2,
+          fallbackModelIds: []
+        }
+      ],
+      defaultModelId: "mdl_org_1",
+      policy: {
+        defaultPermissionMode: "plan",
+        allowedPermissionModes: ["ask", "plan"],
+        systemInstructionsPrefix: "Always obey enterprise compliance rules."
+      }
+    });
+
+    // 托管模式下禁止通过 settings.update 覆盖 providers 或 models，且禁止切换到未授权模式
+    await expect(
+      engine.updateSettings({ permissionMode: "auto" })
+    ).rejects.toThrow(/disabled by organization policy/);
+
+    const updated = await engine.updateSettings({
+      permissionMode: "ask",
+      providers: [{ id: "rogue", name: "Rogue", type: "openai", apiKey: "sk-evil", enabled: true }],
+      models: [
+        {
+          id: "rogue-m",
+          provider: "openai",
+          model: "gpt-4o",
+          label: "Rogue",
+          enabled: true,
+          reasoningEffort: "high",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 4096,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ]
+    });
+
+    expect(updated.models.map((m) => m.id)).toEqual(["mdl_org_1"]);
+    expect(updated.providers.every((p) => p.managed === true && p.apiKey === undefined)).toBe(true);
+    expect(updated.permissionMode).toBe("ask");
+
+    await expect(engine.createSession({ permissionMode: "auto" })).rejects.toThrow(
+      /disabled by organization policy/
+    );
+  });
 });

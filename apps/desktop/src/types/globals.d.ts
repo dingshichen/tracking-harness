@@ -25,6 +25,10 @@ interface ElectronBridgeApi {
   pickFiles: () => Promise<Array<{ name: string; path: string; contentBase64: string }>>;
   getDaemonUrl: () => Promise<string>;
   openExternalUrl: (url: string) => Promise<void>;
+  loadAuthSession?: () => Promise<{ controlCenterUrl: string; refreshToken: string } | null>;
+  saveAuthSession?: (
+    session: { controlCenterUrl: string; refreshToken: string } | null
+  ) => Promise<void>;
 }
 
 interface Window {

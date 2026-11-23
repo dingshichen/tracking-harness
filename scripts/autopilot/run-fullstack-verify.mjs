@@ -174,12 +174,13 @@ async function main() {
     server: 14390,
     controlPlane: 14490,
     web: 15193,
-    desktop: 15194
+    desktop: 15194,
+    admin: 15195
   };
 
   let e2eReport = null;
   let dockerProbe = null;
-  const serviceLogs = { server: [], controlPlane: [], web: [], desktop: [] };
+  const serviceLogs = { server: [], controlPlane: [], web: [], desktop: [], admin: [] };
 
   try {
     // 1. 构建、类型检查、单元测试
@@ -259,13 +260,18 @@ async function main() {
         { cwd: targetRoot, env }
       );
 
-      // 拉起隔离端口 Control Plane 网关
+      // 拉起隔离端口 Control Plane 网关（PGlite 内存/临时目录库 + local-process 沙箱）
       const controlPlaneProcess = spawnManaged("controlPlane", process.execPath, [gatewayEntry], {
         cwd: targetRoot,
         env: {
           ...env,
           CONTROL_PLANE_HOST: "127.0.0.1",
           CONTROL_PLANE_PORT: String(ports.controlPlane),
+          CONTROL_PLANE_DB_MODE: "pglite",
+          CONTROL_PLANE_PGLITE_DIR: path.join(tempRoot, "control-center-pg"),
+          CONTROL_PLANE_JWT_SECRET: "e2e-verify-jwt-secret-must-be-at-least-32-chars",
+          CONTROL_PLANE_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          SANDBOX_DATA_ROOT: path.join(tempRoot, "sandbox-volumes"),
           SANDBOX_RUNTIME: "local-process"
         }
       });
@@ -280,7 +286,8 @@ async function main() {
           cwd: path.join(targetRoot, "apps", "web"),
           env: {
             ...env,
-            VITE_HARNESS_URL: `http://127.0.0.1:${ports.server}`
+            VITE_HARNESS_URL: `http://127.0.0.1:${ports.controlPlane}`,
+            VITE_CONTROL_CENTER_URL: `http://127.0.0.1:${ports.controlPlane}`
           }
         }
       );
@@ -295,7 +302,23 @@ async function main() {
           cwd: path.join(targetRoot, "apps", "desktop"),
           env: {
             ...env,
-            VITE_HARNESS_URL: `http://127.0.0.1:${ports.server}`
+            VITE_HARNESS_URL: `http://127.0.0.1:${ports.server}`,
+            VITE_CONTROL_CENTER_URL: `http://127.0.0.1:${ports.controlPlane}`
+          }
+        }
+      );
+
+      // 拉起 Admin 中控台 Vite
+      const adminVite = resolveViteBin(targetRoot, path.join("apps", "admin"));
+      const adminProcess = spawnManaged(
+        "admin",
+        process.execPath,
+        [adminVite, "--host", "127.0.0.1", "--port", String(ports.admin), "--strictPort"],
+        {
+          cwd: path.join(targetRoot, "apps", "admin"),
+          env: {
+            ...env,
+            VITE_CONTROL_CENTER_URL: `http://127.0.0.1:${ports.controlPlane}`
           }
         }
       );
@@ -305,7 +328,8 @@ async function main() {
           waitForHttp(`http://127.0.0.1:${ports.server}/health`, 25_000, serverProcess, serviceLogs.server),
           waitForHttp(`http://127.0.0.1:${ports.controlPlane}/health`, 25_000, controlPlaneProcess, serviceLogs.controlPlane),
           waitForHttp(`http://127.0.0.1:${ports.web}/`, 25_000, webProcess, serviceLogs.web),
-          waitForHttp(`http://127.0.0.1:${ports.desktop}/`, 25_000, desktopProcess, serviceLogs.desktop)
+          waitForHttp(`http://127.0.0.1:${ports.desktop}/`, 25_000, desktopProcess, serviceLogs.desktop),
+          waitForHttp(`http://127.0.0.1:${ports.admin}/`, 25_000, adminProcess, serviceLogs.admin)
         ]);
       } catch (error) {
         console.error(JSON.stringify({
@@ -332,6 +356,8 @@ async function main() {
           targetRoot,
           "--web-url",
           `http://127.0.0.1:${ports.web}`,
+          "--admin-url",
+          `http://127.0.0.1:${ports.admin}`,
           "--desktop-url",
           `http://127.0.0.1:${ports.desktop}`,
           "--server-url",

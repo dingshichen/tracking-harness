@@ -1,6 +1,11 @@
 import React, { useEffect, useRef } from "react";
 import RFB from "@novnc/novnc";
-import { createBrowserPlatformBridge, type IPlatformBridge, type PlatformKind } from "@tracking-harness/ui";
+import {
+  createBrowserPlatformBridge,
+  type IPlatformBridge,
+  type PersistedAuthSession,
+  type PlatformKind
+} from "@tracking-harness/ui";
 
 const DesktopVncViewport: React.FC<{ vncUrl: string }> = ({ vncUrl }) => {
   const ref = useRef<HTMLDivElement>(null);
@@ -20,10 +25,20 @@ function detectPlatformKind(): PlatformKind {
   return "windows";
 }
 
+function resolveDefaultControlCenterUrl(): string {
+  const fromEnv = import.meta.env.VITE_CONTROL_CENTER_URL?.trim();
+  if (fromEnv) return fromEnv;
+  if (typeof window !== "undefined" && window.location?.protocol?.startsWith("http")) {
+    return `${window.location.protocol}//${window.location.hostname}:14400`;
+  }
+  return "http://127.0.0.1:14400";
+}
+
 export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
   const renderTakeoverViewport = ({ vncUrl }: { vncUrl: string }) => (
     <DesktopVncViewport vncUrl={vncUrl} />
   );
+  const defaultControlCenterUrl = resolveDefaultControlCenterUrl();
 
   // 1. Tauri v2 运行时（Windows 和 macOS）
   if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
@@ -39,6 +54,14 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       platform: detectPlatformKind(),
       isDesktop: true,
       defaultServerUrl: daemonUrl,
+      localDaemonUrl: daemonUrl,
+      defaultControlCenterUrl,
+      requireControlCenterAuth: true,
+      loadAuthSession: async () =>
+        invoke<PersistedAuthSession | null>("load_auth_session").catch(() => null),
+      saveAuthSession: async (session) => {
+        await invoke("save_auth_session", { session });
+      },
       minimizeWindow: () => win.minimize(),
       toggleMaximizeWindow: () => win.toggleMaximize(),
       closeWindow: () => win.close(),
@@ -69,6 +92,11 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       platform: api.platform === "linux" ? "linux" : api.platform === "darwin" ? "macos" : "windows",
       isDesktop: true,
       defaultServerUrl: daemonUrl,
+      localDaemonUrl: daemonUrl,
+      defaultControlCenterUrl,
+      requireControlCenterAuth: true,
+      loadAuthSession: api.loadAuthSession,
+      saveAuthSession: api.saveAuthSession,
       minimizeWindow: api.minimizeWindow,
       toggleMaximizeWindow: api.toggleMaximizeWindow,
       closeWindow: api.closeWindow,
@@ -80,9 +108,13 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
   }
 
   // 3. 浏览器开发回退方案
+  const localUrl = import.meta.env.VITE_HARNESS_URL || "http://127.0.0.1:14310";
   return createBrowserPlatformBridge({
     isDesktop: false,
-    defaultServerUrl: import.meta.env.VITE_HARNESS_URL,
+    defaultServerUrl: localUrl,
+    localDaemonUrl: localUrl,
+    defaultControlCenterUrl,
+    requireControlCenterAuth: true,
     renderTakeoverViewport
   });
 }

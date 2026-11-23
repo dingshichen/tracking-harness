@@ -1,5 +1,6 @@
+import path from "node:path";
 import type { IHarnessDriver } from "@tracking-harness/protocol";
-import { PostgresRedisPersistenceDriver } from "./pg-redis-persistence.js";
+import { SqlitePersistenceDriver } from "@tracking-harness/driver-local";
 import { SandboxPlaywrightGuiDriver } from "./playwright-gui-driver.js";
 import { SandboxEnvMetadataDriver } from "./sandbox-env-driver.js";
 import { SandboxShellDriver } from "./sandbox-shell-driver.js";
@@ -8,41 +9,38 @@ import { SandboxVolumeFsDriver } from "./volume-fs-driver.js";
 export * from "./volume-fs-driver.js";
 export * from "./sandbox-shell-driver.js";
 export * from "./playwright-gui-driver.js";
-export * from "./pg-redis-persistence.js";
 export * from "./sandbox-env-driver.js";
 
 export interface SandboxDriverOptions {
   sandboxId?: string;
   workspaceRoot?: string;
   dataDir?: string;
-  postgresUrl?: string;
-  redisUrl?: string;
+  dbPath?: string;
   vncEndpoint?: string;
 }
 
+/**
+ * 构建云端沙箱驱动，所有会话/事件/检查点持久化至工作区独占卷 /data/harness.db，
+ * 不向沙箱注入任何中心 PostgreSQL 或 Redis 凭据。
+ * @author ding.shichen
+ */
 export function createSandboxDriver(options: SandboxDriverOptions = {}): IHarnessDriver {
   const sandboxId = options.sandboxId ?? process.env.SANDBOX_ID ?? "sandbox-default";
   const workspaceRoot = options.workspaceRoot ?? process.env.SANDBOX_WORKSPACE_DIR ?? "/workspace";
   const dataDir = options.dataDir ?? process.env.SANDBOX_DATA_DIR ?? "/data";
-  const postgresUrl =
-    options.postgresUrl ??
-    process.env.POSTGRES_URL ??
-    "postgresql://harness:harness@postgres:5432/tracking_harness";
-  const redisUrl =
-    options.redisUrl ?? process.env.REDIS_URL ?? "redis://redis:6379";
+  const dbPath =
+    options.dbPath ??
+    process.env.SANDBOX_DB_PATH ??
+    path.join(dataDir, "harness.db");
 
   const fs = new SandboxVolumeFsDriver(workspaceRoot);
   const shell = new SandboxShellDriver(workspaceRoot);
   const browser = new SandboxPlaywrightGuiDriver({
-    profileDir: `${dataDir}/browser-profile`,
+    profileDir: path.join(dataDir, "browser-profile"),
     vncEndpoint: options.vncEndpoint ?? process.env.SANDBOX_VNC_WS_URL ?? "ws://127.0.0.1:6080"
   });
-  const persistence = new PostgresRedisPersistenceDriver({
-    postgresUrl,
-    redisUrl,
-    lazyConnect: true
-  });
-  const env = new SandboxEnvMetadataDriver(sandboxId, dataDir);
+  const persistence = new SqlitePersistenceDriver(dbPath);
+  const env = new SandboxEnvMetadataDriver(sandboxId, dataDir, dbPath);
 
   return {
     mode: "sandbox",

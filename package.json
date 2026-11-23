@@ -14,6 +14,7 @@
     "test:watch": "vitest",
     "dev:server": "pnpm --filter @tracking-harness/harness-server dev",
     "dev:web": "pnpm --filter @tracking-harness/web dev",
+    "dev:admin": "pnpm --filter @tracking-harness/admin dev",
     "dev:desktop": "pnpm --filter @tracking-harness/desktop dev",
     "dev:control-plane": "pnpm --filter @tracking-harness/control-plane dev",
     "verify:fullstack": "node scripts/autopilot/run-fullstack-verify.mjs --mode full",

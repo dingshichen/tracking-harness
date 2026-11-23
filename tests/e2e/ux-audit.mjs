@@ -315,6 +315,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const repoRoot = path.resolve(String(args["repo-root"] || DEFAULT_REPO_ROOT));
   const webUrl = String(args["web-url"] || "http://127.0.0.1:15193");
+  const adminUrl = String(args["admin-url"] || "http://127.0.0.1:15195");
   const desktopUrl = String(args["desktop-url"] || "http://127.0.0.1:15194");
   const serverUrl = String(args["server-url"] || "http://127.0.0.1:14390");
   const controlPlaneUrl = String(args["control-plane-url"] || "http://127.0.0.1:14490");
@@ -386,9 +387,80 @@ async function main() {
     const page = await context.newPage();
     attachListeners(page, "web");
 
+    const e2eCredentials = {
+      orgName: "E2E Organization",
+      displayName: "E2E Admin",
+      email: "e2e-admin@tracking-harness.dev",
+      password: "E2eStr0ngPassword!"
+    };
+    const e2eAuth = {
+      accessToken: "",
+      workspaceId: ""
+    };
+
+    // 0. Web 端中控强制认证与首次初始化登录
+    await runScenario(scenarios, "00-web-control-center-login", async () => {
+      await page.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+      const loginRoot = page.locator('[data-testid="control-center-login-view"]');
+      await loginRoot.waitFor({ state: "visible", timeout: 15_000 });
+
+      // 等待状态检查就绪
+      await page.waitForFunction(
+        () => {
+          const text = document.body.textContent || "";
+          return text.includes("Initialize Tracking Harness") || text.includes("Sign in to Tracking Harness");
+        },
+        undefined,
+        { timeout: 10_000 }
+      );
+
+      const isBootstrap = await page.locator("h1:has-text('Initialize Tracking Harness')").isVisible();
+      if (isBootstrap) {
+        await page.locator('input[aria-label="Organization Name"]').fill(e2eCredentials.orgName);
+        await page.locator('input[aria-label="Admin Display Name"]').fill(e2eCredentials.displayName);
+      }
+      await page.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
+      await page.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
+
+      const loginTelemetry = await collectDomTelemetry(page);
+      if (loginTelemetry.horizontalOverflowPx > 0 || loginTelemetry.unlabeledVisibleButtonsCount > 0) {
+        throw new Error(`登录界面布局/无障碍遥测异常: ${JSON.stringify(loginTelemetry)}`);
+      }
+      const screenshot = await snap(page, "00-web-login-bootstrap.png");
+
+      await page.locator('button[type="submit"]').click();
+      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 20_000 });
+
+      // 取得独立 API 调用凭证用于场景 10 / 10g 对中控网关进行验证
+      const loginRes = await fetch(`${controlPlaneUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: e2eCredentials.email,
+          password: e2eCredentials.password,
+          deviceLabel: "E2E Verifier"
+        })
+      });
+      if (!loginRes.ok) {
+        throw new Error(`E2E Verifier 登录失败: HTTP ${loginRes.status}`);
+      }
+      const tokens = await loginRes.json();
+      e2eAuth.accessToken = tokens.accessToken;
+
+      const wsRes = await fetch(`${controlPlaneUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+      });
+      const wsList = await wsRes.json();
+      e2eAuth.workspaceId = wsList[0]?.id ?? "";
+      if (!e2eAuth.workspaceId) {
+        throw new Error("登录后未自动分配默认工作区");
+      }
+
+      return { screenshot, isPortalView: true, loginTelemetry, workspaceId: e2eAuth.workspaceId };
+    });
+
     // 1. 首屏浅色模式（1440x900）
     await runScenario(scenarios, "01-web-light-1440", async () => {
-      await page.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
       await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
@@ -483,21 +555,22 @@ async function main() {
       return { screenshot, telemetry };
     });
 
-    // 3. Settings 弹窗配置 Mock 供应商并启用模型
+    // 3. Settings 弹窗通过中控配置个人 BYOK Mock 供应商并启用模型
     await runScenario(scenarios, "03-settings-provider-mock", async () => {
       await page.locator('button[aria-label="Set up a model in Settings"]').click();
       await page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]').waitFor({ state: "visible" });
-      await page.locator('select[aria-label="Provider Protocol"]').selectOption("mock");
-      await page.locator('input[aria-label="Provider Name"]').fill("Mock Offline E2E");
+      await page.locator('button:has-text("Add Personal Provider")').click();
+      await page.locator('select[aria-label="Personal Provider Protocol"]').selectOption("mock");
+      await page.locator('input[aria-label="Personal Provider Name"]').fill("Mock Offline E2E");
       await page.locator('button:has-text("Save & Fetch Models")').click();
 
-      const modelCheckbox = page.locator('input[aria-label="Enable model mock-echo-agent"]');
+      const modelCheckbox = page.locator('input[aria-label="Enable personal model mock-echo-agent"]');
       await modelCheckbox.waitFor({ state: "visible", timeout: 10_000 });
       if (!(await modelCheckbox.isChecked())) {
         await modelCheckbox.click();
         await page.waitForFunction(
           () => {
-            const el = document.querySelector('input[aria-label="Enable model mock-echo-agent"]');
+            const el = document.querySelector('input[aria-label="Enable personal model mock-echo-agent"]');
             return Boolean(el && el.checked);
           },
           { timeout: 10_000 }
@@ -708,9 +781,13 @@ async function main() {
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
         }
-        await fetch(`${serverUrl}/rpc`, {
+        await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
           body: JSON.stringify({
             jsonrpc: "2.0",
             id: "cleanup-mcp-e2e",
@@ -980,16 +1057,17 @@ async function main() {
           largeBytes[i] = (i * 31 + 17) & 0xff;
         }
         const fileInput = page.locator('input[aria-label="Upload files or photos"]');
-        const uploadPromise = page.waitForResponse(
-          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
-          { timeout: 15_000 }
-        );
-        await fileInput.setInputFiles({
-          name: "large-screenshot-280kb.png",
-          mimeType: "image/png",
-          buffer: largeBytes
-        });
-        const uploadRes = await uploadPromise;
+        const [uploadRes] = await Promise.all([
+          page.waitForResponse(
+            (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+            { timeout: 15_000 }
+          ),
+          fileInput.setInputFiles({
+            name: "large-screenshot-280kb.png",
+            mimeType: "image/png",
+            buffer: largeBytes
+          })
+        ]);
         if (uploadRes.status() !== 200) {
           throw new Error(`大文件上传返回非 200 状态码: HTTP ${uploadRes.status()}`);
         }
@@ -1064,11 +1142,29 @@ async function main() {
         }
 
         // 6) 重新打开并按 Enter 挂载合法有效工作区目录，验证自动收起且触发轻提示
-        const healthRes = await fetch(`${serverUrl}/health`);
-        const healthJson = await healthRes.json();
-        const validWorkspaceRoot = String(healthJson.workspaceRoot || "");
+        const envRpcRes = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: "mount-env-root", method: "workspace.env", params: {} })
+        });
+        const envRpcJson = await envRpcRes.json();
+        const validWorkspaceRoot = String(
+          envRpcJson?.result?.activeRoot || envRpcJson?.result?.workspaceRoots?.[0] || ""
+        );
         if (!validWorkspaceRoot) {
-          throw new Error("无法从 /health 读取有效 workspaceRoot");
+          throw new Error(`无法从 workspace.env RPC 读取有效 workspaceRoot: ${JSON.stringify(envRpcJson)}`);
+        }
+        const seededReadmePath = path.join(validWorkspaceRoot, "README.md");
+        if (!fs.existsSync(seededReadmePath)) {
+          fs.writeFileSync(
+            seededReadmePath,
+            "# E2E Sandbox Workspace\n\nTemporary isolated workspace for Tracking Harness UX verification.\n",
+            "utf8"
+          );
         }
         await page.locator('button[aria-label="Add context"]').click();
         await page.getByRole("menuitem", { name: "Add folder", exact: true }).click();
@@ -1495,26 +1591,34 @@ async function main() {
         state: "visible", timeout: 5_000
       });
 
-      const sessionsResult = await page.evaluate(async (rpcUrl) => {
-        const response = await fetch(rpcUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: "diff-mutex-list", method: "session.list", params: {} })
+      const sessionsResult = await fetch(`${controlPlaneUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${e2eAuth.accessToken}`,
+          "X-Workspace-Id": e2eAuth.workspaceId
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "diff-mutex-list", method: "session.list", params: {} })
+      })
+        .then((r) => r.json())
+        .then((payload) => {
+          if (payload.error) throw new Error(JSON.stringify(payload.error));
+          return payload.result;
         });
-        const payload = await response.json();
-        if (payload.error) throw new Error(JSON.stringify(payload.error));
-        return payload.result;
-      }, `${serverUrl}/rpc`);
       const activeSessionId = sessionsResult[0]?.id;
       if (!activeSessionId) throw new Error("运行中批注互斥探测找不到活跃会话");
-      const rpc = (method, params, id) => page.evaluate(async ({ rpcUrl, method, params, id }) => {
-        const response = await fetch(rpcUrl, {
+      const rpc = async (method, params, id) => {
+        const response = await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
         return response.json();
-      }, { rpcUrl: `${serverUrl}/rpc`, method, params, id });
+      };
 
       const sent = await rpc("session.send", {
         sessionId: activeSessionId,
@@ -2070,9 +2174,13 @@ async function main() {
         throw new Error("成功添加 Routine 后，Enable Webhook Trigger 应重置为默认不勾选");
       }
 
-      const routineListRes = await fetch(`${serverUrl}/rpc`, {
+      const routineListRes = await fetch(`${controlPlaneUrl}/rpc`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${e2eAuth.accessToken}`,
+          "X-Workspace-Id": e2eAuth.workspaceId
+        },
         body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-routine-list", method: "routine.list", params: {} })
       });
       const routineListJson = await routineListRes.json();
@@ -2096,9 +2204,23 @@ async function main() {
       }
       const cpHealth = await cpHealthRes.json();
 
-      const rpcRes = await fetch(`${controlPlaneUrl}/rpc`, {
+      // 校验未携带凭证时中控网关严格拒绝 (401)
+      const unauthRpcRes = await fetch(`${controlPlaneUrl}/rpc`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-cp-unauth", method: "session.list", params: {} })
+      });
+      if (unauthRpcRes.status !== 401) {
+        throw new Error(`未认证请求 Control Plane /rpc 应返回 401，实际为 ${unauthRpcRes.status}`);
+      }
+
+      const rpcRes = await fetch(`${controlPlaneUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${e2eAuth.accessToken}`,
+          "X-Workspace-Id": e2eAuth.workspaceId
+        },
         body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-cp-1", method: "session.list", params: {} })
       });
       if (!rpcRes.ok) {
@@ -2160,7 +2282,11 @@ async function main() {
         // 校验协议层 -32602 拒绝且 Control Plane 网关仍健康存活
         const invalidRpcRes = await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
           body: JSON.stringify({
             jsonrpc: "2.0",
             id: "e2e-cp-invalid-cron",
@@ -2488,9 +2614,13 @@ async function main() {
     // 10e. 分屏与紧凑屏下 + 菜单 Connectors/Plugins 级联子菜单零裁切与完整键盘导航（Issue #52）
     await runScenario(scenarios, "10e-plus-submenu-split-and-kbd", async () => {
       const rpcCall = async (method, params, id) => {
-        const res = await fetch(`${serverUrl}/rpc`, {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
         const json = await res.json();
@@ -2804,9 +2934,13 @@ async function main() {
     // 10f. 切换会话时未提交 Diff 批注与待发送附件严格隔离、切回恢复及删除清理（Issue #51）
     await runScenario(scenarios, "10f-session-switch-draft-isolation", async () => {
       const rpcCall = async (method, params, id) => {
-        const res = await fetch(`${serverUrl}/rpc`, {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
         const json = await res.json();
@@ -3093,9 +3227,13 @@ async function main() {
     // 10g. 错误事件双路径展示、失败工具胶囊区分与 sendMessage 附件保护 (#64)
     await runScenario(scenarios, "10g-error-card-and-tool-failure", async () => {
       const rpcCall = async (method, params, id) => {
-        const res = await fetch(`${serverUrl}/rpc`, {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
         const json = await res.json();
@@ -3104,14 +3242,13 @@ async function main() {
       };
 
       const origSettings = await rpcCall("settings.get", {}, "err64-orig-settings");
-      const healthRes = await fetch(`${serverUrl}/health`);
-      const healthJson = await healthRes.json();
-      const workspaceRoot = String(healthJson.workspaceRoot || "");
+      const wsEnv = await rpcCall("workspace.env", {}, "err64-workspace-env");
+      const workspaceRoot = String(wsEnv?.activeRoot || wsEnv?.workspaceRoots?.[0] || "");
       const probeFileAbs = workspaceRoot ? path.join(workspaceRoot, "autopilot-e2e-probe-64.txt") : null;
 
       let testSessionId = null;
-      const errProviderId = "prov-err-probe-64";
-      const errModelId = "prov-err-probe-64::claude-err-probe";
+      let createdErrProviderId = null;
+      let createdErrModelId = null;
       let routeRegistered = false;
 
       const ensureDensity = async (target) => {
@@ -3199,35 +3336,52 @@ async function main() {
         }
         await ensureDensity("normal");
 
-        // 2) 真实后端 error 事件：临时绑定缺少 apiKey 的 Anthropic 模型并发送消息，触发服务端 ENGINE_EXECUTION_ERROR
-        const nextProviders = [
-          ...(origSettings.providers ?? []).filter((p) => p.id !== errProviderId),
-          { id: errProviderId, type: "anthropic", name: "Error Probe", enabled: true }
-        ];
-        const nextModels = [
-          ...(origSettings.models ?? []).filter((m) => m.id !== errModelId),
-          {
-            id: errModelId,
-            providerId: errProviderId,
-            provider: "anthropic",
-            model: "claude-err-probe",
+        // 2) 真实后端 error 事件：经中控创建无 apiKey 的个人 Anthropic BYOK 模型并发送消息，触发网关缺失 Key -> ENGINE_EXECUTION_ERROR
+        const provCreateRes = await fetch(`${controlPlaneUrl}/api/me/providers`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            name: "Error Probe 64",
+            type: "anthropic",
+            enabled: true
+          })
+        });
+        if (!provCreateRes.ok) {
+          throw new Error(`创建 Error Probe 个人供应商失败: HTTP ${provCreateRes.status}`);
+        }
+        const createdProv = await provCreateRes.json();
+        createdErrProviderId = createdProv.id;
+
+        const modelUpsertRes = await fetch(`${controlPlaneUrl}/api/me/models`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            providerId: createdErrProviderId,
+            modelKey: "claude-err-probe",
             label: "Claude Err Probe",
             enabled: true,
             reasoningEffort: "medium",
             contextWindowTokens: 128000,
             maxOutputTokens: 4096,
             temperature: 0.2,
-            fallbackModels: []
-          }
-        ];
-        await rpcCall(
-          "settings.update",
-          { providers: nextProviders, models: nextModels },
-          "err64-add-probe-model"
-        );
+            fallbackModelIds: []
+          })
+        });
+        if (!modelUpsertRes.ok) {
+          throw new Error(`创建 Error Probe 个人模型失败: HTTP ${modelUpsertRes.status}`);
+        }
+        const createdModel = await modelUpsertRes.json();
+        createdErrModelId = createdModel.id;
+
         await rpcCall(
           "session.updateMode",
-          { sessionId: testSessionId, modelId: errModelId },
+          { sessionId: testSessionId, modelId: createdErrModelId },
           "err64-bind-probe-model"
         );
 
@@ -3242,7 +3396,9 @@ async function main() {
         if (
           errCardInfo.role !== "alert" ||
           errCardInfo.code !== "ENGINE_EXECUTION_ERROR" ||
-          !errCardInfo.message.includes("Missing API key")
+          (!errCardInfo.message.includes("Missing API key") &&
+            !errCardInfo.message.includes("no configured API key") &&
+            !errCardInfo.message.includes("MISSING_UPSTREAM_KEY"))
         ) {
           throw new Error(`SessionErrorCard 渲染内容异常: ${JSON.stringify(errCardInfo)}`);
         }
@@ -3368,11 +3524,21 @@ async function main() {
         if (await removeProbeAtt.isVisible().catch(() => false)) {
           await removeProbeAtt.click().catch(() => {});
         }
+        if (createdErrModelId) {
+          await fetch(`${controlPlaneUrl}/api/me/models/${encodeURIComponent(createdErrModelId)}`, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+          }).catch(() => {});
+        }
+        if (createdErrProviderId) {
+          await fetch(`${controlPlaneUrl}/api/me/providers/${encodeURIComponent(createdErrProviderId)}`, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+          }).catch(() => {});
+        }
         await rpcCall(
           "settings.update",
           {
-            providers: origSettings.providers ?? [],
-            models: origSettings.models ?? [],
             activeModelId: origSettings.activeModelId ?? ""
           },
           "err64-restore-settings"
@@ -3398,6 +3564,7 @@ async function main() {
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）
     const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await desktopCtx.addInitScript((daemonUrl) => {
+      const storageKey = "desktop-e2e-cc-auth";
       window.__desktopControlCalls = { minimize: 0, maximize: 0, close: 0 };
       window.electronAPI = {
         platform: "win32",
@@ -3413,7 +3580,19 @@ async function main() {
         pickFolder: async () => null,
         pickFiles: async () => [],
         getDaemonUrl: async () => daemonUrl,
-        openExternalUrl: async () => {}
+        openExternalUrl: async () => {},
+        loadAuthSession: async () => {
+          try {
+            const raw = window.localStorage.getItem(storageKey);
+            return raw ? JSON.parse(raw) : null;
+          } catch {
+            return null;
+          }
+        },
+        saveAuthSession: async (session) => {
+          if (!session) window.localStorage.removeItem(storageKey);
+          else window.localStorage.setItem(storageKey, JSON.stringify(session));
+        }
       };
     }, serverUrl);
     const desktopPage = await desktopCtx.newPage();
@@ -3421,6 +3600,11 @@ async function main() {
 
     await runScenario(scenarios, "11-desktop-renderer-1440", async () => {
       await desktopPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+      await desktopPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+      await desktopPage.locator('text=Desktop mode requires Control Center login').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
+      await desktopPage.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
+      await desktopPage.locator('button[type="submit"]').click();
       await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.waitForTimeout(600);
@@ -4170,6 +4354,65 @@ async function main() {
 
     await desktopCtx.close();
 
+    // 16. Control Center 中控管理控制台端到端校验 (apps/admin)
+    const adminCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const adminPage = await adminCtx.newPage();
+    attachListeners(adminPage, "admin");
+    await runScenario(scenarios, "16-admin-control-center-console", async () => {
+      await adminPage.goto(adminUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+      await adminPage.locator('[data-testid="admin-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+      await adminPage.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
+      await adminPage.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
+      await adminPage.locator('button[type="submit"]').click();
+
+      await adminPage.locator('[data-testid="admin-overview-view"]').waitFor({ state: "visible", timeout: 15_000 });
+      const overviewTelemetry = await collectDomTelemetry(adminPage);
+      if (overviewTelemetry.horizontalOverflowPx > 0 || overviewTelemetry.unlabeledVisibleButtonsCount > 0) {
+        throw new Error(`Admin Overview 遥测异常: ${JSON.stringify(overviewTelemetry)}`);
+      }
+      const overviewShot = await snap(adminPage, "16a-admin-overview-light.png");
+
+      const nav = adminPage.locator('nav[aria-label="Control Center Sections"]');
+      await nav.getByText("工作区与沙箱").click();
+      await adminPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
+
+      await nav.getByText("供应商与模型").click();
+      await adminPage.locator('[data-testid="admin-providers-view"]').waitFor({ state: "visible", timeout: 10_000 });
+
+      await nav.getByText("配额与用量").click();
+      await adminPage.locator('[data-testid="admin-quotas-usage-view"]').waitFor({ state: "visible", timeout: 10_000 });
+
+      await nav.getByText("运行数据巡检").click();
+      await adminPage.locator('[data-testid="admin-runtime-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await adminPage.getByText("/data/harness.db", { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+      const runtimeTelemetry = await collectDomTelemetry(adminPage);
+      if (runtimeTelemetry.horizontalOverflowPx > 0 || runtimeTelemetry.unlabeledVisibleButtonsCount > 0) {
+        throw new Error(`Admin Runtime 遥测异常: ${JSON.stringify(runtimeTelemetry)}`);
+      }
+      const runtimeShot = await snap(adminPage, "16b-admin-runtime-light.png");
+
+      await nav.getByText("审计日志").click();
+      await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await adminPage.locator('button:has-text("深色")').click();
+      await adminPage.waitForTimeout(200);
+      const darkAuditTelemetry = await collectDomTelemetry(adminPage);
+      if (!darkAuditTelemetry.darkTheme || darkAuditTelemetry.horizontalOverflowPx > 0 || darkAuditTelemetry.unlabeledVisibleButtonsCount > 0) {
+        throw new Error(`Admin Audit 深色遥测异常: ${JSON.stringify(darkAuditTelemetry)}`);
+      }
+      const auditDarkShot = await snap(adminPage, "16c-admin-audit-dark.png");
+
+      return {
+        isPortalView: true,
+        screenshot: overviewShot,
+        runtimeShot,
+        auditDarkShot,
+        overviewTelemetry,
+        runtimeTelemetry,
+        darkAuditTelemetry
+      };
+    });
+    await adminCtx.close();
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };
@@ -4177,6 +4420,7 @@ async function main() {
     const failedScenarios = scenarios.filter((s) => !s.ok);
     const uxWarnings = [];
     for (const s of scenarios) {
+      if (s.isPortalView) continue;
       const t = s.telemetry;
       if (!t) continue;
       if (t.horizontalOverflowPx > 0) {

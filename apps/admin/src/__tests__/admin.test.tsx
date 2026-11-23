@@ -1,0 +1,457 @@
+// @vitest-environment happy-dom
+import React from "react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  AdminOverviewStats,
+  AuditLogRecord,
+  AuthTokensResponse,
+  ControlModelSummary,
+  ControlProviderSummary,
+  OrganizationSummary,
+  OrgMemberSummary,
+  QuotaRule,
+  UsageDashboardStats,
+  UsageLogRecord,
+  WorkspaceRuntimeDetail,
+  WorkspaceSummary
+} from "@tracking-harness/protocol";
+import { AdminControlCenterClient, savePersistedAdminSession } from "../api/admin-client.js";
+import { App } from "../App.js";
+
+const now = "2026-11-23T08:00:00.000Z";
+
+function makeOrg(): OrganizationSummary {
+  return {
+    id: "org-1",
+    slug: "acme",
+    name: "Acme Corp",
+    status: "active",
+    defaultPermissionMode: "auto",
+    allowedPermissionModes: ["ask", "auto", "plan"],
+    maxSandboxes: 20,
+    maxRunningSandboxes: 10,
+    sandboxImage: "tracking-harness-sandbox:latest",
+    systemInstructionsPrefix: "Follow corporate policy.",
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+function makeTokens(orgRole: "org_admin" | "auditor" | "member"): AuthTokensResponse {
+  return {
+    accessToken: `access-${orgRole}`,
+    refreshToken: `refresh-${orgRole}`,
+    expiresInSec: 900,
+    user: {
+      id: `u-${orgRole}`,
+      email: `${orgRole}@acme.dev`,
+      displayName: orgRole === "org_admin" ? "Alice Admin" : orgRole === "auditor" ? "Bob Auditor" : "Carl Member",
+      platformRole: "user",
+      status: "active",
+      createdAt: now
+    },
+    activeOrg: makeOrg(),
+    orgRole,
+    organizations: [
+      {
+        orgId: "org-1",
+        orgSlug: "acme",
+        orgName: "Acme Corp",
+        role: orgRole
+      }
+    ]
+  };
+}
+
+function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}): AdminControlCenterClient {
+  const client = new AdminControlCenterClient("http://127.0.0.1:14400");
+  const overview: AdminOverviewStats = {
+    activeUsers: 5,
+    totalUsers: 6,
+    activeLoginSessions: 4,
+    totalWorkspaces: 8,
+    runningSandboxes: 3,
+    errorSandboxes: 0,
+    todayUsage: {
+      requests: 18,
+      inputTokens: 12000,
+      outputTokens: 3000,
+      totalTokens: 15000,
+      costUsd: 0.42,
+      orgCostUsd: 0.35,
+      personalByokCostUsd: 0.07,
+      orgTokens: 12000,
+      personalByokTokens: 3000
+    },
+    monthUsage: {
+      requests: 220,
+      inputTokens: 150000,
+      outputTokens: 50000,
+      totalTokens: 200000,
+      costUsd: 6.5,
+      orgCostUsd: 5.5,
+      personalByokCostUsd: 1.0,
+      orgTokens: 170000,
+      personalByokTokens: 30000
+    },
+    modelHealth: [
+      {
+        modelId: "m-1",
+        label: "GPT-4o Enterprise",
+        providerType: "openai",
+        requests: 18,
+        errorCount: 0,
+        successRate: 1,
+        avgLatencyMs: 620
+      }
+    ],
+    quotaWarnings: [
+      {
+        quotaId: "q-1",
+        targetType: "org",
+        targetId: "org-1",
+        targetLabel: "Acme Corp",
+        period: "monthly",
+        usedCostUsd: 85,
+        maxCostUsd: 100,
+        usedTokens: 170000,
+        maxTotalTokens: null,
+        utilizationRatio: 0.85
+      }
+    ]
+  };
+
+  const members: OrgMemberSummary[] = [
+    {
+      id: "mem-1",
+      orgId: "org-1",
+      userId: "u-org_admin",
+      email: "org_admin@acme.dev",
+      displayName: "Alice Admin",
+      platformRole: "platform_admin",
+      orgRole: "org_admin",
+      userStatus: "active",
+      memberStatus: "active",
+      createdAt: now
+    },
+    {
+      id: "mem-2",
+      orgId: "org-1",
+      userId: "u-member",
+      email: "member@acme.dev",
+      displayName: "Carl Member",
+      platformRole: "user",
+      orgRole: "member",
+      userStatus: "active",
+      memberStatus: "active",
+      createdAt: now
+    }
+  ];
+
+  const workspaces: WorkspaceSummary[] = [
+    {
+      id: "ws-1",
+      orgId: "org-1",
+      ownerUserId: "u-member",
+      ownerEmail: "member@acme.dev",
+      ownerDisplayName: "Carl Member",
+      name: "Default Workspace",
+      status: "active",
+      sandboxStatus: "running",
+      lastActiveAt: now,
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  const providers: ControlProviderSummary[] = [
+    {
+      id: "prov-org-1",
+      orgId: "org-1",
+      ownerUserId: null,
+      scope: "org",
+      name: "Enterprise OpenAI",
+      type: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      apiKeyMasked: "sk-****org1",
+      hasApiKey: true,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  const models: ControlModelSummary[] = [
+    {
+      id: "m-1",
+      providerId: "prov-org-1",
+      orgId: "org-1",
+      ownerUserId: null,
+      scope: "org",
+      providerType: "openai",
+      providerName: "Enterprise OpenAI",
+      modelKey: "gpt-4o",
+      label: "GPT-4o Enterprise",
+      enabled: true,
+      reasoningEffort: "high",
+      contextWindowTokens: 128000,
+      maxOutputTokens: 16384,
+      temperature: 0.2,
+      fallbackModelIds: [],
+      inputPricePerMtok: 2.5,
+      outputPricePerMtok: 10,
+      currency: "USD",
+      visibility: "org_all",
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  const quotas: QuotaRule[] = [
+    {
+      id: "q-1",
+      orgId: "org-1",
+      targetType: "org",
+      targetId: "org-1",
+      period: "monthly",
+      maxCostUsd: 100,
+      maxTotalTokens: null,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  const dashboard: UsageDashboardStats = {
+    range: "7d",
+    from: now,
+    to: now,
+    totals: overview.monthUsage,
+    byUser: [],
+    byModel: [],
+    byWorkspace: [],
+    byDay: []
+  };
+
+  const usageLogs: UsageLogRecord[] = [
+    {
+      id: "ul-1",
+      requestId: "req-1",
+      orgId: "org-1",
+      userId: "u-member",
+      userEmail: "member@acme.dev",
+      workspaceId: "ws-1",
+      providerId: "prov-org-1",
+      modelId: "m-1",
+      providerType: "openai",
+      modelKey: "gpt-4o",
+      billingSource: "org",
+      callSource: "interactive",
+      inputTokens: 1000,
+      outputTokens: 500,
+      cachedInputTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 1500,
+      costUsd: 0.0075,
+      latencyMs: 520,
+      httpStatus: 200,
+      status: "ok",
+      createdAt: now
+    }
+  ];
+
+  const runtimeDetail: WorkspaceRuntimeDetail = {
+    workspace: workspaces[0]!,
+    health: { ok: true, mode: "sandbox", vncAvailable: true },
+    sessions: [
+      {
+        id: "sess-1",
+        title: "Investigate Auth",
+        status: "idle",
+        workbenchMode: "cowork",
+        permissionMode: "auto",
+        workspaceRoot: "/workspace",
+        lastSeq: 6,
+        createdAt: now,
+        updatedAt: now
+      }
+    ],
+    routines: [],
+    storageStats: {
+      workspaceBytes: 1048576,
+      dataBytes: 2097152,
+      dbBytes: 524288,
+      browserProfileBytes: 0,
+      memoriesBytes: 4096,
+      skillsBytes: 2048,
+      fileCount: 12,
+      collectedAt: now
+    }
+  };
+
+  const auditLogs: AuditLogRecord[] = [
+    {
+      id: "aud-1",
+      orgId: "org-1",
+      actorUserId: "u-org_admin",
+      actorEmail: "org_admin@acme.dev",
+      action: "provider.create",
+      targetType: "provider",
+      targetId: "prov-org-1",
+      sourceIp: "127.0.0.1",
+      result: "success",
+      detailJson: { scope: "org" },
+      createdAt: now
+    }
+  ];
+
+  Object.assign(client, {
+    getAuthStatus: vi.fn(async () => ({
+      initialized: true,
+      oidcEnabled: false,
+      registrationAllowed: false
+    })),
+    getOverview: vi.fn(async () => overview),
+    getOrganization: vi.fn(async () => makeOrg()),
+    listUsers: vi.fn(async () => members),
+    listWorkspaces: vi.fn(async () => workspaces),
+    listProviders: vi.fn(async () => providers),
+    listModels: vi.fn(async () => models),
+    createProvider: vi.fn(async (input) => ({
+      id: "prov-org-new",
+      orgId: "org-1",
+      ownerUserId: null,
+      scope: "org" as const,
+      name: input.name,
+      type: input.type,
+      baseUrl: input.baseUrl ?? null,
+      apiKeyMasked: "sk-****new1",
+      hasApiKey: true,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now
+    })),
+    checkProvider: vi.fn(async () => ({ ok: true, latencyMs: 112 })),
+    listQuotas: vi.fn(async () => quotas),
+    getUsageDashboard: vi.fn(async () => dashboard),
+    listUsageLogs: vi.fn(async () => ({ items: usageLogs, total: usageLogs.length })),
+    getWorkspaceRuntimeDetail: vi.fn(async () => runtimeDetail),
+    listAuditLogs: vi.fn(async () => ({ items: auditLogs, total: auditLogs.length })),
+    logout: vi.fn(async () => ({ ok: true })),
+    ...overrides
+  });
+
+  return client;
+}
+
+afterEach(() => {
+  cleanup();
+  savePersistedAdminSession(null);
+});
+
+describe("apps/admin Control Center Console", () => {
+  it("denies member role and prompts bootstrap when uninitialized", async () => {
+    const mockClient = makeMockAdminClient({
+      getAuthStatus: vi.fn(async () => ({
+        initialized: false,
+        oidcEnabled: false,
+        registrationAllowed: false
+      })),
+      bootstrapAdmin: vi.fn(async () => makeTokens("member"))
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByText("初始化中控台")).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "carl@acme.dev" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Str0ngPass!" } });
+    fireEvent.click(screen.getByRole("button", { name: "初始化并登录" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-forbidden-view")).toBeTruthy();
+      expect(screen.getByText("无权访问中控管理控制台")).toBeTruthy();
+    });
+  });
+
+  it("clips write actions and policy menu for read-only auditor role", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: "http://127.0.0.1:14400",
+      refreshToken: "rt-auditor"
+    });
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("auditor"))
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const nav = screen.getByLabelText("Control Center Sections");
+    expect(within(nav).queryByText("安全策略")).toBeNull();
+    expect(screen.getByText("auditor (只读)")).toBeTruthy();
+
+    fireEvent.click(within(nav).getByText("用户与角色"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-users-view")).toBeTruthy();
+    });
+    expect(screen.queryByRole("button", { name: "新建用户" })).toBeNull();
+    expect(screen.queryByText("禁用")).toBeNull();
+
+    fireEvent.click(within(nav).getByText("配额与用量"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-quotas-usage-view")).toBeTruthy();
+    });
+    expect(screen.queryByRole("button", { name: "新增配额" })).toBeNull();
+  });
+
+  it("renders org_admin views with masked provider keys, runtime stats and audit logs", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: "http://127.0.0.1:14400",
+      refreshToken: "rt-admin"
+    });
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin"))
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    expect(await screen.findByText("5 / 6")).toBeTruthy();
+    expect(screen.getByText("3 / 8")).toBeTruthy();
+    expect(screen.getByText("GPT-4o Enterprise")).toBeTruthy();
+    expect(screen.getByText("85%")).toBeTruthy();
+
+    const nav = screen.getByLabelText("Control Center Sections");
+    expect(within(nav).getByText("安全策略")).toBeTruthy();
+
+    // 供应商与模型视图：显示脱敏密钥、创建组织供应商并触发连通性检测
+    fireEvent.click(within(nav).getByText("供应商与模型"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-providers-view")).toBeTruthy();
+    });
+    expect(await screen.findByText("sk-****org1")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "测速" }));
+    expect(await screen.findByText("连通 112ms")).toBeTruthy();
+
+    // 运行数据巡检视图：展示 /data/harness.db 存储统计
+    fireEvent.click(within(nav).getByText("运行数据巡检"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-runtime-view")).toBeTruthy();
+    });
+    expect(await screen.findByText("/data/harness.db")).toBeTruthy();
+    expect(screen.getByText("512.0 KB")).toBeTruthy();
+    expect(screen.getByText("Investigate Auth")).toBeTruthy();
+
+    // 审计日志视图
+    fireEvent.click(within(nav).getByText("审计日志"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-audit-logs-view")).toBeTruthy();
+    });
+    expect(await screen.findByText("provider.create")).toBeTruthy();
+  });
+});

@@ -1,0 +1,375 @@
+import type {
+  CreateOrgUserInput,
+  OrganizationSummary,
+  OrgMemberSummary,
+  OrgPolicyConfig,
+  OrgRole,
+  PermissionMode,
+  PlatformRole,
+  UpdateOrgMemberInput,
+  UserStatus
+} from "@tracking-harness/protocol";
+import type { AuthService } from "../auth/auth-service.js";
+import { mapOrgRow } from "../auth/auth-service.js";
+import type { ControlPlaneDatabase } from "../db/client.js";
+import { hashPassword } from "../db/crypto.js";
+import { HttpError, newId, toIso, toNullableIso } from "../errors.js";
+import type { AuditService } from "./audit-service.js";
+
+interface MemberRow extends Record<string, unknown> {
+  id: string;
+  org_id: string;
+  user_id: string;
+  email: string;
+  display_name: string;
+  platform_role: PlatformRole;
+  org_role: OrgRole;
+  user_status: UserStatus;
+  member_status: UserStatus;
+  last_login_at: unknown;
+  created_at: unknown;
+}
+
+function mapMemberRow(row: MemberRow): OrgMemberSummary {
+  return {
+    id: row.id,
+    orgId: row.org_id,
+    userId: row.user_id,
+    email: row.email,
+    displayName: row.display_name,
+    platformRole: row.platform_role,
+    orgRole: row.org_role,
+    userStatus: row.user_status,
+    memberStatus: row.member_status,
+    lastLoginAt: toNullableIso(row.last_login_at),
+    createdAt: toIso(row.created_at)
+  };
+}
+
+export interface UpdateOrganizationInput {
+  name?: string;
+  defaultPermissionMode?: PermissionMode;
+  allowedPermissionModes?: PermissionMode[];
+  maxSandboxes?: number;
+  maxRunningSandboxes?: number;
+  sandboxImage?: string;
+  systemInstructionsPrefix?: string;
+}
+
+/**
+ * 组织、成员与策略配置服务。
+ * @author ding.shichen
+ */
+export class OrgUserService {
+  constructor(
+    private readonly db: ControlPlaneDatabase,
+    private readonly audit: AuditService,
+    private readonly authService: AuthService,
+    private onUserDisabled?: (userId: string) => void | Promise<void>
+  ) {}
+
+  setUserDisabledHandler(handler: (userId: string) => void | Promise<void>): void {
+    this.onUserDisabled = handler;
+  }
+
+  async getOrganization(orgId: string): Promise<OrganizationSummary> {
+    const res = await this.db.query("SELECT * FROM cc_organizations WHERE id = $1", [orgId]);
+    const row = res.rows[0];
+    if (!row) throw new HttpError(404, "ORG_NOT_FOUND", "Organization not found.");
+    return mapOrgRow(row as never);
+  }
+
+  async getOrgPolicy(orgId: string): Promise<OrgPolicyConfig> {
+    const org = await this.getOrganization(orgId);
+    return {
+      defaultPermissionMode: org.defaultPermissionMode,
+      allowedPermissionModes: org.allowedPermissionModes,
+      systemInstructionsPrefix: org.systemInstructionsPrefix
+    };
+  }
+
+  async updateOrganization(
+    orgId: string,
+    patch: UpdateOrganizationInput,
+    actor: { userId: string; email: string; sourceIp?: string }
+  ): Promise<OrganizationSummary> {
+    const current = await this.getOrganization(orgId);
+    const nextAllowed =
+      patch.allowedPermissionModes && patch.allowedPermissionModes.length > 0
+        ? Array.from(new Set(patch.allowedPermissionModes))
+        : current.allowedPermissionModes;
+    let nextDefault = patch.defaultPermissionMode ?? current.defaultPermissionMode;
+    if (!nextAllowed.includes(nextDefault)) {
+      nextDefault = nextAllowed[0]!;
+    }
+
+    const nextName = patch.name?.trim() || current.name;
+    const nextMaxSandboxes = patch.maxSandboxes ?? current.maxSandboxes;
+    const nextMaxRunning = Math.min(
+      patch.maxRunningSandboxes ?? current.maxRunningSandboxes,
+      nextMaxSandboxes
+    );
+    const nextImage = patch.sandboxImage?.trim() || current.sandboxImage;
+    const nextPrefix =
+      patch.systemInstructionsPrefix !== undefined
+        ? patch.systemInstructionsPrefix
+        : current.systemInstructionsPrefix;
+
+    const res = await this.db.query(
+      `UPDATE cc_organizations
+       SET name = $1,
+           default_permission_mode = $2,
+           allowed_permission_modes = $3::text[],
+           max_sandboxes = $4,
+           max_running_sandboxes = $5,
+           sandbox_image = $6,
+           system_instructions_prefix = $7,
+           updated_at = NOW()
+       WHERE id = $8
+       RETURNING *`,
+      [
+        nextName,
+        nextDefault,
+        nextAllowed,
+        nextMaxSandboxes,
+        nextMaxRunning,
+        nextImage,
+        nextPrefix,
+        orgId
+      ]
+    );
+    const updated = mapOrgRow(res.rows[0] as never);
+
+    await this.audit.record({
+      orgId,
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      action: "org.update",
+      targetType: "organization",
+      targetId: orgId,
+      sourceIp: actor.sourceIp,
+      result: "success",
+      detail: patch as unknown as Record<string, unknown>
+    });
+    return updated;
+  }
+
+  async listMembers(orgId: string): Promise<OrgMemberSummary[]> {
+    const res = await this.db.query<MemberRow>(
+      `SELECT m.id, m.org_id, m.user_id, u.email, u.display_name,
+              u.platform_role, m.role AS org_role,
+              u.status AS user_status, m.status AS member_status,
+              u.last_login_at, m.created_at
+       FROM cc_org_memberships m
+       JOIN cc_users u ON u.id = m.user_id
+       WHERE m.org_id = $1
+       ORDER BY m.created_at ASC`,
+      [orgId]
+    );
+    return res.rows.map(mapMemberRow);
+  }
+
+  async createUser(
+    orgId: string,
+    input: CreateOrgUserInput,
+    actor: { userId: string; email: string; platformRole: PlatformRole; sourceIp?: string }
+  ): Promise<OrgMemberSummary> {
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const passwordHash = await hashPassword(input.password);
+    const targetPlatformRole: PlatformRole =
+      actor.platformRole === "platform_admin" && input.platformRole
+        ? input.platformRole
+        : "user";
+
+    const member = await this.db.transaction(async (tx) => {
+      const existingUserRes = await tx.query<{ id: string }>(
+        "SELECT id FROM cc_users WHERE email = $1",
+        [normalizedEmail]
+      );
+      if (existingUserRes.rows[0]) {
+        throw new HttpError(409, "EMAIL_EXISTS", `User with email ${normalizedEmail} already exists.`);
+      }
+
+      const userId = newId("usr");
+      const memId = newId("mem");
+      const idpId = newId("idp");
+
+      await tx.query(
+        `INSERT INTO cc_users (id, email, display_name, password_hash, platform_role, status)
+         VALUES ($1, $2, $3, $4, $5, 'active')`,
+        [userId, normalizedEmail, input.displayName.trim(), passwordHash, targetPlatformRole]
+      );
+      await tx.query(
+        `INSERT INTO cc_auth_identities (id, user_id, provider_type, issuer, subject)
+         VALUES ($1, $2, 'password', 'local', $3)`,
+        [idpId, userId, normalizedEmail]
+      );
+      await tx.query(
+        `INSERT INTO cc_org_memberships (id, org_id, user_id, role, status)
+         VALUES ($1, $2, $3, $4, 'active')`,
+        [memId, orgId, userId, input.orgRole]
+      );
+
+      await this.audit.record(
+        {
+          orgId,
+          actorUserId: actor.userId,
+          actorEmail: actor.email,
+          action: "user.create",
+          targetType: "user",
+          targetId: userId,
+          sourceIp: actor.sourceIp,
+          result: "success",
+          detail: { email: normalizedEmail, orgRole: input.orgRole }
+        },
+        tx
+      );
+
+      const res = await tx.query<MemberRow>(
+        `SELECT m.id, m.org_id, m.user_id, u.email, u.display_name,
+                u.platform_role, m.role AS org_role,
+                u.status AS user_status, m.status AS member_status,
+                u.last_login_at, m.created_at
+         FROM cc_org_memberships m
+         JOIN cc_users u ON u.id = m.user_id
+         WHERE m.id = $1`,
+        [memId]
+      );
+      return mapMemberRow(res.rows[0]!);
+    });
+
+    return member;
+  }
+
+  async updateMember(
+    orgId: string,
+    targetUserId: string,
+    patch: UpdateOrgMemberInput,
+    actor: { userId: string; email: string; sourceIp?: string }
+  ): Promise<OrgMemberSummary> {
+    let wasDisabled = false;
+
+    const updated = await this.db.transaction(async (tx) => {
+      const currentRes = await tx.query<MemberRow>(
+        `SELECT m.id, m.org_id, m.user_id, u.email, u.display_name,
+                u.platform_role, m.role AS org_role,
+                u.status AS user_status, m.status AS member_status,
+                u.last_login_at, m.created_at
+         FROM cc_org_memberships m
+         JOIN cc_users u ON u.id = m.user_id
+         WHERE m.org_id = $1 AND m.user_id = $2`,
+        [orgId, targetUserId]
+      );
+      const current = currentRes.rows[0];
+      if (!current) {
+        throw new HttpError(404, "MEMBER_NOT_FOUND", "Organization member not found.");
+      }
+
+      // 保护：不允许停用或降级组织内最后一个活跃管理员
+      const leavingAdmin =
+        current.org_role === "org_admin" &&
+        ((patch.orgRole && patch.orgRole !== "org_admin") || patch.status === "disabled");
+      if (leavingAdmin) {
+        const adminsRes = await tx.query<{ cnt: string | number }>(
+          `SELECT COUNT(*)::int AS cnt
+           FROM cc_org_memberships m
+           JOIN cc_users u ON u.id = m.user_id
+           WHERE m.org_id = $1 AND m.role = 'org_admin' AND m.status = 'active' AND u.status = 'active' AND m.user_id <> $2`,
+          [orgId, targetUserId]
+        );
+        if (Number(adminsRes.rows[0]?.cnt ?? 0) === 0) {
+          throw new HttpError(
+            400,
+            "LAST_ORG_ADMIN",
+            "Cannot disable or demote the last active organization administrator."
+          );
+        }
+      }
+
+      if (patch.displayName !== undefined || patch.status !== undefined || patch.resetPassword) {
+        const sets: string[] = ["updated_at = NOW()"];
+        const params: unknown[] = [];
+        if (patch.displayName !== undefined) {
+          params.push(patch.displayName.trim());
+          sets.push(`display_name = $${params.length}`);
+        }
+        if (patch.status !== undefined) {
+          params.push(patch.status);
+          sets.push(`status = $${params.length}`);
+          if (patch.status === "disabled") {
+            wasDisabled = true;
+          }
+        }
+        if (patch.resetPassword) {
+          const hashed = await hashPassword(patch.resetPassword);
+          params.push(hashed);
+          sets.push(`password_hash = $${params.length}`);
+        }
+        params.push(targetUserId);
+        await tx.query(`UPDATE cc_users SET ${sets.join(", ")} WHERE id = $${params.length}`, params);
+      }
+
+      if (patch.orgRole !== undefined || patch.status !== undefined) {
+        const mSets: string[] = ["updated_at = NOW()"];
+        const mParams: unknown[] = [];
+        if (patch.orgRole !== undefined) {
+          mParams.push(patch.orgRole);
+          mSets.push(`role = $${mParams.length}`);
+        }
+        if (patch.status !== undefined) {
+          mParams.push(patch.status);
+          mSets.push(`status = $${mParams.length}`);
+        }
+        mParams.push(orgId, targetUserId);
+        await tx.query(
+          `UPDATE cc_org_memberships SET ${mSets.join(", ")} WHERE org_id = $${mParams.length - 1} AND user_id = $${mParams.length}`,
+          mParams
+        );
+      }
+
+      if (wasDisabled) {
+        await this.authService.revokeAllUserSessions(
+          targetUserId,
+          { userId: actor.userId, email: actor.email, orgId, sourceIp: actor.sourceIp },
+          tx
+        );
+      }
+
+      await this.audit.record(
+        {
+          orgId,
+          actorUserId: actor.userId,
+          actorEmail: actor.email,
+          action: "user.update",
+          targetType: "user",
+          targetId: targetUserId,
+          sourceIp: actor.sourceIp,
+          result: "success",
+          detail: {
+            orgRole: patch.orgRole,
+            status: patch.status,
+            passwordReset: Boolean(patch.resetPassword)
+          }
+        },
+        tx
+      );
+
+      const nextRes = await tx.query<MemberRow>(
+        `SELECT m.id, m.org_id, m.user_id, u.email, u.display_name,
+                u.platform_role, m.role AS org_role,
+                u.status AS user_status, m.status AS member_status,
+                u.last_login_at, m.created_at
+         FROM cc_org_memberships m
+         JOIN cc_users u ON u.id = m.user_id
+         WHERE m.org_id = $1 AND m.user_id = $2`,
+        [orgId, targetUserId]
+      );
+      return mapMemberRow(nextRes.rows[0]!);
+    });
+
+    if (wasDisabled) {
+      await this.onUserDisabled?.(targetUserId);
+    }
+    return updated;
+  }
+}

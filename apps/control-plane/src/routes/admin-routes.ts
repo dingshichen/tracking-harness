@@ -1,0 +1,514 @@
+import type { FastifyInstance } from "fastify";
+import {
+  ControlModelUpsertInputSchema,
+  ControlProviderUpsertInputSchema,
+  CreateOrgUserInputSchema,
+  LlmProviderIdSchema,
+  PermissionModeSchema,
+  QuotaRuleUpsertInputSchema,
+  UpdateOrgMemberInputSchema
+} from "@tracking-harness/protocol";
+import { z } from "zod";
+import { assertOrgRole, requireAuth } from "../auth/auth-middleware.js";
+import type { AuthService } from "../auth/auth-service.js";
+import { HttpError } from "../errors.js";
+import type { AuditService } from "../services/audit-service.js";
+import type { OrgUserService } from "../services/org-user-service.js";
+import type { ProviderModelService } from "../services/provider-model-service.js";
+import type { QuotaUsageService } from "../services/quota-usage-service.js";
+import type { RuntimeDataService } from "../services/runtime-data-service.js";
+import type { WorkspaceService } from "../services/workspace-service.js";
+
+export interface AdminRoutesDeps {
+  authService: AuthService;
+  orgUserService: OrgUserService;
+  workspaceService: WorkspaceService;
+  providerModelService: ProviderModelService;
+  quotaUsageService: QuotaUsageService;
+  runtimeDataService: RuntimeDataService;
+  auditService: AuditService;
+}
+
+const UpdateOrgSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  defaultPermissionMode: PermissionModeSchema.optional(),
+  allowedPermissionModes: z.array(PermissionModeSchema).min(1).optional(),
+  maxSandboxes: z.number().int().positive().optional(),
+  maxRunningSandboxes: z.number().int().positive().optional(),
+  sandboxImage: z.string().trim().min(1).optional(),
+  systemInstructionsPrefix: z.string().max(8000).optional()
+});
+
+const FetchModelsBodySchema = z.object({
+  providerId: z.string().optional(),
+  type: LlmProviderIdSchema.optional(),
+  baseUrl: z.string().optional(),
+  apiKey: z.string().optional(),
+  apiKeyEnv: z.string().optional()
+});
+
+const SessionActionSchema = z.object({
+  action: z.enum(["abort", "archive", "delete"])
+});
+
+export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps): void {
+  // --- 总览 ---
+  app.get("/api/admin/overview", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    return deps.quotaUsageService.getAdminOverview(ctx.activeOrg.id);
+  });
+
+  // --- 组织与策略 ---
+  app.get("/api/admin/organization", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    return deps.orgUserService.getOrganization(ctx.activeOrg.id);
+  });
+
+  app.patch("/api/admin/organization", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const parsed = UpdateOrgSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid organization update.", parsed.error.flatten());
+    }
+    return deps.orgUserService.updateOrganization(ctx.activeOrg.id, parsed.data, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  // --- 用户与登录会话 ---
+  app.get("/api/admin/users", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    return deps.orgUserService.listMembers(ctx.activeOrg.id);
+  });
+
+  app.post("/api/admin/users", async (req, reply) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const parsed = CreateOrgUserInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid user creation payload.", parsed.error.flatten());
+    }
+    const created = await deps.orgUserService.createUser(ctx.activeOrg.id, parsed.data, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      platformRole: ctx.user.platformRole,
+      sourceIp: ctx.sourceIp
+    });
+    return reply.status(201).send(created);
+  });
+
+  app.patch("/api/admin/users/:userId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { userId } = req.params as { userId: string };
+    const parsed = UpdateOrgMemberInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid member update payload.", parsed.error.flatten());
+    }
+    return deps.orgUserService.updateMember(ctx.activeOrg.id, userId, parsed.data, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.get("/api/admin/users/:userId/sessions", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    const { userId } = req.params as { userId: string };
+    const members = await deps.orgUserService.listMembers(ctx.activeOrg.id);
+    if (!members.some((m) => m.userId === userId)) {
+      throw new HttpError(404, "MEMBER_NOT_FOUND", "User does not belong to this organization.");
+    }
+    return deps.authService.listUserSessions(userId);
+  });
+
+  app.delete("/api/admin/sessions/:sessionId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { sessionId } = req.params as { sessionId: string };
+    const revoked = await deps.authService.revokeSession(sessionId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      orgId: ctx.activeOrg.id,
+      sourceIp: ctx.sourceIp
+    });
+    return { revoked };
+  });
+
+  // --- 工作区与沙箱 ---
+  app.get("/api/admin/workspaces", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    return deps.workspaceService.listOrgWorkspaces(ctx.activeOrg.id);
+  });
+
+  app.post("/api/admin/workspaces/:workspaceId/wake", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { workspaceId } = req.params as { workspaceId: string };
+    await deps.workspaceService.assertWorkspaceAccess(workspaceId, {
+      userId: ctx.user.id,
+      orgId: ctx.activeOrg.id,
+      allowAdminInOrg: true,
+      isAdmin: true
+    });
+    const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(workspaceId);
+    return {
+      sandboxId: endpoint.sandboxId,
+      workspaceId: endpoint.workspaceId,
+      status: endpoint.status,
+      createdAt: endpoint.createdAt
+    };
+  });
+
+  app.post("/api/admin/workspaces/:workspaceId/stop", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { workspaceId } = req.params as { workspaceId: string };
+    await deps.workspaceService.assertWorkspaceAccess(workspaceId, {
+      userId: ctx.user.id,
+      orgId: ctx.activeOrg.id,
+      allowAdminInOrg: true,
+      isAdmin: true
+    });
+    const stopped = await deps.workspaceService.stopWorkspaceSandbox(workspaceId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      orgId: ctx.activeOrg.id,
+      sourceIp: ctx.sourceIp
+    });
+    return { stopped };
+  });
+
+  app.post("/api/admin/workspaces/:workspaceId/restart", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { workspaceId } = req.params as { workspaceId: string };
+    await deps.workspaceService.assertWorkspaceAccess(workspaceId, {
+      userId: ctx.user.id,
+      orgId: ctx.activeOrg.id,
+      allowAdminInOrg: true,
+      isAdmin: true
+    });
+    const endpoint = await deps.workspaceService.restartWorkspaceSandbox(workspaceId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      orgId: ctx.activeOrg.id,
+      sourceIp: ctx.sourceIp
+    });
+    return {
+      sandboxId: endpoint.sandboxId,
+      workspaceId: endpoint.workspaceId,
+      status: endpoint.status
+    };
+  });
+
+  app.delete("/api/admin/workspaces/:workspaceId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { workspaceId } = req.params as { workspaceId: string };
+    const deleted = await deps.workspaceService.deleteWorkspace(workspaceId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      orgId: ctx.activeOrg.id,
+      isAdmin: true,
+      sourceIp: ctx.sourceIp
+    });
+    return { deleted };
+  });
+
+  // --- 组织级供应商与模型目录 ---
+  app.get("/api/admin/providers", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    return deps.providerModelService.listProviders({ orgId: ctx.activeOrg.id, scope: "org" });
+  });
+
+  app.post("/api/admin/providers", async (req, reply) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const parsed = ControlProviderUpsertInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid provider payload.", parsed.error.flatten());
+    }
+    const created = await deps.providerModelService.createProvider(
+      {
+        orgId: ctx.activeOrg.id,
+        scope: "org",
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      parsed.data
+    );
+    return reply.status(201).send(created);
+  });
+
+  app.patch("/api/admin/providers/:providerId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { providerId } = req.params as { providerId: string };
+    const parsed = ControlProviderUpsertInputSchema.partial().safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid provider patch.", parsed.error.flatten());
+    }
+    return deps.providerModelService.updateProvider(
+      {
+        orgId: ctx.activeOrg.id,
+        scope: "org",
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      providerId,
+      parsed.data
+    );
+  });
+
+  app.delete("/api/admin/providers/:providerId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { providerId } = req.params as { providerId: string };
+    const deleted = await deps.providerModelService.deleteProvider(
+      {
+        orgId: ctx.activeOrg.id,
+        scope: "org",
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      providerId
+    );
+    return { deleted };
+  });
+
+  app.post("/api/admin/providers/:providerId/check", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { providerId } = req.params as { providerId: string };
+    return deps.providerModelService.checkProviderConnectivity(
+      { orgId: ctx.activeOrg.id, scope: "org" },
+      providerId
+    );
+  });
+
+  app.post("/api/admin/providers/fetch-models", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const parsed = FetchModelsBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid fetch-models payload.", parsed.error.flatten());
+    }
+    const models = await deps.providerModelService.fetchModelsForProvider(
+      { orgId: ctx.activeOrg.id, scope: "org" },
+      parsed.data
+    );
+    return { models };
+  });
+
+  app.get("/api/admin/models", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    return deps.providerModelService.listModels({ orgId: ctx.activeOrg.id, scope: "org" });
+  });
+
+  app.post("/api/admin/models", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const parsed = ControlModelUpsertInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid model payload.", parsed.error.flatten());
+    }
+    return deps.providerModelService.upsertModel(
+      {
+        orgId: ctx.activeOrg.id,
+        scope: "org",
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      parsed.data
+    );
+  });
+
+  app.delete("/api/admin/models/:modelId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { modelId } = req.params as { modelId: string };
+    const deleted = await deps.providerModelService.deleteModel(
+      {
+        orgId: ctx.activeOrg.id,
+        scope: "org",
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      modelId
+    );
+    return { deleted };
+  });
+
+  // --- 配额与用量看板 ---
+  app.get("/api/admin/quotas", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    return deps.quotaUsageService.listQuotas(ctx.activeOrg.id);
+  });
+
+  app.post("/api/admin/quotas", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const parsed = QuotaRuleUpsertInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid quota payload.", parsed.error.flatten());
+    }
+    return deps.quotaUsageService.upsertQuota(ctx.activeOrg.id, parsed.data, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.delete("/api/admin/quotas/:quotaId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { quotaId } = req.params as { quotaId: string };
+    const deleted = await deps.quotaUsageService.deleteQuota(ctx.activeOrg.id, quotaId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      sourceIp: ctx.sourceIp
+    });
+    return { deleted };
+  });
+
+  app.get("/api/admin/usage/dashboard", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    const q = (req.query ?? {}) as {
+      range?: "today" | "7d" | "30d" | "custom";
+      from?: string;
+      to?: string;
+      userId?: string;
+      workspaceId?: string;
+    };
+    return deps.quotaUsageService.getUsageDashboard(ctx.activeOrg.id, q);
+  });
+
+  app.get("/api/admin/usage/logs", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    const q = (req.query ?? {}) as {
+      userId?: string;
+      workspaceId?: string;
+      billingSource?: "org" | "personal_byok";
+      limit?: string;
+      offset?: string;
+    };
+    return deps.quotaUsageService.listUsageLogs({
+      orgId: ctx.activeOrg.id,
+      userId: q.userId,
+      workspaceId: q.workspaceId,
+      billingSource: q.billingSource,
+      limit: q.limit ? Number(q.limit) : undefined,
+      offset: q.offset ? Number(q.offset) : undefined
+    });
+  });
+
+  // --- 运行数据管理（经执行网关内部 RPC 从工作区沙箱拉取） ---
+  app.get("/api/admin/runtime/workspaces/:workspaceId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    const { workspaceId } = req.params as { workspaceId: string };
+    return deps.runtimeDataService.getWorkspaceRuntimeDetail(ctx.activeOrg.id, workspaceId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      isAdmin: true,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.get("/api/admin/runtime/workspaces/:workspaceId/sessions/:sessionId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    const { workspaceId, sessionId } = req.params as { workspaceId: string; sessionId: string };
+    return deps.runtimeDataService.inspectSessionDetail(ctx.activeOrg.id, workspaceId, sessionId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      isAdmin: true,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.post("/api/admin/runtime/workspaces/:workspaceId/sessions/:sessionId/action", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { workspaceId, sessionId } = req.params as { workspaceId: string; sessionId: string };
+    const parsed = SessionActionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid session action.", parsed.error.flatten());
+    }
+    return deps.runtimeDataService.abortOrDeleteSession(
+      ctx.activeOrg.id,
+      workspaceId,
+      sessionId,
+      parsed.data.action,
+      {
+        userId: ctx.user.id,
+        email: ctx.user.email,
+        isAdmin: true,
+        sourceIp: ctx.sourceIp
+      }
+    );
+  });
+
+  app.post("/api/admin/runtime/workspaces/:workspaceId/routines/:routineId/rotate-secret", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { workspaceId, routineId } = req.params as { workspaceId: string; routineId: string };
+    return deps.runtimeDataService.rotateRoutineWebhookSecret(
+      ctx.activeOrg.id,
+      workspaceId,
+      routineId,
+      {
+        userId: ctx.user.id,
+        email: ctx.user.email,
+        isAdmin: true,
+        sourceIp: ctx.sourceIp
+      }
+    );
+  });
+
+  // --- 审计日志（只读检索，不可删除） ---
+  app.get("/api/admin/audit-logs", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    const q = (req.query ?? {}) as {
+      actorUserId?: string;
+      action?: string;
+      targetType?: string;
+      result?: "success" | "denied" | "failed";
+      from?: string;
+      to?: string;
+      limit?: string;
+      offset?: string;
+    };
+    return deps.auditService.list({
+      orgId: ctx.activeOrg.id,
+      actorUserId: q.actorUserId,
+      action: q.action,
+      targetType: q.targetType,
+      result: q.result,
+      from: q.from,
+      to: q.to,
+      limit: q.limit ? Number(q.limit) : undefined,
+      offset: q.offset ? Number(q.offset) : undefined
+    });
+  });
+}

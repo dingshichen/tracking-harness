@@ -1,3 +1,4 @@
+import path from "node:path";
 import { createLocalDriver } from "@tracking-harness/driver-local";
 import { createSandboxDriver } from "@tracking-harness/driver-sandbox";
 import { createHarnessServer } from "../server.js";
@@ -18,19 +19,22 @@ async function main() {
     "--workspace",
     mode === "sandbox" ? process.env.SANDBOX_WORKSPACE_DIR ?? "/workspace" : process.cwd()
   );
+  const dataDir = process.env.SANDBOX_DATA_DIR ?? "/data";
   const dbPath = parseArg(
     "--db",
-    process.env.HARNESS_DB_PATH || `${workspaceRoot}/.tracking-harness/harness.db`
+    mode === "sandbox"
+      ? process.env.SANDBOX_DB_PATH ?? path.join(dataDir, "harness.db")
+      : process.env.HARNESS_DB_PATH || `${workspaceRoot}/.tracking-harness/harness.db`
   );
+  const internalToken = process.env.HARNESS_INTERNAL_TOKEN?.trim() || undefined;
 
   const driver =
     mode === "sandbox"
       ? createSandboxDriver({
           workspaceRoot,
           sandboxId: process.env.SANDBOX_ID ?? "sandbox-1",
-          dataDir: process.env.SANDBOX_DATA_DIR ?? "/data",
-          postgresUrl: process.env.POSTGRES_URL,
-          redisUrl: process.env.REDIS_URL,
+          dataDir,
+          dbPath,
           vncEndpoint: process.env.SANDBOX_VNC_WS_URL
         })
       : createLocalDriver({
@@ -40,7 +44,7 @@ async function main() {
           headlessBrowser: process.env.HARNESS_HEADLESS !== "false"
         });
 
-  const server = await createHarnessServer({ driver });
+  const server = await createHarnessServer({ driver, internalToken });
   const address = await server.listen(port, host);
   console.log(
     `[harness-server] Listening at ${address} (driver=${mode}, workspace=${workspaceRoot})`

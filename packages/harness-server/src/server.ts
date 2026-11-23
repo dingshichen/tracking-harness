@@ -1,8 +1,13 @@
+import crypto from "node:crypto";
 import path from "node:path";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
-import type { AttachmentRef, IHarnessDriver } from "@tracking-harness/protocol";
+import {
+  ManagedRuntimeContextSchema,
+  type AttachmentRef,
+  type IHarnessDriver
+} from "@tracking-harness/protocol";
 import { createId, HarnessEngine } from "@tracking-harness/harness-core";
 import { dispatchJsonRpc } from "./rpc-dispatcher.js";
 
@@ -10,6 +15,15 @@ export interface HarnessServerOptions {
   driver: IHarnessDriver;
   engine?: HarnessEngine;
   envLookup?: (key: string) => string | undefined;
+  /** 内部服务鉴权令牌（云端沙箱模式强制开启，防止内网直连或容器绕过中控）。 */
+  internalToken?: string;
+}
+
+function verifyInternalToken(provided: unknown, expected: string): boolean {
+  if (typeof provided !== "string" || !provided) return false;
+  const a = crypto.createHash("sha256").update(provided).digest();
+  const b = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
 export interface HarnessServerInstance {
@@ -37,15 +51,49 @@ export async function createHarnessServer(
   await app.register(cors, { origin: true });
   await app.register(websocket);
 
+  const expectedInternalToken = options.internalToken?.trim() || "";
+  if (expectedInternalToken) {
+    app.addHook("onRequest", async (request, reply) => {
+      const urlPath = request.url.split("?")[0];
+      if (urlPath === "/health") return;
+      const provided = request.headers["x-harness-internal-token"];
+      if (!verifyInternalToken(provided, expectedInternalToken)) {
+        return reply.status(401).send({ error: "Unauthorized: invalid internal token" });
+      }
+    });
+  }
+
   app.get("/health", async () => ({
     ok: true,
     mode: driver.mode,
     workspaceRoot: driver.fs.getRootPath(),
     takeoverCapable: Boolean(driver.browser?.isGuiCapable),
-    vncEndpoint: driver.browser?.getVncEndpoint()
+    vncEndpoint: driver.browser?.getVncEndpoint(),
+    managed: Boolean(engine.getManagedContext()?.managed)
   }));
 
+  app.post("/internal/runtime-context", async (request, reply) => {
+    const parsed = ManagedRuntimeContextSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: "Invalid runtime context", details: parsed.error.flatten() });
+    }
+    engine.setManagedContext(parsed.data);
+    return { ok: true, managed: parsed.data.managed, modelCount: parsed.data.models.length };
+  });
+
   app.post("/rpc", async (request) => {
+    const ctxHeader = request.headers["x-harness-runtime-context"];
+    if (typeof ctxHeader === "string" && ctxHeader.trim()) {
+      try {
+        const decoded = JSON.parse(Buffer.from(ctxHeader, "base64url").toString("utf8"));
+        const parsed = ManagedRuntimeContextSchema.safeParse(decoded);
+        if (parsed.success) {
+          engine.setManagedContext(parsed.data);
+        }
+      } catch {
+        // 忽略格式错误的运行时上下文头
+      }
+    }
     return dispatchJsonRpc(request.body, { engine, driver });
   });
 

@@ -19,6 +19,7 @@ import { DiffReviewerPane } from "./DiffReviewerPane.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { FileTreePane } from "./FileTreePane.js";
 import { LeftSidebar } from "./LeftSidebar.js";
+import { LoginView } from "./LoginView.js";
 import {
   CustomizeModal,
   RoutinesModal,
@@ -34,6 +35,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 }) => {
   const {
     init,
+    bootstrapControlCenter,
+    authStatus,
     leftSidebarOpen,
     toggleLeftSidebar,
     rightInspectorOpen,
@@ -59,10 +62,17 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   } = useHarnessStore();
 
   const { openContextMenu } = useContextMenu();
+  const requiresCcAuth = Boolean(
+    platformBridge.requireControlCenterAuth || platformBridge.defaultControlCenterUrl
+  );
 
   useEffect(() => {
-    void init(platformBridge.defaultServerUrl);
-  }, [init, platformBridge.defaultServerUrl]);
+    if (requiresCcAuth) {
+      void bootstrapControlCenter(platformBridge);
+    } else {
+      void init(platformBridge.defaultServerUrl);
+    }
+  }, [bootstrapControlCenter, init, platformBridge, requiresCcAuth]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -173,12 +183,11 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
 
   useEffect(() => {
-    const workspace = workspaceRef.current;
-    if (!workspace) return;
     const updateWidth = () => setViewportWidth(window.innerWidth);
     updateWidth();
     window.addEventListener("resize", updateWidth);
-    if (typeof ResizeObserver !== "function") {
+    const workspace = workspaceRef.current;
+    if (!workspace || typeof ResizeObserver !== "function") {
       return () => window.removeEventListener("resize", updateWidth);
     }
     const observer = new ResizeObserver(updateWidth);
@@ -187,7 +196,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       window.removeEventListener("resize", updateWidth);
       observer.disconnect();
     };
-  }, []);
+  }, [authStatus, requiresCcAuth]);
   const compactWorkspace = viewportWidth <= 1200;
   const previousCompactWorkspace = useRef(compactWorkspace);
 
@@ -197,6 +206,10 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     if (compactWorkspace && leftSidebarOpen) toggleLeftSidebar();
     if (compactWorkspace && rightInspectorOpen) toggleRightInspector();
   }, [compactWorkspace, leftSidebarOpen, rightInspectorOpen, toggleLeftSidebar, toggleRightInspector]);
+
+  if (requiresCcAuth && authStatus !== "authenticated") {
+    return <LoginView platformBridge={platformBridge} />;
+  }
 
   return (
     <div

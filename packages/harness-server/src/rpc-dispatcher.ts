@@ -161,6 +161,21 @@ async function executeRpcMethod(
       }
       return driver.env.getEnvironmentInfo(driver.fs.getRootPath());
     }
+    case "workspace.storageStats": {
+      if (driver.env.getStorageStats) {
+        return driver.env.getStorageStats(driver.fs.getRootPath());
+      }
+      return {
+        workspaceBytes: 0,
+        dataBytes: 0,
+        dbBytes: 0,
+        browserProfileBytes: 0,
+        memoriesBytes: 0,
+        skillsBytes: 0,
+        fileCount: 0,
+        collectedAt: new Date().toISOString()
+      };
+    }
 
     case "mcp.list": {
       const settings = await engine.getSettings();

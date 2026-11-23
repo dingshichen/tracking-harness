@@ -21,12 +21,16 @@
     "croner": "^10.0.1",
     "dockerode": "^4.0.9",
     "fastify": "^5.6.0",
+    "jose": "^6.2.18",
+    "pg": "^8.23.1",
     "ws": "^8.18.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.5.17",
     "@types/dockerode": "^3.3.42",
     "@types/node": "^22.15.0",
+    "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.1"
   }
 }

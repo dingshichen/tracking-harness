@@ -9,22 +9,34 @@ export interface PickedLocalFile {
   contentBase64: string;
 }
 
+export interface PersistedAuthSession {
+  controlCenterUrl: string;
+  refreshToken: string;
+}
+
 export interface IPlatformBridge {
   readonly platform: PlatformKind;
   readonly isDesktop: boolean;
   readonly defaultServerUrl: string;
+  readonly defaultControlCenterUrl?: string;
+  readonly localDaemonUrl?: string;
+  readonly requireControlCenterAuth?: boolean;
   minimizeWindow?: () => Promise<void>;
   toggleMaximizeWindow?: () => Promise<void>;
   closeWindow?: () => Promise<void>;
   pickFolder?: () => Promise<string | null>;
   pickFiles?: () => Promise<PickedLocalFile[]>;
   openExternalUrl?: (url: string) => Promise<void>;
+  saveAuthSession?: (session: PersistedAuthSession | null) => Promise<void>;
+  loadAuthSession?: () => Promise<PersistedAuthSession | null>;
   renderTakeoverViewport?: (props: {
     vncUrl: string;
     onConnected?: () => void;
     onDisconnected?: () => void;
   }) => React.ReactNode;
 }
+
+const WEB_AUTH_STORAGE_KEY = "tracking-harness:cc-auth-session";
 
 export function createBrowserPlatformBridge(
   overrides: Partial<IPlatformBridge> = {}
@@ -42,6 +54,35 @@ export function createBrowserPlatformBridge(
     openExternalUrl: async (url: string) => {
       if (typeof window !== "undefined") {
         window.open(url, "_blank", "noopener,noreferrer");
+      }
+    },
+    saveAuthSession: async (session) => {
+      if (typeof window === "undefined") return;
+      try {
+        if (!session) {
+          window.localStorage.removeItem(WEB_AUTH_STORAGE_KEY);
+        } else {
+          window.localStorage.setItem(WEB_AUTH_STORAGE_KEY, JSON.stringify(session));
+        }
+      } catch {
+        // 忽略受限存储异常
+      }
+    },
+    loadAuthSession: async () => {
+      if (typeof window === "undefined") return null;
+      try {
+        const raw = window.localStorage.getItem(WEB_AUTH_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Partial<PersistedAuthSession>;
+        if (typeof parsed.controlCenterUrl === "string" && typeof parsed.refreshToken === "string") {
+          return {
+            controlCenterUrl: parsed.controlCenterUrl,
+            refreshToken: parsed.refreshToken
+          };
+        }
+        return null;
+      } catch {
+        return null;
       }
     },
     ...overrides,

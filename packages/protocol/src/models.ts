@@ -29,7 +29,11 @@ export const ProviderConfigSchema = z.object({
   baseUrl: z.string().optional(),
   apiKey: z.string().optional(),
   apiKeyEnv: z.string().optional(),
-  enabled: z.boolean().default(true)
+  enabled: z.boolean().default(true),
+  scope: z.enum(["org", "personal"]).optional(),
+  managed: z.boolean().optional(),
+  apiKeyMasked: z.string().optional(),
+  ownerUserId: z.string().optional()
 });
 export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;
 
@@ -56,7 +60,10 @@ export const ModelConfigSchema = z.object({
   contextWindowTokens: z.number().int().positive().default(1_000_000),
   maxOutputTokens: z.number().int().positive().default(16_384),
   temperature: z.number().min(0).max(2).default(0.2),
-  fallbackModels: z.array(z.string()).default([])
+  fallbackModels: z.array(z.string()).default([]),
+  scope: z.enum(["org", "personal"]).optional(),
+  managed: z.boolean().optional(),
+  providerName: z.string().optional()
 });
 export type ModelConfig = z.infer<typeof ModelConfigSchema>;
 
@@ -158,7 +165,9 @@ export const GatewayEndpointSchema = z.object({
   label: z.string(),
   type: z.enum(["local-inprocess", "local-daemon", "cloud-control-plane"]),
   url: z.string().optional(),
-  accountName: z.string().default("forev")
+  accountName: z.string().default("forev"),
+  managedByOrg: z.boolean().optional(),
+  controlCenterUrl: z.string().optional()
 });
 export type GatewayEndpoint = z.infer<typeof GatewayEndpointSchema>;
 
@@ -273,3 +282,15 @@ export const AttachmentRefSchema = z.object({
   sizeBytes: z.number().int().nonnegative().optional()
 });
 export type AttachmentRef = z.infer<typeof AttachmentRefSchema>;
+
+export const WorkspaceStorageStatsSchema = z.object({
+  workspaceBytes: z.number().int().nonnegative(),
+  dataBytes: z.number().int().nonnegative(),
+  dbBytes: z.number().int().nonnegative(),
+  browserProfileBytes: z.number().int().nonnegative(),
+  memoriesBytes: z.number().int().nonnegative(),
+  skillsBytes: z.number().int().nonnegative(),
+  fileCount: z.number().int().nonnegative(),
+  collectedAt: z.string()
+});
+export type WorkspaceStorageStats = z.infer<typeof WorkspaceStorageStatsSchema>;

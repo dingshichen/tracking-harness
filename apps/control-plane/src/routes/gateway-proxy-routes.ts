@@ -1,0 +1,518 @@
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { ManagedRuntimeContext, RoutineDefinition } from "@tracking-harness/protocol";
+import WebSocket from "ws";
+import { extractBearerToken, extractClientIp, requireAuth } from "../auth/auth-middleware.js";
+import type { AuthService } from "../auth/auth-service.js";
+import { sha256Hex } from "../db/crypto.js";
+import { HttpError } from "../errors.js";
+import type { RoutineScheduler } from "../scheduler.js";
+import type { AuditService } from "../services/audit-service.js";
+import type { ProviderModelService } from "../services/provider-model-service.js";
+import type { RuntimeDataService } from "../services/runtime-data-service.js";
+import type { WorkspaceService } from "../services/workspace-service.js";
+
+export interface ActiveConnectionRegistry {
+  track(userId: string, cleanup: () => void): () => void;
+  disconnectUser(userId: string): void;
+  closeAll(): void;
+}
+
+export function createConnectionRegistry(): ActiveConnectionRegistry {
+  const byUser = new Map<string, Set<() => void>>();
+  return {
+    track(userId, cleanup) {
+      let set = byUser.get(userId);
+      if (!set) {
+        set = new Set();
+        byUser.set(userId, set);
+      }
+      set.add(cleanup);
+      return () => {
+        set?.delete(cleanup);
+        if (set && set.size === 0) {
+          byUser.delete(userId);
+        }
+      };
+    },
+    disconnectUser(userId) {
+      const set = byUser.get(userId);
+      if (!set) return;
+      for (const fn of Array.from(set)) {
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      }
+      byUser.delete(userId);
+    },
+    closeAll() {
+      for (const set of byUser.values()) {
+        for (const fn of Array.from(set)) {
+          try {
+            fn();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      byUser.clear();
+    }
+  };
+}
+
+export interface GatewayProxyDeps {
+  authService: AuthService;
+  workspaceService: WorkspaceService;
+  providerModelService: ProviderModelService;
+  runtimeDataService: RuntimeDataService;
+  auditService: AuditService;
+  scheduler: RoutineScheduler;
+  connections: ActiveConnectionRegistry;
+  resolveLlmGatewayUrl: (reqHost?: string, proto?: string) => string;
+}
+
+function rewriteVncUrls(payload: string, req: FastifyRequest, workspaceId: string): string {
+  const host = req.headers.host ?? "127.0.0.1:14400";
+  const proto = req.headers["x-forwarded-proto"] === "https" ? "wss" : "ws";
+  const proxiedVnc = `${proto}://${host}/vnc/${encodeURIComponent(workspaceId)}`;
+  return payload
+    .replaceAll("ws://127.0.0.1:6080", proxiedVnc)
+    .replaceAll("ws://localhost:6080", proxiedVnc);
+}
+
+async function resolveTargetWorkspaceId(
+  req: FastifyRequest,
+  workspaceService: WorkspaceService,
+  orgId: string,
+  user: { id: string; email: string; isAdmin: boolean },
+  sourceIp?: string
+): Promise<string> {
+  const headerWs = req.headers["x-workspace-id"];
+  const requestedId = typeof headerWs === "string" && headerWs.trim() ? headerWs.trim() : undefined;
+  if (requestedId) {
+    await workspaceService.assertWorkspaceAccess(requestedId, {
+      userId: user.id,
+      orgId,
+      allowAdminInOrg: true,
+      isAdmin: user.isAdmin
+    });
+    return requestedId;
+  }
+  const def = await workspaceService.ensureDefaultWorkspace(orgId, user, sourceIp);
+  return def.id;
+}
+
+async function buildEncodedRuntimeContext(
+  deps: GatewayProxyDeps,
+  orgId: string,
+  userId: string,
+  workspaceId: string,
+  reqHost?: string,
+  proto?: string
+): Promise<string> {
+  const [catalog, llmToken] = await Promise.all([
+    deps.providerModelService.getEffectiveCatalog(orgId, userId),
+    deps.authService.issueLlmExecutionToken({ orgId, userId, workspaceId })
+  ]);
+  const ctx: ManagedRuntimeContext = {
+    managed: true,
+    llmGatewayBaseUrl: deps.resolveLlmGatewayUrl(reqHost, proto),
+    llmToken,
+    models: catalog.models,
+    defaultModelId: catalog.defaultModelId,
+    policy: catalog.policy
+  };
+  return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
+}
+
+/**
+ * 注册受中控强认证保护的执行网关代理路由（/rpc, /upload, /events, /ws, /ws/terminal, /vnc, /webhooks）。
+ * 彻底拒绝查询参数或 x-user-id 冒充。
+ * @author ding.shichen
+ */
+export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayProxyDeps): void {
+  // 受权触发后台 Routines 的 Webhook 端点（强制校验 webhookSecret 哈希）
+  app.post("/webhooks/:routineId", async (req, reply) => {
+    const { routineId } = req.params as { routineId: string };
+    const providedSecret =
+      (typeof req.headers["x-webhook-secret"] === "string"
+        ? req.headers["x-webhook-secret"].trim()
+        : undefined) || extractBearerToken(req);
+
+    const record = await deps.scheduler.findRoutineRecord(routineId);
+    if (!record) {
+      return reply.status(404).send({ ok: false, error: `Routine not found: ${routineId}` });
+    }
+    if (!record.webhookEnabled) {
+      return reply.status(403).send({ ok: false, error: "Webhook trigger is disabled for this routine." });
+    }
+    if (record.webhookSecretHash) {
+      if (!providedSecret || sha256Hex(providedSecret) !== record.webhookSecretHash) {
+        return reply.status(401).send({ ok: false, error: "Invalid webhook secret." });
+      }
+    }
+
+    const triggered = await deps.scheduler.triggerRoutine(routineId, "webhook");
+    return { ok: true, ...triggered };
+  });
+
+  // 将 JSON-RPC 请求代理到用户所属的持久化沙箱，并在每次调用附带最新托管运行时上下文
+  app.post("/rpc", async (req, reply) => {
+    const ctx = await requireAuth(req, deps.authService);
+    const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
+    const workspaceId = await resolveTargetWorkspaceId(
+      req,
+      deps.workspaceService,
+      ctx.activeOrg.id,
+      { id: ctx.user.id, email: ctx.user.email, isAdmin },
+      ctx.sourceIp
+    );
+
+    const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(workspaceId);
+    const runtimeCtxB64 = await buildEncodedRuntimeContext(
+      deps,
+      ctx.activeOrg.id,
+      ctx.user.id,
+      workspaceId,
+      req.headers.host,
+      typeof req.headers["x-forwarded-proto"] === "string"
+        ? req.headers["x-forwarded-proto"]
+        : "http"
+    );
+
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "x-harness-runtime-context": runtimeCtxB64
+    };
+    if (endpoint.internalToken) {
+      headers["x-harness-internal-token"] = endpoint.internalToken;
+    }
+
+    const body = req.body as { method?: string } | undefined;
+    const upstream = await fetch(`${endpoint.serverUrl}/rpc`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(req.body)
+    });
+    const text = await upstream.text();
+
+    if (body?.method === "routine.upsert" || body?.method === "routine.delete") {
+      void deps.scheduler
+        .syncWorkspaceRoutines(ctx.activeOrg.id, workspaceId, ctx.user.id)
+        .then(async () => {
+          const listRes = await fetch(`${endpoint.serverUrl}/rpc`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ jsonrpc: "2.0", id: "sync_db", method: "routine.list", params: {} })
+          });
+          if (listRes.ok) {
+            const parsed = (await listRes.json()) as { result?: RoutineDefinition[] };
+            if (Array.isArray(parsed.result)) {
+              await deps.runtimeDataService.syncWorkspaceRoutinesToDb(
+                ctx.activeOrg.id,
+                workspaceId,
+                ctx.user.id,
+                parsed.result
+              );
+            }
+          }
+        })
+        .catch((err) => {
+          console.error("[control-plane] Failed to sync workspace routines after RPC:", err);
+        });
+    }
+
+    const rewritten = rewriteVncUrls(text, req, workspaceId);
+    return reply.status(upstream.status).type("application/json").send(rewritten);
+  });
+
+  app.post("/upload", async (req, reply) => {
+    const ctx = await requireAuth(req, deps.authService);
+    const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
+    const workspaceId = await resolveTargetWorkspaceId(
+      req,
+      deps.workspaceService,
+      ctx.activeOrg.id,
+      { id: ctx.user.id, email: ctx.user.email, isAdmin },
+      ctx.sourceIp
+    );
+    const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(workspaceId);
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (endpoint.internalToken) {
+      headers["x-harness-internal-token"] = endpoint.internalToken;
+    }
+    const upstream = await fetch(`${endpoint.serverUrl}/upload`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(req.body)
+    });
+    return reply.status(upstream.status).send(await upstream.json());
+  });
+
+  // 代理 SSE 流，支持 Bearer Token 或一次性 ?ticket=...
+  app.get("/events/:sessionId", async (req, reply) => {
+    const { sessionId } = req.params as { sessionId: string };
+    const query = (req.query ?? {}) as { ticket?: string; afterSeq?: string; workspaceId?: string };
+
+    let userId: string;
+    let workspaceId: string;
+    if (query.ticket) {
+      const consumed = await deps.authService.consumeWsTicket(query.ticket, "sse");
+      userId = consumed.userId;
+      workspaceId = consumed.workspaceId;
+    } else {
+      const ctx = await requireAuth(req, deps.authService);
+      const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
+      userId = ctx.user.id;
+      workspaceId = await resolveTargetWorkspaceId(
+        req,
+        deps.workspaceService,
+        ctx.activeOrg.id,
+        { id: ctx.user.id, email: ctx.user.email, isAdmin },
+        ctx.sourceIp
+      );
+    }
+
+    const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(workspaceId);
+    const afterSeq = query.afterSeq ?? String(req.headers["last-event-id"] ?? "0");
+    const controller = new AbortController();
+    const untrack = deps.connections.track(userId, () => controller.abort());
+    req.raw.on("close", () => {
+      untrack();
+      controller.abort();
+    });
+
+    const headers: Record<string, string> = {};
+    if (endpoint.internalToken) {
+      headers["x-harness-internal-token"] = endpoint.internalToken;
+    }
+
+    const upstream = await fetch(
+      `${endpoint.serverUrl}/events/${sessionId}?afterSeq=${encodeURIComponent(afterSeq)}`,
+      { signal: controller.signal, headers }
+    );
+
+    reply.raw.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "Access-Control-Allow-Origin": "*"
+    });
+
+    const reader = upstream.body?.getReader();
+    if (!reader) {
+      untrack();
+      return reply;
+    }
+    const decoder = new TextDecoder();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const text = decoder.decode(value, { stream: true });
+        reply.raw.write(rewriteVncUrls(text, req, workspaceId));
+      }
+    } catch {
+      // 流已关闭或被主动吊销断开
+    } finally {
+      untrack();
+    }
+    return reply;
+  });
+
+  // WebSocket 多路复用 RPC 与事件流代理（在握手阶段 preValidation 强制校验一次性 ticket）
+  app.get(
+    "/ws",
+    {
+      websocket: true,
+      preValidation: async (req) => {
+        const query = (req.query ?? {}) as { ticket?: string };
+        if (!query.ticket) {
+          throw new HttpError(401, "MISSING_WS_TICKET", "Missing one-time WebSocket ticket.");
+        }
+        const consumed = await deps.authService.consumeWsTicket(query.ticket, "ws");
+        (req as FastifyRequest & { consumedTicket?: typeof consumed }).consumedTicket = consumed;
+      }
+    },
+    async (clientSocket, req) => {
+      const consumed = (
+        req as FastifyRequest & {
+          consumedTicket?: { userId: string; orgId: string; workspaceId: string };
+        }
+      ).consumedTicket;
+      if (!consumed) {
+        clientSocket.close(4401, "Unauthorized");
+        return;
+      }
+
+      const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(consumed.workspaceId);
+      const wsHeaders: Record<string, string> = {};
+      if (endpoint.internalToken) {
+        wsHeaders["x-harness-internal-token"] = endpoint.internalToken;
+      }
+
+      const upstreamWs = new WebSocket(`${endpoint.serverUrl.replace(/^http/, "ws")}/ws`, {
+        headers: wsHeaders
+      });
+      const pendingMsgs: string[] = [];
+
+      const cleanup = () => {
+        untrack();
+        if (upstreamWs.readyState === WebSocket.OPEN || upstreamWs.readyState === WebSocket.CONNECTING) {
+          upstreamWs.close();
+        }
+        if (clientSocket.readyState === 1) clientSocket.close();
+      };
+      const untrack = deps.connections.track(consumed.userId, cleanup);
+
+      upstreamWs.on("open", () => {
+        while (pendingMsgs.length > 0) {
+          upstreamWs.send(pendingMsgs.shift()!);
+        }
+      });
+
+      upstreamWs.on("message", (buf) => {
+        if (clientSocket.readyState === 1) {
+          clientSocket.send(rewriteVncUrls(buf.toString(), req, consumed.workspaceId));
+        }
+      });
+
+      clientSocket.on("message", (buf) => {
+        const msg = buf.toString();
+        if (upstreamWs.readyState === WebSocket.OPEN) {
+          upstreamWs.send(msg);
+        } else {
+          pendingMsgs.push(msg);
+        }
+      });
+
+      clientSocket.on("close", cleanup);
+      upstreamWs.on("close", cleanup);
+      upstreamWs.on("error", cleanup);
+    }
+  );
+
+  // WebSocket Terminal PTY 代理（在握手阶段 preValidation 强制校验一次性 ticket）
+  app.get(
+    "/ws/terminal/:sessionId",
+    {
+      websocket: true,
+      preValidation: async (req) => {
+        const query = (req.query ?? {}) as { ticket?: string };
+        if (!query.ticket) {
+          throw new HttpError(401, "MISSING_WS_TICKET", "Missing one-time terminal ticket.");
+        }
+        const consumed = await deps.authService.consumeWsTicket(query.ticket, "terminal");
+        (req as FastifyRequest & { consumedTicket?: typeof consumed }).consumedTicket = consumed;
+      }
+    },
+    async (clientSocket, req) => {
+      const { sessionId } = req.params as { sessionId: string };
+      const consumed = (
+        req as FastifyRequest & {
+          consumedTicket?: { userId: string; orgId: string; workspaceId: string };
+        }
+      ).consumedTicket;
+      if (!consumed) {
+        clientSocket.close(4401, "Unauthorized");
+        return;
+      }
+
+      const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(consumed.workspaceId);
+      const wsHeaders: Record<string, string> = {};
+      if (endpoint.internalToken) {
+        wsHeaders["x-harness-internal-token"] = endpoint.internalToken;
+      }
+
+      const upstreamWs = new WebSocket(
+        `${endpoint.serverUrl.replace(/^http/, "ws")}/ws/terminal/${sessionId}`,
+        { headers: wsHeaders }
+      );
+
+      const cleanup = () => {
+        untrack();
+        if (upstreamWs.readyState === WebSocket.OPEN || upstreamWs.readyState === WebSocket.CONNECTING) {
+          upstreamWs.close();
+        }
+        if (clientSocket.readyState === 1) clientSocket.close();
+      };
+      const untrack = deps.connections.track(consumed.userId, cleanup);
+
+      upstreamWs.on("message", (d) => {
+        if (clientSocket.readyState === 1) clientSocket.send(d.toString());
+      });
+      clientSocket.on("message", (d) => {
+        if (upstreamWs.readyState === WebSocket.OPEN) upstreamWs.send(d.toString());
+      });
+      clientSocket.on("close", cleanup);
+      upstreamWs.on("close", cleanup);
+      upstreamWs.on("error", cleanup);
+    }
+  );
+
+  // WebSocket noVNC 远程接管代理（在握手阶段 preValidation 强制校验一次性 ticket 并写审计日志）
+  app.get(
+    "/vnc/:workspaceId",
+    {
+      websocket: true,
+      preValidation: async (req) => {
+        const { workspaceId } = req.params as { workspaceId: string };
+        const query = (req.query ?? {}) as { ticket?: string };
+        if (!query.ticket) {
+          throw new HttpError(401, "MISSING_WS_TICKET", "Missing one-time VNC ticket.");
+        }
+        const consumed = await deps.authService.consumeWsTicket(query.ticket, "vnc", workspaceId);
+        (req as FastifyRequest & { consumedTicket?: typeof consumed }).consumedTicket = consumed;
+      }
+    },
+    async (clientSocket, req) => {
+      const { workspaceId } = req.params as { workspaceId: string };
+      const consumed = (
+        req as FastifyRequest & {
+          consumedTicket?: { userId: string; orgId: string; workspaceId: string };
+        }
+      ).consumedTicket;
+      if (!consumed) {
+        clientSocket.close(4401, "Unauthorized");
+        return;
+      }
+
+      await deps.auditService.record({
+        orgId: consumed.orgId,
+        actorUserId: consumed.userId,
+        action: "vnc.takeover.connect",
+        targetType: "workspace",
+        targetId: workspaceId,
+        sourceIp: extractClientIp(req),
+        result: "success"
+      });
+
+      const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(workspaceId);
+      const upstreamVnc = new WebSocket(endpoint.vncWsUrl);
+
+      const cleanup = () => {
+        untrack();
+        if (upstreamVnc.readyState === WebSocket.OPEN || upstreamVnc.readyState === WebSocket.CONNECTING) {
+          upstreamVnc.close();
+        }
+        if (clientSocket.readyState === 1) clientSocket.close();
+      };
+      const untrack = deps.connections.track(consumed.userId, cleanup);
+
+      upstreamVnc.on("message", (data, isBinary) => {
+        if (clientSocket.readyState === 1) {
+          clientSocket.send(data, { binary: isBinary });
+        }
+      });
+      clientSocket.on("message", (data, isBinary) => {
+        if (upstreamVnc.readyState === WebSocket.OPEN) {
+          upstreamVnc.send(data, { binary: isBinary });
+        }
+      });
+      clientSocket.on("close", cleanup);
+      upstreamVnc.on("close", cleanup);
+      upstreamVnc.on("error", cleanup);
+    }
+  );
+}

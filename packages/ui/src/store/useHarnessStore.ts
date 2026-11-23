@@ -3,9 +3,19 @@ import {
   getEnabledModels,
   type ArtifactRecord,
   type AttachmentRef,
+  type AuthBootstrapRequest,
+  type AuthLoginRequest,
+  type AuthStatusResponse,
+  type AuthTokensResponse,
+  type AuthUser,
   type ClarifyingQuestion,
   type ContextSnapshot,
+  type ControlModelSummary,
+  type ControlModelUpsertInput,
+  type ControlProviderSummary,
+  type ControlProviderUpsertInput,
   type DiscoveredModel,
+  type EffectiveCatalogResponse,
   type EnvironmentInfo,
   type EnvironmentPreset,
   type FileDiffRecord,
@@ -16,6 +26,8 @@ import {
   type McpServerConfig,
   type MemoryFileSummary,
   type ModelConfig,
+  type OrganizationSummary,
+  type OrgRole,
   type PermissionMode,
   type ProviderConfig,
   type ReasoningEffort,
@@ -26,10 +38,14 @@ import {
   type SessionSummary,
   type SkillSummary,
   type TodoItem,
+  type UsageDashboardStats,
   type ViewDensity,
   type WorkbenchMode,
+  type WorkspaceSummary,
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
+import type { IPlatformBridge } from "../bridge/platform-bridge.js";
+import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
 
 export interface UiToolCallRecord {
@@ -163,6 +179,22 @@ export interface SessionDraftState {
 
 export interface HarnessUiState {
   client: HarnessRpcClient;
+  controlCenterClient: ControlCenterClient;
+  platformBridge: IPlatformBridge | null;
+  authStatus: "checking" | "unauthenticated" | "authenticated";
+  authError: string | null;
+  controlCenterUrl: string;
+  currentUser: AuthUser | null;
+  activeOrg: OrganizationSummary | null;
+  orgRole: OrgRole | null;
+  workspaces: WorkspaceSummary[];
+  activeWorkspaceId: string | null;
+  executionMode: "cloud" | "local-daemon";
+  effectiveCatalog: EffectiveCatalogResponse | null;
+  myProviders: ControlProviderSummary[];
+  myModels: ControlModelSummary[];
+  myUsageDashboard: UsageDashboardStats | null;
+
   theme: "light" | "dark";
   connected: boolean;
   connectionError: string | null;
@@ -219,6 +251,36 @@ export interface HarnessUiState {
   lastSeenSeq: number;
 
   // 操作
+  bootstrapControlCenter: (bridge: IPlatformBridge) => Promise<void>;
+  setControlCenterUrl: (url: string) => void;
+  checkControlCenterStatus: (url?: string) => Promise<AuthStatusResponse>;
+  loginToControlCenter: (input: AuthLoginRequest) => Promise<void>;
+  bootstrapControlCenterAdmin: (input: AuthBootstrapRequest) => Promise<void>;
+  logoutFromControlCenter: () => Promise<void>;
+  selectWorkspace: (workspaceId: string) => Promise<void>;
+  createWorkspace: (name: string) => Promise<WorkspaceSummary | null>;
+  switchExecutionMode: (mode: "cloud" | "local-daemon") => Promise<void>;
+  refreshControlCenterData: () => Promise<void>;
+  syncLocalDaemonRuntimeContext: () => Promise<void>;
+
+  createMyProvider: (input: ControlProviderUpsertInput) => Promise<ControlProviderSummary>;
+  updateMyProvider: (
+    providerId: string,
+    patch: Partial<ControlProviderUpsertInput>
+  ) => Promise<ControlProviderSummary>;
+  deleteMyProvider: (providerId: string) => Promise<void>;
+  checkMyProvider: (providerId: string) => Promise<{ ok: boolean; latencyMs: number; error?: string }>;
+  fetchMyProviderModels: (input: {
+    providerId?: string;
+    type?: LlmProviderId;
+    baseUrl?: string;
+    apiKey?: string;
+  }) => Promise<DiscoveredModel[]>;
+  syncMyProviderModels: (providerId: string) => Promise<number>;
+  upsertMyModel: (input: ControlModelUpsertInput) => Promise<ControlModelSummary>;
+  toggleMyModelEnabled: (model: ControlModelSummary, enabled: boolean) => Promise<void>;
+  deleteMyModel: (modelId: string) => Promise<void>;
+
   init: (serverUrl: string) => Promise<void>;
   setServerUrl: (url: string) => Promise<void>;
   toggleTheme: () => void;
@@ -324,6 +386,8 @@ let insertionSeq = 0;
 let inlineCommentSeq = 0;
 let inFlightInit: { serverUrl: string; seq: number; promise: Promise<void> } | null = null;
 let initSeq = 0;
+let inFlightBootstrap: { bridge: IPlatformBridge; seq: number; promise: Promise<void> } | null = null;
+let bootstrapSeq = 0;
 let selectSessionSeq = 0;
 let workspaceTreeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -787,8 +851,55 @@ const initialTheme = storedPrefs.theme === "dark" ? "dark" : "light";
 // 模块加载即同步应用主题类，避免刷新时先闪一下浅色
 applyTheme(initialTheme);
 
+async function resolveTakeoverVncUrlIfNeeded(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState> | ((s: HarnessUiState) => Partial<HarnessUiState>)) => void,
+  interrupt: PendingInterruptState | null
+): Promise<void> {
+  if (!interrupt || interrupt.kind !== "takeover" || !interrupt.vncUrl) return;
+  if (!interrupt.vncUrl.includes("/vnc/") || interrupt.vncUrl.includes("ticket=")) return;
+  const { authStatus, activeWorkspaceId, controlCenterClient } = get();
+  if (authStatus !== "authenticated" || !activeWorkspaceId || !controlCenterClient.getAccessToken()) {
+    return;
+  }
+  try {
+    const { ticket } = await controlCenterClient.createWsTicket("vnc", activeWorkspaceId);
+    const sep = interrupt.vncUrl.includes("?") ? "&" : "?";
+    const authedUrl = `${interrupt.vncUrl}${sep}ticket=${encodeURIComponent(ticket)}`;
+    set((s) => {
+      if (
+        s.pendingInterrupt?.kind === "takeover" &&
+        s.pendingInterrupt.interruptId === interrupt.interruptId
+      ) {
+        return {
+          pendingInterrupt: { ...s.pendingInterrupt, vncUrl: authedUrl }
+        };
+      }
+      return {};
+    });
+  } catch {
+    // 忽略票据申请失败，保持原状态以便用户重试
+  }
+}
+
 export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   client: new HarnessRpcClient("http://127.0.0.1:14310"),
+  controlCenterClient: new ControlCenterClient("http://127.0.0.1:14400"),
+  platformBridge: null,
+  authStatus: "checking",
+  authError: null,
+  controlCenterUrl: "http://127.0.0.1:14400",
+  currentUser: null,
+  activeOrg: null,
+  orgRole: null,
+  workspaces: [],
+  activeWorkspaceId: null,
+  executionMode: "cloud",
+  effectiveCatalog: null,
+  myProviders: [],
+  myModels: [],
+  myUsageDashboard: null,
+
   theme: initialTheme,
   connected: false,
   connectionError: null,
@@ -843,6 +954,416 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   sessionDrafts: {},
   lastSeenSeq: 0,
 
+  bootstrapControlCenter: async (bridge: IPlatformBridge) => {
+    const defaultCcUrl = (
+      bridge.defaultControlCenterUrl ||
+      bridge.defaultServerUrl ||
+      "http://127.0.0.1:14400"
+    )
+      .trim()
+      .replace(/\/+$/, "");
+
+    if (inFlightBootstrap && inFlightBootstrap.bridge === bridge) {
+      return inFlightBootstrap.promise;
+    }
+    if (
+      get().authStatus === "authenticated" &&
+      Boolean(get().controlCenterClient.getAccessToken()) &&
+      get().controlCenterUrl === defaultCcUrl
+    ) {
+      return;
+    }
+
+    const currentBootstrapSeq = ++bootstrapSeq;
+    const ccClient = get().controlCenterClient;
+    ccClient.setBaseUrl(defaultCcUrl);
+    ccClient.setHooks({
+      onTokensUpdated: async (tokens) => {
+        const currentBridge = get().platformBridge ?? bridge;
+        const ccUrl = get().controlCenterUrl;
+        await currentBridge.saveAuthSession?.({
+          controlCenterUrl: ccUrl,
+          refreshToken: tokens.refreshToken
+        });
+        set({
+          currentUser: tokens.user,
+          activeOrg: tokens.activeOrg,
+          orgRole: tokens.orgRole
+        });
+        if (get().executionMode === "local-daemon") {
+          await get().syncLocalDaemonRuntimeContext();
+        }
+      },
+      onSessionExpired: async () => {
+        inFlightBootstrap = null;
+        clearActiveSubscription();
+        await (get().platformBridge ?? bridge).saveAuthSession?.(null);
+        set({
+          authStatus: "unauthenticated",
+          authError: "Your session has expired or been revoked. Please sign in again.",
+          connected: false,
+          currentUser: null,
+          activeOrg: null,
+          orgRole: null,
+          workspaces: [],
+          activeWorkspaceId: null,
+          effectiveCatalog: null,
+          myProviders: [],
+          myModels: [],
+          ...EMPTY_ACTIVE_SESSION_STATE,
+          sessions: []
+        });
+      }
+    });
+
+    const run = (async () => {
+      set({
+        platformBridge: bridge,
+        controlCenterUrl: defaultCcUrl,
+        authStatus: "checking",
+        authError: null
+      });
+
+      const saved = await bridge.loadAuthSession?.().catch(() => null);
+      if (!saved?.refreshToken) {
+        if (currentBootstrapSeq === bootstrapSeq) {
+          set({ authStatus: "unauthenticated" });
+        }
+        return;
+      }
+
+      const effectiveCcUrl = saved.controlCenterUrl.trim().replace(/\/+$/, "") || defaultCcUrl;
+      ccClient.setBaseUrl(effectiveCcUrl);
+      set({ controlCenterUrl: effectiveCcUrl });
+
+      try {
+        const tokens = await ccClient.refreshWithToken(saved.refreshToken);
+        await bridge.saveAuthSession?.({
+          controlCenterUrl: effectiveCcUrl,
+          refreshToken: tokens.refreshToken
+        });
+        set({
+          authStatus: "authenticated",
+          authError: null,
+          currentUser: tokens.user,
+          activeOrg: tokens.activeOrg,
+          orgRole: tokens.orgRole
+        });
+        await get().refreshControlCenterData();
+        const targetUrl =
+          get().executionMode === "local-daemon" && bridge.localDaemonUrl
+            ? bridge.localDaemonUrl
+            : effectiveCcUrl;
+        if (get().executionMode === "local-daemon" && bridge.localDaemonUrl) {
+          await get().syncLocalDaemonRuntimeContext();
+        }
+        await get().init(targetUrl);
+      } catch {
+        await bridge.saveAuthSession?.(null);
+        ccClient.clearTokens();
+        if (currentBootstrapSeq === bootstrapSeq) {
+          set({ authStatus: "unauthenticated", authError: null });
+        }
+      } finally {
+        if (inFlightBootstrap?.seq === currentBootstrapSeq) {
+          inFlightBootstrap = null;
+        }
+      }
+    })();
+
+    inFlightBootstrap = { bridge, seq: currentBootstrapSeq, promise: run };
+    return run;
+  },
+
+  setControlCenterUrl: (url: string) => {
+    const clean = url.trim().replace(/\/+$/, "");
+    get().controlCenterClient.setBaseUrl(clean);
+    set({ controlCenterUrl: clean });
+  },
+
+  checkControlCenterStatus: async (url?: string) => {
+    const client = get().controlCenterClient;
+    if (url) {
+      client.setBaseUrl(url);
+    }
+    return client.getAuthStatus();
+  },
+
+  loginToControlCenter: async (input: AuthLoginRequest) => {
+    const { controlCenterClient, platformBridge, controlCenterUrl } = get();
+    const tokens = await controlCenterClient.login(input);
+    await platformBridge?.saveAuthSession?.({
+      controlCenterUrl,
+      refreshToken: tokens.refreshToken
+    });
+    set({
+      authStatus: "authenticated",
+      authError: null,
+      currentUser: tokens.user,
+      activeOrg: tokens.activeOrg,
+      orgRole: tokens.orgRole
+    });
+    await get().refreshControlCenterData();
+    const targetUrl =
+      get().executionMode === "local-daemon" && platformBridge?.localDaemonUrl
+        ? platformBridge.localDaemonUrl
+        : controlCenterUrl;
+    if (get().executionMode === "local-daemon" && platformBridge?.localDaemonUrl) {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+    await get().init(targetUrl);
+  },
+
+  bootstrapControlCenterAdmin: async (input: AuthBootstrapRequest) => {
+    const { controlCenterClient, platformBridge, controlCenterUrl } = get();
+    const tokens = await controlCenterClient.bootstrapAdmin(input);
+    await platformBridge?.saveAuthSession?.({
+      controlCenterUrl,
+      refreshToken: tokens.refreshToken
+    });
+    set({
+      authStatus: "authenticated",
+      authError: null,
+      currentUser: tokens.user,
+      activeOrg: tokens.activeOrg,
+      orgRole: tokens.orgRole
+    });
+    await get().refreshControlCenterData();
+    const targetUrl =
+      get().executionMode === "local-daemon" && platformBridge?.localDaemonUrl
+        ? platformBridge.localDaemonUrl
+        : controlCenterUrl;
+    if (get().executionMode === "local-daemon" && platformBridge?.localDaemonUrl) {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+    await get().init(targetUrl);
+  },
+
+  logoutFromControlCenter: async () => {
+    inFlightBootstrap = null;
+    bootstrapSeq += 1;
+    clearActiveSubscription();
+    const { controlCenterClient, platformBridge } = get();
+    await controlCenterClient.logout();
+    await platformBridge?.saveAuthSession?.(null);
+    set({
+      authStatus: "unauthenticated",
+      authError: null,
+      connected: false,
+      currentUser: null,
+      activeOrg: null,
+      orgRole: null,
+      workspaces: [],
+      activeWorkspaceId: null,
+      effectiveCatalog: null,
+      myProviders: [],
+      myModels: [],
+      myUsageDashboard: null,
+      sessions: [],
+      sessionGroups: [],
+      ...EMPTY_ACTIVE_SESSION_STATE
+    });
+  },
+
+  refreshControlCenterData: async () => {
+    const { controlCenterClient, activeWorkspaceId } = get();
+    if (!controlCenterClient.getAccessToken()) return;
+    const [workspacesRaw, catalog, myProviders, myModels, usageRes] = await Promise.all([
+      controlCenterClient.listWorkspaces(),
+      controlCenterClient.getEffectiveCatalog(),
+      controlCenterClient.listMyProviders(),
+      controlCenterClient.listMyModels(),
+      controlCenterClient.getMyUsage("30d").catch(() => null)
+    ]);
+    let workspaces = workspacesRaw;
+    if (workspaces.length === 0) {
+      const created = await controlCenterClient.createWorkspace("Default Workspace");
+      workspaces = [created];
+    }
+    const nextWsId =
+      activeWorkspaceId && workspaces.some((w) => w.id === activeWorkspaceId)
+        ? activeWorkspaceId
+        : workspaces[0]!.id;
+
+    set({
+      workspaces,
+      activeWorkspaceId: nextWsId,
+      effectiveCatalog: catalog,
+      myProviders,
+      myModels,
+      ...(usageRes ? { myUsageDashboard: usageRes.dashboard } : {})
+    });
+  },
+
+  selectWorkspace: async (workspaceId: string) => {
+    const { workspaces, controlCenterUrl, executionMode } = get();
+    if (!workspaces.some((w) => w.id === workspaceId)) return;
+    set({
+      activeWorkspaceId: workspaceId,
+      sessionDrafts: {},
+      ...EMPTY_ACTIVE_SESSION_STATE
+    });
+    if (executionMode === "cloud") {
+      inFlightInit = null;
+      await get().init(controlCenterUrl);
+    } else {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+  },
+
+  createWorkspace: async (name: string) => {
+    const created = await get().controlCenterClient.createWorkspace(name);
+    set((s) => ({ workspaces: [created, ...s.workspaces] }));
+    await get().selectWorkspace(created.id);
+    return created;
+  },
+
+  switchExecutionMode: async (mode: "cloud" | "local-daemon") => {
+    const { platformBridge, controlCenterUrl } = get();
+    if (mode === "local-daemon" && !platformBridge?.localDaemonUrl) return;
+    set({ executionMode: mode });
+    inFlightInit = null;
+    if (mode === "local-daemon" && platformBridge?.localDaemonUrl) {
+      await get().syncLocalDaemonRuntimeContext();
+      await get().init(platformBridge.localDaemonUrl);
+    } else {
+      await get().init(controlCenterUrl);
+    }
+  },
+
+  syncLocalDaemonRuntimeContext: async () => {
+    const { platformBridge, controlCenterClient, activeWorkspaceId } = get();
+    const daemonUrl = platformBridge?.localDaemonUrl?.replace(/\/+$/, "");
+    if (!daemonUrl || !controlCenterClient.getAccessToken()) return;
+    try {
+      const runtimeCtx = await controlCenterClient.getRuntimeContext(
+        activeWorkspaceId ?? "local-desktop"
+      );
+      await fetch(`${daemonUrl}/internal/runtime-context`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(runtimeCtx)
+      });
+    } catch {
+      // 本地守护进程未启动时静默降级，待连接时重试
+    }
+  },
+
+  createMyProvider: async (input) => {
+    const created = await get().controlCenterClient.createMyProvider(input);
+    await get().refreshControlCenterData();
+    if (get().executionMode === "local-daemon") {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+    const settings = await get().client.call("settings.get").catch(() => null);
+    if (settings) set({ settings });
+    return created;
+  },
+
+  updateMyProvider: async (providerId, patch) => {
+    const updated = await get().controlCenterClient.updateMyProvider(providerId, patch);
+    await get().refreshControlCenterData();
+    if (get().executionMode === "local-daemon") {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+    const settings = await get().client.call("settings.get").catch(() => null);
+    if (settings) set({ settings });
+    return updated;
+  },
+
+  deleteMyProvider: async (providerId) => {
+    await get().controlCenterClient.deleteMyProvider(providerId);
+    await get().refreshControlCenterData();
+    if (get().executionMode === "local-daemon") {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+    const settings = await get().client.call("settings.get").catch(() => null);
+    if (settings) set({ settings });
+  },
+
+  checkMyProvider: async (providerId) => {
+    const res = await get().controlCenterClient.checkMyProvider(providerId);
+    await get().refreshControlCenterData();
+    return res;
+  },
+
+  fetchMyProviderModels: async (input) => {
+    return get().controlCenterClient.fetchMyProviderModels(input);
+  },
+
+  syncMyProviderModels: async (providerId) => {
+    const { controlCenterClient, myProviders, myModels } = get();
+    const prov = myProviders.find((p) => p.id === providerId);
+    if (!prov) throw new Error("Personal provider not found");
+    const discovered = await controlCenterClient.fetchMyProviderModels({ providerId });
+    const existingKeys = new Set(
+      myModels.filter((m) => m.providerId === providerId).map((m) => m.modelKey)
+    );
+    for (const d of discovered) {
+      if (existingKeys.has(d.model)) continue;
+      await controlCenterClient.upsertMyModel({
+        providerId,
+        modelKey: d.model,
+        label: d.label || d.model,
+        enabled: false,
+        reasoningEffort: "xhigh",
+        contextWindowTokens: d.contextWindowTokens ?? 128_000,
+        maxOutputTokens: d.maxOutputTokens ?? 16_384,
+        temperature: 0.2,
+        fallbackModelIds: [],
+        inputPricePerMtok: 0,
+        outputPricePerMtok: 0,
+        currency: "USD"
+      });
+    }
+    await get().refreshControlCenterData();
+    if (get().executionMode === "local-daemon") {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+    const settings = await get().client.call("settings.get").catch(() => null);
+    if (settings) set({ settings });
+    return discovered.length;
+  },
+
+  upsertMyModel: async (input) => {
+    const saved = await get().controlCenterClient.upsertMyModel(input);
+    await get().refreshControlCenterData();
+    if (get().executionMode === "local-daemon") {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+    const settings = await get().client.call("settings.get").catch(() => null);
+    if (settings) set({ settings });
+    return saved;
+  },
+
+  toggleMyModelEnabled: async (model, enabled) => {
+    await get().upsertMyModel({
+      id: model.id,
+      providerId: model.providerId,
+      modelKey: model.modelKey,
+      label: model.label,
+      enabled,
+      reasoningEffort: model.reasoningEffort,
+      contextWindowTokens: model.contextWindowTokens,
+      maxOutputTokens: model.maxOutputTokens,
+      temperature: model.temperature,
+      fallbackModelIds: model.fallbackModelIds,
+      inputPricePerMtok: 0,
+      outputPricePerMtok: 0,
+      currency: "USD"
+    });
+  },
+
+  deleteMyModel: async (modelId) => {
+    await get().controlCenterClient.deleteMyModel(modelId);
+    await get().refreshControlCenterData();
+    if (get().executionMode === "local-daemon") {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+    const settings = await get().client.call("settings.get").catch(() => null);
+    if (settings) set({ settings });
+  },
+
   init: async (serverUrl: string) => {
     const normalizedUrl = serverUrl.trim().replace(/\/+$/, "");
     if (inFlightInit && inFlightInit.serverUrl === normalizedUrl) {
@@ -855,7 +1376,26 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? prevClient.getBaseUrl().trim().replace(/\/+$/, "")
         : "";
     const switchedServer = Boolean(prevUrl && prevUrl !== normalizedUrl);
-    const client = new HarnessRpcClient(normalizedUrl);
+
+    const isCloudEndpoint =
+      get().authStatus === "authenticated" &&
+      Boolean(get().controlCenterClient.getAccessToken()) &&
+      normalizedUrl === get().controlCenterUrl;
+
+    const client = new HarnessRpcClient(
+      normalizedUrl,
+      isCloudEndpoint
+        ? {
+            getAccessToken: () => get().controlCenterClient.getAccessToken(),
+            getWorkspaceId: () => get().activeWorkspaceId,
+            requestWsTicket: async (purpose, workspaceId) => {
+              const res = await get().controlCenterClient.createWsTicket(purpose, workspaceId);
+              return res.ticket;
+            },
+            onUnauthorized: () => get().controlCenterClient.tryRefresh()
+          }
+        : {}
+    );
     set(
       switchedServer
         ? { client, connectionError: null, sessionDrafts: {}, ...EMPTY_ACTIVE_SESSION_STATE }
@@ -1172,6 +1712,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     activeUnsub = client.subscribe(sessionId, built.lastSeq, (env) => {
       get().applyEventEnvelope(env);
     });
+    if (built.pendingInterrupt?.kind === "takeover") {
+      void resolveTakeoverVncUrlIfNeeded(get, set, built.pendingInterrupt);
+    }
   },
 
   toggleSessionUnread: async (sessionId: string) => {
@@ -2250,6 +2793,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     if (ev.type === "tool.completed" && !ev.isError && FILE_MUTATING_TOOLS.has(ev.toolName)) {
       scheduleWorkspaceTreeRefresh(get);
+    }
+    if (ev.type === "takeover.requested") {
+      const currentInterrupt = get().pendingInterrupt;
+      if (currentInterrupt?.kind === "takeover") {
+        void resolveTakeoverVncUrlIfNeeded(get, set, currentInterrupt);
+      }
     }
   }
 }));

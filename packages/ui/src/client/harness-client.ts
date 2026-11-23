@@ -4,8 +4,20 @@ import type {
   JsonRpcResponse,
   RpcMethodName,
   RpcParams,
-  RpcResult
+  RpcResult,
+  WsTicketPurpose
 } from "@tracking-harness/protocol";
+
+export interface HarnessClientAuthOptions {
+  /** 返回当前 Bearer Access Token（仅在连接中控网关时附带）。 */
+  getAccessToken?: () => string | null;
+  /** 返回当前工作区 ID（仅在连接中控网关时附带 X-Workspace-Id）。 */
+  getWorkspaceId?: () => string | null;
+  /** 为 WS / Terminal / VNC 申请一次性短时票据。 */
+  requestWsTicket?: (purpose: WsTicketPurpose, workspaceId: string) => Promise<string | null>;
+  /** 当收到 401 时尝试刷新 Access Token；成功返回 true 以重试请求。 */
+  onUnauthorized?: () => Promise<boolean>;
+}
 
 export class HarnessRpcClient {
   private baseUrl: string;
@@ -15,9 +27,15 @@ export class HarnessRpcClient {
   private lastSeq = 0;
   private eventListener: ((env: HarnessEventEnvelope) => void) | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private authOptions: HarnessClientAuthOptions;
 
-  constructor(baseUrl: string) {
+  constructor(baseUrl: string, authOptions: HarnessClientAuthOptions = {}) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
+    this.authOptions = authOptions;
+  }
+
+  setAuthOptions(next: HarnessClientAuthOptions): void {
+    this.authOptions = next;
   }
 
   getBaseUrl(): string {
@@ -32,13 +50,27 @@ export class HarnessRpcClient {
     }
   }
 
+  private buildHeaders(baseHeaders: Record<string, string> = {}): Record<string, string> {
+    const headers: Record<string, string> = { ...baseHeaders };
+    const token = this.authOptions.getAccessToken?.();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const workspaceId = this.authOptions.getWorkspaceId?.();
+    if (workspaceId) {
+      headers["X-Workspace-Id"] = workspaceId;
+    }
+    return headers;
+  }
+
   async call<M extends RpcMethodName>(
     method: M,
-    params?: RpcParams<M>
+    params?: RpcParams<M>,
+    allowRefreshRetry = true
   ): Promise<RpcResult<M>> {
     const res = await fetch(`${this.baseUrl}/rpc`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: this.buildHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: this.rpcId++,
@@ -46,6 +78,12 @@ export class HarnessRpcClient {
         params: params ?? {}
       })
     });
+    if (res.status === 401 && allowRefreshRetry && this.authOptions.onUnauthorized) {
+      const refreshed = await this.authOptions.onUnauthorized();
+      if (refreshed) {
+        return this.call(method, params, false);
+      }
+    }
     if (!res.ok) {
       throw new Error(`RPC HTTP ${res.status}: ${await res.text()}`);
     }
@@ -56,16 +94,25 @@ export class HarnessRpcClient {
     return json.result as RpcResult<M>;
   }
 
-  async uploadFile(input: {
-    name: string;
-    contentBase64: string;
-    mimeType?: string;
-  }): Promise<AttachmentRef> {
+  async uploadFile(
+    input: {
+      name: string;
+      contentBase64: string;
+      mimeType?: string;
+    },
+    allowRefreshRetry = true
+  ): Promise<AttachmentRef> {
     const res = await fetch(`${this.baseUrl}/upload`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: this.buildHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(input)
     });
+    if (res.status === 401 && allowRefreshRetry && this.authOptions.onUnauthorized) {
+      const refreshed = await this.authOptions.onUnauthorized();
+      if (refreshed) {
+        return this.uploadFile(input, false);
+      }
+    }
     if (!res.ok) {
       let detail = "";
       try {
@@ -97,10 +144,28 @@ export class HarnessRpcClient {
     this.subscribedSessionId = sessionId;
     this.lastSeq = afterSeq;
     this.eventListener = onEvent;
+    let disposed = false;
 
-    const connect = () => {
-      if (typeof WebSocket === "undefined") return;
-      const wsUrl = `${this.baseUrl.replace(/^http/, "ws")}/ws`;
+    const connect = async () => {
+      if (disposed || typeof WebSocket === "undefined") return;
+      let wsUrl = `${this.baseUrl.replace(/^http/, "ws")}/ws`;
+      const workspaceId = this.authOptions.getWorkspaceId?.();
+      if (workspaceId && this.authOptions.requestWsTicket) {
+        try {
+          const ticket = await this.authOptions.requestWsTicket("ws", workspaceId);
+          if (disposed) return;
+          if (ticket) {
+            wsUrl = `${wsUrl}?ticket=${encodeURIComponent(ticket)}`;
+          }
+        } catch {
+          if (!disposed && this.subscribedSessionId === sessionId) {
+            this.reconnectTimer = setTimeout(() => void connect(), 2000);
+          }
+          return;
+        }
+      }
+
+      if (disposed || this.subscribedSessionId !== sessionId) return;
       const socket = new WebSocket(wsUrl);
       this.ws = socket;
 
@@ -132,14 +197,15 @@ export class HarnessRpcClient {
       };
 
       socket.onclose = () => {
-        if (this.subscribedSessionId === sessionId && this.ws === socket) {
-          this.reconnectTimer = setTimeout(connect, 1500);
+        if (!disposed && this.subscribedSessionId === sessionId && this.ws === socket) {
+          this.reconnectTimer = setTimeout(() => void connect(), 1500);
         }
       };
     };
 
-    connect();
+    void connect();
     return () => {
+      disposed = true;
       if (this.subscribedSessionId === sessionId) {
         this.subscribedSessionId = null;
         this.eventListener = null;
@@ -150,6 +216,18 @@ export class HarnessRpcClient {
 
   getTerminalWsUrl(sessionId: string): string {
     return `${this.baseUrl.replace(/^http/, "ws")}/ws/terminal/${sessionId}`;
+  }
+
+  async resolveTerminalWsUrl(sessionId: string): Promise<string> {
+    const base = this.getTerminalWsUrl(sessionId);
+    const workspaceId = this.authOptions.getWorkspaceId?.();
+    if (workspaceId && this.authOptions.requestWsTicket) {
+      const ticket = await this.authOptions.requestWsTicket("terminal", workspaceId);
+      if (ticket) {
+        return `${base}?ticket=${encodeURIComponent(ticket)}`;
+      }
+    }
+    return base;
   }
 
   private disconnectWs(): void {

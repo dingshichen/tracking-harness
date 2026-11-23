@@ -285,6 +285,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeSessionId,
     sessions,
     settings,
+    effectiveCatalog,
     contextSnapshot,
     rightInspectorOpen,
     toggleRightInspector,
@@ -779,6 +780,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     }
     if (/^\/mode\s+(ask|plan|code)$/i.test(trimmed)) {
       const mode = trimmed.split(/\s+/)[1]!.toLowerCase() as PermissionMode;
+      const allowedModes = effectiveCatalog?.policy?.allowedPermissionModes;
+      if (allowedModes && !allowedModes.includes(mode)) {
+        showToast(`Permission mode "${mode}" is disabled by organization policy.`);
+        return true;
+      }
       setComposerText("");
       void setPermissionMode(mode);
       focusComposerInput();
@@ -1722,15 +1728,21 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
         <select
           aria-label="Execution Permission Mode"
-          value={activeSession?.permissionMode ?? "auto"}
+          value={activeSession?.permissionMode ?? settings?.permissionMode ?? "auto"}
           onChange={(e) => void setPermissionMode(e.target.value as PermissionMode)}
           className="rounded-md px-1.5 py-0.5 capitalize outline-none"
           style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
         >
-          <option value="auto">Auto</option>
-          <option value="ask">Ask</option>
-          <option value="plan">Plan</option>
-          <option value="code">Code</option>
+          {(["auto", "ask", "plan", "code"] as PermissionMode[]).map((mode) => {
+            const allowedModes = effectiveCatalog?.policy?.allowedPermissionModes;
+            const disabled = Boolean(allowedModes && !allowedModes.includes(mode));
+            return (
+              <option key={mode} value={mode} disabled={disabled}>
+                {mode.charAt(0).toUpperCase() + mode.slice(1)}
+                {disabled ? " (Policy Locked)" : ""}
+              </option>
+            );
+          })}
         </select>
 
         <ContextRingGauge

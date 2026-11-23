@@ -10,6 +10,7 @@ export default defineConfig({
       "packages/harness-server",
       "packages/ui",
       "apps/web",
+      "apps/admin",
       "apps/control-plane"
     ]
   }

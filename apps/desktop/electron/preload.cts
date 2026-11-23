@@ -8,5 +8,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   pickFolder: () => ipcRenderer.invoke("dialog:pickFolder"),
   pickFiles: () => ipcRenderer.invoke("dialog:pickFiles"),
   getDaemonUrl: () => ipcRenderer.invoke("daemon:url"),
-  openExternalUrl: (url: string) => ipcRenderer.invoke("shell:openExternal", url)
+  openExternalUrl: (url: string) => ipcRenderer.invoke("shell:openExternal", url),
+  loadAuthSession: () => ipcRenderer.invoke("auth:loadSession"),
+  saveAuthSession: (session: { controlCenterUrl: string; refreshToken: string } | null) =>
+    ipcRenderer.invoke("auth:saveSession", session)
 });

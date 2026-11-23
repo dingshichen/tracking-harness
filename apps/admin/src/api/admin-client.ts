@@ -1,0 +1,535 @@
+import type {
+  AdminOverviewStats,
+  AuditLogRecord,
+  AuthBootstrapRequest,
+  AuthLoginRequest,
+  AuthMeResponse,
+  AuthSessionSummary,
+  AuthStatusResponse,
+  AuthTokensResponse,
+  BillingSource,
+  ControlModelSummary,
+  ControlModelUpsertInput,
+  ControlProviderSummary,
+  ControlProviderUpsertInput,
+  CreateOrgUserInput,
+  DiscoveredModel,
+  LlmProviderId,
+  OrganizationSummary,
+  OrgMemberSummary,
+  PermissionMode,
+  ProviderCheckResult,
+  QuotaRule,
+  QuotaRuleUpsertInput,
+  SessionDetail,
+  UpdateOrgMemberInput,
+  UsageDashboardStats,
+  UsageLogRecord,
+  WorkspaceRuntimeDetail,
+  WorkspaceSummary
+} from "@tracking-harness/protocol";
+
+export interface PersistedAdminSession {
+  controlCenterUrl: string;
+  refreshToken: string;
+}
+
+const ADMIN_SESSION_STORAGE_KEY = "tracking-harness:admin-cc-session";
+
+export class AdminApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "AdminApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function resolveDefaultAdminControlCenterUrl(): string {
+  const fromEnv = import.meta.env.VITE_CONTROL_CENTER_URL?.trim();
+  if (fromEnv) return fromEnv.replace(/\/+$/, "");
+  if (typeof window !== "undefined" && window.location?.protocol?.startsWith("http")) {
+    return `${window.location.protocol}//${window.location.hostname}:14400`;
+  }
+  return "http://127.0.0.1:14400";
+}
+
+export function loadPersistedAdminSession(): PersistedAdminSession | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedAdminSession>;
+    if (typeof parsed.controlCenterUrl === "string" && typeof parsed.refreshToken === "string") {
+      return {
+        controlCenterUrl: parsed.controlCenterUrl,
+        refreshToken: parsed.refreshToken
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePersistedAdminSession(session: PersistedAdminSession | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!session) {
+      window.localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(ADMIN_SESSION_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // 忽略受限存储异常
+  }
+}
+
+/**
+ * 中控管理控制台 HTTP 客户端，支持 Access Token 自动注入与 401 并发刷新锁。
+ * @author ding.shichen
+ */
+export class AdminControlCenterClient {
+  private baseUrl: string;
+  private accessToken: string | null = null;
+  private refreshToken: string | null = null;
+  private refreshPromise: Promise<AuthTokensResponse> | null = null;
+  private inflightRefreshWithToken = new Map<string, Promise<AuthTokensResponse>>();
+  private onTokensUpdated?: (tokens: AuthTokensResponse) => void;
+  private onAuthExpired?: () => void;
+
+  constructor(
+    baseUrl: string,
+    callbacks?: {
+      onTokensUpdated?: (tokens: AuthTokensResponse) => void;
+      onAuthExpired?: () => void;
+    }
+  ) {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
+    this.onTokensUpdated = callbacks?.onTokensUpdated;
+    this.onAuthExpired = callbacks?.onAuthExpired;
+  }
+
+  setBaseUrl(url: string): void {
+    this.baseUrl = url.replace(/\/+$/, "");
+  }
+
+  setTokens(accessToken: string | null, refreshToken: string | null): void {
+    this.accessToken = accessToken;
+    this.refreshToken = refreshToken;
+  }
+
+  private async rawRequest<T>(path: string, init: RequestInit = {}, auth = true): Promise<T> {
+    const headers = new Headers(init.headers ?? {});
+    if (init.body !== undefined && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    if (auth && this.accessToken) {
+      headers.set("Authorization", `Bearer ${this.accessToken}`);
+    }
+
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      ...init,
+      headers
+    });
+
+    if (res.status === 401 && auth && this.refreshToken) {
+      const refreshed = await this.performRefresh();
+      const retryHeaders = new Headers(init.headers ?? {});
+      if (init.body !== undefined && !retryHeaders.has("Content-Type")) {
+        retryHeaders.set("Content-Type", "application/json");
+      }
+      retryHeaders.set("Authorization", `Bearer ${refreshed.accessToken}`);
+      const retryRes = await fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        headers: retryHeaders
+      });
+      return this.parseResponse<T>(retryRes);
+    }
+
+    return this.parseResponse<T>(res);
+  }
+
+  private async performRefresh(): Promise<AuthTokensResponse> {
+    if (this.refreshPromise) return this.refreshPromise;
+    const rt = this.refreshToken;
+    if (!rt) {
+      this.onAuthExpired?.();
+      throw new AdminApiError("Authentication required", 401, "UNAUTHORIZED");
+    }
+
+    this.refreshPromise = (async () => {
+      try {
+        const res = await fetch(`${this.baseUrl}/api/auth/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refreshToken: rt })
+        });
+        const tokens = await this.parseResponse<AuthTokensResponse>(res);
+        this.accessToken = tokens.accessToken;
+        this.refreshToken = tokens.refreshToken;
+        this.onTokensUpdated?.(tokens);
+        return tokens;
+      } catch (err) {
+        this.accessToken = null;
+        this.refreshToken = null;
+        this.onAuthExpired?.();
+        throw err;
+      } finally {
+        this.refreshPromise = null;
+      }
+    })();
+
+    return this.refreshPromise;
+  }
+
+  private async parseResponse<T>(res: Response): Promise<T> {
+    const text = await res.text();
+    const json = text ? (JSON.parse(text) as Record<string, unknown>) : undefined;
+    if (!res.ok) {
+      const errObj = json?.error as { message?: string; code?: string } | undefined;
+      const msg =
+        errObj?.message ||
+        (typeof json?.message === "string" ? json.message : undefined) ||
+        res.statusText ||
+        `HTTP ${res.status}`;
+      throw new AdminApiError(msg, res.status, errObj?.code);
+    }
+    return json as T;
+  }
+
+  // --- 认证与身份 ---
+  getAuthStatus(): Promise<AuthStatusResponse> {
+    return this.rawRequest<AuthStatusResponse>("/api/auth/status", { method: "GET" }, false);
+  }
+
+  bootstrapAdmin(input: AuthBootstrapRequest): Promise<AuthTokensResponse> {
+    return this.rawRequest<AuthTokensResponse>(
+      "/api/auth/bootstrap",
+      { method: "POST", body: JSON.stringify(input) },
+      false
+    );
+  }
+
+  login(input: AuthLoginRequest): Promise<AuthTokensResponse> {
+    return this.rawRequest<AuthTokensResponse>(
+      "/api/auth/login",
+      { method: "POST", body: JSON.stringify(input) },
+      false
+    );
+  }
+
+  async refreshWithToken(refreshToken: string, orgId?: string): Promise<AuthTokensResponse> {
+    const cacheKey = `${this.baseUrl}::${refreshToken}::${orgId ?? ""}`;
+    const existing = this.inflightRefreshWithToken.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = (async () => {
+      this.refreshToken = refreshToken;
+      const res = await fetch(`${this.baseUrl}/api/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken, ...(orgId ? { orgId } : {}) })
+      });
+      const tokens = await this.parseResponse<AuthTokensResponse>(res);
+      this.accessToken = tokens.accessToken;
+      this.refreshToken = tokens.refreshToken;
+      this.onTokensUpdated?.(tokens);
+      return tokens;
+    })().finally(() => {
+      this.inflightRefreshWithToken.delete(cacheKey);
+    });
+
+    this.inflightRefreshWithToken.set(cacheKey, promise);
+    return promise;
+  }
+
+  logout(): Promise<{ ok: boolean }> {
+    return this.rawRequest<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
+  }
+
+  getMe(): Promise<AuthMeResponse> {
+    return this.rawRequest<AuthMeResponse>("/api/auth/me", { method: "GET" });
+  }
+
+  // --- 概览与组织策略 ---
+  getOverview(): Promise<AdminOverviewStats> {
+    return this.rawRequest<AdminOverviewStats>("/api/admin/overview", { method: "GET" });
+  }
+
+  getOrganization(): Promise<OrganizationSummary> {
+    return this.rawRequest<OrganizationSummary>("/api/admin/organization", { method: "GET" });
+  }
+
+  updateOrganization(patch: {
+    name?: string;
+    defaultPermissionMode?: PermissionMode;
+    allowedPermissionModes?: PermissionMode[];
+    maxSandboxes?: number;
+    maxRunningSandboxes?: number;
+    sandboxImage?: string;
+    systemInstructionsPrefix?: string;
+  }): Promise<OrganizationSummary> {
+    return this.rawRequest<OrganizationSummary>("/api/admin/organization", {
+      method: "PATCH",
+      body: JSON.stringify(patch)
+    });
+  }
+
+  // --- 用户与会话 ---
+  listUsers(): Promise<OrgMemberSummary[]> {
+    return this.rawRequest<OrgMemberSummary[]>("/api/admin/users", { method: "GET" });
+  }
+
+  createUser(input: CreateOrgUserInput): Promise<OrgMemberSummary> {
+    return this.rawRequest<OrgMemberSummary>("/api/admin/users", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  updateMember(userId: string, patch: UpdateOrgMemberInput): Promise<OrgMemberSummary> {
+    return this.rawRequest<OrgMemberSummary>(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch)
+    });
+  }
+
+  listUserSessions(userId: string): Promise<AuthSessionSummary[]> {
+    return this.rawRequest<AuthSessionSummary[]>(
+      `/api/admin/users/${encodeURIComponent(userId)}/sessions`,
+      { method: "GET" }
+    );
+  }
+
+  revokeSession(sessionId: string): Promise<{ revoked: boolean }> {
+    return this.rawRequest<{ revoked: boolean }>(
+      `/api/admin/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" }
+    );
+  }
+
+  // --- 工作区与沙箱 ---
+  listWorkspaces(): Promise<WorkspaceSummary[]> {
+    return this.rawRequest<WorkspaceSummary[]>("/api/admin/workspaces", { method: "GET" });
+  }
+
+  wakeWorkspace(workspaceId: string): Promise<{ sandboxId: string; workspaceId: string; status: string }> {
+    return this.rawRequest(`/api/admin/workspaces/${encodeURIComponent(workspaceId)}/wake`, {
+      method: "POST"
+    });
+  }
+
+  stopWorkspace(workspaceId: string): Promise<{ stopped: boolean }> {
+    return this.rawRequest(`/api/admin/workspaces/${encodeURIComponent(workspaceId)}/stop`, {
+      method: "POST"
+    });
+  }
+
+  restartWorkspace(workspaceId: string): Promise<{ sandboxId: string; workspaceId: string; status: string }> {
+    return this.rawRequest(`/api/admin/workspaces/${encodeURIComponent(workspaceId)}/restart`, {
+      method: "POST"
+    });
+  }
+
+  deleteWorkspace(workspaceId: string): Promise<{ deleted: boolean }> {
+    return this.rawRequest(`/api/admin/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: "DELETE"
+    });
+  }
+
+  // --- 组织级供应商与模型目录 ---
+  listProviders(): Promise<ControlProviderSummary[]> {
+    return this.rawRequest<ControlProviderSummary[]>("/api/admin/providers", { method: "GET" });
+  }
+
+  createProvider(input: ControlProviderUpsertInput): Promise<ControlProviderSummary> {
+    return this.rawRequest<ControlProviderSummary>("/api/admin/providers", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  updateProvider(
+    providerId: string,
+    patch: Partial<ControlProviderUpsertInput>
+  ): Promise<ControlProviderSummary> {
+    return this.rawRequest<ControlProviderSummary>(
+      `/api/admin/providers/${encodeURIComponent(providerId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch)
+      }
+    );
+  }
+
+  deleteProvider(providerId: string): Promise<{ deleted: boolean }> {
+    return this.rawRequest<{ deleted: boolean }>(
+      `/api/admin/providers/${encodeURIComponent(providerId)}`,
+      { method: "DELETE" }
+    );
+  }
+
+  checkProvider(providerId: string): Promise<ProviderCheckResult> {
+    return this.rawRequest<ProviderCheckResult>(
+      `/api/admin/providers/${encodeURIComponent(providerId)}/check`,
+      { method: "POST" }
+    );
+  }
+
+  fetchProviderModels(input: {
+    providerId?: string;
+    type?: LlmProviderId;
+    baseUrl?: string;
+    apiKey?: string;
+    apiKeyEnv?: string;
+  }): Promise<{ models: DiscoveredModel[] }> {
+    return this.rawRequest<{ models: DiscoveredModel[] }>("/api/admin/providers/fetch-models", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  listModels(): Promise<ControlModelSummary[]> {
+    return this.rawRequest<ControlModelSummary[]>("/api/admin/models", { method: "GET" });
+  }
+
+  upsertModel(input: ControlModelUpsertInput): Promise<ControlModelSummary> {
+    return this.rawRequest<ControlModelSummary>("/api/admin/models", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  deleteModel(modelId: string): Promise<{ deleted: boolean }> {
+    return this.rawRequest<{ deleted: boolean }>(
+      `/api/admin/models/${encodeURIComponent(modelId)}`,
+      { method: "DELETE" }
+    );
+  }
+
+  // --- 配额与用量 ---
+  listQuotas(): Promise<QuotaRule[]> {
+    return this.rawRequest<QuotaRule[]>("/api/admin/quotas", { method: "GET" });
+  }
+
+  upsertQuota(input: QuotaRuleUpsertInput): Promise<QuotaRule> {
+    return this.rawRequest<QuotaRule>("/api/admin/quotas", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  deleteQuota(quotaId: string): Promise<{ deleted: boolean }> {
+    return this.rawRequest<{ deleted: boolean }>(
+      `/api/admin/quotas/${encodeURIComponent(quotaId)}`,
+      { method: "DELETE" }
+    );
+  }
+
+  getUsageDashboard(params?: {
+    range?: "today" | "7d" | "30d" | "custom";
+    from?: string;
+    to?: string;
+    userId?: string;
+    workspaceId?: string;
+  }): Promise<UsageDashboardStats> {
+    const qs = new URLSearchParams();
+    if (params?.range) qs.set("range", params.range);
+    if (params?.from) qs.set("from", params.from);
+    if (params?.to) qs.set("to", params.to);
+    if (params?.userId) qs.set("userId", params.userId);
+    if (params?.workspaceId) qs.set("workspaceId", params.workspaceId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.rawRequest<UsageDashboardStats>(`/api/admin/usage/dashboard${suffix}`, {
+      method: "GET"
+    });
+  }
+
+  listUsageLogs(params?: {
+    userId?: string;
+    workspaceId?: string;
+    billingSource?: BillingSource;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ items: UsageLogRecord[]; total: number }> {
+    const qs = new URLSearchParams();
+    if (params?.userId) qs.set("userId", params.userId);
+    if (params?.workspaceId) qs.set("workspaceId", params.workspaceId);
+    if (params?.billingSource) qs.set("billingSource", params.billingSource);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.rawRequest<{ items: UsageLogRecord[]; total: number }>(
+      `/api/admin/usage/logs${suffix}`,
+      {
+        method: "GET"
+      }
+    );
+  }
+
+  // --- 运行数据管理（网关代理沙箱 RPC） ---
+  getWorkspaceRuntimeDetail(workspaceId: string): Promise<WorkspaceRuntimeDetail> {
+    return this.rawRequest<WorkspaceRuntimeDetail>(
+      `/api/admin/runtime/workspaces/${encodeURIComponent(workspaceId)}`,
+      { method: "GET" }
+    );
+  }
+
+  inspectSessionDetail(workspaceId: string, sessionId: string): Promise<SessionDetail> {
+    return this.rawRequest<SessionDetail>(
+      `/api/admin/runtime/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "GET" }
+    );
+  }
+
+  sessionAction(
+    workspaceId: string,
+    sessionId: string,
+    action: "abort" | "archive" | "delete"
+  ): Promise<unknown> {
+    return this.rawRequest(
+      `/api/admin/runtime/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/action`,
+      {
+        method: "POST",
+        body: JSON.stringify({ action })
+      }
+    );
+  }
+
+  rotateRoutineSecret(workspaceId: string, routineId: string): Promise<{ webhookSecret: string }> {
+    return this.rawRequest<{ webhookSecret: string }>(
+      `/api/admin/runtime/workspaces/${encodeURIComponent(workspaceId)}/routines/${encodeURIComponent(routineId)}/rotate-secret`,
+      { method: "POST" }
+    );
+  }
+
+  // --- 审计日志 ---
+  listAuditLogs(params?: {
+    actorUserId?: string;
+    action?: string;
+    targetType?: string;
+    result?: "success" | "denied" | "failed";
+    limit?: number;
+    offset?: number;
+  }): Promise<{ items: AuditLogRecord[]; total: number }> {
+    const qs = new URLSearchParams();
+    if (params?.actorUserId) qs.set("actorUserId", params.actorUserId);
+    if (params?.action) qs.set("action", params.action);
+    if (params?.targetType) qs.set("targetType", params.targetType);
+    if (params?.result) qs.set("result", params.result);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.rawRequest<{ items: AuditLogRecord[]; total: number }>(
+      `/api/admin/audit-logs${suffix}`,
+      {
+        method: "GET"
+      }
+    );
+  }
+}

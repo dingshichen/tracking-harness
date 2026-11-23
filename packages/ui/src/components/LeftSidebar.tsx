@@ -7,6 +7,7 @@ import {
   Clock,
   Code2,
   Folder,
+  LogOut,
   MessageSquare,
   Moon,
   MoreHorizontal,
@@ -156,8 +157,20 @@ export const LeftSidebar: React.FC = () => {
     theme,
     toggleTheme,
     toggleRightInspector,
-    setServerUrl
+    setServerUrl,
+    currentUser,
+    activeOrg,
+    workspaces,
+    activeWorkspaceId,
+    selectWorkspace,
+    createWorkspace,
+    executionMode,
+    switchExecutionMode,
+    platformBridge,
+    logoutFromControlCenter
   } = useHarnessStore();
+
+  const [newWorkspaceName, setNewWorkspaceName] = useState("");
 
   const { openContextMenu } = useContextMenu();
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
@@ -223,6 +236,7 @@ export const LeftSidebar: React.FC = () => {
   const activeGateway =
     settings?.gateways?.find((g) => g.id === settings.activeGatewayId) ??
     settings?.gateways?.[0];
+  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
 
   const openGroupPrompt = (state: GroupDialogState) => {
     setGroupNameInput(state.initialName ?? "");
@@ -792,10 +806,10 @@ export const LeftSidebar: React.FC = () => {
         >
           <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
           <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
-            {activeGateway?.accountName ?? "forev"}
+            {currentUser ? currentUser.displayName : (activeGateway?.accountName ?? "forev")}
           </span>
           <span className="truncate" style={{ color: "var(--text-muted)" }}>
-            · {activeGateway?.label ?? "Gateway"}
+            · {currentUser ? (activeWorkspace?.name ?? activeOrg?.name ?? "Workspace") : (activeGateway?.label ?? "Gateway")}
           </span>
           <ChevronDown className="h-3 w-3 shrink-0" style={{ color: "var(--text-muted)" }} />
         </button>
@@ -823,35 +837,157 @@ export const LeftSidebar: React.FC = () => {
 
         {gatewayOpen && (
           <div
-            className="absolute bottom-12 left-3 z-30 w-60 rounded-xl p-1.5"
+            className="absolute bottom-12 left-3 z-30 w-68 rounded-xl p-2"
             style={{
               backgroundColor: "var(--bg-elevated)",
               border: "1px solid var(--border-strong)",
               boxShadow: "var(--shadow-popover)"
             }}
           >
-            <div
-              className="px-2 py-1 text-[11px] font-medium uppercase"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Switch Gateway
-            </div>
-            {(settings?.gateways ?? []).map((gw) => (
-              <button
-                key={gw.id}
-                type="button"
-                onClick={() => {
-                  setGatewayOpen(false);
-                  if (gw.url) void setServerUrl(gw.url);
-                }}
-                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[var(--bg-hover)]"
-              >
-                <span style={{ color: "var(--text-primary)" }}>{gw.label}</span>
-                <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  {gw.type}
-                </span>
-              </button>
-            ))}
+            {currentUser ? (
+              <div className="space-y-2 text-xs">
+                <div className="px-2 py-1" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                  <div className="truncate font-semibold" style={{ color: "var(--text-primary)" }}>
+                    {currentUser.displayName}
+                  </div>
+                  <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    {currentUser.email} · {activeOrg?.name}
+                  </div>
+                </div>
+
+                <div>
+                  <div
+                    className="px-2 py-0.5 text-[10px] font-medium uppercase"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    Workspaces
+                  </div>
+                  <div className="slim-scroll max-h-36 space-y-0.5 overflow-y-auto">
+                    {workspaces.map((ws) => (
+                      <button
+                        key={ws.id}
+                        type="button"
+                        onClick={() => {
+                          setGatewayOpen(false);
+                          void selectWorkspace(ws.id);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
+                        style={{
+                          backgroundColor: ws.id === activeWorkspaceId ? "var(--bg-active)" : "transparent"
+                        }}
+                      >
+                        <span className="truncate" style={{ color: "var(--text-primary)" }}>
+                          {ws.name}
+                        </span>
+                        <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+                          {ws.sandboxStatus}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!newWorkspaceName.trim()) return;
+                      const name = newWorkspaceName.trim();
+                      setNewWorkspaceName("");
+                      setGatewayOpen(false);
+                      void createWorkspace(name);
+                    }}
+                    className="mt-1.5 flex gap-1 px-1"
+                  >
+                    <input
+                      type="text"
+                      placeholder="New workspace name..."
+                      value={newWorkspaceName}
+                      onChange={(e) => setNewWorkspaceName(e.target.value)}
+                      className="min-w-0 flex-1 rounded-lg px-2 py-1 text-[11px] outline-none"
+                      style={{
+                        backgroundColor: "var(--bg-composer)",
+                        border: "1px solid var(--border-subtle)"
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-lg px-2 py-1 text-[11px] font-medium text-white"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    >
+                      Add
+                    </button>
+                  </form>
+                </div>
+
+                {platformBridge?.localDaemonUrl && (
+                  <div className="pt-1" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                    <div
+                      className="px-2 py-0.5 text-[10px] font-medium uppercase"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      Execution Mode
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 px-1 pt-1">
+                      {(["cloud", "local-daemon"] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            setGatewayOpen(false);
+                            void switchExecutionMode(mode);
+                          }}
+                          className="rounded-lg px-2 py-1 text-[11px] font-medium"
+                          style={{
+                            backgroundColor:
+                              executionMode === mode ? "var(--accent-soft)" : "var(--bg-sidebar)",
+                            color: executionMode === mode ? "var(--accent)" : "var(--text-secondary)"
+                          }}
+                        >
+                          {mode === "cloud" ? "Cloud Sandbox" : "Local Daemon"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-1" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGatewayOpen(false);
+                      void logoutFromControlCenter();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-red-500 transition hover:bg-red-500/10"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div
+                  className="px-2 py-1 text-[11px] font-medium uppercase"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Switch Gateway
+                </div>
+                {(settings?.gateways ?? []).map((gw) => (
+                  <button
+                    key={gw.id}
+                    type="button"
+                    onClick={() => {
+                      setGatewayOpen(false);
+                      if (gw.url) void setServerUrl(gw.url);
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[var(--bg-hover)]"
+                  >
+                    <span style={{ color: "var(--text-primary)" }}>{gw.label}</span>
+                    <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {gw.type}
+                    </span>
+                  </button>
+                ))}
+              </>
+            )}
           </div>
         )}
       </div>

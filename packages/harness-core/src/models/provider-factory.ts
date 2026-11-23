@@ -15,6 +15,8 @@ export interface ModelFactoryOptions {
   envLookup?: (key: string) => string | undefined;
   mockModelFactory?: (config: ModelConfig) => BaseChatModel;
   fetchImpl?: typeof fetch;
+  /** 透传给上游模型 SDK（例如中控 LLM 网关需要的会话/调用来源上下文头）。 */
+  extraHeaders?: Record<string, string>;
 }
 
 export interface FetchProviderModelsInput {
@@ -61,6 +63,7 @@ export function createChatModel(
 ): BaseChatModel {
   const apiKey = resolveApiKey(config, options);
   const baseUrl = normalizeBaseUrl(config.baseUrl);
+  const extraHeaders = options.extraHeaders;
 
   switch (config.provider) {
     case "mock":
@@ -72,19 +75,27 @@ export function createChatModel(
       if (!apiKey) {
         throw new Error(`Missing API key for Anthropic model ${config.model}`);
       }
+      const clientOptions =
+        baseUrl || extraHeaders
+          ? {
+              ...(baseUrl ? { baseURL: baseUrl } : {}),
+              ...(extraHeaders ? { defaultHeaders: extraHeaders } : {})
+            }
+          : undefined;
+      const thinkingEnabled = config.reasoningEffort !== "low";
       return new ChatAnthropic({
         model: config.model,
         apiKey,
         maxTokens: config.maxOutputTokens,
-        temperature: config.temperature,
-        clientOptions: baseUrl ? { baseURL: baseUrl } : undefined,
-        thinking:
-          config.reasoningEffort === "low"
-            ? undefined
-            : {
-                type: "enabled",
-                budget_tokens: mapReasoningBudgetAnthropic(config.reasoningEffort)
-              }
+        // Anthropic 与 @langchain/anthropic 要求开启 extended thinking 时不得传入非 1 的 temperature
+        ...(thinkingEnabled ? {} : { temperature: config.temperature }),
+        clientOptions,
+        thinking: thinkingEnabled
+          ? {
+              type: "enabled",
+              budget_tokens: mapReasoningBudgetAnthropic(config.reasoningEffort)
+            }
+          : undefined
       }) as unknown as BaseChatModel;
     }
 
@@ -93,6 +104,13 @@ export function createChatModel(
         throw new Error(`Missing API key for OpenAI model ${config.model}`);
       }
       const isReasoningModel = /^(o1|o3|o4|gpt-5)/i.test(config.model);
+      const configuration =
+        baseUrl || extraHeaders
+          ? {
+              ...(baseUrl ? { baseURL: baseUrl } : {}),
+              ...(extraHeaders ? { defaultHeaders: extraHeaders } : {})
+            }
+          : undefined;
       return new ChatOpenAI({
         model: config.model,
         apiKey: apiKey || "EMPTY",
@@ -101,7 +119,7 @@ export function createChatModel(
         reasoning: isReasoningModel
           ? { effort: mapReasoningToOpenAI(config.reasoningEffort) }
           : undefined,
-        configuration: baseUrl ? { baseURL: baseUrl } : undefined
+        configuration
       }) as unknown as BaseChatModel;
     }
 
@@ -114,7 +132,8 @@ export function createChatModel(
         apiKey,
         maxOutputTokens: config.maxOutputTokens,
         temperature: config.temperature,
-        baseUrl
+        baseUrl,
+        ...(extraHeaders ? { customHeaders: extraHeaders } : {})
       }) as unknown as BaseChatModel;
     }
 
@@ -122,12 +141,19 @@ export function createChatModel(
       if (!apiKey) {
         throw new Error(`Missing API key for DeepSeek model ${config.model}`);
       }
+      const configuration =
+        baseUrl || extraHeaders
+          ? {
+              ...(baseUrl ? { baseURL: baseUrl } : {}),
+              ...(extraHeaders ? { defaultHeaders: extraHeaders } : {})
+            }
+          : undefined;
       return new ChatDeepSeek({
         model: config.model,
         apiKey,
         temperature: config.model.includes("reasoner") ? undefined : config.temperature,
         maxTokens: config.maxOutputTokens,
-        configuration: baseUrl ? { baseURL: baseUrl } : undefined
+        configuration
       }) as unknown as BaseChatModel;
     }
   }

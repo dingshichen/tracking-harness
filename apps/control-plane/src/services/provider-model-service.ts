@@ -1,0 +1,740 @@
+import { fetchProviderModels } from "@tracking-harness/harness-core";
+import type {
+  ControlModelSummary,
+  ControlModelUpsertInput,
+  ControlProviderSummary,
+  ControlProviderUpsertInput,
+  DiscoveredModel,
+  EffectiveCatalogResponse,
+  EffectiveModelCatalogItem,
+  LlmProviderId,
+  ModelVisibility,
+  OrgPolicyConfig,
+  ProviderCheckResult,
+  ProviderScope,
+  ReasoningEffort
+} from "@tracking-harness/protocol";
+import type { ControlPlaneDatabase } from "../db/client.js";
+import { decryptSecret, encryptSecret, maskApiKey } from "../db/crypto.js";
+import { HttpError, newId, toIso, toNullableIso, toNum } from "../errors.js";
+import type { AuditService } from "./audit-service.js";
+import type { OrgUserService } from "./org-user-service.js";
+
+interface ProviderRow extends Record<string, unknown> {
+  id: string;
+  org_id: string;
+  owner_user_id: string | null;
+  scope: ProviderScope;
+  name: string;
+  type: LlmProviderId;
+  base_url: string | null;
+  api_key_encrypted: string | null;
+  api_key_masked: string | null;
+  api_key_env: string | null;
+  key_version: number;
+  enabled: boolean;
+  remark: string | null;
+  last_checked_at: unknown;
+  last_check_status: "ok" | "error" | null;
+  last_check_latency_ms: number | null;
+  created_at: unknown;
+  updated_at: unknown;
+}
+
+interface ModelRow extends Record<string, unknown> {
+  id: string;
+  provider_id: string;
+  org_id: string;
+  owner_user_id: string | null;
+  scope: ProviderScope;
+  provider_type: LlmProviderId;
+  provider_name: string;
+  model_key: string;
+  label: string;
+  enabled: boolean;
+  reasoning_effort: ReasoningEffort;
+  context_window_tokens: number;
+  max_output_tokens: number;
+  temperature: number;
+  fallback_model_ids: unknown;
+  input_price_per_mtok: unknown;
+  output_price_per_mtok: unknown;
+  currency: string;
+  visibility: ModelVisibility;
+  created_at: unknown;
+  updated_at: unknown;
+}
+
+export interface ResolvedGatewayModel {
+  model: ControlModelSummary;
+  provider: ControlProviderSummary;
+  apiKey: string | undefined;
+}
+
+function mapProviderRow(row: ProviderRow): ControlProviderSummary {
+  return {
+    id: row.id,
+    orgId: row.org_id,
+    ownerUserId: row.owner_user_id,
+    scope: row.scope,
+    name: row.name,
+    type: row.type,
+    baseUrl: row.base_url,
+    apiKeyMasked: row.api_key_masked,
+    apiKeyEnv: row.api_key_env,
+    hasApiKey: Boolean(row.api_key_encrypted || row.api_key_env),
+    enabled: Boolean(row.enabled),
+    remark: row.remark,
+    lastCheckedAt: toNullableIso(row.last_checked_at),
+    lastCheckStatus: row.last_check_status,
+    lastCheckLatencyMs: row.last_check_latency_ms,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at)
+  };
+}
+
+function parseFallbackIds(val: unknown): string[] {
+  if (Array.isArray(val)) return val.map(String);
+  if (typeof val === "string") {
+    try {
+      const parsed = JSON.parse(val);
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function mapModelRow(row: ModelRow, grantedUserIds?: string[]): ControlModelSummary {
+  return {
+    id: row.id,
+    providerId: row.provider_id,
+    orgId: row.org_id,
+    ownerUserId: row.owner_user_id,
+    scope: row.scope,
+    providerType: row.provider_type,
+    providerName: row.provider_name,
+    modelKey: row.model_key,
+    label: row.label,
+    enabled: Boolean(row.enabled),
+    reasoningEffort: row.reasoning_effort,
+    contextWindowTokens: Number(row.context_window_tokens),
+    maxOutputTokens: Number(row.max_output_tokens),
+    temperature: Number(row.temperature),
+    fallbackModelIds: parseFallbackIds(row.fallback_model_ids),
+    inputPricePerMtok: toNum(row.input_price_per_mtok),
+    outputPricePerMtok: toNum(row.output_price_per_mtok),
+    currency: row.currency || "USD",
+    visibility: row.visibility,
+    grantedUserIds,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at)
+  };
+}
+
+/**
+ * 组织托管与个人 BYOK 供应商、加密密钥保管、上游模型发现与目录授权服务。
+ * @author ding.shichen
+ */
+export class ProviderModelService {
+  constructor(
+    private readonly db: ControlPlaneDatabase,
+    private readonly audit: AuditService,
+    private readonly orgUserService: OrgUserService,
+    private readonly options: {
+      encryptionKey?: string;
+      envLookup?: (key: string) => string | undefined;
+      fetchImpl?: typeof fetch;
+    } = {}
+  ) {}
+
+  private resolveEnv(key: string): string | undefined {
+    const fn = this.options.envLookup ?? ((k) => process.env[k]);
+    return fn(key);
+  }
+
+  private decryptProviderKey(row: ProviderRow): string | undefined {
+    if (row.api_key_encrypted) {
+      return decryptSecret(row.api_key_encrypted, this.options.encryptionKey);
+    }
+    if (row.api_key_env) {
+      return this.resolveEnv(row.api_key_env);
+    }
+    return undefined;
+  }
+
+  async listProviders(options: {
+    orgId: string;
+    scope: ProviderScope;
+    ownerUserId?: string;
+  }): Promise<ControlProviderSummary[]> {
+    const res =
+      options.scope === "org"
+        ? await this.db.query<ProviderRow>(
+            "SELECT * FROM cc_providers WHERE org_id = $1 AND scope = 'org' ORDER BY created_at DESC",
+            [options.orgId]
+          )
+        : await this.db.query<ProviderRow>(
+            "SELECT * FROM cc_providers WHERE org_id = $1 AND scope = 'personal' AND owner_user_id = $2 ORDER BY created_at DESC",
+            [options.orgId, options.ownerUserId!]
+          );
+    return res.rows.map(mapProviderRow);
+  }
+
+  async getProviderRowOrThrow(providerId: string): Promise<ProviderRow> {
+    const res = await this.db.query<ProviderRow>("SELECT * FROM cc_providers WHERE id = $1", [
+      providerId
+    ]);
+    const row = res.rows[0];
+    if (!row) {
+      throw new HttpError(404, "PROVIDER_NOT_FOUND", `Provider not found: ${providerId}`);
+    }
+    return row;
+  }
+
+  private assertProviderOwnership(
+    row: ProviderRow,
+    ctx: { orgId: string; scope: ProviderScope; ownerUserId?: string }
+  ): void {
+    if (row.org_id !== ctx.orgId || row.scope !== ctx.scope) {
+      throw new HttpError(403, "PROVIDER_ACCESS_DENIED", "Provider access denied.");
+    }
+    if (ctx.scope === "personal" && row.owner_user_id !== ctx.ownerUserId) {
+      throw new HttpError(403, "PROVIDER_ACCESS_DENIED", "You can only manage your own personal providers.");
+    }
+  }
+
+  async createProvider(
+    ctx: {
+      orgId: string;
+      scope: ProviderScope;
+      ownerUserId?: string;
+      actorUserId: string;
+      actorEmail: string;
+      sourceIp?: string;
+    },
+    input: ControlProviderUpsertInput
+  ): Promise<ControlProviderSummary> {
+    const id = newId("prov");
+    const rawKey = input.apiKey?.trim() || "";
+    const encryptedKey = rawKey ? encryptSecret(rawKey, this.options.encryptionKey) : null;
+    const masked = rawKey ? maskApiKey(rawKey) : null;
+    const baseUrl = input.baseUrl?.trim() || null;
+    const apiKeyEnv = ctx.scope === "org" ? input.apiKeyEnv?.trim() || null : null;
+
+    const res = await this.db.query<ProviderRow>(
+      `INSERT INTO cc_providers
+       (id, org_id, owner_user_id, scope, name, type, base_url, api_key_encrypted, api_key_masked, api_key_env, enabled, remark)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       RETURNING *`,
+      [
+        id,
+        ctx.orgId,
+        ctx.scope === "personal" ? ctx.ownerUserId! : null,
+        ctx.scope,
+        input.name.trim(),
+        input.type,
+        baseUrl,
+        encryptedKey,
+        masked,
+        apiKeyEnv,
+        input.enabled ?? true,
+        input.remark?.trim() || null
+      ]
+    );
+
+    await this.audit.record({
+      orgId: ctx.orgId,
+      actorUserId: ctx.actorUserId,
+      actorEmail: ctx.actorEmail,
+      action: ctx.scope === "org" ? "provider.org.create" : "provider.personal.create",
+      targetType: "provider",
+      targetId: id,
+      sourceIp: ctx.sourceIp,
+      result: "success",
+      detail: { name: input.name, type: input.type, scope: ctx.scope }
+    });
+
+    return mapProviderRow(res.rows[0]!);
+  }
+
+  async updateProvider(
+    ctx: {
+      orgId: string;
+      scope: ProviderScope;
+      ownerUserId?: string;
+      actorUserId: string;
+      actorEmail: string;
+      sourceIp?: string;
+    },
+    providerId: string,
+    patch: Partial<ControlProviderUpsertInput>
+  ): Promise<ControlProviderSummary> {
+    const existing = await this.getProviderRowOrThrow(providerId);
+    this.assertProviderOwnership(existing, ctx);
+
+    let apiKeyEncrypted = existing.api_key_encrypted;
+    let apiKeyMasked = existing.api_key_masked;
+    let keyVersion = existing.key_version;
+    if (patch.apiKey !== undefined && patch.apiKey.trim() !== "") {
+      apiKeyEncrypted = encryptSecret(patch.apiKey.trim(), this.options.encryptionKey);
+      apiKeyMasked = maskApiKey(patch.apiKey.trim());
+      keyVersion += 1;
+    }
+
+    const nextApiKeyEnv =
+      ctx.scope === "org"
+        ? patch.apiKeyEnv !== undefined
+          ? patch.apiKeyEnv.trim() || null
+          : existing.api_key_env
+        : null;
+
+    const res = await this.db.query<ProviderRow>(
+      `UPDATE cc_providers
+       SET name = $1,
+           type = $2,
+           base_url = $3,
+           api_key_encrypted = $4,
+           api_key_masked = $5,
+           api_key_env = $6,
+           key_version = $7,
+           enabled = $8,
+           remark = $9,
+           updated_at = NOW()
+       WHERE id = $10
+       RETURNING *`,
+      [
+        patch.name?.trim() || existing.name,
+        patch.type ?? existing.type,
+        patch.baseUrl !== undefined ? patch.baseUrl.trim() || null : existing.base_url,
+        apiKeyEncrypted,
+        apiKeyMasked,
+        nextApiKeyEnv,
+        keyVersion,
+        patch.enabled !== undefined ? patch.enabled : existing.enabled,
+        patch.remark !== undefined ? patch.remark.trim() || null : existing.remark,
+        providerId
+      ]
+    );
+
+    await this.audit.record({
+      orgId: ctx.orgId,
+      actorUserId: ctx.actorUserId,
+      actorEmail: ctx.actorEmail,
+      action: ctx.scope === "org" ? "provider.org.update" : "provider.personal.update",
+      targetType: "provider",
+      targetId: providerId,
+      sourceIp: ctx.sourceIp,
+      result: "success",
+      detail: {
+        rotatedKey: Boolean(patch.apiKey?.trim()),
+        enabled: patch.enabled
+      }
+    });
+
+    return mapProviderRow(res.rows[0]!);
+  }
+
+  async deleteProvider(
+    ctx: {
+      orgId: string;
+      scope: ProviderScope;
+      ownerUserId?: string;
+      actorUserId: string;
+      actorEmail: string;
+      sourceIp?: string;
+    },
+    providerId: string
+  ): Promise<boolean> {
+    const existing = await this.getProviderRowOrThrow(providerId);
+    this.assertProviderOwnership(existing, ctx);
+    await this.db.query("DELETE FROM cc_providers WHERE id = $1", [providerId]);
+    await this.audit.record({
+      orgId: ctx.orgId,
+      actorUserId: ctx.actorUserId,
+      actorEmail: ctx.actorEmail,
+      action: ctx.scope === "org" ? "provider.org.delete" : "provider.personal.delete",
+      targetType: "provider",
+      targetId: providerId,
+      sourceIp: ctx.sourceIp,
+      result: "success"
+    });
+    return true;
+  }
+
+  async fetchModelsForProvider(
+    ctx: { orgId: string; scope: ProviderScope; ownerUserId?: string },
+    input: {
+      providerId?: string;
+      type?: LlmProviderId;
+      baseUrl?: string;
+      apiKey?: string;
+      apiKeyEnv?: string;
+    }
+  ): Promise<DiscoveredModel[]> {
+    let existing: ProviderRow | undefined;
+    if (input.providerId) {
+      existing = await this.getProviderRowOrThrow(input.providerId);
+      this.assertProviderOwnership(existing, ctx);
+    }
+
+    const type = input.type ?? existing?.type;
+    if (!type) {
+      throw new HttpError(400, "PROVIDER_TYPE_REQUIRED", "Provider type is required.");
+    }
+
+    const apiKey =
+      input.apiKey?.trim() || (existing ? this.decryptProviderKey(existing) : undefined);
+    const baseUrl = input.baseUrl?.trim() || existing?.base_url || undefined;
+    const apiKeyEnv =
+      ctx.scope === "org" ? input.apiKeyEnv?.trim() || existing?.api_key_env || undefined : undefined;
+
+    return fetchProviderModels(
+      { type, baseUrl, apiKey, apiKeyEnv },
+      {
+        envLookup: (k) => this.resolveEnv(k),
+        fetchImpl: this.options.fetchImpl
+      }
+    );
+  }
+
+  async checkProviderConnectivity(
+    ctx: { orgId: string; scope: ProviderScope; ownerUserId?: string },
+    providerId: string
+  ): Promise<ProviderCheckResult> {
+    const existing = await this.getProviderRowOrThrow(providerId);
+    this.assertProviderOwnership(existing, ctx);
+
+    const startedAt = Date.now();
+    try {
+      const models = await this.fetchModelsForProvider(ctx, { providerId });
+      const latencyMs = Math.max(1, Date.now() - startedAt);
+      await this.db.query(
+        `UPDATE cc_providers
+         SET last_checked_at = NOW(), last_check_status = 'ok', last_check_latency_ms = $1
+         WHERE id = $2`,
+        [latencyMs, providerId]
+      );
+      return { ok: true, latencyMs, discoveredCount: models.length };
+    } catch (err) {
+      const latencyMs = Math.max(1, Date.now() - startedAt);
+      await this.db.query(
+        `UPDATE cc_providers
+         SET last_checked_at = NOW(), last_check_status = 'error', last_check_latency_ms = $1
+         WHERE id = $2`,
+        [latencyMs, providerId]
+      );
+      return {
+        ok: false,
+        latencyMs,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  async listModels(options: {
+    orgId: string;
+    scope: ProviderScope;
+    ownerUserId?: string;
+  }): Promise<ControlModelSummary[]> {
+    const res =
+      options.scope === "org"
+        ? await this.db.query<ModelRow>(
+            `SELECT m.*, p.type AS provider_type, p.name AS provider_name
+             FROM cc_models m
+             JOIN cc_providers p ON p.id = m.provider_id
+             WHERE m.org_id = $1 AND m.scope = 'org'
+             ORDER BY m.created_at DESC`,
+            [options.orgId]
+          )
+        : await this.db.query<ModelRow>(
+            `SELECT m.*, p.type AS provider_type, p.name AS provider_name
+             FROM cc_models m
+             JOIN cc_providers p ON p.id = m.provider_id
+             WHERE m.org_id = $1 AND m.scope = 'personal' AND m.owner_user_id = $2
+             ORDER BY m.created_at DESC`,
+            [options.orgId, options.ownerUserId!]
+          );
+
+    if (res.rows.length === 0) return [];
+    const modelIds = res.rows.map((r) => r.id);
+    const grantsRes = await this.db.query<{ model_id: string; user_id: string }>(
+      "SELECT model_id, user_id FROM cc_model_grants WHERE model_id = ANY($1::text[])",
+      [modelIds]
+    );
+    const grantsMap = new Map<string, string[]>();
+    for (const g of grantsRes.rows) {
+      const arr = grantsMap.get(g.model_id) ?? [];
+      arr.push(g.user_id);
+      grantsMap.set(g.model_id, arr);
+    }
+
+    return res.rows.map((r) => mapModelRow(r, grantsMap.get(r.id) ?? []));
+  }
+
+  async upsertModel(
+    ctx: {
+      orgId: string;
+      scope: ProviderScope;
+      ownerUserId?: string;
+      actorUserId: string;
+      actorEmail: string;
+      sourceIp?: string;
+    },
+    input: ControlModelUpsertInput
+  ): Promise<ControlModelSummary> {
+    const provider = await this.getProviderRowOrThrow(input.providerId);
+    this.assertProviderOwnership(provider, ctx);
+
+    const visibility: ModelVisibility =
+      ctx.scope === "personal" ? "personal_only" : (input.visibility ?? "org_all");
+    const id = input.id?.trim() || newId("mdl");
+
+    const savedId = await this.db.transaction(async (tx) => {
+      const existingByKey = await tx.query<{ id: string }>(
+        "SELECT id FROM cc_models WHERE provider_id = $1 AND model_key = $2",
+        [provider.id, input.modelKey.trim()]
+      );
+      const targetId = input.id?.trim() || existingByKey.rows[0]?.id || id;
+
+      await tx.query(
+        `INSERT INTO cc_models
+         (id, provider_id, org_id, owner_user_id, scope, model_key, label, enabled, reasoning_effort,
+          context_window_tokens, max_output_tokens, temperature, fallback_model_ids,
+          input_price_per_mtok, output_price_per_mtok, currency, visibility)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17)
+         ON CONFLICT (provider_id, model_key) DO UPDATE SET
+           label = EXCLUDED.label,
+           enabled = EXCLUDED.enabled,
+           reasoning_effort = EXCLUDED.reasoning_effort,
+           context_window_tokens = EXCLUDED.context_window_tokens,
+           max_output_tokens = EXCLUDED.max_output_tokens,
+           temperature = EXCLUDED.temperature,
+           fallback_model_ids = EXCLUDED.fallback_model_ids,
+           input_price_per_mtok = EXCLUDED.input_price_per_mtok,
+           output_price_per_mtok = EXCLUDED.output_price_per_mtok,
+           currency = EXCLUDED.currency,
+           visibility = EXCLUDED.visibility,
+           updated_at = NOW()`,
+        [
+          targetId,
+          provider.id,
+          ctx.orgId,
+          ctx.scope === "personal" ? ctx.ownerUserId! : null,
+          ctx.scope,
+          input.modelKey.trim(),
+          input.label.trim(),
+          input.enabled ?? true,
+          input.reasoningEffort ?? "xhigh",
+          input.contextWindowTokens ?? 1_000_000,
+          input.maxOutputTokens ?? 16_384,
+          input.temperature ?? 0.2,
+          JSON.stringify(input.fallbackModelIds ?? []),
+          ctx.scope === "org" ? (input.inputPricePerMtok ?? 0) : 0,
+          ctx.scope === "org" ? (input.outputPricePerMtok ?? 0) : 0,
+          input.currency || "USD",
+          visibility
+        ]
+      );
+
+      if (ctx.scope === "org" && input.grantedUserIds !== undefined) {
+        await tx.query("DELETE FROM cc_model_grants WHERE model_id = $1", [targetId]);
+        for (const uid of Array.from(new Set(input.grantedUserIds))) {
+          await tx.query(
+            `INSERT INTO cc_model_grants (id, model_id, org_id, user_id)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (model_id, user_id) DO NOTHING`,
+            [newId("mgrant"), targetId, ctx.orgId, uid]
+          );
+        }
+      }
+
+      await this.audit.record(
+        {
+          orgId: ctx.orgId,
+          actorUserId: ctx.actorUserId,
+          actorEmail: ctx.actorEmail,
+          action: ctx.scope === "org" ? "model.org.upsert" : "model.personal.upsert",
+          targetType: "model",
+          targetId,
+          sourceIp: ctx.sourceIp,
+          result: "success",
+          detail: { modelKey: input.modelKey, enabled: input.enabled, visibility }
+        },
+        tx
+      );
+
+      return targetId;
+    });
+
+    const all = await this.listModels({
+      orgId: ctx.orgId,
+      scope: ctx.scope,
+      ownerUserId: ctx.ownerUserId
+    });
+    const found = all.find((m) => m.id === savedId);
+    if (!found) throw new HttpError(404, "MODEL_NOT_FOUND", "Failed to load saved model.");
+    return found;
+  }
+
+  async deleteModel(
+    ctx: {
+      orgId: string;
+      scope: ProviderScope;
+      ownerUserId?: string;
+      actorUserId: string;
+      actorEmail: string;
+      sourceIp?: string;
+    },
+    modelId: string
+  ): Promise<boolean> {
+    const res = await this.db.query<{
+      id: string;
+      org_id: string;
+      scope: ProviderScope;
+      owner_user_id: string | null;
+    }>("SELECT id, org_id, scope, owner_user_id FROM cc_models WHERE id = $1", [modelId]);
+    const row = res.rows[0];
+    if (!row) return false;
+    if (row.org_id !== ctx.orgId || row.scope !== ctx.scope) {
+      throw new HttpError(403, "MODEL_ACCESS_DENIED", "Model access denied.");
+    }
+    if (ctx.scope === "personal" && row.owner_user_id !== ctx.ownerUserId) {
+      throw new HttpError(403, "MODEL_ACCESS_DENIED", "You can only delete your own personal models.");
+    }
+    await this.db.query("DELETE FROM cc_models WHERE id = $1", [modelId]);
+    await this.audit.record({
+      orgId: ctx.orgId,
+      actorUserId: ctx.actorUserId,
+      actorEmail: ctx.actorEmail,
+      action: ctx.scope === "org" ? "model.org.delete" : "model.personal.delete",
+      targetType: "model",
+      targetId: modelId,
+      sourceIp: ctx.sourceIp,
+      result: "success"
+    });
+    return true;
+  }
+
+  /**
+   * 合并「组织授权模型」与「用户本人启用的个人 BYOK 模型」，生成供工作台及沙箱使用的有效目录。
+   * @author ding.shichen
+   */
+  async getEffectiveCatalog(orgId: string, userId: string): Promise<EffectiveCatalogResponse> {
+    const [policy, orgModelsRes, personalModelsRes] = await Promise.all([
+      this.orgUserService.getOrgPolicy(orgId),
+      this.db.query<ModelRow>(
+        `SELECT m.*, p.type AS provider_type, p.name AS provider_name
+         FROM cc_models m
+         JOIN cc_providers p ON p.id = m.provider_id
+         WHERE m.org_id = $1
+           AND m.scope = 'org'
+           AND m.enabled = TRUE
+           AND p.enabled = TRUE
+           AND (
+             m.visibility = 'org_all'
+             OR (
+               m.visibility = 'selected_users'
+               AND EXISTS (
+                 SELECT 1 FROM cc_model_grants g
+                 WHERE g.model_id = m.id AND g.user_id = $2
+               )
+             )
+           )
+         ORDER BY m.created_at ASC`,
+        [orgId, userId]
+      ),
+      this.db.query<ModelRow>(
+        `SELECT m.*, p.type AS provider_type, p.name AS provider_name
+         FROM cc_models m
+         JOIN cc_providers p ON p.id = m.provider_id
+         WHERE m.org_id = $1
+           AND m.scope = 'personal'
+           AND m.owner_user_id = $2
+           AND m.enabled = TRUE
+           AND p.enabled = TRUE
+         ORDER BY m.created_at ASC`,
+        [orgId, userId]
+      )
+    ]);
+
+    const toEffectiveItem = (row: ModelRow): EffectiveModelCatalogItem => ({
+      id: row.id,
+      providerId: row.provider_id,
+      providerName: row.provider_name,
+      providerType: row.provider_type,
+      scope: row.scope,
+      modelKey: row.model_key,
+      label: row.label,
+      enabled: Boolean(row.enabled),
+      reasoningEffort: row.reasoning_effort,
+      contextWindowTokens: Number(row.context_window_tokens),
+      maxOutputTokens: Number(row.max_output_tokens),
+      temperature: Number(row.temperature),
+      fallbackModelIds: parseFallbackIds(row.fallback_model_ids)
+    });
+
+    const models = [
+      ...orgModelsRes.rows.map(toEffectiveItem),
+      ...personalModelsRes.rows.map(toEffectiveItem)
+    ];
+
+    return {
+      models,
+      policy: policy as OrgPolicyConfig,
+      defaultModelId: models[0]?.id
+    };
+  }
+
+  /**
+   * 仅供中控 LLM 网关内部使用：校验用户对指定模型的使用权限，并解密供应商上游 API Key。
+   * @author ding.shichen
+   */
+  async resolveGatewayModel(
+    orgId: string,
+    userId: string,
+    modelId: string
+  ): Promise<ResolvedGatewayModel> {
+    const modelRes = await this.db.query<ModelRow>(
+      `SELECT m.*, p.type AS provider_type, p.name AS provider_name
+       FROM cc_models m
+       JOIN cc_providers p ON p.id = m.provider_id
+       WHERE m.id = $1 AND m.org_id = $2`,
+      [modelId, orgId]
+    );
+    const mRow = modelRes.rows[0];
+    if (!mRow) {
+      throw new HttpError(404, "MODEL_NOT_FOUND", `Model not found in organization: ${modelId}`);
+    }
+    if (!mRow.enabled) {
+      throw new HttpError(403, "MODEL_DISABLED", `Model "${mRow.label}" is disabled.`);
+    }
+
+    const pRow = await this.getProviderRowOrThrow(mRow.provider_id);
+    if (!pRow.enabled) {
+      throw new HttpError(403, "PROVIDER_DISABLED", `Provider "${pRow.name}" is disabled.`);
+    }
+
+    if (mRow.scope === "personal") {
+      if (mRow.owner_user_id !== userId) {
+        throw new HttpError(403, "MODEL_ACCESS_DENIED", "Cannot use another user's personal BYOK model.");
+      }
+    } else if (mRow.visibility === "selected_users") {
+      const grantRes = await this.db.query<{ id: string }>(
+        "SELECT id FROM cc_model_grants WHERE model_id = $1 AND user_id = $2",
+        [modelId, userId]
+      );
+      if (!grantRes.rows[0]) {
+        throw new HttpError(403, "MODEL_ACCESS_DENIED", `Model "${mRow.label}" is not granted to this user.`);
+      }
+    }
+
+    const apiKey = this.decryptProviderKey(pRow);
+    return {
+      model: mapModelRow(mRow),
+      provider: mapProviderRow(pRow),
+      apiKey
+    };
+  }
+}

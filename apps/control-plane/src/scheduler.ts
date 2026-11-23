@@ -4,20 +4,97 @@ import {
   type JsonRpcResponse,
   type RoutineDefinition
 } from "@tracking-harness/protocol";
-import type { ISandboxLifecycleManager } from "./sandbox-manager.js";
+import type { ControlPlaneDatabase } from "./db/client.js";
+import { sha256Hex } from "./db/crypto.js";
+import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "./sandbox-manager.js";
+
+export interface StoredRoutineRecord {
+  id: string;
+  orgId: string;
+  workspaceId: string;
+  ownerUserId: string;
+  webhookEnabled: boolean;
+  webhookSecretHash: string | null;
+}
+
+export interface RoutineSchedulerDeps {
+  db?: ControlPlaneDatabase;
+  ensureSandbox?: (workspaceId: string, userId?: string) => Promise<SandboxEndpointInfo>;
+  buildRuntimeContextHeader?: (
+    orgId: string,
+    userId: string,
+    workspaceId: string
+  ) => Promise<string>;
+}
 
 export class RoutineScheduler {
   private readonly jobs = new Map<string, Cron>();
   private readonly routinesById = new Map<string, RoutineDefinition>();
+  private readonly metaById = new Map<string, { orgId: string; ownerUserId: string; webhookSecretHash: string | null }>();
   private readonly registrationErrors = new Map<string, string>();
+  private readonly deps: RoutineSchedulerDeps;
 
-  constructor(private readonly sandboxManager: ISandboxLifecycleManager) {}
+  constructor(
+    private readonly sandboxManager: ISandboxLifecycleManager,
+    deps: RoutineSchedulerDeps = {}
+  ) {
+    this.deps = deps;
+  }
 
-  async syncWorkspaceRoutines(userId: string, workspaceId: string): Promise<void> {
-    const endpoint = await this.sandboxManager.ensureSandbox(userId, workspaceId);
+  async bootstrapFromDb(): Promise<void> {
+    if (!this.deps.db) return;
+    const res = await this.deps.db.query<{
+      id: string;
+      org_id: string;
+      workspace_id: string;
+      owner_user_id: string;
+      name: string;
+      prompt: string;
+      schedule_cron: string | null;
+      webhook_enabled: boolean;
+      webhook_secret_hash: string | null;
+      enabled: boolean;
+      last_status: "idle" | "running" | "success" | "error";
+    }>("SELECT * FROM cc_routines WHERE enabled = TRUE");
+
+    for (const row of res.rows) {
+      this.metaById.set(row.id, {
+        orgId: row.org_id,
+        ownerUserId: row.owner_user_id,
+        webhookSecretHash: row.webhook_secret_hash
+      });
+      this.registerRoutine(row.owner_user_id, {
+        id: row.id,
+        name: row.name,
+        prompt: row.prompt,
+        scheduleCron: row.schedule_cron ?? undefined,
+        webhookEnabled: row.webhook_enabled,
+        enabled: row.enabled,
+        workspaceId: row.workspace_id,
+        lastStatus: row.last_status
+      });
+    }
+  }
+
+  async syncWorkspaceRoutines(
+    orgOrUserId: string,
+    workspaceId: string,
+    ownerUserId?: string
+  ): Promise<void> {
+    const resolvedUserId = ownerUserId ?? orgOrUserId;
+    const resolvedOrgId = ownerUserId ? orgOrUserId : "";
+    const endpoint = this.deps.ensureSandbox
+      ? await this.deps.ensureSandbox(workspaceId, resolvedUserId)
+      : await this.sandboxManager.ensureSandbox(resolvedUserId, workspaceId);
+
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (endpoint.internalToken) {
+      headers["x-harness-internal-token"] = endpoint.internalToken;
+    }
+
     const res = await fetch(`${endpoint.serverUrl}/rpc`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: `sync_${Date.now()}`,
@@ -34,7 +111,6 @@ export class RoutineScheduler {
     }
     const list = (json.result as RoutineDefinition[] | undefined) ?? [];
 
-    // 清除该工作区的旧任务
     for (const [id, routine] of this.routinesById.entries()) {
       if (routine.workspaceId === workspaceId) {
         this.jobs.get(id)?.stop();
@@ -45,8 +121,65 @@ export class RoutineScheduler {
     }
 
     for (const r of list) {
-      this.registerRoutine(userId, r);
+      const normalized = { ...r, workspaceId };
+      if (resolvedOrgId) {
+        const existingMeta = this.metaById.get(r.id);
+        this.metaById.set(r.id, {
+          orgId: resolvedOrgId,
+          ownerUserId: resolvedUserId,
+          webhookSecretHash: r.webhookSecret
+            ? sha256Hex(r.webhookSecret)
+            : (existingMeta?.webhookSecretHash ?? null)
+        });
+      }
+      this.registerRoutine(resolvedUserId, normalized);
     }
+  }
+
+  async findRoutineRecord(routineId: string): Promise<StoredRoutineRecord | null> {
+    if (this.deps.db) {
+      const res = await this.deps.db.query<{
+        id: string;
+        org_id: string;
+        workspace_id: string;
+        owner_user_id: string;
+        webhook_enabled: boolean;
+        webhook_secret_hash: string | null;
+      }>(
+        "SELECT id, org_id, workspace_id, owner_user_id, webhook_enabled, webhook_secret_hash FROM cc_routines WHERE id = $1",
+        [routineId]
+      );
+      const row = res.rows[0];
+      if (row) {
+        this.metaById.set(row.id, {
+          orgId: row.org_id,
+          ownerUserId: row.owner_user_id,
+          webhookSecretHash: row.webhook_secret_hash
+        });
+        return {
+          id: row.id,
+          orgId: row.org_id,
+          workspaceId: row.workspace_id,
+          ownerUserId: row.owner_user_id,
+          webhookEnabled: Boolean(row.webhook_enabled),
+          webhookSecretHash: row.webhook_secret_hash
+        };
+      }
+    }
+
+    const mem = this.routinesById.get(routineId);
+    if (!mem) return null;
+    const meta = this.metaById.get(routineId);
+    return {
+      id: mem.id,
+      orgId: meta?.orgId ?? "",
+      workspaceId: mem.workspaceId,
+      ownerUserId: meta?.ownerUserId ?? "default",
+      webhookEnabled: mem.webhookEnabled,
+      webhookSecretHash: mem.webhookSecret
+        ? sha256Hex(mem.webhookSecret)
+        : (meta?.webhookSecretHash ?? null)
+    };
   }
 
   /**
@@ -126,15 +259,33 @@ export class RoutineScheduler {
   async triggerRoutine(
     routineId: string,
     trigger: "cron" | "webhook" | "manual",
-    userId = "default"
+    userIdOverride?: string
   ): Promise<{ sessionId: string; runId: string }> {
     const known = this.routinesById.get(routineId);
-    const workspaceId = known?.workspaceId ?? "default";
-    const endpoint = await this.sandboxManager.ensureSandbox(userId, workspaceId);
+    const dbRec = await this.findRoutineRecord(routineId);
+    const workspaceId = dbRec?.workspaceId ?? known?.workspaceId ?? "default";
+    const ownerUserId = userIdOverride ?? dbRec?.ownerUserId ?? "default";
+    const orgId = dbRec?.orgId ?? this.metaById.get(routineId)?.orgId ?? "";
+
+    const endpoint = this.deps.ensureSandbox
+      ? await this.deps.ensureSandbox(workspaceId, ownerUserId)
+      : await this.sandboxManager.ensureSandbox(ownerUserId, workspaceId);
+
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (endpoint.internalToken) {
+      headers["x-harness-internal-token"] = endpoint.internalToken;
+    }
+    if (orgId && this.deps.buildRuntimeContextHeader) {
+      headers["x-harness-runtime-context"] = await this.deps.buildRuntimeContextHeader(
+        orgId,
+        ownerUserId,
+        workspaceId
+      );
+    }
 
     const res = await fetch(`${endpoint.serverUrl}/rpc`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: `trig_${Date.now()}`,
@@ -146,6 +297,16 @@ export class RoutineScheduler {
     if (json.error) {
       throw new Error(json.error.message);
     }
+
+    if (this.deps.db) {
+      await this.deps.db
+        .query(
+          "UPDATE cc_routines SET last_run_at = NOW(), last_status = 'running', updated_at = NOW() WHERE id = $1",
+          [routineId]
+        )
+        .catch(() => {});
+    }
+
     return json.result as { sessionId: string; runId: string };
   }
 

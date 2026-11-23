@@ -9,6 +9,8 @@ electron_1.contextBridge.exposeInMainWorld("electronAPI", {
     pickFolder: () => electron_1.ipcRenderer.invoke("dialog:pickFolder"),
     pickFiles: () => electron_1.ipcRenderer.invoke("dialog:pickFiles"),
     getDaemonUrl: () => electron_1.ipcRenderer.invoke("daemon:url"),
-    openExternalUrl: (url) => electron_1.ipcRenderer.invoke("shell:openExternal", url)
+    openExternalUrl: (url) => electron_1.ipcRenderer.invoke("shell:openExternal", url),
+    loadAuthSession: () => electron_1.ipcRenderer.invoke("auth:loadSession"),
+    saveAuthSession: (session) => electron_1.ipcRenderer.invoke("auth:saveSession", session)
 });
 //# sourceMappingURL=preload.cjs.map

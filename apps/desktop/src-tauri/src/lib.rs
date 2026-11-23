@@ -25,6 +25,60 @@ fn read_file_base64(path: String) -> Result<String, String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedAuthSession {
+    control_center_url: String,
+    refresh_token: String,
+}
+
+fn auth_session_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    Ok(dir.join("control-center-session.json"))
+}
+
+#[tauri::command]
+fn load_auth_session(app: tauri::AppHandle) -> Result<Option<PersistedAuthSession>, String> {
+    let path = auth_session_path(&app)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("Failed to read session: {e}"))?;
+    match serde_json::from_str::<PersistedAuthSession>(&raw) {
+        Ok(session) => Ok(Some(session)),
+        Err(_) => Ok(None),
+    }
+}
+
+#[tauri::command]
+fn save_auth_session(
+    app: tauri::AppHandle,
+    session: Option<PersistedAuthSession>,
+) -> Result<(), String> {
+    let path = auth_session_path(&app)?;
+    match session {
+        None => {
+            if path.exists() {
+                std::fs::remove_file(&path).map_err(|e| format!("Failed to clear session: {e}"))?;
+            }
+            Ok(())
+        }
+        Some(data) => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create app data dir: {e}"))?;
+            }
+            let raw = serde_json::to_string(&data)
+                .map_err(|e| format!("Failed to serialize session: {e}"))?;
+            std::fs::write(&path, raw).map_err(|e| format!("Failed to write session: {e}"))?;
+            Ok(())
+        }
+    }
+}
+
 fn spawn_local_daemon_if_needed() -> Option<Child> {
     let port = daemon_port();
     if TcpStream::connect(("127.0.0.1", port)).is_ok() {
@@ -53,7 +107,12 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(DaemonState(Mutex::new(child)))
-        .invoke_handler(tauri::generate_handler![get_daemon_url, read_file_base64])
+        .invoke_handler(tauri::generate_handler![
+            get_daemon_url,
+            read_file_base64,
+            load_auth_session,
+            save_auth_session
+        ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 let state = window.app_handle().state::<DaemonState>();

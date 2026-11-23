@@ -8,7 +8,7 @@ import {
 import type { IKeyValueStore } from "@tracking-harness/protocol";
 
 /**
- * 将平台无关的 IKeyValueStore（driver-local 中使用 SQLite，driver-sandbox 中使用 Postgres）
+ * 将平台无关的 IKeyValueStore（driver-local 与 driver-sandbox 中均使用 SQLite）
  * 适配为 LangGraph BaseStore，供 Deep Agents 的 StoreBackend 和 MemoryMiddleware 使用。
  */
 export class DriverLangGraphStore extends BaseStore {

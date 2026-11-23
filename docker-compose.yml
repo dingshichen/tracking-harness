@@ -4,25 +4,13 @@ services:
     environment:
       POSTGRES_USER: harness
       POSTGRES_PASSWORD: harness
-      POSTGRES_DB: tracking_harness
+      POSTGRES_DB: tracking_harness_cc
     ports:
       - "5432:5432"
     volumes:
       - th_pg_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U harness -d tracking_harness"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-    volumes:
-      - th_redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "pg_isready -U harness -d tracking_harness_cc"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -34,29 +22,23 @@ services:
     image: tracking-harness/sandbox:latest
     environment:
       SANDBOX_ID: sandbox-default
-      POSTGRES_URL: postgresql://harness:harness@postgres:5432/tracking_harness
-      REDIS_URL: redis://redis:6379
+      SANDBOX_WORKSPACE_DIR: /workspace
+      SANDBOX_DATA_DIR: /data
+      SANDBOX_DB_PATH: /data/harness.db
       SANDBOX_VNC_WS_URL: ws://127.0.0.1:6080
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-}
-    ports:
-      - "14310:14310"
-      - "6080:6080"
+      HARNESS_INTERNAL_TOKEN: ${HARNESS_INTERNAL_TOKEN:-}
+    networks:
+      - th_sandbox_internal
     volumes:
       - th_sandbox_ws:/workspace
       - th_sandbox_data:/data
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+
+networks:
+  th_sandbox_internal:
+    driver: bridge
+    internal: true
 
 volumes:
   th_pg_data:
-  th_redis_data:
   th_sandbox_ws:
   th_sandbox_data:

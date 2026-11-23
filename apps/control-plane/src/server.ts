@@ -1,271 +1,239 @@
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
-import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
-import WebSocket from "ws";
+import Fastify, { type FastifyInstance } from "fastify";
+import type { ManagedRuntimeContext } from "@tracking-harness/protocol";
+import { AuthService } from "./auth/auth-service.js";
+import {
+  createConfiguredControlPlaneDatabase,
+  runControlPlaneMigrations,
+  type ControlPlaneDatabase
+} from "./db/client.js";
+import { HttpError } from "./errors.js";
+import { registerLlmProxyRoutes } from "./llm-gateway/llm-proxy.js";
+import { registerAdminRoutes } from "./routes/admin-routes.js";
+import { registerAuthRoutes } from "./routes/auth-routes.js";
+import {
+  createConnectionRegistry,
+  registerGatewayProxyRoutes
+} from "./routes/gateway-proxy-routes.js";
+import { registerMeRoutes } from "./routes/me-routes.js";
 import {
   DockerSandboxLifecycleManager,
   LocalProcessSandboxLifecycleManager,
   type ISandboxLifecycleManager
 } from "./sandbox-manager.js";
 import { RoutineScheduler } from "./scheduler.js";
+import { AuditService } from "./services/audit-service.js";
+import { OrgUserService } from "./services/org-user-service.js";
+import { ProviderModelService } from "./services/provider-model-service.js";
+import { QuotaUsageService } from "./services/quota-usage-service.js";
+import { RuntimeDataService } from "./services/runtime-data-service.js";
+import { WorkspaceService } from "./services/workspace-service.js";
 
 export interface ControlPlaneOptions {
+  db?: ControlPlaneDatabase;
+  postgresUrl?: string;
+  pgliteDir?: string;
   sandboxManager?: ISandboxLifecycleManager;
+  jwtSecret?: string;
+  encryptionKey?: string;
+  envLookup?: (key: string) => string | undefined;
+  fetchImpl?: typeof fetch;
 }
 
 export interface ControlPlaneInstance {
   app: FastifyInstance;
+  db: ControlPlaneDatabase;
   sandboxManager: ISandboxLifecycleManager;
   scheduler: RoutineScheduler;
+  authService: AuthService;
+  orgUserService: OrgUserService;
+  workspaceService: WorkspaceService;
+  providerModelService: ProviderModelService;
+  quotaUsageService: QuotaUsageService;
+  auditService: AuditService;
+  runtimeDataService: RuntimeDataService;
   listen: (port?: number, host?: string) => Promise<string>;
   close: () => Promise<void>;
 }
 
-function resolveUserAndWorkspace(req: FastifyRequest): {
-  userId: string;
-  workspaceId: string;
-} {
-  const query = (req.query ?? {}) as Record<string, string | undefined>;
-  const userId = String(req.headers["x-user-id"] ?? query.userId ?? "forev");
-  const workspaceId = String(req.headers["x-workspace-id"] ?? query.workspaceId ?? "default");
-  return { userId, workspaceId };
-}
-
+/**
+ * 构建并启动统一中控 + 多协议模型网关 + 沙箱编排执行网关服务。
+ * @author ding.shichen
+ */
 export async function createControlPlaneServer(
   options: ControlPlaneOptions = {}
 ): Promise<ControlPlaneInstance> {
+  const ownsDb = !options.db;
+  const db =
+    options.db ??
+    (await createConfiguredControlPlaneDatabase({
+      postgresUrl: options.postgresUrl,
+      pgliteDir: options.pgliteDir
+    }));
+  if (options.db) {
+    await runControlPlaneMigrations(db);
+  }
+
   const sandboxManager =
     options.sandboxManager ??
     (process.env.SANDBOX_RUNTIME === "docker"
       ? new DockerSandboxLifecycleManager()
       : new LocalProcessSandboxLifecycleManager());
 
-  const scheduler = new RoutineScheduler(sandboxManager);
-  const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 });
+  const auditService = new AuditService(db);
+  const connections = createConnectionRegistry();
 
+  const authService = new AuthService(db, auditService, {
+    jwtSecret: options.jwtSecret
+  });
+  const orgUserService = new OrgUserService(db, auditService, authService);
+  const workspaceService = new WorkspaceService(
+    db,
+    sandboxManager,
+    auditService,
+    options.encryptionKey
+  );
+  const providerModelService = new ProviderModelService(db, auditService, orgUserService, {
+    encryptionKey: options.encryptionKey,
+    envLookup: options.envLookup,
+    fetchImpl: options.fetchImpl
+  });
+  const quotaUsageService = new QuotaUsageService(db, auditService);
+  const runtimeDataService = new RuntimeDataService(db, workspaceService, auditService);
+
+  let listeningAddress = "http://127.0.0.1:14400";
+  const resolveLlmGatewayUrl = (reqHost?: string, proto = "http"): string => {
+    const internalOverride = process.env.CONTROL_PLANE_INTERNAL_URL?.trim();
+    if (internalOverride) {
+      return `${internalOverride.replace(/\/+$/, "")}/llm`;
+    }
+    if (reqHost) {
+      const normalizedProto = proto === "https" ? "https" : "http";
+      return `${normalizedProto}://${reqHost}/llm`;
+    }
+    return `${listeningAddress.replace(/\/+$/, "")}/llm`;
+  };
+
+  const scheduler = new RoutineScheduler(sandboxManager, {
+    db,
+    ensureSandbox: (workspaceId) => workspaceService.ensureWorkspaceSandboxRunning(workspaceId),
+    buildRuntimeContextHeader: async (orgId, userId, workspaceId) => {
+      const [catalog, llmToken] = await Promise.all([
+        providerModelService.getEffectiveCatalog(orgId, userId),
+        authService.issueLlmExecutionToken({ orgId, userId, workspaceId })
+      ]);
+      const ctx: ManagedRuntimeContext = {
+        managed: true,
+        llmGatewayBaseUrl: resolveLlmGatewayUrl(),
+        llmToken,
+        models: catalog.models,
+        defaultModelId: catalog.defaultModelId,
+        policy: catalog.policy
+      };
+      return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
+    }
+  });
+
+  // 停用用户或吊销会话时，即时断开 WS / PTY / SSE / VNC 长连接并停止该用户沙箱
+  authService.setSessionRevokedHandler(async (userId) => {
+    connections.disconnectUser(userId);
+  });
+  orgUserService.setUserDisabledHandler(async (userId) => {
+    connections.disconnectUser(userId);
+    await workspaceService.stopAllUserSandboxes(userId);
+  });
+
+  await authService.ensureBootstrapFromEnv();
+  await scheduler.bootstrapFromDb();
+
+  const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 });
   await app.register(cors, { origin: true });
   await app.register(websocket);
 
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof HttpError) {
+      return reply.status(err.statusCode).send({
+        error: err.message,
+        code: err.code,
+        ...(err.details !== undefined ? { details: err.details } : {})
+      });
+    }
+    const statusCode =
+      typeof (err as { statusCode?: unknown }).statusCode === "number"
+        ? (err as { statusCode: number }).statusCode
+        : 500;
+    const message = err instanceof Error ? err.message : String(err);
+    return reply.status(statusCode).send({
+      error: message,
+      code: statusCode >= 500 ? "INTERNAL_ERROR" : "BAD_REQUEST"
+    });
+  });
+
   app.get("/health", async () => ({
     ok: true,
-    service: "tracking-harness-control-plane",
-    sandboxes: await sandboxManager.listSandboxes()
+    service: "tracking-harness-control-plane"
   }));
 
-  app.get("/api/sandboxes", async () => sandboxManager.listSandboxes());
-
-  app.post("/api/sandboxes/:workspaceId/wake", async (req) => {
-    const { workspaceId } = req.params as { workspaceId: string };
-    const { userId } = resolveUserAndWorkspace(req);
-    return sandboxManager.ensureSandbox(userId, workspaceId);
+  registerAuthRoutes(app, { authService, workspaceService });
+  registerMeRoutes(app, {
+    authService,
+    workspaceService,
+    providerModelService,
+    quotaUsageService,
+    resolveLlmGatewayUrl
   });
-
-  app.post("/api/sandboxes/:workspaceId/stop", async (req) => {
-    const { workspaceId } = req.params as { workspaceId: string };
-    return { stopped: await sandboxManager.stopSandbox(workspaceId) };
+  registerAdminRoutes(app, {
+    authService,
+    orgUserService,
+    workspaceService,
+    providerModelService,
+    quotaUsageService,
+    runtimeDataService,
+    auditService
   });
-
-  // 用于触发后台 Routines 的 Webhook 端点
-  app.post("/webhooks/:routineId", async (req, reply) => {
-    const { routineId } = req.params as { routineId: string };
-    const { userId, workspaceId } = resolveUserAndWorkspace(req);
-    try {
-      await scheduler.syncWorkspaceRoutines(userId, workspaceId);
-    } catch (err) {
-      console.error("[control-plane] Failed to sync workspace routines before webhook:", err);
-    }
-    try {
-      const triggered = await scheduler.triggerRoutine(routineId, "webhook", userId);
-      return { ok: true, ...triggered };
-    } catch (err) {
-      return reply.status(404).send({
-        ok: false,
-        error: err instanceof Error ? err.message : String(err)
-      });
-    }
+  registerLlmProxyRoutes(app, {
+    authService,
+    providerModelService,
+    quotaUsageService,
+    fetchImpl: options.fetchImpl
   });
-
-  // 将 JSON-RPC 请求代理到用户的持久化沙箱
-  app.post("/rpc", async (req, reply) => {
-    const { userId, workspaceId } = resolveUserAndWorkspace(req);
-    const endpoint = await sandboxManager.ensureSandbox(userId, workspaceId);
-    const body = req.body as { method?: string } | undefined;
-
-    const upstream = await fetch(`${endpoint.serverUrl}/rpc`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(req.body)
-    });
-    const text = await upstream.text();
-
-    if (
-      body?.method === "routine.upsert" ||
-      body?.method === "routine.delete"
-    ) {
-      void scheduler.syncWorkspaceRoutines(userId, workspaceId).catch((err) => {
-        console.error("[control-plane] Failed to sync workspace routines after RPC:", err);
-      });
-    }
-
-    // 将原始沙箱 VNC URL 改写为经过 control-plane 认证的代理路径
-    const rewritten = rewriteVncUrls(text, req, workspaceId);
-    return reply.status(upstream.status).type("application/json").send(rewritten);
-  });
-
-  app.post("/upload", async (req, reply) => {
-    const { userId, workspaceId } = resolveUserAndWorkspace(req);
-    const endpoint = await sandboxManager.ensureSandbox(userId, workspaceId);
-    const upstream = await fetch(`${endpoint.serverUrl}/upload`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(req.body)
-    });
-    return reply.status(upstream.status).send(await upstream.json());
-  });
-
-  // 代理 SSE 流，并支持通过 Last-Event-ID / afterSeq 回放离线事件
-  app.get("/events/:sessionId", async (req, reply) => {
-    const { sessionId } = req.params as { sessionId: string };
-    const { userId, workspaceId } = resolveUserAndWorkspace(req);
-    const endpoint = await sandboxManager.ensureSandbox(userId, workspaceId);
-    const query = req.query as { afterSeq?: string };
-    const afterSeq = query.afterSeq ?? String(req.headers["last-event-id"] ?? "0");
-
-    const controller = new AbortController();
-    req.raw.on("close", () => controller.abort());
-
-    const upstream = await fetch(
-      `${endpoint.serverUrl}/events/${sessionId}?afterSeq=${encodeURIComponent(afterSeq)}`,
-      { signal: controller.signal }
-    );
-
-    reply.raw.writeHead(200, {
-      "Content-Type": "text/event-stream",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-      "Access-Control-Allow-Origin": "*"
-    });
-
-    const reader = upstream.body?.getReader();
-    if (!reader) return reply;
-    const decoder = new TextDecoder();
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        const text = decoder.decode(value, { stream: true });
-        reply.raw.write(rewriteVncUrls(text, req, workspaceId));
-      }
-    } catch {
-      // 流已关闭
-    }
-    return reply;
-  });
-
-  // WebSocket 多路复用 RPC 与事件流代理
-  app.get("/ws", { websocket: true }, async (clientSocket, req) => {
-    const { userId, workspaceId } = resolveUserAndWorkspace(req);
-    const endpoint = await sandboxManager.ensureSandbox(userId, workspaceId);
-    const upstreamWs = new WebSocket(`${endpoint.serverUrl.replace(/^http/, "ws")}/ws`);
-    const pendingMsgs: string[] = [];
-
-    upstreamWs.on("open", () => {
-      while (pendingMsgs.length > 0) {
-        upstreamWs.send(pendingMsgs.shift()!);
-      }
-    });
-
-    upstreamWs.on("message", (buf) => {
-      if (clientSocket.readyState === 1) {
-        clientSocket.send(rewriteVncUrls(buf.toString(), req, workspaceId));
-      }
-    });
-
-    clientSocket.on("message", (buf) => {
-      const msg = buf.toString();
-      if (upstreamWs.readyState === WebSocket.OPEN) {
-        upstreamWs.send(msg);
-      } else {
-        pendingMsgs.push(msg);
-      }
-    });
-
-    const cleanup = () => {
-      if (upstreamWs.readyState === WebSocket.OPEN || upstreamWs.readyState === WebSocket.CONNECTING) {
-        upstreamWs.close();
-      }
-      if (clientSocket.readyState === 1) clientSocket.close();
-    };
-    clientSocket.on("close", cleanup);
-    upstreamWs.on("close", cleanup);
-    upstreamWs.on("error", cleanup);
-  });
-
-  // WebSocket Terminal PTY 代理
-  app.get("/ws/terminal/:sessionId", { websocket: true }, async (clientSocket, req) => {
-    const { sessionId } = req.params as { sessionId: string };
-    const { userId, workspaceId } = resolveUserAndWorkspace(req);
-    const endpoint = await sandboxManager.ensureSandbox(userId, workspaceId);
-    const upstreamWs = new WebSocket(
-      `${endpoint.serverUrl.replace(/^http/, "ws")}/ws/terminal/${sessionId}`
-    );
-
-    upstreamWs.on("message", (d) => {
-      if (clientSocket.readyState === 1) clientSocket.send(d.toString());
-    });
-    clientSocket.on("message", (d) => {
-      if (upstreamWs.readyState === WebSocket.OPEN) upstreamWs.send(d.toString());
-    });
-    clientSocket.on("close", () => upstreamWs.close());
-    upstreamWs.on("close", () => clientSocket.close());
-  });
-
-  // WebSocket noVNC 远程接管代理
-  app.get("/vnc/:workspaceId", { websocket: true }, async (clientSocket, req) => {
-    const { workspaceId } = req.params as { workspaceId: string };
-    const { userId } = resolveUserAndWorkspace(req);
-    const endpoint = await sandboxManager.ensureSandbox(userId, workspaceId);
-    const upstreamVnc = new WebSocket(endpoint.vncWsUrl);
-
-    upstreamVnc.on("message", (data, isBinary) => {
-      if (clientSocket.readyState === 1) {
-        clientSocket.send(data, { binary: isBinary });
-      }
-    });
-    clientSocket.on("message", (data, isBinary) => {
-      if (upstreamVnc.readyState === WebSocket.OPEN) {
-        upstreamVnc.send(data, { binary: isBinary });
-      }
-    });
-    clientSocket.on("close", () => upstreamVnc.close());
-    upstreamVnc.on("close", () => clientSocket.close());
-    upstreamVnc.on("error", () => clientSocket.close());
+  registerGatewayProxyRoutes(app, {
+    authService,
+    workspaceService,
+    providerModelService,
+    runtimeDataService,
+    auditService,
+    scheduler,
+    connections,
+    resolveLlmGatewayUrl
   });
 
   return {
     app,
+    db,
     sandboxManager,
     scheduler,
+    authService,
+    orgUserService,
+    workspaceService,
+    providerModelService,
+    quotaUsageService,
+    auditService,
+    runtimeDataService,
     listen: async (port = 14400, host = "0.0.0.0") => {
-      return app.listen({ port, host });
+      const addr = await app.listen({ port, host });
+      listeningAddress = addr.replace("0.0.0.0", "127.0.0.1");
+      return addr;
     },
     close: async () => {
       scheduler.stopAll();
+      connections.closeAll();
       await app.close();
       await sandboxManager.close();
+      if (ownsDb) {
+        await db.close();
+      }
     }
   };
-}
-
-function rewriteVncUrls(
-  payload: string,
-  req: FastifyRequest,
-  workspaceId: string
-): string {
-  const host = req.headers.host ?? "127.0.0.1:14400";
-  const proto = req.headers["x-forwarded-proto"] === "https" ? "wss" : "ws";
-  const proxiedVnc = `${proto}://${host}/vnc/${encodeURIComponent(workspaceId)}`;
-  return payload
-    .replaceAll("ws://127.0.0.1:6080", proxiedVnc)
-    .replaceAll("ws://localhost:6080", proxiedVnc);
 }

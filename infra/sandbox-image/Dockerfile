@@ -41,6 +41,7 @@ ENV HARNESS_SERVER_HOST=0.0.0.0
 ENV HARNESS_SERVER_PORT=14310
 ENV SANDBOX_WORKSPACE_DIR=/workspace
 ENV SANDBOX_DATA_DIR=/data
+ENV SANDBOX_DB_PATH=/data/harness.db
 ENV SANDBOX_VNC_WS_URL=ws://127.0.0.1:6080
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

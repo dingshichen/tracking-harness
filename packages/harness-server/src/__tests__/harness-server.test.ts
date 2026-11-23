@@ -269,4 +269,84 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     const savedRoutines = routineList.result as Array<{ id: string }>;
     expect(savedRoutines.map((r) => r.id)).toEqual(["rtn-valid-1"]);
   });
+
+  it("enforces X-Harness-Internal-Token on RPC, SSE, and WS when internalToken is configured", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-auth-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({
+      driver,
+      internalToken: "secret-internal-token-123"
+    });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    // /health 放行
+    const healthRes = await fetch(`${baseUrl}/health`);
+    expect(healthRes.status).toBe(200);
+
+    // 无 token 或错误 token 被 401 拒绝
+    const unauthRpc = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session.list", params: {} })
+    });
+    expect(unauthRpc.status).toBe(401);
+
+    const wrongTokenRpc = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-harness-internal-token": "wrong"
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session.list", params: {} })
+    });
+    expect(wrongTokenRpc.status).toBe(401);
+
+    // 无 token 的 WS 连接被拒绝
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const ws = new WebSocket(`${baseUrl.replace("http://", "ws://")}/ws`);
+        ws.once("open", () => {
+          ws.close();
+          resolve();
+        });
+        ws.once("error", reject);
+      })
+    ).rejects.toThrow();
+
+    // 正确 token 放行 RPC 与 WS
+    const authRpc = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-harness-internal-token": "secret-internal-token-123"
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "workspace.storageStats", params: {} })
+      })
+    ).json()) as JsonRpcResponse;
+    expect(authRpc.error).toBeUndefined();
+    expect((authRpc.result as { collectedAt: string }).collectedAt).toBeTruthy();
+
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const ws = new WebSocket(`${baseUrl.replace("http://", "ws://")}/ws`, {
+          headers: { "x-harness-internal-token": "secret-internal-token-123" }
+        });
+        ws.once("open", () => {
+          ws.close();
+          resolve();
+        });
+        ws.once("error", reject);
+      })
+    ).resolves.toBeUndefined();
+  });
 });

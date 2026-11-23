@@ -100,6 +100,29 @@ ipcMain.handle("dialog:pickFiles", async () => {
 ipcMain.handle("shell:openExternal", async (_ev, url) => {
     await shell.openExternal(url);
 });
+const AUTH_SESSION_FILE = () => path.join(app.getPath("userData"), "control-center-session.json");
+ipcMain.handle("auth:loadSession", async () => {
+    try {
+        const raw = await fs.readFile(AUTH_SESSION_FILE(), "utf-8");
+        const parsed = JSON.parse(raw);
+        if (typeof parsed.controlCenterUrl === "string" && typeof parsed.refreshToken === "string") {
+            return { controlCenterUrl: parsed.controlCenterUrl, refreshToken: parsed.refreshToken };
+        }
+        return null;
+    }
+    catch {
+        return null;
+    }
+});
+ipcMain.handle("auth:saveSession", async (_ev, session) => {
+    const target = AUTH_SESSION_FILE();
+    if (!session) {
+        await fs.rm(target, { force: true }).catch(() => { });
+        return;
+    }
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, JSON.stringify(session), "utf-8");
+});
 app.whenReady().then(async () => {
     await ensureLocalDaemon();
     createWindow();

@@ -28,6 +28,7 @@ import {
   isTextEditableElement,
   useOptionalContextMenu
 } from "./ContextMenu.js";
+import { ControlCenterProvidersSection } from "./ControlCenterSettingsSection.js";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -914,6 +915,15 @@ export const SettingsModal: React.FC = () => {
     setModalOpen,
     clearSettingsFocusSection,
     settings,
+    authStatus,
+    currentUser,
+    activeOrg,
+    workspaces,
+    activeWorkspaceId,
+    controlCenterUrl,
+    executionMode,
+    switchExecutionMode,
+    platformBridge,
     setServerUrl,
     setActiveModel,
     upsertProvider,
@@ -928,6 +938,7 @@ export const SettingsModal: React.FC = () => {
     deleteMcpServer,
     toggleMcpServer
   } = useHarnessStore();
+  const isControlCenterMode = authStatus === "authenticated" && Boolean(currentUser);
 
   const [gatewayInput, setGatewayInput] = useState("");
   const [formOpen, setFormOpen] = useState(false);
@@ -1261,8 +1272,10 @@ export const SettingsModal: React.FC = () => {
       onClose={() => setModalOpen("settings", false)}
     >
       <div className="space-y-5">
-        {/* 1. Model Providers Section */}
-        {settings && (
+        {/* 1. Model Providers Section (Control Center Managed + BYOK vs Local Standalone) */}
+        {isControlCenterMode ? (
+          <ControlCenterProvidersSection />
+        ) : settings && (
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div>
@@ -2164,7 +2177,51 @@ export const SettingsModal: React.FC = () => {
         </section>
         )}
 
-        {/* 3. Remote Gateway / Local Daemon Section */}
+        {/* 3. Remote Gateway / Control Center Connection Section */}
+        {isControlCenterMode ? (
+          <section
+            className="space-y-2 rounded-xl p-3 text-xs"
+            style={{ backgroundColor: "var(--bg-sidebar)" }}
+          >
+            <div className="font-semibold">Control Center Connection (Managed)</div>
+            <div className="grid grid-cols-2 gap-2 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <div>
+                Organization: <strong style={{ color: "var(--text-primary)" }}>{activeOrg?.name}</strong>
+              </div>
+              <div>
+                Workspace:{" "}
+                <strong style={{ color: "var(--text-primary)" }}>
+                  {workspaces.find((w) => w.id === activeWorkspaceId)?.name ?? activeWorkspaceId}
+                </strong>
+              </div>
+              <div className="col-span-2 truncate font-code">
+                Endpoint: {controlCenterUrl}
+              </div>
+            </div>
+            {platformBridge?.localDaemonUrl && (
+              <div className="flex items-center gap-2 pt-1">
+                <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                  Execution Target:
+                </span>
+                {(["cloud", "local-daemon"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => void switchExecutionMode(mode)}
+                    className="rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                    style={{
+                      backgroundColor:
+                        executionMode === mode ? "var(--accent-soft)" : "var(--bg-elevated)",
+                      color: executionMode === mode ? "var(--accent)" : "var(--text-secondary)"
+                    }}
+                  >
+                    {mode === "cloud" ? "Cloud Sandbox" : "Local Daemon"}
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        ) : (
         <section
           className="space-y-2 rounded-xl p-3"
           style={{ backgroundColor: "var(--bg-sidebar)" }}
@@ -2202,6 +2259,7 @@ export const SettingsModal: React.FC = () => {
             </div>
           )}
         </section>
+        )}
       </div>
     </ModalBackdrop>
   );

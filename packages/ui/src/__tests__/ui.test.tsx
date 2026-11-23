@@ -24,6 +24,9 @@ import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { FileTreePane } from "../components/FileTreePane.js";
 import { ArtifactsPane } from "../components/ArtifactsPane.js";
 import { BuiltInBrowserPane } from "../components/BuiltInBrowserPane.js";
+import { ControlCenterProvidersSection } from "../components/ControlCenterSettingsSection.js";
+import { LeftSidebar } from "../components/LeftSidebar.js";
+import { LoginView } from "../components/LoginView.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
@@ -7233,5 +7236,294 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     const secondBubble = container.querySelector('[data-user-message-id="u-65-2"]') as HTMLElement;
     expect(secondBubble).toBeTruthy();
     expect(within(secondBubble).getByText("notes-only.txt")).toBeTruthy();
+  });
+});
+
+describe("Control Center auth, BYOK providers & workspace sidebar", () => {
+  it("LoginView renders bootstrap form when uninitialized and sign-in form when initialized", async () => {
+    const checkStatus = vi
+      .fn()
+      .mockResolvedValueOnce({
+        initialized: false,
+        oidcEnabled: false,
+        registrationAllowed: false
+      })
+      .mockResolvedValueOnce({
+        initialized: true,
+        oidcEnabled: false,
+        registrationAllowed: false
+      });
+    const bootstrapSpy = vi.fn(async () => {});
+    const loginSpy = vi.fn(async () => {});
+
+    useHarnessStore.setState({
+      authStatus: "unauthenticated",
+      authError: null,
+      controlCenterUrl: "http://127.0.0.1:14400",
+      setControlCenterUrl: vi.fn(),
+      checkControlCenterStatus: checkStatus,
+      bootstrapControlCenterAdmin: bootstrapSpy,
+      loginToControlCenter: loginSpy
+    });
+
+    const bridge = createBrowserPlatformBridge({
+      defaultControlCenterUrl: "http://127.0.0.1:14400",
+      requireControlCenterAuth: true
+    });
+
+    const { rerender } = render(<LoginView platformBridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByText("Initialize Tracking Harness")).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByLabelText("Organization Name"), { target: { value: "Acme Org" } });
+    fireEvent.change(screen.getByLabelText("Admin Display Name"), { target: { value: "Alice" } });
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "alice@acme.dev" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Str0ngPass!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Initialize & Sign In" }));
+
+    await waitFor(() => {
+      expect(bootstrapSpy).toHaveBeenCalledWith({
+        orgName: "Acme Org",
+        displayName: "Alice",
+        email: "alice@acme.dev",
+        password: "Str0ngPass!"
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => {
+      expect(screen.getByText("Sign in to Tracking Harness")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+    await waitFor(() => {
+      expect(loginSpy).toHaveBeenCalledWith({
+        email: "alice@acme.dev",
+        password: "Str0ngPass!",
+        deviceLabel: "Web Workbench"
+      });
+    });
+
+    rerender(<LoginView platformBridge={{ ...bridge, isDesktop: true, platform: "windows" }} />);
+    expect(screen.getByText(/Desktop mode requires Control Center login/)).toBeTruthy();
+  });
+
+  it("ControlCenterProvidersSection separates read-only org models and editable personal BYOK providers", async () => {
+    const setActiveModel = vi.fn(async () => {});
+    const createMyProvider = vi.fn(async () => ({
+      id: "prov-byok-2",
+      orgId: "org-1",
+      scope: "personal" as const,
+      ownerUserId: "u-1",
+      name: "My DeepSeek",
+      type: "deepseek" as const,
+      baseUrl: "https://api.deepseek.com",
+      apiKeyMasked: "sk-****7890",
+      hasApiKey: true,
+      enabled: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    }));
+    const syncMyProviderModels = vi.fn(async () => 2);
+
+    useHarnessStore.setState({
+      settings: {
+        activeModelId: "org-m-1",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        activeGatewayId: "gw-1",
+        gateways: []
+      },
+      effectiveCatalog: {
+        models: [
+          {
+            id: "org-m-1",
+            providerId: "prov-org-1",
+            providerName: "Corp OpenAI",
+            providerType: "openai",
+            scope: "org",
+            modelKey: "gpt-4o",
+            label: "GPT-4o Corp",
+            enabled: true,
+            reasoningEffort: "high",
+            contextWindowTokens: 128000,
+            maxOutputTokens: 16384,
+            temperature: 0.2,
+            fallbackModelIds: []
+          }
+        ],
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["code", "ask", "plan", "auto"],
+          systemInstructionsPrefix: ""
+        },
+        defaultModelId: "org-m-1"
+      },
+      myProviders: [
+        {
+          id: "prov-byok-1",
+          orgId: "org-1",
+          scope: "personal",
+          ownerUserId: "u-1",
+          name: "Personal OpenAI",
+          type: "openai",
+          baseUrl: "https://api.openai.com/v1",
+          apiKeyMasked: "sk-****1234",
+          hasApiKey: true,
+          enabled: true,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      myModels: [],
+      myUsageDashboard: {
+        range: "30d",
+        from: new Date(Date.now() - 30 * 86400_000).toISOString(),
+        to: new Date().toISOString(),
+        totals: {
+          requests: 3,
+          inputTokens: 1500,
+          outputTokens: 500,
+          totalTokens: 2000,
+          costUsd: 0.02,
+          orgCostUsd: 0.015,
+          personalByokCostUsd: 0.005,
+          orgTokens: 1200,
+          personalByokTokens: 800
+        },
+        byUser: [],
+        byModel: [],
+        byWorkspace: [],
+        byDay: []
+      },
+      setActiveModel,
+      createMyProvider,
+      syncMyProviderModels
+    });
+
+    render(<ControlCenterProvidersSection />);
+    const section = screen.getByTestId("control-center-providers-section");
+    expect(within(section).getByTestId("org-model-item-org-m-1")).toBeTruthy();
+    expect(within(section).getByText("GPT-4o Corp")).toBeTruthy();
+    expect(within(section).getByText("sk-****1234")).toBeTruthy();
+
+    fireEvent.click(within(section).getByRole("button", { name: "Add Personal Provider" }));
+    fireEvent.change(within(section).getByLabelText("Personal Provider Protocol"), {
+      target: { value: "deepseek" }
+    });
+    fireEvent.change(within(section).getByLabelText("Personal Provider Name"), {
+      target: { value: "My DeepSeek" }
+    });
+    fireEvent.change(within(section).getByLabelText("Personal Provider API Key"), {
+      target: { value: "sk-secret-key-7890" }
+    });
+    fireEvent.click(within(section).getByRole("button", { name: "Save & Fetch Models" }));
+
+    await waitFor(() => {
+      expect(createMyProvider).toHaveBeenCalledWith({
+        name: "My DeepSeek",
+        type: "deepseek",
+        baseUrl: undefined,
+        apiKey: "sk-secret-key-7890",
+        enabled: true
+      });
+      expect(syncMyProviderModels).toHaveBeenCalledWith("prov-byok-2");
+    });
+  });
+
+  it("LeftSidebar shows Control Center user, workspaces, execution mode switcher and sign-out", async () => {
+    const selectWorkspace = vi.fn(async () => {});
+    const switchExecutionMode = vi.fn(async () => {});
+    const logoutFromControlCenter = vi.fn(async () => {});
+    const now = new Date().toISOString();
+
+    useHarnessStore.setState({
+      leftSidebarOpen: true,
+      platformBridge: createBrowserPlatformBridge({
+        defaultControlCenterUrl: "http://127.0.0.1:14400",
+        localDaemonUrl: "http://127.0.0.1:14310",
+        requireControlCenterAuth: true
+      }),
+      currentUser: {
+        id: "u-1",
+        email: "dev@company.com",
+        displayName: "Dev User",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      activeOrg: {
+        id: "org-1",
+        name: "Engineering",
+        slug: "engineering",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["ask", "auto"],
+        maxSandboxes: 10,
+        maxRunningSandboxes: 5,
+        sandboxImage: "tracking-harness-sandbox:latest",
+        systemInstructionsPrefix: "",
+        createdAt: now,
+        updatedAt: now
+      },
+      workspaces: [
+        {
+          id: "ws-1",
+          orgId: "org-1",
+          ownerUserId: "u-1",
+          name: "Cloud Sandbox A",
+          status: "active",
+          sandboxStatus: "running",
+          lastActiveAt: now,
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: "ws-2",
+          orgId: "org-1",
+          ownerUserId: "u-1",
+          name: "Cloud Sandbox B",
+          status: "active",
+          sandboxStatus: "stopped",
+          lastActiveAt: now,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeWorkspaceId: "ws-1",
+      executionMode: "cloud",
+      sessions: [],
+      sessionGroups: [],
+      selectWorkspace,
+      switchExecutionMode,
+      logoutFromControlCenter
+    });
+
+    render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+    const trigger = screen.getByRole("button", { name: /Dev User/ });
+    fireEvent.click(trigger);
+
+    expect(screen.getByText("dev@company.com · Engineering")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Cloud Sandbox B/ }));
+    expect(selectWorkspace).toHaveBeenCalledWith("ws-2");
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: "Local Daemon" }));
+    expect(switchExecutionMode).toHaveBeenCalledWith("local-daemon");
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: /Sign out/ }));
+    expect(logoutFromControlCenter).toHaveBeenCalledTimes(1);
   });
 });

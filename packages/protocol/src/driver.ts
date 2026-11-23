@@ -4,7 +4,8 @@ import type {
   HarnessSettings,
   MemoryFileSummary,
   RoutineDefinition,
-  SkillSummary
+  SkillSummary,
+  WorkspaceStorageStats
 } from "./models.js";
 import type { HarnessEventEnvelope } from "./events.js";
 import type { WorkspaceTreeNode } from "./rpc.js";
@@ -198,7 +199,7 @@ export interface ISettingsRepository {
 }
 
 export interface IPersistenceDriver {
-  /** 由 driver-local（SqliteSaver）或 driver-sandbox（PostgresSaver）提供的 LangGraph BaseCheckpointSaver 实例 */
+  /** 由 driver-local 与 driver-sandbox（均为 SqliteSaver）提供的 LangGraph BaseCheckpointSaver 实例 */
   readonly checkpointer: unknown;
   /** 可选的 LangGraph BaseStore 实例；若未提供，harness-core 会适配 `kvStore` */
   readonly langgraphStore?: unknown;
@@ -215,6 +216,7 @@ export interface IEnvMetadataDriver {
   getEnvironmentInfo(activeRoot: string): Promise<EnvironmentInfo>;
   listSkills(workspaceRoot: string): Promise<SkillSummary[]>;
   listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]>;
+  getStorageStats?(workspaceRoot: string): Promise<WorkspaceStorageStats>;
 }
 
 export interface IHarnessDriver {

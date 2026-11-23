@@ -195,7 +195,10 @@ export const TerminalPane: React.FC = () => {
         observer.observe(el);
         fitAndSync();
 
-        const wsUrl = client.getTerminalWsUrl(activeSessionId);
+        const wsUrl = client.resolveTerminalWsUrl
+          ? await client.resolveTerminalWsUrl(activeSessionId)
+          : client.getTerminalWsUrl(activeSessionId);
+        if (disposed) return;
         ws = new WebSocket(wsUrl);
         wsRef.current = ws;
         ws.onopen = () => {

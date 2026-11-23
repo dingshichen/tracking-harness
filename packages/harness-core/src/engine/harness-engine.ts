@@ -29,8 +29,10 @@ import {
   type IHarnessDriver,
   type InlineDiffComment,
   type LlmProviderId,
+  type ManagedRuntimeContext,
   type ModelConfig,
   type PermissionMode,
+  type ProviderConfig,
   type RoutineDefinition,
   type SessionDetail,
   type SessionGroup,
@@ -101,6 +103,8 @@ export class HarnessEngine {
   private readonly storeAdapter: DriverLangGraphStore;
   private readonly emitQueues = new Map<string, Promise<void>>();
   private readonly deletedSessionIds = new Set<string>();
+  private managedContext: ManagedRuntimeContext | null = null;
+  private readonly routineRunIds = new Set<string>();
 
   constructor(options: HarnessEngineOptions) {
     this.driver = options.driver;
@@ -131,37 +135,139 @@ export class HarnessEngine {
     });
   }
 
+  setManagedContext(ctx: ManagedRuntimeContext | null): void {
+    const prevJson = this.managedContext ? JSON.stringify(this.managedContext) : "";
+    const nextJson = ctx ? JSON.stringify(ctx) : "";
+    this.managedContext = ctx;
+    if (prevJson !== nextJson) {
+      this.activeAgents.clear();
+    }
+  }
+
+  getManagedContext(): ManagedRuntimeContext | null {
+    return this.managedContext;
+  }
+
+  private assertPermissionModeAllowed(mode: PermissionMode): void {
+    const allowed = this.managedContext?.managed
+      ? this.managedContext.policy?.allowedPermissionModes
+      : undefined;
+    if (allowed && allowed.length > 0 && !allowed.includes(mode)) {
+      throw new Error(
+        `Permission mode "${mode}" is disabled by organization policy (allowed: ${allowed.join(", ")}).`
+      );
+    }
+  }
+
+  private buildManagedCatalogSettings(base: HarnessSettings): HarnessSettings {
+    const ctx = this.managedContext;
+    if (!ctx?.managed) return base;
+
+    const providerMap = new Map<string, ProviderConfig>();
+    const projectedModels: ModelConfig[] = ctx.models.map((item) => {
+      if (!providerMap.has(item.providerId)) {
+        providerMap.set(item.providerId, {
+          id: item.providerId,
+          name: item.providerName,
+          type: item.providerType,
+          enabled: true,
+          scope: item.scope,
+          managed: true
+        });
+      }
+      return {
+        id: item.id,
+        providerId: item.providerId,
+        providerName: item.providerName,
+        provider: item.providerType,
+        model: item.modelKey,
+        label: item.label,
+        enabled: item.enabled,
+        reasoningEffort: item.reasoningEffort,
+        contextWindowTokens: item.contextWindowTokens,
+        maxOutputTokens: item.maxOutputTokens,
+        temperature: item.temperature,
+        fallbackModels: item.fallbackModelIds,
+        scope: item.scope,
+        managed: true
+      };
+    });
+
+    const allowedModes = ctx.policy?.allowedPermissionModes;
+    let permissionMode = base.permissionMode;
+    if (allowedModes && allowedModes.length > 0 && !allowedModes.includes(permissionMode)) {
+      permissionMode =
+        ctx.policy?.defaultPermissionMode && allowedModes.includes(ctx.policy.defaultPermissionMode)
+          ? ctx.policy.defaultPermissionMode
+          : allowedModes[0]!;
+    }
+
+    const validActive =
+      base.activeModelId && projectedModels.some((m) => m.id === base.activeModelId && m.enabled)
+        ? base.activeModelId
+        : (ctx.defaultModelId &&
+          projectedModels.some((m) => m.id === ctx.defaultModelId && m.enabled)
+            ? ctx.defaultModelId
+            : projectedModels.find((m) => m.enabled)?.id ?? "");
+
+    return {
+      ...base,
+      activeModelId: validActive,
+      providers: Array.from(providerMap.values()),
+      models: projectedModels,
+      permissionMode
+    };
+  }
+
   async getSettings(): Promise<HarnessSettings> {
     const saved = await this.driver.persistence.settings.get();
-    if (!saved) {
-      await this.driver.persistence.settings.save(this.defaultSettings);
-      return this.defaultSettings;
-    }
-    return normalizeHarnessSettings(saved, this.defaultSettings);
+    const normalized = saved
+      ? normalizeHarnessSettings(saved, this.defaultSettings)
+      : await this.driver.persistence.settings.save(this.defaultSettings);
+    return this.buildManagedCatalogSettings(normalized);
   }
 
   async updateSettings(patch: Partial<HarnessSettings>): Promise<HarnessSettings> {
-    const current = await this.getSettings();
+    const savedRaw = await this.driver.persistence.settings.get();
+    const current = savedRaw
+      ? normalizeHarnessSettings(savedRaw, this.defaultSettings)
+      : this.defaultSettings;
+
+    const isManaged = Boolean(this.managedContext?.managed);
+    if (patch.permissionMode !== undefined) {
+      this.assertPermissionModeAllowed(patch.permissionMode);
+    }
+
+    const sanitizedPatch: Partial<HarnessSettings> = isManaged
+      ? {
+          ...patch,
+          // 托管模式下禁止通过本地 RPC 覆写组织/个人供应商或模型目录
+          providers: undefined,
+          models: undefined
+        }
+      : patch;
+
     const merged = normalizeHarnessSettings(
       {
         ...current,
-        ...patch,
-        providers: patch.providers ?? current.providers,
-        models: patch.models ?? current.models,
-        mcpServers: patch.mcpServers ?? current.mcpServers,
-        plugins: patch.plugins ?? current.plugins,
-        gateways: patch.gateways ?? current.gateways
+        ...sanitizedPatch,
+        providers: sanitizedPatch.providers ?? current.providers,
+        models: sanitizedPatch.models ?? current.models,
+        mcpServers: sanitizedPatch.mcpServers ?? current.mcpServers,
+        plugins: sanitizedPatch.plugins ?? current.plugins,
+        gateways: sanitizedPatch.gateways ?? current.gateways
       },
       this.defaultSettings
     );
     if (
-      patch.providers !== undefined ||
-      patch.models !== undefined ||
-      patch.activeModelId !== undefined
+      sanitizedPatch.providers !== undefined ||
+      sanitizedPatch.models !== undefined ||
+      sanitizedPatch.activeModelId !== undefined
     ) {
       this.activeAgents.clear();
     }
-    return this.driver.persistence.settings.save(merged);
+    const persisted = await this.driver.persistence.settings.save(merged);
+    return this.buildManagedCatalogSettings(persisted);
   }
 
   async fetchProviderModels(input: {
@@ -216,6 +322,10 @@ export class HarnessEngine {
       if (!group) {
         throw new Error(`Session group not found: ${input.groupId}`);
       }
+    }
+
+    if (input.permissionMode) {
+      this.assertPermissionModeAllowed(input.permissionMode);
     }
 
     const summary: SessionSummary = {
@@ -354,6 +464,9 @@ export class HarnessEngine {
     permissionMode?: PermissionMode;
     modelId?: string;
   }): Promise<SessionSummary> {
+    if (input.permissionMode) {
+      this.assertPermissionModeAllowed(input.permissionMode);
+    }
     const session = await this.driver.persistence.sessions.get(input.sessionId);
     if (!session) {
       throw new Error(`Session not found: ${input.sessionId}`);
@@ -566,7 +679,14 @@ export class HarnessEngine {
     }
     const settings = await this.getSettings();
     const modelConfig = this.resolveModelConfig(settings, session.modelId);
-    const model = createChatModel(modelConfig, this.modelFactoryOptions);
+    const model = createChatModel(modelConfig, {
+      ...this.modelFactoryOptions,
+      extraHeaders: {
+        ...this.modelFactoryOptions.extraHeaders,
+        "x-harness-session-id": input.sessionId,
+        "x-harness-call-source": "interactive"
+      }
+    });
 
     // 从主线程事件/状态生成的只读上下文快照
     const existingEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
@@ -645,11 +765,19 @@ export class HarnessEngine {
     routine: RoutineDefinition,
     trigger: "cron" | "webhook" | "manual" = "manual"
   ): Promise<{ sessionId: string; runId: string }> {
+    const settings = await this.getSettings();
+    const allowedModes = this.managedContext?.managed
+      ? this.managedContext.policy?.allowedPermissionModes
+      : undefined;
+    const preferredMode: PermissionMode =
+      !allowedModes || allowedModes.includes("auto") ? "auto" : settings.permissionMode;
+
     const session = await this.createSession({
       title: `Routine: ${routine.name}`,
       workbenchMode: "cowork",
-      permissionMode: "auto"
+      permissionMode: preferredMode
     });
+    this.routineRunIds.add(session.id);
 
     const preRunId = createId("routine_run");
     await this.emitEvent(session.id, preRunId, {
@@ -832,9 +960,11 @@ export class HarnessEngine {
     } catch (err) {
       if (controller.signal.aborted || this.deletedSessionIds.has(sessionId)) return;
       const message = err instanceof Error ? err.message : String(err);
+      const isQuota =
+        /QUOTA_EXCEEDED|quota exceeded|insufficient_quota|402 Payment Required/i.test(message);
       await this.emitEvent(sessionId, runId, {
         type: "error",
-        code: "ENGINE_EXECUTION_ERROR",
+        code: isQuota ? "QUOTA_EXCEEDED" : "ENGINE_EXECUTION_ERROR",
         message,
         recoverable: true
       });
@@ -916,7 +1046,16 @@ export class HarnessEngine {
     settings: HarnessSettings,
     modelConfig: ModelConfig
   ): Promise<{ agent: DeepAgent; cleanupMcp: () => Promise<void> }> {
-    const model = createChatModel(modelConfig, this.modelFactoryOptions);
+    const callSource = this.routineRunIds.has(session.id) ? "routine" : "interactive";
+    const factoryOpts: ModelFactoryOptions = {
+      ...this.modelFactoryOptions,
+      extraHeaders: {
+        ...this.modelFactoryOptions.extraHeaders,
+        "x-harness-session-id": session.id,
+        "x-harness-call-source": callSource
+      }
+    };
+    const model = createChatModel(modelConfig, factoryOpts);
     const mcpToolset = await this.mcpManager.loadEnabledTools(settings.mcpServers);
     const skills = await this.driver.env.listSkills(session.workspaceRoot);
     const memoryFiles = await this.driver.env.listMemoryFiles(session.workspaceRoot);
@@ -950,9 +1089,15 @@ export class HarnessEngine {
     const enabledModels = getEnabledModels(settings);
     const fallbackModels = modelConfig.fallbackModels
       .filter((id) => enabledModels.some((m) => m.id === id))
-      .map((id) => resolveEffectiveModelConfig(settings, id))
+      .map((id) => {
+        try {
+          return this.resolveModelConfig(settings, id, true);
+        } catch {
+          return null;
+        }
+      })
       .filter((m): m is ModelConfig => Boolean(m))
-      .map((m) => createChatModel(m, this.modelFactoryOptions));
+      .map((m) => createChatModel(m, factoryOpts));
 
     const emitForRun = (event: HarnessEvent) => {
       void this.emitEvent(session.id, "telemetry", event);
@@ -1014,8 +1159,12 @@ export class HarnessEngine {
   }
 
   private buildSystemPrompt(settings: HarnessSettings): string {
+    const orgPrefix = this.managedContext?.managed
+      ? this.managedContext.policy?.systemInstructionsPrefix?.trim()
+      : "";
     return [
       DEFAULT_SYSTEM_PROMPT,
+      orgPrefix ? `\n\n[Organization Policy Instructions]\n${orgPrefix}` : "",
       settings.systemInstructions ? `\n\n[User Custom Instructions]\n${settings.systemInstructions}` : ""
     ].join("");
   }
@@ -1063,6 +1212,21 @@ export class HarnessEngine {
         "No enabled model configured. Please add a provider and enable a model in Settings."
       );
     }
+
+    if (this.managedContext?.managed && resolved.provider !== "mock") {
+      const gatewayBase = this.managedContext.llmGatewayBaseUrl?.replace(/\/+$/, "");
+      const llmToken = this.managedContext.llmToken?.trim();
+      if (!gatewayBase || !llmToken) {
+        throw new Error("Managed LLM gateway context is missing token or baseUrl.");
+      }
+      return {
+        ...resolved,
+        baseUrl: `${gatewayBase}/${resolved.provider}/${encodeURIComponent(resolved.id)}`,
+        apiKey: llmToken,
+        apiKeyEnv: undefined
+      };
+    }
+
     return resolved;
   }
 
