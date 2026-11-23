@@ -28,6 +28,7 @@ import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Moda
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
 import { buildSplitRows, parseUnifiedDiff } from "../utils/unified-diff.js";
+import { arrayBufferToBase64 } from "../utils/file-encoding.js";
 
 const terminalMocks = vi.hoisted(() => ({
   terminals: [] as Array<{
@@ -102,6 +103,7 @@ vi.mock("@xterm/addon-fit", () => ({
 }));
 
 const REAL_INIT = useHarnessStore.getState().init;
+const REAL_SHOW_TOAST = useHarnessStore.getState().showToast;
 
 afterEach(() => {
   cleanup();
@@ -5356,5 +5358,423 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
     expect(useHarnessStore.getState().activeArtifactId).toBeNull();
     expect(useHarnessStore.getState().openPanels).toEqual(["files", "diff"]);
     expect(diffBtn.getAttribute("aria-pressed")).toBe("true");
+  });
+});
+
+describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)", () => {
+  const realClient = useHarnessStore.getState().client;
+  const realMountFolder = useHarnessStore.getState().mountFolder;
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      client: realClient,
+      init: REAL_INIT,
+      mountFolder: realMountFolder,
+      showToast: REAL_SHOW_TOAST,
+      pendingAttachments: [],
+      toastMessage: null,
+      sessions: [],
+      activeSessionId: null,
+      settings: null
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("arrayBufferToBase64 安全分块编码空数组、>=256KB 与 1MB 全字节二进制不发生栈溢出", () => {
+    expect(arrayBufferToBase64(new ArrayBuffer(0))).toBe("");
+
+    for (const size of [260 * 1024, 1024 * 1024]) {
+      const bytes = new Uint8Array(size);
+      for (let i = 0; i < bytes.length; i += 1) {
+        bytes[i] = i & 0xff;
+      }
+      const encoded = arrayBufferToBase64(bytes.buffer);
+      expect(encoded).toBe(Buffer.from(bytes).toString("base64"));
+    }
+  });
+
+  it(">=256KB 二进制文件经 handleBrowserFileChange 正常编码并展示非侵入式上传加载态", async () => {
+    const size = 260 * 1024;
+    const rawBytes = new Uint8Array(size);
+    for (let i = 0; i < size; i += 1) {
+      rawBytes[i] = (i * 13 + 7) & 0xff;
+    }
+
+    let resolveUpload!: (att: {
+      id: string;
+      kind: "image";
+      name: string;
+      path: string;
+      mimeType?: string;
+      sizeBytes?: number;
+    }) => void;
+    const uploadFile = vi.fn(
+      (_input: { name: string; contentBase64: string; mimeType?: string }) =>
+        new Promise<{
+          id: string;
+          kind: "image";
+          name: string;
+          path: string;
+          mimeType?: string;
+          sizeBytes?: number;
+        }>((resolve) => {
+          resolveUpload = resolve;
+        })
+    );
+
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async () => ({})),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      pendingAttachments: [],
+      sessions: [
+        {
+          id: "sess-upload-big",
+          title: "Large Upload",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-upload-big"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const fileInput = screen.getByLabelText("Upload files or photos") as HTMLInputElement;
+    const bigFile = new File([rawBytes], "large-screenshot.png", { type: "image/png" });
+    Object.defineProperty(bigFile, "arrayBuffer", {
+      value: async () => rawBytes.buffer
+    });
+
+    fireEvent.change(fileInput, { target: { files: [bigFile] } });
+
+    const loadingBadge = await screen.findByTestId("composer-upload-loading");
+    expect(loadingBadge.textContent).toContain("Uploading file...");
+    await waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledTimes(1);
+    });
+
+    const callArg = uploadFile.mock.calls[0]?.[0];
+    expect(callArg?.name).toBe("large-screenshot.png");
+    expect(callArg?.mimeType).toBe("image/png");
+    expect(callArg?.contentBase64).toBe(Buffer.from(rawBytes).toString("base64"));
+
+    await act(async () => {
+      resolveUpload({
+        id: "att-big-1",
+        kind: "image",
+        name: "large-screenshot.png",
+        path: "/.tracking-harness/uploads/large-screenshot.png",
+        mimeType: "image/png",
+        sizeBytes: size
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("composer-upload-loading")).toBeNull();
+    });
+    const bar = screen.getByTestId("composer-attachments-bar");
+    expect(within(bar).getByText("large-screenshot.png")).toBeTruthy();
+    expect(useHarnessStore.getState().pendingAttachments).toHaveLength(1);
+    expect(fileInput.value).toBe("");
+  });
+
+  it("单个文件编码或 uploadFile 失败时展示行内错误且不阻断同批次其余文件或产生 unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+
+    const uploadFile = vi.fn(async (input: { name: string }) => {
+      if (input.name === "broken-upload.png") {
+        throw new Error("Upload failed (413): Payload Too Large");
+      }
+      return {
+        id: "att-ok-1",
+        kind: "file" as const,
+        name: input.name,
+        path: `/.tracking-harness/uploads/${input.name}`
+      };
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async () => ({})),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      pendingAttachments: [],
+      sessions: [
+        {
+          id: "sess-upload-err",
+          title: "Upload Error Handling",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-upload-err"
+    });
+
+    try {
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      const fileInput = screen.getByLabelText("Upload files or photos") as HTMLInputElement;
+      const badReadFile = new File([new Uint8Array([1, 2])], "unreadable.bin", {
+        type: "application/octet-stream"
+      });
+      Object.defineProperty(badReadFile, "arrayBuffer", {
+        value: async () => {
+          throw new Error("Disk read failed");
+        }
+      });
+
+      const failedRpcBytes = new Uint8Array([3, 4, 5]);
+      const failedRpcFile = new File([failedRpcBytes], "broken-upload.png", { type: "image/png" });
+      Object.defineProperty(failedRpcFile, "arrayBuffer", {
+        value: async () => failedRpcBytes.buffer
+      });
+
+      const okBytes = new Uint8Array([65, 66, 67]);
+      const okFile = new File([okBytes], "notes.txt", { type: "text/plain" });
+      Object.defineProperty(okFile, "arrayBuffer", {
+        value: async () => okBytes.buffer
+      });
+
+      fireEvent.change(fileInput, {
+        target: { files: [badReadFile, failedRpcFile, okFile] }
+      });
+
+      const errAlert = await screen.findByTestId("composer-upload-error");
+      expect(errAlert.getAttribute("role")).toBe("alert");
+      expect(errAlert.textContent).toContain("unreadable.bin");
+      expect(errAlert.textContent).toContain("Disk read failed");
+      expect(errAlert.textContent).toContain("broken-upload.png");
+      expect(errAlert.textContent).toContain("Payload Too Large");
+
+      await waitFor(() => {
+        expect(useHarnessStore.getState().pendingAttachments).toHaveLength(1);
+      });
+      expect(useHarnessStore.getState().pendingAttachments[0]?.name).toBe("notes.txt");
+      expect(screen.queryByTestId("composer-upload-loading")).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss upload error" }));
+      expect(screen.queryByTestId("composer-upload-error")).toBeNull();
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("目录挂载条支持自动聚焦、IME 保护的 Enter 提交、防重提交、失败保留输入与 Escape 收起", async () => {
+    let rejectPendingMount!: (err: Error) => void;
+    let resolveSuccessMount!: () => void;
+    let callCount = 0;
+    const mountFolder = vi.fn((_path: string) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise<void>((_resolve, reject) => {
+          rejectPendingMount = reject;
+        });
+      }
+      return new Promise<void>((resolve) => {
+        resolveSuccessMount = resolve;
+      });
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async () => ({})),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn()
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      mountFolder,
+      showToast: REAL_SHOW_TOAST,
+      sessions: [
+        {
+          id: "sess-mount-60",
+          title: "Mount Flow",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-mount-60"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 通过 + -> Add folder 打开目录挂载条并自动聚焦输入框
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add folder" }));
+
+    const folderInput = screen.getByLabelText("Workspace directory path") as HTMLInputElement;
+    expect(document.activeElement).toBe(folderInput);
+
+    // 2. IME 组合态按 Enter 不提交
+    fireEvent.change(folderInput, { target: { value: "/invalid/workspace/path" } });
+    fireEvent.keyDown(folderInput, { key: "Enter", isComposing: true });
+    expect(mountFolder).not.toHaveBeenCalled();
+
+    // 3. 正常按 Enter 提交；加载期间禁用重复提交
+    fireEvent.keyDown(folderInput, { key: "Enter" });
+    expect(mountFolder).toHaveBeenCalledTimes(1);
+    expect(mountFolder).toHaveBeenCalledWith("/invalid/workspace/path");
+
+    const mountBtn = screen.getByRole("button", { name: "Mounting..." }) as HTMLButtonElement;
+    expect(mountBtn.disabled).toBe(true);
+    fireEvent.click(mountBtn);
+    fireEvent.keyDown(folderInput, { key: "Enter" });
+    expect(mountFolder).toHaveBeenCalledTimes(1);
+
+    // 4. RPC 失败后保留输入条、保留路径并在条内展示 role="alert" 错误信息
+    await act(async () => {
+      rejectPendingMount(new Error("ENOENT: no such file or directory"));
+    });
+
+    const errAlert = await screen.findByTestId("folder-mount-error");
+    expect(errAlert.getAttribute("role")).toBe("alert");
+    expect(errAlert.textContent).toContain("ENOENT: no such file or directory");
+    expect(screen.getByTestId("folder-mount-bar")).toBeTruthy();
+    expect(folderInput.value).toBe("/invalid/workspace/path");
+    expect(document.activeElement).toBe(folderInput);
+
+    // 5. 按 Escape 收起目录挂载条并归还焦点到主输入框
+    fireEvent.keyDown(folderInput, { key: "Escape" });
+    expect(screen.queryByTestId("folder-mount-bar")).toBeNull();
+    const composerTextarea = screen.getByPlaceholderText("Type / for commands");
+    expect(document.activeElement).toBe(composerTextarea);
+
+    // 6. 再次打开并提交有效目录，成功后关闭输入条并弹出轻提示
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add folder" }));
+    const reopenedInput = screen.getByLabelText("Workspace directory path") as HTMLInputElement;
+    expect(document.activeElement).toBe(reopenedInput);
+    expect(screen.queryByTestId("folder-mount-error")).toBeNull();
+
+    fireEvent.change(reopenedInput, { target: { value: "/valid/project" } });
+    fireEvent.keyDown(reopenedInput, { key: "Enter" });
+    expect(mountFolder).toHaveBeenCalledTimes(2);
+    expect(mountFolder).toHaveBeenLastCalledWith("/valid/project");
+
+    await act(async () => {
+      resolveSuccessMount();
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("folder-mount-bar")).toBeNull();
+    });
+    expect(useHarnessStore.getState().toastMessage?.text).toContain("/valid/project");
+  });
+
+  it("HarnessRpcClient.uploadFile 在服务端返回错误响应时保留状态码与错误详情", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: "Request body is too large" }), {
+          status: 413,
+          headers: { "Content-Type": "application/json" }
+        })
+      )
+      .mockResolvedValueOnce(new Response("Gateway timeout", { status: 504 }));
+
+    const client = new HarnessRpcClient("http://127.0.0.1:14310");
+    await expect(
+      client.uploadFile({ name: "huge.png", contentBase64: "AAAA", mimeType: "image/png" })
+    ).rejects.toThrow("Upload failed (413): Request body is too large");
+
+    await expect(
+      client.uploadFile({ name: "retry.png", contentBase64: "AAAA", mimeType: "image/png" })
+    ).rejects.toThrow("Upload failed (504): Gateway timeout");
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("桌面端 pickFiles 与 pickFolder 失败时捕获异常并给出反馈且无 unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+
+    const mountFolder = vi.fn(async () => {
+      throw new Error("Permission denied");
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async () => ({})),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn()
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      mountFolder,
+      showToast: REAL_SHOW_TOAST,
+      sessions: [
+        {
+          id: "sess-desktop-60",
+          title: "Desktop Picker Errors",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-desktop-60"
+    });
+
+    try {
+      const bridge = {
+        ...createBrowserPlatformBridge({ isDesktop: true, platform: "windows" }),
+        pickFiles: vi.fn(async () => {
+          throw new Error("Native dialog cancelled abnormally");
+        }),
+        pickFolder: vi.fn(async () => "/protected/dir")
+      };
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /Add files or photos/ }));
+
+      const errAlert = await screen.findByTestId("composer-upload-error");
+      expect(errAlert.getAttribute("role")).toBe("alert");
+      expect(errAlert.textContent).toContain("Native dialog cancelled abnormally");
+
+      fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Add folder" }));
+
+      await waitFor(() => {
+        expect(mountFolder).toHaveBeenCalledWith("/protected/dir");
+        expect(useHarnessStore.getState().toastMessage?.text).toContain("Permission denied");
+      });
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 });

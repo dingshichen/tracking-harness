@@ -13,6 +13,7 @@ import {
   ChevronRight,
   FolderPlus,
   ImagePlus,
+  Loader2,
   Plug,
   Plus,
   Puzzle,
@@ -36,6 +37,7 @@ import {
   formatCompactTokens,
   formatContextPercent
 } from "../utils/context-metrics.js";
+import { arrayBufferToBase64 } from "../utils/file-encoding.js";
 import {
   buildEditableContextMenuItems,
   useOptionalContextMenu
@@ -319,10 +321,16 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const [steerInput, setSteerInput] = useState("");
   const [folderPromptOpen, setFolderPromptOpen] = useState(false);
   const [folderInput, setFolderInput] = useState("");
+  const [mountingFolder, setMountingFolder] = useState(false);
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [modelWarning, setModelWarning] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const mountingFolderRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const plusPortalRef = useRef<HTMLDivElement>(null);
   const mainMenuRef = useRef<HTMLDivElement>(null);
@@ -575,17 +583,68 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     items?.[safeSubHl]?.scrollIntoView?.({ block: "nearest" });
   }, [plusMenuOpen, subMenu, subMenuFocused, safeSubHl]);
 
+  // 打开目录挂载条时自动聚焦输入框
+  useEffect(() => {
+    if (folderPromptOpen) {
+      folderInputRef.current?.focus();
+    }
+  }, [folderPromptOpen]);
+
+  // 切换会话时清除前序会话的瞬态上传与挂载错误提示
+  useEffect(() => {
+    setUploadError(null);
+    setFolderError(null);
+  }, [activeSessionId]);
+
+  /**
+   * 统一处理本地文件批量的编码与上传：单个文件失败只记录行内错误，不中断同批次其余文件。
+   *
+   * @author ding.shichen
+   */
+  const uploadAttachmentBatch = async <T,>(
+    items: T[],
+    resolvePayload: (item: T) => Promise<{ name: string; contentBase64: string; mimeType?: string }>,
+    getItemName: (item: T) => string
+  ) => {
+    if (items.length === 0) return;
+    setUploadError(null);
+    setUploadingCount((count) => count + items.length);
+    const failures: string[] = [];
+    for (const item of items) {
+      try {
+        const payload = await resolvePayload(item);
+        const ref = await client.uploadFile(payload);
+        addPendingAttachment(ref);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        failures.push(`${getItemName(item)} (${reason || "upload failed"})`);
+      } finally {
+        setUploadingCount((count) => Math.max(0, count - 1));
+      }
+    }
+    if (failures.length > 0) {
+      setUploadError(`Failed to upload ${failures.join("; ")}`);
+    }
+  };
+
   const handlePickFiles = async () => {
     closePlusMenu();
     if (platformBridge.pickFiles) {
-      const picked = await platformBridge.pickFiles();
-      for (const f of picked) {
-        const ref = await client.uploadFile({
-          name: f.name,
-          contentBase64: f.contentBase64,
-          mimeType: f.mimeType
-        });
-        addPendingAttachment(ref);
+      setUploadError(null);
+      try {
+        const picked = await platformBridge.pickFiles();
+        await uploadAttachmentBatch(
+          picked,
+          async (f) => ({
+            name: f.name,
+            contentBase64: f.contentBase64,
+            mimeType: f.mimeType
+          }),
+          (f) => f.name
+        );
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        setUploadError(`Failed to pick files: ${reason || "unknown error"}`);
       }
       return;
     }
@@ -593,28 +652,76 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   };
 
   const handleBrowserFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
-    for (const file of files) {
-      const buf = await file.arrayBuffer();
-      const base64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
-      const ref = await client.uploadFile({
+    const inputEl = e.currentTarget ?? e.target;
+    const files = Array.from(inputEl.files ?? []);
+    inputEl.value = "";
+    await uploadAttachmentBatch(
+      files,
+      async (file) => ({
         name: file.name,
-        contentBase64: base64,
+        contentBase64: arrayBufferToBase64(await file.arrayBuffer()),
         mimeType: file.type
-      });
-      addPendingAttachment(ref);
-    }
-    e.target.value = "";
+      }),
+      (file) => file.name
+    );
   };
 
   const handlePickFolder = async () => {
     closePlusMenu();
     if (platformBridge.pickFolder) {
-      const dir = await platformBridge.pickFolder();
-      if (dir) await mountFolder(dir);
+      try {
+        const dir = await platformBridge.pickFolder();
+        if (dir) {
+          await mountFolder(dir);
+          showToast(`Mounted folder: ${dir}`);
+        }
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        showToast(`Failed to mount folder: ${reason || "unknown error"}`);
+      }
       return;
     }
+    setFolderError(null);
     setFolderPromptOpen(true);
+    queueMicrotask(() => {
+      folderInputRef.current?.focus();
+    });
+  };
+
+  const closeFolderPrompt = useCallback(() => {
+    if (mountingFolderRef.current) return;
+    setFolderPromptOpen(false);
+    setFolderInput("");
+    setFolderError(null);
+    focusComposerInput();
+  }, [focusComposerInput]);
+
+  const handleMountFolderSubmit = async () => {
+    if (mountingFolderRef.current) return;
+    const trimmed = folderInput.trim();
+    if (!trimmed) {
+      setFolderError("Please enter a workspace directory path.");
+      folderInputRef.current?.focus();
+      return;
+    }
+    mountingFolderRef.current = true;
+    setMountingFolder(true);
+    setFolderError(null);
+    try {
+      await mountFolder(trimmed);
+      setFolderPromptOpen(false);
+      setFolderInput("");
+      setFolderError(null);
+      showToast(`Mounted folder: ${trimmed}`);
+      focusComposerInput();
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      setFolderError(reason || "Failed to mount workspace directory.");
+      folderInputRef.current?.focus();
+    } finally {
+      mountingFolderRef.current = false;
+      setMountingFolder(false);
+    }
   };
 
   /**
@@ -1096,6 +1203,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         ref={fileInputRef}
         type="file"
         multiple
+        aria-label="Upload files or photos"
         className="hidden"
         onChange={(e) => void handleBrowserFileChange(e)}
       />
@@ -1153,9 +1261,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         </div>
       )}
 
-      {/* Pending Attachments Bar */}
-      {pendingAttachments.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-1.5">
+      {/* Pending Attachments & Upload Progress Bar */}
+      {(pendingAttachments.length > 0 || uploadingCount > 0) && (
+        <div className="mb-2 flex flex-wrap items-center gap-1.5" data-testid="composer-attachments-bar">
           {pendingAttachments.map((att) => (
             <span
               key={att.id}
@@ -1166,44 +1274,153 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               }}
             >
               <span>{att.name}</span>
-              <button type="button" onClick={() => removePendingAttachment(att.id)}>
+              <button
+                type="button"
+                aria-label={`Remove ${att.name}`}
+                title={`Remove ${att.name}`}
+                onClick={() => removePendingAttachment(att.id)}
+              >
                 <X className="h-3 w-3" />
               </button>
             </span>
           ))}
+          {uploadingCount > 0 && (
+            <span
+              role="status"
+              aria-live="polite"
+              data-testid="composer-upload-loading"
+              className="flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs"
+              style={{
+                backgroundColor: "var(--bg-sidebar)",
+                border: "1px solid var(--border-subtle)",
+                color: "var(--text-secondary)"
+              }}
+            >
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              <span>
+                {uploadingCount === 1 ? "Uploading file..." : `Uploading ${uploadingCount} files...`}
+              </span>
+            </span>
+          )}
+        </div>
+      )}
+
+      {uploadError && (
+        <div
+          role="alert"
+          data-testid="composer-upload-error"
+          className="mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+          style={{
+            backgroundColor: "var(--diff-del-bg)",
+            border: "1px solid var(--diff-del-fg)",
+            color: "var(--diff-del-fg)"
+          }}
+        >
+          <span className="min-w-0 break-words">{uploadError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss upload error"
+            title="Dismiss upload error"
+            onClick={() => setUploadError(null)}
+            className="shrink-0 rounded-md p-0.5 transition hover:bg-[var(--bg-hover)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
       {folderPromptOpen && (
         <div
-          className="mb-2 flex items-center gap-2 rounded-xl px-3 py-2 text-xs"
+          data-testid="folder-mount-bar"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              closeFolderPrompt();
+            }
+          }}
+          className="mb-2 space-y-1.5 rounded-xl px-3 py-2 text-xs"
           style={{
             backgroundColor: "var(--bg-elevated)",
-            border: "1px solid var(--border-strong)"
+            border: folderError
+              ? "1px solid var(--diff-del-fg)"
+              : "1px solid var(--border-strong)"
           }}
         >
-          <input
-            type="text"
-            value={folderInput}
-            onChange={(e) => setFolderInput(e.target.value)}
-            placeholder="Enter local/container workspace directory path..."
-            className="flex-1 bg-transparent outline-none"
-          />
-          <button
-            type="button"
-            onClick={() => {
-              if (folderInput.trim()) void mountFolder(folderInput.trim());
-              setFolderPromptOpen(false);
-              setFolderInput("");
-            }}
-            className="rounded-lg px-2.5 py-1 text-white"
-            style={{ backgroundColor: "var(--accent)" }}
-          >
-            Mount
-          </button>
-          <button type="button" onClick={() => setFolderPromptOpen(false)}>
-            <X className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <FolderPlus
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: "var(--text-muted)" }}
+              aria-hidden="true"
+            />
+            <input
+              ref={folderInputRef}
+              type="text"
+              autoFocus
+              readOnly={mountingFolder}
+              aria-label="Workspace directory path"
+              aria-invalid={Boolean(folderError)}
+              aria-describedby={folderError ? "folder-mount-error" : undefined}
+              value={folderInput}
+              onChange={(e) => {
+                setFolderInput(e.target.value);
+                if (folderError) setFolderError(null);
+              }}
+              onContextMenu={(e) => {
+                if (!ctxMenu) return;
+                ctxMenu.openContextMenu(
+                  e,
+                  buildEditableContextMenuItems(e.currentTarget, { onToast: showToast })
+                );
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void handleMountFolderSubmit();
+                }
+              }}
+              placeholder="Enter local/container workspace directory path..."
+              className="min-w-0 flex-1 bg-transparent outline-none"
+              style={{ color: "var(--text-primary)" }}
+            />
+            <button
+              type="button"
+              disabled={mountingFolder}
+              aria-busy={mountingFolder || undefined}
+              onClick={() => void handleMountFolderSubmit()}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 font-medium text-white transition disabled:cursor-not-allowed disabled:opacity-60"
+              style={{ backgroundColor: "var(--accent)" }}
+            >
+              {mountingFolder && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+              <span>{mountingFolder ? "Mounting..." : "Mount"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={mountingFolder}
+              aria-label="Cancel folder mount"
+              title="Cancel (Esc)"
+              onClick={closeFolderPrompt}
+              className="shrink-0 rounded-md p-1 transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {folderError && (
+            <div
+              id="folder-mount-error"
+              role="alert"
+              data-testid="folder-mount-error"
+              className="break-words rounded-lg px-2.5 py-1 text-[11px]"
+              style={{
+                backgroundColor: "var(--diff-del-bg)",
+                color: "var(--diff-del-fg)"
+              }}
+            >
+              {folderError}
+            </div>
+          )}
         </div>
       )}
 

@@ -941,6 +941,159 @@ async function main() {
       return { screenshot, visitedCount: new Set(visitedLabels).size };
     });
 
+    // 4d. 大文件(>=256KB) Base64 上传与目录挂载条键盘流/错误保留（Issue #60）
+    await runScenario(scenarios, "04d-composer-upload-and-mount", async () => {
+      const restoreDesktopWorkspace = async () => {
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await page.waitForTimeout(250);
+        const leftSidebar = page.locator('aside[aria-label="Left Sidebar"]');
+        if (!(await leftSidebar.isVisible().catch(() => false))) {
+          const expandLeft = page.locator('button[aria-label="Expand left sidebar"]');
+          if (await expandLeft.isVisible().catch(() => false)) {
+            await expandLeft.click().catch(() => {});
+            await leftSidebar.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
+          }
+        }
+        const rightInspector = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+        if (!(await rightInspector.isVisible().catch(() => false))) {
+          const expandRight = page.locator('button[aria-label="Expand right inspector"]');
+          if (await expandRight.isVisible().catch(() => false)) {
+            await expandRight.click().catch(() => {});
+            await rightInspector.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
+          }
+        }
+        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+          await page
+            .waitForFunction(() => !document.documentElement.classList.contains("dark"), undefined, {
+              timeout: 3_000
+            })
+            .catch(() => {});
+        }
+      };
+
+      try {
+        // 1) 上传 >=256KB 的二进制 PNG 文件，验证不发生调用栈溢出且成功生成附件胶囊
+        const largeBytes = Buffer.alloc(280 * 1024);
+        for (let i = 0; i < largeBytes.length; i += 1) {
+          largeBytes[i] = (i * 31 + 17) & 0xff;
+        }
+        const fileInput = page.locator('input[aria-label="Upload files or photos"]');
+        const uploadPromise = page.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 15_000 }
+        );
+        await fileInput.setInputFiles({
+          name: "large-screenshot-280kb.png",
+          mimeType: "image/png",
+          buffer: largeBytes
+        });
+        const uploadRes = await uploadPromise;
+        if (uploadRes.status() !== 200) {
+          throw new Error(`大文件上传返回非 200 状态码: HTTP ${uploadRes.status()}`);
+        }
+        const attachBar = page.locator('[data-testid="composer-attachments-bar"]');
+        await attachBar.getByText("large-screenshot-280kb.png", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 8_000
+        });
+
+        // 2) 通过 + -> Add folder 打开目录挂载条，验证自动聚焦输入框
+        await page.locator('button[aria-label="Add context"]').click();
+        await page.getByRole("menuitem", { name: "Add folder", exact: true }).click();
+        const folderInput = page.locator('input[aria-label="Workspace directory path"]');
+        await folderInput.waitFor({ state: "visible", timeout: 3_000 });
+        const initialFocusOk = await page.evaluate(
+          () => document.activeElement?.getAttribute("aria-label") === "Workspace directory path"
+        );
+        if (!initialFocusOk) {
+          throw new Error("打开目录挂载条后未自动聚焦 Workspace directory path 输入框");
+        }
+
+        // 3) 输入不存在路径并按 Enter 提交，验证保留输入条与用户输入路径且展示 role="alert" 错误
+        const missingPath = `/nonexistent-autopilot-mount-probe-60-${Date.now()}`;
+        await folderInput.fill(missingPath);
+        await folderInput.press("Enter");
+        const mountErr = page.locator('[data-testid="folder-mount-error"]');
+        await mountErr.waitFor({ state: "visible", timeout: 8_000 });
+        const retainedValue = await folderInput.inputValue();
+        const retainedFocus = await page.evaluate(
+          () => document.activeElement?.getAttribute("aria-label") === "Workspace directory path"
+        );
+        if (retainedValue !== missingPath || !retainedFocus) {
+          throw new Error(
+            `目录挂载失败后未保留路径或失去焦点: ${JSON.stringify({ retainedValue, retainedFocus })}`
+          );
+        }
+
+        const lightTelemetry = await collectDomTelemetry(page);
+        if (lightTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(
+            `Composer 上传附件与目录挂载条存在无标签按钮: ${JSON.stringify(lightTelemetry.unlabeledVisibleButtonsSample)}`
+          );
+        }
+        const screenshot = await snap(page, "04d-composer-upload-mount-error.png");
+
+        // 4) 切深色主题与 1024x768 紧凑视口检视布局与错误高对比度，再完整恢复浅色 1440x900 与左右侧栏
+        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.setViewportSize({ width: 1024, height: 768 });
+        await page.waitForTimeout(250);
+        const darkCompactTelemetry = await collectDomTelemetry(page);
+        if (
+          !darkCompactTelemetry.darkTheme ||
+          darkCompactTelemetry.horizontalOverflowPx > 0 ||
+          darkCompactTelemetry.unlabeledVisibleButtonsCount > 0
+        ) {
+          throw new Error(
+            `深色 1024px 目录挂载报错态布局或无障碍异常: ${JSON.stringify(darkCompactTelemetry)}`
+          );
+        }
+        const darkScreenshot = await snap(page, "04e-composer-upload-mount-dark.png");
+        await restoreDesktopWorkspace();
+
+        // 5) 按 Escape 收起目录挂载条并验证归还焦点到主输入框
+        await folderInput.focus();
+        await folderInput.press("Escape");
+        await page.locator('[data-testid="folder-mount-bar"]').waitFor({ state: "hidden", timeout: 3_000 });
+        const returnedToComposer = await page.evaluate(
+          () => document.activeElement?.getAttribute("placeholder") === "Type / for commands"
+        );
+        if (!returnedToComposer) {
+          throw new Error("按 Escape 关闭目录挂载条后未将焦点归还到主输入框");
+        }
+
+        // 6) 重新打开并按 Enter 挂载合法有效工作区目录，验证自动收起且触发轻提示
+        const healthRes = await fetch(`${serverUrl}/health`);
+        const healthJson = await healthRes.json();
+        const validWorkspaceRoot = String(healthJson.workspaceRoot || "");
+        if (!validWorkspaceRoot) {
+          throw new Error("无法从 /health 读取有效 workspaceRoot");
+        }
+        await page.locator('button[aria-label="Add context"]').click();
+        await page.getByRole("menuitem", { name: "Add folder", exact: true }).click();
+        await folderInput.waitFor({ state: "visible", timeout: 3_000 });
+        await folderInput.fill(validWorkspaceRoot);
+        await folderInput.press("Enter");
+        await page.locator('[data-testid="folder-mount-bar"]').waitFor({ state: "hidden", timeout: 8_000 });
+        await page.getByText(`Mounted folder: ${validWorkspaceRoot}`, { exact: true }).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+
+        // 清理待发附件避免影响后续对话回合场景
+        const removeBtn = attachBar.locator('button[aria-label="Remove large-screenshot-280kb.png"]');
+        if (await removeBtn.isVisible().catch(() => false)) {
+          await removeBtn.click();
+        }
+        await attachBar.waitFor({ state: "hidden", timeout: 3_000 });
+
+        return { screenshot, darkScreenshot, telemetry: lightTelemetry, darkCompactTelemetry };
+      } finally {
+        await restoreDesktopWorkspace();
+      }
+    });
+
     // 5. 澄清式卡片中断与点选恢复
     await runScenario(scenarios, "05-clarify-card", async () => {
       let resumeClarificationCalls = 0;
