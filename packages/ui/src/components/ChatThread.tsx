@@ -17,16 +17,23 @@ import {
   Compass,
   FileDiff,
   FileText,
+  Folder,
   GitCompare,
+  Image as ImageIcon,
   Loader2,
   MonitorPlay,
+  Plug,
   SlidersHorizontal,
   Sparkles,
   Terminal,
   X,
   XCircle
 } from "lucide-react";
-import { getEnabledModels, type ClarifyingQuestion } from "@tracking-harness/protocol";
+import {
+  getEnabledModels,
+  type AttachmentRef,
+  type ClarifyingQuestion
+} from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
@@ -198,8 +205,51 @@ const VIEW_DENSITY_LABEL: Record<string, string> = {
   verbose: "详细"
 };
 
+const EMPTY_ATTACHMENTS: AttachmentRef[] = [];
+
+function formatAttachmentSize(sizeBytes?: number): string | null {
+  if (typeof sizeBytes !== "number" || !Number.isFinite(sizeBytes) || sizeBytes < 0) {
+    return null;
+  }
+  if (sizeBytes < 1024) {
+    return `${sizeBytes} B`;
+  }
+  if (sizeBytes < 1024 * 1024) {
+    const kb = sizeBytes / 1024;
+    return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  }
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isImageAttachment(att: AttachmentRef): boolean {
+  if (att.kind === "image") return true;
+  if ((att.mimeType ?? "").toLowerCase().startsWith("image/")) return true;
+  return /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(att.name);
+}
+
+/**
+ * 按附件类型渲染克制的单色矢量图标，确保文件、图片、目录与连接器可一眼区分。
+ *
+ * @author ding.shichen
+ */
+function renderAttachmentIcon(att: AttachmentRef): React.ReactNode {
+  if (isImageAttachment(att)) {
+    return <ImageIcon className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />;
+  }
+  if (att.kind === "folder") {
+    return <Folder className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-secondary)" }} aria-hidden="true" />;
+  }
+  if (att.kind === "connector") {
+    return <Plug className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-secondary)" }} aria-hidden="true" />;
+  }
+  return <FileText className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-secondary)" }} aria-hidden="true" />;
+}
+
 const UserMessageRow: React.FC = () => {
   const message = useAuiState((s) => s.message);
+  const attachments = useHarnessStore(
+    useShallow((s) => s.messages.find((m) => m.id === message.id)?.attachments ?? EMPTY_ATTACHMENTS)
+  );
   const ctxMenu = useOptionalContextMenu();
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
   const showToast = useHarnessStore((s) => s.showToast);
@@ -207,6 +257,8 @@ const UserMessageRow: React.FC = () => {
   return (
     <div
       className="flex justify-end py-2"
+      data-message-role="user"
+      data-user-message-id={message.id}
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         const selected = window.getSelection()?.toString().trim() ?? "";
@@ -261,7 +313,7 @@ const UserMessageRow: React.FC = () => {
       }}
     >
       <div
-        className="max-w-[82%] rounded-2xl px-4 py-2.5 text-[14.5px] leading-relaxed"
+        className="flex max-w-[82%] min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 text-[14.5px] leading-relaxed"
         style={{
           backgroundColor: "var(--bg-composer)",
           border: "1px solid var(--border-subtle)",
@@ -269,6 +321,41 @@ const UserMessageRow: React.FC = () => {
         }}
       >
         <MessagePrimitive.Parts />
+        {attachments.length > 0 && (
+          <div
+            data-testid="user-message-attachments"
+            className="flex min-w-0 flex-wrap gap-1.5"
+          >
+            {attachments.map((att) => {
+              const sizeLabel = formatAttachmentSize(att.sizeBytes);
+              return (
+                <span
+                  key={att.id}
+                  title={att.name}
+                  data-attachment-id={att.id}
+                  data-attachment-kind={att.kind}
+                  className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs"
+                  style={{
+                    backgroundColor: "var(--bg-sidebar)",
+                    border: "1px solid var(--border-strong)",
+                    color: "var(--text-primary)"
+                  }}
+                >
+                  {renderAttachmentIcon(att)}
+                  <span className="min-w-0 truncate font-medium">{att.name}</span>
+                  {sizeLabel && (
+                    <span
+                      className="shrink-0 text-[10px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {sizeLabel}
+                    </span>
+                  )}
+                </span>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -3952,6 +3952,222 @@ async function main() {
       };
     });
 
+    // 15. 用户已发附件胶囊展示（实时/回放一致、长文件名截断与 tooltip）与纯附件发送（点击发送 & Enter）（Issue #65）
+    await runScenario(scenarios, "15-user-attachments-visible-and-send", async () => {
+      const longDocName =
+        "very-long-architecture-specification-document-v2-final-2026-audit.md";
+      const assertUserAttachmentBubbles = async (phaseLabel) => {
+        const result = await desktopPage.evaluate((expectedLongName) => {
+          const rows = Array.from(document.querySelectorAll('[data-message-role="user"]'));
+          return rows.map((row) => {
+            const bubble = row.firstElementChild;
+            const bubbleRect = bubble ? bubble.getBoundingClientRect() : null;
+            const pCount = bubble ? bubble.querySelectorAll("p").length : -1;
+            const textContent = Array.from(bubble?.querySelectorAll("p") ?? [])
+              .map((p) => (p.textContent || "").trim())
+              .join("\n");
+            const pills = Array.from(
+              row.querySelectorAll('[data-testid="user-message-attachments"] > [data-attachment-id]')
+            ).map((pill) => {
+              const pillRect = pill.getBoundingClientRect();
+              const pillStyle = getComputedStyle(pill);
+              const bubbleStyle = bubble ? getComputedStyle(bubble) : null;
+              return {
+                kind: pill.getAttribute("data-attachment-kind"),
+                title: pill.getAttribute("title"),
+                text: pill.querySelector("span.truncate")?.textContent?.trim() ?? "",
+                fitsInBubble: Boolean(
+                  bubbleRect &&
+                    pillRect.width > 0 &&
+                    pillRect.left >= bubbleRect.left - 0.5 &&
+                    pillRect.right <= bubbleRect.right + 0.5
+                ),
+                distinctBgFromBubble: Boolean(
+                  bubbleStyle && pillStyle.backgroundColor !== bubbleStyle.backgroundColor
+                ),
+                hasExpectedLongTitle: pill.getAttribute("title") === expectedLongName
+              };
+            });
+            return { pCount, textContent, pills };
+          });
+        }, longDocName);
+
+        if (result.length !== 3) {
+          throw new Error(`${phaseLabel}: 期望 3 条用户消息气泡，实际=${result.length}: ${JSON.stringify(result)}`);
+        }
+        const [first, second, third] = result;
+        if (
+          first.pCount !== 0 ||
+          first.pills.length !== 2 ||
+          first.pills[0].title !== longDocName ||
+          first.pills[1].title !== "ui-mockup-diagram.png" ||
+          first.pills[1].kind !== "image" ||
+          !first.pills.every((p) => p.fitsInBubble && p.distinctBgFromBubble)
+        ) {
+          throw new Error(`${phaseLabel}: 纯附件点击发送气泡校验失败: ${JSON.stringify(first)}`);
+        }
+        if (
+          second.pCount !== 0 ||
+          second.pills.length !== 1 ||
+          second.pills[0].title !== "enter-only-check.txt" ||
+          !second.pills[0].fitsInBubble ||
+          !second.pills[0].distinctBgFromBubble
+        ) {
+          throw new Error(`${phaseLabel}: 纯附件 Enter 发送气泡校验失败: ${JSON.stringify(second)}`);
+        }
+        if (
+          third.pCount === 0 ||
+          !third.textContent.includes("Please review the attached flow diagram") ||
+          third.pills.length !== 1 ||
+          third.pills[0].title !== "annotated-flow.png" ||
+          third.pills[0].kind !== "image" ||
+          !third.pills[0].fitsInBubble ||
+          !third.pills[0].distinctBgFromBubble
+        ) {
+          throw new Error(`${phaseLabel}: 文本+附件气泡校验失败: ${JSON.stringify(third)}`);
+        }
+        return result;
+      };
+
+      try {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await desktopPage.waitForTimeout(200);
+        const diffToggle = desktopPage.locator('button[title="Toggle Diff Reviewer"]');
+        if ((await diffToggle.getAttribute("aria-pressed")) === "true") {
+          await diffToggle.click();
+        }
+        await desktopPage
+          .locator('aside[aria-label="Left Sidebar"]')
+          .getByRole("button", { name: "New", exact: true })
+          .click();
+        await desktopPage.waitForFunction(
+          () => document.querySelectorAll('[data-message-role="user"]').length === 0,
+          undefined,
+          { timeout: 8_000 }
+        );
+
+        const fileInput = desktopPage.locator('input[aria-label="Upload files or photos"]');
+        const attachBar = desktopPage.locator('[data-testid="composer-attachments-bar"]');
+        const sendBtn = desktopPage.locator('button[aria-label="Send message"]');
+        const textarea = desktopPage.locator('textarea[placeholder="Type / for commands"]');
+
+        // 1) 上传文件与图片但不输入文字，校验 Send 按钮解锁并点击发送
+        await fileInput.setInputFiles([
+          {
+            name: longDocName,
+            mimeType: "text/markdown",
+            buffer: Buffer.from("# Architecture Spec\n\nDetails for attachment visibility.\n", "utf8")
+          },
+          {
+            name: "ui-mockup-diagram.png",
+            mimeType: "image/png",
+            buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13])
+          }
+        ]);
+        await attachBar.getByText(longDocName, { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
+        await attachBar.getByText("ui-mockup-diagram.png", { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
+        if ((await textarea.inputValue()) !== "" || (await sendBtn.isDisabled())) {
+          throw new Error("仅挂载附件且输入框为空时 Send message 按钮应可用");
+        }
+        await sendBtn.click();
+        await desktopPage.waitForFunction(
+          () =>
+            document.querySelectorAll('[data-message-role="user"]').length === 1 &&
+            document.querySelectorAll('[data-message-role="assistant"]').length === 1,
+          undefined,
+          { timeout: 15_000 }
+        );
+        await desktopPage.locator('text=Deterministic Mock Agent').first().waitFor({ state: "visible", timeout: 10_000 });
+
+        // 2) 再挂载单个文件且不输入文字，直接按 Enter 提交
+        await fileInput.setInputFiles([
+          {
+            name: "enter-only-check.txt",
+            mimeType: "text/plain",
+            buffer: Buffer.from("Attachment submitted via Enter key", "utf8")
+          }
+        ]);
+        await attachBar.getByText("enter-only-check.txt", { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
+        await textarea.focus();
+        await textarea.press("Enter");
+        await desktopPage.waitForFunction(
+          () =>
+            document.querySelectorAll('[data-message-role="user"]').length === 2 &&
+            document.querySelectorAll('[data-message-role="assistant"]').length === 2,
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        // 3) 上传图片并附带正文发送
+        await fileInput.setInputFiles([
+          {
+            name: "annotated-flow.png",
+            mimeType: "image/png",
+            buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4])
+          }
+        ]);
+        await attachBar.getByText("annotated-flow.png", { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
+        await textarea.fill("Please review the attached flow diagram");
+        await sendBtn.click();
+        await desktopPage.waitForFunction(
+          () =>
+            document.querySelectorAll('[data-message-role="user"]').length === 3 &&
+            document.querySelectorAll('[data-message-role="assistant"]').length === 3,
+          undefined,
+          { timeout: 15_000 }
+        );
+        await desktopPage.waitForTimeout(300);
+
+        const realtimeBubbles = await assertUserAttachmentBubbles("realtime");
+        const lightTelemetry = await collectDomTelemetry(desktopPage);
+        if (lightTelemetry.horizontalOverflowPx > 0 || lightTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`浅色 1440px 用户附件气泡遥测异常: ${JSON.stringify(lightTelemetry)}`);
+        }
+        const screenshot = await snap(desktopPage, "15a-user-attachments-light.png");
+
+        // 4) 刷新页面触发历史事件回放，验证附件胶囊与空段落行为完全一致
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await desktopPage.waitForFunction(
+          () => document.querySelectorAll('[data-message-role="user"]').length === 3,
+          undefined,
+          { timeout: 15_000 }
+        );
+        await desktopPage.waitForTimeout(250);
+        const replayBubbles = await assertUserAttachmentBubbles("replay");
+
+        // 5) 切换深色主题 + 1024x768 紧凑视口验证对比度与防溢出
+        await desktopPage.locator('button[title="Switch to dark theme"]').click();
+        await desktopPage.setViewportSize({ width: 1024, height: 768 });
+        await desktopPage.waitForTimeout(250);
+        const darkBubbles = await assertUserAttachmentBubbles("dark-1024");
+        const darkCompactTelemetry = await collectDomTelemetry(desktopPage);
+        if (
+          !darkCompactTelemetry.darkTheme ||
+          darkCompactTelemetry.horizontalOverflowPx > 0 ||
+          darkCompactTelemetry.unlabeledVisibleButtonsCount > 0
+        ) {
+          throw new Error(`深色 1024px 用户附件气泡遥测异常: ${JSON.stringify(darkCompactTelemetry)}`);
+        }
+        const darkScreenshot = await snap(desktopPage, "15b-user-attachments-dark-1024.png");
+
+        return {
+          screenshot,
+          darkScreenshot,
+          telemetry: lightTelemetry,
+          darkCompactTelemetry,
+          realtimeBubbles,
+          replayBubbles,
+          darkBubbles
+        };
+      } finally {
+        const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+      }
+    });
+
     await desktopCtx.close();
 
     // 校验 harness-server /health

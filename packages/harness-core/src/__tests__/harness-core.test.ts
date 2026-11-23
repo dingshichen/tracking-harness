@@ -696,4 +696,38 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
       detail.context?.freePercent
     );
   });
+
+  it("supports attachment-only sendMessage and derives default session title from attachments", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    const session = await engine.createSession();
+    expect(session.title).toBe("New conversation");
+
+    const att = {
+      id: "att-core-1",
+      kind: "image" as const,
+      name: "ui-screenshot.png",
+      path: "/.tracking-harness/uploads/ui-screenshot.png",
+      mimeType: "image/png",
+      sizeBytes: 2048
+    };
+
+    const res = await engine.sendMessage({
+      sessionId: session.id,
+      content: "",
+      attachments: [att]
+    });
+    expect(res.accepted).toBe(true);
+    await waitForStatus(engine, session.id, "idle");
+
+    const detail = await engine.getSessionDetail(session.id);
+    expect(detail.session.title).toBe("ui-screenshot.png");
+    const userEvents = detail.events.filter((e) => e.event.type === "message.user");
+    expect(userEvents).toHaveLength(1);
+    expect(userEvents[0]?.event.type === "message.user" && userEvents[0].event.attachments).toEqual([
+      att
+    ]);
+  });
 });
