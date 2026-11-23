@@ -56,6 +56,17 @@ export interface UiChatMessage {
   isStreaming?: boolean;
 }
 
+/**
+ * 会话或当前回合最近一次执行/发送失败的错误状态，用于在对话流展示可读告警卡片。
+ * @author ding.shichen
+ */
+export interface SessionErrorState {
+  code: string;
+  message: string;
+  recoverable: boolean;
+  timestamp?: string;
+}
+
 export type PendingInterruptState =
   | {
       kind: "clarification";
@@ -202,6 +213,7 @@ export interface HarnessUiState {
   pendingInterrupt: PendingInterruptState | null;
   interruptSubmitting: boolean;
   interruptError: string | null;
+  sessionError: SessionErrorState | null;
   inlineComments: PendingInlineComment[];
   sessionDrafts: Record<string, SessionDraftState>;
   lastSeenSeq: number;
@@ -247,7 +259,8 @@ export interface HarnessUiState {
 
   addPendingAttachment: (att: AttachmentRef, targetSessionId?: string | null) => void;
   removePendingAttachment: (id: string) => void;
-  sendMessage: (content: string) => Promise<void>;
+  sendMessage: (content: string) => Promise<boolean>;
+  clearSessionError: () => void;
   steerRun: (content: string) => Promise<void>;
   abortRun: () => Promise<void>;
 
@@ -346,6 +359,7 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   pendingInterrupt: null as PendingInterruptState | null,
   interruptSubmitting: false,
   interruptError: null as string | null,
+  sessionError: null as SessionErrorState | null,
   sideChatMessages: [] as SideChatMessage[],
   inlineComments: [] as PendingInlineComment[],
   lastSeenSeq: 0,
@@ -402,13 +416,76 @@ async function ensureActiveSessionId(get: () => HarnessUiState): Promise<string 
   return get().activeSessionId;
 }
 
-function buildMessagesFromEvents(events: HarnessEventEnvelope[]): {
+/**
+ * 回合结束或异常终止时收口所有未完成的流式助手消息；
+ * 在错误终止路径下，将仍处于 running 状态的工具调用同步标记为失败，避免胶囊永久转圈或误显成功。
+ *
+ * @author ding.shichen
+ */
+function settleMessagesOnTerminate(
+  msgs: UiChatMessage[],
+  markRunningToolsAsError: boolean
+): UiChatMessage[] {
+  let changed = false;
+  const next = msgs.map((m) => {
+    const hasStreaming = Boolean(m.isStreaming);
+    const hasRunningTool =
+      markRunningToolsAsError && m.toolCalls.some((tc) => tc.status === "running");
+    if (!hasStreaming && !hasRunningTool) return m;
+    changed = true;
+    return {
+      ...m,
+      isStreaming: false,
+      toolCalls: hasRunningTool
+        ? m.toolCalls.map((tc) =>
+            tc.status === "running"
+              ? { ...tc, status: "complete" as const, isError: true }
+              : tc
+          )
+        : m.toolCalls
+    };
+  });
+  return changed ? next : msgs;
+}
+
+/**
+ * 根据 session.status === "error" 事件与既有错误状态合成最终会话错误对象；
+ * 已有 error 事件明细时保留其错误码，仅在消息为空时用 reason 补全。
+ *
+ * @author ding.shichen
+ */
+function resolveSessionStatusError(
+  current: SessionErrorState | null,
+  reason: string | undefined,
+  timestamp: string
+): SessionErrorState {
+  const trimmedReason = reason?.trim();
+  if (!current) {
+    return {
+      code: "SESSION_ERROR",
+      message: trimmedReason || "Session execution failed.",
+      recoverable: true,
+      timestamp
+    };
+  }
+  if (!current.message && trimmedReason) {
+    return { ...current, message: trimmedReason };
+  }
+  return current;
+}
+
+function buildMessagesFromEvents(
+  events: HarnessEventEnvelope[],
+  fallbackStatus?: SessionStatus
+): {
   messages: UiChatMessage[];
   pendingInterrupt: PendingInterruptState | null;
+  sessionError: SessionErrorState | null;
   lastSeq: number;
 } {
-  const messages: UiChatMessage[] = [];
+  let messages: UiChatMessage[] = [];
   let pendingInterrupt: PendingInterruptState | null = null;
+  let sessionError: SessionErrorState | null = null;
   let lastSeq = 0;
 
   const ensureAssistantMsg = (messageId: string, ts: string): UiChatMessage => {
@@ -452,6 +529,7 @@ function buildMessagesFromEvents(events: HarnessEventEnvelope[]): {
 
     switch (ev.type) {
       case "message.user":
+        sessionError = null;
         messages.push({
           id: ev.messageId,
           role: "user",
@@ -548,15 +626,46 @@ function buildMessagesFromEvents(events: HarnessEventEnvelope[]): {
       case "takeover.resolved":
         pendingInterrupt = null;
         break;
+      case "error":
+        messages = settleMessagesOnTerminate(messages, true);
+        sessionError = {
+          code: ev.code || "ENGINE_EXECUTION_ERROR",
+          message: ev.message,
+          recoverable: ev.recoverable ?? true,
+          timestamp: env.timestamp
+        };
+        break;
       case "session.status":
-        if (ev.status === "idle" || ev.status === "running") {
-          if (ev.status === "idle") pendingInterrupt = null;
+        if (ev.status === "idle") {
+          pendingInterrupt = null;
+          sessionError = null;
+          messages = settleMessagesOnTerminate(messages, false);
+        } else if (ev.status === "running") {
+          sessionError = null;
+        } else if (ev.status === "paused") {
+          messages = settleMessagesOnTerminate(messages, false);
+        } else if (ev.status === "error") {
+          messages = settleMessagesOnTerminate(messages, true);
+          sessionError = resolveSessionStatusError(sessionError, ev.reason, env.timestamp);
         }
         break;
     }
   }
 
-  return { messages, pendingInterrupt, lastSeq };
+  if (fallbackStatus === "error") {
+    messages = settleMessagesOnTerminate(messages, true);
+    if (!sessionError) {
+      sessionError = {
+        code: "SESSION_ERROR",
+        message: "The previous run ended with an error.",
+        recoverable: true
+      };
+    }
+  } else if (fallbackStatus === "idle" || fallbackStatus === "paused") {
+    messages = settleMessagesOnTerminate(messages, false);
+  }
+
+  return { messages, pendingInterrupt, sessionError, lastSeq };
 }
 
 function pickNextActiveModelId(
@@ -729,6 +838,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   pendingInterrupt: null,
   interruptSubmitting: false,
   interruptError: null,
+  sessionError: null,
   inlineComments: [],
   sessionDrafts: {},
   lastSeenSeq: 0,
@@ -983,7 +1093,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (reqSeq !== selectSessionSeq) return;
 
     const { navHistory, navCursor } = get();
-    const built = buildMessagesFromEvents(detail.events);
+    const built = buildMessagesFromEvents(detail.events, detail.session.status);
 
     let nextHistory = navHistory;
     let nextCursor = navCursor;
@@ -1038,6 +1148,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         pendingInterrupt: built.pendingInterrupt,
         interruptSubmitting: false,
         interruptError: null,
+        sessionError: built.sessionError,
         inlineComments: targetDraft.inlineComments,
         sessionDrafts: nextDrafts,
         lastSeenSeq: built.lastSeq,
@@ -1330,26 +1441,114 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   sendMessage: async (content: string) => {
     const hadNoSession = !get().activeSessionId;
     const preSessionAttachments = hadNoSession ? get().pendingAttachments : [];
-    const activeSessionId = await ensureActiveSessionId(get);
-    if (!activeSessionId) return;
-    const { client, pendingAttachments } = get();
-    const attachmentsToSend =
-      pendingAttachments.length > 0 ? pendingAttachments : preSessionAttachments;
-    set((s) => ({
-      pendingAttachments: [],
-      sessionDrafts: writeSessionDraft(s.sessionDrafts, activeSessionId, {
-        inlineComments: s.inlineComments,
-        pendingAttachments: []
-      })
-    }));
-    await client.call("session.send", {
-      sessionId: activeSessionId,
-      content,
-      attachments: attachmentsToSend
-    });
-    const updatedList = await client.call("session.list");
-    set({ sessions: updatedList });
+    let targetSessionId: string | null = get().activeSessionId;
+    try {
+      const activeSessionId = await ensureActiveSessionId(get);
+      if (!activeSessionId) return false;
+      targetSessionId = activeSessionId;
+      const { client, pendingAttachments } = get();
+      const attachmentsToSend =
+        pendingAttachments.length > 0 ? pendingAttachments : preSessionAttachments;
+
+      if (get().activeSessionId === activeSessionId) {
+        set({ sessionError: null });
+      }
+
+      await client.call("session.send", {
+        sessionId: activeSessionId,
+        content,
+        attachments: attachmentsToSend
+      });
+
+      // 仅在 session.send RPC 成功后精确清除本次发送的附件，避免失败时永久丢失待发附件
+      if (attachmentsToSend.length > 0) {
+        const sentIds = new Set(attachmentsToSend.map((a) => a.id));
+        set((s) => {
+          if (s.activeSessionId === activeSessionId) {
+            const remaining = s.pendingAttachments.filter((a) => !sentIds.has(a.id));
+            return {
+              pendingAttachments: remaining,
+              sessionDrafts: writeSessionDraft(s.sessionDrafts, activeSessionId, {
+                inlineComments: s.inlineComments,
+                pendingAttachments: remaining
+              })
+            };
+          }
+          const saved = s.sessionDrafts[activeSessionId];
+          if (!saved) return {};
+          const remaining = saved.pendingAttachments.filter((a) => !sentIds.has(a.id));
+          return {
+            sessionDrafts: writeSessionDraft(s.sessionDrafts, activeSessionId, {
+              inlineComments: saved.inlineComments,
+              pendingAttachments: remaining
+            })
+          };
+        });
+      }
+
+      try {
+        const updatedList = await client.call("session.list");
+        set({ sessions: updatedList });
+      } catch {
+        // 列表刷新失败不回滚已成功发送的消息
+      }
+      return true;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      const message = reason.trim() || "Unknown error while sending message.";
+      const fallbackSessionId = targetSessionId ?? get().activeSessionId;
+
+      // 冷启动先自动建会话时 selectSession 会重置 pendingAttachments；若随后发送失败需回填冷启动前附件
+      if (hadNoSession && preSessionAttachments.length > 0 && fallbackSessionId) {
+        set((s) => {
+          if (s.activeSessionId === fallbackSessionId) {
+            const existingIds = new Set(s.pendingAttachments.map((a) => a.id));
+            const restored = [
+              ...preSessionAttachments.filter((a) => !existingIds.has(a.id)),
+              ...s.pendingAttachments
+            ];
+            return {
+              pendingAttachments: restored,
+              sessionDrafts: writeSessionDraft(s.sessionDrafts, fallbackSessionId, {
+                inlineComments: s.inlineComments,
+                pendingAttachments: restored
+              })
+            };
+          }
+          const saved = s.sessionDrafts[fallbackSessionId] ?? {
+            inlineComments: [],
+            pendingAttachments: []
+          };
+          const existingIds = new Set(saved.pendingAttachments.map((a) => a.id));
+          const restored = [
+            ...preSessionAttachments.filter((a) => !existingIds.has(a.id)),
+            ...saved.pendingAttachments
+          ];
+          return {
+            sessionDrafts: writeSessionDraft(s.sessionDrafts, fallbackSessionId, {
+              inlineComments: saved.inlineComments,
+              pendingAttachments: restored
+            })
+          };
+        });
+      }
+
+      if (!targetSessionId || get().activeSessionId === targetSessionId) {
+        set({
+          sessionError: {
+            code: "SEND_MESSAGE_ERROR",
+            message,
+            recoverable: true,
+            timestamp: new Date().toISOString()
+          }
+        });
+      }
+      get().showToast(`Failed to send message: ${message}`);
+      return false;
+    }
   },
+
+  clearSessionError: () => set({ sessionError: null }),
 
   steerRun: async (content: string) => {
     const { client, activeSessionId } = get();
@@ -1861,11 +2060,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
 
     set((s) => {
-      const nextMsgs = [...s.messages];
+      let nextMsgs = [...s.messages];
       let nextStatus = s.activeSessionStatus;
       let nextInterrupt = s.pendingInterrupt;
       let nextInterruptSubmitting = s.interruptSubmitting;
       let nextInterruptError = s.interruptError;
+      let nextSessionError = s.sessionError;
 
       const ensureAst = (msgId: string): number => {
         const idx = nextMsgs.findIndex((m) => m.id === msgId);
@@ -1890,9 +2090,19 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             nextInterrupt = null;
             nextInterruptSubmitting = false;
             nextInterruptError = null;
+            nextSessionError = null;
+            nextMsgs = settleMessagesOnTerminate(nextMsgs, false);
+          } else if (ev.status === "running") {
+            nextSessionError = null;
+          } else if (ev.status === "paused") {
+            nextMsgs = settleMessagesOnTerminate(nextMsgs, false);
+          } else if (ev.status === "error") {
+            nextMsgs = settleMessagesOnTerminate(nextMsgs, true);
+            nextSessionError = resolveSessionStatusError(nextSessionError, ev.reason, env.timestamp);
           }
           break;
         case "message.user":
+          nextSessionError = null;
           nextMsgs.push({
             id: ev.messageId,
             role: "user",
@@ -2016,6 +2226,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           nextInterruptSubmitting = false;
           nextInterruptError = null;
           break;
+        case "error":
+          nextMsgs = settleMessagesOnTerminate(nextMsgs, true);
+          nextSessionError = {
+            code: ev.code || "ENGINE_EXECUTION_ERROR",
+            message: ev.message,
+            recoverable: ev.recoverable ?? true,
+            timestamp: env.timestamp
+          };
+          break;
       }
 
       return {
@@ -2024,7 +2243,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         activeSessionStatus: nextStatus,
         pendingInterrupt: nextInterrupt,
         interruptSubmitting: nextInterruptSubmitting,
-        interruptError: nextInterruptError
+        interruptError: nextInterruptError,
+        sessionError: nextSessionError
       };
     });
 

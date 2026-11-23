@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 import {
+  MessageNotSentError,
   useExternalStoreRuntime,
   type AppendMessage,
   type ThreadMessageLike
@@ -75,7 +76,11 @@ export function useHarnessRuntime() {
         store.setModalOpen("settings", true);
         return;
       }
-      await sendMessage(text);
+      const ok = await sendMessage(text);
+      if (!ok) {
+        const errMsg = useHarnessStore.getState().sessionError?.message || "Failed to send message";
+        throw new MessageNotSentError(errMsg);
+      }
     },
     [sendMessage]
   );
