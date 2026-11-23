@@ -3,6 +3,8 @@ import React from "react";
 import { act, cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+  ArtifactRecord,
+  FileDiffRecord,
   HarnessEventEnvelope,
   HarnessSettings,
   SessionGroup,
@@ -4844,5 +4846,261 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     await waitFor(() => {
       expect(within(inspector).getByText("No connectors configured. Add MCP servers in Settings or +.")).toBeTruthy();
     });
+  });
+});
+
+describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => {
+  const realClient = useHarnessStore.getState().client;
+
+  afterEach(() => {
+    useHarnessStore.setState({
+      client: realClient,
+      init: REAL_INIT,
+      connected: false,
+      sessions: [],
+      activeSessionId: null,
+      messages: [],
+      diffs: [],
+      artifacts: [],
+      openPanels: [],
+      activeArtifactId: null,
+      activeDiffId: null,
+      lastSeenSeq: 0,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("打开 Diff/Browser 后收到 artifact.emitted 会清理互斥面板且无假高亮，单击一次即可切回", async () => {
+    const now = new Date().toISOString();
+    const diff: FileDiffRecord = {
+      diffId: "diff-61",
+      filePath: "packages/ui/src/store/useHarnessStore.ts",
+      additions: 4,
+      deletions: 2,
+      patch: "@@ -1,2 +1,4 @@\n-old\n+new",
+      timestamp: now
+    };
+    const art1: ArtifactRecord = {
+      artifactId: "art-61-1",
+      title: "First Summary",
+      kind: "markdown",
+      content: "# First Summary",
+      version: 1,
+      createdAt: now
+    };
+    const art2: ArtifactRecord = {
+      artifactId: "art-61-2",
+      title: "Second Summary",
+      kind: "markdown",
+      content: "# Second Summary",
+      version: 1,
+      createdAt: now
+    };
+    const fakeClient = {
+      call: vi.fn(async (method: string) => (method === "workspace.tree" ? [] : {})),
+      subscribe: vi.fn(() => () => {})
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      sideChatOpen: false,
+      activeSessionId: "sess-61-emit",
+      activeSessionStatus: "running",
+      diffs: [diff],
+      artifacts: [],
+      openPanels: ["files", "diff"],
+      activeArtifactId: null,
+      activeDiffId: "diff-61",
+      lastSeenSeq: 0
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const diffBtn = screen.getByTitle("Toggle Diff Reviewer");
+    const browserBtn = screen.getByTitle("Toggle Built-in Browser / noVNC");
+    const filesBtn = screen.getByTitle("Toggle File Explorer");
+
+    expect(screen.getByLabelText("Diff Reviewer")).toBeTruthy();
+    expect(diffBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(browserBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(filesBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // 收到 artifact.emitted 后，Artifact 占用右侧槽位，openPanels 自动移除 diff 但保留 files
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 1,
+        sessionId: "sess-61-emit",
+        runId: "run-61",
+        timestamp: now,
+        event: { type: "artifact.emitted", artifact: art1 }
+      });
+    });
+
+    await waitFor(() => expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy());
+    expect(screen.queryByLabelText("Diff Reviewer")).toBeNull();
+    expect(useHarnessStore.getState().openPanels).toEqual(["files"]);
+    expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(browserBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(filesBtn.getAttribute("aria-pressed")).toBe("true");
+    expect((diffBtn as HTMLButtonElement).style.backgroundColor).toBe("transparent");
+
+    // 单击 ± 一次即可直接关闭 Artifact 并切回 Diff Reviewer
+    fireEvent.click(diffBtn);
+    expect(screen.queryByLabelText("Artifacts Preview Pane")).toBeNull();
+    expect(screen.getByLabelText("Diff Reviewer")).toBeTruthy();
+    expect(useHarnessStore.getState().activeArtifactId).toBeNull();
+    expect(useHarnessStore.getState().openPanels).toEqual(["files", "diff"]);
+    expect(diffBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // 切换到 Built-in Browser 后再收到新 artifact.emitted，同样清理 browser 且单击 🌐 一次即可切回
+    fireEvent.click(browserBtn);
+    expect(screen.getByLabelText("Built-in Browser")).toBeTruthy();
+    expect(browserBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
+
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 2,
+        sessionId: "sess-61-emit",
+        runId: "run-61",
+        timestamp: now,
+        event: { type: "artifact.emitted", artifact: art2 }
+      });
+    });
+
+    await waitFor(() => expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy());
+    expect(screen.queryByLabelText("Built-in Browser")).toBeNull();
+    expect(useHarnessStore.getState().openPanels).toEqual(["files"]);
+    expect(browserBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
+    expect((browserBtn as HTMLButtonElement).style.backgroundColor).toBe("transparent");
+
+    fireEvent.click(browserBtn);
+    expect(screen.queryByLabelText("Artifacts Preview Pane")).toBeNull();
+    expect(screen.getByLabelText("Built-in Browser")).toBeTruthy();
+    expect(useHarnessStore.getState().activeArtifactId).toBeNull();
+    expect(useHarnessStore.getState().openPanels).toEqual(["files", "browser"]);
+    expect(browserBtn.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("selectSession 切换至含 Artifact 的会话不产生假高亮，且异常态下 togglePanel 单击一次即切回", async () => {
+    const now = new Date().toISOString();
+    const sWithArt: SessionSummary = {
+      id: "sess-61-art",
+      title: "Session With Artifact",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 1,
+      createdAt: now,
+      updatedAt: now
+    };
+    const sNoArt: SessionSummary = {
+      id: "sess-61-empty",
+      title: "Session Without Artifact",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const art: ArtifactRecord = {
+      artifactId: "art-61-session",
+      title: "Restored Artifact",
+      kind: "markdown",
+      content: "# Restored",
+      version: 1,
+      createdAt: now
+    };
+
+    const fakeClient = {
+      call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "workspace.tree") return [];
+        if (method === "session.get" && params?.sessionId === sWithArt.id) {
+          return { session: sWithArt, events: [], todos: [], diffs: [], artifacts: [art] };
+        }
+        if (method === "session.get" && params?.sessionId === sNoArt.id) {
+          return { session: sNoArt, events: [], todos: [], diffs: [], artifacts: [] };
+        }
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {})
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      sideChatOpen: false,
+      sessions: [sWithArt, sNoArt],
+      activeSessionId: sNoArt.id,
+      openPanels: ["files", "browser"],
+      activeArtifactId: null
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const diffBtn = screen.getByTitle("Toggle Diff Reviewer");
+    const browserBtn = screen.getByTitle("Toggle Built-in Browser / noVNC");
+    const filesBtn = screen.getByTitle("Toggle File Explorer");
+    expect(browserBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // 切换至含 Artifact 会话：自动展开 Artifact，同步剔除互斥的 browser，保留 files
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sWithArt.id, true);
+    });
+
+    expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy();
+    expect(screen.queryByLabelText("Built-in Browser")).toBeNull();
+    expect(useHarnessStore.getState().activeArtifactId).toBe(art.artifactId);
+    expect(useHarnessStore.getState().openPanels).toEqual(["files"]);
+    expect(browserBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(filesBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // 单击 🌐 一次切回 Browser，再切换至无 Artifact 会话时应保留 Browser 打开态
+    fireEvent.click(browserBtn);
+    expect(screen.getByLabelText("Built-in Browser")).toBeTruthy();
+    expect(browserBtn.getAttribute("aria-pressed")).toBe("true");
+
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sNoArt.id, true);
+    });
+    expect(useHarnessStore.getState().activeArtifactId).toBeNull();
+    expect(useHarnessStore.getState().openPanels).toEqual(["files", "browser"]);
+    expect(screen.getByLabelText("Built-in Browser")).toBeTruthy();
+    expect(browserBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // 防御校验：即便外部异常状态同时存在 activeArtifactId 与 openPanels 中的 diff，按钮不假高亮且单击一次切回 Diff
+    act(() => {
+      useHarnessStore.setState({
+        artifacts: [art],
+        activeArtifactId: art.artifactId,
+        openPanels: ["files", "diff"]
+      });
+    });
+    expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy();
+    expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
+    expect((diffBtn as HTMLButtonElement).style.backgroundColor).toBe("transparent");
+
+    fireEvent.click(diffBtn);
+    expect(screen.queryByLabelText("Artifacts Preview Pane")).toBeNull();
+    expect(screen.getByLabelText("Diff Reviewer")).toBeTruthy();
+    expect(useHarnessStore.getState().activeArtifactId).toBeNull();
+    expect(useHarnessStore.getState().openPanels).toEqual(["files", "diff"]);
+    expect(diffBtn.getAttribute("aria-pressed")).toBe("true");
   });
 });

@@ -2377,6 +2377,14 @@ async function main() {
       if (telemetry.disconnectedBannerText) {
         throw new Error(`Desktop 渲染器未成功连接服务端 (${telemetry.disconnectedBannerText})`);
       }
+      await desktopPage.locator('section[aria-label="Artifacts Preview Pane"]').waitFor({ state: "visible", timeout: 5_000 });
+      const diffPressed11 = await desktopPage.locator('button[title="Toggle Diff Reviewer"]').getAttribute("aria-pressed");
+      const browserPressed11 = await desktopPage.locator('button[title="Toggle Built-in Browser / noVNC"]').getAttribute("aria-pressed");
+      if (diffPressed11 !== "false" || browserPressed11 !== "false") {
+        throw new Error(
+          `恢复含 Artifact 的会话时右侧按钮不应假高亮: ${JSON.stringify({ diffPressed11, browserPressed11 })}`
+        );
+      }
       const screenshot = await snap(desktopPage, "11-desktop-renderer-1440.png");
       return { screenshot, telemetry, scopedPills, liveTodo, bottomVisibleBeforeReload, replayScopedPills, replayLiveTodo, bottomVisibleAfterReload };
     });
@@ -2742,6 +2750,144 @@ async function main() {
         compactSideChatCheck,
         compactArtifactSideChatCheck,
         hoverFeedback: { beforeHoverStyle, afterHoverStyle }
+      };
+    });
+
+    // 14. 右侧辅助面板与 Artifact 互斥同步：artifact.emitted / selectSession 无假高亮且单击一次切回 (#61)
+    await runScenario(scenarios, "14-artifact-panel-mutex-sync", async () => {
+      await desktopPage.setViewportSize({ width: 1440, height: 900 });
+      await desktopPage.waitForTimeout(250);
+
+      if (await desktopPage.locator('aside[aria-label="Side Chat Drawer"]').isVisible().catch(() => false)) {
+        await desktopPage.locator('button[aria-label="Close side chat"]').click();
+        await desktopPage.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "hidden", timeout: 3_000 });
+      }
+      if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+        await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+      }
+      if (!(await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
+        await desktopPage.locator('button[title="Expand right inspector"]').click();
+        await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+      }
+
+      const diffToggle = desktopPage.locator('button[title="Toggle Diff Reviewer"]');
+      const browserToggle = desktopPage.locator('button[title="Toggle Built-in Browser / noVNC"]');
+      const artifactPane = desktopPage.locator('section[aria-label="Artifacts Preview Pane"]');
+      const diffPane = desktopPage.locator('section[aria-label="Diff Reviewer"]');
+      const browserPane = desktopPage.locator('section[aria-label="Built-in Browser"]');
+
+      await artifactPane.waitFor({ state: "visible", timeout: 5_000 });
+      if ((await diffToggle.getAttribute("aria-pressed")) !== "false" || (await browserToggle.getAttribute("aria-pressed")) !== "false") {
+        throw new Error("Artifacts 展示时 ± / 🌐 按钮 aria-pressed 应为 false");
+      }
+
+      const artifactSessionId = await desktopPage.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]'));
+        const active = rows.find((el) => el instanceof HTMLElement && el.style.backgroundColor.includes("bg-active"));
+        return (active || rows[0])?.getAttribute("data-session-id") ?? null;
+      });
+      if (!artifactSessionId) {
+        throw new Error("未找到当前含 Artifact 的会话 ID");
+      }
+
+      // 1) 单击 ± 一次关闭 Artifact 并打开 Diff，再单击 🌐 一次切到 Built-in Browser
+      await diffToggle.click();
+      await diffPane.waitFor({ state: "visible", timeout: 5_000 });
+      if ((await artifactPane.isVisible().catch(() => false)) || (await diffToggle.getAttribute("aria-pressed")) !== "true") {
+        throw new Error("单击 ± 未能一次切回 Diff Reviewer");
+      }
+
+      await browserToggle.click();
+      await browserPane.waitFor({ state: "visible", timeout: 5_000 });
+      if (
+        (await diffPane.isVisible().catch(() => false)) ||
+        (await browserToggle.getAttribute("aria-pressed")) !== "true" ||
+        (await diffToggle.getAttribute("aria-pressed")) !== "false"
+      ) {
+        throw new Error("单击 🌐 未能正确互斥切换至 Built-in Browser");
+      }
+
+      // 2) Browser 打开状态下收到新 artifact.emitted -> 自动切至 Artifact 且无假高亮，单击 🌐 一次切回
+      await sendPrompt(desktopPage, "[artifact] Verify mutex sync on emitted artifact");
+      await artifactPane.waitFor({ state: "visible", timeout: 15_000 });
+      await browserPane.waitFor({ state: "hidden", timeout: 5_000 });
+      const emittedBtnState = await desktopPage.evaluate(() => {
+        const diffBtn = document.querySelector('button[title="Toggle Diff Reviewer"]');
+        const browserBtn = document.querySelector('button[title="Toggle Built-in Browser / noVNC"]');
+        return {
+          diffPressed: diffBtn?.getAttribute("aria-pressed"),
+          browserPressed: browserBtn?.getAttribute("aria-pressed"),
+          diffBg: diffBtn ? getComputedStyle(diffBtn).backgroundColor : null,
+          browserBg: browserBtn ? getComputedStyle(browserBtn).backgroundColor : null
+        };
+      });
+      if (
+        emittedBtnState.diffPressed !== "false" ||
+        emittedBtnState.browserPressed !== "false" ||
+        emittedBtnState.diffBg !== "rgba(0, 0, 0, 0)" ||
+        emittedBtnState.browserBg !== "rgba(0, 0, 0, 0)"
+      ) {
+        throw new Error(`artifact.emitted 后右侧按钮仍存在假高亮: ${JSON.stringify(emittedBtnState)}`);
+      }
+      const noFakeHighlightScreenshot = await snap(desktopPage, "14a-artifact-no-fake-highlight.png");
+
+      await browserToggle.click();
+      await browserPane.waitFor({ state: "visible", timeout: 5_000 });
+      if (
+        (await artifactPane.isVisible().catch(() => false)) ||
+        (await browserToggle.getAttribute("aria-pressed")) !== "true"
+      ) {
+        throw new Error("artifact.emitted 后单击 🌐 一次未能切回 Built-in Browser");
+      }
+
+      // 3) 切换至空会话保留 Browser，再切回含 Artifact 会话 -> 无假高亮且单击 ± 一次切回 Diff
+      const sessionRowsBeforeNew = await desktopPage
+        .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
+        .count();
+      await desktopPage.locator('aside[aria-label="Left Sidebar"]').getByRole("button", { name: "New", exact: true }).click();
+      await desktopPage.waitForFunction(
+        (expected) =>
+          document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected,
+        sessionRowsBeforeNew + 1,
+        { timeout: 8_000 }
+      );
+      await desktopPage.waitForTimeout(200);
+      if (!(await browserPane.isVisible().catch(() => false)) || (await browserToggle.getAttribute("aria-pressed")) !== "true") {
+        throw new Error("新建空会话后应保持 Built-in Browser 打开状态");
+      }
+
+      await desktopPage
+        .locator(`aside[aria-label="Left Sidebar"] [data-session-id="${artifactSessionId}"] button`)
+        .first()
+        .click();
+      await artifactPane.waitFor({ state: "visible", timeout: 8_000 });
+      await browserPane.waitFor({ state: "hidden", timeout: 5_000 });
+      if (
+        (await browserToggle.getAttribute("aria-pressed")) !== "false" ||
+        (await diffToggle.getAttribute("aria-pressed")) !== "false"
+      ) {
+        throw new Error("selectSession 切换至含 Artifact 的会话后仍存在假高亮");
+      }
+
+      await diffToggle.click();
+      await diffPane.waitFor({ state: "visible", timeout: 5_000 });
+      if (
+        (await artifactPane.isVisible().catch(() => false)) ||
+        (await diffToggle.getAttribute("aria-pressed")) !== "true" ||
+        (await browserToggle.getAttribute("aria-pressed")) !== "false"
+      ) {
+        throw new Error("selectSession 恢复 Artifact 后单击 ± 一次未能切回 Diff Reviewer");
+      }
+
+      const telemetry = await collectDomTelemetry(desktopPage);
+      const screenshot = await snap(desktopPage, "14-artifact-panel-mutex-sync.png");
+      return {
+        screenshot,
+        noFakeHighlightScreenshot,
+        telemetry,
+        emittedBtnState,
+        artifactSessionId
       };
     });
 

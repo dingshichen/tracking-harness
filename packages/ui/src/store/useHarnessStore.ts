@@ -89,6 +89,46 @@ export interface SideChatMessage {
 
 export type AuxPanelKind = "terminal" | "diff" | "browser" | "files";
 
+const RIGHT_SPLIT_PANELS: ReadonlySet<AuxPanelKind> = new Set(["diff", "browser"]);
+
+/**
+ * 移除与 Artifacts 共用右侧主分屏槽位的互斥面板（diff / browser），
+ * 保留独立共存的 files / terminal，保证面板可见态与按钮高亮单一事实来源一致。
+ *
+ * @author ding.shichen
+ */
+function stripRightSplitPanels(openPanels: readonly AuxPanelKind[]): AuxPanelKind[] {
+  return openPanels.filter((p) => !RIGHT_SPLIT_PANELS.has(p));
+}
+
+export interface RightPaneVisibility {
+  showFiles: boolean;
+  showTerminal: boolean;
+  showArtifact: boolean;
+  showDiff: boolean;
+  showBrowser: boolean;
+}
+
+/**
+ * 右侧主分屏槽位与辅助面板可见性的单一事实来源：Artifact、Diff 与 Built-in Browser 互斥，
+ * 确保工作区实际渲染与检查器顶栏激活态严格一致。
+ *
+ * @author ding.shichen
+ */
+export function resolveRightPaneVisibility(
+  openPanels: readonly AuxPanelKind[],
+  activeArtifactId: string | null
+): RightPaneVisibility {
+  const showArtifact = Boolean(activeArtifactId);
+  return {
+    showFiles: openPanels.includes("files"),
+    showTerminal: openPanels.includes("terminal"),
+    showArtifact,
+    showDiff: !showArtifact && openPanels.includes("diff"),
+    showBrowser: !showArtifact && openPanels.includes("browser")
+  };
+}
+
 export type SettingsSection = "providers" | "mcp" | "gateway";
 
 /**
@@ -774,34 +814,38 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   togglePanel: (panel: AuxPanelKind) =>
     set((s) => {
+      if (RIGHT_SPLIT_PANELS.has(panel)) {
+        // 防御逻辑：即使因外部状态注入导致 activeArtifactId 与 openPanels 并存，单击也应立即清掉 Artifact 并展示目标面板
+        const isCurrentlyVisible =
+          s.activeArtifactId === null && s.openPanels.includes(panel);
+        return {
+          openPanels: isCurrentlyVisible
+            ? s.openPanels.filter((p) => p !== panel)
+            : [...stripRightSplitPanels(s.openPanels), panel],
+          activeArtifactId: null
+        };
+      }
       const exists = s.openPanels.includes(panel);
-      const rightPanes = ["diff", "browser"];
-      const openPanels = exists
+      const nextPanels = exists
         ? s.openPanels.filter((p) => p !== panel)
-        : [
-            ...s.openPanels.filter((p) => !rightPanes.includes(panel) || !rightPanes.includes(p)),
-            panel
-          ];
+        : [...s.openPanels, panel];
       return {
-        openPanels,
-        activeArtifactId:
-          !exists && rightPanes.includes(panel) ? null : s.activeArtifactId
+        openPanels: s.activeArtifactId ? stripRightSplitPanels(nextPanels) : nextPanels,
+        activeArtifactId: s.activeArtifactId
       };
     }),
 
   openArtifact: (artifactId: string | null) =>
     set((s) => ({
       activeArtifactId: artifactId,
-      openPanels: artifactId
-        ? s.openPanels.filter((p) => p !== "diff" && p !== "browser")
-        : s.openPanels
+      openPanels: artifactId ? stripRightSplitPanels(s.openPanels) : s.openPanels
     })),
   openDiff: (diffId: string | null) =>
     set((s) => ({
       activeDiffId: diffId,
       activeArtifactId: diffId ? null : s.activeArtifactId,
       openPanels: diffId
-        ? [...s.openPanels.filter((p) => p !== "diff" && p !== "browser"), "diff"]
+        ? [...stripRightSplitPanels(s.openPanels), "diff"]
         : s.openPanels.filter((p) => p !== "diff")
     })),
 
@@ -873,6 +917,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       detail.session.isUnread ||
       get().sessions.find((s) => s.id === sessionId)?.isUnread === true;
 
+    const nextActiveArtifactId =
+      detail.artifacts[detail.artifacts.length - 1]?.artifactId ?? null;
+
     set((s) => ({
       activeSessionId: sessionId,
       activeSessionStatus: detail.session.status,
@@ -887,7 +934,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       interruptSubmitting: false,
       interruptError: null,
       lastSeenSeq: built.lastSeq,
-      activeArtifactId: detail.artifacts[detail.artifacts.length - 1]?.artifactId ?? null,
+      activeArtifactId: nextActiveArtifactId,
+      openPanels: nextActiveArtifactId ? stripRightSplitPanels(s.openPanels) : s.openPanels,
       sideChatMessages: [],
       navHistory: nextHistory,
       navCursor: nextCursor,
@@ -1581,7 +1629,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           lastSeenSeq: env.seq,
           messages,
           artifacts: [...s.artifacts, ev.artifact],
-          activeArtifactId: ev.artifact.artifactId
+          activeArtifactId: ev.artifact.artifactId,
+          openPanels: stripRightSplitPanels(s.openPanels)
         };
       });
       return;
