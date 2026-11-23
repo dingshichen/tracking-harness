@@ -3,7 +3,7 @@ import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import { Eye, MessageSquareDashed, PanelLeftOpen, PanelRightOpen } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import { resolveRightPaneVisibility, useHarnessStore } from "../store/useHarnessStore.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
 import { ChatThread } from "./ChatThread.js";
@@ -167,10 +167,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     ]);
   };
 
-  const showFiles = openPanels.includes("files");
-  const showDiff = openPanels.includes("diff");
-  const showBrowser = openPanels.includes("browser");
-  const showTerminal = openPanels.includes("terminal");
+  const { showFiles, showDiff, showBrowser, showTerminal, showArtifact } =
+    resolveRightPaneVisibility(openPanels, activeArtifactId);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
 
@@ -332,9 +330,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 <ComposerDock platformBridge={platformBridge} />
               </div>
 
-              {activeArtifactId && <ArtifactsPane />}
-              {!activeArtifactId && showDiff && <DiffReviewerPane />}
-              {!activeArtifactId && showBrowser && <BuiltInBrowserPane platformBridge={platformBridge} />}
+              {showArtifact && <ArtifactsPane />}
+              {showDiff && <DiffReviewerPane />}
+              {showBrowser && <BuiltInBrowserPane platformBridge={platformBridge} />}
             </div>
 
             {showTerminal && <TerminalPane />}

@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import type { ContextAssetItem } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import { resolveRightPaneVisibility, useHarnessStore } from "../store/useHarnessStore.js";
 import {
   deriveContextMetrics,
   formatCompactTokens,
@@ -86,6 +86,7 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
     rightInspectorOpen,
     toggleRightInspector,
     openPanels,
+    activeArtifactId,
     togglePanel,
     environment,
     contextSnapshot,
@@ -135,6 +136,13 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
     metrics.allocatedTokens > 0
       ? Math.min(100, (metrics.usedTokens / metrics.allocatedTokens) * 100)
       : 0;
+
+  const {
+    showTerminal: terminalActive,
+    showDiff: diffActive,
+    showBrowser: browserActive,
+    showFiles: filesActive
+  } = resolveRightPaneVisibility(openPanels, activeArtifactId);
 
   return (
     <aside
@@ -197,11 +205,12 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <button
             type="button"
             title="Toggle Terminal (Ctrl+`)"
+            aria-pressed={terminalActive}
             onClick={() => togglePanel("terminal")}
             className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
             style={{
-              backgroundColor: openPanels.includes("terminal") ? "var(--bg-active)" : "transparent",
-              color: openPanels.includes("terminal") ? "var(--text-primary)" : "var(--text-secondary)"
+              backgroundColor: terminalActive ? "var(--bg-active)" : "transparent",
+              color: terminalActive ? "var(--text-primary)" : "var(--text-secondary)"
             }}
           >
             <Terminal className="h-3.5 w-3.5" />
@@ -209,11 +218,12 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <button
             type="button"
             title="Toggle Diff Reviewer"
+            aria-pressed={diffActive}
             onClick={() => togglePanel("diff")}
             className="rounded-lg px-1.5 py-1 font-code text-xs font-medium transition hover:bg-[var(--bg-hover)]"
             style={{
-              backgroundColor: openPanels.includes("diff") ? "var(--bg-active)" : "transparent",
-              color: openPanels.includes("diff") ? "var(--text-primary)" : "var(--text-secondary)"
+              backgroundColor: diffActive ? "var(--bg-active)" : "transparent",
+              color: diffActive ? "var(--text-primary)" : "var(--text-secondary)"
             }}
           >
             ±
@@ -221,11 +231,12 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <button
             type="button"
             title="Toggle Built-in Browser / noVNC"
+            aria-pressed={browserActive}
             onClick={() => togglePanel("browser")}
             className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
             style={{
-              backgroundColor: openPanels.includes("browser") ? "var(--bg-active)" : "transparent",
-              color: openPanels.includes("browser") ? "var(--text-primary)" : "var(--text-secondary)"
+              backgroundColor: browserActive ? "var(--bg-active)" : "transparent",
+              color: browserActive ? "var(--text-primary)" : "var(--text-secondary)"
             }}
           >
             <Globe className="h-3.5 w-3.5" />
@@ -233,11 +244,12 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <button
             type="button"
             title="Toggle File Explorer"
+            aria-pressed={filesActive}
             onClick={() => togglePanel("files")}
             className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
             style={{
-              backgroundColor: openPanels.includes("files") ? "var(--bg-active)" : "transparent",
-              color: openPanels.includes("files") ? "var(--text-primary)" : "var(--text-secondary)"
+              backgroundColor: filesActive ? "var(--bg-active)" : "transparent",
+              color: filesActive ? "var(--text-primary)" : "var(--text-secondary)"
             }}
           >
             <Folder className="h-3.5 w-3.5" />
