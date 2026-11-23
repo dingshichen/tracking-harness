@@ -18,3 +18,4 @@ export * from "./components/SideChatDrawer.js";
 export * from "./components/MarkdownContent.js";
 export * from "./components/Modals.js";
 export * from "./utils/unified-diff.js";
+export * from "./utils/file-encoding.js";

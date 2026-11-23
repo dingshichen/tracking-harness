@@ -67,7 +67,23 @@ export class HarnessRpcClient {
       body: JSON.stringify(input)
     });
     if (!res.ok) {
-      throw new Error(`Upload failed (${res.status})`);
+      let detail = "";
+      try {
+        const text = await res.text();
+        if (text) {
+          try {
+            const parsed = JSON.parse(text) as { error?: string; message?: string };
+            detail = parsed.message || parsed.error || text;
+          } catch {
+            detail = text;
+          }
+        }
+      } catch {
+        // 忽略错误响应体读取异常，回退到状态码提示
+      }
+      throw new Error(
+        detail ? `Upload failed (${res.status}): ${detail}` : `Upload failed (${res.status})`
+      );
     }
     return (await res.json()) as AttachmentRef;
   }
