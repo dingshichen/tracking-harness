@@ -968,8 +968,12 @@ export const SettingsModal: React.FC = () => {
   const addMcpButtonRef = useRef<HTMLButtonElement>(null);
   const mcpNameInputRef = useRef<HTMLInputElement>(null);
   const pendingFocusMcpNameRef = useRef(false);
+  // 表单世代计数：防止上一次保存收尾在用户已切入新增/编辑表单后误重置当前表单 (@author ding.shichen)
+  const mcpFormEpochRef = useRef(0);
 
   const resetMcpForm = () => {
+    mcpFormEpochRef.current += 1;
+    setMcpFormBusy(false);
     setMcpFormOpen(false);
     setEditingMcpId(null);
     setMcpName("");
@@ -984,6 +988,8 @@ export const SettingsModal: React.FC = () => {
   };
 
   const openAddMcpForm = () => {
+    mcpFormEpochRef.current += 1;
+    setMcpFormBusy(false);
     setEditingMcpId(null);
     setMcpName("");
     setMcpDescription("");
@@ -998,6 +1004,8 @@ export const SettingsModal: React.FC = () => {
   };
 
   const openEditMcpForm = (srv: McpServerConfig) => {
+    mcpFormEpochRef.current += 1;
+    setMcpFormBusy(false);
     setEditingMcpId(srv.id);
     setMcpName(srv.name);
     setMcpDescription(srv.description ?? "");
@@ -1177,6 +1185,7 @@ export const SettingsModal: React.FC = () => {
       }
     }
 
+    const submitEpoch = mcpFormEpochRef.current;
     setMcpFormBusy(true);
     setMcpFormError(null);
     setMcpFeedback(null);
@@ -1201,15 +1210,21 @@ export const SettingsModal: React.FC = () => {
         toolCount: existing?.toolCount ?? 0
       };
       await upsertMcpServer(nextServer);
-      resetMcpForm();
+      if (mcpFormEpochRef.current === submitEpoch) {
+        resetMcpForm();
+      }
       setMcpFeedback({
         ok: true,
         text: existing ? `Updated connector "${nextServer.name}".` : `Added connector "${nextServer.name}".`
       });
     } catch (err) {
-      setMcpFormError(err instanceof Error ? err.message : String(err));
+      if (mcpFormEpochRef.current === submitEpoch) {
+        setMcpFormError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setMcpFormBusy(false);
+      if (mcpFormEpochRef.current === submitEpoch) {
+        setMcpFormBusy(false);
+      }
     }
   };
 

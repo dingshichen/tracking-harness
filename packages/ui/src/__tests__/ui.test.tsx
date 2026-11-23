@@ -5103,6 +5103,128 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
       expect(within(inspector).getByText("No connectors configured. Add MCP servers in Settings or +.")).toBeTruthy();
     });
   });
+
+  it("保存连接器后在 refreshBaselineContext 挂起期间立即点开编辑，异步收尾不会误关闭或锁死编辑表单", async () => {
+    const { fakeClient, call: baseCall, getServerSettings } = createStatefulSettingsClient();
+    const sessionGetResolvers: Array<() => void> = [];
+
+    const raceCall = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "session.get") {
+        await new Promise<void>((resolve) => {
+          sessionGetResolvers.push(resolve);
+        });
+        return {
+          session: {
+            id: "sess-mcp-race",
+            title: "MCP Race",
+            status: "idle",
+            workbenchMode: "cowork",
+            permissionMode: "auto",
+            workspaceRoot: "/repo",
+            lastSeq: 0,
+            createdAt: "2026-11-23T09:00:00.000Z",
+            updatedAt: "2026-11-23T09:00:00.000Z"
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: null
+        };
+      }
+      return baseCall(method, params);
+    });
+    fakeClient.call = raceCall;
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      activeSessionId: "sess-mcp-race",
+      messages: [],
+      settingsModalOpen: true,
+      settingsFocusSection: null,
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    try {
+      render(<SettingsModal />);
+      const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+
+      // 1. 新增 Remote Docs，此时 settings.update 先落库触发卡片渲染，而后续 session.get 仍挂起
+      fireEvent.click(within(dialog).getByRole("button", { name: "Add Connector" }));
+      fireEvent.change(within(dialog).getByLabelText("MCP Connector Name"), {
+        target: { value: "Remote Docs" }
+      });
+      fireEvent.change(within(dialog).getByLabelText("MCP Transport"), {
+        target: { value: "streamable_http" }
+      });
+      fireEvent.change(within(dialog).getByLabelText("MCP Server URL"), {
+        target: { value: "https://mcp.example.com/mcp" }
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save Connector" }));
+
+      await within(dialog).findByTestId("mcp-item-remote-docs");
+      await waitFor(() => {
+        expect(sessionGetResolvers).toHaveLength(1);
+      });
+
+      // 2. 在上一次保存的 refreshBaselineContext 尚未完成时立即点开 Edit 并修改字段
+      fireEvent.click(within(dialog).getByRole("button", { name: "Edit connector Remote Docs" }));
+      fireEvent.change(within(dialog).getByLabelText("MCP Connector Name"), {
+        target: { value: "Remote Docs SSE" }
+      });
+      fireEvent.change(within(dialog).getByLabelText("MCP Transport"), {
+        target: { value: "sse" }
+      });
+      fireEvent.change(within(dialog).getByLabelText("MCP Server URL"), {
+        target: { value: "https://mcp.example.com/sse" }
+      });
+
+      // 3. 释放挂起中的 session.get，确认旧提交收尾不会关闭当前编辑表单或置灰 Update 按钮
+      await act(async () => {
+        sessionGetResolvers.shift()?.();
+        await Promise.resolve();
+      });
+
+      const nameInput = within(dialog).getByLabelText("MCP Connector Name") as HTMLInputElement;
+      expect(nameInput.value).toBe("Remote Docs SSE");
+      const updateBtn = within(dialog).getByRole("button", { name: "Update Connector" }) as HTMLButtonElement;
+      expect(updateBtn.disabled).toBe(false);
+
+      // 4. 点击 Update Connector 完成二次保存并释放第二次 session.get
+      fireEvent.click(updateBtn);
+      await waitFor(() => {
+        expect(sessionGetResolvers.length).toBeGreaterThanOrEqual(1);
+      });
+      await act(async () => {
+        while (sessionGetResolvers.length > 0) {
+          sessionGetResolvers.shift()?.();
+        }
+      });
+
+      await waitFor(() => {
+        const updated = getServerSettings().mcpServers.find((s) => s.id === "remote-docs");
+        expect(updated?.name).toBe("Remote Docs SSE");
+        expect(updated?.transport).toBe("sse");
+        expect(updated?.url).toBe("https://mcp.example.com/sse");
+      });
+    } finally {
+      useHarnessStore.setState({ activeSessionId: null, messages: [] });
+    }
+  });
 });
 
 describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => {
