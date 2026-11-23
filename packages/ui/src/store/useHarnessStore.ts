@@ -210,6 +210,7 @@ export interface HarnessUiState {
 
   mountFolder: (rootPath: string) => Promise<void>;
   toggleMcpServer: (id: string, enabled: boolean) => Promise<void>;
+  togglePlugin: (id: string, enabled: boolean) => Promise<void>;
   upsertMcpServer: (server: McpServerConfig) => Promise<void>;
   deleteMcpServer: (serverId: string) => Promise<void>;
   savePreset: (name: string) => Promise<void>;
@@ -1270,6 +1271,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const settings = await client.call("settings.get");
     set({ settings });
     await refreshBaselineContext(get, set);
+  },
+
+  togglePlugin: async (id: string, enabled: boolean) => {
+    const { settings } = get();
+    if (!settings) return;
+    const nextPlugins = (settings.plugins ?? []).map((p) =>
+      p.id === id ? { ...p, enabled } : p
+    );
+    await get().updateSettings({ plugins: nextPlugins });
   },
 
   upsertMcpServer: async (server: McpServerConfig) => {

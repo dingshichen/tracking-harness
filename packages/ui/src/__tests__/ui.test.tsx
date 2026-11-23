@@ -9,6 +9,10 @@ import type {
   SessionSummary
 } from "@tracking-harness/protocol";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
+import {
+  computePlusMenuPosition,
+  computePlusSubMenuPosition
+} from "../components/ComposerDock.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { PendingInterruptCard } from "../components/ChatThread.js";
 import { CodeBlock, MarkdownContent } from "../components/MarkdownContent.js";
@@ -4486,6 +4490,256 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
   });
 });
 
+describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", () => {
+  it("computePlusMenuPosition 与 computePlusSubMenuPosition 在分屏与窄视口下保持零裁切与水平翻转", () => {
+    // 1. 1440x900 打开 Diff Review 时（主对话栏 469px），Portal 不受父栏限制，子菜单在主菜单右侧完整展开
+    const mainPos = computePlusMenuPosition(
+      { left: 260, top: 810, bottom: 860 },
+      { width: 256, height: 210 },
+      { width: 1440, height: 900 }
+    );
+    expect(mainPos).toEqual({ left: 260, top: 592 });
+
+    const subRight = computePlusSubMenuPosition(
+      { left: mainPos.left, top: mainPos.top, right: mainPos.left + 256, bottom: mainPos.top + 210, width: 256, height: 210 },
+      { top: 710, bottom: 744 },
+      { width: 224, height: 88 },
+      { width: 1440, height: 900 }
+    );
+    expect(subRight.left).toBe(520);
+    expect(subRight.left + 224).toBeLessThanOrEqual(1440 - 8);
+    expect(subRight.top).toBe(704);
+
+    // 2. 主菜单靠近右缘时，子菜单自动向主菜单左侧翻转
+    const flipped = computePlusSubMenuPosition(
+      { left: 1150, top: 600, right: 1406, bottom: 810, width: 256, height: 210 },
+      { top: 720, bottom: 754 },
+      { width: 224, height: 90 },
+      { width: 1440, height: 900 }
+    );
+    expect(flipped.left).toBe(1150 - 224 - 4);
+    expect(flipped.left).toBeGreaterThanOrEqual(8);
+
+    // 3. 极窄视口与底缘碰撞时，夹紧到视口安全边距内
+    const clamped = computePlusSubMenuPosition(
+      { left: 8, top: 650, right: 264, bottom: 860, width: 256, height: 210 },
+      { top: 830, bottom: 864 },
+      { width: 224, height: 120 },
+      { width: 420, height: 768 }
+    );
+    expect(clamped.left).toBeGreaterThanOrEqual(8);
+    expect(clamped.left + 224).toBeLessThanOrEqual(420 - 8);
+    expect(clamped.top).toBe(768 - 120 - 8);
+  });
+
+  it("将 + 主菜单及 Connectors/Plugins 子菜单通过 Portal 挂载到 document.body 并支持完整键盘导航与状态切换", async () => {
+    let serverSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [
+        { id: "mcp-1", name: "Context7", transport: "stdio", enabled: true, toolCount: 2 },
+        { id: "mcp-2", name: "Playwright MCP", transport: "stdio", enabled: false, toolCount: 5 }
+      ],
+      plugins: [
+        { id: "plg-1", name: "Code Reviewer", description: "Reviews code", enabled: true, skills: [], mcpServerIds: [] },
+        { id: "plg-2", name: "Docs Sync", description: "Syncs docs", enabled: false, skills: [], mcpServerIds: [] }
+      ],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    const fakeClient = {
+      call: vi.fn(async (method: string, params?: unknown) => {
+        if (method === "mcp.toggle") {
+          const p = params as { id: string; enabled: boolean };
+          serverSettings = {
+            ...serverSettings,
+            mcpServers: serverSettings.mcpServers.map((s) =>
+              s.id === p.id ? { ...s, enabled: p.enabled } : s
+            )
+          };
+          return serverSettings.mcpServers.find((s) => s.id === p.id);
+        }
+        if (method === "settings.get") {
+          return serverSettings;
+        }
+        if (method === "settings.update") {
+          const patch = params as Partial<HarnessSettings>;
+          serverSettings = {
+            ...serverSettings,
+            ...patch,
+            plugins: patch.plugins ?? serverSettings.plugins
+          };
+          return serverSettings;
+        }
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      settings: serverSettings,
+      sessions: [
+        {
+          id: "sess-plus-52",
+          title: "Plus Menu Portal Test",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-plus-52",
+      sideChatOpen: true
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const conversationCol = screen.getByTestId("main-conversation-column");
+    const textarea = screen.getByPlaceholderText("Type / for commands");
+
+    // 1. 打开 + 菜单：Portal 必须位于 document.body，不在带有 overflow-hidden 的 main-conversation-column 内
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    const plusMenu = screen.getByTestId("composer-plus-menu");
+    expect(document.body.contains(plusMenu)).toBe(true);
+    expect(conversationCol.contains(plusMenu)).toBe(false);
+
+    // 2. 键盘方向键导航到 Connectors (第 4 项)，按 ArrowRight 展开并进入子菜单
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    fireEvent.keyDown(textarea, { key: "ArrowRight" });
+
+    const connectorsSub = screen.getByTestId("composer-plus-submenu-connectors");
+    expect(conversationCol.contains(connectorsSub)).toBe(false);
+    const connectorItems = within(connectorsSub).getAllByRole("menuitem");
+    expect(connectorItems[0]!.getAttribute("data-highlighted")).toBe("true");
+    expect(connectorItems[1]!.textContent).toContain("Off");
+
+    // 3. 子菜单内 ArrowDown 移动到第二项并按 Enter 切换状态，应调用 mcp.toggle 且保持菜单开启
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    expect(connectorItems[1]!.getAttribute("data-highlighted")).toBe("true");
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(fakeClient.call).toHaveBeenCalledWith("mcp.toggle", { id: "mcp-2", enabled: true });
+      expect(within(connectorsSub).getAllByRole("menuitem")[1]!.textContent).toContain("On");
+    });
+
+    // 在 Portal 子菜单内点击 mouseDown 不应被外部点击监听误收起
+    fireEvent.mouseDown(connectorItems[0]!);
+    expect(screen.getByTestId("composer-plus-submenu-connectors")).toBeTruthy();
+
+    // 4. 按 ArrowLeft 返回主菜单，主菜单保留高亮在 Connectors，再 ArrowDown 到 Plugins 并按 Enter 进入
+    fireEvent.keyDown(textarea, { key: "ArrowLeft" });
+    expect(screen.queryByTestId("composer-plus-submenu-connectors")).toBeNull();
+    expect(within(plusMenu).getByText("Connectors").closest("button")!.className).toContain("bg-[var(--bg-hover)]");
+
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    const pluginsSub = screen.getByTestId("composer-plus-submenu-plugins");
+    expect(conversationCol.contains(pluginsSub)).toBe(false);
+    const pluginItems = within(pluginsSub).getAllByRole("menuitem");
+    expect(pluginItems[0]!.getAttribute("data-highlighted")).toBe("true");
+    expect(pluginItems[1]!.textContent).toContain("Disabled");
+
+    // 5. Plugins 子菜单内 ArrowDown -> Enter 切换启用状态，ArrowUp 回到首项
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(fakeClient.call).toHaveBeenCalledWith("settings.update", {
+        plugins: expect.arrayContaining([
+          expect.objectContaining({ id: "plg-2", enabled: true })
+        ])
+      });
+      expect(within(pluginsSub).getAllByRole("menuitem")[1]!.textContent).toContain("Enabled");
+    });
+
+    fireEvent.keyDown(textarea, { key: "ArrowUp" });
+    expect(within(pluginsSub).getAllByRole("menuitem")[0]!.getAttribute("data-highlighted")).toBe("true");
+
+    // 6. 按 Escape 仅收起 + 浮层，不应误关闭已打开的 Side Chat 抽屉
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(screen.queryByTestId("composer-plus-menu")).toBeNull();
+    expect(screen.queryByTestId("composer-plus-submenu-plugins")).toBeNull();
+    expect(useHarnessStore.getState().sideChatOpen).toBe(true);
+
+    // 7. 鼠标 hover 再 click Connectors 不会因先触发 hover 而把子菜单关闭
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    const connectorsBtn = within(screen.getByTestId("composer-plus-menu")).getByRole("menuitem", {
+      name: /Connectors/
+    });
+    fireEvent.mouseEnter(connectorsBtn);
+    fireEvent.click(connectorsBtn);
+    expect(screen.getByTestId("composer-plus-submenu-connectors")).toBeTruthy();
+
+    // 外部点击应正常收起
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId("composer-plus-menu")).toBeNull();
+  });
+
+  it("Connectors 与 Plugins 为空时键盘进入子菜单、移动与返回不会异常", () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      },
+      sessions: [],
+      sideChatOpen: false
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    const textarea = screen.getByPlaceholderText("Type / for commands");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    fireEvent.keyDown(textarea, { key: "ArrowRight" });
+    expect(screen.getByText("No MCP connectors configured")).toBeTruthy();
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.keyDown(textarea, { key: "ArrowLeft" });
+    expect(screen.queryByText("No MCP connectors configured")).toBeNull();
+
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(screen.getByText("No session plugins loaded")).toBeTruthy();
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(screen.queryByTestId("composer-plus-menu")).toBeNull();
+  });
+});
+
 describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () => {
   const realClient = useHarnessStore.getState().client;
 
@@ -4600,8 +4854,8 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Add context" }));
-    fireEvent.click(screen.getByRole("button", { name: "Connectors" }));
-    const connectorsSubmenu = screen.getByTestId("composer-connectors-submenu");
+    fireEvent.click(screen.getByRole("menuitem", { name: /Connectors/ }));
+    const connectorsSubmenu = screen.getByTestId("composer-plus-submenu-connectors");
     expect(within(connectorsSubmenu).getByText("No MCP connectors configured")).toBeTruthy();
     fireEvent.click(within(connectorsSubmenu).getByRole("button", { name: "Add Connector in Settings" }));
 
@@ -4801,9 +5055,9 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
 
     // 打开 + -> Connectors > 子菜单确认同步为 Off，再点击切换回 On
     fireEvent.click(screen.getByRole("button", { name: "Add context" }));
-    fireEvent.click(screen.getByRole("button", { name: "Connectors" }));
-    const connectorsSubmenu = screen.getByTestId("composer-connectors-submenu");
-    const c7MenuBtn = within(connectorsSubmenu).getByRole("button", {
+    fireEvent.click(screen.getByRole("menuitem", { name: /Connectors/ }));
+    const connectorsSubmenu = screen.getByTestId("composer-plus-submenu-connectors");
+    const c7MenuBtn = within(connectorsSubmenu).getByRole("menuitem", {
       name: "Toggle connector Context7"
     });
     expect(within(c7MenuBtn).getByText("Off")).toBeTruthy();
@@ -4812,7 +5066,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     await waitFor(() => {
       expect(
         within(
-          within(screen.getByTestId("composer-connectors-submenu")).getByRole("button", {
+          within(screen.getByTestId("composer-plus-submenu-connectors")).getByRole("menuitem", {
             name: "Toggle connector Context7"
           })
         ).getByText("On")
@@ -4826,7 +5080,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
 
     // 从 + -> Connectors > 点击 Manage Connectors in Settings 删除连接器并还原空态
     fireEvent.click(
-      within(screen.getByTestId("composer-connectors-submenu")).getByRole("button", {
+      within(screen.getByTestId("composer-plus-submenu-connectors")).getByRole("button", {
         name: "Manage Connectors in Settings"
       })
     );
