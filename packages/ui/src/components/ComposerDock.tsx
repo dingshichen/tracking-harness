@@ -14,8 +14,10 @@ import {
   FolderPlus,
   ImagePlus,
   Plug,
+  Plus,
   Puzzle,
   Send,
+  Settings,
   Slash,
   Square,
   X
@@ -297,6 +299,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     abortRun,
     createNewSession,
     setModalOpen,
+    openSettings,
     sendSideChat,
     pendingComposerInsertion,
     clearPendingComposerInsertion,
@@ -1008,37 +1011,79 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           }}
         >
           {activeSubMenuItems.length === 0 ? (
-            <div className="px-2.5 py-2" style={{ color: "var(--text-muted)" }}>
-              {subMenu === "connectors" ? "No MCP connectors configured" : "No session plugins loaded"}
-            </div>
-          ) : (
-            activeSubMenuItems.map((item, idx) => {
-              const isSubHighlighted = subMenuFocused && safeSubHl === idx;
-              return (
+            subMenu === "connectors" ? (
+              <div className="space-y-1.5 p-1">
+                <div className="px-2 pt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  No MCP connectors configured
+                </div>
                 <button
-                  key={item.id}
                   type="button"
-                  role="menuitem"
-                  data-highlighted={isSubHighlighted ? "true" : "false"}
-                  onMouseEnter={() => {
-                    setSubMenuFocused(true);
-                    setSubHighlight(idx);
+                  onClick={() => {
+                    closePlusMenu();
+                    openSettings("mcp");
                   }}
-                  onClick={() => item.onToggle()}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
-                    isSubHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
-                  }`}
+                  className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition hover:bg-[var(--bg-hover)]"
+                  style={{ color: "var(--accent)" }}
                 >
-                  <span className="min-w-0 truncate">{item.label}</span>
-                  <span
-                    className="shrink-0"
-                    style={{ color: item.enabled ? "var(--accent)" : "var(--text-muted)" }}
-                  >
-                    {item.statusText}
-                  </span>
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                  <span>Add Connector in Settings</span>
                 </button>
-              );
-            })
+              </div>
+            ) : (
+              <div className="px-2.5 py-2" style={{ color: "var(--text-muted)" }}>
+                No session plugins loaded
+              </div>
+            )
+          ) : (
+            <>
+              <div className="space-y-0.5">
+                {activeSubMenuItems.map((item, idx) => {
+                  const isSubHighlighted = subMenuFocused && safeSubHl === idx;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitem"
+                      aria-label={subMenu === "connectors" ? `Toggle connector ${item.label}` : undefined}
+                      data-highlighted={isSubHighlighted ? "true" : "false"}
+                      onMouseEnter={() => {
+                        setSubMenuFocused(true);
+                        setSubHighlight(idx);
+                      }}
+                      onClick={() => item.onToggle()}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                        isSubHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <span className="min-w-0 truncate">{item.label}</span>
+                      <span
+                        className="shrink-0"
+                        style={{ color: item.enabled ? "var(--accent)" : "var(--text-muted)" }}
+                      >
+                        {item.statusText}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {subMenu === "connectors" && (
+                <>
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closePlusMenu();
+                      openSettings("mcp");
+                    }}
+                    className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    <Settings className="h-3 w-3 shrink-0" />
+                    <span>Manage Connectors in Settings</span>
+                  </button>
+                </>
+              )}
+            </>
           )}
         </div>
       )}
