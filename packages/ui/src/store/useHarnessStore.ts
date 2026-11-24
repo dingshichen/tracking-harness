@@ -372,6 +372,14 @@ let initSeq = 0;
 let inFlightBootstrap: { bridge: IPlatformBridge; seq: number; promise: Promise<void> } | null = null;
 let bootstrapSeq = 0;
 let selectSessionSeq = 0;
+let sessionActionSeq = 0;
+let serverEpoch = 0;
+let activeInitTracking: {
+  seq: number;
+  epoch: number;
+  created: Map<string, SessionSummary>;
+  deleted: Set<string>;
+} | null = null;
 let sideChatReqSeq = 0;
 let workspaceTreeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -912,6 +920,103 @@ async function resolveTakeoverVncUrlIfNeeded(
   }
 }
 
+const UNAUTHENTICATED_AUTH_RESET = {
+  authStatus: "unauthenticated" as const,
+  authError: null as string | null,
+  currentUser: null,
+  activeOrg: null,
+  orgRole: null,
+  workspaces: [] as WorkspaceSummary[],
+  activeWorkspaceId: null as string | null,
+  managedTokenExpiresAt: null as string | null,
+  effectiveCatalog: null as EffectiveCatalogResponse | null,
+  myUsageDashboard: null as UsageDashboardStats | null
+};
+
+/**
+ * 在中控认证拿到凭证后依次拉取组织/工作区数据、同步本地守护进程运行时上下文并完成工作区 RPC 初始化，
+ * 确保 client 切换与会话列表就绪后再进入 authenticated 交互态。
+ * @author ding.shichen
+ */
+async function hydrateControlCenterSession(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState>) => void,
+  params: {
+    tokens: AuthTokensResponse;
+    controlCenterUrl: string;
+    executionMode: "cloud" | "local-daemon";
+    platformBridge: IPlatformBridge | null;
+    seq: number;
+  }
+): Promise<void> {
+  const { tokens, controlCenterUrl, executionMode, platformBridge, seq } = params;
+  await platformBridge?.saveAuthSession?.({
+    controlCenterUrl,
+    refreshToken: tokens.refreshToken
+  });
+  if (seq !== bootstrapSeq) return;
+
+  set({
+    authError: null,
+    executionMode,
+    currentUser: tokens.user,
+    activeOrg: tokens.activeOrg,
+    orgRole: tokens.orgRole
+  });
+
+  await get().refreshControlCenterData();
+  if (seq !== bootstrapSeq) return;
+
+  const targetUrl =
+    executionMode === "local-daemon"
+      ? (platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl || "http://127.0.0.1:14310")
+      : controlCenterUrl;
+  if (executionMode === "local-daemon") {
+    await get().syncLocalDaemonRuntimeContext();
+    if (seq !== bootstrapSeq) return;
+  }
+
+  await get().init(targetUrl);
+  if (seq !== bootstrapSeq) return;
+
+  set({
+    authStatus: "authenticated",
+    authError: null
+  });
+}
+
+/**
+ * 执行交互式中控登录或首次管理员初始化，并在初始化失败时清理残留令牌与状态。
+ * @author ding.shichen
+ */
+async function executeControlCenterSignIn(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState>) => void,
+  authenticate: () => Promise<AuthTokensResponse>
+): Promise<void> {
+  const { controlCenterClient, platformBridge, controlCenterUrl } = get();
+  const executionMode = resolveBridgeRuntimeMode(platformBridge);
+  const currentBootstrapSeq = ++bootstrapSeq;
+  const tokens = await authenticate();
+  if (currentBootstrapSeq !== bootstrapSeq) return;
+  try {
+    await hydrateControlCenterSession(get, set, {
+      tokens,
+      controlCenterUrl,
+      executionMode,
+      platformBridge,
+      seq: currentBootstrapSeq
+    });
+  } catch (err) {
+    controlCenterClient.clearTokens();
+    await platformBridge?.saveAuthSession?.(null);
+    if (currentBootstrapSeq === bootstrapSeq) {
+      set(UNAUTHENTICATED_AUTH_RESET);
+    }
+    throw err;
+  }
+}
+
 export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   client: new HarnessRpcClient("http://127.0.0.1:14310"),
   controlCenterClient: new ControlCenterClient("http://127.0.0.1:14400"),
@@ -1029,6 +1134,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       },
       onSessionExpired: async () => {
         inFlightBootstrap = null;
+        inFlightInit = null;
+        bootstrapSeq += 1;
+        initSeq += 1;
+        selectSessionSeq += 1;
+        sessionActionSeq += 1;
+        serverEpoch += 1;
+        activeInitTracking = null;
         sideChatReqSeq += 1;
         clearActiveSubscription();
         await (get().platformBridge ?? bridge).saveAuthSession?.(null);
@@ -1060,10 +1172,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
       try {
         const saved = await bridge.loadAuthSession?.().catch(() => null);
+        if (currentBootstrapSeq !== bootstrapSeq) return;
         if (!saved?.refreshToken) {
-          if (currentBootstrapSeq === bootstrapSeq) {
-            set({ authStatus: "unauthenticated" });
-          }
+          set({ authStatus: "unauthenticated" });
           return;
         }
 
@@ -1082,31 +1193,19 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
         try {
           const tokens = await ccClient.refreshWithToken(saved.refreshToken);
-          await bridge.saveAuthSession?.({
+          if (currentBootstrapSeq !== bootstrapSeq) return;
+          await hydrateControlCenterSession(get, set, {
+            tokens,
             controlCenterUrl: defaultCcUrl,
-            refreshToken: tokens.refreshToken
+            executionMode: resolvedExecutionMode,
+            platformBridge: bridge,
+            seq: currentBootstrapSeq
           });
-          set({
-            authStatus: "authenticated",
-            authError: null,
-            currentUser: tokens.user,
-            activeOrg: tokens.activeOrg,
-            orgRole: tokens.orgRole
-          });
-          await get().refreshControlCenterData();
-          const targetUrl =
-            resolvedExecutionMode === "local-daemon"
-              ? (bridge.localDaemonUrl || bridge.defaultServerUrl)
-              : defaultCcUrl;
-          if (resolvedExecutionMode === "local-daemon") {
-            await get().syncLocalDaemonRuntimeContext();
-          }
-          await get().init(targetUrl);
         } catch {
           await bridge.saveAuthSession?.(null);
           ccClient.clearTokens();
           if (currentBootstrapSeq === bootstrapSeq) {
-            set({ authStatus: "unauthenticated", authError: null });
+            set(UNAUTHENTICATED_AUTH_RESET);
           }
         }
       } finally {
@@ -1135,62 +1234,24 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   loginToControlCenter: async (input: AuthLoginRequest) => {
-    const { controlCenterClient, platformBridge, controlCenterUrl } = get();
-    const executionMode = resolveBridgeRuntimeMode(platformBridge);
-    const tokens = await controlCenterClient.login(input);
-    await platformBridge?.saveAuthSession?.({
-      controlCenterUrl,
-      refreshToken: tokens.refreshToken
-    });
-    set({
-      authStatus: "authenticated",
-      authError: null,
-      executionMode,
-      currentUser: tokens.user,
-      activeOrg: tokens.activeOrg,
-      orgRole: tokens.orgRole
-    });
-    await get().refreshControlCenterData();
-    const targetUrl =
-      executionMode === "local-daemon"
-        ? (platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl || "http://127.0.0.1:14310")
-        : controlCenterUrl;
-    if (executionMode === "local-daemon") {
-      await get().syncLocalDaemonRuntimeContext();
-    }
-    await get().init(targetUrl);
+    await executeControlCenterSignIn(get, set, () => get().controlCenterClient.login(input));
   },
 
   bootstrapControlCenterAdmin: async (input: AuthBootstrapRequest) => {
-    const { controlCenterClient, platformBridge, controlCenterUrl } = get();
-    const executionMode = resolveBridgeRuntimeMode(platformBridge);
-    const tokens = await controlCenterClient.bootstrapAdmin(input);
-    await platformBridge?.saveAuthSession?.({
-      controlCenterUrl,
-      refreshToken: tokens.refreshToken
-    });
-    set({
-      authStatus: "authenticated",
-      authError: null,
-      executionMode,
-      currentUser: tokens.user,
-      activeOrg: tokens.activeOrg,
-      orgRole: tokens.orgRole
-    });
-    await get().refreshControlCenterData();
-    const targetUrl =
-      executionMode === "local-daemon"
-        ? (platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl || "http://127.0.0.1:14310")
-        : controlCenterUrl;
-    if (executionMode === "local-daemon") {
-      await get().syncLocalDaemonRuntimeContext();
-    }
-    await get().init(targetUrl);
+    await executeControlCenterSignIn(get, set, () =>
+      get().controlCenterClient.bootstrapAdmin(input)
+    );
   },
 
   logoutFromControlCenter: async () => {
     inFlightBootstrap = null;
+    inFlightInit = null;
     bootstrapSeq += 1;
+    initSeq += 1;
+    selectSessionSeq += 1;
+    sessionActionSeq += 1;
+    serverEpoch += 1;
+    activeInitTracking = null;
     sideChatReqSeq += 1;
     clearActiveSubscription();
     const { controlCenterClient, platformBridge } = get();
@@ -1259,9 +1320,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { workspaces, controlCenterUrl, executionMode } = get();
     if (executionMode !== "cloud") return;
     if (!workspaces.some((w) => w.id === workspaceId)) return;
+    selectSessionSeq += 1;
+    sessionActionSeq += 1;
+    serverEpoch += 1;
+    activeInitTracking = null;
     sideChatReqSeq += 1;
+    clearActiveSubscription();
     set({
       activeWorkspaceId: workspaceId,
+      sessions: [],
+      sessionGroups: [],
       sessionDrafts: {},
       ...EMPTY_ACTIVE_SESSION_STATE
     });
@@ -1317,7 +1385,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const switchedServer = Boolean(prevUrl && prevUrl !== normalizedUrl);
 
     const isCloudEndpoint =
-      get().authStatus === "authenticated" &&
+      (get().authStatus === "authenticated" || Boolean(get().currentUser)) &&
       Boolean(get().controlCenterClient.getAccessToken()) &&
       normalizedUrl === get().controlCenterUrl;
 
@@ -1336,13 +1404,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         : {}
     );
     if (switchedServer) {
+      serverEpoch += 1;
+      selectSessionSeq += 1;
+      sessionActionSeq += 1;
       sideChatReqSeq += 1;
+      clearActiveSubscription();
     }
+    const currentEpoch = serverEpoch;
+    const startActionSeq = sessionActionSeq;
+    const startSelectSeq = selectSessionSeq;
+    const tracking = {
+      seq: currentSeq,
+      epoch: currentEpoch,
+      created: new Map<string, SessionSummary>(),
+      deleted: new Set<string>()
+    };
+    activeInitTracking = tracking;
+
     set(
       switchedServer
         ? {
             client,
             connectionError: null,
+            sessions: [],
+            sessionGroups: [],
             sessionDrafts: {},
             ...EMPTY_ACTIVE_SESSION_STATE
           }
@@ -1363,9 +1448,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             client.call("workspace.tree", { maxDepth: 3 }),
             client.call("workspace.env")
           ]);
-        if (currentSeq !== initSeq) return;
+        if (currentSeq !== initSeq || currentEpoch !== serverEpoch) return;
         const sessionGroups = Array.isArray(sessionGroupsRaw) ? sessionGroupsRaw : [];
-        const validSessionIds = new Set(sessions.map((item) => item.id));
+
+        // 合并 init() 在途期间并发新建或删除的会话，避免拉取结果回写时丢失新建会话
+        const latestInStore = new Map(get().sessions.map((item) => [item.id, item]));
+        const createdList = Array.from(tracking.created.values())
+          .reverse()
+          .map((item) => latestInStore.get(item.id) ?? item);
+        const createdIds = new Set(createdList.map((item) => item.id));
+        const fetchedFiltered = sessions.filter(
+          (item) => !tracking.deleted.has(item.id) && !createdIds.has(item.id)
+        );
+        const mergedSessions = [...createdList, ...fetchedFiltered];
+        const validSessionIds = new Set(mergedSessions.map((item) => item.id));
 
         set((s) => {
           const prunedDrafts: Record<string, SessionDraftState> = {};
@@ -1376,7 +1472,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           }
           return {
             connected: true,
-            sessions,
+            sessions: mergedSessions,
             sessionGroups,
             settings,
             skills,
@@ -1389,24 +1485,35 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           };
         });
 
-        if (sessions.length > 0) {
-          // 优先恢复上次选中的会话，已不存在则回退到首个非归档会话
-          const lastId = readUiPrefs().activeSessionId;
-          const target =
-            sessions.find((item) => item.id === lastId) ??
-            sessions.find((item) => !item.isArchived) ??
-            sessions[0]!;
-          await get().selectSession(target.id, true);
-        } else {
-          await get().createNewSession();
+        // 若 init() 在途期间用户已触发新建/切换/删除会话，禁止再用 lastId 覆写当前选中会话或补建空会话
+        const hasConcurrentSessionActivity =
+          sessionActionSeq !== startActionSeq ||
+          selectSessionSeq !== startSelectSeq ||
+          createdList.length > 0;
+
+        if (!hasConcurrentSessionActivity) {
+          if (mergedSessions.length > 0) {
+            // 优先恢复上次选中的会话，已不存在则回退到首个非归档会话
+            const lastId = readUiPrefs().activeSessionId;
+            const target =
+              mergedSessions.find((item) => item.id === lastId) ??
+              mergedSessions.find((item) => !item.isArchived) ??
+              mergedSessions[0]!;
+            await get().selectSession(target.id, true);
+          } else {
+            await get().createNewSession();
+          }
         }
       } catch (err) {
-        if (currentSeq !== initSeq) return;
+        if (currentSeq !== initSeq || currentEpoch !== serverEpoch) return;
         set({
           connected: false,
           connectionError: err instanceof Error ? err.message : String(err)
         });
       } finally {
+        if (activeInitTracking?.seq === currentSeq) {
+          activeInitTracking = null;
+        }
         if (inFlightInit?.seq === currentSeq) {
           inFlightInit = null;
         }
@@ -1574,6 +1681,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   clearSettingsFocusSection: () => set({ settingsFocusSection: null }),
 
   createNewSession: async (options) => {
+    const startEpoch = serverEpoch;
+    sessionActionSeq += 1;
     const { client, workbenchMode, settings } = get();
     const enabled = getEnabledModels(settings);
     const preferred =
@@ -1585,6 +1694,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       modelId: preferred || undefined,
       groupId: options?.groupId
     });
+    if (startEpoch !== serverEpoch) return;
+    if (activeInitTracking && activeInitTracking.epoch === startEpoch) {
+      activeInitTracking.created.set(created.id, created);
+      activeInitTracking.deleted.delete(created.id);
+    }
     set((s) => ({
       sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)]
     }));
@@ -1593,11 +1707,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   selectSession: async (sessionId: string, pushHistory = true) => {
     const reqSeq = ++selectSessionSeq;
+    sessionActionSeq += 1;
+    const startEpoch = serverEpoch;
     const { client } = get();
     clearActiveSubscription();
 
     const detail: SessionDetail = await client.call("session.get", { sessionId });
-    if (reqSeq !== selectSessionSeq) return;
+    if (reqSeq !== selectSessionSeq || startEpoch !== serverEpoch) return;
 
     const { navHistory, navCursor } = get();
     const built = buildMessagesFromEvents(detail.events, detail.session.status);
@@ -1772,6 +1888,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         await get().selectSession(fallback.id, true);
       } else {
         selectSessionSeq += 1;
+        sessionActionSeq += 1;
         sideChatReqSeq += 1;
         clearActiveSubscription();
         set((s) => ({
@@ -1786,6 +1903,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   deleteSession: async (sessionId: string): Promise<boolean> => {
+    const startEpoch = serverEpoch;
+    sessionActionSeq += 1;
     const { client, showToast } = get();
     try {
       await client.call("session.delete", { sessionId });
@@ -1793,6 +1912,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       const msg = err instanceof Error ? err.message : String(err);
       showToast(`删除对话失败：${msg}`);
       return false;
+    }
+    if (startEpoch !== serverEpoch) return false;
+    if (activeInitTracking && activeInitTracking.epoch === startEpoch) {
+      activeInitTracking.deleted.add(sessionId);
+      activeInitTracking.created.delete(sessionId);
     }
 
     const { activeSessionId, navHistory, navCursor, sessions: prevSessions } = get();

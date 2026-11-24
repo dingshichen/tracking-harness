@@ -5487,12 +5487,12 @@ async function main() {
       }
     });
 
-    await runScenario(scenarios, "15d-agents-skills-discovery", async () => {
+    await runScenario(scenarios, "15e-agents-skills-discovery", async () => {
       const rpcCall = async (method, params = {}) => {
         const res = await fetch(`${serverUrl}/rpc`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: `15d-${method}`, method, params })
+          body: JSON.stringify({ jsonrpc: "2.0", id: `15e-${method}`, method, params })
         });
         return res.json();
       };
@@ -5559,20 +5559,27 @@ async function main() {
           await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
         }
 
-        const beforeCount15dSkills = await desktopPage
+        const beforeCount15eSkills = await desktopPage
           .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
           .count();
-        const newBtn = desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("New")').first();
-        if (await newBtn.isVisible().catch(() => false)) {
-          await newBtn.click();
-          await desktopPage.waitForFunction(
-            (expected) =>
-              document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected &&
-              document.querySelectorAll('[data-message-role="user"]').length === 0,
-            beforeCount15dSkills + 1,
-            { timeout: 10_000 }
-          );
-        }
+        const newBtn = desktopPage
+          .locator('aside[aria-label="Left Sidebar"]')
+          .getByRole("button", { name: "New", exact: true });
+        await newBtn.waitFor({ state: "visible", timeout: 5_000 });
+        await newBtn.click();
+        await desktopPage.waitForFunction(
+          (expected) =>
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected &&
+            document.querySelectorAll('[data-message-role="user"]').length === 0 &&
+            Boolean(
+              document
+                .querySelector('[data-testid="context-ring-gauge"]')
+                ?.getAttribute("aria-label")
+                ?.startsWith("Context:")
+            ),
+          beforeCount15eSkills + 1,
+          { timeout: 10_000 }
+        );
 
         await desktopPage.waitForFunction(
           (exp) => {
@@ -5612,7 +5619,7 @@ async function main() {
           throw new Error(`Customize 弹窗未显示 .agents/skills 技能详情: ${dialogText}`);
         }
 
-        const screenshot = await snap(desktopPage, "15d-agents-skills-discovery.png");
+        const screenshot = await snap(desktopPage, "15e-agents-skills-discovery.png");
         const closeBtn = dialog.locator('button:has-text("Close"), button[aria-label="Close"]').first();
         if (await closeBtn.isVisible().catch(() => false)) {
           await closeBtn.click();
@@ -5622,6 +5629,9 @@ async function main() {
         await dialog.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
 
         const telemetry = await collectDomTelemetry(desktopPage);
+        if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15e-agents-skills-discovery 遥测异常: ${JSON.stringify(telemetry)}`);
+        }
         return { screenshot, telemetry, discoveredCount: listed.length };
       } finally {
         await fs.promises.rm(agentsRoot, { recursive: true, force: true }).catch(() => {});
