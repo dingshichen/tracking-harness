@@ -207,6 +207,7 @@ export interface HarnessUiState {
   sideChatOpen: boolean;
   sideChatMessages: SideChatMessage[];
   sideChatLoading: boolean;
+  sideChatModelWarning: boolean;
   searchModalOpen: boolean;
   customizeModalOpen: boolean;
   routinesModalOpen: boolean;
@@ -308,6 +309,7 @@ export interface HarnessUiState {
   submitTakeover: (resolution: "resumed" | "aborted") => Promise<void>;
 
   sendSideChat: (prompt: string) => Promise<void>;
+  clearSideChat: () => void;
   addInlineComment: (comment: InlineDiffComment) => string;
   removeInlineComment: (id: string) => void;
   submitInlineComments: () => Promise<void>;
@@ -366,6 +368,7 @@ let initSeq = 0;
 let inFlightBootstrap: { bridge: IPlatformBridge; seq: number; promise: Promise<void> } | null = null;
 let bootstrapSeq = 0;
 let selectSessionSeq = 0;
+let sideChatReqSeq = 0;
 let workspaceTreeTimer: ReturnType<typeof setTimeout> | null = null;
 
 const FILE_MUTATING_TOOLS = new Set([
@@ -402,6 +405,8 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   interruptError: null as string | null,
   sessionError: null as SessionErrorState | null,
   sideChatMessages: [] as SideChatMessage[],
+  sideChatLoading: false,
+  sideChatModelWarning: false,
   inlineComments: [] as PendingInlineComment[],
   lastSeenSeq: 0,
   activeArtifactId: null as string | null,
@@ -920,6 +925,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   sideChatOpen: false,
   sideChatMessages: [],
   sideChatLoading: false,
+  sideChatModelWarning: false,
   searchModalOpen: false,
   customizeModalOpen: false,
   routinesModalOpen: false,
@@ -1000,6 +1006,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       },
       onSessionExpired: async () => {
         inFlightBootstrap = null;
+        sideChatReqSeq += 1;
         clearActiveSubscription();
         await (get().platformBridge ?? bridge).saveAuthSession?.(null);
         set({
@@ -1161,6 +1168,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   logoutFromControlCenter: async () => {
     inFlightBootstrap = null;
     bootstrapSeq += 1;
+    sideChatReqSeq += 1;
     clearActiveSubscription();
     const { controlCenterClient, platformBridge } = get();
     await controlCenterClient.logout();
@@ -1228,6 +1236,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { workspaces, controlCenterUrl, executionMode } = get();
     if (executionMode !== "cloud") return;
     if (!workspaces.some((w) => w.id === workspaceId)) return;
+    sideChatReqSeq += 1;
     set({
       activeWorkspaceId: workspaceId,
       sessionDrafts: {},
@@ -1303,6 +1312,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           }
         : {}
     );
+    if (switchedServer) {
+      sideChatReqSeq += 1;
+    }
     set(
       switchedServer
         ? { client, connectionError: null, sessionDrafts: {}, ...EMPTY_ACTIVE_SESSION_STATE }
@@ -1488,7 +1500,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   setModalOpen: (modal, open) => {
     switch (modal) {
       case "sideChat":
-        set({ sideChatOpen: open });
+        set({
+          sideChatOpen: open,
+          ...(open ? {} : { sideChatModelWarning: false })
+        });
         break;
       case "search":
         set({ searchModalOpen: open });
@@ -1556,6 +1571,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const nextActiveArtifactId =
       detail.artifacts[detail.artifacts.length - 1]?.artifactId ?? null;
 
+    // 切换或刷新会话时递增 Side Chat 请求序号，使在途旧请求失效并解除新会话锁定
+    sideChatReqSeq += 1;
+
     set((s) => {
       const isSameSession = s.activeSessionId === sessionId;
       let nextDrafts = s.sessionDrafts;
@@ -1603,6 +1621,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         activeDiffId: nextActiveDiffId,
         openPanels: nextActiveArtifactId ? stripRightSplitPanels(s.openPanels) : s.openPanels,
         sideChatMessages: [],
+        sideChatLoading: false,
+        sideChatModelWarning: false,
         navHistory: nextHistory,
         navCursor: nextCursor,
         sessions: wasUnread
@@ -1706,6 +1726,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         await get().selectSession(fallback.id, true);
       } else {
         selectSessionSeq += 1;
+        sideChatReqSeq += 1;
         clearActiveSubscription();
         set((s) => ({
           ...EMPTY_ACTIVE_SESSION_STATE,
@@ -1749,6 +1770,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const deletingActive = activeSessionId === sessionId;
     if (deletingActive) {
       selectSessionSeq += 1;
+      sideChatReqSeq += 1;
       clearActiveSubscription();
     }
 
@@ -2034,16 +2056,36 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     );
   },
 
+  clearSideChat: () => {
+    sideChatReqSeq += 1;
+    set({
+      sideChatMessages: [],
+      sideChatLoading: false,
+      sideChatModelWarning: false
+    });
+  },
+
   sendSideChat: async (prompt: string) => {
     if (!prompt.trim()) return;
+    if (getEnabledModels(get().settings).length === 0) {
+      set({ sideChatOpen: true, sideChatModelWarning: true });
+      return;
+    }
+    const initialSessionId = get().activeSessionId;
+    const initialSelectSeq = selectSessionSeq;
     const activeSessionId = await ensureActiveSessionId(get);
     if (!activeSessionId) return;
+    if (initialSessionId && selectSessionSeq !== initialSelectSeq) return;
     if (needsLocalDaemonRuntimeContextRefresh(get())) {
       await get().syncLocalDaemonRuntimeContext();
     }
+    if (get().activeSessionId !== activeSessionId) return;
+
+    const reqSeq = ++sideChatReqSeq;
     const { client } = get();
-    const sideChatId = `side_${Date.now()}`;
+    const sideChatId = `side_${Date.now()}_${reqSeq}`;
     set((s) => ({
+      sideChatModelWarning: false,
       sideChatLoading: true,
       sideChatMessages: [
         ...s.sideChatMessages,
@@ -2057,21 +2099,31 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         sideChatId,
         prompt
       });
-      set((s) => ({
-        sideChatLoading: false,
-        sideChatMessages: s.sideChatMessages.map((m) =>
-          m.id === sideChatId ? { ...m, text: res.answer } : m
-        )
-      }));
+      set((s) => {
+        if (reqSeq !== sideChatReqSeq || s.activeSessionId !== activeSessionId) {
+          return {};
+        }
+        return {
+          sideChatLoading: false,
+          sideChatMessages: s.sideChatMessages.map((m) =>
+            m.id === sideChatId ? { ...m, text: res?.answer ?? m.text } : m
+          )
+        };
+      });
     } catch (err) {
-      set((s) => ({
-        sideChatLoading: false,
-        sideChatMessages: s.sideChatMessages.map((m) =>
-          m.id === sideChatId
-            ? { ...m, text: `Error: ${err instanceof Error ? err.message : String(err)}` }
-            : m
-        )
-      }));
+      set((s) => {
+        if (reqSeq !== sideChatReqSeq || s.activeSessionId !== activeSessionId) {
+          return {};
+        }
+        return {
+          sideChatLoading: false,
+          sideChatMessages: s.sideChatMessages.map((m) =>
+            m.id === sideChatId
+              ? { ...m, text: `Error: ${err instanceof Error ? err.message : String(err)}` }
+              : m
+          )
+        };
+      });
     }
   },
 
@@ -2522,12 +2574,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const ev = env.event;
 
     if (ev.type === "sidechat.delta") {
-      set((s) => ({
-        lastSeenSeq: env.seq,
-        sideChatMessages: s.sideChatMessages.map((m) =>
-          m.id === ev.sideChatId ? { ...m, text: m.text + ev.delta } : m
-        )
-      }));
+      set((s) => {
+        if (!s.sideChatMessages.some((m) => m.id === ev.sideChatId)) {
+          return { lastSeenSeq: env.seq };
+        }
+        return {
+          lastSeenSeq: env.seq,
+          sideChatMessages: s.sideChatMessages.map((m) =>
+            m.id === ev.sideChatId ? { ...m, text: m.text + ev.delta } : m
+          )
+        };
+      });
       return;
     }
 

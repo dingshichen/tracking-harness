@@ -557,6 +557,34 @@ async function main() {
 
     // 3. 验证 Web 端禁止自定义供应商，改由中控管理员下发组织 Mock 模型并在 Settings 启用使用
     await runScenario(scenarios, "03-settings-provider-mock", async () => {
+      // 先校验无启用模型时 Side Chat 温和引导与直达 Settings（#66）
+      await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
+      const sideGuideDrawer = page.locator('aside[aria-label="Side Chat Drawer"]');
+      await sideGuideDrawer.waitFor({ state: "visible", timeout: 5_000 });
+      await sideGuideDrawer
+        .getByText("No enabled organization model assigned. Ask an admin to publish a model or inspect Settings.")
+        .waitFor({ state: "visible", timeout: 5_000 });
+      const guideInput = sideGuideDrawer.locator('input[aria-label="Ask side question"]');
+      await guideInput.fill("Probe side chat without model");
+      await guideInput.press("Enter");
+      await page.waitForTimeout(150);
+      const emptyVisible = await sideGuideDrawer
+        .getByText("Ask a quick verification question without altering your main task thread.")
+        .isVisible();
+      const hasProbeBubble = (await sideGuideDrawer.getByText("Probe side chat without model").count()) > 0;
+      const draftPreserved = await guideInput.inputValue();
+      if (!emptyVisible || hasProbeBubble || draftPreserved !== "Probe side chat without model") {
+        throw new Error(
+          `无模型时 Side Chat 未拦截提交或误清草稿: ${JSON.stringify({ emptyVisible, hasProbeBubble, draftPreserved })}`
+        );
+      }
+      const noModelSideScreenshot = await snap(page, "03a-sidechat-nomodel-guide.png");
+      await sideGuideDrawer.getByRole("button", { name: "Open Settings", exact: true }).click();
+      await page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]').waitFor({ state: "visible" });
+      await closeAnyModal(page);
+      await sideGuideDrawer.locator('button[aria-label="Close side chat"]').click();
+      await sideGuideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
+
       await page.locator('button[aria-label="Set up a model in Settings"]').click();
       await page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]').waitFor({ state: "visible" });
 
@@ -645,7 +673,7 @@ async function main() {
         throw new Error(`点击快捷提示卡片后未填入 Composer 或未聚焦: ${JSON.stringify(composerState)}`);
       }
       await page.locator('textarea[placeholder="Type / for commands"]').fill("");
-      return { screenshot };
+      return { screenshot, noModelSideScreenshot };
     });
 
     // 3b. Settings MCP Connectors 全链路 CRUD、校验拦截、空态直达与双主题联动 (#53)
@@ -2038,7 +2066,91 @@ async function main() {
       if (sideSlashCheck.value !== "" || !sideSlashCheck.focused) {
         throw new Error(`执行 /side 指令后 Composer 未清空或未保持焦点: ${JSON.stringify(sideSlashCheck)}`);
       }
-      return { screenshot, telemetry, sideSlashCheck, terminalLight, terminalResized, terminalDark, terminalDragged, darkScreenshot, terminalLightScreenshot };
+
+      // 8d. Side Chat 输入框语义标签、IME 防误提交、自动滚动到底部与顶栏清空重置 (#66)
+      const sideInput = sideDrawer.locator('input[aria-label="Ask side question"]');
+      await sideInput.waitFor({ state: "visible", timeout: 3_000 });
+      await sideInput.fill("zhuyin-draft");
+      await sideInput.evaluate((el) => {
+        el.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            keyCode: 229,
+            isComposing: true,
+            bubbles: true,
+            cancelable: true
+          })
+        );
+      });
+      await page.waitForTimeout(120);
+      if ((await sideInput.inputValue()) !== "zhuyin-draft") {
+        throw new Error("Side Chat 在 IME isComposing 期间按 Enter 误清除了输入草稿");
+      }
+
+      // 逐轮提交多条支线问题，待每轮完成再发下一轮，验证列表溢出后自动滚动至底部且顶栏出现清空按钮
+      for (const [idx, followUp] of [
+        "Follow-up side verification #2: summarize workspace rules",
+        "Follow-up side verification #3: verify checkpoint isolation",
+        "Follow-up side verification #4: confirm read-only main context",
+        "Follow-up side verification #5: confirm auto-scroll reaches bottom"
+      ].entries()) {
+        await sideInput.fill(followUp);
+        await sideInput.press("Enter");
+        await sideDrawer.getByText(followUp, { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        const expectedCount = (idx + 2) * 2;
+        await page.waitForFunction(
+          (minCount) => {
+            const list = document.querySelector('[data-testid="side-chat-messages"]');
+            const clearBtn = document.querySelector('button[aria-label="Clear side chat"]');
+            if (!list || !clearBtn) return false;
+            return list.children.length >= minCount && !list.textContent?.includes("Thinking...");
+          },
+          expectedCount,
+          { timeout: 20_000 }
+        );
+      }
+      await page.waitForTimeout(350);
+      const sideScrollMetrics = await sideDrawer.locator('[data-testid="side-chat-messages"]').evaluate((el) => ({
+        scrollTop: el.scrollTop,
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight
+      }));
+      if (
+        sideScrollMetrics.scrollHeight > sideScrollMetrics.clientHeight &&
+        sideScrollMetrics.scrollTop + sideScrollMetrics.clientHeight < sideScrollMetrics.scrollHeight - 40
+      ) {
+        throw new Error(`Side Chat 新消息/流式更新后未自动滚动到底部: ${JSON.stringify(sideScrollMetrics)}`);
+      }
+      const sideFilledLightScreenshot = await snap(page, "08d-sidechat-filled-light.png");
+      await page.locator('button[title="Switch to dark theme"]').click();
+      await page.waitForTimeout(200);
+      const sideFilledDarkScreenshot = await snap(page, "08e-sidechat-filled-dark.png");
+      await page.locator('button[title="Switch to light theme"]').click();
+      await page.waitForTimeout(200);
+
+      const clearSideBtn = sideDrawer.locator('button[aria-label="Clear side chat"]');
+      await clearSideBtn.click();
+      await sideDrawer
+        .getByText("Ask a quick verification question without altering your main task thread.")
+        .waitFor({ state: "visible", timeout: 3_000 });
+      if ((await clearSideBtn.count()) !== 0) {
+        throw new Error("点击 Clear side chat 后未隐藏清空按钮");
+      }
+
+      return {
+        screenshot,
+        telemetry,
+        sideSlashCheck,
+        sideScrollMetrics,
+        sideFilledLightScreenshot,
+        sideFilledDarkScreenshot,
+        terminalLight,
+        terminalResized,
+        terminalDark,
+        terminalDragged,
+        darkScreenshot,
+        terminalLightScreenshot
+      };
     });
 
     // 9. 1024x768 紧凑屏布局审计
