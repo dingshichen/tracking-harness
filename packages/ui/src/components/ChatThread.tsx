@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ChevronRight,
   Circle,
+  Clock,
   Compass,
   FileDiff,
   FileText,
@@ -88,26 +89,41 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
   args,
   result,
   isError,
-  status
+  status,
+  interrupt
 }) => {
   const density = useHarnessStore((s) => s.viewDensity);
   const [expanded, setExpanded] = useState(false);
 
-  const isRunning = status.type === "running" || status.type === "requires-action";
-  const isFailed = !isRunning && (Boolean(isError) || status.type === "incomplete");
+  const isAwaitingInput = status.type === "requires-action" && Boolean(interrupt);
+  const isRunning = status.type === "running";
+  const isFailed =
+    !isRunning && !isAwaitingInput && (Boolean(isError) || status.type === "incomplete");
 
-  // Summary 视图折叠常规工具胶囊，但保留失败的工具调用以便用户及时排查问题
-  if (density === "summary" && !isFailed) return null;
+  // Summary 视图折叠常规工具胶囊，但保留失败与等待用户决策的工具调用以便及时排查或操作
+  if (density === "summary" && !isFailed && !isAwaitingInput) return null;
   const isVerbose = density === "verbose" || expanded;
+
+  const toolStatusAttr = isAwaitingInput
+    ? "awaiting-input"
+    : isRunning
+      ? "running"
+      : isFailed
+        ? "error"
+        : "complete";
 
   return (
     <div
       data-tool-name={toolName}
-      data-tool-status={isRunning ? "running" : isFailed ? "error" : "complete"}
+      data-tool-status={toolStatusAttr}
       className="my-1.5 rounded-xl px-3 py-2 text-xs"
       style={{
         backgroundColor: "var(--bg-sidebar)",
-        border: isFailed ? "1px solid var(--diff-del-fg)" : "1px solid var(--border-subtle)"
+        border: isFailed
+          ? "1px solid var(--diff-del-fg)"
+          : isAwaitingInput
+            ? "1px solid var(--accent)"
+            : "1px solid var(--border-subtle)"
       }}
     >
       <button
@@ -117,7 +133,13 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
         className="flex w-full items-center justify-between gap-2"
       >
         <div className="flex min-w-0 items-center gap-2">
-          {isRunning ? (
+          {isAwaitingInput ? (
+            <Clock
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: "var(--accent)" }}
+              aria-hidden="true"
+            />
+          ) : isRunning ? (
             <Loader2
               className="h-3.5 w-3.5 shrink-0 animate-spin"
               style={{ color: "var(--accent)" }}
@@ -139,6 +161,18 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
           <span className="truncate font-code font-medium" style={{ color: "var(--text-primary)" }}>
             {toolName}
           </span>
+          {isAwaitingInput && (
+            <span
+              data-testid="tool-call-awaiting-badge"
+              className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+              style={{
+                backgroundColor: "var(--accent-soft)",
+                color: "var(--accent)"
+              }}
+            >
+              Awaiting input
+            </span>
+          )}
           {isFailed && (
             <span
               data-testid="tool-call-failed-badge"

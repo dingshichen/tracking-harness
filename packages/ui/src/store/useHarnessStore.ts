@@ -515,6 +515,18 @@ function resolveSessionStatusError(
   return current;
 }
 
+/**
+ * 判断会话状态是否处于等待用户交互的中断挂起态（澄清 / 审批 / 人工接管）。
+ * @author ding.shichen
+ */
+export function isAwaitingInterruptStatus(status: SessionStatus): boolean {
+  return (
+    status === "awaiting_clarification" ||
+    status === "awaiting_approval" ||
+    status === "awaiting_takeover"
+  );
+}
+
 function buildMessagesFromEvents(
   events: HarnessEventEnvelope[],
   fallbackStatus?: SessionStatus
@@ -682,10 +694,13 @@ function buildMessagesFromEvents(
           sessionError = null;
           messages = settleMessagesOnTerminate(messages, false);
         } else if (ev.status === "running") {
+          pendingInterrupt = null;
           sessionError = null;
         } else if (ev.status === "paused") {
+          pendingInterrupt = null;
           messages = settleMessagesOnTerminate(messages, false);
         } else if (ev.status === "error") {
+          pendingInterrupt = null;
           messages = settleMessagesOnTerminate(messages, true);
           sessionError = resolveSessionStatusError(sessionError, ev.reason, env.timestamp);
         }
@@ -694,6 +709,7 @@ function buildMessagesFromEvents(
   }
 
   if (fallbackStatus === "error") {
+    pendingInterrupt = null;
     messages = settleMessagesOnTerminate(messages, true);
     if (!sessionError) {
       sessionError = {
@@ -703,6 +719,7 @@ function buildMessagesFromEvents(
       };
     }
   } else if (fallbackStatus === "idle" || fallbackStatus === "paused") {
+    pendingInterrupt = null;
     messages = settleMessagesOnTerminate(messages, false);
   }
 
@@ -1889,6 +1906,21 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }),
 
   sendMessage: async (content: string) => {
+    const preState = get();
+    if (
+      preState.activeSessionId &&
+      (preState.activeSessionStatus === "running" ||
+        isAwaitingInterruptStatus(preState.activeSessionStatus) ||
+        preState.pendingInterrupt !== null)
+    ) {
+      preState.showToast(
+        preState.activeSessionStatus === "running"
+          ? "A turn is already in progress. Wait for it to finish or stop it first."
+          : "Resolve the pending prompt above to continue."
+      );
+      return false;
+    }
+
     const hadNoSession = !get().activeSessionId;
     const preSessionAttachments = hadNoSession ? get().pendingAttachments : [];
     let targetSessionId: string | null = get().activeSessionId;
@@ -2616,10 +2648,19 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             nextSessionError = null;
             nextMsgs = settleMessagesOnTerminate(nextMsgs, false);
           } else if (ev.status === "running") {
+            nextInterrupt = null;
+            nextInterruptSubmitting = false;
+            nextInterruptError = null;
             nextSessionError = null;
           } else if (ev.status === "paused") {
+            nextInterrupt = null;
+            nextInterruptSubmitting = false;
+            nextInterruptError = null;
             nextMsgs = settleMessagesOnTerminate(nextMsgs, false);
           } else if (ev.status === "error") {
+            nextInterrupt = null;
+            nextInterruptSubmitting = false;
+            nextInterruptError = null;
             nextMsgs = settleMessagesOnTerminate(nextMsgs, true);
             nextSessionError = resolveSessionStatusError(nextSessionError, ev.reason, env.timestamp);
           }

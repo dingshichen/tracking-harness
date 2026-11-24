@@ -105,6 +105,7 @@ export class HarnessEngine {
   private readonly activeAbortControllers = new Map<string, AbortController>();
   private readonly activeAgents = new Map<string, DeepAgent>();
   private readonly pendingInterrupts = new Map<string, PendingInterruptInfo>();
+  private readonly startingRuns = new Set<string>();
   private readonly fallbackCheckpointer = new MemorySaver();
   private readonly defaultSettings: HarnessSettings;
   private readonly storeAdapter: DriverLangGraphStore;
@@ -592,63 +593,97 @@ export class HarnessEngine {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
 
-    const settings = await this.getSettings();
-    this.resolveModelConfig(
-      settings,
-      input.modelId || session.modelId,
-      Boolean(input.modelId)
-    );
-
-    if (input.modelId || input.permissionMode) {
-      await this.updateSessionMode({
-        sessionId: input.sessionId,
-        modelId: input.modelId,
-        permissionMode: input.permissionMode
-      });
+    if (
+      this.startingRuns.has(input.sessionId) ||
+      this.activeAbortControllers.has(input.sessionId) ||
+      session.status === "running"
+    ) {
+      throw new Error(
+        "A turn is already in progress. Wait for it to finish or stop it before sending a new message."
+      );
     }
 
-    const runId = createId("run");
-    const messageId = createId("msg_user");
-    const attachments = input.attachments ?? [];
+    const pendingInterrupt = this.pendingInterrupts.get(input.sessionId);
+    if (
+      pendingInterrupt ||
+      session.status === "awaiting_clarification" ||
+      session.status === "awaiting_approval" ||
+      session.status === "awaiting_takeover"
+    ) {
+      const kind =
+        pendingInterrupt?.kind ??
+        (session.status === "awaiting_approval"
+          ? "approval"
+          : session.status === "awaiting_takeover"
+            ? "takeover"
+            : "clarification");
+      throw new Error(
+        `Session is awaiting user ${kind}. Please resolve the pending prompt before sending a new message.`
+      );
+    }
 
-    if (session.title === "New conversation") {
-      const compactTitle = (
-        input.content.trim() ||
-        attachments.map((a) => a.name).join(", ")
-      ).slice(0, 48);
-      if (compactTitle) {
-        await this.driver.persistence.sessions.update(input.sessionId, {
-          title: compactTitle,
-          updatedAt: nowIso()
+    this.startingRuns.add(input.sessionId);
+    try {
+      const settings = await this.getSettings();
+      this.resolveModelConfig(
+        settings,
+        input.modelId || session.modelId,
+        Boolean(input.modelId)
+      );
+
+      if (input.modelId || input.permissionMode) {
+        await this.updateSessionMode({
+          sessionId: input.sessionId,
+          modelId: input.modelId,
+          permissionMode: input.permissionMode
         });
       }
+
+      const runId = createId("run");
+      const messageId = createId("msg_user");
+      const attachments = input.attachments ?? [];
+
+      if (session.title === "New conversation") {
+        const compactTitle = (
+          input.content.trim() ||
+          attachments.map((a) => a.name).join(", ")
+        ).slice(0, 48);
+        if (compactTitle) {
+          await this.driver.persistence.sessions.update(input.sessionId, {
+            title: compactTitle,
+            updatedAt: nowIso()
+          });
+        }
+      }
+
+      await this.emitEvent(input.sessionId, runId, {
+        type: "message.user",
+        messageId,
+        content: input.content,
+        attachments
+      });
+
+      const attachmentContext =
+        attachments.length > 0
+          ? `\n\n[Attached Context]\n${attachments
+              .map((a) => `- ${a.kind}: ${a.name} (${a.path})`)
+              .join("\n")}`
+          : "";
+
+      const humanMessage = new HumanMessage(`${input.content}${attachmentContext}`);
+
+      // 返回前先切换到 running，避免调用方或监听方观察到过时的 idle 状态
+      await this.transitionStatus(input.sessionId, runId, "running");
+
+      // 异步执行本轮处理，使 RPC 立即返回，同时通过 WS/SSE 推送事件
+      void this.executeAgentGraph(input.sessionId, runId, {
+        messages: [humanMessage]
+      });
+
+      return { runId, accepted: true };
+    } finally {
+      this.startingRuns.delete(input.sessionId);
     }
-
-    await this.emitEvent(input.sessionId, runId, {
-      type: "message.user",
-      messageId,
-      content: input.content,
-      attachments
-    });
-
-    const attachmentContext =
-      attachments.length > 0
-        ? `\n\n[Attached Context]\n${attachments
-            .map((a) => `- ${a.kind}: ${a.name} (${a.path})`)
-            .join("\n")}`
-        : "";
-
-    const humanMessage = new HumanMessage(`${input.content}${attachmentContext}`);
-
-    // 返回前先切换到 running，避免调用方或监听方观察到过时的 idle 状态
-    await this.transitionStatus(input.sessionId, runId, "running");
-
-    // 异步执行本轮处理，使 RPC 立即返回，同时通过 WS/SSE 推送事件
-    void this.executeAgentGraph(input.sessionId, runId, {
-      messages: [humanMessage]
-    });
-
-    return { runId, accepted: true };
   }
 
   async steerTurn(sessionId: string, content: string): Promise<{ steerId: string; queued: boolean }> {
@@ -1027,7 +1062,8 @@ export class HarnessEngine {
         return;
       }
 
-      if (accumulatedText.trim() || accumulatedReasoning.trim()) {
+      // 触发结构化中断挂起等待用户决策时，工具与当前助手消息均未完结，不得提前发射 message.completed
+      if (!sawInterrupt && (accumulatedText.trim() || accumulatedReasoning.trim())) {
         await this.emitEvent(sessionId, runId, {
           type: "message.completed",
           messageId: assistantMessageId,
@@ -1044,6 +1080,7 @@ export class HarnessEngine {
       }
     } catch (err) {
       if (controller.signal.aborted || this.deletedSessionIds.has(sessionId)) return;
+      this.pendingInterrupts.delete(sessionId);
       const message = err instanceof Error ? err.message : String(err);
       const isQuota =
         /QUOTA_EXCEEDED|quota exceeded|insufficient_quota|402 Payment Required/i.test(message);

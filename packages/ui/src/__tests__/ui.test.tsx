@@ -7237,6 +7237,495 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(secondBubble).toBeTruthy();
     expect(within(secondBubble).getByText("notes-only.txt")).toBeTruthy();
   });
+
+  it("中断挂起期工具胶囊展示等待输入态而非绿色完成，刷新回放与恢复转绿表现一致（Issue #68）", async () => {
+    const sessLive = makeSessionSummary("sess-68-live", "Live Clarify");
+    const sessReplay = makeSessionSummary("sess-68-replay", "Replay Clarify", "awaiting_clarification");
+    const sessLegacyReplay = makeSessionSummary(
+      "sess-68-legacy",
+      "Legacy Clarify",
+      "awaiting_clarification"
+    );
+    const sessResumed = makeSessionSummary("sess-68-resumed", "Resumed Mid Run", "running");
+
+    const buildReplayEvents = (
+      sessionId: string,
+      includePrematureMessageCompleted: boolean,
+      includeResumeRunning = false
+    ): HarnessEventEnvelope[] => {
+      const ts = "2026-11-24T08:00:00.000Z";
+      const list: HarnessEventEnvelope[] = [
+        {
+          seq: 1,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: { type: "message.user", messageId: "u-1", content: "[clarify] audit", attachments: [] }
+        },
+        {
+          seq: 2,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: { type: "session.status", status: "running" }
+        },
+        {
+          seq: 3,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: { type: "reasoning.delta", messageId: "ast-1", delta: "Checking files first." }
+        },
+        {
+          seq: 4,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: {
+            type: "tool.started",
+            toolCallId: "tc-ls",
+            toolName: "ls",
+            args: { path: "/" },
+            category: "filesystem"
+          }
+        },
+        {
+          seq: 5,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: {
+            type: "tool.completed",
+            toolCallId: "tc-ls",
+            toolName: "ls",
+            result: "README.md",
+            durationMs: 5,
+            isError: false
+          }
+        },
+        {
+          seq: 6,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: {
+            type: "tool.started",
+            toolCallId: "tc-clarify",
+            toolName: "request_clarification",
+            args: { title: "Clarify task scope" },
+            category: "system"
+          }
+        },
+        {
+          seq: 7,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: { type: "session.status", status: "awaiting_clarification" }
+        },
+        {
+          seq: 8,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: {
+            type: "clarification.requested",
+            interruptId: "int-68-1",
+            title: "Clarify task scope",
+            questions: [
+              {
+                id: "output_format",
+                question: "Which output format should be generated?",
+                multiSelect: false,
+                allowFreeText: true,
+                options: [
+                  { id: "md", label: "Markdown Report", recommended: true },
+                  { id: "json", label: "Structured JSON" }
+                ]
+              }
+            ]
+          }
+        }
+      ];
+      if (includePrematureMessageCompleted) {
+        list.push({
+          seq: 9,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: {
+            type: "message.completed",
+            messageId: "ast-1",
+            content: "",
+            reasoning: "Checking files first."
+          }
+        });
+      }
+      if (includeResumeRunning) {
+        list.push({
+          seq: 10,
+          sessionId,
+          runId: "run-r2",
+          timestamp: ts,
+          event: { type: "session.status", status: "running" }
+        });
+      }
+      return list;
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "");
+        if (sid === sessReplay.id) {
+          return {
+            session: sessReplay,
+            events: buildReplayEvents(sessReplay.id, false),
+            todos: [],
+            diffs: [],
+            artifacts: []
+          };
+        }
+        if (sid === sessLegacyReplay.id) {
+          return {
+            session: sessLegacyReplay,
+            events: buildReplayEvents(sessLegacyReplay.id, true),
+            todos: [],
+            diffs: [],
+            artifacts: []
+          };
+        }
+        if (sid === sessResumed.id) {
+          return {
+            session: sessResumed,
+            events: buildReplayEvents(sessResumed.id, false, true),
+            todos: [],
+            diffs: [],
+            artifacts: []
+          };
+        }
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sessLive, sessReplay, sessLegacyReplay, sessResumed],
+      activeSessionId: sessLive.id,
+      activeSessionStatus: "idle",
+      viewDensity: "normal",
+      settings: makeMockSettings(),
+      lastSeenSeq: 0
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 实时流路径：已完成前置工具为绿色 complete，挂起工具为 awaiting-input 且带陶土橙等待图标与徽章
+    act(() => {
+      for (const env of buildReplayEvents(sessLive.id, false)) {
+        useHarnessStore.getState().applyEventEnvelope(env);
+      }
+    });
+
+    const lsCapsule = container.querySelector('[data-tool-name="ls"]') as HTMLElement;
+    const clarifyCapsule = container.querySelector('[data-tool-name="request_clarification"]') as HTMLElement;
+    expect(lsCapsule.getAttribute("data-tool-status")).toBe("complete");
+    expect((lsCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-add-fg)");
+
+    expect(clarifyCapsule.getAttribute("data-tool-status")).toBe("awaiting-input");
+    expect(within(clarifyCapsule).getByTestId("tool-call-awaiting-badge").textContent).toBe(
+      "Awaiting input"
+    );
+    expect((clarifyCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--accent)");
+    expect(screen.getByText("Clarify task scope")).toBeTruthy();
+
+    // Summary 密度下仍保留 awaiting-input 胶囊，已完成胶囊则折叠
+    act(() => {
+      useHarnessStore.getState().setViewDensity("summary");
+    });
+    expect(container.querySelector('[data-tool-name="ls"]')).toBeNull();
+    expect(
+      container.querySelector('[data-tool-name="request_clarification"][data-tool-status="awaiting-input"]')
+    ).toBeTruthy();
+    act(() => {
+      useHarnessStore.getState().setViewDensity("normal");
+    });
+
+    // 2. 刷新回放路径（含历史提前 message.completed 日志）均保持等待输入态一致
+    for (const replayId of [sessReplay.id, sessLegacyReplay.id]) {
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(replayId, false);
+      });
+      const replayedCapsule = container.querySelector(
+        '[data-tool-name="request_clarification"]'
+      ) as HTMLElement;
+      expect(replayedCapsule.getAttribute("data-tool-status")).toBe("awaiting-input");
+      expect(within(replayedCapsule).getByTestId("tool-call-awaiting-badge").textContent).toBe(
+        "Awaiting input"
+      );
+      expect(screen.getByText("Clarify task scope")).toBeTruthy();
+    }
+
+    // 3. 恢复后进入 running 状态，刷新回放不再残存幽灵澄清卡片
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessResumed.id, false);
+    });
+    expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
+    expect(screen.queryByText("Clarify task scope")).toBeNull();
+    expect(
+      container.querySelector('[data-tool-name="request_clarification"]')?.getAttribute("data-tool-status")
+    ).toBe("running");
+
+    // 4. 实时流收到 tool.completed + idle 后转为绿色完成态
+    act(() => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 11,
+        sessionId: sessResumed.id,
+        runId: "run-r2",
+        timestamp: "2026-11-24T08:00:05.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-clarify",
+          toolName: "request_clarification",
+          result: '{"status":"clarified"}',
+          durationMs: 25,
+          isError: false
+        }
+      });
+      apply({
+        seq: 12,
+        sessionId: sessResumed.id,
+        runId: "run-r2",
+        timestamp: "2026-11-24T08:00:06.000Z",
+        event: {
+          type: "message.completed",
+          messageId: "ast-2",
+          content: "Report generated."
+        }
+      });
+      apply({
+        seq: 13,
+        sessionId: sessResumed.id,
+        runId: "run-r2",
+        timestamp: "2026-11-24T08:00:07.000Z",
+        event: { type: "session.status", status: "idle" }
+      });
+    });
+
+    const settledCapsule = container.querySelector(
+      '[data-tool-name="request_clarification"]'
+    ) as HTMLElement;
+    expect(settledCapsule.getAttribute("data-tool-status")).toBe("complete");
+    expect(within(settledCapsule).queryByTestId("tool-call-awaiting-badge")).toBeNull();
+    expect((settledCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-add-fg)");
+
+    // 5. 验证 awaiting_approval 与 awaiting_takeover 工具胶囊同样显示等待输入态
+    act(() => {
+      useHarnessStore.setState({
+        activeSessionStatus: "awaiting_approval",
+        pendingInterrupt: {
+          kind: "approval",
+          interruptId: "int-app-68",
+          toolName: "write_file",
+          args: { file_path: "/x.txt" },
+          description: "Approve write_file"
+        },
+        messages: [
+          {
+            id: "ast-app",
+            role: "assistant",
+            text: "",
+            toolCalls: [
+              {
+                toolCallId: "tc-app",
+                toolName: "write_file",
+                args: { file_path: "/x.txt" },
+                category: "filesystem",
+                status: "running"
+              }
+            ],
+            diffs: [],
+            artifacts: [],
+            createdAt: "2026-11-24T08:01:00.000Z",
+            isStreaming: true
+          }
+        ]
+      });
+    });
+    expect(
+      container.querySelector('[data-tool-name="write_file"]')?.getAttribute("data-tool-status")
+    ).toBe("awaiting-input");
+
+    act(() => {
+      useHarnessStore.setState({
+        activeSessionStatus: "awaiting_takeover",
+        pendingInterrupt: {
+          kind: "takeover",
+          interruptId: "int-take-68",
+          reason: "captcha",
+          url: "https://example.com/login",
+          message: "Solve captcha"
+        },
+        messages: [
+          {
+            id: "ast-take",
+            role: "assistant",
+            text: "",
+            toolCalls: [
+              {
+                toolCallId: "tc-take",
+                toolName: "browser_request_takeover",
+                args: {},
+                category: "browser",
+                status: "running"
+              }
+            ],
+            diffs: [],
+            artifacts: [],
+            createdAt: "2026-11-24T08:02:00.000Z",
+            isStreaming: true
+          }
+        ]
+      });
+    });
+    expect(
+      container
+        .querySelector('[data-tool-name="browser_request_takeover"]')
+        ?.getAttribute("data-tool-status")
+    ).toBe("awaiting-input");
+  });
+
+  it("中断挂起期间锁定 Composer 普通消息发送与 store.sendMessage 并发入口，同时保留 / 本地指令（Issue #68）", async () => {
+    const sess = makeSessionSummary("sess-68-composer", "Composer Guard", "awaiting_clarification");
+    const newSess = makeSessionSummary("sess-68-new", "New Session", "idle");
+    const att = makeAttachment("att-68-guard", "spec.md");
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.sideChat") {
+        return { sideChatId: String(params?.sideChatId ?? "s1"), answer: "Side explanation" };
+      }
+      if (method === "session.create") {
+        return newSess;
+      }
+      if (method === "session.get") {
+        return { session: newSess, events: [], todos: [], diffs: [], artifacts: [] };
+      }
+      if (method === "session.list") {
+        return [sess, newSess];
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "awaiting_clarification",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-guard-1",
+        title: "Clarify task scope",
+        questions: [
+          {
+            id: "fmt",
+            question: "Select format",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [{ id: "md", label: "Markdown" }]
+          }
+        ]
+      },
+      messages: [
+        {
+          id: "u-guard",
+          role: "user",
+          text: "[clarify] test",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: "2026-11-24T08:05:00.000Z"
+        }
+      ],
+      settings: makeMockSettings(),
+      sideChatOpen: false,
+      sideChatMessages: []
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 引导条与输入框占位符提示等待上方确认
+    expect(screen.getByTestId("composer-interrupt-guard").textContent).toContain(
+      "Waiting for your clarification above before continuing"
+    );
+    const textarea = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+    expect(textarea.placeholder).toBe("Resolve the pending prompt above to continue...");
+    const sendButton = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+
+    // 2. 输入普通消息或挂载附件时禁用发送按钮，按 Enter 也不会触发 session.send
+    fireEvent.change(textarea, { target: { value: "Bypass clarification card" } });
+    expect(sendButton.disabled).toBe(true);
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
+    expect(useHarnessStore.getState().pendingInterrupt?.interruptId).toBe("int-guard-1");
+
+    act(() => {
+      useHarnessStore.getState().addPendingAttachment(att);
+    });
+    expect(sendButton.disabled).toBe(true);
+
+    // 3. 直接调用 store.sendMessage 同样被拒绝，且保留 pendingInterrupt 与附件
+    let directSendOk = true;
+    await act(async () => {
+      directSendOk = await useHarnessStore.getState().sendMessage("Direct store bypass");
+    });
+    expect(directSendOk).toBe(false);
+    expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
+    expect(useHarnessStore.getState().pendingInterrupt?.interruptId).toBe("int-guard-1");
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([att]);
+
+    // 4. 保留 / 本地指令：/side 与 /new 在中断挂起期间均可正常执行
+    fireEvent.change(textarea, { target: { value: "/side explain options" } });
+    expect(sendButton.disabled).toBe(false);
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "session.sideChat",
+        expect.objectContaining({ sessionId: sess.id, prompt: "explain options" })
+      );
+    });
+
+    fireEvent.change(textarea, { target: { value: "/new" } });
+    expect(sendButton.disabled).toBe(false);
+    fireEvent.click(sendButton);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.create", expect.anything());
+    });
+    expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
+
+    // 复位 sideChat 状态避免影响后续用例
+    act(() => {
+      useHarnessStore.setState({ sideChatOpen: false, sideChatMessages: [] });
+    });
+  });
 });
 
 describe("Control Center auth, BYOK providers & workspace sidebar", () => {
