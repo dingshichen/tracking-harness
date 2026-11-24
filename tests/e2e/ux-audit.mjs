@@ -691,7 +691,25 @@ async function main() {
           state: "visible",
           timeout: 3_000
         });
-        await connectorsSubmenu.getByRole("button", { name: "Add Connector in Settings", exact: true }).click();
+        const emptyBounds = await page.evaluate(() => {
+          const main = document.querySelector('[data-testid="composer-plus-menu"]');
+          const sub = document.querySelector('[data-testid="composer-plus-submenu-connectors"]');
+          const comp = document.querySelector('[data-testid="composer-capsule"]');
+          if (!main || !sub || !comp) return { ok: false };
+          const mr = main.getBoundingClientRect();
+          const sr = sub.getBoundingClientRect();
+          const cr = comp.getBoundingClientRect();
+          return {
+            ok: sr.bottom <= Math.min(mr.bottom, cr.top) + 0.5,
+            subBottom: Math.round(sr.bottom),
+            mainBottom: Math.round(mr.bottom),
+            compTop: Math.round(cr.top)
+          };
+        });
+        if (!emptyBounds.ok) {
+          throw new Error(`03b 空态 Connectors 子菜单越界遮挡 Composer (#76): ${JSON.stringify(emptyBounds)}`);
+        }
+        await connectorsSubmenu.getByRole("menuitem", { name: "Add Connector in Settings", exact: true }).click();
 
         const dialog = page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
@@ -836,11 +854,45 @@ async function main() {
         await c7MenuBtn.getByText("On", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await c7InspectorBtn.getByText("Active", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
 
+        const syncGeom = await page.evaluate(() => {
+          const mainMenu = document.querySelector('[data-testid="composer-plus-menu"]');
+          const subMenu = document.querySelector('[data-testid="composer-plus-submenu-connectors"]');
+          const composer = document.querySelector('[data-testid="composer-capsule"]');
+          const sendBtn = document.querySelector('button[aria-label="Send message"]');
+          const textarea = document.querySelector('[data-testid="composer-input"]');
+          if (!mainMenu || !subMenu || !composer) {
+            return { found: false };
+          }
+          const mainRect = mainMenu.getBoundingClientRect();
+          const subRect = subMenu.getBoundingClientRect();
+          const composerRect = composer.getBoundingClientRect();
+          const sendRect = sendBtn ? sendBtn.getBoundingClientRect() : null;
+          const textareaRect = textarea ? textarea.getBoundingClientRect() : null;
+          const hitSend = sendRect
+            ? document.elementFromPoint(sendRect.left + sendRect.width / 2, sendRect.top + sendRect.height / 2)
+            : null;
+          const hitInput = textareaRect
+            ? document.elementFromPoint(textareaRect.left + 20, textareaRect.top + textareaRect.height / 2)
+            : null;
+          return {
+            found: true,
+            subBottom: Math.round(subRect.bottom),
+            mainBottom: Math.round(mainRect.bottom),
+            composerTop: Math.round(composerRect.top),
+            subAboveComposer: subRect.bottom <= Math.min(mainRect.bottom, composerRect.top) + 0.5,
+            sendUnobstructed: Boolean(sendBtn && hitSend && (sendBtn === hitSend || sendBtn.contains(hitSend))),
+            inputUnobstructed: Boolean(textarea && hitInput && (textarea === hitInput || textarea.contains(hitInput)))
+          };
+        });
+        if (!syncGeom.found || !syncGeom.subAboveComposer || !syncGeom.sendUnobstructed || !syncGeom.inputUnobstructed) {
+          throw new Error(`03b Connectors 子菜单遮挡 Composer 输入区或发送按钮 (#76): ${JSON.stringify(syncGeom)}`);
+        }
+
         const syncTelemetry = await collectDomTelemetry(page);
         const syncScreenshot = await snap(page, "03d-mcp-connectors-sync.png");
 
         // 7) 通过 Manage Connectors in Settings 清理 E2E 临时连接器，恢复干净空态
-        await connectorsSubmenu.getByRole("button", { name: "Manage Connectors in Settings", exact: true }).click();
+        await connectorsSubmenu.getByRole("menuitem", { name: "Manage Connectors in Settings", exact: true }).click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('button[aria-label="Delete connector Context7 E2E"]').click();
         await c7Card.waitFor({ state: "detached", timeout: 5_000 });
@@ -3072,18 +3124,31 @@ async function main() {
           const conv = document.querySelector('[data-testid="main-conversation-column"]');
           const mainMenu = document.querySelector('[data-testid="composer-plus-menu"]');
           const subMenu = document.querySelector(`[data-testid="composer-plus-submenu-${subKind}"]`);
-          if (!conv || !mainMenu || !subMenu) {
+          const composer = document.querySelector('[data-testid="composer-capsule"]');
+          const textarea = document.querySelector('[data-testid="composer-input"]');
+          const sendBtn = document.querySelector('button[aria-label="Send message"]');
+          if (!conv || !mainMenu || !subMenu || !composer) {
             return {
               found: false,
               hasConv: Boolean(conv),
               hasMain: Boolean(mainMenu),
-              hasSub: Boolean(subMenu)
+              hasSub: Boolean(subMenu),
+              hasComposer: Boolean(composer)
             };
           }
 
           const convRect = conv.getBoundingClientRect();
           const mainRect = mainMenu.getBoundingClientRect();
           const subRect = subMenu.getBoundingClientRect();
+          const composerRect = composer.getBoundingClientRect();
+          const textareaRect = textarea ? textarea.getBoundingClientRect() : null;
+          const sendRect = sendBtn ? sendBtn.getBoundingClientRect() : null;
+          const hitInput = textareaRect
+            ? document.elementFromPoint(textareaRect.left + 20, textareaRect.top + textareaRect.height / 2)
+            : null;
+          const hitSend = sendRect
+            ? document.elementFromPoint(sendRect.left + sendRect.width / 2, sendRect.top + sendRect.height / 2)
+            : null;
           const vw = window.innerWidth;
           const vh = window.innerHeight;
 
@@ -3145,8 +3210,15 @@ async function main() {
               subRect.top >= 0 &&
               subRect.right <= vw + 0.5 &&
               subRect.bottom <= vh + 0.5,
+            subAboveComposer:
+              subRect.bottom <= mainRect.bottom + 0.5 && subRect.bottom <= composerRect.top + 0.5,
+            composerInputUnobstructed: Boolean(
+              textarea && hitInput && (textarea === hitInput || textarea.contains(hitInput))
+            ),
+            sendBtnUnobstructed: Boolean(sendBtn && hitSend && (sendBtn === hitSend || sendBtn.contains(hitSend))),
             mainRect: { left: Math.round(mainRect.left), right: Math.round(mainRect.right), top: Math.round(mainRect.top), bottom: Math.round(mainRect.bottom) },
             subRect: { left: Math.round(subRect.left), right: Math.round(subRect.right), top: Math.round(subRect.top), bottom: Math.round(subRect.bottom) },
+            composerTop: Math.round(composerRect.top),
             items
           };
         }, kind);
@@ -3158,6 +3230,9 @@ async function main() {
           check.clippingAncestors.length > 0 ||
           !check.mainInViewport ||
           !check.subInViewport ||
+          !check.subAboveComposer ||
+          !check.composerInputUnobstructed ||
+          !check.sendBtnUnobstructed ||
           check.items.length < 2 ||
           check.items.some((item) => !item.insideSubMenu || !item.statusClickable)
         ) {
@@ -3185,7 +3260,12 @@ async function main() {
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
         await page.locator("main").waitFor({ state: "visible", timeout: 10_000 });
-        await page.waitForTimeout(500);
+        await page.waitForFunction(
+          () => document.querySelector('[data-testid="context-ring-gauge"]')?.getAttribute("aria-label")?.startsWith("Context:"),
+          undefined,
+          { timeout: 10_000 }
+        );
+        await page.waitForTimeout(300);
 
         if (!(await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
           await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
@@ -3337,6 +3417,27 @@ async function main() {
         if (!toggledMcp?.enabled || !toggledPlg?.enabled) {
           throw new Error(`键盘 Enter 切换状态未持久化到服务端: ${JSON.stringify({ toggledMcp, toggledPlg })}`);
         }
+
+        // D2. 全键盘导航到底部 Manage Connectors in Settings 并回车直达 Settings MCP 输入框 (#76)
+        await page.locator('button[aria-label="Add context"]').click();
+        await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
+        await composerInput.focus();
+        await composerInput.press("ArrowDown");
+        await composerInput.press("ArrowDown");
+        await composerInput.press("ArrowDown");
+        await composerInput.press("ArrowRight");
+        await connSub.waitFor({ state: "visible", timeout: 3_000 });
+        await composerInput.press("ArrowDown");
+        await composerInput.press("ArrowDown");
+        const manageItem = connSub.getByRole("menuitem", { name: "Manage Connectors in Settings", exact: true });
+        if ((await manageItem.getAttribute("data-highlighted")) !== "true") {
+          throw new Error("Connectors 子菜单按 ArrowDown 到底部 Manage Connectors in Settings 时未获得键盘高亮 (#76)");
+        }
+        await composerInput.press("Enter");
+        const settingsDialog = page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await settingsDialog.waitFor({ state: "visible", timeout: 5_000 });
+        await closeAnyModal(page);
+        await settingsDialog.waitFor({ state: "hidden", timeout: 3_000 });
 
         // E. 外部点击收起验证
         await page.locator('button[aria-label="Add context"]').click();

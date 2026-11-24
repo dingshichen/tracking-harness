@@ -4945,7 +4945,6 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     fireEvent.keyDown(textarea, { key: "ArrowRight" });
     expect(screen.getByText("No MCP connectors configured")).toBeTruthy();
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
-    fireEvent.keyDown(textarea, { key: "Enter" });
     fireEvent.keyDown(textarea, { key: "ArrowLeft" });
     expect(screen.queryByText("No MCP connectors configured")).toBeNull();
 
@@ -5074,7 +5073,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     fireEvent.click(screen.getByRole("menuitem", { name: /Connectors/ }));
     const connectorsSubmenu = screen.getByTestId("composer-plus-submenu-connectors");
     expect(within(connectorsSubmenu).getByText("No MCP connectors configured")).toBeTruthy();
-    fireEvent.click(within(connectorsSubmenu).getByRole("button", { name: "Add Connector in Settings" }));
+    fireEvent.click(within(connectorsSubmenu).getByRole("menuitem", { name: "Add Connector in Settings" }));
 
     const reopenedDialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
     const reopenedNameInput = within(reopenedDialog).getByLabelText("MCP Connector Name");
@@ -5297,7 +5296,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
 
     // 从 + -> Connectors > 点击 Manage Connectors in Settings 删除连接器并还原空态
     fireEvent.click(
-      within(screen.getByTestId("composer-plus-submenu-connectors")).getByRole("button", {
+      within(screen.getByTestId("composer-plus-submenu-connectors")).getByRole("menuitem", {
         name: "Manage Connectors in Settings"
       })
     );
@@ -9005,6 +9004,168 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
       Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
+  });
+});
+
+describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口全键盘可达性 (#76)", () => {
+  it("computePlusSubMenuPosition 夹紧底部触发项使底边不越过 mainRect.bottom 并计算 maxHeight 避免遮挡 Composer", () => {
+    const mainPos = computePlusMenuPosition(
+      { left: 260, top: 800, bottom: 856 },
+      { width: 256, height: 220 },
+      { width: 1440, height: 900 }
+    );
+    const mainRect = {
+      left: mainPos.left,
+      top: mainPos.top,
+      right: mainPos.left + 256,
+      bottom: mainPos.top + 220,
+      width: 256,
+      height: 220
+    };
+    expect(mainRect.bottom).toBeLessThan(800);
+
+    // 底部 Connectors / Plugins 触发项，子菜单高 160px 时底边必须向上收口贴紧 mainRect.bottom
+    const bottomTriggered = computePlusSubMenuPosition(
+      mainRect,
+      { top: mainRect.bottom - 38, bottom: mainRect.bottom - 4 },
+      { width: 224, height: 160 },
+      { width: 1440, height: 900 }
+    );
+    expect(bottomTriggered.top + 160).toBeLessThanOrEqual(mainRect.bottom);
+    expect(bottomTriggered.top).toBe(mainRect.bottom - 160);
+
+    // 超长列表场景下通过 maxHeight 限制并用滚动承载，依然不得穿透 mainRect.bottom 或视口顶边距
+    const overflowing = computePlusSubMenuPosition(
+      mainRect,
+      { top: mainRect.bottom - 38, bottom: mainRect.bottom - 4 },
+      { width: 224, height: 980 },
+      { width: 1440, height: 900 }
+    );
+    expect(overflowing.top).toBe(8);
+    expect(overflowing.maxHeight).toBe(mainRect.bottom - 8);
+    expect(overflowing.top + overflowing.maxHeight).toBe(mainRect.bottom);
+
+    // 主菜单靠右侧时向左翻转且底部仍然不超过 mainRect.bottom
+    const flipped = computePlusSubMenuPosition(
+      { left: 1160, top: 520, right: 1416, bottom: 740, width: 256, height: 220 },
+      { top: 700, bottom: 734 },
+      { width: 224, height: 150 },
+      { width: 1440, height: 900 }
+    );
+    expect(flipped.left).toBe(1160 - 224 - 4);
+    expect(flipped.top + 150).toBeLessThanOrEqual(740);
+  });
+
+  it("空连接器态下可通过键盘高亮并回车触发 Add Connector in Settings 打开 Settings MCP", async () => {
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        settingsModalOpen: false,
+        settingsFocusSection: null,
+        settings: {
+          activeModelId: "",
+          providers: [],
+          models: [],
+          systemInstructions: "",
+          permissionMode: "auto",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [],
+          plugins: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        },
+        sessions: []
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+      const textarea = screen.getByPlaceholderText("Type / for commands");
+
+      fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowRight" });
+
+      const sub = screen.getByTestId("composer-plus-submenu-connectors");
+      const addItem = within(sub).getByRole("menuitem", { name: "Add Connector in Settings" });
+      expect(addItem.getAttribute("data-highlighted")).toBe("true");
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+      expect(within(dialog).getByLabelText("MCP Connector Name")).toBe(document.activeElement);
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it("有连接器态下 ArrowDown 到 Manage Connectors in Settings 具备高亮与 Enter 跳转能力", async () => {
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        settingsModalOpen: false,
+        settingsFocusSection: null,
+        settings: {
+          activeModelId: "",
+          providers: [],
+          models: [],
+          systemInstructions: "",
+          permissionMode: "auto",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [
+            { id: "m1", name: "Context7", transport: "stdio", enabled: true, toolCount: 2 },
+            { id: "m2", name: "Github MCP", transport: "sse", enabled: false, toolCount: 1 }
+          ],
+          plugins: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        },
+        sessions: []
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+      const textarea = screen.getByPlaceholderText("Type / for commands");
+
+      fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowRight" });
+
+      const sub = screen.getByTestId("composer-plus-submenu-connectors");
+      const items = within(sub).getAllByRole("menuitem");
+      expect(items).toHaveLength(3);
+      expect(items[2]!.textContent).toContain("Manage Connectors in Settings");
+
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      expect(items[2]!.getAttribute("data-highlighted")).toBe("true");
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+
+      fireEvent.keyDown(textarea, { key: "ArrowUp" });
+      expect(items[1]!.getAttribute("data-highlighted")).toBe("true");
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      expect(items[2]!.getAttribute("data-highlighted")).toBe("true");
+
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+      expect(within(dialog).getByRole("button", { name: "Add Connector" })).toBe(document.activeElement);
+      expect(within(dialog).getByTestId("settings-mcp-section")).toBeTruthy();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
     }
   });
 });
