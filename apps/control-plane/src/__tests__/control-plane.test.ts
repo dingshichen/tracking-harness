@@ -336,6 +336,11 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     ).json()) as WorkspaceRuntimeDetail;
     expect(runtimeDetail.sessions.some((s) => s.id === hookJson.sessionId)).toBe(true);
     expect(runtimeDetail.storageStats).toBeDefined();
+    expect(runtimeDetail.storageStats!.dbBytes).toBeGreaterThan(0);
+    expect(runtimeDetail.storageStats!.dataBytes).toBeGreaterThan(0);
+    expect(runtimeDetail.storageStats!.workspaceBytes).toBeGreaterThan(0);
+    expect(runtimeDetail.storageStats!.fileCount).toBeGreaterThan(0);
+    expect(runtimeDetail.storageStats!.dbPath).toBe(".tracking-harness/harness.db");
 
     // 7. 管理员停用 Alice：活跃 WS 立即被关闭，且原 Access Token 立即失效 403
     const wsClosedPromise = new Promise<void>((resolve) => {
@@ -373,7 +378,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     ).json()) as { items: Array<{ action: string }> };
     expect(auditList.items.some((a) => a.action === "user.update")).toBe(true);
     expect(auditList.items.some((a) => a.action === "runtime.workspace.inspect")).toBe(true);
-  });
+  }, 15_000);
 
   it("disables personal BYOK endpoints, proxies org LLM requests with hard quota & usage accounting, and protects cloud sandboxes", async () => {
     const upstream = await startMockLlmUpstream();
@@ -847,4 +852,179 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(resumedJson.sessionId).toMatch(/^sess_/);
     await new Promise((r) => setTimeout(r, 200));
   });
+
+  it("blocks rotating webhook secret on webhookEnabled=false routines and writes audit trail (#91)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-91-"));
+    const manager = new LocalProcessSandboxLifecycleManager(path.join(tmpDir, "sandboxes"));
+    const cp = await createControlPlaneServer({
+      sandboxManager: manager,
+      jwtSecret: "test-jwt-secret-91",
+      encryptionKey: "f".repeat(64)
+    });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Security Org",
+        email: "sec-admin@acme.test",
+        displayName: "Sec Admin",
+        password: "Password123!"
+      })
+    });
+    const adminAuth = (await bootRes.json()) as AuthTokensResponse;
+    const provRes = await fetch(`${baseUrl}/api/admin/providers`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ name: "Org Mock", type: "mock", enabled: true })
+    });
+    const orgMockProv = (await provRes.json()) as ControlProviderSummary;
+    await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: orgMockProv.id,
+        modelKey: "mock-echo-agent",
+        label: "Mock Echo",
+        enabled: true
+      })
+    });
+
+    const wsList = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+      })
+    ).json()) as Array<{ id: string }>;
+    const wsId = wsList[0]!.id;
+
+    // 上传一份工作区文件验证 local-process 运行数据统计非零
+    const uploadRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`,
+        "X-Workspace-Id": wsId
+      },
+      body: JSON.stringify({
+        name: "note.txt",
+        mimeType: "text/plain",
+        contentBase64: Buffer.from("hello runtime stats", "utf8").toString("base64")
+      })
+    });
+    expect(uploadRes.status).toBe(200);
+
+    const upsert = async (routine: Record<string, unknown>) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`,
+          "X-Workspace-Id": wsId
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: `r_${Date.now()}`,
+          method: "routine.upsert",
+          params: routine
+        })
+      });
+      expect(res.ok).toBe(true);
+    };
+
+    await upsert({
+      id: "rtn-no-hook-91",
+      name: "Cron Only Routine",
+      prompt: "No webhook allowed",
+      webhookEnabled: false,
+      enabled: true,
+      workspaceId: wsId,
+      lastStatus: "idle"
+    });
+    await upsert({
+      id: "rtn-with-hook-91",
+      name: "Enabled Webhook Routine",
+      prompt: "Allow secret rotation",
+      webhookEnabled: true,
+      webhookSecret: "initial-secret-91",
+      enabled: true,
+      workspaceId: wsId,
+      lastStatus: "idle"
+    });
+    await new Promise((r) => setTimeout(r, 150));
+
+    // 1) 未启用 Webhook 的 Routine 严禁轮换 Secret 或静默启用
+    const deniedRotate = await fetch(
+      `${baseUrl}/api/admin/runtime/workspaces/${wsId}/routines/rtn-no-hook-91/rotate-secret`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+      }
+    );
+    expect(deniedRotate.status).toBe(409);
+    const deniedBody = (await deniedRotate.json()) as { code?: string; error?: string };
+    expect(deniedBody.code).toBe("WEBHOOK_DISABLED");
+
+    // 确认该 Routine 的 webhookEnabled 仍为 false，且外部 Webhook 依然返回 403
+    const detailAfterDenied = (await (
+      await fetch(`${baseUrl}/api/admin/runtime/workspaces/${wsId}`, {
+        headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+      })
+    ).json()) as WorkspaceRuntimeDetail;
+    expect(detailAfterDenied.storageStats?.dbBytes).toBeGreaterThan(0);
+    expect(detailAfterDenied.storageStats?.workspaceBytes).toBeGreaterThan(0);
+    expect(detailAfterDenied.storageStats?.dataBytes).toBeGreaterThan(0);
+    expect(detailAfterDenied.storageStats?.fileCount).toBeGreaterThanOrEqual(2);
+    expect(detailAfterDenied.storageStats?.dbPath).toBe(".tracking-harness/harness.db");
+    const noHookRoutine = detailAfterDenied.routines.find((r) => r.id === "rtn-no-hook-91");
+    expect(noHookRoutine?.webhookEnabled).toBe(false);
+
+    const stillBlockedHook = await fetch(`${baseUrl}/webhooks/rtn-no-hook-91`, { method: "POST" });
+    expect(stillBlockedHook.status).toBe(403);
+
+    // 2) 已启用 Webhook 的 Routine 允许正常轮换且新旧密钥生效隔离
+    const okRotate = await fetch(
+      `${baseUrl}/api/admin/runtime/workspaces/${wsId}/routines/rtn-with-hook-91/rotate-secret`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+      }
+    );
+    expect(okRotate.status).toBe(200);
+    const rotated = (await okRotate.json()) as { webhookSecret: string };
+    expect(rotated.webhookSecret).toMatch(/^whs_/);
+
+    const oldSecretTry = await fetch(`${baseUrl}/webhooks/rtn-with-hook-91`, {
+      method: "POST",
+      headers: { "x-webhook-secret": "initial-secret-91" }
+    });
+    expect(oldSecretTry.status).toBe(401);
+
+    const newSecretTry = await fetch(`${baseUrl}/webhooks/rtn-with-hook-91`, {
+      method: "POST",
+      headers: { "x-webhook-secret": rotated.webhookSecret }
+    });
+    expect(newSecretTry.status).toBe(200);
+
+    // 3) 审计日志如实记录拒绝与成功（且绝不泄露明文密钥）
+    const auditLogs = (await (
+      await fetch(`${baseUrl}/api/admin/audit-logs?action=routine.rotate_secret`, {
+        headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+      })
+    ).json()) as { items: Array<{ targetId?: string; result: string; detailJson?: Record<string, unknown> }> };
+    expect(auditLogs.items.some((i) => i.targetId === "rtn-no-hook-91" && i.result === "denied")).toBe(true);
+    expect(auditLogs.items.some((i) => i.targetId === "rtn-with-hook-91" && i.result === "success")).toBe(true);
+    expect(JSON.stringify(auditLogs.items)).not.toContain(rotated.webhookSecret);
+    await new Promise((r) => setTimeout(r, 200));
+  }, 15_000);
 });

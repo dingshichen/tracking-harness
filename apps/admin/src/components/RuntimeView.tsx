@@ -27,6 +27,9 @@ export const RuntimeView: React.FC<{
   const [detail, setDetail] = useState<WorkspaceRuntimeDetail | null>(null);
   const [sessionDetail, setSessionDetail] = useState<SessionDetail | null>(null);
   const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
+  const [busySessionId, setBusySessionId] = useState<string | null>(null);
+  const [rotatingRoutineId, setRotatingRoutineId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,6 +56,7 @@ export const RuntimeView: React.FC<{
     setError(null);
     setSessionDetail(null);
     setRotatedSecret(null);
+    setConfirmDeleteSessionId(null);
     try {
       const res = await client.getWorkspaceRuntimeDetail(wsId);
       setDetail(res);
@@ -73,11 +77,16 @@ export const RuntimeView: React.FC<{
     action: "abort" | "archive" | "delete"
   ) => {
     if (!canWrite || !selectedWsId) return;
+    setBusySessionId(sessionId);
+    setError(null);
     try {
       await client.sessionAction(selectedWsId, sessionId, action);
+      setConfirmDeleteSessionId(null);
       await inspectWorkspace(selectedWsId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusySessionId(null);
     }
   };
 
@@ -93,13 +102,22 @@ export const RuntimeView: React.FC<{
 
   const handleRotateSecret = async (routineId: string) => {
     if (!canWrite || !selectedWsId) return;
+    setRotatingRoutineId(routineId);
+    setError(null);
     try {
       const res = await client.rotateRoutineSecret(selectedWsId, routineId);
       setRotatedSecret(res.webhookSecret);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRotatingRoutineId(null);
     }
   };
+
+  const isLocalMode =
+    detail?.health?.mode === "local" || detail?.workspace?.sandboxImage === "local-process";
+  const dbPathLabel =
+    detail?.storageStats?.dbPath || (isLocalMode ? ".tracking-harness/harness.db" : "/data/harness.db");
 
   return (
     <div className="space-y-4" data-testid="admin-runtime-view">
@@ -107,7 +125,9 @@ export const RuntimeView: React.FC<{
         <div>
           <h1 className="font-editorial text-xl font-semibold">运行数据管理 Sandbox Runtime Inspector</h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-            沙箱完全私有独立于宿主机卷 /data/harness.db，中控通过安全内网令牌代理 RPC 按需查阅、审计与强停。
+            {detail
+              ? `工作区独立持久化于${isLocalMode ? "本地专属 SQLite" : "沙箱持久卷"} ${dbPathLabel}，中控通过安全内网令牌代理 RPC 按需查阅、审计与强停。`
+              : "工作区数据独立持久化于专属 SQLite（沙箱 /data/harness.db 或本地 .tracking-harness/harness.db），中控通过安全内网令牌代理 RPC 按需查阅、审计与强停。"}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -158,26 +178,33 @@ export const RuntimeView: React.FC<{
 
       {detail && (
         <>
-          <PanelCard title="沙箱持久卷与 SQLite 状态 (/data/harness.db)">
+          <PanelCard
+            title={`${isLocalMode ? "本地运行存储与 SQLite 状态" : "沙箱持久卷与 SQLite 状态"} (${dbPathLabel})`}
+          >
             <div className="grid grid-cols-2 gap-3 text-xs md:grid-cols-5">
               <div>
-                <div style={{ color: "var(--text-muted)" }}>容器健康状态</div>
-                <div className="mt-1">
+                <div style={{ color: "var(--text-muted)" }}>
+                  {isLocalMode ? "本地进程健康" : "容器健康状态"}
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
                   <StatusBadge
                     tone={detail.health?.ok ? "success" : "danger"}
                     label={detail.health?.ok ? "Healthy" : "Unreachable"}
                   />
+                  {detail.health?.mode && (
+                    <StatusBadge tone="neutral" label={detail.health.mode} />
+                  )}
                 </div>
               </div>
               <div>
                 <div style={{ color: "var(--text-muted)" }}>SQLite 存储大小</div>
-                <div className="font-code mt-1 font-semibold">
+                <div className="font-code mt-1 font-semibold" data-testid="runtime-db-bytes">
                   {detail.storageStats ? formatBytes(detail.storageStats.dbBytes) : "—"}
                 </div>
               </div>
               <div>
                 <div style={{ color: "var(--text-muted)" }}>工作区 / 数据卷占用</div>
-                <div className="font-code mt-1 font-semibold">
+                <div className="font-code mt-1 font-semibold" data-testid="runtime-workspace-data-bytes">
                   {detail.storageStats
                     ? `${formatBytes(detail.storageStats.workspaceBytes)} / ${formatBytes(detail.storageStats.dataBytes)}`
                     : "—"}
@@ -185,14 +212,20 @@ export const RuntimeView: React.FC<{
               </div>
               <div>
                 <div style={{ color: "var(--text-muted)" }}>会话数 / 例行任务 / 文件数</div>
-                <div className="font-code mt-1 font-semibold">
+                <div className="font-code mt-1 font-semibold" data-testid="runtime-counts">
                   {`${detail.sessions.length} / ${detail.routines.length} / ${detail.storageStats?.fileCount ?? 0}`}
                 </div>
               </div>
               <div>
-                <div style={{ color: "var(--text-muted)" }}>持久卷路径</div>
-                <div className="font-code mt-1 truncate text-[11px]">
-                  /data/harness.db
+                <div style={{ color: "var(--text-muted)" }}>
+                  {isLocalMode ? "本地数据库路径" : "持久卷路径"}
+                </div>
+                <div
+                  className="font-code mt-1 truncate text-[11px]"
+                  title={dbPathLabel}
+                  data-testid="runtime-db-path"
+                >
+                  {dbPathLabel}
                 </div>
               </div>
             </div>
@@ -238,31 +271,61 @@ export const RuntimeView: React.FC<{
                           {s.status === "running" && (
                             <button
                               type="button"
+                              disabled={busySessionId === s.id}
                               onClick={() => void handleSessionAction(s.id, "abort")}
-                              className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-amber-600"
+                              className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-amber-600 disabled:opacity-50"
                               style={{ backgroundColor: "var(--bg-elevated)" }}
                             >
                               <StopCircle className="h-3 w-3" />
                               <span>中止</span>
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => void handleSessionAction(s.id, "archive")}
-                            className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px]"
-                            style={{ backgroundColor: "var(--bg-elevated)" }}
-                          >
-                            <Archive className="h-3 w-3" />
-                            <span>归档</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleSessionAction(s.id, "delete")}
-                            className="flex items-center gap-1 rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            <span>删除</span>
-                          </button>
+                          {!s.isArchived && (
+                            <button
+                              type="button"
+                              disabled={busySessionId === s.id}
+                              onClick={() => void handleSessionAction(s.id, "archive")}
+                              className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] disabled:opacity-50"
+                              style={{ backgroundColor: "var(--bg-elevated)" }}
+                            >
+                              <Archive className="h-3 w-3" />
+                              <span>归档</span>
+                            </button>
+                          )}
+                          {confirmDeleteSessionId === s.id ? (
+                            <div className="flex items-center gap-1" data-testid={`delete-confirm-${s.id}`}>
+                              <button
+                                type="button"
+                                disabled={busySessionId === s.id}
+                                aria-label={`确认删除会话 ${s.title}`}
+                                onClick={() => void handleSessionAction(s.id, "delete")}
+                                className="flex items-center gap-1 rounded-lg bg-red-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>确认删除</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busySessionId === s.id}
+                                onClick={() => setConfirmDeleteSessionId(null)}
+                                className="rounded-lg px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                                style={{ backgroundColor: "var(--bg-elevated)" }}
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busySessionId === s.id}
+                              aria-label={`删除会话 ${s.title}`}
+                              onClick={() => setConfirmDeleteSessionId(s.id)}
+                              className="flex items-center gap-1 rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>删除</span>
+                            </button>
+                          )}
                         </>
                       )}
                     </div>
@@ -314,13 +377,18 @@ export const RuntimeView: React.FC<{
                 {detail.routines.map((r) => (
                   <div
                     key={r.id}
+                    data-testid={`admin-routine-item-${r.id}`}
                     className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
                     style={{ backgroundColor: "var(--bg-sidebar)" }}
                   >
                     <div>
-                      <div className="flex items-center gap-2 font-medium">
+                      <div className="flex flex-wrap items-center gap-2 font-medium">
                         <span>{r.name}</span>
                         <StatusBadge tone={r.enabled ? "success" : "neutral"} label={r.enabled ? "启用" : "停用"} />
+                        <StatusBadge
+                          tone={r.webhookEnabled ? "accent" : "neutral"}
+                          label={r.webhookEnabled ? "Webhook 已启用" : "Webhook 未启用"}
+                        />
                         {r.scheduleCron && <StatusBadge tone="accent" label={r.scheduleCron} />}
                       </div>
                       <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
@@ -328,15 +396,25 @@ export const RuntimeView: React.FC<{
                       </div>
                     </div>
                     {canWrite && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRotateSecret(r.id)}
-                        className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                        style={{ backgroundColor: "var(--bg-elevated)" }}
-                      >
-                        <Key className="h-3 w-3" />
-                        <span>轮换 Webhook Secret</span>
-                      </button>
+                      r.webhookEnabled ? (
+                        <button
+                          type="button"
+                          disabled={rotatingRoutineId === r.id}
+                          onClick={() => void handleRotateSecret(r.id)}
+                          className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                          style={{ backgroundColor: "var(--bg-elevated)" }}
+                        >
+                          <Key className="h-3 w-3" />
+                          <span>轮换 Webhook Secret</span>
+                        </button>
+                      ) : (
+                        <span
+                          className="rounded-lg px-2.5 py-1 text-[11px]"
+                          style={{ color: "var(--text-muted)", backgroundColor: "var(--bg-elevated)" }}
+                        >
+                          未启用 Webhook（不可轮换密钥）
+                        </span>
+                      )
                     )}
                   </div>
                 ))}

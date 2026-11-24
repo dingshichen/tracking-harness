@@ -443,6 +443,7 @@ export const WorkspaceStorageStatsSchema = z.object({
   memoriesBytes: z.number().int().nonnegative(),
   skillsBytes: z.number().int().nonnegative(),
   fileCount: z.number().int().nonnegative(),
+  dbPath: z.string().optional(),
   collectedAt: z.string()
 });
 /**
