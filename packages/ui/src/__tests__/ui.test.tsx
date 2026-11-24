@@ -4147,6 +4147,50 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     expect(useHarnessStore.getState().openPanels).not.toContain("browser");
   });
 
+  it("通过 role 查询可命中关闭按钮与地址栏，且显式 label 与错误校验属性关联完整 (#42)", () => {
+    useHarnessStore.setState({
+      pendingInterrupt: null,
+      openPanels: ["browser"],
+      environment: null,
+      theme: "light"
+    });
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<BuiltInBrowserPane platformBridge={bridge} />);
+
+    const closeBtn = screen.getByRole("button", { name: /close .*browser/i });
+    expect(closeBtn.getAttribute("aria-label")).toBe("Close built-in browser");
+    expect(closeBtn.getAttribute("title")).toBe("Close built-in browser");
+
+    const navForm = screen.getByRole("form", { name: "Browser navigation" });
+    expect(navForm).toBeTruthy();
+
+    const addressInput = screen.getByRole("textbox", { name: /address/i }) as HTMLInputElement;
+    expect(addressInput.type).toBe("url");
+    expect(addressInput.id).toBeTruthy();
+    expect(addressInput.getAttribute("aria-label")).toBe("Browser address");
+    expect(addressInput.getAttribute("aria-invalid")).toBe("false");
+    expect(addressInput.getAttribute("aria-describedby")).toBeNull();
+
+    const linkedLabel = container.querySelector(`label[for="${addressInput.id}"]`);
+    expect(linkedLabel?.textContent?.trim()).toBe("Browser address");
+
+    // 非法地址提交后应通过 aria-invalid 与 aria-describedby 关联错误提示
+    fireEvent.change(addressInput, { target: { value: "not-a-url" } });
+    fireEvent.click(screen.getByRole("button", { name: "Go" }));
+    const alert = screen.getByRole("alert");
+    expect(alert.id).toBeTruthy();
+    expect(addressInput.getAttribute("aria-invalid")).toBe("true");
+    expect(addressInput.getAttribute("aria-describedby")).toBe(alert.id);
+
+    // 重新输入后自动清除错误状态关联
+    fireEvent.change(addressInput, { target: { value: "https://example.com" } });
+    expect(addressInput.getAttribute("aria-invalid")).toBe("false");
+    expect(addressInput.getAttribute("aria-describedby")).toBeNull();
+
+    fireEvent.click(closeBtn);
+    expect(useHarnessStore.getState().openPanels).not.toContain("browser");
+  });
+
   it("空态默认不发起外网请求，支持快捷本地预览、刷新与返回空态，且双主题无 bg-white 硬编码 (#59)", () => {
     useHarnessStore.setState({
       pendingInterrupt: null,
