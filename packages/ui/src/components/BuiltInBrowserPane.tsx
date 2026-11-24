@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Globe,
@@ -60,6 +60,8 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
   const [isLoading, setIsLoading] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
   const addressInputRef = useRef<HTMLInputElement>(null);
+  const addressInputId = useId();
+  const urlErrorId = useId();
 
   const vncUrl =
     pendingInterrupt?.kind === "takeover" ? pendingInterrupt.vncUrl : undefined;
@@ -142,6 +144,8 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
 
       {!vncUrl && (
         <form
+          aria-label="Browser navigation"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
             navigateToSafeUrl(urlInput);
@@ -150,10 +154,16 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
           style={{ borderBottom: "1px solid var(--border-subtle)" }}
         >
           <div className="flex items-center gap-1.5">
+            <label htmlFor={addressInputId} className="sr-only">
+              Browser address
+            </label>
             <input
               ref={addressInputRef}
+              id={addressInputId}
               type="url"
               aria-label="Browser address"
+              aria-invalid={Boolean(urlError)}
+              aria-describedby={urlError ? urlErrorId : undefined}
               placeholder="http://127.0.0.1:3000 or https://..."
               value={urlInput}
               onChange={(e) => {
@@ -199,7 +209,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             </button>
           </div>
           {urlError && (
-            <div role="alert" className="text-[11px] text-red-500">
+            <div id={urlErrorId} role="alert" className="text-[11px] text-red-500">
               {urlError}
             </div>
           )}

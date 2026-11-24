@@ -2900,17 +2900,36 @@ async function main() {
         const browserPane = page.locator('section[aria-label="Built-in Browser"]');
         await browserPane.waitFor({ state: "visible", timeout: 5_000 });
 
-        const closeBtn = browserPane.locator('button[aria-label="Close built-in browser"]');
+        const closeBtn = browserPane.getByRole("button", { name: /close .*browser/i });
         await closeBtn.waitFor({ state: "visible", timeout: 3_000 });
+        const closeBtnAria = await closeBtn.getAttribute("aria-label");
         const closeBtnTitle = await closeBtn.getAttribute("title");
-        if (closeBtnTitle !== "Close built-in browser") {
-          throw new Error(`Built-in Browser 关闭按钮缺少规范 title: ${closeBtnTitle}`);
+        if (closeBtnAria !== "Close built-in browser" || closeBtnTitle !== "Close built-in browser") {
+          throw new Error(
+            `Built-in Browser 关闭按钮缺少规范无障碍名称/title: aria=${closeBtnAria}, title=${closeBtnTitle}`
+          );
         }
 
-        const addressInput = browserPane.locator('input[aria-label="Browser address"]');
+        const addressInput = browserPane.getByRole("textbox", { name: /address/i });
         await addressInput.waitFor({ state: "visible", timeout: 3_000 });
         if ((await addressInput.getAttribute("type")) !== "url") {
           throw new Error("Built-in Browser 地址栏 input type 应为 url");
+        }
+        if ((await addressInput.getAttribute("aria-label")) !== "Browser address") {
+          throw new Error("Built-in Browser 地址栏缺少 aria-label=\"Browser address\"");
+        }
+        const addressLabelInfo = await browserPane.evaluate((pane) => {
+          const input = pane.querySelector('input[aria-label="Browser address"]');
+          const id = input?.getAttribute("id") || "";
+          const label = id ? pane.querySelector(`label[for="${id}"]`) : null;
+          return {
+            id,
+            labelText: label?.textContent?.trim() ?? null,
+            ariaInvalid: input?.getAttribute("aria-invalid") ?? null
+          };
+        });
+        if (!addressLabelInfo.id || addressLabelInfo.labelText !== "Browser address" || addressLabelInfo.ariaInvalid !== "false") {
+          throw new Error(`Built-in Browser 地址栏显式 label 或初始校验属性异常: ${JSON.stringify(addressLabelInfo)}`);
         }
         if ((await addressInput.inputValue()) !== "") {
           throw new Error(`Built-in Browser 首次打开地址栏应为空态，实际值: ${await addressInput.inputValue()}`);
@@ -2972,8 +2991,25 @@ async function main() {
           throw new Error(`Built-in Browser 面板存在无标签按钮: ${JSON.stringify(paneUnlabeledButtons)}`);
         }
 
+        // 验证非法协议提交时触发无障碍错误关联，随后恢复正常导航
+        await addressInput.fill("javascript:alert(1)");
+        await browserPane.getByRole("button", { name: "Go", exact: true }).click();
+        const alertEl = browserPane.getByRole("alert");
+        await alertEl.waitFor({ state: "visible", timeout: 3_000 });
+        const invalidDescribedBy = await addressInput.getAttribute("aria-describedby");
+        const alertId = await alertEl.getAttribute("id");
+        if ((await addressInput.getAttribute("aria-invalid")) !== "true" || !alertId || invalidDescribedBy !== alertId) {
+          throw new Error(`Built-in Browser 非法 URL 错误无障碍关联异常: invalid=${await addressInput.getAttribute("aria-invalid")}, describedBy=${invalidDescribedBy}, alertId=${alertId}`);
+        }
+        if ((await browserPane.locator("iframe").count()) !== 0) {
+          throw new Error("Built-in Browser 拦截非法协议后不应挂载 iframe");
+        }
+
         // 导航到与工作台同源的探测页面，验证无 allow-same-origin 时确实无法访问宿主 DOM 或移除自身 sandbox
         await addressInput.fill(probeUrl);
+        if ((await addressInput.getAttribute("aria-invalid")) !== "false") {
+          throw new Error("Built-in Browser 重新输入合法 URL 后应清除 aria-invalid");
+        }
         await browserPane.getByRole("button", { name: "Go", exact: true }).click();
         const iframe = browserPane.locator('iframe[title="Built-in Browser"]');
         await iframe.waitFor({ state: "visible", timeout: 5_000 });
@@ -5487,24 +5523,43 @@ async function main() {
         const expectedCount = String(listed.length);
 
         await desktopPage.setViewportSize({ width: 1440, height: 900 });
-        await desktopPage.reload({ waitUntil: "domcontentloaded" });
-        await desktopPage
-          .locator('[data-testid="context-ring-gauge"], :text("Context:")')
-          .first()
-          .waitFor({ state: "visible", timeout: 15_000 });
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await desktopPage.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="context-ring-gauge"]')
+              ?.getAttribute("aria-label")
+              ?.startsWith("Context:"),
+          undefined,
+          { timeout: 15_000 }
+        );
 
         if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
           await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
           await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
         }
+        await desktopPage.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
+          state: "visible",
+          timeout: 10_000
+        });
         if (!(await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
           await desktopPage.locator('button[title="Expand right inspector"]').click();
           await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
         }
 
+        const beforeCount15dSkills = await desktopPage
+          .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
+          .count();
         const newBtn = desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("New")').first();
         if (await newBtn.isVisible().catch(() => false)) {
           await newBtn.click();
+          await desktopPage.waitForFunction(
+            (expected) =>
+              document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected &&
+              document.querySelectorAll('[data-message-role="user"]').length === 0,
+            beforeCount15dSkills + 1,
+            { timeout: 10_000 }
+          );
         }
 
         await desktopPage.waitForFunction(
