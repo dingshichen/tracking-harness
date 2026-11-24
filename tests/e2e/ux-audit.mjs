@@ -1449,6 +1449,14 @@ async function main() {
 
       const artifactChecks = await page.evaluate(() => {
         const pane = document.querySelector('section[aria-label="Artifacts Preview Pane"]');
+        const inspector = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
+        const header = pane?.querySelector("header");
+        const titleEl = pane?.querySelector("header [data-testid='artifact-header-title']") ?? pane?.querySelector("header span");
+        const titleStyle = titleEl ? getComputedStyle(titleEl) : null;
+        const paneRect = pane?.getBoundingClientRect() ?? null;
+        const headerRect = header?.getBoundingClientRect() ?? null;
+        const titleRect = titleEl?.getBoundingClientRect() ?? null;
+        const headerButtons = Array.from(header?.querySelectorAll("button") ?? []);
         const h1 = pane?.querySelector("h1")?.textContent?.trim() ?? "";
         const codes = Array.from(pane?.querySelectorAll("code") ?? []).map((el) =>
           (el.textContent || "").trim()
@@ -1460,7 +1468,35 @@ async function main() {
           codes,
           hasRawHeadingSyntax: paneText.includes("# System Overview"),
           hasRawCodeBackticks: paneText.includes("`harness-core`"),
-          composerValue: textarea instanceof HTMLTextAreaElement ? textarea.value : null
+          composerValue: textarea instanceof HTMLTextAreaElement ? textarea.value : null,
+          rightInspectorVisible: Boolean(inspector && inspector.getBoundingClientRect().width > 0),
+          headerTitle: {
+            text: titleEl?.textContent?.trim() ?? "",
+            titleAttr: titleEl?.getAttribute("title") ?? "",
+            ariaLabel: titleEl?.getAttribute("aria-label") ?? "",
+            role: titleEl?.getAttribute("role") ?? "",
+            scrollWidth: titleEl ? titleEl.scrollWidth : 0,
+            clientWidth: titleEl ? titleEl.clientWidth : 0,
+            notTruncated: Boolean(titleEl && titleEl.clientWidth > 0 && titleEl.scrollWidth <= titleEl.clientWidth + 1),
+            withinHeader: Boolean(
+              headerRect &&
+                paneRect &&
+                titleRect &&
+                titleRect.left >= paneRect.left - 0.5 &&
+                titleRect.right <= headerRect.right + 0.5
+            ),
+            allButtonsVisible:
+              headerButtons.length >= 5 &&
+              headerButtons.every((btn) => {
+                const r = btn.getBoundingClientRect();
+                return Boolean(
+                  paneRect && r.width > 0 && r.left >= paneRect.left - 0.5 && r.right <= paneRect.right + 0.5
+                );
+              }),
+            textOverflow: titleStyle?.textOverflow ?? "",
+            overflowX: titleStyle?.overflowX ?? "",
+            whiteSpace: titleStyle?.whiteSpace ?? ""
+          }
         };
       });
       if (
@@ -1468,9 +1504,20 @@ async function main() {
         !artifactChecks.codes.includes("harness-core") ||
         artifactChecks.hasRawHeadingSyntax ||
         artifactChecks.hasRawCodeBackticks ||
-        artifactChecks.composerValue !== ""
+        artifactChecks.composerValue !== "" ||
+        !artifactChecks.rightInspectorVisible ||
+        artifactChecks.headerTitle.text !== "Architecture Summary" ||
+        artifactChecks.headerTitle.titleAttr !== "Architecture Summary" ||
+        artifactChecks.headerTitle.ariaLabel !== "Architecture Summary" ||
+        artifactChecks.headerTitle.role !== "heading" ||
+        !artifactChecks.headerTitle.notTruncated ||
+        !artifactChecks.headerTitle.withinHeader ||
+        !artifactChecks.headerTitle.allButtonsVisible ||
+        artifactChecks.headerTitle.textOverflow !== "ellipsis" ||
+        artifactChecks.headerTitle.overflowX !== "hidden" ||
+        artifactChecks.headerTitle.whiteSpace !== "nowrap"
       ) {
-        throw new Error(`Artifacts Markdown 渲染或 Composer 清空校验失败: ${JSON.stringify(artifactChecks)}`);
+        throw new Error(`Artifacts Markdown 渲染、顶栏标题完整性或 Composer 清空校验失败: ${JSON.stringify(artifactChecks)}`);
       }
 
       // Issue #21：write_todos 的 Result summary 代码块长行必须能横滑读完（含 "structure" 与闭合结构）

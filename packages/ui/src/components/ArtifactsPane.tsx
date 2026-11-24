@@ -104,10 +104,14 @@ export const ArtifactsPane: React.FC = () => {
         className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5"
         style={{ borderBottom: "1px solid var(--border-subtle)" }}
       >
-        <div className="flex min-w-[min(100%,180px)] max-w-full flex-1 items-center gap-2">
+        <div className="flex min-w-[min(100%,220px)] max-w-full flex-1 items-center gap-2">
           <span
+            role="heading"
+            aria-level={2}
+            aria-label={active.title}
             title={active.title}
-            className="truncate text-sm font-medium"
+            data-testid="artifact-header-title"
+            className="min-w-0 truncate text-sm font-medium"
           >
             {active.title}
           </span>

@@ -4138,6 +4138,92 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     expect(svgIframe.getAttribute("sandbox")).toBe("allow-scripts");
   });
 
+  it("ArtifactsPane 顶栏短标题完整展示且长标题携带 title 与无障碍名称并保留 Preview/Code 切换 (#22)", () => {
+    const originalWidth = window.innerWidth;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const longTitle =
+      "Enterprise Multi-Tenant Control Plane Architecture & Security Boundary Specification Summary";
+
+    globalThis.ResizeObserver = class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        sessions: [],
+        settings: null,
+        artifacts: [
+          {
+            artifactId: "art-short-22",
+            title: "Architecture Summary",
+            kind: "markdown",
+            version: 1,
+            content: "# System Overview\n\n- Engine: `harness-core`\n",
+            createdAt: new Date().toISOString()
+          },
+          {
+            artifactId: "art-long-22",
+            title: longTitle,
+            kind: "markdown",
+            version: 1,
+            content: "# Detailed Spec\n\nLong title artifact body.\n",
+            createdAt: new Date().toISOString()
+          }
+        ],
+        activeArtifactId: "art-short-22"
+      });
+
+      render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge()} />);
+
+      // 1440×900 且右侧检查器打开时，短标题保持完整且顶栏允许折行避让右侧按钮
+      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+      const artifactPane = screen.getByLabelText("Artifacts Preview Pane");
+      const header = artifactPane.querySelector("header") as HTMLElement;
+      expect(header.className).toContain("flex-wrap");
+
+      const shortTitleEl = within(artifactPane).getByRole("heading", {
+        name: "Architecture Summary"
+      });
+      expect(shortTitleEl.textContent).toBe("Architecture Summary");
+      expect(shortTitleEl.getAttribute("title")).toBe("Architecture Summary");
+      expect(shortTitleEl.getAttribute("aria-label")).toBe("Architecture Summary");
+      expect(shortTitleEl.parentElement?.className).toContain("min-w-[min(100%,220px)]");
+      expect(shortTitleEl.scrollWidth).toBeLessThanOrEqual(shortTitleEl.clientWidth);
+
+      // 切换到长标题产物：保留截断样式与完整 tooltip / aria-label
+      act(() => {
+        useHarnessStore.getState().openArtifact("art-long-22");
+      });
+      const longTitleEl = within(artifactPane).getByRole("heading", { name: longTitle });
+      expect(longTitleEl.textContent).toBe(longTitle);
+      expect(longTitleEl.getAttribute("title")).toBe(longTitle);
+      expect(longTitleEl.getAttribute("aria-label")).toBe(longTitle);
+      expect(longTitleEl.className).toContain("truncate");
+      expect(longTitleEl.className).toContain("min-w-0");
+
+      // 不改变 Preview / Code 切换行为
+      fireEvent.click(within(artifactPane).getByRole("button", { name: "Code" }));
+      expect(screen.getByTestId("artifacts-preview-body").querySelector("pre")?.textContent).toContain(
+        "# Detailed Spec"
+      );
+      fireEvent.click(within(artifactPane).getByRole("button", { name: "Preview" }));
+      expect(screen.getByTestId("artifacts-preview-body").querySelector("h1")?.textContent).toBe(
+        "Detailed Spec"
+      );
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
+  });
+
   it("存在 takeover vncUrl 时保留 noVNC 接管视图与关闭按钮可访问性", () => {
     const renderTakeoverViewport = vi.fn(({ vncUrl }: { vncUrl: string }) => (
       <div data-testid="mock-novnc-viewport">{vncUrl}</div>
