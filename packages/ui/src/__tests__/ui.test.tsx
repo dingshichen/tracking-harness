@@ -33,6 +33,7 @@ import { SideChatDrawer } from "../components/SideChatDrawer.js";
 import { LoginView } from "../components/LoginView.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
+import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
 import { buildSplitRows, parseUnifiedDiff } from "../utils/unified-diff.js";
 import { arrayBufferToBase64 } from "../utils/file-encoding.js";
@@ -9615,5 +9616,313 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;
     }
+  });
+});
+
+describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#90)", () => {
+  const REAL_INIT = useHarnessStore.getState().init;
+  const REAL_CLIENT = useHarnessStore.getState().client;
+  const PREFS_KEY = "tracking-harness:ui-prefs";
+
+  const makeSession = (id: string, title = id): SessionSummary => {
+    const now = new Date().toISOString();
+    return {
+      id,
+      title,
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+  };
+
+  const baseSettings: HarnessSettings = {
+    activeModelId: "",
+    providers: [],
+    models: [],
+    systemInstructions: "",
+    permissionMode: "auto",
+    autocompactThresholdRatio: 0.82,
+    autocompactBufferRatio: 0.15,
+    mcpServers: [],
+    plugins: [],
+    activeGatewayId: "local-daemon",
+    gateways: []
+  };
+
+  const baseEnv = {
+    hostLabel: "This computer",
+    mode: "local" as const,
+    platform: "win32",
+    workspaceRoots: ["/repo"],
+    activeRoot: "/repo",
+    vncAvailable: false
+  };
+
+  afterEach(async () => {
+    localStorage.removeItem(PREFS_KEY);
+    vi.spyOn(ControlCenterClient.prototype, "logout").mockResolvedValue(undefined);
+    await useHarnessStore.getState().logoutFromControlCenter().catch(() => {});
+    vi.restoreAllMocks();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      client: REAL_CLIENT,
+      platformBridge: null,
+      authStatus: "checking",
+      authError: null,
+      connected: false,
+      connectionError: null,
+      sessions: [],
+      sessionGroups: [],
+      activeSessionId: null,
+      settings: null
+    });
+  });
+
+  it("init() 延迟返回期间并发调用 createNewSession() 时保留新建会话于顶部且不被回退到旧会话", async () => {
+    const oldSession = makeSession("sess-old-15c", "Old Session 15c");
+    const createdSession = makeSession("sess-new-15e", "New conversation");
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ activeSessionId: oldSession.id }));
+
+    let resolveSessionList!: (val: SessionSummary[]) => void;
+    const sessionListPromise = new Promise<SessionSummary[]>((resolve) => {
+      resolveSessionList = resolve;
+    });
+
+    const callSpy = vi
+      .spyOn(HarnessRpcClient.prototype, "call")
+      .mockImplementation((async (method: string, params?: { sessionId?: string }) => {
+        if (method === "session.list") return sessionListPromise;
+        if (method === "session.create") return createdSession;
+        if (method === "session.get") {
+          const target = params?.sessionId === createdSession.id ? createdSession : oldSession;
+          return { session: target, events: [], todos: [], diffs: [], artifacts: [] };
+        }
+        if (method === "settings.get") return baseSettings;
+        if (method === "workspace.env") return baseEnv;
+        return [];
+      }) as never);
+    vi.spyOn(HarnessRpcClient.prototype, "subscribe").mockReturnValue(() => {});
+
+    useHarnessStore.setState({ init: REAL_INIT, sessions: [], activeSessionId: null });
+    const initPromise = useHarnessStore.getState().init("http://127.0.0.1:19991");
+    await Promise.resolve();
+
+    await useHarnessStore.getState().createNewSession();
+    expect(useHarnessStore.getState().activeSessionId).toBe(createdSession.id);
+    expect(useHarnessStore.getState().sessions.map((s) => s.id)).toEqual([createdSession.id]);
+
+    resolveSessionList([oldSession]);
+    await initPromise;
+
+    expect(useHarnessStore.getState().connected).toBe(true);
+    expect(useHarnessStore.getState().sessions.map((s) => s.id)).toEqual([
+      createdSession.id,
+      oldSession.id
+    ]);
+    expect(useHarnessStore.getState().activeSessionId).toBe(createdSession.id);
+    expect(callSpy).not.toHaveBeenCalledWith("session.get", { sessionId: oldSession.id });
+  });
+
+  it("init() 返回空会话列表期间已有在途 createNewSession() 时不会重复建出第二条空会话", async () => {
+    const createdSession = makeSession("sess-concurrent-empty", "New conversation");
+    let resolveSessionList!: (val: SessionSummary[]) => void;
+    const sessionListPromise = new Promise<SessionSummary[]>((resolve) => {
+      resolveSessionList = resolve;
+    });
+    let resolveCreate!: (val: SessionSummary) => void;
+    const createPromise = new Promise<SessionSummary>((resolve) => {
+      resolveCreate = resolve;
+    });
+
+    const callSpy = vi
+      .spyOn(HarnessRpcClient.prototype, "call")
+      .mockImplementation((async (method: string) => {
+        if (method === "session.list") return sessionListPromise;
+        if (method === "session.create") return createPromise;
+        if (method === "session.get") {
+          return { session: createdSession, events: [], todos: [], diffs: [], artifacts: [] };
+        }
+        if (method === "settings.get") return baseSettings;
+        if (method === "workspace.env") return baseEnv;
+        return [];
+      }) as never);
+    vi.spyOn(HarnessRpcClient.prototype, "subscribe").mockReturnValue(() => {});
+
+    useHarnessStore.setState({ init: REAL_INIT, sessions: [], activeSessionId: null });
+    const initPromise = useHarnessStore.getState().init("http://127.0.0.1:19993");
+    await Promise.resolve();
+
+    const createActionPromise = useHarnessStore.getState().createNewSession();
+    resolveSessionList([]);
+    await initPromise;
+
+    resolveCreate(createdSession);
+    await createActionPromise;
+
+    expect(callSpy.mock.calls.filter(([m]) => m === "session.create")).toHaveLength(1);
+    expect(useHarnessStore.getState().sessions.map((s) => s.id)).toEqual([createdSession.id]);
+    expect(useHarnessStore.getState().activeSessionId).toBe(createdSession.id);
+  });
+
+  it("init() 延迟返回期间并发调用 selectSession() 时不被本地偏好 lastId 覆写", async () => {
+    const sessA = makeSession("sess-init-a", "Session A");
+    const sessB = makeSession("sess-init-b", "Session B");
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ activeSessionId: sessA.id }));
+
+    let resolveSessionList!: (val: SessionSummary[]) => void;
+    const sessionListPromise = new Promise<SessionSummary[]>((resolve) => {
+      resolveSessionList = resolve;
+    });
+
+    const callSpy = vi
+      .spyOn(HarnessRpcClient.prototype, "call")
+      .mockImplementation((async (method: string, params?: { sessionId?: string }) => {
+        if (method === "session.list") return sessionListPromise;
+        if (method === "session.get") {
+          const target = params?.sessionId === sessB.id ? sessB : sessA;
+          return { session: target, events: [], todos: [], diffs: [], artifacts: [] };
+        }
+        if (method === "settings.get") return baseSettings;
+        if (method === "workspace.env") return baseEnv;
+        return [];
+      }) as never);
+    vi.spyOn(HarnessRpcClient.prototype, "subscribe").mockReturnValue(() => {});
+
+    useHarnessStore.setState({ init: REAL_INIT, sessions: [sessA, sessB], activeSessionId: null });
+    const initPromise = useHarnessStore.getState().init("http://127.0.0.1:19992");
+    await Promise.resolve();
+
+    await useHarnessStore.getState().selectSession(sessB.id, true);
+    expect(useHarnessStore.getState().activeSessionId).toBe(sessB.id);
+
+    resolveSessionList([sessA, sessB]);
+    await initPromise;
+
+    expect(useHarnessStore.getState().activeSessionId).toBe(sessB.id);
+    expect(callSpy).not.toHaveBeenCalledWith("session.get", { sessionId: sessA.id });
+  });
+
+  it("bootstrapControlCenter() 在完成 client 切换与 init() 前保持 checking 态，不提前挂载可点击工作台", async () => {
+    const daemonSession = makeSession("sess-daemon-1", "Daemon Session");
+    let resolveSessionList!: (val: SessionSummary[]) => void;
+    const sessionListPromise = new Promise<SessionSummary[]>((resolve) => {
+      resolveSessionList = resolve;
+    });
+
+    const nowIso = new Date().toISOString();
+    vi.spyOn(ControlCenterClient.prototype, "refreshWithToken").mockResolvedValue({
+      accessToken: "cc-access-token",
+      refreshToken: "cc-refresh-token-next",
+      expiresInSec: 900,
+      user: {
+        id: "u1",
+        email: "dev@acme.test",
+        displayName: "Dev",
+        platformRole: "user",
+        status: "active",
+        createdAt: nowIso
+      },
+      activeOrg: {
+        id: "org1",
+        name: "Acme",
+        slug: "acme",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["code", "ask", "plan", "auto"],
+        maxSandboxes: 5,
+        maxRunningSandboxes: 2,
+        sandboxImage: "tracking-harness/sandbox:latest",
+        systemInstructionsPrefix: "",
+        createdAt: nowIso,
+        updatedAt: nowIso
+      },
+      orgRole: "org_admin",
+      organizations: [
+        {
+          orgId: "org1",
+          orgSlug: "acme",
+          orgName: "Acme",
+          role: "org_admin"
+        }
+      ]
+    });
+    vi.spyOn(ControlCenterClient.prototype, "getAccessToken").mockReturnValue("cc-access-token");
+    vi.spyOn(ControlCenterClient.prototype, "getEffectiveCatalog").mockResolvedValue({
+      models: [],
+      policy: {
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["code", "ask", "plan", "auto"],
+        systemInstructionsPrefix: ""
+      },
+      defaultModelId: ""
+    });
+    vi.spyOn(ControlCenterClient.prototype, "getMyUsage").mockResolvedValue(null as never);
+    vi.spyOn(ControlCenterClient.prototype, "getRuntimeContext").mockResolvedValue({
+      managed: true,
+      allowLocalCustomProviders: true,
+      llmGatewayBaseUrl: "http://127.0.0.1:14491/llm",
+      llmToken: "short-lived-token",
+      tokenExpiresAt: new Date(Date.now() + 900_000).toISOString(),
+      policy: {
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["code", "ask", "plan", "auto"],
+        systemInstructionsPrefix: ""
+      },
+      models: []
+    });
+    vi.spyOn(ControlCenterClient.prototype, "logout").mockResolvedValue(undefined);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      json: async () => ({ ok: true })
+    } as Response);
+
+    vi.spyOn(HarnessRpcClient.prototype, "call").mockImplementation((async (method: string) => {
+      if (method === "session.list") return sessionListPromise;
+      if (method === "session.get") {
+        return { session: daemonSession, events: [], todos: [], diffs: [], artifacts: [] };
+      }
+      if (method === "settings.get") return baseSettings;
+      if (method === "workspace.env") return baseEnv;
+      return [];
+    }) as never);
+    vi.spyOn(HarnessRpcClient.prototype, "subscribe").mockReturnValue(() => {});
+
+    const bridge = createBrowserPlatformBridge({
+      isDesktop: true,
+      platform: "windows",
+      runtimeMode: "local-daemon",
+      defaultServerUrl: "http://127.0.0.1:14391",
+      localDaemonUrl: "http://127.0.0.1:14391",
+      defaultControlCenterUrl: "http://127.0.0.1:14491",
+      requireControlCenterAuth: true,
+      loadAuthSession: async () => ({
+        controlCenterUrl: "http://127.0.0.1:14491",
+        refreshToken: "cc-refresh-token"
+      }),
+      saveAuthSession: vi.fn(async () => {})
+    });
+
+    useHarnessStore.setState({ init: REAL_INIT, authStatus: "checking" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // init() 尚未完成前，client 已切换为 localDaemonUrl，但仍停留在 checking 态避免误点 + New
+    await waitFor(() => {
+      expect(useHarnessStore.getState().client.getBaseUrl()).toBe("http://127.0.0.1:14391");
+    });
+    expect(useHarnessStore.getState().authStatus).toBe("checking");
+    expect(screen.queryByRole("button", { name: "New" })).toBeNull();
+    expect(screen.getByText("Verifying Control Center session...")).toBeTruthy();
+
+    resolveSessionList([daemonSession]);
+    await waitFor(() => {
+      expect(useHarnessStore.getState().authStatus).toBe("authenticated");
+      expect(useHarnessStore.getState().connected).toBe(true);
+      expect(useHarnessStore.getState().activeSessionId).toBe(daemonSession.id);
+    });
+    expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
   });
 });
