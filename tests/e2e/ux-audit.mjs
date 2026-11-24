@@ -386,6 +386,7 @@ async function main() {
 
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
     const page = await context.newPage();
     attachListeners(page, "web");
 
@@ -690,7 +691,25 @@ async function main() {
           state: "visible",
           timeout: 3_000
         });
-        await connectorsSubmenu.getByRole("button", { name: "Add Connector in Settings", exact: true }).click();
+        const emptyBounds = await page.evaluate(() => {
+          const main = document.querySelector('[data-testid="composer-plus-menu"]');
+          const sub = document.querySelector('[data-testid="composer-plus-submenu-connectors"]');
+          const comp = document.querySelector('[data-testid="composer-capsule"]');
+          if (!main || !sub || !comp) return { ok: false };
+          const mr = main.getBoundingClientRect();
+          const sr = sub.getBoundingClientRect();
+          const cr = comp.getBoundingClientRect();
+          return {
+            ok: sr.bottom <= Math.min(mr.bottom, cr.top) + 0.5,
+            subBottom: Math.round(sr.bottom),
+            mainBottom: Math.round(mr.bottom),
+            compTop: Math.round(cr.top)
+          };
+        });
+        if (!emptyBounds.ok) {
+          throw new Error(`03b 空态 Connectors 子菜单越界遮挡 Composer (#76): ${JSON.stringify(emptyBounds)}`);
+        }
+        await connectorsSubmenu.getByRole("menuitem", { name: "Add Connector in Settings", exact: true }).click();
 
         const dialog = page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
@@ -835,11 +854,45 @@ async function main() {
         await c7MenuBtn.getByText("On", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await c7InspectorBtn.getByText("Active", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
 
+        const syncGeom = await page.evaluate(() => {
+          const mainMenu = document.querySelector('[data-testid="composer-plus-menu"]');
+          const subMenu = document.querySelector('[data-testid="composer-plus-submenu-connectors"]');
+          const composer = document.querySelector('[data-testid="composer-capsule"]');
+          const sendBtn = document.querySelector('button[aria-label="Send message"]');
+          const textarea = document.querySelector('[data-testid="composer-input"]');
+          if (!mainMenu || !subMenu || !composer) {
+            return { found: false };
+          }
+          const mainRect = mainMenu.getBoundingClientRect();
+          const subRect = subMenu.getBoundingClientRect();
+          const composerRect = composer.getBoundingClientRect();
+          const sendRect = sendBtn ? sendBtn.getBoundingClientRect() : null;
+          const textareaRect = textarea ? textarea.getBoundingClientRect() : null;
+          const hitSend = sendRect
+            ? document.elementFromPoint(sendRect.left + sendRect.width / 2, sendRect.top + sendRect.height / 2)
+            : null;
+          const hitInput = textareaRect
+            ? document.elementFromPoint(textareaRect.left + 20, textareaRect.top + textareaRect.height / 2)
+            : null;
+          return {
+            found: true,
+            subBottom: Math.round(subRect.bottom),
+            mainBottom: Math.round(mainRect.bottom),
+            composerTop: Math.round(composerRect.top),
+            subAboveComposer: subRect.bottom <= Math.min(mainRect.bottom, composerRect.top) + 0.5,
+            sendUnobstructed: Boolean(sendBtn && hitSend && (sendBtn === hitSend || sendBtn.contains(hitSend))),
+            inputUnobstructed: Boolean(textarea && hitInput && (textarea === hitInput || textarea.contains(hitInput)))
+          };
+        });
+        if (!syncGeom.found || !syncGeom.subAboveComposer || !syncGeom.sendUnobstructed || !syncGeom.inputUnobstructed) {
+          throw new Error(`03b Connectors 子菜单遮挡 Composer 输入区或发送按钮 (#76): ${JSON.stringify(syncGeom)}`);
+        }
+
         const syncTelemetry = await collectDomTelemetry(page);
         const syncScreenshot = await snap(page, "03d-mcp-connectors-sync.png");
 
         // 7) 通过 Manage Connectors in Settings 清理 E2E 临时连接器，恢复干净空态
-        await connectorsSubmenu.getByRole("button", { name: "Manage Connectors in Settings", exact: true }).click();
+        await connectorsSubmenu.getByRole("menuitem", { name: "Manage Connectors in Settings", exact: true }).click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('button[aria-label="Delete connector Context7 E2E"]').click();
         await c7Card.waitFor({ state: "detached", timeout: 5_000 });
@@ -1449,6 +1502,14 @@ async function main() {
 
       const artifactChecks = await page.evaluate(() => {
         const pane = document.querySelector('section[aria-label="Artifacts Preview Pane"]');
+        const inspector = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
+        const header = pane?.querySelector("header");
+        const titleEl = pane?.querySelector("header [data-testid='artifact-header-title']") ?? pane?.querySelector("header span");
+        const titleStyle = titleEl ? getComputedStyle(titleEl) : null;
+        const paneRect = pane?.getBoundingClientRect() ?? null;
+        const headerRect = header?.getBoundingClientRect() ?? null;
+        const titleRect = titleEl?.getBoundingClientRect() ?? null;
+        const headerButtons = Array.from(header?.querySelectorAll("button") ?? []);
         const h1 = pane?.querySelector("h1")?.textContent?.trim() ?? "";
         const codes = Array.from(pane?.querySelectorAll("code") ?? []).map((el) =>
           (el.textContent || "").trim()
@@ -1460,7 +1521,35 @@ async function main() {
           codes,
           hasRawHeadingSyntax: paneText.includes("# System Overview"),
           hasRawCodeBackticks: paneText.includes("`harness-core`"),
-          composerValue: textarea instanceof HTMLTextAreaElement ? textarea.value : null
+          composerValue: textarea instanceof HTMLTextAreaElement ? textarea.value : null,
+          rightInspectorVisible: Boolean(inspector && inspector.getBoundingClientRect().width > 0),
+          headerTitle: {
+            text: titleEl?.textContent?.trim() ?? "",
+            titleAttr: titleEl?.getAttribute("title") ?? "",
+            ariaLabel: titleEl?.getAttribute("aria-label") ?? "",
+            role: titleEl?.getAttribute("role") ?? "",
+            scrollWidth: titleEl ? titleEl.scrollWidth : 0,
+            clientWidth: titleEl ? titleEl.clientWidth : 0,
+            notTruncated: Boolean(titleEl && titleEl.clientWidth > 0 && titleEl.scrollWidth <= titleEl.clientWidth + 1),
+            withinHeader: Boolean(
+              headerRect &&
+                paneRect &&
+                titleRect &&
+                titleRect.left >= paneRect.left - 0.5 &&
+                titleRect.right <= headerRect.right + 0.5
+            ),
+            allButtonsVisible:
+              headerButtons.length >= 5 &&
+              headerButtons.every((btn) => {
+                const r = btn.getBoundingClientRect();
+                return Boolean(
+                  paneRect && r.width > 0 && r.left >= paneRect.left - 0.5 && r.right <= paneRect.right + 0.5
+                );
+              }),
+            textOverflow: titleStyle?.textOverflow ?? "",
+            overflowX: titleStyle?.overflowX ?? "",
+            whiteSpace: titleStyle?.whiteSpace ?? ""
+          }
         };
       });
       if (
@@ -1468,9 +1557,20 @@ async function main() {
         !artifactChecks.codes.includes("harness-core") ||
         artifactChecks.hasRawHeadingSyntax ||
         artifactChecks.hasRawCodeBackticks ||
-        artifactChecks.composerValue !== ""
+        artifactChecks.composerValue !== "" ||
+        !artifactChecks.rightInspectorVisible ||
+        artifactChecks.headerTitle.text !== "Architecture Summary" ||
+        artifactChecks.headerTitle.titleAttr !== "Architecture Summary" ||
+        artifactChecks.headerTitle.ariaLabel !== "Architecture Summary" ||
+        artifactChecks.headerTitle.role !== "heading" ||
+        !artifactChecks.headerTitle.notTruncated ||
+        !artifactChecks.headerTitle.withinHeader ||
+        !artifactChecks.headerTitle.allButtonsVisible ||
+        artifactChecks.headerTitle.textOverflow !== "ellipsis" ||
+        artifactChecks.headerTitle.overflowX !== "hidden" ||
+        artifactChecks.headerTitle.whiteSpace !== "nowrap"
       ) {
-        throw new Error(`Artifacts Markdown 渲染或 Composer 清空校验失败: ${JSON.stringify(artifactChecks)}`);
+        throw new Error(`Artifacts Markdown 渲染、顶栏标题完整性或 Composer 清空校验失败: ${JSON.stringify(artifactChecks)}`);
       }
 
       // Issue #21：write_todos 的 Result summary 代码块长行必须能横滑读完（含 "structure" 与闭合结构）
@@ -2401,130 +2501,223 @@ async function main() {
       };
     });
 
-    // 10. 刷新事件回放验证 + Control Plane 网关与 Routines 弹窗
+    // 10. 刷新事件回放验证 + Control Plane 网关与 Routines 弹窗（含编辑/启停/Webhook URL 与开关校验 #77）
     await runScenario(scenarios, "10-web-control-plane-routines", async () => {
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-      await page.locator('main').waitFor({ state: "visible", timeout: 10_000 });
-      await page.waitForTimeout(600);
-      if (!await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false)) {
-        await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
-      }
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await page.locator('main').waitFor({ state: "visible", timeout: 10_000 });
+        await page.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="context-ring-gauge"]')
+              ?.getAttribute("aria-label")
+              ?.startsWith("Context:"),
+          undefined,
+          { timeout: 10_000 }
+        );
+        await page.waitForTimeout(300);
+        if (!await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false)) {
+          await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        }
 
-      // 打开 Routines 弹窗：校验 Webhook 默认关闭、关闭重开不沿用上次勾选，以及列表触发器标记与提示词摘要（Issue #47）
-      const routinesBtn = page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")');
-      await routinesBtn.click();
-      const dialog = page.locator('div[role="dialog"][aria-label="Background Routines & Automations"]');
-      await dialog.waitFor({ state: "visible" });
+        // 打开 Routines 弹窗：校验 Webhook 默认关闭、关闭重开不沿用上次勾选，以及列表触发器标记与提示词摘要（Issue #47）
+        const routinesBtn = page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")');
+        await routinesBtn.click();
+        const dialog = page.locator('div[role="dialog"][aria-label="Background Routines & Automations"]');
+        await dialog.waitFor({ state: "visible" });
 
-      const webhookCheckbox = dialog.getByLabel("Enable Webhook Trigger");
-      if (await webhookCheckbox.isChecked()) {
-        throw new Error("新建 Routine 表单中 Enable Webhook Trigger 应默认不勾选");
-      }
+        const webhookCheckbox = dialog.getByLabel("Enable Webhook Trigger");
+        if (await webhookCheckbox.isChecked()) {
+          throw new Error("新建 Routine 表单中 Enable Webhook Trigger 应默认不勾选");
+        }
 
-      // 勾选后关闭再重开，默认值必须恢复未勾选
-      await webhookCheckbox.check();
-      if (!(await webhookCheckbox.isChecked())) {
-        throw new Error("Enable Webhook Trigger 勾选后未生效");
-      }
-      await closeAnyModal(page);
-      await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-      await routinesBtn.click();
-      await dialog.waitFor({ state: "visible" });
-      if (await webhookCheckbox.isChecked()) {
-        throw new Error("关闭 Routines 弹窗再打开后，Enable Webhook Trigger 应恢复默认不勾选");
-      }
+        // 勾选后关闭再重开，默认值必须恢复未勾选
+        await webhookCheckbox.check();
+        if (!(await webhookCheckbox.isChecked())) {
+          throw new Error("Enable Webhook Trigger 勾选后未生效");
+        }
+        await closeAnyModal(page);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+        await routinesBtn.click();
+        await dialog.waitFor({ state: "visible" });
+        if (await webhookCheckbox.isChecked()) {
+          throw new Error("关闭 Routines 弹窗再打开后，Enable Webhook Trigger 应恢复默认不勾选");
+        }
 
-      // 1) 未勾选 Webhook 创建一条 Routine：列表无 webhook on 标记且有提示词摘要
-      await dialog.locator('input[placeholder*="Daily Digest"]').fill("E2E Morning Check");
-      await dialog.locator('textarea[placeholder*="Autonomous prompt"]').fill("Check repository health");
-      await dialog.locator('button:has-text("Add Routine")').click();
-      const morningRow = dialog.locator('[data-testid^="routine-item-"]', { hasText: "E2E Morning Check" });
-      await morningRow.waitFor({ state: "visible", timeout: 8_000 });
-      if ((await morningRow.locator('[data-testid="routine-webhook-badge"]').count()) > 0) {
-        throw new Error("未开启 Webhook 的 Routine 列表行不应显示 webhook on 标记");
-      }
-      const morningPrompt = (await morningRow.locator('[data-testid="routine-prompt-summary"]').textContent()) || "";
-      if (!morningPrompt.includes("Check repository health")) {
-        throw new Error(`Routine 列表行未显示提示词摘要: ${morningPrompt}`);
-      }
+        // 1) 未勾选 Webhook 创建一条 Routine：列表无 webhook on 标记且有提示词摘要
+        await dialog.locator('input[placeholder*="Daily Digest"]').fill("E2E Morning Check");
+        await dialog.locator('textarea[placeholder*="Autonomous prompt"]').fill("Check repository health");
+        await dialog.locator('button:has-text("Add Routine")').click();
+        const morningRow = dialog.locator('[data-testid^="routine-item-"]', { hasText: "E2E Morning Check" });
+        await morningRow.waitFor({ state: "visible", timeout: 8_000 });
+        if ((await morningRow.locator('[data-testid="routine-webhook-badge"]').count()) > 0) {
+          throw new Error("未开启 Webhook 的 Routine 列表行不应显示 webhook on 标记");
+        }
+        const morningPrompt = (await morningRow.locator('[data-testid="routine-prompt-summary"]').textContent()) || "";
+        if (!morningPrompt.includes("Check repository health")) {
+          throw new Error(`Routine 列表行未显示提示词摘要: ${morningPrompt}`);
+        }
 
-      // 2) 显式勾选 Webhook 再创建一条 Routine：列表显示 webhook on 标记与提示词摘要，且表单重置为未勾选
-      await webhookCheckbox.check();
-      await dialog.locator('input[placeholder*="Daily Digest"]').fill("E2E Webhook Triggered");
-      await dialog.locator('textarea[placeholder*="Autonomous prompt"]').fill("Trigger CI check on external POST");
-      await dialog.locator('button:has-text("Add Routine")').click();
-      const webhookRow = dialog.locator('[data-testid^="routine-item-"]', { hasText: "E2E Webhook Triggered" });
-      await webhookRow.waitFor({ state: "visible", timeout: 8_000 });
-      const badgeText = (await webhookRow.locator('[data-testid="routine-webhook-badge"]').textContent()) || "";
-      if (!badgeText.includes("webhook on")) {
-        throw new Error(`开启 Webhook 的 Routine 列表行应显示 webhook on 标记，实际为: ${badgeText}`);
-      }
-      const webhookPrompt = (await webhookRow.locator('[data-testid="routine-prompt-summary"]').textContent()) || "";
-      if (!webhookPrompt.includes("Trigger CI check on external POST")) {
-        throw new Error(`Webhook Routine 列表行未显示提示词摘要: ${webhookPrompt}`);
-      }
-      if (await webhookCheckbox.isChecked()) {
-        throw new Error("成功添加 Routine 后，Enable Webhook Trigger 应重置为默认不勾选");
-      }
+        // 2) 显式勾选 Webhook 再创建一条 Routine：列表显示 webhook on 标记、Webhook URL 与提示词摘要，且表单重置为未勾选
+        await webhookCheckbox.check();
+        await dialog.locator('input[placeholder*="Daily Digest"]').fill("E2E Webhook Triggered");
+        await dialog.locator('textarea[placeholder*="Autonomous prompt"]').fill("Trigger CI check on external POST");
+        await dialog.locator('button:has-text("Add Routine")').click();
+        const webhookRow = dialog.locator('[data-testid^="routine-item-"]', { hasText: "E2E Webhook Triggered" });
+        await webhookRow.waitFor({ state: "visible", timeout: 8_000 });
+        const badgeText = (await webhookRow.locator('[data-testid="routine-webhook-badge"]').textContent()) || "";
+        if (!badgeText.includes("webhook on")) {
+          throw new Error(`开启 Webhook 的 Routine 列表行应显示 webhook on 标记，实际为: ${badgeText}`);
+        }
+        const webhookPrompt = (await webhookRow.locator('[data-testid="routine-prompt-summary"]').textContent()) || "";
+        if (!webhookPrompt.includes("Trigger CI check on external POST")) {
+          throw new Error(`Webhook Routine 列表行未显示提示词摘要: ${webhookPrompt}`);
+        }
+        if (await webhookCheckbox.isChecked()) {
+          throw new Error("成功添加 Routine 后，Enable Webhook Trigger 应重置为默认不勾选");
+        }
 
-      const routineListRes = await fetch(`${controlPlaneUrl}/rpc`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${e2eAuth.accessToken}`,
-          "X-Workspace-Id": e2eAuth.workspaceId
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-routine-list", method: "routine.list", params: {} })
-      });
-      const routineListJson = await routineListRes.json();
-      const routinesSaved = Array.isArray(routineListJson.result) ? routineListJson.result : [];
-      const savedMorning = routinesSaved.find((r) => r.name === "E2E Morning Check");
-      const savedWebhook = routinesSaved.find((r) => r.name === "E2E Webhook Triggered");
-      if (!savedMorning || savedMorning.webhookEnabled !== false) {
-        throw new Error(`未勾选 Webhook 提交后后端 webhookEnabled 应为 false，实际: ${JSON.stringify(savedMorning)}`);
-      }
-      if (!savedWebhook || savedWebhook.webhookEnabled !== true) {
-        throw new Error(`勾选 Webhook 提交后后端 webhookEnabled 应为 true，实际: ${JSON.stringify(savedWebhook)}`);
-      }
+        const routineListRes = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-routine-list", method: "routine.list", params: {} })
+        });
+        const routineListJson = await routineListRes.json();
+        const routinesSaved = Array.isArray(routineListJson.result) ? routineListJson.result : [];
+        const savedMorning = routinesSaved.find((r) => r.name === "E2E Morning Check");
+        const savedWebhook = routinesSaved.find((r) => r.name === "E2E Webhook Triggered");
+        if (!savedMorning || savedMorning.webhookEnabled !== false) {
+          throw new Error(`未勾选 Webhook 提交后后端 webhookEnabled 应为 false，实际: ${JSON.stringify(savedMorning)}`);
+        }
+        if (!savedWebhook || savedWebhook.webhookEnabled !== true) {
+          throw new Error(`勾选 Webhook 提交后后端 webhookEnabled 应为 true，实际: ${JSON.stringify(savedWebhook)}`);
+        }
 
-      const screenshot = await snap(page, "10-web-control-plane-routines.png");
-      await closeAnyModal(page);
+        // 3) Webhook URL 展示与一键复制验证 (#77)
+        const webhookUrlCode = webhookRow.locator('[data-testid="routine-webhook-url"]');
+        const displayedUrl = ((await webhookUrlCode.textContent()) || "").trim();
+        if (!displayedUrl.includes(`/webhooks/${savedWebhook.id}?workspaceId=`)) {
+          throw new Error(`Webhook URL 展示格式异常: ${displayedUrl}`);
+        }
+        await webhookRow.getByRole("button", { name: "Copy webhook URL for E2E Webhook Triggered" }).click();
+        await webhookRow.getByText("Copied", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
 
-      // 校验 Control Plane 网关健康接口与 RPC 代理转发
-      const cpHealthRes = await fetch(`${controlPlaneUrl}/health`);
-      if (!cpHealthRes.ok) {
-        throw new Error(`Control Plane /health 返回 HTTP ${cpHealthRes.status}`);
-      }
-      const cpHealth = await cpHealthRes.json();
+        // 4) 编辑 E2E Morning Check 并校验同 ID 原地更新 (#77)
+        await morningRow.getByRole("button", { name: "Edit routine E2E Morning Check" }).click();
+        await dialog.locator('textarea[placeholder*="Autonomous prompt"]').fill("Check repository health daily");
+        await dialog.getByRole("button", { name: "Save Changes" }).click();
+        await morningRow
+          .locator('[data-testid="routine-prompt-summary"]', { hasText: "Check repository health daily" })
+          .waitFor({ state: "visible", timeout: 5_000 });
+        if ((await morningRow.getAttribute("data-testid")) !== `routine-item-${savedMorning.id}`) {
+          throw new Error("编辑保存 Routine 后 ID 不应发生变更");
+        }
 
-      // 校验未携带凭证时中控网关严格拒绝 (401)
-      const unauthRpcRes = await fetch(`${controlPlaneUrl}/rpc`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-cp-unauth", method: "session.list", params: {} })
-      });
-      if (unauthRpcRes.status !== 401) {
-        throw new Error(`未认证请求 Control Plane /rpc 应返回 401，实际为 ${unauthRpcRes.status}`);
-      }
+        // 5) 暂停 E2E Webhook Triggered -> 展示 paused 徽章且 Webhook 返回 403；关闭 Webhook 的 E2E Morning Check 也返回 403；恢复后返回 200 (#77)
+        await webhookRow.getByRole("button", { name: "Pause routine E2E Webhook Triggered" }).click();
+        await webhookRow.locator('[data-testid="routine-paused-badge"]').waitFor({ state: "visible", timeout: 5_000 });
 
-      const rpcRes = await fetch(`${controlPlaneUrl}/rpc`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${e2eAuth.accessToken}`,
-          "X-Workspace-Id": e2eAuth.workspaceId
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-cp-1", method: "session.list", params: {} })
-      });
-      if (!rpcRes.ok) {
-        throw new Error(`Control Plane /rpc 代理返回 HTTP ${rpcRes.status}`);
+        const pausedHookRes = await fetch(`${controlPlaneUrl}/webhooks/${savedWebhook.id}`, { method: "POST" });
+        if (pausedHookRes.status !== 403) {
+          throw new Error(`暂停态 Routine 的 Webhook 必须返回 403，实际: ${pausedHookRes.status}`);
+        }
+        const disabledHookRes = await fetch(`${controlPlaneUrl}/webhooks/${savedMorning.id}`, { method: "POST" });
+        if (disabledHookRes.status !== 403) {
+          throw new Error(`未勾选 Webhook 的 Routine 必须返回 403，实际: ${disabledHookRes.status}`);
+        }
+
+        await webhookRow.getByRole("button", { name: "Enable routine E2E Webhook Triggered" }).click();
+        await webhookRow.locator('[data-testid="routine-paused-badge"]').waitFor({ state: "hidden", timeout: 5_000 });
+
+        const screenshot = await snap(page, "10-web-control-plane-routines.png");
+        await closeAnyModal(page);
+
+        const resumedHookRes = await fetch(`${controlPlaneUrl}/webhooks/${savedWebhook.id}`, { method: "POST" });
+        if (!resumedHookRes.ok) {
+          throw new Error(`恢复启用且开启 Webhook 后 POST 触发应成功，实际 HTTP ${resumedHookRes.status}`);
+        }
+        const resumedHookJson = await resumedHookRes.json();
+        if (!resumedHookJson?.ok || !resumedHookJson?.sessionId) {
+          throw new Error(`恢复后的 Webhook 触发返回值异常: ${JSON.stringify(resumedHookJson)}`);
+        }
+        for (let i = 0; i < 20; i += 1) {
+          const detailRes = await fetch(`${controlPlaneUrl}/rpc`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${e2eAuth.accessToken}`,
+              "X-Workspace-Id": e2eAuth.workspaceId
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: `e2e-hook-sess-${i}`,
+              method: "session.get",
+              params: { sessionId: resumedHookJson.sessionId }
+            })
+          });
+          const detailJson = await detailRes.json();
+          if (detailJson?.result?.session?.status && detailJson.result.session.status !== "running") {
+            break;
+          }
+          await page.waitForTimeout(100);
+        }
+        await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "e2e-hook-sess-cleanup",
+            method: "session.delete",
+            params: { sessionId: resumedHookJson.sessionId }
+          })
+        });
+
+        // 校验 Control Plane 网关健康接口与 RPC 代理转发
+        const cpHealthRes = await fetch(`${controlPlaneUrl}/health`);
+        if (!cpHealthRes.ok) {
+          throw new Error(`Control Plane /health 返回 HTTP ${cpHealthRes.status}`);
+        }
+        const cpHealth = await cpHealthRes.json();
+
+        // 校验未携带凭证时中控网关严格拒绝 (401)
+        const unauthRpcRes = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-cp-unauth", method: "session.list", params: {} })
+        });
+        if (unauthRpcRes.status !== 401) {
+          throw new Error(`未认证请求 Control Plane /rpc 应返回 401，实际为 ${unauthRpcRes.status}`);
+        }
+
+        const rpcRes = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-cp-1", method: "session.list", params: {} })
+        });
+        if (!rpcRes.ok) {
+          throw new Error(`Control Plane /rpc 代理返回 HTTP ${rpcRes.status}`);
+        }
+        const rpcJson = await rpcRes.json();
+        if (rpcJson.error) {
+          throw new Error(`Control Plane /rpc 返回 JSON-RPC 错误: ${JSON.stringify(rpcJson.error)}`);
+        }
+        return { screenshot, controlPlaneHealth: cpHealth };
+      } finally {
+        await closeAnyModal(page).catch(() => {});
       }
-      const rpcJson = await rpcRes.json();
-      if (rpcJson.error) {
-        throw new Error(`Control Plane /rpc 返回 JSON-RPC 错误: ${JSON.stringify(rpcJson.error)}`);
-      }
-      return { screenshot, controlPlaneHealth: cpHealth };
     });
 
     // 10b. Routines 非法 Cron 拦截（前端行内报错 + 协议 -32602 拒绝 + 网关存活）
@@ -2931,18 +3124,31 @@ async function main() {
           const conv = document.querySelector('[data-testid="main-conversation-column"]');
           const mainMenu = document.querySelector('[data-testid="composer-plus-menu"]');
           const subMenu = document.querySelector(`[data-testid="composer-plus-submenu-${subKind}"]`);
-          if (!conv || !mainMenu || !subMenu) {
+          const composer = document.querySelector('[data-testid="composer-capsule"]');
+          const textarea = document.querySelector('[data-testid="composer-input"]');
+          const sendBtn = document.querySelector('button[aria-label="Send message"]');
+          if (!conv || !mainMenu || !subMenu || !composer) {
             return {
               found: false,
               hasConv: Boolean(conv),
               hasMain: Boolean(mainMenu),
-              hasSub: Boolean(subMenu)
+              hasSub: Boolean(subMenu),
+              hasComposer: Boolean(composer)
             };
           }
 
           const convRect = conv.getBoundingClientRect();
           const mainRect = mainMenu.getBoundingClientRect();
           const subRect = subMenu.getBoundingClientRect();
+          const composerRect = composer.getBoundingClientRect();
+          const textareaRect = textarea ? textarea.getBoundingClientRect() : null;
+          const sendRect = sendBtn ? sendBtn.getBoundingClientRect() : null;
+          const hitInput = textareaRect
+            ? document.elementFromPoint(textareaRect.left + 20, textareaRect.top + textareaRect.height / 2)
+            : null;
+          const hitSend = sendRect
+            ? document.elementFromPoint(sendRect.left + sendRect.width / 2, sendRect.top + sendRect.height / 2)
+            : null;
           const vw = window.innerWidth;
           const vh = window.innerHeight;
 
@@ -3004,8 +3210,15 @@ async function main() {
               subRect.top >= 0 &&
               subRect.right <= vw + 0.5 &&
               subRect.bottom <= vh + 0.5,
+            subAboveComposer:
+              subRect.bottom <= mainRect.bottom + 0.5 && subRect.bottom <= composerRect.top + 0.5,
+            composerInputUnobstructed: Boolean(
+              textarea && hitInput && (textarea === hitInput || textarea.contains(hitInput))
+            ),
+            sendBtnUnobstructed: Boolean(sendBtn && hitSend && (sendBtn === hitSend || sendBtn.contains(hitSend))),
             mainRect: { left: Math.round(mainRect.left), right: Math.round(mainRect.right), top: Math.round(mainRect.top), bottom: Math.round(mainRect.bottom) },
             subRect: { left: Math.round(subRect.left), right: Math.round(subRect.right), top: Math.round(subRect.top), bottom: Math.round(subRect.bottom) },
+            composerTop: Math.round(composerRect.top),
             items
           };
         }, kind);
@@ -3017,6 +3230,9 @@ async function main() {
           check.clippingAncestors.length > 0 ||
           !check.mainInViewport ||
           !check.subInViewport ||
+          !check.subAboveComposer ||
+          !check.composerInputUnobstructed ||
+          !check.sendBtnUnobstructed ||
           check.items.length < 2 ||
           check.items.some((item) => !item.insideSubMenu || !item.statusClickable)
         ) {
@@ -3044,7 +3260,12 @@ async function main() {
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
         await page.locator("main").waitFor({ state: "visible", timeout: 10_000 });
-        await page.waitForTimeout(500);
+        await page.waitForFunction(
+          () => document.querySelector('[data-testid="context-ring-gauge"]')?.getAttribute("aria-label")?.startsWith("Context:"),
+          undefined,
+          { timeout: 10_000 }
+        );
+        await page.waitForTimeout(300);
 
         if (!(await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
           await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
@@ -3196,6 +3417,27 @@ async function main() {
         if (!toggledMcp?.enabled || !toggledPlg?.enabled) {
           throw new Error(`键盘 Enter 切换状态未持久化到服务端: ${JSON.stringify({ toggledMcp, toggledPlg })}`);
         }
+
+        // D2. 全键盘导航到底部 Manage Connectors in Settings 并回车直达 Settings MCP 输入框 (#76)
+        await page.locator('button[aria-label="Add context"]').click();
+        await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
+        await composerInput.focus();
+        await composerInput.press("ArrowDown");
+        await composerInput.press("ArrowDown");
+        await composerInput.press("ArrowDown");
+        await composerInput.press("ArrowRight");
+        await connSub.waitFor({ state: "visible", timeout: 3_000 });
+        await composerInput.press("ArrowDown");
+        await composerInput.press("ArrowDown");
+        const manageItem = connSub.getByRole("menuitem", { name: "Manage Connectors in Settings", exact: true });
+        if ((await manageItem.getAttribute("data-highlighted")) !== "true") {
+          throw new Error("Connectors 子菜单按 ArrowDown 到底部 Manage Connectors in Settings 时未获得键盘高亮 (#76)");
+        }
+        await composerInput.press("Enter");
+        const settingsDialog = page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await settingsDialog.waitFor({ state: "visible", timeout: 5_000 });
+        await closeAnyModal(page);
+        await settingsDialog.waitFor({ state: "hidden", timeout: 3_000 });
 
         // E. 外部点击收起验证
         await page.locator('button[aria-label="Add context"]').click();
@@ -4481,7 +4723,6 @@ async function main() {
       await sendPrompt(desktopPage, "[artifact] Verify mutex sync on emitted artifact");
       await artifactPane.waitFor({ state: "visible", timeout: 15_000 });
       await browserPane.waitFor({ state: "hidden", timeout: 5_000 });
-
       // Issue #75：跨回合再次发射 Architecture Summary，聊天徽章应为 (v1) / (v2)，版本下拉框应包含 v1 与 v2 且可回溯切换首版正文
       await desktopPage.waitForFunction(
         () => document.querySelectorAll('[data-pill-kind="artifact"]').length >= 2,
@@ -4546,6 +4787,23 @@ async function main() {
         { timeout: 5_000 }
       );
 
+      await desktopPage.mouse.move(0, 0);
+      await desktopPage
+        .waitForFunction(
+          () => {
+            const diffBtn = document.querySelector('button[title="Toggle Diff Reviewer"]');
+            const browserBtn = document.querySelector('button[title="Toggle Built-in Browser / noVNC"]');
+            return (
+              diffBtn?.getAttribute("aria-pressed") === "false" &&
+              browserBtn?.getAttribute("aria-pressed") === "false" &&
+              getComputedStyle(diffBtn).backgroundColor === "rgba(0, 0, 0, 0)" &&
+              getComputedStyle(browserBtn).backgroundColor === "rgba(0, 0, 0, 0)"
+            );
+          },
+          undefined,
+          { timeout: 2_000 }
+        )
+        .catch(() => {});
       const emittedBtnState = await desktopPage.evaluate(() => {
         const diffBtn = document.querySelector('button[title="Toggle Diff Reviewer"]');
         const browserBtn = document.querySelector('button[title="Toggle Built-in Browser / noVNC"]');

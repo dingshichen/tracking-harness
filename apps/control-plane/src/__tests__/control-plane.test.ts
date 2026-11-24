@@ -703,4 +703,148 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(scheduler.getRoutine("rtn-valid-daily")?.lastStatus).toBe("idle");
     expect(scheduler.getRegistrationError("rtn-valid-daily")).toBeUndefined();
   });
+
+  it("rejects POST /webhooks/:routineId with 403 when webhookEnabled or enabled is false (#77)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-hook-guard-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Hook Guard Org",
+        email: "admin@guard.test",
+        displayName: "Guard Admin",
+        password: "Password123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const adminAuth = (await bootRes.json()) as AuthTokensResponse;
+
+    const provRes = await fetch(`${baseUrl}/api/admin/providers`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ name: "Org Mock", type: "mock", enabled: true })
+    });
+    const orgMockProv = (await provRes.json()) as ControlProviderSummary;
+
+    await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: orgMockProv.id,
+        modelKey: "mock-echo-agent",
+        label: "Mock Echo",
+        enabled: true
+      })
+    });
+
+    const workspaces = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+      })
+    ).json()) as WorkspaceSummary[];
+    expect(workspaces.length).toBeGreaterThanOrEqual(1);
+    const wsId = workspaces[0]!.id;
+
+    const upsertRoutine = async (routine: RoutineDefinition) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`,
+          "X-Workspace-Id": wsId
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: `rtn_${routine.id}_${Date.now()}`,
+          method: "routine.upsert",
+          params: routine
+        })
+      });
+      const json = (await res.json()) as JsonRpcResponse;
+      expect(res.status).toBe(200);
+      expect(json.error).toBeUndefined();
+    };
+
+    const listSessions = async () => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`,
+          "X-Workspace-Id": wsId
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: `sess_list_${Date.now()}`, method: "session.list", params: {} })
+      });
+      const json = (await res.json()) as JsonRpcResponse;
+      return (json.result as Array<{ id: string }>) ?? [];
+    };
+
+    await upsertRoutine({
+      id: "rtn-guard-disabled-hook",
+      name: "Webhook Disabled Guard",
+      prompt: "Must stay rejected",
+      webhookEnabled: false,
+      enabled: true,
+      workspaceId: wsId,
+      lastStatus: "idle"
+    });
+    await upsertRoutine({
+      id: "rtn-guard-paused",
+      name: "Paused Guard",
+      prompt: "Must stay rejected while paused",
+      webhookEnabled: true,
+      enabled: false,
+      workspaceId: wsId,
+      lastStatus: "idle"
+    });
+
+    const sessionsBefore = (await listSessions()).length;
+
+    const noHookRes = await fetch(`${baseUrl}/webhooks/rtn-guard-disabled-hook`, { method: "POST" });
+    expect(noHookRes.status).toBe(403);
+    const noHookJson = (await noHookRes.json()) as { ok: boolean; error: string };
+    expect(noHookJson.ok).toBe(false);
+    expect(noHookJson.error).toContain("Webhook trigger is disabled");
+
+    const pausedRes = await fetch(`${baseUrl}/webhooks/rtn-guard-paused`, { method: "POST" });
+    expect(pausedRes.status).toBe(403);
+    const pausedJson = (await pausedRes.json()) as { ok: boolean; error: string };
+    expect(pausedJson.ok).toBe(false);
+    expect(pausedJson.error.toLowerCase()).toContain("paused");
+
+    const sessionsAfterRejected = (await listSessions()).length;
+    expect(sessionsAfterRejected).toBe(sessionsBefore);
+
+    // 恢复启用后再触发应正常放行 (200)
+    await upsertRoutine({
+      id: "rtn-guard-paused",
+      name: "Paused Guard",
+      prompt: "Resumed run",
+      webhookEnabled: true,
+      enabled: true,
+      workspaceId: wsId,
+      lastStatus: "idle"
+    });
+
+    const resumedRes = await fetch(`${baseUrl}/webhooks/rtn-guard-paused`, { method: "POST" });
+    expect(resumedRes.status).toBe(200);
+    const resumedJson = (await resumedRes.json()) as { ok: boolean; sessionId: string };
+    expect(resumedJson.ok).toBe(true);
+    expect(resumedJson.sessionId).toMatch(/^sess_/);
+    await new Promise((r) => setTimeout(r, 200));
+  });
 });

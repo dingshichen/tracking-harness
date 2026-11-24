@@ -119,7 +119,8 @@ export function computePlusMenuPosition(
 }
 
 /**
- * 计算 `+` 级联子菜单的视口安全坐标：默认在主菜单右侧展开，右侧空间不足时向左翻转并纵向夹紧。
+ * 计算 `+` 级联子菜单的视口安全坐标：默认在主菜单右侧展开，右侧空间不足时向左翻转，
+ * 纵向底边夹紧至不越过主菜单底边（Composer 安全线）与视口底边距，超出可用高度时返回 maxHeight 内部滚动。
  * @author ding.shichen
  */
 export function computePlusSubMenuPosition(
@@ -129,7 +130,7 @@ export function computePlusSubMenuPosition(
   viewport: { width: number; height: number },
   margin = 8,
   gap = 4
-): { left: number; top: number } {
+): { left: number; top: number; maxHeight: number } {
   const width = subSize.width > 0 ? subSize.width : 224;
   const height = subSize.height > 0 ? subSize.height : 84;
 
@@ -145,10 +146,13 @@ export function computePlusSubMenuPosition(
   }
   left = Math.max(margin, Math.min(left, Math.max(margin, viewport.width - width - margin)));
 
+  const safeBottomLimit = Math.max(margin, Math.min(viewport.height - margin, mainRect.bottom));
+  const maxHeight = Math.max(64, Math.floor(safeBottomLimit - margin));
+  const effectiveHeight = Math.min(height, maxHeight);
   const baseTop = (triggerRect ? triggerRect.top : mainRect.top) - 6;
-  const maxTop = Math.max(margin, viewport.height - height - margin);
+  const maxTop = Math.max(margin, safeBottomLimit - effectiveHeight);
   const top = Math.max(margin, Math.min(baseTop, maxTop));
-  return { left, top };
+  return { left, top, maxHeight };
 }
 
 export const ContextRingGauge: React.FC<{
@@ -342,7 +346,10 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const [subMenuFocused, setSubMenuFocused] = useState(false);
   const [subHighlight, setSubHighlight] = useState(0);
   const [mainCoords, setMainCoords] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
-  const [subCoords, setSubCoords] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const [subCoords, setSubCoords] = useState<{ left: number; top: number; maxHeight?: number }>({
+    left: 0,
+    top: 0
+  });
   const [steerInput, setSteerInput] = useState("");
   const [folderPromptOpen, setFolderPromptOpen] = useState(false);
   const [folderInput, setFolderInput] = useState("");
@@ -511,25 +518,48 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   const activeSubMenuItems = useMemo(() => {
     if (subMenu === "connectors") {
-      return (settings?.mcpServers ?? []).map((srv) => ({
+      const mcpList = settings?.mcpServers ?? [];
+      const toggleItems = mcpList.map((srv) => ({
         id: srv.id,
+        kind: "toggle" as const,
         label: srv.name,
         statusText: srv.enabled ? "On" : "Off",
         enabled: srv.enabled,
-        onToggle: () => void toggleMcpServer(srv.id, !srv.enabled)
+        onSelect: () => void toggleMcpServer(srv.id, !srv.enabled)
       }));
+      const settingsAction = {
+        id: mcpList.length === 0 ? "__add-connector-settings__" : "__manage-connectors-settings__",
+        kind: "action" as const,
+        label: mcpList.length === 0 ? "Add Connector in Settings" : "Manage Connectors in Settings",
+        statusText: "",
+        enabled: false,
+        onSelect: () => {
+          closePlusMenu();
+          openSettings("mcp");
+        }
+      };
+      return [...toggleItems, settingsAction];
     }
     if (subMenu === "plugins") {
       return (settings?.plugins ?? []).map((pl) => ({
         id: pl.id,
+        kind: "toggle" as const,
         label: pl.name,
         statusText: pl.enabled ? "Enabled" : "Disabled",
         enabled: pl.enabled,
-        onToggle: () => void togglePlugin(pl.id, !pl.enabled)
+        onSelect: () => void togglePlugin(pl.id, !pl.enabled)
       }));
     }
     return [];
-  }, [subMenu, settings?.mcpServers, settings?.plugins, toggleMcpServer, togglePlugin]);
+  }, [
+    subMenu,
+    settings?.mcpServers,
+    settings?.plugins,
+    toggleMcpServer,
+    togglePlugin,
+    closePlusMenu,
+    openSettings
+  ]);
 
   const safeSubHl =
     activeSubMenuItems.length > 0 ? Math.min(subHighlight, activeSubMenuItems.length - 1) : 0;
@@ -602,14 +632,22 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       const effectiveTriggerRect = triggerRect
         ? { top: triggerRect.top + deltaY, bottom: triggerRect.bottom + deltaY }
         : null;
+      const subEl = subMenuRef.current;
+      const borderY = Math.max(0, subEl.offsetHeight - subEl.clientHeight);
+      const naturalSubHeight =
+        subEl.scrollHeight > 0 ? Math.max(subRect.height, subEl.scrollHeight + borderY) : subRect.height;
       const nextSub = computePlusSubMenuPosition(
         effectiveMainRect,
         effectiveTriggerRect,
-        { width: subRect.width, height: subRect.height },
+        { width: subRect.width, height: naturalSubHeight },
         { width: vw, height: vh }
       );
       setSubCoords((prev) =>
-        prev.left === nextSub.left && prev.top === nextSub.top ? prev : nextSub
+        prev.left === nextSub.left &&
+        prev.top === nextSub.top &&
+        prev.maxHeight === nextSub.maxHeight
+          ? prev
+          : nextSub
       );
     }
   }, [plusMenuOpen, subMenu]);
@@ -627,6 +665,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     if (typeof ResizeObserver === "function" && composerRef.current) {
       observer = new ResizeObserver(onRelayout);
       observer.observe(composerRef.current);
+      if (subMenuRef.current) observer.observe(subMenuRef.current);
       if (document.documentElement) observer.observe(document.documentElement);
     }
     return () => {
@@ -1051,7 +1090,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           e.preventDefault();
           e.stopPropagation();
           if (st.activeSubMenuItems.length > 0) {
-            st.activeSubMenuItems[st.safeSubHl]?.onToggle();
+            st.activeSubMenuItems[st.safeSubHl]?.onSelect();
           }
           return;
         }
@@ -1261,87 +1300,103 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             top: subCoords.top,
             zIndex: 46,
             maxWidth: "calc(100vw - 16px)",
-            maxHeight: "calc(100vh - 16px)",
+            maxHeight: subCoords.maxHeight ? `${subCoords.maxHeight}px` : "calc(100vh - 16px)",
             overflowY: "auto",
             backgroundColor: "var(--bg-elevated)",
             border: "1px solid var(--border-strong)",
             boxShadow: "var(--shadow-popover)"
           }}
         >
-          {activeSubMenuItems.length === 0 ? (
-            subMenu === "connectors" ? (
-              <div className="space-y-1.5 p-1">
-                <div className="px-2 pt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  No MCP connectors configured
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    closePlusMenu();
-                    openSettings("mcp");
-                  }}
-                  className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition hover:bg-[var(--bg-hover)]"
-                  style={{ color: "var(--accent)" }}
-                >
-                  <Plus className="h-3.5 w-3.5 shrink-0" />
-                  <span>Add Connector in Settings</span>
-                </button>
-              </div>
-            ) : (
-              <div className="px-2.5 py-2" style={{ color: "var(--text-muted)" }}>
-                No session plugins loaded
-              </div>
-            )
-          ) : (
-            <>
-              <div className="space-y-0.5">
-                {activeSubMenuItems.map((item, idx) => {
-                  const isSubHighlighted = subMenuFocused && safeSubHl === idx;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="menuitem"
-                      aria-label={subMenu === "connectors" ? `Toggle connector ${item.label}` : undefined}
-                      data-highlighted={isSubHighlighted ? "true" : "false"}
-                      onMouseEnter={() => {
-                        setSubMenuFocused(true);
-                        setSubHighlight(idx);
-                      }}
-                      onClick={() => item.onToggle()}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
-                        isSubHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
-                      }`}
-                    >
-                      <span className="min-w-0 truncate">{item.label}</span>
-                      <span
-                        className="shrink-0"
-                        style={{ color: item.enabled ? "var(--accent)" : "var(--text-muted)" }}
-                      >
-                        {item.statusText}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              {subMenu === "connectors" && (
-                <>
-                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+          {subMenu === "connectors" && (settings?.mcpServers ?? []).length === 0 ? (
+            (() => {
+              const addItem = activeSubMenuItems[0];
+              const isSubHighlighted = subMenuFocused && safeSubHl === 0;
+              return (
+                <div className="space-y-1.5 p-1">
+                  <div className="px-2 pt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    No MCP connectors configured
+                  </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      closePlusMenu();
-                      openSettings("mcp");
+                    role="menuitem"
+                    aria-label="Add Connector in Settings"
+                    data-highlighted={isSubHighlighted ? "true" : "false"}
+                    onMouseEnter={() => {
+                      setSubMenuFocused(true);
+                      setSubHighlight(0);
                     }}
-                    className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
-                    style={{ color: "var(--text-secondary)" }}
+                    onClick={() => addItem?.onSelect()}
+                    className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
+                      isSubHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
+                    }`}
+                    style={{ color: "var(--accent)" }}
                   >
-                    <Settings className="h-3 w-3 shrink-0" />
-                    <span>Manage Connectors in Settings</span>
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                    <span>Add Connector in Settings</span>
                   </button>
-                </>
-              )}
-            </>
+                </div>
+              );
+            })()
+          ) : activeSubMenuItems.length === 0 ? (
+            <div className="px-2.5 py-2" style={{ color: "var(--text-muted)" }}>
+              No session plugins loaded
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              {activeSubMenuItems.map((item, idx) => {
+                const isSubHighlighted = subMenuFocused && safeSubHl === idx;
+                if (item.kind === "action") {
+                  return (
+                    <React.Fragment key={item.id}>
+                      <div className="my-1 border-t border-[var(--border-subtle)]" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-label={item.label}
+                        data-highlighted={isSubHighlighted ? "true" : "false"}
+                        onMouseEnter={() => {
+                          setSubMenuFocused(true);
+                          setSubHighlight(idx);
+                        }}
+                        onClick={() => item.onSelect()}
+                        className={`flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium transition ${
+                          isSubHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
+                        }`}
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        <Settings className="h-3 w-3 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    </React.Fragment>
+                  );
+                }
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitem"
+                    aria-label={subMenu === "connectors" ? `Toggle connector ${item.label}` : undefined}
+                    data-highlighted={isSubHighlighted ? "true" : "false"}
+                    onMouseEnter={() => {
+                      setSubMenuFocused(true);
+                      setSubHighlight(idx);
+                    }}
+                    onClick={() => item.onSelect()}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                      isSubHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <span className="min-w-0 truncate">{item.label}</span>
+                    <span
+                      className="shrink-0"
+                      style={{ color: item.enabled ? "var(--accent)" : "var(--text-muted)" }}
+                    >
+                      {item.statusText}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
@@ -1626,7 +1681,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       )}
 
       {/* Main Capsule Composer */}
-      <div className="relative" ref={composerRef} onKeyDownCapture={onComposerKeyDownCapture}>
+      <div
+        className="relative"
+        ref={composerRef}
+        data-testid="composer-capsule"
+        onKeyDownCapture={onComposerKeyDownCapture}
+      >
         {/* + Context Extension Popover Menu (Portal 渲染避免被主对话栏 overflow-hidden 裁切) */}
         {plusMenuPortal &&
           (typeof document !== "undefined"

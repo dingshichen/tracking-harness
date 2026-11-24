@@ -145,6 +145,9 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     if (!record) {
       return reply.status(404).send({ ok: false, error: `Routine not found: ${routineId}` });
     }
+    if (!record.enabled) {
+      return reply.status(403).send({ ok: false, error: "Routine is paused or disabled." });
+    }
     if (!record.webhookEnabled) {
       return reply.status(403).send({ ok: false, error: "Webhook trigger is disabled for this routine." });
     }
@@ -154,8 +157,15 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       }
     }
 
-    const triggered = await deps.scheduler.triggerRoutine(routineId, "webhook");
-    return { ok: true, ...triggered };
+    try {
+      const triggered = await deps.scheduler.triggerRoutine(routineId, "webhook");
+      return { ok: true, ...triggered };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const lower = msg.toLowerCase();
+      const statusCode = lower.includes("disabled") || lower.includes("paused") ? 403 : 400;
+      return reply.status(statusCode).send({ ok: false, error: msg });
+    }
   });
 
   // 将 JSON-RPC 请求代理到用户所属的持久化沙箱，并在每次调用附带最新托管运行时上下文
@@ -199,29 +209,27 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     const text = await upstream.text();
 
     if (body?.method === "routine.upsert" || body?.method === "routine.delete") {
-      void deps.scheduler
-        .syncWorkspaceRoutines(ctx.activeOrg.id, workspaceId, ctx.user.id)
-        .then(async () => {
-          const listRes = await fetch(`${endpoint.serverUrl}/rpc`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ jsonrpc: "2.0", id: "sync_db", method: "routine.list", params: {} })
-          });
-          if (listRes.ok) {
-            const parsed = (await listRes.json()) as { result?: RoutineDefinition[] };
-            if (Array.isArray(parsed.result)) {
-              await deps.runtimeDataService.syncWorkspaceRoutinesToDb(
-                ctx.activeOrg.id,
-                workspaceId,
-                ctx.user.id,
-                parsed.result
-              );
-            }
-          }
-        })
-        .catch((err) => {
-          console.error("[control-plane] Failed to sync workspace routines after RPC:", err);
+      try {
+        await deps.scheduler.syncWorkspaceRoutines(ctx.activeOrg.id, workspaceId, ctx.user.id);
+        const listRes = await fetch(`${endpoint.serverUrl}/rpc`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ jsonrpc: "2.0", id: "sync_db", method: "routine.list", params: {} })
         });
+        if (listRes.ok) {
+          const parsed = (await listRes.json()) as { result?: RoutineDefinition[] };
+          if (Array.isArray(parsed.result)) {
+            await deps.runtimeDataService.syncWorkspaceRoutinesToDb(
+              ctx.activeOrg.id,
+              workspaceId,
+              ctx.user.id,
+              parsed.result
+            );
+          }
+        }
+      } catch (err) {
+        console.error("[control-plane] Failed to sync workspace routines after RPC:", err);
+      }
     }
 
     const rewritten = rewriteVncUrls(text, req, workspaceId);
