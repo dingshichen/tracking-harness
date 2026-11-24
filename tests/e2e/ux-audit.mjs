@@ -2403,13 +2403,23 @@ async function main() {
 
     // 10. 刷新事件回放验证 + Control Plane 网关与 Routines 弹窗
     await runScenario(scenarios, "10-web-control-plane-routines", async () => {
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-      await page.locator('main').waitFor({ state: "visible", timeout: 10_000 });
-      await page.waitForTimeout(600);
-      if (!await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false)) {
-        await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
-      }
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await page.locator("main").waitFor({ state: "visible", timeout: 10_000 });
+        await page.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="context-ring-gauge"]')
+              ?.getAttribute("aria-label")
+              ?.startsWith("Context:"),
+          undefined,
+          { timeout: 15_000 }
+        );
+        await page.waitForTimeout(200);
+        if (!await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false)) {
+          await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        }
 
       // 打开 Routines 弹窗：校验 Webhook 默认关闭、关闭重开不沿用上次勾选，以及列表触发器标记与提示词摘要（Issue #47）
       const routinesBtn = page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")');
@@ -2525,6 +2535,9 @@ async function main() {
         throw new Error(`Control Plane /rpc 返回 JSON-RPC 错误: ${JSON.stringify(rpcJson.error)}`);
       }
       return { screenshot, controlPlaneHealth: cpHealth };
+      } finally {
+        await closeAnyModal(page).catch(() => {});
+      }
     });
 
     // 10b. Routines 非法 Cron 拦截（前端行内报错 + 协议 -32602 拒绝 + 网关存活）
@@ -3044,7 +3057,16 @@ async function main() {
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
         await page.locator("main").waitFor({ state: "visible", timeout: 10_000 });
-        await page.waitForTimeout(500);
+        await page.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="context-ring-gauge"]')
+              ?.getAttribute("aria-label")
+              ?.startsWith("Context:"),
+          undefined,
+          { timeout: 15_000 }
+        );
+        await page.waitForTimeout(200);
 
         if (!(await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
           await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
@@ -4937,6 +4959,155 @@ async function main() {
           })
         }).catch(() => {});
         await new Promise((resolve) => directServer.close(() => resolve()));
+      }
+    });
+
+    // 15d. 右侧栏 Environment Presets 命名保存、持久化回显、一键应用与删除闭环（Issue #70）
+    await runScenario(scenarios, "15d-right-inspector-environment-presets", async () => {
+      const rpcCallServer = async (id, method, params) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        return res.json();
+      };
+
+      const seededMcp = [
+        {
+          id: "preset-e2e-docs",
+          name: "Preset Docs",
+          description: "E2E Preset Connector",
+          transport: "stdio",
+          command: "npx",
+          args: [],
+          enabled: true
+        }
+      ];
+
+      try {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await rpcCallServer("seed-mcp-70", "settings.update", { mcpServers: seededMcp });
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+        await desktopPage.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="context-ring-gauge"]')
+              ?.getAttribute("aria-label")
+              ?.startsWith("Context:"),
+          undefined,
+          { timeout: 15_000 }
+        );
+        const resetLightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        if (await resetLightSwitch.isVisible().catch(() => false)) {
+          await resetLightSwitch.click();
+          await desktopPage.waitForTimeout(150);
+        }
+
+        const expandRight = desktopPage.getByRole("button", { name: "Expand right inspector", exact: true });
+        if (await expandRight.isVisible().catch(() => false)) {
+          await expandRight.click();
+        }
+        const rightSidebar = desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]');
+        await rightSidebar.waitFor({ state: "visible", timeout: 8_000 });
+
+        // 1) 点击 Save 弹出可编辑命名框，Esc 取消不落库
+        await rightSidebar.getByRole("button", { name: "Save", exact: true }).click();
+        const presetInput = rightSidebar.locator('input[aria-label="Preset name"]');
+        await presetInput.waitFor({ state: "visible", timeout: 5_000 });
+        const prefilledName = await presetInput.inputValue();
+        if (!prefilledName.trim()) {
+          throw new Error("Save 预设名称框未默认回填工作区目录名");
+        }
+        await presetInput.press("Escape");
+        if ((await presetInput.count()) !== 0) {
+          throw new Error("按 Esc 后预设命名输入框未关闭");
+        }
+
+        // 2) 保存第一个预设 "Frontend Review" (auto + Preset Docs enabled)
+        await rightSidebar.getByRole("button", { name: "Save", exact: true }).click();
+        await presetInput.fill("Frontend Review");
+        await presetInput.press("Enter");
+
+        const presetsList = rightSidebar.locator('[data-testid="environment-presets-list"]');
+        await presetsList.waitFor({ state: "visible", timeout: 8_000 });
+        const applyFrontendBtn = presetsList.getByRole("button", { name: "Apply preset Frontend Review", exact: true });
+        await applyFrontendBtn.waitFor({ state: "visible", timeout: 5_000 });
+
+        // 3) 切换权限模式为 plan 并关闭 Preset Docs，再保存第二个预设 "Strict Audit"
+        const permSelect = desktopPage.locator('select[aria-label="Execution Permission Mode"]');
+        await permSelect.selectOption("plan");
+        await rightSidebar.getByRole("button", { name: "Toggle connector Preset Docs", exact: true }).click();
+        await rightSidebar.getByText("Off", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+
+        await rightSidebar.getByRole("button", { name: "Save", exact: true }).click();
+        await rightSidebar.locator('input[aria-label="Preset name"]').fill("Strict Audit");
+        await rightSidebar.getByRole("button", { name: "Confirm save preset", exact: true }).click();
+        const applyStrictBtn = presetsList.getByRole("button", { name: "Apply preset Strict Audit", exact: true });
+        await applyStrictBtn.waitFor({ state: "visible", timeout: 5_000 });
+
+        // 4) 页面刷新校验 preset.list 持久化回显
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await rightSidebar.waitFor({ state: "visible", timeout: 10_000 });
+        await applyFrontendBtn.waitFor({ state: "visible", timeout: 8_000 });
+        await applyStrictBtn.waitFor({ state: "visible", timeout: 8_000 });
+
+        // 5) 点击应用 "Frontend Review"，校验恢复 permissionMode=auto 与 Preset Docs=Active
+        await applyFrontendBtn.click();
+        await desktopPage.waitForFunction(
+          () => {
+            const sel = document.querySelector('select[aria-label="Execution Permission Mode"]');
+            return sel && sel.value === "auto";
+          },
+          undefined,
+          { timeout: 8_000 }
+        );
+        await rightSidebar.locator('button[aria-label="Toggle connector Preset Docs"]').getByText("Active").waitFor({
+          state: "visible",
+          timeout: 8_000
+        });
+
+        const lightTelemetry = await collectDomTelemetry(desktopPage);
+        if (lightTelemetry.horizontalOverflowPx > 0 || lightTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`浅色 Environment Presets 遥测异常: ${JSON.stringify(lightTelemetry)}`);
+        }
+        const screenshot = await snap(desktopPage, "15d-env-presets-light.png");
+
+        // 6) 切换深色主题检查视觉材质与防溢出
+        await desktopPage.locator('button[title="Switch to dark theme"]').click();
+        await desktopPage.waitForTimeout(200);
+        const darkTelemetry = await collectDomTelemetry(desktopPage);
+        if (!darkTelemetry.darkTheme || darkTelemetry.horizontalOverflowPx > 0 || darkTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`深色 Environment Presets 遥测异常: ${JSON.stringify(darkTelemetry)}`);
+        }
+        const darkScreenshot = await snap(desktopPage, "15e-env-presets-dark.png");
+
+        // 7) 删除两个预设并刷新确认已彻底删除
+        await presetsList.getByRole("button", { name: "Delete preset Strict Audit", exact: true }).click();
+        await applyStrictBtn.waitFor({ state: "hidden", timeout: 8_000 });
+        await presetsList.getByRole("button", { name: "Delete preset Frontend Review", exact: true }).click();
+        await presetsList.waitFor({ state: "hidden", timeout: 8_000 });
+
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await rightSidebar.waitFor({ state: "visible", timeout: 10_000 });
+        if ((await presetsList.count()) !== 0) {
+          throw new Error("删除预设并刷新后 presets 列表仍存在残留条目");
+        }
+
+        return { screenshot, darkScreenshot, telemetry: lightTelemetry, darkTelemetry };
+      } finally {
+        const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        const presetListRes = await rpcCallServer("cleanup-preset-list", "preset.list", {}).catch(() => null);
+        if (Array.isArray(presetListRes?.result)) {
+          for (const p of presetListRes.result) {
+            await rpcCallServer(`cleanup-preset-${p.id}`, "preset.delete", { id: p.id }).catch(() => {});
+          }
+        }
+        await rpcCallServer("cleanup-mcp-70", "settings.update", { mcpServers: [] }).catch(() => {});
       }
     });
 

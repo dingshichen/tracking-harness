@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Check,
   ChevronRight,
   Folder,
   Globe,
@@ -7,9 +8,11 @@ import {
   PanelRightClose,
   Plus,
   Settings,
-  Terminal
+  Terminal,
+  Trash2,
+  X
 } from "lucide-react";
-import type { ContextAssetItem } from "@tracking-harness/protocol";
+import type { ContextAssetItem, EnvironmentPreset } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { resolveRightPaneVisibility, useHarnessStore } from "../store/useHarnessStore.js";
 import {
@@ -79,6 +82,33 @@ const CollapsibleAssetList: React.FC<CollapsibleAssetListProps> = ({
   </div>
 );
 
+function formatPresetRootTail(roots: readonly string[]): string {
+  const first = roots.find((r) => Boolean(r && r.trim()));
+  if (!first) return "Default";
+  const segs = first.replaceAll("\\", "/").split("/").filter(Boolean);
+  return segs.slice(-2).join(" · ") || first;
+}
+
+function isPresetMatchingCurrent(
+  preset: EnvironmentPreset,
+  activeRoot: string | undefined,
+  permissionMode: string | undefined,
+  enabledConnectorIds: ReadonlySet<string>
+): boolean {
+  const norm = (p: string) => p.replaceAll("\\", "/").replace(/\/+$/, "");
+  const presetRoot = preset.workspaceRoots.find((r) => Boolean(r && r.trim()));
+  if (presetRoot && norm(activeRoot ?? "") !== norm(presetRoot)) {
+    return false;
+  }
+  if ((permissionMode ?? "auto") !== preset.permissionMode) {
+    return false;
+  }
+  if (preset.connectorIds.length !== enabledConnectorIds.size) {
+    return false;
+  }
+  return preset.connectorIds.every((id) => enabledConnectorIds.has(id));
+}
+
 export const RightInspector: React.FC<{
   platformBridge: IPlatformBridge;
   compact?: boolean;
@@ -96,7 +126,13 @@ export const RightInspector: React.FC<{
     environment,
     contextSnapshot,
     settings,
+    sessions,
+    activeSessionId,
+    presets,
+    activePresetId,
     savePreset,
+    applyPreset,
+    deletePreset,
     toggleMcpServer,
     setModalOpen,
     openSettings,
@@ -108,7 +144,30 @@ export const RightInspector: React.FC<{
   const [mcpExpanded, setMcpExpanded] = useState(false);
   const [memoryExpanded, setMemoryExpanded] = useState(false);
   const [skillsExpanded, setSkillsExpanded] = useState(false);
+  const [presetsExpanded, setPresetsExpanded] = useState(true);
+  const [presetEditorOpen, setPresetEditorOpen] = useState(false);
+  const [presetNameDraft, setPresetNameDraft] = useState("");
+  const [presetSaving, setPresetSaving] = useState(false);
+  const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
+  const [presetError, setPresetError] = useState<string | null>(null);
   const [presetSavedNotice, setPresetSavedNotice] = useState(false);
+  const presetInputRef = useRef<HTMLInputElement | null>(null);
+  const savedNoticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedNoticeTimerRef.current !== null) {
+        window.clearTimeout(savedNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const enabledConnectorIds = useMemo(
+    () => new Set((settings?.mcpServers ?? []).filter((s) => s.enabled).map((s) => s.id)),
+    [settings?.mcpServers]
+  );
+  const activeSession = sessions.find((item) => item.id === activeSessionId);
+  const activePermissionMode = activeSession?.permissionMode ?? settings?.permissionMode ?? "auto";
 
   // 紧凑屏覆盖抽屉态支持 Esc 收起；模态弹窗打开或浮层已消费 Esc 时跳过
   useEffect(() => {
@@ -131,6 +190,66 @@ export const RightInspector: React.FC<{
     .filter(Boolean)
     .slice(-2)
     .join(" · ");
+
+  const openPresetEditor = () => {
+    setPresetError(null);
+    setPresetNameDraft(rootSegments || "Default Workspace");
+    setPresetEditorOpen(true);
+    window.requestAnimationFrame(() => {
+      presetInputRef.current?.focus();
+      presetInputRef.current?.select();
+    });
+  };
+
+  const handleConfirmSavePreset = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (presetSaving) return;
+    const targetName = presetNameDraft.trim() || rootSegments || "Default Workspace";
+    setPresetSaving(true);
+    setPresetError(null);
+    try {
+      await savePreset(targetName);
+      setPresetEditorOpen(false);
+      setPresetsExpanded(true);
+      setPresetSavedNotice(true);
+      if (savedNoticeTimerRef.current !== null) {
+        window.clearTimeout(savedNoticeTimerRef.current);
+      }
+      savedNoticeTimerRef.current = window.setTimeout(() => {
+        setPresetSavedNotice(false);
+      }, 1800);
+    } catch (error) {
+      setPresetError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPresetSaving(false);
+    }
+  };
+
+  const handleApplyPreset = async (presetId: string) => {
+    if (busyPresetId !== null) return;
+    setBusyPresetId(presetId);
+    setPresetError(null);
+    try {
+      await applyPreset(presetId);
+    } catch (error) {
+      setPresetError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusyPresetId(null);
+    }
+  };
+
+  const handleDeletePreset = async (presetId: string) => {
+    if (busyPresetId !== null) return;
+    setBusyPresetId(presetId);
+    setPresetError(null);
+    try {
+      await deletePreset(presetId);
+    } catch (error) {
+      setPresetError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusyPresetId(null);
+    }
+  };
 
   const categories = contextSnapshot?.categories ?? [];
   const metrics = deriveContextMetrics(contextSnapshot);
@@ -171,10 +290,7 @@ export const RightInspector: React.FC<{
           {
             id: "ri-save-preset",
             label: "保存当前环境预设",
-            onSelect: () => {
-              void savePreset(rootSegments || "Default Workspace");
-              showToast("已保存环境预设");
-            }
+            onSelect: openPresetEditor
           },
           {
             id: "ri-refresh-tree",
@@ -293,25 +409,30 @@ export const RightInspector: React.FC<{
 
       <div className="slim-scroll flex-1 space-y-5 overflow-y-auto px-4 py-3 text-xs">
         {/* 2. Environment Section */}
-        <section>
+        <section aria-label="Environment">
           <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
             Environment
           </h3>
-          <div className="flex items-center justify-between">
-            <span className="font-medium" style={{ color: "var(--text-primary)" }}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
               {environment?.hostLabel ?? "This computer"}
             </span>
             <button
               type="button"
+              aria-label={presetEditorOpen ? "Cancel" : "Save"}
+              title={presetEditorOpen ? "Cancel preset naming" : "Save current environment as preset"}
               onClick={() => {
-                void savePreset(rootSegments || "Default Workspace");
-                setPresetSavedNotice(true);
-                setTimeout(() => setPresetSavedNotice(false), 1800);
+                if (presetEditorOpen) {
+                  setPresetEditorOpen(false);
+                  setPresetError(null);
+                } else {
+                  openPresetEditor();
+                }
               }}
-              className="underline decoration-dotted underline-offset-2 transition hover:opacity-80"
-              style={{ color: "var(--text-secondary)" }}
+              className="shrink-0 underline decoration-dotted underline-offset-2 transition hover:opacity-80"
+              style={{ color: presetSavedNotice ? "var(--accent)" : "var(--text-secondary)" }}
             >
-              {presetSavedNotice ? "Saved" : "Save"}
+              {presetEditorOpen ? "Cancel" : presetSavedNotice ? "Saved" : "Save"}
             </button>
           </div>
           <div className="mt-1.5 truncate" style={{ color: "var(--text-secondary)" }} title={environment?.activeRoot}>
@@ -324,6 +445,190 @@ export const RightInspector: React.FC<{
                 <span style={{ color: "var(--accent)" }}>
                   ({environment.gitDirtyCount} changed)
                 </span>
+              )}
+            </div>
+          )}
+
+          {presetEditorOpen && (
+            <form
+              data-testid="env-preset-save-form"
+              onSubmit={(e) => void handleConfirmSavePreset(e)}
+              className="mt-2 flex items-center gap-1 rounded-lg p-1.5"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px solid var(--border-strong)"
+              }}
+            >
+              <input
+                ref={presetInputRef}
+                type="text"
+                aria-label="Preset name"
+                placeholder="Preset name"
+                value={presetNameDraft}
+                disabled={presetSaving}
+                onChange={(e) => setPresetNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setPresetEditorOpen(false);
+                    setPresetError(null);
+                  }
+                }}
+                className="min-w-0 flex-1 rounded bg-transparent px-1.5 py-0.5 text-[11px] outline-none"
+                style={{ color: "var(--text-primary)" }}
+              />
+              <button
+                type="submit"
+                aria-label="Confirm save preset"
+                title="Confirm save preset"
+                disabled={presetSaving}
+                className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-white transition disabled:opacity-50"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                <Check className="h-3 w-3" />
+                <span>{presetSaving ? "..." : "Confirm"}</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Cancel preset naming"
+                title="Cancel (Esc)"
+                disabled={presetSaving}
+                onClick={() => {
+                  setPresetEditorOpen(false);
+                  setPresetError(null);
+                }}
+                className="shrink-0 rounded p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                style={{ color: "var(--text-muted)" }}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </form>
+          )}
+
+          {presetError && (
+            <div
+              role="alert"
+              data-testid="env-preset-error"
+              className="mt-1.5 rounded-lg px-2 py-1 text-[11px]"
+              style={{
+                backgroundColor: "var(--diff-del-bg)",
+                color: "var(--diff-del-fg)"
+              }}
+            >
+              {presetError}
+            </div>
+          )}
+
+          {presets.length > 0 && (
+            <div className="mt-2.5 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+              <button
+                type="button"
+                aria-expanded={presetsExpanded}
+                aria-controls="environment-presets-list"
+                onClick={() => setPresetsExpanded((v) => !v)}
+                className="flex w-full items-center justify-between rounded px-1 py-1 hover:bg-[var(--bg-hover)]"
+              >
+                <span className="flex items-center gap-1" style={{ color: "var(--text-secondary)" }}>
+                  <ChevronRight
+                    className={`h-3 w-3 transition-transform ${presetsExpanded ? "rotate-90" : ""}`}
+                  />
+                  <span>Presets</span>
+                </span>
+                <span
+                  className="font-code rounded px-1.5 py-0.5 text-[10px]"
+                  style={{ backgroundColor: "var(--bg-hover)", color: "var(--text-primary)" }}
+                >
+                  {presets.length}
+                </span>
+              </button>
+              {presetsExpanded && (
+                <div
+                  id="environment-presets-list"
+                  data-testid="environment-presets-list"
+                  className="slim-scroll mt-1 max-h-40 space-y-1 overflow-y-auto pr-0.5"
+                >
+                  {presets.map((preset) => {
+                    const isActive =
+                      activePresetId === preset.id ||
+                      (!activePresetId &&
+                        isPresetMatchingCurrent(
+                          preset,
+                          environment?.activeRoot,
+                          activePermissionMode,
+                          enabledConnectorIds
+                        ));
+                    const isBusy = busyPresetId === preset.id;
+                    const rootTail = formatPresetRootTail(preset.workspaceRoots);
+                    const titleText = `${preset.name} · ${preset.permissionMode} · ${preset.connectorIds.length} MCP · ${preset.workspaceRoots[0] || "Default"}`;
+                    return (
+                      <div
+                        key={preset.id}
+                        data-testid={`env-preset-item-${preset.id}`}
+                        data-preset-active={isActive ? "true" : "false"}
+                        className="flex items-center gap-1 rounded-lg px-1.5 py-1 transition"
+                        style={{
+                          backgroundColor: isActive ? "var(--bg-active)" : "var(--bg-elevated)",
+                          border: isActive
+                            ? "1px solid var(--border-strong)"
+                            : "1px solid var(--border-subtle)"
+                        }}
+                      >
+                        <button
+                          type="button"
+                          aria-label={`Apply preset ${preset.name}`}
+                          aria-pressed={isActive}
+                          title={titleText}
+                          disabled={busyPresetId !== null}
+                          onClick={() => void handleApplyPreset(preset.id)}
+                          className="min-w-0 flex-1 rounded px-1 py-0.5 text-left transition hover:bg-[var(--bg-hover)] disabled:opacity-60"
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
+                              {preset.name}
+                            </span>
+                            {isBusy ? (
+                              <span className="shrink-0 text-[10px]" style={{ color: "var(--text-muted)" }}>
+                                Applying...
+                              </span>
+                            ) : isActive ? (
+                              <span
+                                className="shrink-0 rounded px-1 py-0.5 text-[10px] font-medium"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  color: "var(--accent)"
+                                }}
+                              >
+                                Active
+                              </span>
+                            ) : null}
+                          </div>
+                          <div
+                            className="mt-0.5 flex items-center gap-1.5 truncate text-[10px]"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            <span className="font-code shrink-0">{preset.permissionMode}</span>
+                            <span>·</span>
+                            <span className="font-code shrink-0">{preset.connectorIds.length} MCP</span>
+                            <span>·</span>
+                            <span className="truncate">{rootTail}</span>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete preset ${preset.name}`}
+                          title={`Delete preset ${preset.name}`}
+                          disabled={busyPresetId !== null}
+                          onClick={() => void handleDeletePreset(preset.id)}
+                          className="shrink-0 rounded p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}

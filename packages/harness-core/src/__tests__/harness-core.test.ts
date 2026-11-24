@@ -261,8 +261,19 @@ function createInMemoryDriver(): IHarnessDriver & { files: Map<string, string> }
     },
     listPresets: async () => presets,
     savePreset: async (p) => {
-      presets.push(p);
+      const idx = presets.findIndex((item) => item.id === p.id);
+      if (idx >= 0) {
+        presets[idx] = p;
+      } else {
+        presets.push(p);
+      }
       return p;
+    },
+    deletePreset: async (id) => {
+      const idx = presets.findIndex((item) => item.id === id);
+      if (idx < 0) return false;
+      presets.splice(idx, 1);
+      return true;
     }
   };
 

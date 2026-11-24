@@ -363,6 +363,8 @@ export interface ISettingsRepository {
   listPresets(): Promise<EnvironmentPreset[]>;
   /** 保存环境预设模板 */
   savePreset(preset: EnvironmentPreset): Promise<EnvironmentPreset>;
+  /** 删除指定环境预设模板 */
+  deletePreset(id: string): Promise<boolean>;
 }
 
 /**

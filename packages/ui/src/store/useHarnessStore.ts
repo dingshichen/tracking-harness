@@ -236,6 +236,7 @@ export interface HarnessUiState {
   skills: SkillSummary[];
   memories: MemoryFileSummary[];
   presets: EnvironmentPreset[];
+  activePresetId: string | null;
   routines: RoutineDefinition[];
   workspaceTree: WorkspaceTreeNode[];
   pendingInterrupt: PendingInterruptState | null;
@@ -320,7 +321,9 @@ export interface HarnessUiState {
   togglePlugin: (id: string, enabled: boolean) => Promise<void>;
   upsertMcpServer: (server: McpServerConfig) => Promise<void>;
   deleteMcpServer: (serverId: string) => Promise<void>;
-  savePreset: (name: string) => Promise<void>;
+  savePreset: (name: string) => Promise<EnvironmentPreset | null>;
+  applyPreset: (presetId: string) => Promise<void>;
+  deletePreset: (presetId: string) => Promise<void>;
   upsertRoutine: (routine: RoutineDefinition) => Promise<void>;
   deleteRoutine: (id: string) => Promise<void>;
   triggerRoutine: (id: string) => Promise<void>;
@@ -411,7 +414,8 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   inlineComments: [] as PendingInlineComment[],
   lastSeenSeq: 0,
   activeArtifactId: null as string | null,
-  activeDiffId: null as string | null
+  activeDiffId: null as string | null,
+  activePresetId: null as string | null
 };
 
 /**
@@ -970,6 +974,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   skills: [],
   memories: [],
   presets: [],
+  activePresetId: null,
   routines: [],
   workspaceTree: [],
   pendingInterrupt: null,
@@ -1335,7 +1340,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
     set(
       switchedServer
-        ? { client, connectionError: null, sessionDrafts: {}, ...EMPTY_ACTIVE_SESSION_STATE }
+        ? {
+            client,
+            connectionError: null,
+            sessionDrafts: {},
+            ...EMPTY_ACTIVE_SESSION_STATE
+          }
         : { client, connectionError: null }
     );
 
@@ -1454,6 +1464,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (!activeSessionId) {
       if (settings) {
         await get().updateSettings({ permissionMode: mode });
+        set({ activePresetId: null });
       }
       return;
     }
@@ -1462,6 +1473,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       permissionMode: mode
     });
     set((s) => ({
+      activePresetId: null,
       sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item))
     }));
   },
@@ -1652,6 +1664,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         lastSeenSeq: built.lastSeq,
         activeArtifactId: nextActiveArtifactId,
         activeDiffId: nextActiveDiffId,
+        activePresetId: isSameSession ? s.activePresetId : null,
         openPanels: nextActiveArtifactId ? stripRightSplitPanels(s.openPanels) : s.openPanels,
         sideChatMessages: [],
         sideChatLoading: false,
@@ -2259,7 +2272,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       client.call("skills.list"),
       client.call("memories.list")
     ]);
-    set({ environment: env, workspaceTree: tree, skills, memories });
+    set({ environment: env, workspaceTree: tree, skills, memories, activePresetId: null });
     await refreshBaselineContext(get, set);
   },
 
@@ -2267,7 +2280,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { client } = get();
     await client.call("mcp.toggle", { id, enabled });
     const settings = await client.call("settings.get");
-    set({ settings });
+    set({ settings, activePresetId: null });
     await refreshBaselineContext(get, set);
   },
 
@@ -2299,18 +2312,103 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   savePreset: async (name: string) => {
-    const { client, environment, settings } = get();
-    if (!environment) return;
+    const { client, environment, settings, sessions, activeSessionId, presets } = get();
+    if (!environment) {
+      throw new Error("Environment information is not ready.");
+    }
+    const trimmedName = name.trim() || "Default Workspace";
+    const activeSession = sessions.find((item) => item.id === activeSessionId);
+    const permissionMode = activeSession?.permissionMode ?? settings?.permissionMode ?? "auto";
+    const existing = presets.find((p) => p.name.trim() === trimmedName);
+    const workspaceRoots =
+      environment.workspaceRoots.length > 0
+        ? environment.workspaceRoots
+        : environment.activeRoot
+          ? [environment.activeRoot]
+          : [];
     const preset: EnvironmentPreset = {
-      id: `preset_${Date.now()}`,
-      name,
-      workspaceRoots: environment.workspaceRoots,
+      id: existing?.id ?? `preset_${Date.now()}`,
+      name: trimmedName,
+      workspaceRoots,
       connectorIds: (settings?.mcpServers ?? []).filter((s) => s.enabled).map((s) => s.id),
-      permissionMode: settings?.permissionMode ?? "auto",
+      permissionMode,
       createdAt: new Date().toISOString()
     };
     const saved = await client.call("preset.save", preset);
-    set((s) => ({ presets: [saved, ...s.presets] }));
+    set((s) => ({
+      presets: [saved, ...s.presets.filter((p) => p.id !== saved.id)],
+      activePresetId: saved.id
+    }));
+    get().showToast(`已保存环境预设「${saved.name}」`);
+    return saved;
+  },
+
+  applyPreset: async (presetId: string) => {
+    const { client, presets } = get();
+    const preset = presets.find((p) => p.id === presetId);
+    if (!preset) {
+      throw new Error("Environment preset not found.");
+    }
+
+    try {
+      const targetRoot = preset.workspaceRoots.find((r) => Boolean(r && r.trim()));
+      const currentRoot = get().environment?.activeRoot ?? "";
+      if (
+        targetRoot &&
+        currentRoot.replaceAll("\\", "/") !== targetRoot.replaceAll("\\", "/")
+      ) {
+        await get().mountFolder(targetRoot);
+      }
+
+      const activeSession = get().sessions.find((item) => item.id === get().activeSessionId);
+      const currentMode = activeSession?.permissionMode ?? get().settings?.permissionMode ?? "auto";
+      if (currentMode !== preset.permissionMode) {
+        await get().setPermissionMode(preset.permissionMode);
+      }
+
+      const currentSettings = get().settings;
+      if (currentSettings) {
+        const desiredIds = new Set(preset.connectorIds);
+        const changedServers = (currentSettings.mcpServers ?? []).filter(
+          (srv) => srv.enabled !== desiredIds.has(srv.id)
+        );
+        if (changedServers.length > 0) {
+          for (const srv of changedServers) {
+            await client.call("mcp.toggle", {
+              id: srv.id,
+              enabled: desiredIds.has(srv.id)
+            });
+          }
+          const refreshedSettings = await client.call("settings.get");
+          set({ settings: refreshedSettings });
+          await refreshBaselineContext(get, set);
+        }
+      }
+
+      set({ activePresetId: preset.id });
+      get().showToast(`已应用环境预设「${preset.name}」`);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      get().showToast(`应用环境预设失败：${msg}`);
+      throw error;
+    }
+  },
+
+  deletePreset: async (presetId: string) => {
+    const { client, presets } = get();
+    const target = presets.find((p) => p.id === presetId);
+    try {
+      await client.call("preset.delete", { id: presetId });
+      set((s) => ({
+        presets: s.presets.filter((p) => p.id !== presetId),
+        activePresetId: s.activePresetId === presetId ? null : s.activePresetId
+      }));
+      get().showToast(target ? `已删除环境预设「${target.name}」` : "已删除环境预设");
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      get().showToast(`删除环境预设失败：${msg}`);
+      throw error;
+    }
   },
 
   upsertRoutine: async (routine: RoutineDefinition) => {
