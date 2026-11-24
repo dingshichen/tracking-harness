@@ -13,6 +13,7 @@ export interface StoredRoutineRecord {
   orgId: string;
   workspaceId: string;
   ownerUserId: string;
+  enabled: boolean;
   webhookEnabled: boolean;
   webhookSecretHash: string | null;
 }
@@ -143,10 +144,11 @@ export class RoutineScheduler {
         org_id: string;
         workspace_id: string;
         owner_user_id: string;
+        enabled: boolean;
         webhook_enabled: boolean;
         webhook_secret_hash: string | null;
       }>(
-        "SELECT id, org_id, workspace_id, owner_user_id, webhook_enabled, webhook_secret_hash FROM cc_routines WHERE id = $1",
+        "SELECT id, org_id, workspace_id, owner_user_id, enabled, webhook_enabled, webhook_secret_hash FROM cc_routines WHERE id = $1",
         [routineId]
       );
       const row = res.rows[0];
@@ -161,6 +163,7 @@ export class RoutineScheduler {
           orgId: row.org_id,
           workspaceId: row.workspace_id,
           ownerUserId: row.owner_user_id,
+          enabled: Boolean(row.enabled),
           webhookEnabled: Boolean(row.webhook_enabled),
           webhookSecretHash: row.webhook_secret_hash
         };
@@ -175,6 +178,7 @@ export class RoutineScheduler {
       orgId: meta?.orgId ?? "",
       workspaceId: mem.workspaceId,
       ownerUserId: meta?.ownerUserId ?? "default",
+      enabled: mem.enabled,
       webhookEnabled: mem.webhookEnabled,
       webhookSecretHash: mem.webhookSecret
         ? sha256Hex(mem.webhookSecret)
@@ -263,6 +267,19 @@ export class RoutineScheduler {
   ): Promise<{ sessionId: string; runId: string }> {
     const known = this.routinesById.get(routineId);
     const dbRec = await this.findRoutineRecord(routineId);
+    const isEnabled = dbRec ? dbRec.enabled : known?.enabled;
+    const isWebhookEnabled = dbRec ? dbRec.webhookEnabled : known?.webhookEnabled;
+    if (trigger === "cron" && isEnabled === false) {
+      throw new Error(`Routine is paused or disabled: ${routineId}`);
+    }
+    if (trigger === "webhook") {
+      if (isEnabled === false) {
+        throw new Error(`Routine is paused or disabled: ${routineId}`);
+      }
+      if (isWebhookEnabled === false) {
+        throw new Error(`Webhook trigger is disabled for routine: ${routineId}`);
+      }
+    }
     const workspaceId = dbRec?.workspaceId ?? known?.workspaceId ?? "default";
     const ownerUserId = userIdOverride ?? dbRec?.ownerUserId ?? "default";
     const orgId = dbRec?.orgId ?? this.metaById.get(routineId)?.orgId ?? "";

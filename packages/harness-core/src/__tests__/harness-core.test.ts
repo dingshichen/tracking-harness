@@ -1104,4 +1104,48 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     const runningDetail = await engine.getSessionDetail(runningSess.id);
     expect(runningDetail.events.filter((e) => e.event.type === "message.user")).toHaveLength(1);
   });
+
+  it("enforces enabled and webhookEnabled flags in triggerRoutine without creating sessions (#77)", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    const pausedRoutine: RoutineDefinition = {
+      id: "rtn-paused",
+      name: "Paused Routine",
+      prompt: "Should not run on webhook or cron",
+      scheduleCron: "0 9 * * *",
+      webhookEnabled: true,
+      enabled: false,
+      workspaceId: "default",
+      lastStatus: "idle"
+    };
+    const webhookDisabledRoutine: RoutineDefinition = {
+      id: "rtn-no-hook",
+      name: "Cron Only Routine",
+      prompt: "Should not run on webhook",
+      scheduleCron: "0 9 * * *",
+      webhookEnabled: false,
+      enabled: true,
+      workspaceId: "default",
+      lastStatus: "idle"
+    };
+
+    await expect(engine.triggerRoutine(pausedRoutine, "webhook")).rejects.toThrow(/paused|disabled/i);
+    await expect(engine.triggerRoutine(pausedRoutine, "cron")).rejects.toThrow(/paused|disabled/i);
+    await expect(engine.triggerRoutine(webhookDisabledRoutine, "webhook")).rejects.toThrow(
+      /webhook trigger is disabled/i
+    );
+
+    const sessionsAfterRejected = await driver.persistence.sessions.list();
+    expect(sessionsAfterRejected).toHaveLength(0);
+
+    // 显式手动触发与开启开关的 Webhook 触发应正常放行
+    const validRes = await engine.triggerRoutine(
+      { ...pausedRoutine, enabled: true, webhookEnabled: true },
+      "webhook"
+    );
+    expect(validRes.sessionId).toMatch(/^sess_/);
+    await waitForStatus(engine, validRes.sessionId, "idle");
+  });
 });
