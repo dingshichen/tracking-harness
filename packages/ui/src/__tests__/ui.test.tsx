@@ -8616,3 +8616,189 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
     expect(screen.queryByText("Should be discarded")).toBeNull();
   });
 });
+
+describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑抽屉 (#69)", () => {
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      sideChatOpen: false,
+      artifacts: [],
+      activeArtifactId: null,
+      contextSnapshot: null
+    });
+  });
+
+  it("Side Chat 打开时单击右侧检查器三处入口均立即切换显示检查器，且 ContextRingGauge 文案与实际可见态一致 (#69)", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: false,
+      sideChatOpen: true,
+      sessions: [],
+      settings: null,
+      contextSnapshot: {
+        usedTokens: 405,
+        totalTokens: 1_000_000,
+        usedPercent: 0.04,
+        reservedTokens: 150_000,
+        reservedPercent: 15,
+        allocatedTokens: 150_405,
+        allocatedPercent: 15,
+        freeTokens: 849_595,
+        freePercent: 85,
+        categories: [
+          { key: "messages", label: "Messages", tokens: 405, percent: 0.04, color: "#C96442" },
+          { key: "autocompact_buffer", label: "Autocompact buffer", tokens: 150_000, percent: 15, color: "#A89F91" },
+          { key: "free_space", label: "Free space", tokens: 849_595, percent: 85, color: "#E4E1D8" }
+        ],
+        mcpToolsList: [],
+        memoryFilesList: [],
+        skillsList: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 情形 A：sideChatOpen=true 且 rightInspectorOpen=false
+    expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+    expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+    const ring = screen.getByTestId("context-ring-gauge");
+    expect(ring.getAttribute("aria-label")).toContain("Click to open Context Inspector");
+    expect(ring.textContent).toContain("Click to open Context Inspector");
+
+    // 1. 点击顶栏 Expand right inspector 应单次点击关闭 Side Chat 并立即展示 RightInspector
+    fireEvent.click(screen.getByRole("button", { name: "Expand right inspector" }));
+    expect(screen.queryByLabelText("Side Chat Drawer")).toBeNull();
+    expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+    expect(useHarnessStore.getState().sideChatOpen).toBe(false);
+    expect(useHarnessStore.getState().rightInspectorOpen).toBe(true);
+    expect(ring.getAttribute("aria-label")).toContain("Click to collapse Context Inspector");
+    expect(ring.textContent).toContain("Click to collapse Context Inspector");
+
+    // 情形 B：从检查器展开态打开 Side Chat（sideChatOpen=true 且 rightInspectorOpen=true）
+    fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+    expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+    expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+    expect(ring.getAttribute("aria-label")).toContain("Click to open Context Inspector");
+    expect(ring.textContent).toContain("Click to open Context Inspector");
+    expect(screen.getByRole("button", { name: "Expand right inspector" })).toBeTruthy();
+
+    // 2. 点击底部 ContextRingGauge 应单次点击关闭 Side Chat 并立即展示 RightInspector
+    fireEvent.click(ring);
+    expect(screen.queryByLabelText("Side Chat Drawer")).toBeNull();
+    expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+    expect(ring.getAttribute("aria-label")).toContain("Click to collapse Context Inspector");
+
+    // 3. 再次打开 Side Chat 后点击左侧栏 Toggle inspector panel，同样一次生效
+    fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+    expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+    fireEvent.click(screen.getByTitle("Toggle inspector panel"));
+    expect(screen.queryByLabelText("Side Chat Drawer")).toBeNull();
+    expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+  });
+
+  it("1024px 紧凑屏展开 RightInspector 使用固定覆盖抽屉并支持遮罩与 Esc 关闭且保留分屏与窗口控件 (#69)", async () => {
+    let resizeLayout: (() => void) | undefined;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const originalWidth = window.innerWidth;
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) {
+        resizeLayout = callback;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        sessions: [],
+        settings: null,
+        artifacts: [
+          {
+            artifactId: "art-69",
+            title: "Compact Drawer Check",
+            kind: "markdown",
+            version: 1,
+            content: "# Ready",
+            createdAt: new Date().toISOString()
+          }
+        ],
+        activeArtifactId: "art-69"
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      // 切换到 1024px 紧凑屏，默认自动折叠两侧边栏
+      act(() => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+        resizeLayout?.();
+      });
+      await waitFor(() => {
+        expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
+        expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+      });
+
+      // 打开 Side Chat，再直接点击 Expand right inspector -> 立即切换为 RightInspector 固定覆盖抽屉
+      fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+      expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Expand right inspector" }));
+      expect(screen.queryByLabelText("Side Chat Drawer")).toBeNull();
+
+      const inspector = screen.getByLabelText("Right Inspector Sidebar");
+      const drawerWrapper = inspector.parentElement as HTMLElement;
+      expect(drawerWrapper.className).toContain("fixed");
+      expect(drawerWrapper.className).toContain("inset-y-0");
+      expect(drawerWrapper.className).toContain("right-0");
+      expect(drawerWrapper.className).toContain("z-50");
+
+      const backdrop = screen.getByRole("button", { name: "Close compact inspector" });
+      expect(backdrop.className).toContain("fixed");
+      expect(backdrop.className).toContain("inset-0");
+      expect(backdrop.className).toContain("z-40");
+
+      // 主对话列与 Artifacts 分屏保留，桌面窗口控件唯一留在 RightInspector 顶栏
+      expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy();
+      expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[420px]");
+      const controlsInInspector = screen.getAllByTestId("desktop-window-controls");
+      expect(controlsInInspector).toHaveLength(1);
+      expect(inspector.contains(controlsInInspector[0]!)).toBe(true);
+
+      // 若模态弹窗打开时按 Esc 优先关闭弹窗而非收起检查器
+      act(() => useHarnessStore.getState().setModalOpen("settings", true));
+      expect(screen.getByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeTruthy();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeNull();
+      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+
+      // 无弹窗时按 Esc 应关闭紧凑检查器抽屉并把窗口控件归还主顶栏
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+      const mainHeader = document.querySelector("main > header") as HTMLElement;
+      const controlsInHeader = screen.getAllByTestId("desktop-window-controls");
+      expect(controlsInHeader).toHaveLength(1);
+      expect(mainHeader.contains(controlsInHeader[0]!)).toBe(true);
+
+      // 再次展开并通过点击遮罩关闭
+      fireEvent.click(screen.getByRole("button", { name: "Expand right inspector" }));
+      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Close compact inspector" }));
+      expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
+  });
+});

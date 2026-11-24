@@ -41,6 +41,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     toggleLeftSidebar,
     rightInspectorOpen,
     toggleRightInspector,
+    setRightInspectorOpen,
     viewDensity,
     cycleViewDensity,
     openPanels,
@@ -198,14 +199,15 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     };
   }, [authStatus, requiresCcAuth]);
   const compactWorkspace = viewportWidth <= 1200;
+  const rightInspectorVisible = rightInspectorOpen && !sideChatOpen;
   const previousCompactWorkspace = useRef(compactWorkspace);
 
   useEffect(() => {
     if (previousCompactWorkspace.current === compactWorkspace) return;
     previousCompactWorkspace.current = compactWorkspace;
     if (compactWorkspace && leftSidebarOpen) toggleLeftSidebar();
-    if (compactWorkspace && rightInspectorOpen) toggleRightInspector();
-  }, [compactWorkspace, leftSidebarOpen, rightInspectorOpen, toggleLeftSidebar, toggleRightInspector]);
+    if (compactWorkspace && rightInspectorOpen) setRightInspectorOpen(false);
+  }, [compactWorkspace, leftSidebarOpen, rightInspectorOpen, toggleLeftSidebar, setRightInspectorOpen]);
 
   if (requiresCcAuth && authStatus !== "authenticated") {
     return <LoginView platformBridge={platformBridge} />;
@@ -302,7 +304,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <span>Side Chat</span>
             </button>
 
-            {!rightInspectorOpen && (
+            {!rightInspectorVisible && (
               <button
                 type="button"
                 title="Expand right inspector"
@@ -355,6 +357,20 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
       {sideChatOpen ? (
         <SideChatDrawer platformBridge={platformBridge} compact={compactWorkspace} />
+      ) : compactWorkspace ? (
+        rightInspectorOpen && (
+          <>
+            <button
+              type="button"
+              aria-label="Close compact inspector"
+              className="fixed inset-0 z-40 cursor-default"
+              onClick={() => setRightInspectorOpen(false)}
+            />
+            <div className="fixed inset-y-0 right-0 z-50 shadow-2xl">
+              <RightInspector platformBridge={platformBridge} compact />
+            </div>
+          </>
+        )
       ) : (
         <RightInspector platformBridge={platformBridge} />
       )}
