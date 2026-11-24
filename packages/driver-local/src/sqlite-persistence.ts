@@ -367,6 +367,10 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           )
           .run(preset.id, JSON.stringify(preset));
         return preset;
+      },
+      deletePreset: async (id) => {
+        const info = this.db.prepare("DELETE FROM presets WHERE id = ?").run(id);
+        return info.changes > 0;
       }
     };
   }

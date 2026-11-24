@@ -4,9 +4,11 @@ import { act, cleanup, render, screen, fireEvent, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ArtifactRecord,
+  EnvironmentPreset,
   FileDiffRecord,
   HarnessEventEnvelope,
   HarnessSettings,
+  PermissionMode,
   RoutineDefinition,
   SessionGroup,
   SessionSummary
@@ -9007,6 +9009,273 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
       globalThis.ResizeObserver = originalResizeObserver;
       Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
     }
+  });
+});
+
+describe("packages/ui RightInspector Environment presets (#70)", () => {
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      presets: [],
+      activePresetId: null,
+      environment: null,
+      settings: null,
+      sessions: [],
+      activeSessionId: null
+    });
+  });
+
+  it("supports naming, saving, listing, applying, deleting, and error feedback for Environment presets (#70)", async () => {
+    let serverPresets: EnvironmentPreset[] = [];
+    let currentRoot = "/repo/alpha";
+    let failNextMount = false;
+    let serverSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [
+        {
+          id: "context7",
+          name: "Context7",
+          description: "Docs lookup",
+          transport: "stdio",
+          command: "npx",
+          args: [],
+          enabled: true,
+          toolCount: 0
+        },
+        {
+          id: "github",
+          name: "GitHub",
+          description: "Issues & PRs",
+          transport: "stdio",
+          command: "npx",
+          args: [],
+          enabled: false,
+          toolCount: 0
+        }
+      ],
+      plugins: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+    const baseSession: SessionSummary = {
+      id: "sess-preset-1",
+      title: "Preset Session",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: currentRoot,
+      lastSeq: 0,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    let currentSession: SessionSummary = { ...baseSession };
+
+    const makeFakeClient = () => ({
+      call: vi.fn(async (method: string, params?: unknown) => {
+        if (method === "session.list") return [currentSession];
+        if (method === "sessionGroup.list") return [];
+        if (method === "settings.get") return serverSettings;
+        if (method === "skills.list") return [];
+        if (method === "memories.list") return [];
+        if (method === "preset.list") return serverPresets;
+        if (method === "routine.list") return [];
+        if (method === "workspace.tree") return [];
+        if (method === "workspace.env") {
+          return {
+            hostLabel: "This computer",
+            mode: "local",
+            platform: "win32",
+            workspaceRoots: [currentRoot],
+            activeRoot: currentRoot,
+            gitBranch: "main",
+            gitDirtyCount: 0,
+            vncAvailable: false
+          };
+        }
+        if (method === "session.get") {
+          return {
+            session: currentSession,
+            events: [],
+            todos: [],
+            diffs: [],
+            artifacts: [],
+            environment: {
+              hostLabel: "This computer",
+              mode: "local",
+              platform: "win32",
+              workspaceRoots: [currentRoot],
+              activeRoot: currentRoot,
+              gitBranch: "main",
+              gitDirtyCount: 0,
+              vncAvailable: false
+            },
+            context: { usedTokens: 0, totalTokens: 1_000_000, usedPercent: 0, categories: [] }
+          };
+        }
+        if (method === "preset.save") {
+          const p = params as EnvironmentPreset;
+          serverPresets = [p, ...serverPresets.filter((item) => item.id !== p.id)];
+          return p;
+        }
+        if (method === "preset.delete") {
+          const { id } = params as { id: string };
+          serverPresets = serverPresets.filter((item) => item.id !== id);
+          return { deleted: true };
+        }
+        if (method === "workspace.mount") {
+          const { rootPath } = params as { sessionId: string; rootPath: string };
+          if (failNextMount) {
+            failNextMount = false;
+            throw new Error(`Directory not found: ${rootPath}`);
+          }
+          currentRoot = rootPath;
+          currentSession = { ...currentSession, workspaceRoot: rootPath };
+          return {
+            hostLabel: "This computer",
+            mode: "local",
+            platform: "win32",
+            workspaceRoots: [currentRoot],
+            activeRoot: currentRoot,
+            gitBranch: "main",
+            gitDirtyCount: 0,
+            vncAvailable: false
+          };
+        }
+        if (method === "session.updateMode") {
+          const { permissionMode } = params as { sessionId: string; permissionMode?: PermissionMode };
+          if (permissionMode) {
+            currentSession = { ...currentSession, permissionMode };
+          }
+          return currentSession;
+        }
+        if (method === "mcp.toggle") {
+          const { id, enabled } = params as { id: string; enabled: boolean };
+          serverSettings = {
+            ...serverSettings,
+            mcpServers: serverSettings.mcpServers.map((s) => (s.id === id ? { ...s, enabled } : s))
+          };
+          return serverSettings.mcpServers.find((s) => s.id === id);
+        }
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+    });
+
+    const fakeClient = makeFakeClient();
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [currentSession],
+      activeSessionId: currentSession.id,
+      settings: serverSettings,
+      presets: [],
+      activePresetId: null,
+      rightInspectorOpen: true,
+      sideChatOpen: false,
+      environment: {
+        hostLabel: "This computer",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: [currentRoot],
+        activeRoot: currentRoot,
+        gitBranch: "main",
+        gitDirtyCount: 0,
+        vncAvailable: false
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
+
+    // 1. 点击 Save 弹出可编辑名称输入框并默认回填目录名，Esc 取消不保存
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "Save" }));
+    const nameInput = within(rightInspector).getByLabelText("Preset name") as HTMLInputElement;
+    expect(nameInput.value).toBe("repo · alpha");
+    fireEvent.keyDown(nameInput, { key: "Escape" });
+    expect(within(rightInspector).queryByLabelText("Preset name")).toBeNull();
+    expect(within(rightInspector).queryByTestId("environment-presets-list")).toBeNull();
+
+    // 2. 再次点击 Save 并输入自定义名称，Enter 确认保存后立即展示在预设列表
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "Save" }));
+    const nameInput2 = within(rightInspector).getByLabelText("Preset name") as HTMLInputElement;
+    fireEvent.change(nameInput2, { target: { value: "Alpha Review" } });
+    fireEvent.submit(within(rightInspector).getByTestId("env-preset-save-form"));
+
+    await waitFor(() => {
+      expect(within(rightInspector).getByTestId("environment-presets-list")).toBeTruthy();
+    });
+    expect(within(rightInspector).getByRole("button", { name: "Apply preset Alpha Review" })).toBeTruthy();
+    const firstPresetId = useHarnessStore.getState().presets[0]!.id;
+    expect(within(rightInspector).getByTestId(`env-preset-item-${firstPresetId}`).getAttribute("data-preset-active")).toBe("true");
+
+    // 3. 切换目录、权限模式与 MCP 连接器后保存第二个预设
+    await act(async () => {
+      await useHarnessStore.getState().mountFolder("/repo/beta");
+      await useHarnessStore.getState().setPermissionMode("plan");
+      await useHarnessStore.getState().toggleMcpServer("context7", false);
+      await useHarnessStore.getState().toggleMcpServer("github", true);
+    });
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "Save" }));
+    fireEvent.change(within(rightInspector).getByLabelText("Preset name"), { target: { value: "Beta Audit" } });
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "Confirm save preset" }));
+
+    await waitFor(() => {
+      expect(within(rightInspector).getByRole("button", { name: "Apply preset Beta Audit" })).toBeTruthy();
+    });
+
+    // 4. 模拟页面刷新：重新加载 preset.list 仍可持久化回显
+    useHarnessStore.setState({ presets: [], activePresetId: null });
+    await act(async () => {
+      const loadedPresets = await fakeClient.call("preset.list");
+      useHarnessStore.setState({ presets: loadedPresets as EnvironmentPreset[] });
+    });
+    expect(within(rightInspector).getByRole("button", { name: "Apply preset Alpha Review" })).toBeTruthy();
+    expect(within(rightInspector).getByRole("button", { name: "Apply preset Beta Audit" })).toBeTruthy();
+
+    // 5. 一键应用 Alpha Review 应恢复工作区目录、权限模式与连接器开关并高亮激活态
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "Apply preset Alpha Review" }));
+    await waitFor(() => {
+      expect(useHarnessStore.getState().activePresetId).toBe(firstPresetId);
+      expect(
+        (within(rightInspector).getByRole("button", { name: "Apply preset Beta Audit" }) as HTMLButtonElement)
+          .disabled
+      ).toBe(false);
+    });
+    expect(useHarnessStore.getState().environment?.activeRoot).toBe("/repo/alpha");
+    expect(useHarnessStore.getState().sessions[0]?.permissionMode).toBe("auto");
+    expect(useHarnessStore.getState().settings?.mcpServers.find((s) => s.id === "context7")?.enabled).toBe(true);
+    expect(useHarnessStore.getState().settings?.mcpServers.find((s) => s.id === "github")?.enabled).toBe(false);
+    expect(within(rightInspector).getByTestId(`env-preset-item-${firstPresetId}`).getAttribute("data-preset-active")).toBe("true");
+
+    // 6. 应用失败（例如目录失效）时应在面板展示明确错误而非静默吞没
+    failNextMount = true;
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "Apply preset Beta Audit" }));
+    await waitFor(() => {
+      expect(within(rightInspector).getByTestId("env-preset-error").textContent).toContain("Directory not found");
+    });
+
+    // 7. 删除两个预设并验证关闭列表
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "Delete preset Beta Audit" }));
+    await waitFor(() => {
+      expect(within(rightInspector).queryByRole("button", { name: "Apply preset Beta Audit" })).toBeNull();
+    });
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "Delete preset Alpha Review" }));
+    await waitFor(() => {
+      expect(within(rightInspector).queryByTestId("environment-presets-list")).toBeNull();
+    });
   });
 });
 

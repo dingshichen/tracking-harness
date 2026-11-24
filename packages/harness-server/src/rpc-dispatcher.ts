@@ -239,5 +239,10 @@ async function executeRpcMethod(
       return driver.persistence.settings.savePreset(
         params as Parameters<typeof driver.persistence.settings.savePreset>[0]
       );
+    case "preset.delete": {
+      const p = params as { id: string };
+      const deleted = await driver.persistence.settings.deletePreset(p.id);
+      return { deleted };
+    }
   }
 }

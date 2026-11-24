@@ -388,6 +388,10 @@ export const RpcMethodSchemas = {
   "preset.save": {
     params: EnvironmentPresetSchema,
     result: EnvironmentPresetSchema
+  },
+  "preset.delete": {
+    params: z.object({ id: z.string().min(1) }),
+    result: z.object({ deleted: z.boolean() })
   }
 } as const;
 

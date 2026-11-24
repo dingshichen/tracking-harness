@@ -268,6 +268,27 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     const routineList = await rpcCall(27, "routine.list", {});
     const savedRoutines = routineList.result as Array<{ id: string }>;
     expect(savedRoutines.map((r) => r.id)).toEqual(["rtn-valid-1"]);
+
+    // 8. 验证 preset.save / preset.list / preset.delete RPC 闭环
+    const savedPreset = await rpcCall(28, "preset.save", {
+      id: "preset-rpc-1",
+      name: "RPC Review Preset",
+      workspaceRoots: [tmpDir],
+      connectorIds: ["ctx7"],
+      permissionMode: "plan",
+      createdAt: new Date().toISOString()
+    });
+    expect(savedPreset.error).toBeUndefined();
+    const presetListBefore = await rpcCall(29, "preset.list", {});
+    expect((presetListBefore.result as Array<{ id: string }>).map((p) => p.id)).toContain(
+      "preset-rpc-1"
+    );
+    const deletedPreset = await rpcCall(30, "preset.delete", { id: "preset-rpc-1" });
+    expect((deletedPreset.result as { deleted: boolean }).deleted).toBe(true);
+    const presetListAfter = await rpcCall(31, "preset.list", {});
+    expect((presetListAfter.result as Array<{ id: string }>).map((p) => p.id)).not.toContain(
+      "preset-rpc-1"
+    );
   });
 
   it("enforces X-Harness-Internal-Token on RPC, SSE, and WS when internalToken is configured", async () => {

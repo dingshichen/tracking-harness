@@ -175,6 +175,54 @@ describe("driver-local", () => {
     }
   });
 
+  it("persists, updates, lists, and deletes environment presets in SQLite", async () => {
+    const root = await makeTempWorkspace();
+    const dbPath = path.join(root, ".tracking-harness", "presets.db");
+
+    const driver1 = createLocalDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
+    await driver1.persistence.settings.savePreset({
+      id: "preset-1",
+      name: "Frontend Review",
+      workspaceRoots: [root],
+      connectorIds: ["context7"],
+      permissionMode: "plan",
+      createdAt: "2026-11-24T00:00:00.000Z"
+    });
+    await driver1.persistence.settings.savePreset({
+      id: "preset-2",
+      name: "Full Refactor",
+      workspaceRoots: [root],
+      connectorIds: [],
+      permissionMode: "auto",
+      createdAt: "2026-11-24T00:01:00.000Z"
+    });
+    // 同 ID 覆盖更新
+    await driver1.persistence.settings.savePreset({
+      id: "preset-1",
+      name: "Frontend Review",
+      workspaceRoots: [root],
+      connectorIds: ["context7", "github"],
+      permissionMode: "ask",
+      createdAt: "2026-11-24T00:02:00.000Z"
+    });
+    await driver1.close();
+
+    const driver2 = createLocalDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
+    try {
+      const list = await driver2.persistence.settings.listPresets();
+      expect(list.map((p) => p.id)).toEqual(["preset-2", "preset-1"]);
+      expect(list.find((p) => p.id === "preset-1")?.connectorIds).toEqual(["context7", "github"]);
+      expect(list.find((p) => p.id === "preset-1")?.permissionMode).toBe("ask");
+
+      expect(await driver2.persistence.settings.deletePreset("preset-1")).toBe(true);
+      expect(await driver2.persistence.settings.deletePreset("preset-1")).toBe(false);
+      const afterDelete = await driver2.persistence.settings.listPresets();
+      expect(afterDelete.map((p) => p.id)).toEqual(["preset-2"]);
+    } finally {
+      await driver2.close();
+    }
+  });
+
   it("#81 扫描工作区与用户目录 .agents/skills、支持多行 YAML frontmatter 及安全读取虚拟技能文件", async () => {
     const wsDir = await makeTempWorkspace();
     const homeDir = await makeTempWorkspace();
