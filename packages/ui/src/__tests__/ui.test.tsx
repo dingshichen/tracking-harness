@@ -26,6 +26,7 @@ import { ArtifactsPane } from "../components/ArtifactsPane.js";
 import { BuiltInBrowserPane } from "../components/BuiltInBrowserPane.js";
 import { ControlCenterProvidersSection } from "../components/ControlCenterSettingsSection.js";
 import { LeftSidebar } from "../components/LeftSidebar.js";
+import { SideChatDrawer } from "../components/SideChatDrawer.js";
 import { LoginView } from "../components/LoginView.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
@@ -116,7 +117,10 @@ afterEach(() => {
     routinesModalOpen: false,
     settingsModalOpen: false,
     settingsFocusSection: null,
-    sideChatOpen: false
+    sideChatOpen: false,
+    sideChatMessages: [],
+    sideChatLoading: false,
+    sideChatModelWarning: false
   });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
@@ -7684,5 +7688,442 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     // 2. 切换为即将过期的组织模型 -> 自动触发中控续期
     await useHarnessStore.getState().ensureFreshLocalDaemonRuntimeContextIfNeeded("org-m-1");
     expect(syncSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () => {
+  const realClient = useHarnessStore.getState().client;
+
+  const makeSideChatSettings = (enabled = true): HarnessSettings => ({
+    activeModelId: enabled ? "p-sc::mock-echo" : "",
+    providers: [
+      {
+        id: "p-sc",
+        name: "Mock Provider",
+        type: "mock",
+        enabled: true,
+        baseUrl: ""
+      }
+    ],
+    models: enabled
+      ? [
+          {
+            id: "p-sc::mock-echo",
+            providerId: "p-sc",
+            provider: "mock",
+            model: "mock-echo",
+            label: "Mock Echo",
+            enabled: true,
+            reasoningEffort: "high",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 16_384,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ]
+      : [],
+    systemInstructions: "",
+    permissionMode: "auto",
+    autocompactThresholdRatio: 0.82,
+    autocompactBufferRatio: 0.15,
+    mcpServers: [],
+    plugins: [],
+    activeGatewayId: "local-daemon",
+    gateways: []
+  });
+
+  const makeSessionSummary = (id: string, title: string): SessionSummary => ({
+    id,
+    title,
+    status: "idle",
+    workbenchMode: "cowork",
+    permissionMode: "auto",
+    workspaceRoot: "/repo",
+    lastSeq: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  });
+
+  afterEach(() => {
+    useHarnessStore.setState({
+      client: realClient,
+      init: REAL_INIT,
+      connected: false,
+      sessions: [],
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      settings: null,
+      authStatus: "unauthenticated",
+      executionMode: "cloud",
+      sideChatOpen: false,
+      sideChatMessages: [],
+      sideChatLoading: false,
+      sideChatModelWarning: false
+    });
+  });
+
+  it("在途 Side Chat 请求期间切换会话会重置加载态且旧响应或报错不污染新会话", async () => {
+    const sessA = makeSessionSummary("sess-sc-a", "Session A");
+    const sessB = makeSessionSummary("sess-sc-b", "Session B");
+
+    const pendingRequests: Array<{
+      sessionId: string;
+      prompt: string;
+      resolve: (v: { sideChatId: string; answer: string }) => void;
+      reject: (err: Error) => void;
+    }> = [];
+
+    const fakeClient = {
+      call: vi.fn((method: string, params?: unknown) => {
+        if (method === "session.get") {
+          const { sessionId } = params as { sessionId: string };
+          const session = sessionId === sessB.id ? sessB : sessA;
+          return Promise.resolve({
+            session,
+            events: [],
+            todos: [],
+            diffs: [],
+            artifacts: [],
+            context: null
+          });
+        }
+        if (method === "session.sideChat") {
+          const p = params as { sessionId: string; sideChatId: string; prompt: string };
+          return new Promise<{ sideChatId: string; answer: string }>((resolve, reject) => {
+            pendingRequests.push({
+              sessionId: p.sessionId,
+              prompt: p.prompt,
+              resolve,
+              reject
+            });
+          });
+        }
+        return Promise.resolve({});
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310"
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sessA, sessB],
+      activeSessionId: sessA.id,
+      activeSessionStatus: "idle",
+      settings: makeSideChatSettings(true),
+      sideChatOpen: true,
+      sideChatMessages: [],
+      sideChatLoading: false
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const sideInput = screen.getByRole("textbox", { name: "Ask side question" }) as HTMLInputElement;
+    const sendBtn = screen.getByRole("button", { name: "Send side question" }) as HTMLButtonElement;
+
+    // 1. 在会话 A 发起第一次 Side Chat，请求在途中
+    fireEvent.change(sideInput, { target: { value: "Question from A" } });
+    fireEvent.click(sendBtn);
+
+    await waitFor(() => {
+      expect(pendingRequests).toHaveLength(1);
+    });
+    expect(useHarnessStore.getState().sideChatLoading).toBe(true);
+    expect(useHarnessStore.getState().sideChatMessages).toHaveLength(2);
+    expect(sendBtn.disabled).toBe(true);
+
+    // 2. 请求尚未返回时切换至会话 B：loading 必须立即重置为 false 且消息清空
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessB.id, true);
+    });
+
+    expect(useHarnessStore.getState().activeSessionId).toBe(sessB.id);
+    expect(useHarnessStore.getState().sideChatLoading).toBe(false);
+    expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
+
+    // 3. 会话 B 的发送按钮解锁，立即在会话 B 发起新提问
+    fireEvent.change(sideInput, { target: { value: "Question from B" } });
+    expect(sendBtn.disabled).toBe(false);
+    fireEvent.click(sendBtn);
+
+    await waitFor(() => {
+      expect(pendingRequests).toHaveLength(2);
+    });
+    expect(useHarnessStore.getState().sideChatLoading).toBe(true);
+    expect(useHarnessStore.getState().sideChatMessages.map((m) => m.text)).toEqual([
+      "Question from B",
+      ""
+    ]);
+
+    // 4. 会话 A 的迟到响应返回，严禁污染会话 B 的消息或提前把 sideChatLoading 置为 false
+    await act(async () => {
+      pendingRequests[0]!.resolve({ sideChatId: "ignored-a", answer: "Stale answer from A" });
+      await Promise.resolve();
+    });
+
+    expect(useHarnessStore.getState().sideChatLoading).toBe(true);
+    expect(useHarnessStore.getState().sideChatMessages.map((m) => m.text)).toEqual([
+      "Question from B",
+      ""
+    ]);
+    expect(screen.queryByText("Stale answer from A")).toBeNull();
+
+    // 5. 会话 B 自己完成响应后正常收口
+    await act(async () => {
+      pendingRequests[1]!.resolve({ sideChatId: "ok-b", answer: "Fresh answer for B" });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(useHarnessStore.getState().sideChatLoading).toBe(false);
+    });
+    expect(screen.getByText("Fresh answer for B")).toBeTruthy();
+
+    // 6. 再次测试在途请求异常报错并在切走后 reject 的场景，同样不得污染目标会话
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessA.id, true);
+    });
+    fireEvent.change(sideInput, { target: { value: "Failing A" } });
+    fireEvent.click(sendBtn);
+    await waitFor(() => {
+      expect(pendingRequests).toHaveLength(3);
+    });
+
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessB.id, true);
+    });
+    expect(useHarnessStore.getState().sideChatLoading).toBe(false);
+
+    await act(async () => {
+      pendingRequests[2]!.reject(new Error("Network dropped on A"));
+      await Promise.resolve();
+    });
+    expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
+    expect(useHarnessStore.getState().sideChatLoading).toBe(false);
+    expect(screen.queryByText(/Network dropped on A/)).toBeNull();
+  });
+
+  it("未配置可用模型时阻止盲目调用 session.sideChat 并展示温和 Settings 引导", async () => {
+    const sess = makeSessionSummary("sess-sc-nomodel", "No Model");
+    const callMock = vi.fn(async () => ({ answer: "should not be called" }));
+
+    useHarnessStore.setState({
+      client: {
+        call: callMock,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        setBaseUrl: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      authStatus: "authenticated",
+      executionMode: "local-daemon",
+      settings: makeSideChatSettings(false),
+      sideChatOpen: true,
+      sideChatMessages: [],
+      sideChatLoading: false
+    });
+
+    render(
+      <ContextMenuProvider>
+        <SideChatDrawer />
+      </ContextMenuProvider>
+    );
+
+    const sideDrawer = screen.getByLabelText("Side Chat Drawer");
+    expect(
+      within(sideDrawer).getByText(
+        "No enabled model configured. Add a provider and enable a model in Settings first."
+      )
+    ).toBeTruthy();
+
+    const sideInput = within(sideDrawer).getByRole("textbox", {
+      name: "Ask side question"
+    }) as HTMLInputElement;
+    fireEvent.change(sideInput, { target: { value: "Verify without model" } });
+    fireEvent.click(within(sideDrawer).getByRole("button", { name: "Send side question" }));
+
+    await act(async () => {
+      await useHarnessStore.getState().sendSideChat("Direct store call without model");
+    });
+
+    // 严禁盲目发起 RPC，也不应清空用户输入或将报错堆进气泡
+    expect(callMock).not.toHaveBeenCalledWith("session.sideChat", expect.anything());
+    expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
+    expect(sideInput.value).toBe("Verify without model");
+
+    // 云端模式下显示组织模型专属引导文案
+    act(() => {
+      useHarnessStore.setState({ executionMode: "cloud" });
+    });
+    expect(
+      within(sideDrawer).getByText(
+        "No enabled organization model assigned. Ask an admin to publish a model or inspect Settings."
+      )
+    ).toBeTruthy();
+
+    // 点击 Open Settings 直达设置弹窗并聚焦到供应商分区
+    fireEvent.click(within(sideDrawer).getByRole("button", { name: "Open Settings" }));
+    expect(useHarnessStore.getState().settingsModalOpen).toBe(true);
+    expect(useHarnessStore.getState().settingsFocusSection).toBe("providers");
+  });
+
+  it("支持输入框语义标签、IME isComposing 防误提交、顶栏清空重置与不打断回看的自动滚动", async () => {
+    const sess = makeSessionSummary("sess-sc-ux", "Side Chat UX");
+    let resolveInFlight: ((v: { sideChatId: string; answer: string }) => void) | null = null;
+    const sentPrompts: string[] = [];
+
+    const fakeClient = {
+      call: vi.fn((method: string, params?: unknown) => {
+        if (method === "session.sideChat") {
+          const p = params as { sideChatId: string; prompt: string };
+          sentPrompts.push(p.prompt);
+          if (p.prompt === "In-flight question") {
+            return new Promise<{ sideChatId: string; answer: string }>((resolve) => {
+              resolveInFlight = resolve;
+            });
+          }
+          return Promise.resolve({ sideChatId: p.sideChatId, answer: `Echo: ${p.prompt}` });
+        }
+        return Promise.resolve({});
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310"
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      settings: makeSideChatSettings(true),
+      sideChatOpen: true,
+      sideChatMessages: [],
+      sideChatLoading: false
+    });
+
+    render(
+      <ContextMenuProvider>
+        <SideChatDrawer />
+      </ContextMenuProvider>
+    );
+
+    // 初始空态时不显示清空按钮
+    expect(screen.queryByRole("button", { name: "Clear side chat" })).toBeNull();
+
+    const listEl = screen.getByTestId("side-chat-messages");
+    let mockScrollHeight = 600;
+    let mockScrollTop = 0;
+    Object.defineProperty(listEl, "scrollHeight", {
+      configurable: true,
+      get: () => mockScrollHeight
+    });
+    Object.defineProperty(listEl, "clientHeight", {
+      configurable: true,
+      get: () => 200
+    });
+    Object.defineProperty(listEl, "scrollTop", {
+      configurable: true,
+      get: () => mockScrollTop,
+      set: (v: number) => {
+        mockScrollTop = v;
+      }
+    });
+    const scrollToSpy = vi.fn((opts?: ScrollToOptions) => {
+      if (typeof opts?.top === "number") {
+        mockScrollTop = opts.top;
+      }
+    });
+    Object.defineProperty(listEl, "scrollTo", {
+      configurable: true,
+      value: scrollToSpy
+    });
+
+    const sideInput = screen.getByRole("textbox", { name: "Ask side question" }) as HTMLInputElement;
+
+    // 1. IME isComposing 期间按 Enter 不触发提交
+    fireEvent.change(sideInput, { target: { value: "ceshi" } });
+    fireEvent.keyDown(sideInput, { key: "Enter", isComposing: true });
+    fireEvent.compositionStart(sideInput);
+    fireEvent.keyDown(sideInput, { key: "Enter" });
+    expect(sentPrompts).toEqual([]);
+    expect(sideInput.value).toBe("ceshi");
+
+    // 2. 结束组合后按 Enter 正常提交，并自动平滑滚动到底部
+    fireEvent.compositionEnd(sideInput);
+    fireEvent.keyDown(sideInput, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(sentPrompts).toEqual(["ceshi"]);
+    });
+    expect(sideInput.value).toBe("");
+    await waitFor(() => {
+      expect(screen.getByText("Echo: ceshi")).toBeTruthy();
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 600, behavior: "smooth" });
+
+    // 3. 用户手动向上滚动回看（距底部 > 32px）时，流式更新不得强行拉回底部
+    scrollToSpy.mockClear();
+    mockScrollHeight = 720;
+    mockScrollTop = 40;
+    fireEvent.scroll(listEl);
+
+    act(() => {
+      useHarnessStore.setState((s) => ({
+        sideChatMessages: [
+          ...s.sideChatMessages,
+          { id: "side-stream-1", role: "assistant", text: "Streaming token" }
+        ]
+      }));
+    });
+    expect(scrollToSpy).not.toHaveBeenCalled();
+
+    // 用户滚回底部（距底部 <= 32px）后，后续增量恢复自动滚动
+    mockScrollTop = 510;
+    fireEvent.scroll(listEl);
+    mockScrollHeight = 760;
+    act(() => {
+      useHarnessStore.setState((s) => ({
+        sideChatMessages: s.sideChatMessages.map((m) =>
+          m.id === "side-stream-1" ? { ...m, text: "Streaming token continued" } : m
+        )
+      }));
+    });
+    await waitFor(() => {
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 760, behavior: "auto" });
+    });
+
+    // 4. 在途请求期间点击 Clear side chat 立即清空并重置 loading，迟到旧响应不得回写
+    fireEvent.change(sideInput, { target: { value: "In-flight question" } });
+    fireEvent.keyDown(sideInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(useHarnessStore.getState().sideChatLoading).toBe(true);
+    });
+
+    const clearBtn = screen.getByRole("button", { name: "Clear side chat" });
+    fireEvent.click(clearBtn);
+
+    expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
+    expect(useHarnessStore.getState().sideChatLoading).toBe(false);
+    expect(screen.queryByRole("button", { name: "Clear side chat" })).toBeNull();
+
+    await act(async () => {
+      resolveInFlight?.({ sideChatId: "stale-cleared", answer: "Should be discarded" });
+      await Promise.resolve();
+    });
+    expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
+    expect(screen.queryByText("Should be discarded")).toBeNull();
   });
 });
