@@ -5413,6 +5413,18 @@ async function main() {
 
         // 4) 页面刷新校验 preset.list 持久化回显
         await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await desktopPage.waitForFunction(
+          () => {
+            const ctxReady = document
+              .querySelector('[data-testid="context-ring-gauge"]')
+              ?.getAttribute("aria-label")
+              ?.startsWith("Context:");
+            const sel = document.querySelector('select[aria-label="Execution Permission Mode"]');
+            return Boolean(ctxReady && sel && sel.value === "plan");
+          },
+          undefined,
+          { timeout: 15_000 }
+        );
         await rightSidebar.waitFor({ state: "visible", timeout: 10_000 });
         await applyFrontendBtn.waitFor({ state: "visible", timeout: 8_000 });
         await applyStrictBtn.waitFor({ state: "visible", timeout: 8_000 });
@@ -5675,9 +5687,76 @@ async function main() {
 
         await nav.getByText("运行数据巡检").click();
         await adminPage.locator('[data-testid="admin-runtime-view"]').waitFor({ state: "visible", timeout: 10_000 });
-        await adminPage.getByText("/data/harness.db", { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+        const runtimeDbPathEl = adminPage.locator('[data-testid="runtime-db-path"]');
+        await runtimeDbPathEl.waitFor({ state: "visible", timeout: 10_000 });
+        const runtimeDbPathText = ((await runtimeDbPathEl.textContent()) || "").trim();
+        if (runtimeDbPathText !== ".tracking-harness/harness.db") {
+          throw new Error(`local-process 模式下持久卷路径应为 .tracking-harness/harness.db，实际为: ${runtimeDbPathText}`);
+        }
+        const dbBytesText = ((await adminPage.locator('[data-testid="runtime-db-bytes"]').textContent()) || "").trim();
+        const wsDataText = ((await adminPage.locator('[data-testid="runtime-workspace-data-bytes"]').textContent()) || "").trim();
+        const countsText = ((await adminPage.locator('[data-testid="runtime-counts"]').textContent()) || "").trim();
+        const fileCountMatch = countsText.match(/\/\s*(\d+)\s*$/);
+        const parsedFileCount = fileCountMatch ? Number(fileCountMatch[1]) : 0;
+        if (
+          !dbBytesText ||
+          dbBytesText === "0 B" ||
+          dbBytesText === "—" ||
+          !wsDataText ||
+          wsDataText === "0 B / 0 B" ||
+          wsDataText === "—" ||
+          !(parsedFileCount > 0)
+        ) {
+          throw new Error(
+            `RuntimeView 存储统计不得恒为 0: dbBytes=${dbBytesText}, wsData=${wsDataText}, counts=${countsText}`
+          );
+        }
+
+        // 校验 Routines Webhook 状态徽章与轮换密钥边界 (#91)
+        const morningAdminRow = adminPage.locator('[data-testid^="admin-routine-item-"]', { hasText: "E2E Morning Check" });
+        const webhookAdminRow = adminPage.locator('[data-testid^="admin-routine-item-"]', { hasText: "E2E Webhook Triggered" });
+        await morningAdminRow.waitFor({ state: "visible", timeout: 5_000 });
+        await webhookAdminRow.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await morningAdminRow.getByText("Webhook 未启用", { exact: true }).count()) === 0) {
+          throw new Error("未启用 Webhook 的 Routine 应显示 Webhook 未启用 徽章");
+        }
+        if ((await morningAdminRow.locator('button:has-text("轮换 Webhook Secret")').count()) !== 0) {
+          throw new Error("未启用 Webhook 的 Routine 不应暴露 轮换 Webhook Secret 按钮");
+        }
+        if ((await webhookAdminRow.getByText("Webhook 已启用", { exact: true }).count()) === 0) {
+          throw new Error("已启用 Webhook 的 Routine 应显示 Webhook 已启用 徽章");
+        }
+        if ((await webhookAdminRow.locator('button:has-text("轮换 Webhook Secret")').count()) === 0) {
+          throw new Error("已启用 Webhook 的 Routine 应展示 轮换 Webhook Secret 按钮");
+        }
+
+        const morningRoutineTestId = (await morningAdminRow.getAttribute("data-testid")) || "";
+        const morningRoutineId = morningRoutineTestId.replace("admin-routine-item-", "");
+        if (morningRoutineId) {
+          const deniedRotateRes = await fetch(
+            `${controlPlaneUrl}/api/admin/runtime/workspaces/${encodeURIComponent(e2eAuth.workspaceId)}/routines/${encodeURIComponent(morningRoutineId)}/rotate-secret`,
+            {
+              method: "POST",
+              headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+            }
+          );
+          if (deniedRotateRes.status !== 409) {
+            throw new Error(`对未启用 Webhook 的 Routine 调用 rotate-secret 应返回 409，实际为 HTTP ${deniedRotateRes.status}`);
+          }
+        }
+
         const runtimeTelemetry = await assertAdminViewTelemetry("Runtime");
         const runtimeShot = await snap(adminPage, "16d-admin-runtime-light.png");
+
+        // 验证删除会话按钮进入内联二次确认而非单次误删 (#91)
+        const firstDeleteBtn = adminPage.locator('button[aria-label^="删除会话 "]').first();
+        if (await firstDeleteBtn.isVisible().catch(() => false)) {
+          await firstDeleteBtn.click();
+          const cancelBtn = adminPage.locator('[data-testid^="delete-confirm-"] button:has-text("取消")').first();
+          await cancelBtn.waitFor({ state: "visible", timeout: 3_000 });
+          await cancelBtn.click();
+          await cancelBtn.waitFor({ state: "hidden", timeout: 3_000 });
+        }
 
         await nav.getByText("审计日志").click();
         await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });

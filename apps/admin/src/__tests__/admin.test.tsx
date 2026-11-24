@@ -526,4 +526,151 @@ describe("apps/admin Control Center Console", () => {
     });
     expect(await screen.findByText("provider.create")).toBeTruthy();
   });
+
+  it("displays local-process DB path, enforces webhook rotation guardrails, hides redundant archive and confirms delete (#91)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-91"
+    });
+
+    const sessionActionSpy = vi.fn(async () => ({ ok: true }));
+    const rotateRoutineSecretSpy = vi.fn(async () => ({ webhookSecret: "whs_rotated_91_secret" }));
+
+    const wsLocal: WorkspaceSummary = {
+      id: "ws-local-1",
+      orgId: "org-1",
+      ownerUserId: "u-member",
+      ownerEmail: "member@acme.dev",
+      ownerDisplayName: "Carl Member",
+      name: "Local Process Workspace",
+      status: "active",
+      sandboxStatus: "running",
+      sandboxImage: "local-process",
+      lastActiveAt: now,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const runtimeLocal: WorkspaceRuntimeDetail = {
+      workspace: wsLocal,
+      health: { ok: true, mode: "local", vncAvailable: false },
+      sessions: [
+        {
+          id: "sess-active-1",
+          title: "Active Work",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/tmp/ws-local-1",
+          lastSeq: 12,
+          isArchived: false,
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: "sess-archived-2",
+          title: "Archived Work",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/tmp/ws-local-1",
+          lastSeq: 4,
+          isArchived: true,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      routines: [
+        {
+          id: "rtn-morning",
+          name: "E2E Morning Check",
+          prompt: "Check repository health",
+          webhookEnabled: false,
+          enabled: true,
+          workspaceId: "ws-local-1",
+          lastStatus: "idle"
+        },
+        {
+          id: "rtn-webhook",
+          name: "E2E Webhook Triggered",
+          prompt: "Trigger CI check",
+          webhookEnabled: true,
+          enabled: true,
+          workspaceId: "ws-local-1",
+          lastStatus: "idle"
+        }
+      ],
+      storageStats: {
+        workspaceBytes: 128000,
+        dataBytes: 98304,
+        dbBytes: 65536,
+        browserProfileBytes: 0,
+        memoriesBytes: 512,
+        skillsBytes: 1024,
+        fileCount: 7,
+        dbPath: ".tracking-harness/harness.db",
+        collectedAt: now
+      }
+    };
+
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listWorkspaces: vi.fn(async () => [wsLocal]),
+      getWorkspaceRuntimeDetail: vi.fn(async () => runtimeLocal),
+      sessionAction: sessionActionSpy,
+      rotateRoutineSecret: rotateRoutineSecretSpy
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const nav = screen.getByLabelText("Control Center Sections");
+    fireEvent.click(within(nav).getByText("运行数据巡检"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-runtime-view")).toBeTruthy();
+    });
+
+    // 1) local-process 模式路径与非零存储指标
+    expect(await screen.findByTestId("runtime-db-path")).toBeTruthy();
+    expect(screen.getByTestId("runtime-db-path").textContent).toBe(".tracking-harness/harness.db");
+    expect(screen.getByTestId("runtime-db-bytes").textContent).toBe("64.0 KB");
+    expect(screen.getByTestId("runtime-counts").textContent).toBe("2 / 2 / 7");
+
+    // 2) Routines Webhook 状态徽章区分与轮换按钮隐藏
+    const morningRow = screen.getByTestId("admin-routine-item-rtn-morning");
+    expect(within(morningRow).getByText("Webhook 未启用")).toBeTruthy();
+    expect(within(morningRow).queryByRole("button", { name: "轮换 Webhook Secret" })).toBeNull();
+    expect(within(morningRow).getByText("未启用 Webhook（不可轮换密钥）")).toBeTruthy();
+
+    const webhookRow = screen.getByTestId("admin-routine-item-rtn-webhook");
+    expect(within(webhookRow).getByText("Webhook 已启用")).toBeTruthy();
+    fireEvent.click(within(webhookRow).getByRole("button", { name: "轮换 Webhook Secret" }));
+    expect(await screen.findByText("whs_rotated_91_secret")).toBeTruthy();
+    expect(rotateRoutineSecretSpy).toHaveBeenCalledWith("ws-local-1", "rtn-webhook");
+
+    // 3) 已归档会话不再重复显示「归档」按钮
+    const activeRow = screen.getByText("Active Work").closest("div.flex.flex-wrap.items-center.justify-between") as HTMLElement;
+    const archivedRow = screen.getByText("Archived Work").closest("div.flex.flex-wrap.items-center.justify-between") as HTMLElement;
+    expect(within(activeRow).getByRole("button", { name: /归档/ })).toBeTruthy();
+    expect(within(archivedRow).queryByRole("button", { name: /归档/ })).toBeNull();
+
+    // 4) 删除会话必须经过内联二次确认
+    fireEvent.click(within(activeRow).getByRole("button", { name: "删除会话 Active Work" }));
+    expect(sessionActionSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId("delete-confirm-sess-active-1")).toBeTruthy();
+
+    // 取消后退回普通态，不执行删除
+    fireEvent.click(within(activeRow).getByRole("button", { name: "取消" }));
+    expect(screen.queryByTestId("delete-confirm-sess-active-1")).toBeNull();
+    expect(sessionActionSpy).not.toHaveBeenCalled();
+
+    // 再次点击删除并点击确认删除，才发起删除请求
+    fireEvent.click(within(activeRow).getByRole("button", { name: "删除会话 Active Work" }));
+    fireEvent.click(within(activeRow).getByRole("button", { name: "确认删除会话 Active Work" }));
+    await waitFor(() => {
+      expect(sessionActionSpy).toHaveBeenCalledWith("ws-local-1", "sess-active-1", "delete");
+    });
+  });
 });

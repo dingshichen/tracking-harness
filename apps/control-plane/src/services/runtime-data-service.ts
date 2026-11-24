@@ -245,14 +245,44 @@ export class RuntimeDataService {
       isAdmin: actor.isAdmin
     });
 
-    const newSecret = `whs_${randomTokenHex(24)}`;
-    const hash = sha256Hex(newSecret);
-
     const routines = await this.callSandboxRpc<RoutineDefinition[]>(workspaceId, "routine.list", {});
     const target = routines.find((r) => r.id === routineId);
     if (!target) {
+      await this.audit.record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "routine.rotate_secret",
+        targetType: "routine",
+        targetId: routineId,
+        sourceIp: actor.sourceIp,
+        result: "failed",
+        detail: { workspaceId, reason: "routine_not_found" }
+      });
       throw new HttpError(404, "ROUTINE_NOT_FOUND", `Routine not found: ${routineId}`);
     }
+
+    if (!target.webhookEnabled) {
+      await this.audit.record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "routine.rotate_secret",
+        targetType: "routine",
+        targetId: routineId,
+        sourceIp: actor.sourceIp,
+        result: "denied",
+        detail: { workspaceId, reason: "webhook_disabled" }
+      });
+      throw new HttpError(
+        409,
+        "WEBHOOK_DISABLED",
+        "Cannot rotate webhook secret because webhook trigger is disabled for this routine."
+      );
+    }
+
+    const newSecret = `whs_${randomTokenHex(24)}`;
+    const hash = sha256Hex(newSecret);
 
     await this.callSandboxRpc(workspaceId, "routine.upsert", {
       ...target,
@@ -261,7 +291,7 @@ export class RuntimeDataService {
     });
 
     await this.db.query(
-      "UPDATE cc_routines SET webhook_enabled = TRUE, webhook_secret_hash = $1, updated_at = NOW() WHERE id = $2",
+      "UPDATE cc_routines SET webhook_secret_hash = $1, updated_at = NOW() WHERE id = $2 AND webhook_enabled = TRUE",
       [hash, routineId]
     );
 

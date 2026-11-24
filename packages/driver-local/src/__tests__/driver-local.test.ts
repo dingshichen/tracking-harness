@@ -322,4 +322,87 @@ describe("driver-local", () => {
       await fs.rm(homeDir, { recursive: true, force: true });
     }
   });
+
+  it("#91 getStorageStats 准确统计本地与 local-process 模式下的 SQLite、工作区占用与去重文件数", async () => {
+    const wsLocalProcess = await makeTempWorkspace();
+    const lpDbPath = path.join(wsLocalProcess, ".tracking-harness", "harness.db");
+    const lpDriver = createLocalDriver({
+      workspaceRoot: wsLocalProcess,
+      dbPath: lpDbPath,
+      homeDir: wsLocalProcess,
+      enableBrowser: false
+    });
+
+    try {
+      await lpDriver.fs.write("/notes/spec.md", "Local process workspace content\n");
+      await fs.mkdir(path.join(wsLocalProcess, ".agents", "skills", "demo-skill"), { recursive: true });
+      await fs.writeFile(
+        path.join(wsLocalProcess, ".agents", "skills", "demo-skill", "SKILL.md"),
+        "---\ndescription: Demo\n---\n# Demo\n",
+        "utf8"
+      );
+      await fs.writeFile(path.join(wsLocalProcess, "AGENTS.md"), "# Project Rules\n", "utf8");
+
+      const now = new Date().toISOString();
+      await lpDriver.persistence.sessions.create({
+        id: "sess-lp-stats",
+        title: "Stats Session",
+        status: "idle",
+        workbenchMode: "cowork",
+        permissionMode: "auto",
+        workspaceRoot: wsLocalProcess,
+        lastSeq: 0,
+        createdAt: now,
+        updatedAt: now
+      });
+
+      const stats = await lpDriver.env.getStorageStats?.(wsLocalProcess);
+      expect(stats).toBeDefined();
+      expect(stats!.dbBytes).toBeGreaterThan(0);
+      expect(stats!.dataBytes).toBeGreaterThanOrEqual(stats!.dbBytes);
+      expect(stats!.workspaceBytes).toBeGreaterThanOrEqual(stats!.dataBytes);
+      expect(stats!.memoriesBytes).toBeGreaterThan(0);
+      expect(stats!.skillsBytes).toBeGreaterThan(0);
+      expect(stats!.dbPath).toBe(".tracking-harness/harness.db");
+      // .tracking-harness 位于 workspaceRoot 内时不应被重复累加两遍
+      expect(stats!.fileCount).toBeGreaterThanOrEqual(4);
+      const countInFs = async (dir: string): Promise<number> => {
+        const entries = await fs.readdir(dir, { withFileTypes: true });
+        let total = 0;
+        for (const e of entries) {
+          const full = path.join(dir, e.name);
+          if (e.isDirectory()) total += await countInFs(full);
+          else if (e.isFile()) total += 1;
+        }
+        return total;
+      };
+      expect(stats!.fileCount).toBe(await countInFs(wsLocalProcess));
+    } finally {
+      await lpDriver.close();
+    }
+
+    // 独立外部 homeDir 数据目录场景：workspaceRoot 与 dataDir 分离
+    const wsExternal = await makeTempWorkspace();
+    const homeExternal = await makeTempWorkspace();
+    const extDbPath = path.join(homeExternal, ".tracking-harness", "custom.db");
+    const extDriver = createLocalDriver({
+      workspaceRoot: wsExternal,
+      dbPath: extDbPath,
+      homeDir: homeExternal,
+      enableBrowser: false
+    });
+    try {
+      await extDriver.fs.write("/app.ts", "export const ok = true;\n");
+      const extStats = await extDriver.env.getStorageStats?.(wsExternal);
+      expect(extStats).toBeDefined();
+      expect(extStats!.dbBytes).toBeGreaterThan(0);
+      expect(extStats!.workspaceBytes).toBeGreaterThanOrEqual(24);
+      expect(extStats!.dataBytes).toBeGreaterThanOrEqual(extStats!.dbBytes);
+      expect(extStats!.fileCount).toBeGreaterThanOrEqual(2);
+      expect(extStats!.dbPath).toBe("~/.tracking-harness/custom.db");
+    } finally {
+      await extDriver.close();
+      await fs.rm(homeExternal, { recursive: true, force: true });
+    }
+  });
 });

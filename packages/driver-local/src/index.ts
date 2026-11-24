@@ -13,10 +13,12 @@ export * from "./sqlite-persistence.js";
 export * from "./browser-driver.js";
 export * from "./env-driver.js";
 export * from "./skills-loader.js";
+export * from "./storage-stats.js";
 
 export interface LocalDriverOptions {
   workspaceRoot?: string;
   dbPath?: string;
+  dataDir?: string;
   homeDir?: string;
   enableBrowser?: boolean;
   headlessBrowser?: boolean;
@@ -27,11 +29,14 @@ export function createLocalDriver(options: LocalDriverOptions = {}): IHarnessDri
   const dbPath =
     options.dbPath ??
     path.join(os.homedir(), ".tracking-harness", "harness.db");
+  const dataDir =
+    options.dataDir ??
+    (dbPath !== ":memory:" ? path.dirname(path.resolve(dbPath)) : undefined);
 
   const fs = new LocalFileSystemDriver(workspaceRoot);
   const shell = new LocalShellDriver(workspaceRoot);
   const persistence = new SqlitePersistenceDriver(dbPath);
-  const env = new LocalEnvMetadataDriver(options.homeDir);
+  const env = new LocalEnvMetadataDriver(options.homeDir, dbPath, dataDir);
   const browser =
     options.enableBrowser === false
       ? undefined

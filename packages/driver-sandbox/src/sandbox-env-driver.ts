@@ -5,6 +5,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import {
   collectSkillsFromDirectories,
+  measureDirStats,
+  measureSqliteDbBytes,
   readSkillFileFromDirectories,
   resolveSkillDirectories
 } from "@tracking-harness/driver-local";
@@ -17,34 +19,6 @@ import type {
 } from "@tracking-harness/protocol";
 
 const execFileAsync = promisify(execFile);
-
-async function measureDirStats(dirPath: string): Promise<{ bytes: number; fileCount: number }> {
-  let bytes = 0;
-  let fileCount = 0;
-  const entries = await fs.readdir(dirPath, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    if (entry.name === "node_modules" || entry.name === ".git") continue;
-    const full = path.join(dirPath, entry.name);
-    if (entry.isSymbolicLink()) continue;
-    if (entry.isDirectory()) {
-      const sub = await measureDirStats(full);
-      bytes += sub.bytes;
-      fileCount += sub.fileCount;
-    } else if (entry.isFile()) {
-      const st = await fs.stat(full).catch(() => null);
-      if (st) {
-        bytes += st.size;
-        fileCount += 1;
-      }
-    }
-  }
-  return { bytes, fileCount };
-}
-
-async function measureFileBytes(filePath: string): Promise<number> {
-  const st = await fs.stat(filePath).catch(() => null);
-  return st?.isFile() ? st.size : 0;
-}
 
 export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
   constructor(
@@ -128,26 +102,25 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
   async getStorageStats(workspaceRoot: string): Promise<WorkspaceStorageStats> {
     const resolvedWs = path.resolve(workspaceRoot);
     const resolvedData = path.resolve(this.dataDir);
-    const [wsStats, dataStats, browserStats, memoriesStats, skillsStats, dbMain, dbWal, dbShm] =
+    const [wsStats, dataStats, browserStats, memoriesStats, skillsStats, dbBytes] =
       await Promise.all([
         measureDirStats(resolvedWs),
         measureDirStats(resolvedData),
         measureDirStats(path.join(resolvedData, "browser-profile")),
         measureDirStats(path.join(resolvedData, "memories")),
         measureDirStats(path.join(resolvedData, "skills")),
-        this.dbPath !== ":memory:" ? measureFileBytes(this.dbPath) : Promise.resolve(0),
-        this.dbPath !== ":memory:" ? measureFileBytes(`${this.dbPath}-wal`) : Promise.resolve(0),
-        this.dbPath !== ":memory:" ? measureFileBytes(`${this.dbPath}-shm`) : Promise.resolve(0)
+        measureSqliteDbBytes(this.dbPath)
       ]);
 
     return {
       workspaceBytes: wsStats.bytes,
       dataBytes: dataStats.bytes,
-      dbBytes: dbMain + dbWal + dbShm,
+      dbBytes,
       browserProfileBytes: browserStats.bytes,
       memoriesBytes: memoriesStats.bytes,
       skillsBytes: skillsStats.bytes,
       fileCount: wsStats.fileCount + dataStats.fileCount,
+      dbPath: this.dbPath,
       collectedAt: new Date().toISOString()
     };
   }
