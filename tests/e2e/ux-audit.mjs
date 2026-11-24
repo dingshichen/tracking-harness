@@ -4619,59 +4619,228 @@ async function main() {
     const adminPage = await adminCtx.newPage();
     attachListeners(adminPage, "admin");
     await runScenario(scenarios, "16-admin-control-center-console", async () => {
-      await adminPage.goto(adminUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
-      await adminPage.locator('[data-testid="admin-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
-      await adminPage.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
-      await adminPage.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
-      await adminPage.locator('button[type="submit"]').click();
+      try {
+        await adminPage.goto(adminUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await adminPage.locator('[data-testid="admin-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const loginTelemetry = await collectDomTelemetry(adminPage);
+        if (loginTelemetry.horizontalOverflowPx > 0 || loginTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`Admin Login 遥测异常: ${JSON.stringify(loginTelemetry)}`);
+        }
+        const loginShot = await snap(adminPage, "16a-admin-login.png");
 
-      await adminPage.locator('[data-testid="admin-overview-view"]').waitFor({ state: "visible", timeout: 15_000 });
-      const overviewTelemetry = await collectDomTelemetry(adminPage);
-      if (overviewTelemetry.horizontalOverflowPx > 0 || overviewTelemetry.unlabeledVisibleButtonsCount > 0) {
-        throw new Error(`Admin Overview 遥测异常: ${JSON.stringify(overviewTelemetry)}`);
+        await adminPage.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
+        await adminPage.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
+        await adminPage.locator('button[type="submit"]').click();
+
+        await adminPage.locator('[data-testid="admin-overview-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const overviewTelemetry = await collectDomTelemetry(adminPage);
+        if (overviewTelemetry.horizontalOverflowPx > 0 || overviewTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`Admin Overview 遥测异常: ${JSON.stringify(overviewTelemetry)}`);
+        }
+        const overviewShot = await snap(adminPage, "16b-admin-overview-light.png");
+
+        const nav = adminPage.locator('nav[aria-label="Control Center Sections"]');
+        const assertAdminViewTelemetry = async (label) => {
+          const t = await collectDomTelemetry(adminPage);
+          if (t.horizontalOverflowPx > 0 || t.unlabeledVisibleButtonsCount > 0) {
+            throw new Error(`Admin ${label} 遥测异常: ${JSON.stringify(t)}`);
+          }
+          return t;
+        };
+
+        await nav.getByText("用户与角色").click();
+        await adminPage.locator('[data-testid="admin-users-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await assertAdminViewTelemetry("Users");
+
+        await nav.getByText("工作区与沙箱").click();
+        await adminPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await assertAdminViewTelemetry("Workspaces");
+
+        await nav.getByText("供应商与模型").click();
+        await adminPage.locator('[data-testid="admin-providers-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await assertAdminViewTelemetry("Providers");
+
+        await nav.getByText("配额与用量").click();
+        await adminPage.locator('[data-testid="admin-quotas-usage-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await assertAdminViewTelemetry("Quotas");
+        const providersQuotasShot = await snap(adminPage, "16c-admin-providers-quotas.png");
+
+        await nav.getByText("安全策略").click();
+        await adminPage.locator('[data-testid="admin-policy-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await assertAdminViewTelemetry("Policy");
+
+        await nav.getByText("运行数据巡检").click();
+        await adminPage.locator('[data-testid="admin-runtime-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.getByText("/data/harness.db", { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+        const runtimeTelemetry = await assertAdminViewTelemetry("Runtime");
+        const runtimeShot = await snap(adminPage, "16d-admin-runtime-light.png");
+
+        await nav.getByText("审计日志").click();
+        await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('button:has-text("深色")').click();
+        await adminPage.waitForTimeout(200);
+        const darkAuditTelemetry = await assertAdminViewTelemetry("Audit Dark");
+        if (!darkAuditTelemetry.darkTheme) {
+          throw new Error(`Admin Audit 深色主题未生效: ${JSON.stringify(darkAuditTelemetry)}`);
+        }
+        const auditDarkShot = await snap(adminPage, "16e-admin-audit-dark.png");
+
+        await adminPage.setViewportSize({ width: 1024, height: 768 });
+        await adminPage.waitForTimeout(200);
+        const compactTelemetry = await assertAdminViewTelemetry("Compact 1024");
+        const compactShot = await snap(adminPage, "16f-admin-compact-1024.png");
+
+        return {
+          isPortalView: true,
+          telemetry: overviewTelemetry,
+          loginShot,
+          screenshot: overviewShot,
+          providersQuotasShot,
+          runtimeShot,
+          auditDarkShot,
+          compactShot,
+          loginTelemetry,
+          overviewTelemetry,
+          runtimeTelemetry,
+          darkAuditTelemetry,
+          compactTelemetry
+        };
+      } finally {
+        const lightSwitch = adminPage.locator('button:has-text("浅色")');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        await adminPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
       }
-      const overviewShot = await snap(adminPage, "16a-admin-overview-light.png");
+    });
+    await adminCtx.close();
 
-      const nav = adminPage.locator('nav[aria-label="Control Center Sections"]');
-      await nav.getByText("工作区与沙箱").click();
-      await adminPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
+    // 16b. Control Center RBAC 权限隔离与只读裁剪端到端校验 (member / auditor)
+    const rbacCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const rbacPage = await rbacCtx.newPage();
+    attachListeners(rbacPage, "admin-rbac");
+    await runScenario(scenarios, "16b-admin-rbac-enforcement", async () => {
+      const memberCreds = {
+        email: "e2e-member@tracking-harness.dev",
+        displayName: "E2E Member",
+        password: "MemberPass123!",
+        orgRole: "member"
+      };
+      const auditorCreds = {
+        email: "e2e-auditor@tracking-harness.dev",
+        displayName: "E2E Auditor",
+        password: "AuditorPass123!",
+        orgRole: "auditor"
+      };
 
+      for (const account of [memberCreds, auditorCreds]) {
+        const createRes = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify(account)
+        });
+        if (!createRes.ok) {
+          throw new Error(`创建 RBAC 测试账号 ${account.email} 失败: HTTP ${createRes.status} ${await createRes.text()}`);
+        }
+      }
+
+      // 通过 Node fetch 校验后端 RBAC 强制拦截（避免页面监听误报预期 403）
+      const loginTokenFor = async (creds) => {
+        const res = await fetch(`${controlPlaneUrl}/api/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: creds.email, password: creds.password, deviceLabel: "RBAC E2E" })
+        });
+        if (!res.ok) {
+          throw new Error(`RBAC 账号 ${creds.email} 登录失败: HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        return data.accessToken;
+      };
+
+      const memberToken = await loginTokenFor(memberCreds);
+      const memberOverviewRes = await fetch(`${controlPlaneUrl}/api/admin/overview`, {
+        headers: { Authorization: `Bearer ${memberToken}` }
+      });
+      if (memberOverviewRes.status !== 403) {
+        throw new Error(`普通 member 访问 /api/admin/overview 应返回 403，实际为 HTTP ${memberOverviewRes.status}`);
+      }
+
+      const auditorToken = await loginTokenFor(auditorCreds);
+      const auditorOverviewRes = await fetch(`${controlPlaneUrl}/api/admin/overview`, {
+        headers: { Authorization: `Bearer ${auditorToken}` }
+      });
+      if (!auditorOverviewRes.ok) {
+        throw new Error(`auditor 只读查询 /api/admin/overview 应成功，实际为 HTTP ${auditorOverviewRes.status}`);
+      }
+      const auditorWriteRes = await fetch(`${controlPlaneUrl}/api/admin/organization`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${auditorToken}`
+        },
+        body: JSON.stringify({ name: "Should Not Update" })
+      });
+      if (auditorWriteRes.status !== 403) {
+        throw new Error(`auditor 写操作 PATCH /api/admin/organization 应返回 403，实际为 HTTP ${auditorWriteRes.status}`);
+      }
+
+      // 1) 前端拦截普通 member
+      await rbacPage.goto(adminUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+      await rbacPage.locator('[data-testid="admin-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+      await rbacPage.locator('input[aria-label="Email"]').fill(memberCreds.email);
+      await rbacPage.locator('input[aria-label="Password"]').fill(memberCreds.password);
+      await rbacPage.locator('button[type="submit"]').click();
+
+      await rbacPage.locator('[data-testid="admin-forbidden-view"]').waitFor({ state: "visible", timeout: 15_000 });
+      const forbiddenTelemetry = await collectDomTelemetry(rbacPage);
+      if (forbiddenTelemetry.horizontalOverflowPx > 0 || forbiddenTelemetry.unlabeledVisibleButtonsCount > 0) {
+        throw new Error(`Admin Forbidden 遥测异常: ${JSON.stringify(forbiddenTelemetry)}`);
+      }
+      const forbiddenShot = await snap(rbacPage, "16g-admin-rbac-forbidden.png");
+
+      await rbacPage.locator('button:has-text("退出并切换管理员账号")').click();
+      await rbacPage.locator('[data-testid="admin-login-view"]').waitFor({ state: "visible", timeout: 10_000 });
+
+      // 2) 前端 auditor 只读裁剪校验
+      await rbacPage.locator('input[aria-label="Email"]').fill(auditorCreds.email);
+      await rbacPage.locator('input[aria-label="Password"]').fill(auditorCreds.password);
+      await rbacPage.locator('button[type="submit"]').click();
+
+      await rbacPage.locator('[data-testid="admin-overview-view"]').waitFor({ state: "visible", timeout: 15_000 });
+      await rbacPage.getByText("auditor (只读)", { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+      const nav = rbacPage.locator('nav[aria-label="Control Center Sections"]');
+      if ((await nav.getByText("安全策略").count()) !== 0) {
+        throw new Error("auditor 角色不应看到“安全策略”导航项");
+      }
+      await nav.getByText("用户与角色").click();
+      await rbacPage.locator('[data-testid="admin-users-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      if ((await rbacPage.locator('button:has-text("新建用户")').count()) !== 0) {
+        throw new Error("auditor 角色在用户管理页不应看到“新建用户”写按钮");
+      }
       await nav.getByText("供应商与模型").click();
-      await adminPage.locator('[data-testid="admin-providers-view"]').waitFor({ state: "visible", timeout: 10_000 });
-
-      await nav.getByText("配额与用量").click();
-      await adminPage.locator('[data-testid="admin-quotas-usage-view"]').waitFor({ state: "visible", timeout: 10_000 });
-
-      await nav.getByText("运行数据巡检").click();
-      await adminPage.locator('[data-testid="admin-runtime-view"]').waitFor({ state: "visible", timeout: 10_000 });
-      await adminPage.getByText("/data/harness.db", { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
-      const runtimeTelemetry = await collectDomTelemetry(adminPage);
-      if (runtimeTelemetry.horizontalOverflowPx > 0 || runtimeTelemetry.unlabeledVisibleButtonsCount > 0) {
-        throw new Error(`Admin Runtime 遥测异常: ${JSON.stringify(runtimeTelemetry)}`);
+      await rbacPage.locator('[data-testid="admin-providers-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      if ((await rbacPage.locator('button:has-text("新增组织供应商")').count()) !== 0) {
+        throw new Error("auditor 角色在供应商管理页不应看到“新增组织供应商”写按钮");
       }
-      const runtimeShot = await snap(adminPage, "16b-admin-runtime-light.png");
-
-      await nav.getByText("审计日志").click();
-      await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
-      await adminPage.locator('button:has-text("深色")').click();
-      await adminPage.waitForTimeout(200);
-      const darkAuditTelemetry = await collectDomTelemetry(adminPage);
-      if (!darkAuditTelemetry.darkTheme || darkAuditTelemetry.horizontalOverflowPx > 0 || darkAuditTelemetry.unlabeledVisibleButtonsCount > 0) {
-        throw new Error(`Admin Audit 深色遥测异常: ${JSON.stringify(darkAuditTelemetry)}`);
+      const auditorTelemetry = await collectDomTelemetry(rbacPage);
+      if (auditorTelemetry.horizontalOverflowPx > 0 || auditorTelemetry.unlabeledVisibleButtonsCount > 0) {
+        throw new Error(`Admin Auditor 遥测异常: ${JSON.stringify(auditorTelemetry)}`);
       }
-      const auditDarkShot = await snap(adminPage, "16c-admin-audit-dark.png");
 
       return {
         isPortalView: true,
-        screenshot: overviewShot,
-        runtimeShot,
-        auditDarkShot,
-        overviewTelemetry,
-        runtimeTelemetry,
-        darkAuditTelemetry
+        telemetry: forbiddenTelemetry,
+        screenshot: forbiddenShot,
+        forbiddenTelemetry,
+        auditorTelemetry,
+        apiRbacVerified: true
       };
     });
-    await adminCtx.close();
+    await rbacCtx.close();
 
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
@@ -4680,20 +4849,21 @@ async function main() {
     const failedScenarios = scenarios.filter((s) => !s.ok);
     const uxWarnings = [];
     for (const s of scenarios) {
-      if (s.isPortalView) continue;
-      const t = s.telemetry;
+      const t = s.telemetry || s.loginTelemetry || s.overviewTelemetry;
       if (!t) continue;
       if (t.horizontalOverflowPx > 0) {
         uxWarnings.push(`${s.name}: 检测到水平溢出 ${t.horizontalOverflowPx}px`);
       }
-      if (t.mainWidthPx > 0 && t.mainWidthPx < 360) {
-        uxWarnings.push(`${s.name}: 主工作区宽度过窄 (${t.mainWidthPx}px)`);
-      }
-      if (!t.conversationVisible || t.conversationWidthPx < 420) {
-        uxWarnings.push(`${s.name}: 实际主对话区不可见或宽度不足 (${t.conversationWidthPx}px)`);
-      }
-      if (!t.composerVisible || !t.composerUnobstructed) {
-        uxWarnings.push(`${s.name}: Composer 不可见或被辅助面板遮挡`);
+      if (!s.isPortalView) {
+        if (t.mainWidthPx > 0 && t.mainWidthPx < 360) {
+          uxWarnings.push(`${s.name}: 主工作区宽度过窄 (${t.mainWidthPx}px)`);
+        }
+        if (!t.conversationVisible || t.conversationWidthPx < 420) {
+          uxWarnings.push(`${s.name}: 实际主对话区不可见或宽度不足 (${t.conversationWidthPx}px)`);
+        }
+        if (!t.composerVisible || !t.composerUnobstructed) {
+          uxWarnings.push(`${s.name}: Composer 不可见或被辅助面板遮挡`);
+        }
       }
       if (t.unlabeledVisibleButtonsCount > 0) {
         uxWarnings.push(`${s.name}: 存在 ${t.unlabeledVisibleButtonsCount} 个缺少文字/aria-label/title 的可见按钮`);

@@ -40,14 +40,21 @@ DANGEROUS_CMD_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
     (
         re.compile(
-            r"(echo|Write-Output|Write-Host|printenv|Get-ChildItem\s+Env:).*(TRACKING_HARNESS_GITHUB_TOKEN|GITHUB_TOKEN|GH_TOKEN|TRACKING_HARNESS_GITLAB_TOKEN)",
+            r"(echo|Write-Output|Write-Host|printenv|Get-ChildItem\s+Env:).*(TRACKING_HARNESS_GITHUB_TOKEN|GITHUB_TOKEN|GH_TOKEN|TRACKING_HARNESS_GITLAB_TOKEN|CONTROL_PLANE_JWT_SECRET|CONTROL_PLANE_ENCRYPTION_KEY|POSTGRES_URL|HARNESS_INTERNAL_TOKEN)",
             re.IGNORECASE,
         ),
-        "安全护栏拦截：禁止打印 GitHub/GitLab Token 环境变量。",
+        "安全护栏拦截：禁止打印 GitHub/GitLab Token 或中控机密环境变量。",
     ),
     (
-        re.compile(r"(Remove-Item|rm|del)\b[^\n]*harness\.db", re.IGNORECASE),
-        "安全护栏拦截：禁止删除主仓库 .tracking-harness/harness.db 数据库。",
+        re.compile(
+            r"(Remove-Item|rm|del)\b[^\n]*(harness\.db|sandbox-volumes|control-center-pg|\.tracking-harness[\\/]control-center)",
+            re.IGNORECASE,
+        ),
+        "安全护栏拦截：禁止删除主仓库 .tracking-harness/harness.db、sandbox-volumes 或中控持久化数据目录。",
+    ),
+    (
+        re.compile(r"\bDROP\s+(DATABASE|SCHEMA)\b", re.IGNORECASE),
+        "安全护栏拦截：禁止执行 DROP DATABASE / DROP SCHEMA 毁库级 SQL。",
     ),
 ]
 

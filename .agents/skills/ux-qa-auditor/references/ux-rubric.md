@@ -1,13 +1,14 @@
 # Tracking Harness UX 对标评测标尺（UX Rubric）
 
-本标尺用于指导多模态 AI 对 `tracking_harness` 的真实截图、DOM 遥测与交互流进行客观打分（每维度 1~5 分）。评测同时对标三大基准：
+本标尺用于指导多模态 AI 对 `tracking_harness` 的真实截图、DOM 遥测与交互流进行客观打分（每维度 1~5 分）。评测同时对标四大基准：
 - **项目设计宪章**：`desktop-design.md` 与 `design.md`
 - **对话与协作标杆**：Claude Desktop / Claude.ai（温暖纸感、呼吸感排版、Artifacts 分屏、渐进式披露）
 - **工程工作台标杆**：OpenAI Codex App / Cursor / Windsurf（多面板密度、行级 Diff 审查、权限安全感、终端与状态可见性）
+- **企业级中控与治理后台标杆**：Stripe Dashboard / Linear / OpenAI Platform Admin（高信噪比表格、清晰状态徽章、密钥脱敏、明确 RBAC 边界与无焦虑表单反馈）
 
 ---
 
-## 7 大核心评测维度
+## 8 大核心评测维度（工作台 1~7 + 中控与认证治理 8）
 
 ### 1. 视觉克制与材质一致性（权重 20%）
 - **5 分标杆**：浅色模式呈现温暖米白纸张质感（`#faf9f5` / `#f3f1ea`），深色模式呈现低饱和度深炭灰（`#1c1b19` / `#161513`）；无刺眼纯黑/纯白高对比割裂或多余分割线；仅核心发送按钮、活跃态与关键徽章使用陶土橙/珊瑚棕点缀色；双主题文字与图标对比度均清晰易读。
@@ -54,11 +55,23 @@
 ### 7. 全栈一致性与无障碍基础（权重 5%）
 - **5 分标杆**：零 `console.error` / `pageerror` / 非预期 4xx-5xx；所有纯图标按钮具备语义化 `aria-label` 与 `title`；Desktop 渲染器无边框拖拽区与窗口控制按钮视觉对齐；Control Plane 网关与本地守护进程切换流畅。
 
+### 8. 中控管理控制台、强制认证与安全治理体验（中控线核心权重）
+- **5 分标杆**：对标 Stripe Dashboard / Linear / OpenAI Platform Admin，在登录态、RBAC 权限隔离、密钥脱敏、表格可读性与紧凑视口下保持克制清晰且零歧义：
+  1. **强制认证与首次初始化流（`LoginView` & `AdminLoginView`）**：服务地址探测状态清晰、首次部署 Bootstrap 与常规登录文案及字段区分明确、错误提示可读、表单支持回车提交；Desktop 端清晰呈现 Cloud Sandbox / Local Daemon 边界。
+  2. **RBAC 权限清晰度与只读裁剪**：`member` 登录 `apps/admin` 展示明确拦截页（`admin-forbidden-view`）与安全退出切号入口；`auditor` 角色自动隐藏写操作按钮与“安全策略”导航项，并在侧边栏清晰标注 `auditor (只读)`。
+  3. **组织托管 vs 个人 BYOK 边界与密钥安全**：工作台 Settings 中组织托管模型只读标识清晰、个人 BYOK 供应商独立分组且密钥输入框默认遮罩、列表仅展示脱敏信息，严禁明文回显 API Key 或 Token。
+  4. **数据密度、配额与运维可读性**：总览 KPI 卡片，用户/工作区/供应商/配额/运行数据/审计日志表格的列宽、等宽数字对齐（`.font-code` + `tabular-nums`）、状态 Badge 对比度、浅/深双主题原生表单控件（`<select>`/`<input>`）均无泛白或低对比度缺陷。
+  5. **中控台紧凑屏与交互兜底**：`1024×768` 视口下侧边栏与主内容区无整页水平溢出，宽表格支持容器内局部横向滚动，弹窗/抽屉支持 `Escape` 关闭并具备明确加载/保存微反馈。
+- **典型缺陷信号**：
+  - 深色模式下 `apps/admin` 或 `LoginView` 原生 `<select>` / `<option>` 背景泛白或表单边框/报错文字对比度不足；
+  - `auditor` 只读账号仍能看到写操作按钮或“安全策略”入口；
+  - `1024×768` 下中控台卡片/表格撑破整页出现水平滚动条，或纯图标按钮缺少 `aria-label`。
+
 ---
 
 ## Issue 提单准入标准（防噪音与防刷屏铁律）
 
-1. **必须可验证**：每个 Issue 必须包含具体复现路径、观测到的事实（截图 / DOM 遥测 / 错误日志）、对标依据（具体章节或 Claude/Codex 交互惯例）和清晰可测的 **Acceptance Criteria（验收标准）**。
-2. **严控数量**：单轮 QA 巡检最多新建 **3 个** 最高优先级 Issue；若未关闭的 `autopilot::ready` + `autopilot::in-progress` 存量已 ≥ 10 个，则仅做回归检查，只允许为 `priority::P0` 阻断问题新建 Issue，暂停新增 P2 优化单。
-3. **唯一指纹去重**：每个 Issue 必须构造稳定、细粒度的 `--fingerprint`，例如 `ux:compact-1024:main-width-cramped`、`ux:modal:esc-close-missing`、`bug:control-plane:rpc-500`。
+1. **必须可验证**：每个 Issue 必须包含具体复现路径、观测到的事实（截图 / DOM 遥测 / 错误日志）、对标依据（具体章节、Claude/Codex 或 Stripe/Linear 交互惯例）和清晰可测的 **Acceptance Criteria（验收标准）**。
+2. **严控数量与双线配额均衡**：单轮 QA 巡检最多新建 **3 个** 最高优先级 Issue；若未关闭的 `autopilot::ready` + `autopilot::in-progress` 存量已 **≥ 15 个**，则进入存量保护模式，仅允许为 `priority::P0` 阻断问题新建 Issue，暂停新增 `P2` 优化单。当同优先级下工作台与中控线均有合格候选时，优先均衡分配**至少 1 个名额**给中控新模块（`area::admin` / `area::control-plane` / `area::auth-security`）。
+3. **唯一指纹去重**：每个 Issue 必须构造稳定、细粒度的 `--fingerprint`，例如 `ux:compact-1024:main-width-cramped`、`ux:modal:esc-close-missing`、`bug:control-plane:rpc-500`、`ux:admin-providers:dark-select-contrast`、`bug:admin-rbac:auditor-write-exposed`、`ux:login:server-probe-feedback`。
 4. **严禁空泛建议**：禁止提交“整体美化 UI”“优化一下体验”这类无具体锚点、无法自动化验收的模糊 Issue。

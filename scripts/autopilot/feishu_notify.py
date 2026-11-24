@@ -36,6 +36,7 @@ SUPPORTED_SKILLS: tuple[str, ...] = (
     "issue-solver",
     "pr-review-responder",
     "ux-qa-auditor",
+    "control-center-security-auditor",
 )
 
 MAX_PAYLOAD_BYTES = 16384
@@ -420,6 +421,7 @@ SKILL_NORMALIZERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "issue-solver": _normalize_issue_solver,
     "pr-review-responder": _normalize_pr_review_responder,
     "ux-qa-auditor": _normalize_ux_qa_auditor,
+    "control-center-security-auditor": _normalize_ux_qa_auditor,
 }
 
 

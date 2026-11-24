@@ -1,0 +1,101 @@
+{
+  "$schema": "feishu-card-template/v1",
+  "skill": "control-center-security-auditor",
+  "description": "control-center-security-auditor 中控安全与 RBAC 专项巡检完成后的飞书群机器人通知卡片模板",
+  "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/8c5ded34-2715-4d9a-8d4b-3856709bd17f",
+  "env_webhook_var": "FEISHU_WEBHOOK_CC_SECURITY_AUDITOR",
+  "required_keywords": [
+    "issue",
+    "测试",
+    "ui",
+    "ux",
+    "检查",
+    "提交"
+  ],
+  "default_status": "passed",
+  "statuses": {
+    "passed": {
+      "header_template": "green",
+      "title": "[control-center-security-auditor] 中控安全、RBAC 与管理 ui/ux 检查通过（未新增 issue）",
+      "badge": "<font color='green'>检查通过 · 中控安全测试与 RBAC 隔离合规</font>"
+    },
+    "issues-filed": {
+      "header_template": "orange",
+      "title": "[control-center-security-auditor] 中控安全与 RBAC 检查完成：已提交 issue",
+      "badge": "<font color='orange'>巡检完成 · 已提交或去重更新安全/权限 issue</font>"
+    },
+    "failed": {
+      "header_template": "red",
+      "title": "[control-center-security-auditor] 中控安全测试与 RBAC 检查发现阻断异常",
+      "badge": "<font color='red'>检查异常 · 安全测试或 RBAC 门禁未通过</font>"
+    }
+  },
+  "card_template": {
+    "msg_type": "interactive",
+    "card": {
+      "config": {
+        "wide_screen_mode": true,
+        "enable_forward": true
+      },
+      "header": {
+        "template": "{{header_template}}",
+        "title": {
+          "tag": "plain_text",
+          "content": "{{card_title}}"
+        }
+      },
+      "elements": [
+        {
+          "tag": "div",
+          "text": {
+            "tag": "lark_md",
+            "content": "{{body_markdown}}"
+          }
+        },
+        {
+          "tag": "hr"
+        },
+        {
+          "tag": "note",
+          "elements": [
+            {
+              "tag": "plain_text",
+              "content": "{{note_text}}"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "body_sections": [
+    "**巡检状态**：{{badge}}",
+    "{{#verify_result_text}}**安全测试结果**：{{verify_result_text}}{{/verify_result_text}}",
+    "{{#backlog_display}}**安全存量 issue 队列**：{{backlog_display}}{{/backlog_display}}",
+    "{{#gates_summary_text}}**门禁明细**：\n{{gates_summary_text}}{{/gates_summary_text}}",
+    "{{#e2e_summary_text}}**中控 E2E 遥测**：{{e2e_summary_text}}{{/e2e_summary_text}}",
+    "{{#ux_review}}**6 维度中控安全与 RBAC / ui/ux 检查**：\n{{ux_review}}{{/ux_review}}",
+    "{{#filed_issues_text}}**本轮提交 / 更新 issue**：\n{{filed_issues_text}}{{/filed_issues_text}}",
+    "{{#summary}}**巡检摘要**：\n{{summary}}{{/summary}}"
+  ],
+  "note_template": "Tracking Harness Autopilot · skill: control-center-security-auditor · {{timestamp}}",
+  "example_data": {
+    "status": "passed",
+    "verify_ok": true,
+    "backlog_count": 2,
+    "backlog_mode": "安全专项模式",
+    "gates_summary": [
+      { "name": "control-plane & admin test", "ok": true, "durationMs": 4800 },
+      { "name": "autopilot security unit tests", "ok": true, "durationMs": 620 }
+    ],
+    "e2e_summary": {
+      "consoleErrorsCount": 0,
+      "pageErrorsCount": 0,
+      "httpErrorsCount": 0,
+      "failedRequestsCount": 0,
+      "uxWarningsCount": 0
+    },
+    "ux_review": "身份认证、RBAC 权限隔离、AES-256-GCM 密钥脱敏、LLM 配额拦截、静态 DDL 迁移及管理台 ui/ux 均检查合规。",
+    "filed_issues": [],
+    "summary": "已完成每周中控安全测试与 RBAC 专项检查，未发现可验证高危越权或泄漏 issue，无需新提交。"
+  }
+}

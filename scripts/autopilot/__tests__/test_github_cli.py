@@ -337,6 +337,12 @@ class GitHubClientTests(unittest.TestCase):
         self.assertFalse(res["draft"])
         self.assertIn("![shot](", res["markdown"])
 
+    def test_standard_labels_include_admin_and_auth_security(self) -> None:
+        names = {item["name"] for item in github_cli.STANDARD_LABELS}
+        self.assertIn("area::admin", names)
+        self.assertIn("area::auth-security", names)
+        self.assertIn("area::control-plane", names)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,12 +1,12 @@
 /**
  * Tracking Harness 单命令全栈自动验证 Runner。
  * 在同一命令生命周期内依次完成：
- * 1. 全仓构建、类型检查、Vitest 8 项目单测
+ * 1. 全仓构建、类型检查、Vitest 9 项目单测（含 apps/admin 与 apps/control-plane）
  * 2. Desktop Tauri Rust cargo check 与 Electron 主进程产物检查
- * 3. 隔离端口拉起 harness-server / control-plane / apps/web / apps/desktop renderer
+ * 3. 隔离端口拉起 harness-server / control-plane (PGlite) / apps/web / apps/desktop renderer / apps/admin
  * 4. Control Plane 网关与 Docker 沙箱可用性探针
- * 5. Playwright UX 端到端测试与全状态高清截图采集
- * 6. finally 优雅清空全部子进程与临时 SQLite/工作区目录，生成 verify-report.json
+ * 5. Playwright UX 端到端测试与全状态高清截图采集（含中控管理台与 RBAC）
+ * 6. finally 优雅清空全部子进程与临时 SQLite/PGlite/工作区目录，生成 verify-report.json
  *
  * @author ding.shichen
  */
@@ -120,6 +120,28 @@ function resolveViteBin(targetRoot, appRelDir) {
     if (fs.existsSync(c)) return c;
   }
   throw new Error(`找不到 Vite 入口脚本: ${appRelDir}`);
+}
+
+function collectScenarioScreenshots(scenarios) {
+  const out = [];
+  const seenPaths = new Set();
+  for (const s of scenarios || []) {
+    if (!s || typeof s !== "object") continue;
+    for (const [key, val] of Object.entries(s)) {
+      if (typeof val !== "string" || !val.trim()) continue;
+      if (key === "screenshot" || /(?:Shot|Screenshot)$/.test(key)) {
+        if (seenPaths.has(val)) continue;
+        seenPaths.add(val);
+        out.push({
+          scenario: s.name,
+          key,
+          ok: Boolean(s.ok),
+          path: val
+        });
+      }
+    }
+  }
+  return out;
 }
 
 function checkDockerProbe(env) {
@@ -398,14 +420,13 @@ async function main() {
     steps,
     e2eSummary: e2eReport?.summary ?? null,
     uxWarnings: e2eReport?.uxWarnings ?? [],
-    screenshots: (e2eReport?.scenarios ?? [])
-      .filter((s) => s.screenshot)
-      .map((s) => ({ scenario: s.name, ok: s.ok, path: s.screenshot })),
+    screenshots: collectScenarioScreenshots(e2eReport?.scenarios),
     serviceLogsTail: {
       server: serviceLogs.server.join("").slice(-1000),
       controlPlane: serviceLogs.controlPlane.join("").slice(-1000),
       web: serviceLogs.web.join("").slice(-600),
-      desktop: serviceLogs.desktop.join("").slice(-600)
+      desktop: serviceLogs.desktop.join("").slice(-600),
+      admin: serviceLogs.admin.join("").slice(-600)
     }
   };
 

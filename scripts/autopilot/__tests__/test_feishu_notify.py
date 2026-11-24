@@ -39,6 +39,11 @@ EXPECTED_CONFIG = {
         "keywords": ["issue", "测试", "ui", "ux", "检查", "提交"],
         "statuses": ("passed", "issues-filed", "failed"),
     },
+    "control-center-security-auditor": {
+        "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/8c5ded34-2715-4d9a-8d4b-3856709bd17f",
+        "keywords": ["issue", "测试", "ui", "ux", "检查", "提交"],
+        "statuses": ("passed", "issues-filed", "failed"),
+    },
 }
 
 

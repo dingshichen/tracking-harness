@@ -45,10 +45,13 @@ python scripts/autopilot/github_cli.py pr-list-active --state open --label "auto
      - **Claude Code（已处于 `.claude/worktrees/<name>` 会话中）**：直接复用当前目录 `.` 作为 `<worktreePath>`，执行 `git fetch origin "<head_branch>"` 并检出 `git checkout -B "<head_branch>" "origin/<head_branch>"`（若 `<head_branch>` 已被其他 worktree 占用则 `git checkout --detach "origin/<head_branch>"`）；
      - **Claude Code（在主工作区启动且可用 `EnterWorktree`）**：先调用 **`EnterWorktree`** 进入 `.claude/worktrees/<name>` 作为 `<worktreePath>`（不要调用 `env-bootstrap.mjs worktree-create`），再执行上述 `git fetch` 与检出分支命令；
    - **依赖就绪**：若 `<worktreePath>` 下尚无 `node_modules`，执行 `pnpm install --offline`（失败则 `pnpm install`）；
-   - 按人工 Review 意见修改代码并补充测试；
-   - 运行 `node scripts/autopilot/run-fullstack-verify.mjs --mode full --cwd "<worktreePath>"` 完成全栈复验（在 worktree 内运行可传 `--cwd "."`，同样遵守 2 轮熔断）；
+   - **按人工 Review 意见修改代码并补充测试**：
+     - 若涉及 `apps/control-plane` 表结构变更，必须在 `apps/control-plane/migrations/` 提供静态 PostgreSQL DDL 脚本（禁用 `PREPARE`/`EXECUTE` 动态 SQL）并兼容 PGlite；
+     - 涉及中控后端/管理台/协议变更时，严守 RBAC 不降级（`auditor` 只读与 `member` 拦截）、`AuditService` 留痕与密钥零明文回传底线；若改了 `packages/protocol/src/control-center.ts` 需先重新 `pnpm build` 并核对五端一致；
+   - 运行 `node scripts/autopilot/run-fullstack-verify.mjs --mode full --cwd "<worktreePath>"` 完成全栈复验（在 worktree 内运行可传 `--cwd "."`，同样遵守 2 轮熔断；**涉及 `apps/control-plane/migrations/` 或 `packages/protocol/src/control-center.ts` 时严禁跳过完整 `--mode full` 复验**）；
+   - 若改动涉及工作台或中控台/登录页面视觉，推送前使用 `read_file` 复核对应的 After 截图，确认无视觉回归；
    - 验证通过后提交增量 commit 并推送（`git push origin "<head_branch>"`；若为 detached HEAD 则 `git push origin "HEAD:<head_branch>"`）；
-   - 调用 `github_cli.py pr-reply --number <PR_NUMBER> --thread-id <THREAD_ID> --body "..."` 在对应审查线程回复（若是顶层评论则省略 `--thread-id`），说明改动与复验结果；
+   - 调用 `github_cli.py pr-reply --number <PR_NUMBER> --thread-id <THREAD_ID> --body "..."` 在对应审查线程回复（若是顶层评论则省略 `--thread-id`），说明改动与复验结果（含截图或单测证据）；
    - **收尾清理 worktree**：
      - **Antigravity**：回到主工作区执行 `node scripts/autopilot/env-bootstrap.mjs worktree-remove --number <ISSUE_NUMBER>`；
      - **Claude Code（本轮通过 `EnterWorktree` 创建）**：确认已提交并推送后，调用 `ExitWorktree` 退出并清理 `.claude/worktrees/<name>` 回到主工作区；

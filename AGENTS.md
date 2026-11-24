@@ -15,29 +15,30 @@ pnpm test
 
 多数共享包通过 `dist/` 导出，首次安装后先构建；修改共享包后，重新构建再验证依赖它的应用。`@tracking-harness/ui` 则直接导出源码。仓库没有独立 lint 脚本，静态检查用 `pnpm typecheck`。
 
-- `pnpm test:watch`：监听模式。根 `vitest.config.ts` 汇总八个项目，不包含桌面壳。测试与源码同放在各项目的 `src/__tests__/`；现有套件不需要真实模型凭据或启动 Docker。
+- `pnpm test:watch`：监听模式。根 `vitest.config.ts` 汇总九个项目（含 `apps/admin` 与 `apps/control-plane`），不包含桌面壳。测试与源码同放在各项目的 `src/__tests__/`；现有套件不需要真实模型凭据或启动 Docker。
 - 单文件：`pnpm test packages/protocol/src/__tests__/protocol.test.ts`。
 - 单用例：`pnpm test packages/protocol/src/__tests__/protocol.test.ts -t 'enforces valid session status transitions'`。
 
 ## 本地运行
 
-- `pnpm dev:control-plane` + `pnpm dev:web`：Web 工作台默认在 `15173`，浏览器默认连同主机的网关 `14400`。网关默认用 `local-process`，不需 Docker，但该模式禁用了浏览器驱动。
+- `pnpm dev:control-plane` + `pnpm dev:web` + `pnpm dev:admin`：统一中控后端默认端口 `14400`，Web 工作台默认在 `15173`，独立中控管理控制台（`apps/admin`）默认在 `15175`。无外部 PostgreSQL 时可设 `$env:CONTROL_PLANE_DB_MODE='pglite'` 启动中控；网关默认用 `local-process`，不需 Docker，但该模式禁用了浏览器驱动。Web 与桌面端均强制要求接入中控登录（首次部署可通过 `LoginView` / `AdminLoginView` 初始化组织与管理员）。
 - `pnpm dev:server`：本地守护进程默认监听 `127.0.0.1:14310`。让 Web 直连它时，在启动 Web 的 PowerShell 中设置 `$env:VITE_HARNESS_URL = 'http://127.0.0.1:14310'`，或在工作台切换服务地址。守护进程的默认工作目录是进程的 `cwd`，经 pnpm 工作区脚本启动时不一定是仓库根目录；需要操作指定目录时，给 `@tracking-harness/harness-server` 的 `dev` 脚本传入 `--workspace <绝对路径>`。
 - `pnpm dev:desktop` 只启动桌面渲染器（`15174`）。Windows/macOS 原生壳用 `pnpm --filter @tracking-harness/desktop dev:tauri`，Linux 用 `pnpm --filter @tracking-harness/desktop dev:electron`；先构建供壳使用的守护进程和渲染器。根构建不执行 Rust 检查，单独用 `pnpm --filter @tracking-harness/desktop build:tauri`。
 
-模型列表初始为空；在工作台设置中添加供应商、获取模型并启用所需模型。`.env.example` 是服务配置参考，Node 服务入口从进程环境读取配置；模型密钥也可通过供应商的 `apiKeyEnv` 引用环境变量。
+模型列表初始为空；组织托管模型由管理员在 `apps/admin` 添加并发布，普通成员可在工作台设置中只读使用组织模型或自助添加加密托管于中控的个人 BYOK 供应商（Desktop 端亦支持本地自定义供应商）。`.env.example` 是服务配置参考，Node 服务入口从进程环境读取配置；模型密钥也可通过供应商的 `apiKeyEnv` 引用环境变量。
 
 ## 架构与改动入口
 
-- **协议与运行时边界。** `packages/protocol` 定义 Zod RPC 参数、事件信封、会话状态机和 `IHarnessDriver`。`packages/harness-core/src/engine/harness-engine.ts` 将模型、MCP 工具、驱动适配器、LangGraph 检查点和中间件装配给 Deep Agents；澄清、审批和浏览器接管通过中断与恢复进入同一会话流程。核心不依赖具体宿主驱动；文件、Shell、浏览器和持久化通过驱动注入。按 `design.md`，优先复用 LangChain / Deep Agents 自带中间件。
+- **协议与运行时边界。** `packages/protocol` 定义 Zod RPC 参数、事件信封、中控治理契约（`control-center.ts`）、会话状态机和 `IHarnessDriver`。`packages/harness-core/src/engine/harness-engine.ts` 将模型、MCP 工具、驱动适配器、LangGraph 检查点和中间件装配给 Deep Agents；澄清、审批和浏览器接管通过中断与恢复进入同一会话流程。核心不依赖具体宿主驱动；文件、Shell、浏览器和持久化通过驱动注入。按 `design.md`，优先复用 LangChain / Deep Agents 自带中间件。
 - **请求和事件分离。** `packages/harness-server/src/rpc-dispatcher.ts` 校验并分派 JSON-RPC；`server.ts` 提供 HTTP `/rpc`、WebSocket `/ws`、SSE `/events/:sessionId` 和交互终端 `/ws/terminal/:sessionId`。引擎把事件写入驱动的会话事件日志；WS 用 `afterSeq`，SSE 用 `afterSeq` 或 `Last-Event-ID` 回放。新增 RPC 或事件时，从协议追到分派器或事件生产者，再核对客户端消费，包括回放和实时两条路径。
-- **客户端共享工作台。** Web 和桌面都渲染 `packages/ui` 的 `WorkbenchLayout`，通过 `IPlatformBridge` 注入原生能力与 `runtimeMode`。Web 端固定为纯云端沙箱模式，不允许添加自定义供应商，只能使用中控下发的组织模型；Desktop 端固定为纯 Local Daemon 模式（与 Cloud Sandbox 解耦），可同步中控组织模型（经中控 `/llm` 网关调用），并支持本地添加自定义供应商直接请求上游。`HarnessRpcClient` 发送 RPC 并按序号重连；Zustand `useHarnessStore` 从会话历史重建状态并归约实时事件，`useHarnessRuntime` 将聊天状态接入 assistant-ui。工作台交互规格见 `desktop-design.md`。
-- **本地和云端复用同一守护进程。** 本地使用 `driver-local`（宿主机文件与终端、SQLite）；沙箱模式使用 `driver-sandbox`（持久卷、有头 Playwright、PostgreSQL 检查点及持久化、Redis 事件缓存与实时分发）。`apps/control-plane` 按工作区启动或恢复守护进程，转发 RPC、事件、终端和 noVNC，并调度 Cron/Webhook Routines，不直接执行智能体回合。只有 `SANDBOX_RUNTIME=docker` 才启用 Docker 编排；需要镜像及可从容器访问的 PostgreSQL/Redis。`docker-compose.yml` 提供可独立运行的 `sandbox-default` 和数据库，`infra/sandbox-image` 用 supervisord 启动守护进程与虚拟桌面栈。完整运行拓扑见 `README.md`。
+- **客户端与中控共享前端。** Web 和桌面都渲染 `packages/ui` 的 `WorkbenchLayout` 与强制登录 `LoginView`，通过 `IPlatformBridge` 注入原生能力与 `runtimeMode`。`apps/admin` 为独立中控管理控制台（按 `org_admin` / `auditor` / `member` 实施 RBAC 拦截与只读裁剪）。`HarnessRpcClient` 发送 RPC 并按序号重连；Zustand `useHarnessStore` 从会话历史重建状态并归约实时事件，`useHarnessRuntime` 将聊天状态接入 assistant-ui。工作台交互规格见 `desktop-design.md`。
+- **统一中控治理与独立沙箱持久化。** `apps/control-plane` 独占 PostgreSQL/PGlite（组织/用户/RBAC、AES-256-GCM 密钥托管、多协议 `/llm` 透明代理与配额拦截、审计日志与静态 DDL `migrations/`），并通过 `X-Harness-Internal-Token` 代理转发工作区 RPC、事件、终端和 noVNC，调度 Cron/Webhook Routines。本地守护进程（`driver-local`）与沙箱容器（`driver-sandbox`）均独立使用各自的 SQLite `/data/harness.db` 持久化会话与产物，中心数据库凭据不进入沙箱。只有 `SANDBOX_RUNTIME=docker` 才启用 Docker 编排。完整运行拓扑见 `README.md`。
 
 ## Antigravity Automations
 
-本项目在 Antigravity 中配置了三个定时后台 Automation（`Asia/Shanghai` 时区），分别对应 `.agents/skills/` 下的自动化闭环流程：
+本项目在 Antigravity 中配置了四个定时后台 Automation（`Asia/Shanghai` 时区），分别对应 `.agents/skills/` 下的自动化闭环流程：
 
-- **Tracking Harness QA & UX Audit**（`tracking-harness-qa-audit`，每日 `01:00`、`13:00`，cron：`0 1,13 * * *`）：对应 `.agents/skills/ux-qa-auditor/SKILL.md`。自动执行 `pnpm verify:qa` 全栈回归验证与多模态 UX 视觉审计（对标 Claude Desktop / OpenAI Codex），去重后将最多 3 个高价值问题附截图提交至 GitHub Issue。
-- **Tracking Harness Issue Solver**（`tracking-harness-issue-solver`，每 4 小时错峰 `02:30`、`06:30`、`10:30`、`14:30`、`18:30`、`22:30`，cron：`30 2,6,10,14,18,22 * * *`）：对应 `.agents/skills/issue-solver/SKILL.md`。从 GitHub 原子认领优先级最高的 1 个 `autopilot::ready` Issue，在隔离 worktree 与分支中完成开发、补充回归测试并运行全栈门禁验证，创建带前后对比图与验证矩阵的 GitHub PR 后将 Issue 切为 `autopilot::in-review` 并清理 worktree。
-- **Tracking Harness PR Sync & Review**（`tracking-harness-pr-sync`，每日 `09:00`、`15:00`、`21:00`，cron：`0 9,15,21 * * *`）：对应 `.agents/skills/pr-review-responder/SKILL.md`。同步带 `autopilot::in-review` 标签的 GitHub PR 状态，清理已合入 PR 遗留的本地分支与 worktree，在隔离 worktree 中自动响应并修复未解决的人工 Review 评论、推送跟进提交与回复，最后将远程 `main` 合并到本地 `main` 分支。
+- **Tracking Harness QA & UX Audit**（`tracking-harness-qa-audit`，每日 `01:00`、`13:00`，cron：`0 1,13 * * *`）：对应 `.agents/skills/ux-qa-auditor/SKILL.md`。自动执行 `pnpm verify:qa` 全栈回归验证（9 项目 Vitest + 5 服务 E2E）与 8 维度多模态 UX 视觉审计（覆盖对话工作台对标 Claude/Codex 与 `apps/admin` 中控台/认证流对标 Stripe/Linear），双线配额均衡并去重将最多 3 个高价值问题附截图提交至 GitHub Issue。
+- **Tracking Harness Issue Solver**（`tracking-harness-issue-solver`，每 4 小时错峰 `02:30`、`06:30`、`10:30`、`14:30`、`18:30`、`22:30`，cron：`30 2,6,10,14,18,22 * * *`）：对应 `.agents/skills/issue-solver/SKILL.md`。从 GitHub 原子认领优先级最高的 1 个 `autopilot::ready` Issue，在隔离 worktree 与分支中完成开发（严守静态 DDL 迁移、RBAC、审计与零明文密钥泄漏红线）、补充回归测试并运行全栈门禁验证，创建带前后对比图与验证矩阵的 GitHub PR 后将 Issue 切为 `autopilot::in-review` 并清理 worktree。
+- **Tracking Harness PR Sync & Review**（`tracking-harness-pr-sync`，每日 `09:00`、`15:00`、`21:00`，cron：`0 9,15,21 * * *`）：对应 `.agents/skills/pr-review-responder/SKILL.md`。同步带 `autopilot::in-review` 标签的 GitHub PR 状态，清理已合入 PR 遗留的本地分支与 worktree，在隔离 worktree 中自动响应并修复未解决的人工 Review 评论（同步执行中控与全栈复验）、推送跟进提交与回复，最后将远程 `main` 合并到本地 `main` 分支。
+- **Tracking Harness Control Center Security & RBAC Audit**（`tracking-harness-cc-security-audit`，每周日 `04:00`，cron：`0 4 * * 0`）：对应 `.agents/skills/control-center-security-auditor/SKILL.md`。定期对中控系统开展身份会话、RBAC 权限隔离、AES-256-GCM 密钥防泄漏、LLM 配额拦截、静态 DDL 迁移与沙箱内网边界 6 大安全维度专项审计，将高价值可验证缺陷去重提交至 GitHub Issue 并推送飞书通知。

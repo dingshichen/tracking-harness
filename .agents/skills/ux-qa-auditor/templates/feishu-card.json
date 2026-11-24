@@ -73,7 +73,7 @@
     "{{#backlog_display}}**存量 issue 队列**：{{backlog_display}}{{/backlog_display}}",
     "{{#gates_summary_text}}**门禁明细**：\n{{gates_summary_text}}{{/gates_summary_text}}",
     "{{#e2e_summary_text}}**E2E 遥测指标**：{{e2e_summary_text}}{{/e2e_summary_text}}",
-    "{{#ux_review}}**7 维度 ui/ux 视觉检查**：\n{{ux_review}}{{/ux_review}}",
+    "{{#ux_review}}**8 维度 ui/ux 视觉检查（工作台 + 中控台）**：\n{{ux_review}}{{/ux_review}}",
     "{{#filed_issues_text}}**本轮提交 / 更新 issue**：\n{{filed_issues_text}}{{/filed_issues_text}}",
     "{{#summary}}**巡检摘要**：\n{{summary}}{{/summary}}"
   ],
@@ -97,7 +97,7 @@
       "failedRequestsCount": 0,
       "uxWarningsCount": 1
     },
-    "ux_review": "整体信息层级清晰，浅/深双主题一致；仅在 1024px 窄屏下会话侧栏按钮存在轻微挤压与提示缺失。",
+    "ux_review": "工作台与中控管理台信息层级清晰、浅/深双主题一致；仅在 1024px 窄屏下会话侧栏按钮存在轻微挤压与提示缺失。",
     "filed_issues": [
       {
         "number": 15,
@@ -107,6 +107,6 @@
         "html_url": "https://github.com/dingshichen/tracking-harness/issues/15"
       }
     ],
-    "summary": "已完成全栈测试与 10+ 张截图多模态 ui/ux 检查，本轮提交 1 个去重 issue。"
+    "summary": "已完成全栈测试与工作台/中控台多模态 ui/ux 检查，本轮提交 1 个去重 issue。"
   }
 }

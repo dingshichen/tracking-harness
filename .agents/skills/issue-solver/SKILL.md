@@ -17,6 +17,12 @@ description: >-
 - **单 Issue 最多自动修复验证 2 轮**，第 2 轮仍失败必须立即停止并流转到 `autopilot::blocked`；
 - 代码注释如填写作者必须为 `ding.shichen`，Commit 遵循 Conventional Commits（`feat:` / `fix:` / `style:` / `refactor:` / `test:` / `perf:` / `docs:`），全程 UTF-8。
 
+## 中控系统开发与安全红线
+1. **数据库迁移规范**：修改 `apps/control-plane` 表结构或字段时，必须在 `apps/control-plane/migrations/` 新增递增编号的静态 PostgreSQL DDL 脚本（**禁止使用 `PREPARE` / `EXECUTE` 动态 SQL**），同步包含回填 SQL，并确保同时兼容外部 PostgreSQL 与本地/E2E 使用的 PGlite。
+2. **跨端协议契约**：修改 `packages/protocol/src/control-center.ts` 后，必须重新 `pnpm build` 并核对 `apps/control-plane`、`apps/admin`、`packages/ui`、`apps/web`、`apps/desktop`（含 Tauri `src-tauri/src/lib.rs` 与 Electron `electron/main.ts` / `preload.cts`）五端类型与运行行为一致。
+3. **RBAC、审计与密钥底线**：涉及 `/api/admin/*` 或 `apps/admin` 的写操作必须保留 `org_admin`/`platform_admin` 权限校验与 `AuditService` 审计留痕，保障 `auditor` 只读裁剪与 `member` 拦截；严禁在响应、日志、快照或测试输出中泄露明文 API Key、`CONTROL_PLANE_JWT_SECRET`、`CONTROL_PLANE_ENCRYPTION_KEY`、`HARNESS_INTERNAL_TOKEN` 或 Refresh Token。
+4. **LLM 网关配额隔离**：改动 `apps/control-plane/src/llm-gateway/llm-proxy.ts` 或 `quota-usage-service.ts` 时，必须维持“组织托管模型受组织配额拦截（HTTP 402）、个人 BYOK 走独立通道豁免组织配额”的边界。
+
 ## 执行步骤
 
 ### 1. 拉取队列并原子认领 Issue
@@ -59,8 +65,10 @@ git rev-parse --git-dir --git-common-dir --show-toplevel
 1. 仔细研读 Issue 描述、验收标准、关联截图与 `AGENTS.md` 架构约束；
 2. 遵循最小必要改动原则实施修复或 UX 精细打磨（若涉及 UI 体验，同时兼顾浅/深双主题与 `1440px` / `1024px` 视口）；
 3. **必须补充自动化回归测试**：
-   - 逻辑/组件问题：在对应包的 `src/__tests__/` 增加 Vitest 用例；
-   - 端到端/视觉交互问题：在 `tests/e2e/ux-audit.mjs` 增加对应断言或遥测校验。
+   - 中控后端/权限/配额/迁移问题：在 `apps/control-plane/src/__tests__/control-plane.test.ts` 增加集成用例（基于 PGlite）；
+   - 中控管理台 UI/RBAC 问题：在 `apps/admin/src/__tests__/admin.test.tsx` 增加组件与权限断言；
+   - 工作台登录/BYOK/共享 UI 问题：在 `packages/ui/src/__tests__/ui.test.tsx` 或对应包的 `src/__tests__/` 增加 Vitest 用例；
+   - 端到端/视觉交互/RBAC 问题：在 `tests/e2e/ux-audit.mjs`（含场景 16/16b）增加对应断言或遥测校验。
 
 ### 4. 全栈复验与视觉自审（最多 2 轮熔断）
 在 `<worktreePath>` 上运行全栈强门禁（Antigravity 传入隔离目录路径，处于 Claude worktree 内时传 `--cwd "."`）：
@@ -70,10 +78,10 @@ node scripts/autopilot/run-fullstack-verify.mjs --mode full --cwd "<worktreePath
 - 核对输出 `reportPath` 对应 `verify-report.json` 中 `ok === true`，全部门禁通过：
   - `pnpm build`
   - `pnpm typecheck`
-  - `pnpm test`
+  - `pnpm test`（覆盖 9 个 Vitest 项目，含 `apps/admin` 与 `apps/control-plane`）
   - `desktop build:tauri (cargo check)` & Electron 产物检查
-  - `playwright ux-audit`（零 console/page 错误，零回归警告）
-- **多模态 After 视觉自审**：使用 `read_file` 查看 `verify-report.json` 中 `screenshots` 列表里本次新生成的对应场景截图（在 Claude worktree 内执行时位于当前 worktree `.autopilot-artifacts/run-.../` 下，无需跨目录读取），确认问题肉眼可见地已修复且未引入新的视觉回归。
+  - `playwright ux-audit`（含 5 服务联调：local server / PGlite control-plane / web / desktop / admin，零 console/page 错误，零回归警告）
+- **多模态 After 视觉自审**：使用 `read_file` 查看 `verify-report.json` 中 `screenshots` 列表里本次新生成的对应场景截图（若修复涉及工作台或中控台/登录/BYOK/RBAC，必须审查对应的 `00-*` / `03-*` / `16*` 等 After 截图；在 Claude worktree 内执行时位于当前 worktree `.autopilot-artifacts/run-.../` 下，无需跨目录读取），确认问题肉眼可见地已修复且未引入新的视觉回归。
 - 若第 1 轮失败：分析报错并修复，再跑第 2 轮验证。
 - **熔断条件**：若第 2 轮仍失败，执行：
   ```powershell
