@@ -285,6 +285,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeSessionId,
     sessions,
     settings,
+    authStatus,
+    executionMode,
     effectiveCatalog,
     contextSnapshot,
     rightInspectorOpen,
@@ -411,13 +413,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   const modelGroups = useMemo(() => {
     const providers = settings?.providers ?? [];
-    const providerNameMap = new Map(providers.map((p) => [p.id, p.name]));
+    const providerMap = new Map(providers.map((p) => [p.id, p]));
     const groups = new Map<string, { label: string; models: ModelConfig[] }>();
     for (const m of enabledModels) {
       const groupKey = m.providerId ?? "__default__";
-      const groupLabel = m.providerId
-        ? (providerNameMap.get(m.providerId) ?? m.provider)
-        : "Configured Models";
+      const prov = m.providerId ? providerMap.get(m.providerId) : undefined;
+      const baseName = prov?.name ?? m.providerName ?? m.provider;
+      const routeTag = m.managed ? "Gateway" : prov ? "Local Direct" : "";
+      const groupLabel = routeTag ? `${baseName} · ${routeTag}` : baseName;
       const bucket = groups.get(groupKey) ?? { label: groupLabel, models: [] };
       bucket.models.push(m);
       groups.set(groupKey, bucket);
@@ -1528,7 +1531,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             color: "var(--text-primary)"
           }}
         >
-          <span>No enabled model configured. Add a provider and enable a model in Settings first.</span>
+          <span>
+            {authStatus === "authenticated" && executionMode === "cloud"
+              ? "No enabled organization model assigned. Ask an admin to publish a model or inspect Settings."
+              : "No enabled model configured. Add a provider and enable a model in Settings first."}
+          </span>
           <button
             type="button"
             onClick={() => {

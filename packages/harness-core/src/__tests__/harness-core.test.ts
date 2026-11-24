@@ -1,3 +1,4 @@
+import http from "node:http";
 import { describe, expect, it } from "vitest";
 import { MemorySaver } from "@langchain/langgraph";
 import type {
@@ -731,12 +732,13 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     ]);
   });
 
-  it("enforces ManagedRuntimeContext policy, strips local provider mutations, and routes models via gateway", async () => {
+  it("enforces ManagedRuntimeContext policy in cloud sandbox mode and strips local provider mutations", async () => {
     const driver = createInMemoryDriver();
-    const engine = new HarnessEngine({ driver });
+    const engine = new HarnessEngine({ driver, allowLocalCustomProviders: false });
 
     engine.setManagedContext({
       managed: true,
+      allowLocalCustomProviders: false,
       llmGatewayBaseUrl: "http://127.0.0.1:14400/llm",
       llmToken: "short-lived-token-abc",
       models: [
@@ -764,10 +766,18 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
       }
     });
 
-    // 托管模式下禁止通过 settings.update 覆盖 providers 或 models，且禁止切换到未授权模式
+    // 云端沙箱托管模式下禁止通过 settings.update 覆盖 providers 或 models，且禁止切换到未授权模式
     await expect(
       engine.updateSettings({ permissionMode: "auto" })
     ).rejects.toThrow(/disabled by organization policy/);
+
+    await expect(
+      engine.fetchProviderModels({
+        type: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: "sk-evil"
+      })
+    ).rejects.toThrow(/disabled in cloud sandbox mode/);
 
     const updated = await engine.updateSettings({
       permissionMode: "ask",
@@ -795,5 +805,197 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     await expect(engine.createSession({ permissionMode: "auto" })).rejects.toThrow(
       /disabled by organization policy/
     );
+  });
+
+  it("merges org managed catalog with local custom providers and routes custom calls directly without hitting Control Center", async () => {
+    const startStubOpenAiServer = async (replyText: string) => {
+      const requests: Array<{ url: string; headers: http.IncomingHttpHeaders }> = [];
+      const srv = http.createServer((req, res) => {
+        requests.push({ url: req.url ?? "", headers: { ...req.headers } });
+        const chunks: Buffer[] = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          if (req.method === "GET" && req.url?.includes("/models")) {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ data: [{ id: "custom-model-1", owned_by: "local" }] }));
+            return;
+          }
+          let isStream = false;
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { stream?: boolean };
+            isStream = Boolean(parsed.stream);
+          } catch {
+            isStream = false;
+          }
+          if (isStream) {
+            res.writeHead(200, { "Content-Type": "text/event-stream" });
+            res.write(
+              `data: ${JSON.stringify({
+                id: "chatcmpl-stub",
+                object: "chat.completion.chunk",
+                created: Math.floor(Date.now() / 1000),
+                model: "custom-model-1",
+                choices: [{ index: 0, delta: { role: "assistant", content: replyText }, finish_reason: null }]
+              })}\n\n`
+            );
+            res.write(
+              `data: ${JSON.stringify({
+                id: "chatcmpl-stub",
+                object: "chat.completion.chunk",
+                created: Math.floor(Date.now() / 1000),
+                model: "custom-model-1",
+                choices: [{ index: 0, delta: {}, finish_reason: "stop" }]
+              })}\n\n`
+            );
+            res.end("data: [DONE]\n\n");
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              id: "chatcmpl-stub",
+              object: "chat.completion",
+              created: Math.floor(Date.now() / 1000),
+              model: "custom-model-1",
+              choices: [
+                {
+                  index: 0,
+                  message: { role: "assistant", content: replyText },
+                  finish_reason: "stop"
+                }
+              ],
+              usage: { prompt_tokens: 5, completion_tokens: 4, total_tokens: 9 }
+            })
+          );
+        });
+      });
+      await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      return {
+        baseUrl: `http://127.0.0.1:${port}`,
+        requests,
+        close: () => new Promise<void>((resolve) => srv.close(() => resolve()))
+      };
+    };
+
+    const gatewayStub = await startStubOpenAiServer("Reply via Control Center");
+    const customUpstreamStub = await startStubOpenAiServer("Reply via Local Direct");
+
+    try {
+      const driver = createInMemoryDriver();
+      const engine = new HarnessEngine({ driver, allowLocalCustomProviders: true });
+
+      engine.setManagedContext({
+        managed: true,
+        allowLocalCustomProviders: true,
+        llmGatewayBaseUrl: `${gatewayStub.baseUrl}/llm`,
+        llmToken: "cc-short-token-xyz",
+        models: [
+          {
+            id: "mdl_org_1",
+            providerId: "prov_org_1",
+            providerName: "Org OpenAI",
+            providerType: "openai",
+            scope: "org",
+            modelKey: "gpt-4o",
+            label: "GPT-4o (Managed)",
+            enabled: true,
+            reasoningEffort: "high",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 16_384,
+            temperature: 0.2,
+            fallbackModelIds: []
+          }
+        ],
+        defaultModelId: "mdl_org_1",
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["ask", "plan", "code", "auto"],
+          systemInstructionsPrefix: ""
+        }
+      });
+
+      // 1. 允许在本地保存自定义供应商与模型，且不污染或重复落盘组织托管条目
+      const updated = await engine.updateSettings({
+        activeModelId: "mdl_local_1",
+        providers: [
+          {
+            id: "prov_local_1",
+            name: "Local Ollama",
+            type: "openai",
+            baseUrl: `${customUpstreamStub.baseUrl}/v1`,
+            apiKey: "sk-local-secret-999",
+            enabled: true,
+            scope: "local",
+            managed: false
+          }
+        ],
+        models: [
+          {
+            id: "mdl_local_1",
+            providerId: "prov_local_1",
+            provider: "openai",
+            model: "custom-model-1",
+            label: "Local Custom Model",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 64_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: [],
+            scope: "local",
+            managed: false
+          }
+        ]
+      });
+
+      expect(updated.providers.map((p) => p.id)).toEqual(["prov_org_1", "prov_local_1"]);
+      expect(updated.models.map((m) => m.id)).toEqual(["mdl_org_1", "mdl_local_1"]);
+      expect(updated.activeModelId).toBe("mdl_local_1");
+
+      // 本地 SQLite 只存自定义项，绝不落盘组织托管项
+      const rawPersisted = await driver.persistence.settings.get();
+      expect(rawPersisted?.providers.map((p) => p.id)).toEqual(["prov_local_1"]);
+      expect(rawPersisted?.models.map((m) => m.id)).toEqual(["mdl_local_1"]);
+
+      // 2. 拉取模型：允许直接拉取本地自定义供应商，拒绝拉取组织供应商
+      const fetched = await engine.fetchProviderModels({ providerId: "prov_local_1" });
+      expect(fetched.models.map((m) => m.model)).toEqual(["custom-model-1"]);
+      expect(gatewayStub.requests).toHaveLength(0);
+      await expect(engine.fetchProviderModels({ providerId: "prov_org_1" })).rejects.toThrow(
+        /organization-managed provider/
+      );
+
+      // 3. 调用本地自定义模型（SideChat 快速验证路由）：直连自定义上游，中控网关 0 请求，且不带 x-harness-* 头
+      const localSess = await engine.createSession({ modelId: "mdl_local_1" });
+      const localRes = await engine.runSideChat({
+        sessionId: localSess.id,
+        sideChatId: "sc_local",
+        prompt: "hello direct"
+      });
+      expect(localRes.answer).toBe("Reply via Local Direct");
+      expect(gatewayStub.requests).toHaveLength(0);
+      expect(customUpstreamStub.requests.some((r) => r.url.includes("/chat/completions"))).toBe(true);
+      const directChatReq = customUpstreamStub.requests.find((r) => r.url.includes("/chat/completions"))!;
+      expect(directChatReq.headers.authorization).toBe("Bearer sk-local-secret-999");
+      expect(directChatReq.headers["x-harness-session-id"]).toBeUndefined();
+      expect(directChatReq.headers["x-harness-call-source"]).toBeUndefined();
+
+      // 4. 调用组织托管模型：走中控网关，携带短时 llmToken 与 x-harness-* 头
+      const orgSess = await engine.createSession({ modelId: "mdl_org_1" });
+      const orgRes = await engine.runSideChat({
+        sessionId: orgSess.id,
+        sideChatId: "sc_org",
+        prompt: "hello org"
+      });
+      expect(orgRes.answer).toBe("Reply via Control Center");
+      expect(gatewayStub.requests).toHaveLength(1);
+      expect(gatewayStub.requests[0]!.url).toContain("/llm/openai/mdl_org_1/chat/completions");
+      expect(gatewayStub.requests[0]!.headers.authorization).toBe("Bearer cc-short-token-xyz");
+      expect(gatewayStub.requests[0]!.headers["x-harness-session-id"]).toBe(orgSess.id);
+    } finally {
+      await Promise.all([gatewayStub.close(), customUpstreamStub.close()]);
+    }
   });
 });

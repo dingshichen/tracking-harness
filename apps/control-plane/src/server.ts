@@ -103,10 +103,22 @@ export async function createControlPlaneServer(
   const runtimeDataService = new RuntimeDataService(db, workspaceService, auditService);
 
   let listeningAddress = "http://127.0.0.1:14400";
-  const resolveLlmGatewayUrl = (reqHost?: string, proto = "http"): string => {
+  const resolveInternalLlmGatewayUrl = (reqHost?: string, proto = "http"): string => {
     const internalOverride = process.env.CONTROL_PLANE_INTERNAL_URL?.trim();
     if (internalOverride) {
       return `${internalOverride.replace(/\/+$/, "")}/llm`;
+    }
+    if (reqHost) {
+      const normalizedProto = proto === "https" ? "https" : "http";
+      return `${normalizedProto}://${reqHost}/llm`;
+    }
+    return `${listeningAddress.replace(/\/+$/, "")}/llm`;
+  };
+
+  const resolvePublicLlmGatewayUrl = (reqHost?: string, proto = "http"): string => {
+    const publicOverride = process.env.CONTROL_PLANE_PUBLIC_URL?.trim();
+    if (publicOverride) {
+      return `${publicOverride.replace(/\/+$/, "")}/llm`;
     }
     if (reqHost) {
       const normalizedProto = proto === "https" ? "https" : "http";
@@ -125,7 +137,8 @@ export async function createControlPlaneServer(
       ]);
       const ctx: ManagedRuntimeContext = {
         managed: true,
-        llmGatewayBaseUrl: resolveLlmGatewayUrl(),
+        allowLocalCustomProviders: false,
+        llmGatewayBaseUrl: resolveInternalLlmGatewayUrl(),
         llmToken,
         models: catalog.models,
         defaultModelId: catalog.defaultModelId,
@@ -181,7 +194,7 @@ export async function createControlPlaneServer(
     workspaceService,
     providerModelService,
     quotaUsageService,
-    resolveLlmGatewayUrl
+    resolvePublicLlmGatewayUrl
   });
   registerAdminRoutes(app, {
     authService,
@@ -206,7 +219,7 @@ export async function createControlPlaneServer(
     auditService,
     scheduler,
     connections,
-    resolveLlmGatewayUrl
+    resolveLlmGatewayUrl: resolveInternalLlmGatewayUrl
   });
 
   return {

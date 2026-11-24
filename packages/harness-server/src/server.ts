@@ -17,6 +17,8 @@ export interface HarnessServerOptions {
   envLookup?: (key: string) => string | undefined;
   /** 内部服务鉴权令牌（云端沙箱模式强制开启，防止内网直连或容器绕过中控）。 */
   internalToken?: string;
+  /** 是否允许在该守护进程内配置并直连本地自定义供应商（云端沙箱必须为 false）。 */
+  allowLocalCustomProviders?: boolean;
 }
 
 function verifyInternalToken(provided: unknown, expected: string): boolean {
@@ -42,6 +44,7 @@ export async function createHarnessServer(
     options.engine ??
     new HarnessEngine({
       driver,
+      allowLocalCustomProviders: options.allowLocalCustomProviders,
       modelFactoryOptions: {
         envLookup: options.envLookup ?? ((k) => process.env[k])
       }

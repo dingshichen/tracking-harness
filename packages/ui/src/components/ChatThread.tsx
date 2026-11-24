@@ -1307,11 +1307,14 @@ const STARTER_PROMPTS: StarterPromptItem[] = [
 const EmptySessionWelcome: React.FC = () => {
   const settings = useHarnessStore((s) => s.settings);
   const connected = useHarnessStore((s) => s.connected);
+  const authStatus = useHarnessStore((s) => s.authStatus);
+  const executionMode = useHarnessStore((s) => s.executionMode);
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
   const setModalOpen = useHarnessStore((s) => s.setModalOpen);
 
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
   const showModelSetup = (settings !== null || connected) && enabledModels.length === 0;
+  const isCloudManagedOnly = authStatus === "authenticated" && executionMode === "cloud";
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-[640px] flex-col items-center justify-center py-4 text-center">
@@ -1360,7 +1363,9 @@ const EmptySessionWelcome: React.FC = () => {
                 No model configured yet
               </div>
               <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                Connect an API provider or local model in Settings to start chatting.
+                {isCloudManagedOnly
+                  ? "Ask your organization administrator to assign a model in Control Center, or open Settings to inspect assigned models."
+                  : "Connect an API provider or local model in Settings to start chatting."}
               </div>
             </div>
           </div>

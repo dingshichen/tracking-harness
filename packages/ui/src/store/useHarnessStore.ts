@@ -10,10 +10,6 @@ import {
   type AuthUser,
   type ClarifyingQuestion,
   type ContextSnapshot,
-  type ControlModelSummary,
-  type ControlModelUpsertInput,
-  type ControlProviderSummary,
-  type ControlProviderUpsertInput,
   type DiscoveredModel,
   type EffectiveCatalogResponse,
   type EnvironmentInfo,
@@ -44,7 +40,7 @@ import {
   type WorkspaceSummary,
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
-import type { IPlatformBridge } from "../bridge/platform-bridge.js";
+import { resolveBridgeRuntimeMode, type IPlatformBridge } from "../bridge/platform-bridge.js";
 import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
 
@@ -190,9 +186,8 @@ export interface HarnessUiState {
   workspaces: WorkspaceSummary[];
   activeWorkspaceId: string | null;
   executionMode: "cloud" | "local-daemon";
+  managedTokenExpiresAt: string | null;
   effectiveCatalog: EffectiveCatalogResponse | null;
-  myProviders: ControlProviderSummary[];
-  myModels: ControlModelSummary[];
   myUsageDashboard: UsageDashboardStats | null;
 
   theme: "light" | "dark";
@@ -259,27 +254,9 @@ export interface HarnessUiState {
   logoutFromControlCenter: () => Promise<void>;
   selectWorkspace: (workspaceId: string) => Promise<void>;
   createWorkspace: (name: string) => Promise<WorkspaceSummary | null>;
-  switchExecutionMode: (mode: "cloud" | "local-daemon") => Promise<void>;
   refreshControlCenterData: () => Promise<void>;
   syncLocalDaemonRuntimeContext: () => Promise<void>;
-
-  createMyProvider: (input: ControlProviderUpsertInput) => Promise<ControlProviderSummary>;
-  updateMyProvider: (
-    providerId: string,
-    patch: Partial<ControlProviderUpsertInput>
-  ) => Promise<ControlProviderSummary>;
-  deleteMyProvider: (providerId: string) => Promise<void>;
-  checkMyProvider: (providerId: string) => Promise<{ ok: boolean; latencyMs: number; error?: string }>;
-  fetchMyProviderModels: (input: {
-    providerId?: string;
-    type?: LlmProviderId;
-    baseUrl?: string;
-    apiKey?: string;
-  }) => Promise<DiscoveredModel[]>;
-  syncMyProviderModels: (providerId: string) => Promise<number>;
-  upsertMyModel: (input: ControlModelUpsertInput) => Promise<ControlModelSummary>;
-  toggleMyModelEnabled: (model: ControlModelSummary, enabled: boolean) => Promise<void>;
-  deleteMyModel: (modelId: string) => Promise<void>;
+  ensureFreshLocalDaemonRuntimeContextIfNeeded: (targetModelId?: string) => Promise<void>;
 
   init: (serverUrl: string) => Promise<void>;
   setServerUrl: (url: string) => Promise<void>;
@@ -747,6 +724,29 @@ function pickNextActiveModelId(
 }
 
 /**
+ * 同步判断当前 Desktop Local Daemon 会话是否需要向中控续期短时 llmToken。
+ * 仅当处于 local-daemon 认证模式且目标模型属于组织托管模型并临近过期时返回 true。
+ */
+function needsLocalDaemonRuntimeContextRefresh(
+  state: HarnessUiState,
+  targetModelId?: string
+): boolean {
+  if (state.executionMode !== "local-daemon" || state.authStatus !== "authenticated") {
+    return false;
+  }
+  const activeSession = state.sessions.find((s) => s.id === state.activeSessionId);
+  const resolvedModelId = targetModelId || activeSession?.modelId || state.settings?.activeModelId;
+  const targetModel = resolvedModelId
+    ? (state.settings?.models ?? []).find((m) => m.id === resolvedModelId)
+    : undefined;
+  if (!targetModel || !targetModel.managed || targetModel.provider === "mock") {
+    return false;
+  }
+  const expiresMs = state.managedTokenExpiresAt ? Date.parse(state.managedTokenExpiresAt) : NaN;
+  return !Number.isFinite(expiresMs) || expiresMs - Date.now() < 120_000;
+}
+
+/**
  * 统一提交澄清、审批与人工接管中断结果：提交期间保留卡片并防重，
  * 成功后再按会话与中断 ID 精准清理；失败时保留卡片并记录错误以便重试。
  */
@@ -764,6 +764,9 @@ async function submitInterruptAction<K extends PendingInterruptState["kind"]>(
   const interruptId = pendingInterrupt.interruptId;
   set({ interruptSubmitting: true, interruptError: null });
   try {
+    if (needsLocalDaemonRuntimeContextRefresh(get())) {
+      await get().syncLocalDaemonRuntimeContext();
+    }
     await callRpc(client, targetSessionId, interruptId);
     const current = get();
     if (
@@ -895,9 +898,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   workspaces: [],
   activeWorkspaceId: null,
   executionMode: "cloud",
+  managedTokenExpiresAt: null,
   effectiveCatalog: null,
-  myProviders: [],
-  myModels: [],
   myUsageDashboard: null,
 
   theme: initialTheme,
@@ -962,6 +964,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     )
       .trim()
       .replace(/\/+$/, "");
+    const resolvedExecutionMode = resolveBridgeRuntimeMode(bridge);
 
     if (inFlightBootstrap && inFlightBootstrap.bridge === bridge) {
       return inFlightBootstrap.promise;
@@ -969,7 +972,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (
       get().authStatus === "authenticated" &&
       Boolean(get().controlCenterClient.getAccessToken()) &&
-      get().controlCenterUrl === defaultCcUrl
+      get().controlCenterUrl === defaultCcUrl &&
+      get().executionMode === resolvedExecutionMode
     ) {
       return;
     }
@@ -1007,9 +1011,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           orgRole: null,
           workspaces: [],
           activeWorkspaceId: null,
+          managedTokenExpiresAt: null,
           effectiveCatalog: null,
-          myProviders: [],
-          myModels: [],
           ...EMPTY_ACTIVE_SESSION_STATE,
           sessions: []
         });
@@ -1020,6 +1023,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       set({
         platformBridge: bridge,
         controlCenterUrl: defaultCcUrl,
+        executionMode: resolvedExecutionMode,
         authStatus: "checking",
         authError: null
       });
@@ -1061,10 +1065,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           });
           await get().refreshControlCenterData();
           const targetUrl =
-            get().executionMode === "local-daemon" && bridge.localDaemonUrl
-              ? bridge.localDaemonUrl
+            resolvedExecutionMode === "local-daemon"
+              ? (bridge.localDaemonUrl || bridge.defaultServerUrl)
               : defaultCcUrl;
-          if (get().executionMode === "local-daemon" && bridge.localDaemonUrl) {
+          if (resolvedExecutionMode === "local-daemon") {
             await get().syncLocalDaemonRuntimeContext();
           }
           await get().init(targetUrl);
@@ -1102,6 +1106,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   loginToControlCenter: async (input: AuthLoginRequest) => {
     const { controlCenterClient, platformBridge, controlCenterUrl } = get();
+    const executionMode = resolveBridgeRuntimeMode(platformBridge);
     const tokens = await controlCenterClient.login(input);
     await platformBridge?.saveAuthSession?.({
       controlCenterUrl,
@@ -1110,16 +1115,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set({
       authStatus: "authenticated",
       authError: null,
+      executionMode,
       currentUser: tokens.user,
       activeOrg: tokens.activeOrg,
       orgRole: tokens.orgRole
     });
     await get().refreshControlCenterData();
     const targetUrl =
-      get().executionMode === "local-daemon" && platformBridge?.localDaemonUrl
-        ? platformBridge.localDaemonUrl
+      executionMode === "local-daemon"
+        ? (platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl || "http://127.0.0.1:14310")
         : controlCenterUrl;
-    if (get().executionMode === "local-daemon" && platformBridge?.localDaemonUrl) {
+    if (executionMode === "local-daemon") {
       await get().syncLocalDaemonRuntimeContext();
     }
     await get().init(targetUrl);
@@ -1127,6 +1133,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   bootstrapControlCenterAdmin: async (input: AuthBootstrapRequest) => {
     const { controlCenterClient, platformBridge, controlCenterUrl } = get();
+    const executionMode = resolveBridgeRuntimeMode(platformBridge);
     const tokens = await controlCenterClient.bootstrapAdmin(input);
     await platformBridge?.saveAuthSession?.({
       controlCenterUrl,
@@ -1135,16 +1142,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set({
       authStatus: "authenticated",
       authError: null,
+      executionMode,
       currentUser: tokens.user,
       activeOrg: tokens.activeOrg,
       orgRole: tokens.orgRole
     });
     await get().refreshControlCenterData();
     const targetUrl =
-      get().executionMode === "local-daemon" && platformBridge?.localDaemonUrl
-        ? platformBridge.localDaemonUrl
+      executionMode === "local-daemon"
+        ? (platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl || "http://127.0.0.1:14310")
         : controlCenterUrl;
-    if (get().executionMode === "local-daemon" && platformBridge?.localDaemonUrl) {
+    if (executionMode === "local-daemon") {
       await get().syncLocalDaemonRuntimeContext();
     }
     await get().init(targetUrl);
@@ -1166,9 +1174,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       orgRole: null,
       workspaces: [],
       activeWorkspaceId: null,
+      managedTokenExpiresAt: null,
       effectiveCatalog: null,
-      myProviders: [],
-      myModels: [],
       myUsageDashboard: null,
       sessions: [],
       sessionGroups: [],
@@ -1177,13 +1184,26 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   refreshControlCenterData: async () => {
-    const { controlCenterClient, activeWorkspaceId } = get();
+    const { controlCenterClient, activeWorkspaceId, executionMode } = get();
     if (!controlCenterClient.getAccessToken()) return;
-    const [workspacesRaw, catalog, myProviders, myModels, usageRes] = await Promise.all([
+
+    if (executionMode === "local-daemon") {
+      const [catalog, usageRes] = await Promise.all([
+        controlCenterClient.getEffectiveCatalog(),
+        controlCenterClient.getMyUsage("30d").catch(() => null)
+      ]);
+      set({
+        workspaces: [],
+        activeWorkspaceId: null,
+        effectiveCatalog: catalog,
+        ...(usageRes ? { myUsageDashboard: usageRes.dashboard } : {})
+      });
+      return;
+    }
+
+    const [workspacesRaw, catalog, usageRes] = await Promise.all([
       controlCenterClient.listWorkspaces(),
       controlCenterClient.getEffectiveCatalog(),
-      controlCenterClient.listMyProviders(),
-      controlCenterClient.listMyModels(),
       controlCenterClient.getMyUsage("30d").catch(() => null)
     ]);
     let workspaces = workspacesRaw;
@@ -1200,179 +1220,55 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       workspaces,
       activeWorkspaceId: nextWsId,
       effectiveCatalog: catalog,
-      myProviders,
-      myModels,
       ...(usageRes ? { myUsageDashboard: usageRes.dashboard } : {})
     });
   },
 
   selectWorkspace: async (workspaceId: string) => {
     const { workspaces, controlCenterUrl, executionMode } = get();
+    if (executionMode !== "cloud") return;
     if (!workspaces.some((w) => w.id === workspaceId)) return;
     set({
       activeWorkspaceId: workspaceId,
       sessionDrafts: {},
       ...EMPTY_ACTIVE_SESSION_STATE
     });
-    if (executionMode === "cloud") {
-      inFlightInit = null;
-      await get().init(controlCenterUrl);
-    } else {
-      await get().syncLocalDaemonRuntimeContext();
-    }
+    inFlightInit = null;
+    await get().init(controlCenterUrl);
   },
 
   createWorkspace: async (name: string) => {
+    if (get().executionMode !== "cloud") return null;
     const created = await get().controlCenterClient.createWorkspace(name);
     set((s) => ({ workspaces: [created, ...s.workspaces] }));
     await get().selectWorkspace(created.id);
     return created;
   },
 
-  switchExecutionMode: async (mode: "cloud" | "local-daemon") => {
-    const { platformBridge, controlCenterUrl } = get();
-    if (mode === "local-daemon" && !platformBridge?.localDaemonUrl) return;
-    set({ executionMode: mode });
-    inFlightInit = null;
-    if (mode === "local-daemon" && platformBridge?.localDaemonUrl) {
-      await get().syncLocalDaemonRuntimeContext();
-      await get().init(platformBridge.localDaemonUrl);
-    } else {
-      await get().init(controlCenterUrl);
-    }
-  },
-
   syncLocalDaemonRuntimeContext: async () => {
-    const { platformBridge, controlCenterClient, activeWorkspaceId } = get();
-    const daemonUrl = platformBridge?.localDaemonUrl?.replace(/\/+$/, "");
+    const { platformBridge, controlCenterClient, executionMode } = get();
+    if (executionMode !== "local-daemon") return;
+    const daemonUrl = (platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl)?.replace(/\/+$/, "");
     if (!daemonUrl || !controlCenterClient.getAccessToken()) return;
     try {
-      const runtimeCtx = await controlCenterClient.getRuntimeContext(
-        activeWorkspaceId ?? "local-desktop"
-      );
+      const runtimeCtx = await controlCenterClient.getRuntimeContext("local-desktop");
       await fetch(`${daemonUrl}/internal/runtime-context`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(runtimeCtx)
+      });
+      set({
+        managedTokenExpiresAt: runtimeCtx.tokenExpiresAt ?? new Date(Date.now() + 900_000).toISOString()
       });
     } catch {
       // 本地守护进程未启动时静默降级，待连接时重试
     }
   },
 
-  createMyProvider: async (input) => {
-    const created = await get().controlCenterClient.createMyProvider(input);
-    await get().refreshControlCenterData();
-    if (get().executionMode === "local-daemon") {
+  ensureFreshLocalDaemonRuntimeContextIfNeeded: async (targetModelId?: string) => {
+    if (needsLocalDaemonRuntimeContextRefresh(get(), targetModelId)) {
       await get().syncLocalDaemonRuntimeContext();
     }
-    const settings = await get().client.call("settings.get").catch(() => null);
-    if (settings) set({ settings });
-    return created;
-  },
-
-  updateMyProvider: async (providerId, patch) => {
-    const updated = await get().controlCenterClient.updateMyProvider(providerId, patch);
-    await get().refreshControlCenterData();
-    if (get().executionMode === "local-daemon") {
-      await get().syncLocalDaemonRuntimeContext();
-    }
-    const settings = await get().client.call("settings.get").catch(() => null);
-    if (settings) set({ settings });
-    return updated;
-  },
-
-  deleteMyProvider: async (providerId) => {
-    await get().controlCenterClient.deleteMyProvider(providerId);
-    await get().refreshControlCenterData();
-    if (get().executionMode === "local-daemon") {
-      await get().syncLocalDaemonRuntimeContext();
-    }
-    const settings = await get().client.call("settings.get").catch(() => null);
-    if (settings) set({ settings });
-  },
-
-  checkMyProvider: async (providerId) => {
-    const res = await get().controlCenterClient.checkMyProvider(providerId);
-    await get().refreshControlCenterData();
-    return res;
-  },
-
-  fetchMyProviderModels: async (input) => {
-    return get().controlCenterClient.fetchMyProviderModels(input);
-  },
-
-  syncMyProviderModels: async (providerId) => {
-    const { controlCenterClient, myProviders, myModels } = get();
-    const prov = myProviders.find((p) => p.id === providerId);
-    if (!prov) throw new Error("Personal provider not found");
-    const discovered = await controlCenterClient.fetchMyProviderModels({ providerId });
-    const existingKeys = new Set(
-      myModels.filter((m) => m.providerId === providerId).map((m) => m.modelKey)
-    );
-    for (const d of discovered) {
-      if (existingKeys.has(d.model)) continue;
-      await controlCenterClient.upsertMyModel({
-        providerId,
-        modelKey: d.model,
-        label: d.label || d.model,
-        enabled: false,
-        reasoningEffort: "xhigh",
-        contextWindowTokens: d.contextWindowTokens ?? 128_000,
-        maxOutputTokens: d.maxOutputTokens ?? 16_384,
-        temperature: 0.2,
-        fallbackModelIds: [],
-        inputPricePerMtok: 0,
-        outputPricePerMtok: 0,
-        currency: "USD"
-      });
-    }
-    await get().refreshControlCenterData();
-    if (get().executionMode === "local-daemon") {
-      await get().syncLocalDaemonRuntimeContext();
-    }
-    const settings = await get().client.call("settings.get").catch(() => null);
-    if (settings) set({ settings });
-    return discovered.length;
-  },
-
-  upsertMyModel: async (input) => {
-    const saved = await get().controlCenterClient.upsertMyModel(input);
-    await get().refreshControlCenterData();
-    if (get().executionMode === "local-daemon") {
-      await get().syncLocalDaemonRuntimeContext();
-    }
-    const settings = await get().client.call("settings.get").catch(() => null);
-    if (settings) set({ settings });
-    return saved;
-  },
-
-  toggleMyModelEnabled: async (model, enabled) => {
-    await get().upsertMyModel({
-      id: model.id,
-      providerId: model.providerId,
-      modelKey: model.modelKey,
-      label: model.label,
-      enabled,
-      reasoningEffort: model.reasoningEffort,
-      contextWindowTokens: model.contextWindowTokens,
-      maxOutputTokens: model.maxOutputTokens,
-      temperature: model.temperature,
-      fallbackModelIds: model.fallbackModelIds,
-      inputPricePerMtok: 0,
-      outputPricePerMtok: 0,
-      currency: "USD"
-    });
-  },
-
-  deleteMyModel: async (modelId) => {
-    await get().controlCenterClient.deleteMyModel(modelId);
-    await get().refreshControlCenterData();
-    if (get().executionMode === "local-daemon") {
-      await get().syncLocalDaemonRuntimeContext();
-    }
-    const settings = await get().client.call("settings.get").catch(() => null);
-    if (settings) set({ settings });
   },
 
   init: async (serverUrl: string) => {
@@ -2008,6 +1904,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         set({ sessionError: null });
       }
 
+      if (needsLocalDaemonRuntimeContextRefresh(get())) {
+        await get().syncLocalDaemonRuntimeContext();
+      }
+
       await client.call("session.send", {
         sessionId: activeSessionId,
         content,
@@ -2138,6 +2038,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (!prompt.trim()) return;
     const activeSessionId = await ensureActiveSessionId(get);
     if (!activeSessionId) return;
+    if (needsLocalDaemonRuntimeContextRefresh(get())) {
+      await get().syncLocalDaemonRuntimeContext();
+    }
     const { client } = get();
     const sideChatId = `side_${Date.now()}`;
     set((s) => ({
@@ -2325,6 +2228,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   triggerRoutine: async (id: string) => {
+    if (needsLocalDaemonRuntimeContextRefresh(get())) {
+      await get().syncLocalDaemonRuntimeContext();
+    }
     const { client } = get();
     const res = await client.call("routine.trigger", { id, trigger: "manual" });
     const sessions = await client.call("session.list");
@@ -2340,78 +2246,107 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   upsertProvider: async (provider: ProviderConfig) => {
-    const settings = get().settings;
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+    }
     if (!settings) return;
-    const providers = settings.providers ?? [];
-    const exists = providers.some((p) => p.id === provider.id);
-    const nextProviders = exists
-      ? providers.map((p) => (p.id === provider.id ? provider : p))
-      : [...providers, provider];
-    const nextModels = (settings.models ?? []).map((m) =>
+    const localProviders = (settings.providers ?? []).filter((p) => !p.managed);
+    const localModels = (settings.models ?? []).filter((m) => !m.managed);
+    const exists = localProviders.some((p) => p.id === provider.id);
+    const nextLocalProvider: ProviderConfig = {
+      ...provider,
+      scope: "local",
+      managed: false
+    };
+    const nextLocalProviders = exists
+      ? localProviders.map((p) => (p.id === provider.id ? nextLocalProvider : p))
+      : [...localProviders, nextLocalProvider];
+    const nextLocalModels = localModels.map((m) =>
       m.providerId === provider.id ? { ...m, provider: provider.type } : m
     );
     const activeModelId = pickNextActiveModelId({
       ...settings,
-      providers: nextProviders,
-      models: nextModels
+      providers: [...(settings.providers ?? []).filter((p) => p.managed), ...nextLocalProviders],
+      models: [...(settings.models ?? []).filter((m) => m.managed), ...nextLocalModels]
     });
     await get().updateSettings({
-      providers: nextProviders,
-      models: nextModels,
+      providers: nextLocalProviders,
+      models: nextLocalModels,
       activeModelId
     });
   },
 
   deleteProvider: async (providerId: string) => {
-    const settings = get().settings;
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+    }
     if (!settings) return;
-    const nextProviders = (settings.providers ?? []).filter((p) => p.id !== providerId);
-    const nextModels = (settings.models ?? []).filter((m) => m.providerId !== providerId);
+    const target = (settings.providers ?? []).find((p) => p.id === providerId);
+    if (target?.managed) return;
+    const nextLocalProviders = (settings.providers ?? []).filter(
+      (p) => !p.managed && p.id !== providerId
+    );
+    const nextLocalModels = (settings.models ?? []).filter(
+      (m) => !m.managed && m.providerId !== providerId
+    );
     const activeModelId = pickNextActiveModelId({
       ...settings,
-      providers: nextProviders,
-      models: nextModels
+      providers: [...(settings.providers ?? []).filter((p) => p.managed), ...nextLocalProviders],
+      models: [...(settings.models ?? []).filter((m) => m.managed), ...nextLocalModels]
     });
     await get().updateSettings({
-      providers: nextProviders,
-      models: nextModels,
+      providers: nextLocalProviders,
+      models: nextLocalModels,
       activeModelId
     });
   },
 
   toggleProviderEnabled: async (providerId: string, enabled: boolean) => {
-    const settings = get().settings;
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+    }
     if (!settings) return;
-    const nextProviders = (settings.providers ?? []).map((p) =>
-      p.id === providerId ? { ...p, enabled } : p
-    );
+    const target = (settings.providers ?? []).find((p) => p.id === providerId);
+    if (target?.managed) return;
+    const nextLocalProviders = (settings.providers ?? [])
+      .filter((p) => !p.managed)
+      .map((p) => (p.id === providerId ? { ...p, enabled } : p));
     const activeModelId = pickNextActiveModelId({
       ...settings,
-      providers: nextProviders
+      providers: [...(settings.providers ?? []).filter((p) => p.managed), ...nextLocalProviders]
     });
     await get().updateSettings({
-      providers: nextProviders,
+      providers: nextLocalProviders,
       activeModelId
     });
   },
 
   fetchProviderModels: async (input) => {
-    const { client } = get();
+    const { client, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+    }
     const res = await client.call("provider.fetchModels", input);
     return res.models;
   },
 
   fetchAndSyncProviderModels: async (providerId: string) => {
-    const { client } = get();
+    const { client, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+    }
     const res = await client.call("provider.fetchModels", { providerId });
     const latest = get().settings;
     if (!latest) return 0;
-    const provider = (latest.providers ?? []).find((p) => p.id === providerId);
+    const provider = (latest.providers ?? []).find((p) => p.id === providerId && !p.managed);
     if (!provider) return 0;
 
-    const existingModels = latest.models ?? [];
-    const otherModels = existingModels.filter((m) => m.providerId !== providerId);
-    const currentProviderModels = existingModels.filter((m) => m.providerId === providerId);
+    const existingLocalModels = (latest.models ?? []).filter((m) => !m.managed);
+    const otherLocalModels = existingLocalModels.filter((m) => m.providerId !== providerId);
+    const currentProviderModels = existingLocalModels.filter((m) => m.providerId === providerId);
     const existingByModel = new Map(currentProviderModels.map((m) => [m.model, m]));
     const discoveredNames = new Set(res.models.map((d) => d.model));
 
@@ -2421,6 +2356,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         return {
           ...prev,
           provider: provider.type,
+          scope: "local",
+          managed: false,
           contextWindowTokens: prev.contextWindowTokens || d.contextWindowTokens || 128_000,
           maxOutputTokens: prev.maxOutputTokens || d.maxOutputTokens || 16_384
         };
@@ -2428,6 +2365,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return {
         id: `${providerId}::${d.model}`,
         providerId,
+        providerName: provider.name,
         provider: provider.type,
         model: d.model,
         label: d.label || d.model,
@@ -2436,47 +2374,55 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         contextWindowTokens: d.contextWindowTokens ?? 128_000,
         maxOutputTokens: d.maxOutputTokens ?? 16_384,
         temperature: 0.2,
-        fallbackModels: []
+        fallbackModels: [],
+        scope: "local",
+        managed: false
       };
     });
 
     const manualModels = currentProviderModels.filter((m) => !discoveredNames.has(m.model));
     await get().updateSettings({
-      models: [...otherModels, ...syncedModels, ...manualModels]
+      models: [...otherLocalModels, ...syncedModels, ...manualModels]
     });
     return res.models.length;
   },
 
   addCustomModel: async (providerId, input) => {
-    const settings = get().settings;
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+    }
     if (!settings) return;
-    const provider = (settings.providers ?? []).find((p) => p.id === providerId);
+    const provider = (settings.providers ?? []).find((p) => p.id === providerId && !p.managed);
     const modelName = input.model.trim();
     if (!provider || !modelName) return;
 
-    const existingModels = settings.models ?? [];
-    const match = existingModels.find(
+    const existingLocalModels = (settings.models ?? []).filter((m) => !m.managed);
+    const match = existingLocalModels.find(
       (m) => m.providerId === providerId && m.model === modelName
     );
     const targetId = match?.id ?? `${providerId}::${modelName}`;
     const enabled = input.enabled ?? true;
 
-    const nextModels: ModelConfig[] = match
-      ? existingModels.map((m) =>
+    const nextLocalModels: ModelConfig[] = match
+      ? existingLocalModels.map((m) =>
           m.id === match.id
             ? {
                 ...m,
                 enabled,
                 label: input.label?.trim() || m.label,
-                reasoningEffort: input.reasoningEffort ?? m.reasoningEffort
+                reasoningEffort: input.reasoningEffort ?? m.reasoningEffort,
+                scope: "local",
+                managed: false
               }
             : m
         )
       : [
-          ...existingModels,
+          ...existingLocalModels,
           {
             id: targetId,
             providerId,
+            providerName: provider.name,
             provider: provider.type,
             model: modelName,
             label: input.label?.trim() || modelName,
@@ -2485,51 +2431,74 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             contextWindowTokens: 128_000,
             maxOutputTokens: 16_384,
             temperature: 0.2,
-            fallbackModels: []
+            fallbackModels: [],
+            scope: "local",
+            managed: false
           }
         ];
 
     const activeModelId = pickNextActiveModelId(
-      { ...settings, models: nextModels },
+      {
+        ...settings,
+        models: [...(settings.models ?? []).filter((m) => m.managed), ...nextLocalModels]
+      },
       enabled ? targetId : undefined
     );
-    await get().updateSettings({ models: nextModels, activeModelId });
+    await get().updateSettings({ models: nextLocalModels, activeModelId });
   },
 
   toggleModelEnabled: async (modelId: string, enabled: boolean) => {
-    const settings = get().settings;
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+    }
     if (!settings) return;
-    const nextModels = (settings.models ?? []).map((m) =>
-      m.id === modelId ? { ...m, enabled } : m
-    );
+    const target = (settings.models ?? []).find((m) => m.id === modelId);
+    if (!target || target.managed) return;
+    const nextLocalModels = (settings.models ?? [])
+      .filter((m) => !m.managed)
+      .map((m) => (m.id === modelId ? { ...m, enabled } : m));
     const hadValidActive = getEnabledModels(settings).some(
       (m) => m.id === settings.activeModelId
     );
     const activeModelId = pickNextActiveModelId(
-      { ...settings, models: nextModels },
+      {
+        ...settings,
+        models: [...(settings.models ?? []).filter((m) => m.managed), ...nextLocalModels]
+      },
       enabled && !hadValidActive ? modelId : undefined
     );
-    await get().updateSettings({ models: nextModels, activeModelId });
+    await get().updateSettings({ models: nextLocalModels, activeModelId });
   },
 
   updateModelConfig: async (modelId, patch) => {
-    const settings = get().settings;
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+    }
     if (!settings) return;
-    const nextModels = (settings.models ?? []).map((m) =>
-      m.id === modelId ? { ...m, ...patch } : m
-    );
-    await get().updateSettings({ models: nextModels });
+    const target = (settings.models ?? []).find((m) => m.id === modelId);
+    if (!target || target.managed) return;
+    const nextLocalModels = (settings.models ?? [])
+      .filter((m) => !m.managed)
+      .map((m) => (m.id === modelId ? { ...m, ...patch } : m));
+    await get().updateSettings({ models: nextLocalModels });
   },
 
   deleteModel: async (modelId: string) => {
-    const settings = get().settings;
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+    }
     if (!settings) return;
-    const nextModels = (settings.models ?? []).filter((m) => m.id !== modelId);
+    const target = (settings.models ?? []).find((m) => m.id === modelId);
+    if (!target || target.managed) return;
+    const nextLocalModels = (settings.models ?? []).filter((m) => !m.managed && m.id !== modelId);
     const activeModelId = pickNextActiveModelId({
       ...settings,
-      models: nextModels
+      models: [...(settings.models ?? []).filter((m) => m.managed), ...nextLocalModels]
     });
-    await get().updateSettings({ models: nextModels, activeModelId });
+    await get().updateSettings({ models: nextLocalModels, activeModelId });
   },
 
   refreshWorkspaceTree: async () => {

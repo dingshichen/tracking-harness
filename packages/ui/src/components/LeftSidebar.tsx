@@ -165,7 +165,6 @@ export const LeftSidebar: React.FC = () => {
     selectWorkspace,
     createWorkspace,
     executionMode,
-    switchExecutionMode,
     platformBridge,
     logoutFromControlCenter
   } = useHarnessStore();
@@ -809,7 +808,12 @@ export const LeftSidebar: React.FC = () => {
             {currentUser ? currentUser.displayName : (activeGateway?.accountName ?? "forev")}
           </span>
           <span className="truncate" style={{ color: "var(--text-muted)" }}>
-            · {currentUser ? (activeWorkspace?.name ?? activeOrg?.name ?? "Workspace") : (activeGateway?.label ?? "Gateway")}
+            ·{" "}
+            {currentUser
+              ? executionMode === "local-daemon"
+                ? "Local Daemon"
+                : (activeWorkspace?.name ?? activeOrg?.name ?? "Workspace")
+              : (activeGateway?.label ?? "Gateway")}
           </span>
           <ChevronDown className="h-3 w-3 shrink-0" style={{ color: "var(--text-muted)" }} />
         </button>
@@ -855,95 +859,78 @@ export const LeftSidebar: React.FC = () => {
                   </div>
                 </div>
 
-                <div>
-                  <div
-                    className="px-2 py-0.5 text-[10px] font-medium uppercase"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    Workspaces
-                  </div>
-                  <div className="slim-scroll max-h-36 space-y-0.5 overflow-y-auto">
-                    {workspaces.map((ws) => (
-                      <button
-                        key={ws.id}
-                        type="button"
-                        onClick={() => {
-                          setGatewayOpen(false);
-                          void selectWorkspace(ws.id);
-                        }}
-                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
-                        style={{
-                          backgroundColor: ws.id === activeWorkspaceId ? "var(--bg-active)" : "transparent"
-                        }}
-                      >
-                        <span className="truncate" style={{ color: "var(--text-primary)" }}>
-                          {ws.name}
-                        </span>
-                        <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-                          {ws.sandboxStatus}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (!newWorkspaceName.trim()) return;
-                      const name = newWorkspaceName.trim();
-                      setNewWorkspaceName("");
-                      setGatewayOpen(false);
-                      void createWorkspace(name);
-                    }}
-                    className="mt-1.5 flex gap-1 px-1"
-                  >
-                    <input
-                      type="text"
-                      placeholder="New workspace name..."
-                      value={newWorkspaceName}
-                      onChange={(e) => setNewWorkspaceName(e.target.value)}
-                      className="min-w-0 flex-1 rounded-lg px-2 py-1 text-[11px] outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-composer)",
-                        border: "1px solid var(--border-subtle)"
-                      }}
-                    />
-                    <button
-                      type="submit"
-                      className="rounded-lg px-2 py-1 text-[11px] font-medium text-white"
-                      style={{ backgroundColor: "var(--accent)" }}
-                    >
-                      Add
-                    </button>
-                  </form>
-                </div>
-
-                {platformBridge?.localDaemonUrl && (
-                  <div className="pt-1" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                {executionMode === "cloud" ? (
+                  <div>
                     <div
                       className="px-2 py-0.5 text-[10px] font-medium uppercase"
                       style={{ color: "var(--text-muted)" }}
                     >
-                      Execution Mode
+                      Workspaces
                     </div>
-                    <div className="grid grid-cols-2 gap-1 px-1 pt-1">
-                      {(["cloud", "local-daemon"] as const).map((mode) => (
+                    <div className="slim-scroll max-h-36 space-y-0.5 overflow-y-auto">
+                      {workspaces.map((ws) => (
                         <button
-                          key={mode}
+                          key={ws.id}
                           type="button"
                           onClick={() => {
                             setGatewayOpen(false);
-                            void switchExecutionMode(mode);
+                            void selectWorkspace(ws.id);
                           }}
-                          className="rounded-lg px-2 py-1 text-[11px] font-medium"
+                          className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
                           style={{
-                            backgroundColor:
-                              executionMode === mode ? "var(--accent-soft)" : "var(--bg-sidebar)",
-                            color: executionMode === mode ? "var(--accent)" : "var(--text-secondary)"
+                            backgroundColor: ws.id === activeWorkspaceId ? "var(--bg-active)" : "transparent"
                           }}
                         >
-                          {mode === "cloud" ? "Cloud Sandbox" : "Local Daemon"}
+                          <span className="truncate" style={{ color: "var(--text-primary)" }}>
+                            {ws.name}
+                          </span>
+                          <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+                            {ws.sandboxStatus}
+                          </span>
                         </button>
                       ))}
+                    </div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!newWorkspaceName.trim()) return;
+                        const name = newWorkspaceName.trim();
+                        setNewWorkspaceName("");
+                        setGatewayOpen(false);
+                        void createWorkspace(name);
+                      }}
+                      className="mt-1.5 flex gap-1 px-1"
+                    >
+                      <input
+                        type="text"
+                        placeholder="New workspace name..."
+                        value={newWorkspaceName}
+                        onChange={(e) => setNewWorkspaceName(e.target.value)}
+                        className="min-w-0 flex-1 rounded-lg px-2 py-1 text-[11px] outline-none"
+                        style={{
+                          backgroundColor: "var(--bg-composer)",
+                          border: "1px solid var(--border-subtle)"
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        className="rounded-lg px-2 py-1 text-[11px] font-medium text-white"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      >
+                        Add
+                      </button>
+                    </form>
+                  </div>
+                ) : (
+                  <div className="px-2 py-1">
+                    <div
+                      className="text-[10px] font-medium uppercase"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      Local Runtime
+                    </div>
+                    <div className="font-code mt-0.5 truncate text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      {platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl || "http://127.0.0.1:14310"}
                     </div>
                   </div>
                 )}

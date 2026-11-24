@@ -30,7 +30,7 @@ export const ProviderConfigSchema = z.object({
   apiKey: z.string().optional(),
   apiKeyEnv: z.string().optional(),
   enabled: z.boolean().default(true),
-  scope: z.enum(["org", "personal"]).optional(),
+  scope: z.enum(["org", "local", "personal"]).optional(),
   managed: z.boolean().optional(),
   apiKeyMasked: z.string().optional(),
   ownerUserId: z.string().optional()
@@ -61,7 +61,7 @@ export const ModelConfigSchema = z.object({
   maxOutputTokens: z.number().int().positive().default(16_384),
   temperature: z.number().min(0).max(2).default(0.2),
   fallbackModels: z.array(z.string()).default([]),
-  scope: z.enum(["org", "personal"]).optional(),
+  scope: z.enum(["org", "local", "personal"]).optional(),
   managed: z.boolean().optional(),
   providerName: z.string().optional()
 });

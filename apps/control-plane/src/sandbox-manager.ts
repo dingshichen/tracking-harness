@@ -320,7 +320,11 @@ export class LocalProcessSandboxLifecycleManager implements ISandboxLifecycleMan
       dbPath: useLegacy ? legacyDb : dbPath,
       enableBrowser: false
     });
-    const server = await createHarnessServer({ driver, internalToken });
+    const server = await createHarnessServer({
+      driver,
+      internalToken,
+      allowLocalCustomProviders: false
+    });
     const serverUrl = await server.listen(0, "127.0.0.1");
 
     const info: SandboxEndpointInfo = {

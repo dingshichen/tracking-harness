@@ -147,7 +147,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       );
     }
 
-    const billingSource = resolved.model.scope === "personal" ? "personal_byok" : "org";
+    const billingSource = "org" as const;
     const callSourceHeader = req.headers["x-harness-call-source"];
     const callSource: "interactive" | "routine" =
       callSourceHeader === "routine" ? "routine" : "interactive";
@@ -159,7 +159,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
 
     const requestId = newId("llmr");
 
-    // 组织托管模型强制执行硬配额校验；个人 BYOK 模型自动豁免组织预算配额
+    // 中控网关仅代理组织托管模型，强制执行硬配额校验
     await deps.quotaUsageService.assertWithinQuota({
       requestId,
       orgId: tokenClaims.orgId,

@@ -295,7 +295,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
             className="mt-4 pt-3 text-[11px]"
             style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
           >
-            Desktop mode requires Control Center login. You can switch between Cloud Sandbox and Local Daemon after signing in.
+            Desktop mode runs locally via Local Daemon. Sign in with Control Center to sync your organization models; you can also configure direct custom providers in Settings.
           </div>
         )}
       </div>

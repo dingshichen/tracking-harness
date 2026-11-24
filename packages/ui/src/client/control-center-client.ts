@@ -4,15 +4,8 @@ import type {
   AuthMeResponse,
   AuthStatusResponse,
   AuthTokensResponse,
-  ControlModelSummary,
-  ControlModelUpsertInput,
-  ControlProviderSummary,
-  ControlProviderUpsertInput,
-  DiscoveredModel,
   EffectiveCatalogResponse,
-  LlmProviderId,
   ManagedRuntimeContext,
-  ProviderCheckResult,
   UsageDashboardStats,
   UsageLogRecord,
   WorkspaceSummary,
@@ -263,75 +256,6 @@ export class ControlCenterClient {
   async getRuntimeContext(workspaceId?: string): Promise<ManagedRuntimeContext> {
     const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
     return this.request<ManagedRuntimeContext>(`/api/me/runtime-context${qs}`);
-  }
-
-  // 个人供应商（BYOK）
-  async listMyProviders(): Promise<ControlProviderSummary[]> {
-    return this.request<ControlProviderSummary[]>("/api/me/providers");
-  }
-
-  async createMyProvider(input: ControlProviderUpsertInput): Promise<ControlProviderSummary> {
-    return this.request<ControlProviderSummary>("/api/me/providers", {
-      method: "POST",
-      body: JSON.stringify(input)
-    });
-  }
-
-  async updateMyProvider(
-    providerId: string,
-    patch: Partial<ControlProviderUpsertInput>
-  ): Promise<ControlProviderSummary> {
-    return this.request<ControlProviderSummary>(
-      `/api/me/providers/${encodeURIComponent(providerId)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(patch)
-      }
-    );
-  }
-
-  async deleteMyProvider(providerId: string): Promise<{ deleted: boolean }> {
-    return this.request<{ deleted: boolean }>(
-      `/api/me/providers/${encodeURIComponent(providerId)}`,
-      { method: "DELETE" }
-    );
-  }
-
-  async checkMyProvider(providerId: string): Promise<ProviderCheckResult> {
-    return this.request<ProviderCheckResult>(
-      `/api/me/providers/${encodeURIComponent(providerId)}/check`,
-      { method: "POST" }
-    );
-  }
-
-  async fetchMyProviderModels(input: {
-    providerId?: string;
-    type?: LlmProviderId;
-    baseUrl?: string;
-    apiKey?: string;
-  }): Promise<DiscoveredModel[]> {
-    const res = await this.request<{ models: DiscoveredModel[] }>("/api/me/providers/fetch-models", {
-      method: "POST",
-      body: JSON.stringify(input)
-    });
-    return res.models;
-  }
-
-  async listMyModels(): Promise<ControlModelSummary[]> {
-    return this.request<ControlModelSummary[]>("/api/me/models");
-  }
-
-  async upsertMyModel(input: ControlModelUpsertInput): Promise<ControlModelSummary> {
-    return this.request<ControlModelSummary>("/api/me/models", {
-      method: "POST",
-      body: JSON.stringify(input)
-    });
-  }
-
-  async deleteMyModel(modelId: string): Promise<{ deleted: boolean }> {
-    return this.request<{ deleted: boolean }>(`/api/me/models/${encodeURIComponent(modelId)}`, {
-      method: "DELETE"
-    });
   }
 
   async getMyUsage(

@@ -100,7 +100,7 @@ export const QuotasUsageView: React.FC<{
         <div>
           <h1 className="font-editorial text-xl font-semibold">配额与用量看板 Quotas & Usage</h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-            硬性限额拦截组织模型超限调用（HTTP 429 QUOTA_EXCEEDED），同时区分统计个人 BYOK 用量。
+            硬性限额拦截组织模型超限调用（HTTP 402 QUOTA_EXCEEDED），实时统计组织模型网关消耗。
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -155,9 +155,9 @@ export const QuotasUsageView: React.FC<{
             tone="accent"
           />
           <StatCard
-            label="个人 BYOK 统计"
+            label="历史 BYOK 统计"
             value={formatTokens(dashboard.totals.personalByokTokens)}
-            hint={`参考折算: ${formatUsd(dashboard.totals.personalByokCostUsd)}`}
+            hint={`历史参考: ${formatUsd(dashboard.totals.personalByokCostUsd)}`}
           />
         </div>
       )}

@@ -5,7 +5,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
-  KeyRound,
+  Laptop,
   Loader2,
   Pencil,
   Plus,
@@ -14,9 +14,8 @@ import {
   Trash2
 } from "lucide-react";
 import type {
-  ControlModelSummary,
-  ControlProviderSummary,
   LlmProviderId,
+  ProviderConfig,
   ReasoningEffort
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
@@ -53,28 +52,29 @@ const PROVIDER_TYPE_META: Record<
 };
 
 /**
- * 中控托管模式下的模型与供应商管理分区：
- * 1) 组织管理员下发的托管模型（只读展示，不露密钥）；
- * 2) 用户自建个人供应商（BYOK，密钥加密托管于中控，经模型网关转发，不消耗组织配额）。
+ * 中控认证模式下的模型与供应商管理分区：
+ * 1) 组织管理员下发的托管模型（Web 与 Desktop 共有，只读展示，经中控网关调用）；
+ * 2) 本地直连自定义供应商（仅 Desktop Local Daemon 模式可见，配置存本机 SQLite，直连上游不经过中控）。
  * @author ding.shichen
  */
 export const ControlCenterProvidersSection: React.FC = () => {
   const {
+    executionMode,
     settings,
     effectiveCatalog,
-    myProviders,
-    myModels,
     myUsageDashboard,
     setActiveModel,
-    createMyProvider,
-    updateMyProvider,
-    deleteMyProvider,
-    checkMyProvider,
-    syncMyProviderModels,
-    upsertMyModel,
-    toggleMyModelEnabled,
-    deleteMyModel
+    upsertProvider,
+    deleteProvider,
+    toggleProviderEnabled,
+    fetchAndSyncProviderModels,
+    addCustomModel,
+    toggleModelEnabled,
+    updateModelConfig,
+    deleteModel
   } = useHarnessStore();
+
+  const isLocalDaemon = executionMode === "local-daemon";
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
@@ -91,9 +91,13 @@ export const ControlCenterProvidersSection: React.FC = () => {
   const [feedbackByProvider, setFeedbackByProvider] = useState<
     Record<string, { ok: boolean; text: string }>
   >({});
+  const [modelFilterByProvider, setModelFilterByProvider] = useState<Record<string, string>>({});
+  const [onlyEnabledByProvider, setOnlyEnabledByProvider] = useState<Record<string, boolean>>({});
   const [customModelByProvider, setCustomModelByProvider] = useState<Record<string, string>>({});
 
   const orgModels = (effectiveCatalog?.models ?? []).filter((m) => m.scope === "org");
+  const localProviders = (settings?.providers ?? []).filter((p) => !p.managed && p.scope !== "org");
+  const localModels = (settings?.models ?? []).filter((m) => !m.managed && m.scope !== "org");
 
   const resetForm = () => {
     setFormOpen(false);
@@ -117,7 +121,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
     setFormOpen(true);
   };
 
-  const openEditForm = (prov: ControlProviderSummary) => {
+  const openEditForm = (prov: ProviderConfig) => {
     setEditingProviderId(prov.id);
     setProviderType(prov.type);
     setProviderName(prov.name);
@@ -131,15 +135,20 @@ export const ControlCenterProvidersSection: React.FC = () => {
   const handleFetchModels = async (providerId: string) => {
     setFetchingByProvider((p) => ({ ...p, [providerId]: true }));
     setExpandedProviders((p) => ({ ...p, [providerId]: true }));
+    setFeedbackByProvider((p) => {
+      const next = { ...p };
+      delete next[providerId];
+      return next;
+    });
     try {
-      const count = await syncMyProviderModels(providerId);
+      const count = await fetchAndSyncProviderModels(providerId);
       setFeedbackByProvider((p) => ({
         ...p,
         [providerId]: {
           ok: true,
           text:
             count > 0
-              ? `Synced ${count} models. Toggle models below to enable them in chat.`
+              ? `Fetched ${count} models directly. Toggle models below to enable them in chat.`
               : "Provider returned 0 models. You can add a model ID manually below."
         }
       }));
@@ -157,20 +166,26 @@ export const ControlCenterProvidersSection: React.FC = () => {
     setFormBusy(true);
     setFormError(null);
     try {
-      const payload = {
+      const existing = editingProviderId
+        ? localProviders.find((p) => p.id === editingProviderId)
+        : undefined;
+      const id = existing?.id ?? `local_prov_${providerType}_${Date.now()}`;
+      const nextProvider: ProviderConfig = {
+        id,
         name: providerName.trim() || PROVIDER_TYPE_META[providerType].defaultName,
         type: providerType,
         baseUrl: baseUrl.trim() || undefined,
-        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
-        enabled: true
+        apiKey: apiKey.trim() || existing?.apiKey || undefined,
+        apiKeyEnv: existing?.apiKeyEnv,
+        enabled: existing?.enabled ?? true,
+        scope: "local",
+        managed: false
       };
-      const saved = editingProviderId
-        ? await updateMyProvider(editingProviderId, payload)
-        : await createMyProvider(payload);
+      await upsertProvider(nextProvider);
       resetForm();
-      setExpandedProviders((p) => ({ ...p, [saved.id]: true }));
+      setExpandedProviders((p) => ({ ...p, [id]: true }));
       if (fetchAfter) {
-        await handleFetchModels(saved.id);
+        await handleFetchModels(id);
       }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -179,47 +194,16 @@ export const ControlCenterProvidersSection: React.FC = () => {
     }
   };
 
-  const handleAddManualModel = async (prov: ControlProviderSummary) => {
+  const handleAddManualModel = async (prov: ProviderConfig) => {
     const raw = (customModelByProvider[prov.id] ?? "").trim();
     if (!raw) return;
-    await upsertMyModel({
-      providerId: prov.id,
-      modelKey: raw,
-      label: raw,
-      enabled: true,
-      reasoningEffort: "xhigh",
-      contextWindowTokens: 128_000,
-      maxOutputTokens: 16_384,
-      temperature: 0.2,
-      fallbackModelIds: [],
-      inputPricePerMtok: 0,
-      outputPricePerMtok: 0,
-      currency: "USD"
-    });
+    await addCustomModel(prov.id, { model: raw, enabled: true });
     setCustomModelByProvider((p) => ({ ...p, [prov.id]: "" }));
-  };
-
-  const handleUpdateEffort = async (m: ControlModelSummary, effort: ReasoningEffort) => {
-    await upsertMyModel({
-      id: m.id,
-      providerId: m.providerId,
-      modelKey: m.modelKey,
-      label: m.label,
-      enabled: m.enabled,
-      reasoningEffort: effort,
-      contextWindowTokens: m.contextWindowTokens,
-      maxOutputTokens: m.maxOutputTokens,
-      temperature: m.temperature,
-      fallbackModelIds: m.fallbackModelIds,
-      inputPricePerMtok: 0,
-      outputPricePerMtok: 0,
-      currency: "USD"
-    });
   };
 
   return (
     <div className="space-y-5" data-testid="control-center-providers-section">
-      {/* 1. Organization Managed Models (Read-Only) */}
+      {/* 1. Organization Managed Models (Read-Only, Routed via Control Center Gateway) */}
       <section className="space-y-2.5">
         <div className="flex items-center justify-between">
           <div>
@@ -228,7 +212,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
               <span>Organization Managed Models</span>
             </h3>
             <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-              Provided and metered by your organization. API keys remain encrypted on Control Center.
+              Provided and metered by your organization. API keys remain encrypted on Control Center and all calls route via the Control Center gateway.
             </p>
           </div>
           {myUsageDashboard && (
@@ -236,8 +220,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
               className="font-code rounded-lg px-2.5 py-1 text-[10.5px]"
               style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
             >
-              30d Org: {myUsageDashboard.totals.orgTokens.toLocaleString()} tok · BYOK:{" "}
-              {myUsageDashboard.totals.personalByokTokens.toLocaleString()} tok
+              30d Org: {myUsageDashboard.totals.orgTokens.toLocaleString()} tok
             </div>
           )}
         </div>
@@ -251,7 +234,9 @@ export const ControlCenterProvidersSection: React.FC = () => {
               color: "var(--text-muted)"
             }}
           >
-            No organization models assigned to you yet. Ask an organization admin, or add a personal BYOK provider below.
+            {isLocalDaemon
+              ? "No organization models assigned to you yet. Contact an organization admin, or add a local direct custom provider below."
+              : "No organization models assigned to you yet. Contact your organization administrator to publish models."}
           </div>
         ) : (
           <div className="space-y-1.5">
@@ -274,7 +259,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                         className="font-code rounded px-1.5 py-0.5 text-[10px]"
                         style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
                       >
-                        {m.providerName} · org
+                        {m.providerName} · Org Gateway
                       </span>
                     </div>
                     <div className="font-code truncate text-[10px]" style={{ color: "var(--text-muted)" }}>
@@ -306,362 +291,430 @@ export const ControlCenterProvidersSection: React.FC = () => {
         )}
       </section>
 
-      {/* 2. Personal Providers (BYOK) */}
-      <section className="space-y-3 pt-4" style={{ borderTop: "1px solid var(--border-subtle)" }}>
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-              <KeyRound className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-              <span>My Personal Providers (BYOK)</span>
-            </h3>
-            <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-              Your personal keys are encrypted in Control Center, routed via the LLM Gateway across all devices, and excluded from org quota limits.
-            </p>
-          </div>
-          {!formOpen && (
-            <button
-              type="button"
-              onClick={openAddForm}
-              className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white"
-              style={{ backgroundColor: "var(--accent)" }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Add Personal Provider</span>
-            </button>
-          )}
-        </div>
-
-        {formOpen && (
-          <div
-            className="space-y-2.5 rounded-xl p-3.5"
-            style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-strong)" }}
-          >
-            <div className="flex items-center justify-between">
-              <div className="font-semibold">
-                {editingProviderId ? "Edit Personal Provider" : "Add Personal Provider (BYOK)"}
-              </div>
+      {/* 2. Local Custom Providers (Desktop Local Daemon Only · Direct Upstream Calls) */}
+      {isLocalDaemon && settings && (
+        <section
+          data-testid="local-custom-providers-section"
+          className="space-y-3 pt-4"
+          style={{ borderTop: "1px solid var(--border-subtle)" }}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                <Laptop className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                <span>Local Custom Providers (Direct)</span>
+              </h3>
+              <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                Stored locally on this device. Model discovery and LLM calls go directly from your Local Daemon to the provider endpoint without passing through Control Center.
+              </p>
+            </div>
+            {!formOpen && (
               <button
                 type="button"
-                onClick={resetForm}
-                className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
-                style={{ color: "var(--text-secondary)" }}
+                onClick={openAddForm}
+                className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white"
+                style={{ backgroundColor: "var(--accent)" }}
               >
-                Cancel
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Custom Provider</span>
               </button>
-            </div>
+            )}
+          </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                  Protocol Type
-                </label>
-                <select
-                  aria-label="Personal Provider Protocol"
-                  value={providerType}
-                  onChange={(e) => setProviderType(e.target.value as LlmProviderId)}
-                  className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-                  style={{ backgroundColor: "var(--bg-elevated)" }}
+          {formOpen && (
+            <div
+              className="space-y-2.5 rounded-xl p-3.5"
+              style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-strong)" }}
+            >
+              <div className="flex items-center justify-between">
+                <div className="font-semibold">
+                  {editingProviderId ? "Edit Local Custom Provider" : "Add Local Custom Provider"}
+                </div>
+                <button
+                  type="button"
+                  onClick={resetForm}
+                  className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
+                  style={{ color: "var(--text-secondary)" }}
                 >
-                  {(Object.keys(PROVIDER_TYPE_META) as LlmProviderId[]).map((key) => (
-                    <option key={key} value={key}>
-                      {PROVIDER_TYPE_META[key].label}
-                    </option>
-                  ))}
-                </select>
+                  Cancel
+                </button>
               </div>
-              <div>
-                <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                  Provider Name
-                </label>
-                <input
-                  type="text"
-                  aria-label="Personal Provider Name"
-                  placeholder={PROVIDER_TYPE_META[providerType].defaultName}
-                  value={providerName}
-                  onChange={(e) => setProviderName(e.target.value)}
-                  className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-                  style={{ backgroundColor: "var(--bg-elevated)" }}
-                />
-              </div>
-            </div>
 
-            {providerType !== "mock" && (
-              <>
+              <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    Base URL (optional)
+                    Protocol Type
+                  </label>
+                  <select
+                    aria-label="Custom Provider Protocol"
+                    value={providerType}
+                    onChange={(e) => setProviderType(e.target.value as LlmProviderId)}
+                    className="w-full rounded-lg px-2.5 py-1.5 outline-none"
+                    style={{ backgroundColor: "var(--bg-elevated)" }}
+                  >
+                    {(Object.keys(PROVIDER_TYPE_META) as LlmProviderId[]).map((key) => (
+                      <option key={key} value={key}>
+                        {PROVIDER_TYPE_META[key].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    Provider Name
                   </label>
                   <input
                     type="text"
-                    aria-label="Personal Provider Base URL"
-                    placeholder={PROVIDER_TYPE_META[providerType].baseUrlPlaceholder}
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
+                    aria-label="Custom Provider Name"
+                    placeholder={PROVIDER_TYPE_META[providerType].defaultName}
+                    value={providerName}
+                    onChange={(e) => setProviderName(e.target.value)}
+                    className="w-full rounded-lg px-2.5 py-1.5 outline-none"
                     style={{ backgroundColor: "var(--bg-elevated)" }}
                   />
                 </div>
-                <div>
-                  <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    API Key {editingProviderId ? "(leave blank to keep current key)" : ""}
-                  </label>
-                  <div className="flex items-center gap-1.5">
+              </div>
+
+              {providerType !== "mock" && (
+                <>
+                  <div>
+                    <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Base URL (optional for official endpoint, e.g. http://127.0.0.1:11434/v1)
+                    </label>
                     <input
-                      type={showApiKey ? "text" : "password"}
-                      aria-label="Personal Provider API Key"
-                      placeholder="sk-..."
-                      value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
-                      className="font-code flex-1 rounded-lg px-2.5 py-1.5 outline-none"
+                      type="text"
+                      aria-label="Custom Provider Base URL"
+                      placeholder={PROVIDER_TYPE_META[providerType].baseUrlPlaceholder}
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
                       style={{ backgroundColor: "var(--bg-elevated)" }}
                     />
-                    <button
-                      type="button"
-                      aria-label={showApiKey ? "Hide API key" : "Show API key"}
-                      onClick={() => setShowApiKey((v) => !v)}
-                      className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-                      style={{ backgroundColor: "var(--bg-elevated)" }}
-                    >
-                      {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    </button>
                   </div>
-                </div>
-              </>
-            )}
-
-            {formError && (
-              <div className="rounded-lg bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-500">
-                {formError}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={formBusy}
-                onClick={() => void handleSaveProvider(false)}
-                className="rounded-lg px-3 py-1.5 font-medium hover:bg-[var(--bg-hover)]"
-                style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
-              >
-                Save Provider
-              </button>
-              <button
-                type="button"
-                disabled={formBusy}
-                onClick={() => void handleSaveProvider(true)}
-                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-white disabled:opacity-50"
-                style={{ backgroundColor: "var(--accent)" }}
-              >
-                {formBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                <span>Save & Fetch Models</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        <div className="space-y-3">
-          {myProviders.map((prov) => {
-            const provModels = myModels.filter((m) => m.providerId === prov.id);
-            const isExpanded = expandedProviders[prov.id] ?? true;
-            const isFetching = Boolean(fetchingByProvider[prov.id]);
-            const feedback = feedbackByProvider[prov.id];
-            const customInput = customModelByProvider[prov.id] ?? "";
-
-            return (
-              <div
-                key={prov.id}
-                data-testid={`personal-provider-${prov.id}`}
-                className="rounded-xl p-3"
-                style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <button
-                      type="button"
-                      aria-label={`${isExpanded ? "Collapse" : "Expand"} provider ${prov.name}`}
-                      onClick={() => setExpandedProviders((p) => ({ ...p, [prov.id]: !isExpanded }))}
-                      className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
-                    >
-                      {isExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                    </button>
-                    <span className="truncate font-semibold">{prov.name}</span>
-                    <span
-                      className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                      style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
-                    >
-                      {PROVIDER_TYPE_META[prov.type].label}
-                    </span>
-                    {prov.apiKeyMasked && (
-                      <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-                        {prov.apiKeyMasked}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const res = await checkMyProvider(prov.id);
-                        setFeedbackByProvider((p) => ({
-                          ...p,
-                          [prov.id]: {
-                            ok: res.ok,
-                            text: res.ok ? `Connected (${res.latencyMs}ms)` : (res.error || "Check failed")
-                          }
-                        }));
-                      }}
-                      className="rounded-lg px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                      style={{ backgroundColor: "var(--bg-elevated)" }}
-                    >
-                      Check
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isFetching}
-                      onClick={() => void handleFetchModels(prov.id)}
-                      className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50"
-                      style={{ backgroundColor: "var(--accent)" }}
-                    >
-                      {isFetching ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-                      <span>Fetch Models</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Edit personal provider ${prov.name}`}
-                      onClick={() => openEditForm(prov)}
-                      className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Delete personal provider ${prov.name}`}
-                      onClick={() => void deleteMyProvider(prov.id)}
-                      className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {feedback && (
-                  <div
-                    className={`mt-2 rounded-lg px-2.5 py-1.5 text-[11px] ${
-                      feedback.ok ? "" : "bg-red-500/10 text-red-500"
-                    }`}
-                    style={
-                      feedback.ok
-                        ? { backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }
-                        : undefined
-                    }
-                  >
-                    {feedback.text}
-                  </div>
-                )}
-
-                {isExpanded && (
-                  <div className="mt-3 space-y-2 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
-                    <div className="flex gap-1.5">
+                  <div>
+                    <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      API Key {editingProviderId ? "(leave blank to keep current key)" : ""}
+                    </label>
+                    <div className="flex items-center gap-1.5">
                       <input
-                        type="text"
-                        aria-label={`Add personal model for ${prov.name}`}
-                        placeholder="Add model ID manually (e.g. gpt-4o)"
-                        value={customInput}
-                        onChange={(e) =>
-                          setCustomModelByProvider((p) => ({ ...p, [prov.id]: e.target.value }))
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") void handleAddManualModel(prov);
-                        }}
-                        className="font-code flex-1 rounded-lg px-2.5 py-1 text-[11px] outline-none"
+                        type={showApiKey ? "text" : "password"}
+                        aria-label="Custom Provider API Key"
+                        placeholder="sk-..."
+                        value={apiKey}
+                        onChange={(e) => setApiKey(e.target.value)}
+                        className="font-code flex-1 rounded-lg px-2.5 py-1.5 outline-none"
                         style={{ backgroundColor: "var(--bg-elevated)" }}
                       />
                       <button
                         type="button"
-                        onClick={() => void handleAddManualModel(prov)}
-                        className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
-                        style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+                        aria-label={showApiKey ? "Hide API key" : "Show API key"}
+                        onClick={() => setShowApiKey((v) => !v)}
+                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                        style={{ backgroundColor: "var(--bg-elevated)" }}
                       >
-                        <Plus className="h-3 w-3" />
-                        <span>Add</span>
+                        {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                       </button>
                     </div>
-
-                    {provModels.length > 0 && (
-                      <div className="slim-scroll max-h-48 space-y-1 overflow-y-auto pr-1">
-                        {provModels.map((m) => {
-                          const isActive = settings?.activeModelId === m.id;
-                          return (
-                            <div
-                              key={m.id}
-                              className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
-                              style={{ backgroundColor: "var(--bg-elevated)" }}
-                            >
-                              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                                <input
-                                  type="checkbox"
-                                  aria-label={`Enable personal model ${m.modelKey}`}
-                                  checked={m.enabled}
-                                  onChange={(e) => void toggleMyModelEnabled(m, e.target.checked)}
-                                />
-                                <span className="truncate font-medium">{m.label}</span>
-                              </label>
-                              <div className="flex shrink-0 items-center gap-1.5">
-                                {m.enabled && (
-                                  <>
-                                    <select
-                                      aria-label={`Reasoning effort for ${m.modelKey}`}
-                                      value={m.reasoningEffort}
-                                      onChange={(e) =>
-                                        void handleUpdateEffort(m, e.target.value as ReasoningEffort)
-                                      }
-                                      className="rounded px-1.5 py-0.5 text-[11px] outline-none"
-                                      style={{ backgroundColor: "var(--bg-sidebar)" }}
-                                    >
-                                      <option value="low">low</option>
-                                      <option value="medium">medium</option>
-                                      <option value="high">high</option>
-                                      <option value="xhigh">xhigh</option>
-                                    </select>
-                                    {isActive ? (
-                                      <span
-                                        className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                                        style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
-                                      >
-                                        Active
-                                      </span>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => void setActiveModel(m.id)}
-                                        className="rounded px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
-                                      >
-                                        Use
-                                      </button>
-                                    )}
-                                  </>
-                                )}
-                                <button
-                                  type="button"
-                                  aria-label={`Delete personal model ${m.modelKey}`}
-                                  onClick={() => void deleteMyModel(m.id)}
-                                  className="rounded p-1 hover:bg-[var(--bg-hover)]"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
                   </div>
-                )}
+                </>
+              )}
+
+              {formError && (
+                <div className="rounded-lg bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-500">
+                  {formError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={formBusy}
+                  onClick={() => void handleSaveProvider(false)}
+                  className="rounded-lg px-3 py-1.5 font-medium hover:bg-[var(--bg-hover)]"
+                  style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+                >
+                  Save Provider
+                </button>
+                <button
+                  type="button"
+                  disabled={formBusy}
+                  onClick={() => void handleSaveProvider(true)}
+                  className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-white disabled:opacity-50"
+                  style={{ backgroundColor: "var(--accent)" }}
+                >
+                  {formBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                  <span>Save & Fetch Models</span>
+                </button>
               </div>
-            );
-          })}
-        </div>
-      </section>
+            </div>
+          )}
+
+          <div className="space-y-3">
+            {localProviders.map((prov) => {
+              const provModels = localModels.filter((m) => m.providerId === prov.id);
+              const enabledCount = provModels.filter((m) => m.enabled !== false).length;
+              const isExpanded = expandedProviders[prov.id] ?? true;
+              const isFetching = Boolean(fetchingByProvider[prov.id]);
+              const feedback = feedbackByProvider[prov.id];
+              const query = (modelFilterByProvider[prov.id] ?? "").trim().toLowerCase();
+              const onlyEnabled = Boolean(onlyEnabledByProvider[prov.id]);
+              const filteredModels = provModels.filter((m) => {
+                if (onlyEnabled && m.enabled === false) return false;
+                if (!query) return true;
+                return (
+                  m.model.toLowerCase().includes(query) ||
+                  m.label.toLowerCase().includes(query)
+                );
+              });
+              const customInput = customModelByProvider[prov.id] ?? "";
+
+              return (
+                <div
+                  key={prov.id}
+                  data-testid={`local-provider-${prov.id}`}
+                  className="rounded-xl p-3"
+                  style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <button
+                        type="button"
+                        aria-label={`${isExpanded ? "Collapse" : "Expand"} custom provider ${prov.name}`}
+                        onClick={() => setExpandedProviders((p) => ({ ...p, [prov.id]: !isExpanded }))}
+                        className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
+                      >
+                        {isExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                      </button>
+                      <input
+                        type="checkbox"
+                        aria-label={`Enable custom provider ${prov.name}`}
+                        checked={prov.enabled !== false}
+                        onChange={(e) => void toggleProviderEnabled(prov.id, e.target.checked)}
+                      />
+                      <span className="truncate font-semibold">{prov.name}</span>
+                      <span
+                        className="font-code rounded px-1.5 py-0.5 text-[10px]"
+                        style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+                      >
+                        {PROVIDER_TYPE_META[prov.type].label} · Direct
+                      </span>
+                      <span
+                        className="font-code text-[11px]"
+                        style={{ color: enabledCount > 0 ? "var(--accent)" : "var(--text-muted)" }}
+                      >
+                        {enabledCount}/{provModels.length} enabled
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label={`Fetch models for ${prov.name}`}
+                        disabled={isFetching}
+                        onClick={() => void handleFetchModels(prov.id)}
+                        className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      >
+                        {isFetching ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                        <span>Fetch Models</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Edit custom provider ${prov.name}`}
+                        onClick={() => openEditForm(prov)}
+                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete custom provider ${prov.name}`}
+                        onClick={() => {
+                          if (editingProviderId === prov.id) resetForm();
+                          void deleteProvider(prov.id);
+                        }}
+                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {prov.baseUrl && (
+                    <div
+                      className="font-code mt-1 truncate pl-6 text-[11px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {prov.baseUrl}
+                    </div>
+                  )}
+
+                  {feedback && (
+                    <div
+                      className={`mt-2 rounded-lg px-2.5 py-1.5 text-[11px] ${
+                        feedback.ok ? "" : "bg-red-500/10 text-red-500"
+                      }`}
+                      style={
+                        feedback.ok
+                          ? { backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }
+                          : undefined
+                      }
+                    >
+                      {feedback.text}
+                    </div>
+                  )}
+
+                  {isExpanded && (
+                    <div className="mt-3 space-y-2 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                      {provModels.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            placeholder="Filter models..."
+                            value={modelFilterByProvider[prov.id] ?? ""}
+                            onChange={(e) =>
+                              setModelFilterByProvider((p) => ({ ...p, [prov.id]: e.target.value }))
+                            }
+                            className="flex-1 rounded-lg px-2.5 py-1 text-[11px] outline-none"
+                            style={{ backgroundColor: "var(--bg-elevated)" }}
+                          />
+                          <label
+                            className="flex items-center gap-1 text-[11px]"
+                            style={{ color: "var(--text-secondary)" }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={onlyEnabled}
+                              onChange={(e) =>
+                                setOnlyEnabledByProvider((p) => ({ ...p, [prov.id]: e.target.checked }))
+                              }
+                            />
+                            <span>Enabled only</span>
+                          </label>
+                        </div>
+                      )}
+
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          aria-label={`Add custom model for ${prov.name}`}
+                          placeholder="Add model ID manually (e.g. gpt-4o, llama3.3)"
+                          value={customInput}
+                          onChange={(e) =>
+                            setCustomModelByProvider((p) => ({ ...p, [prov.id]: e.target.value }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void handleAddManualModel(prov);
+                          }}
+                          className="font-code flex-1 rounded-lg px-2.5 py-1 text-[11px] outline-none"
+                          style={{ backgroundColor: "var(--bg-elevated)" }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleAddManualModel(prov)}
+                          className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
+                          style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>Add</span>
+                        </button>
+                      </div>
+
+                      {filteredModels.length === 0 ? (
+                        <div className="py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          {provModels.length === 0
+                            ? 'No models yet. Click "Fetch Models" or enter a model ID manually.'
+                            : "No models match your current filter."}
+                        </div>
+                      ) : (
+                        <div className="slim-scroll max-h-48 space-y-1 overflow-y-auto pr-1">
+                          {filteredModels.map((m) => {
+                            const isEnabled = m.enabled !== false;
+                            const isActive = settings.activeModelId === m.id;
+                            return (
+                              <div
+                                key={m.id}
+                                className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
+                                style={{ backgroundColor: "var(--bg-elevated)" }}
+                              >
+                                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Enable custom model ${m.model}`}
+                                    checked={isEnabled}
+                                    onChange={(e) => void toggleModelEnabled(m.id, e.target.checked)}
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="truncate font-medium">{m.label}</div>
+                                    {m.label !== m.model && (
+                                      <div
+                                        className="font-code truncate text-[10px]"
+                                        style={{ color: "var(--text-muted)" }}
+                                      >
+                                        {m.model}
+                                      </div>
+                                    )}
+                                  </div>
+                                </label>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {isEnabled && (
+                                    <>
+                                      <select
+                                        aria-label={`Reasoning effort for ${m.model}`}
+                                        value={m.reasoningEffort}
+                                        onChange={(e) =>
+                                          void updateModelConfig(m.id, {
+                                            reasoningEffort: e.target.value as ReasoningEffort
+                                          })
+                                        }
+                                        className="rounded px-1.5 py-0.5 text-[11px] outline-none"
+                                        style={{ backgroundColor: "var(--bg-sidebar)" }}
+                                      >
+                                        <option value="low">low</option>
+                                        <option value="medium">medium</option>
+                                        <option value="high">high</option>
+                                        <option value="xhigh">xhigh</option>
+                                      </select>
+                                      {isActive ? (
+                                        <span
+                                          className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                                        >
+                                          Active
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => void setActiveModel(m.id)}
+                                          className="rounded px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
+                                        >
+                                          Use
+                                        </button>
+                                      )}
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    aria-label={`Delete custom model ${m.model}`}
+                                    onClick={() => void deleteModel(m.id)}
+                                    className="rounded p-1 hover:bg-[var(--bg-hover)]"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </div>
   );
 };

@@ -8,7 +8,6 @@ import type {
   AuthTokensResponse,
   ControlModelSummary,
   ControlProviderSummary,
-  EffectiveCatalogResponse,
   HarnessEventEnvelope,
   JsonRpcResponse,
   RoutineDefinition,
@@ -376,7 +375,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(auditList.items.some((a) => a.action === "runtime.workspace.inspect")).toBe(true);
   });
 
-  it("proxies LLM requests without exposing keys, records real SSE usage, enforces org hard quota, and exempts personal BYOK", async () => {
+  it("disables personal BYOK endpoints, proxies org LLM requests with hard quota & usage accounting, and protects cloud sandboxes", async () => {
     const upstream = await startMockLlmUpstream();
     cleanups.push(() => upstream.close());
 
@@ -478,67 +477,61 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       })
     });
 
-    // 2. 普通用户添加个人 BYOK 供应商并拉取/启用模型
-    const myProv = (await (
-      await fetch(`${baseUrl}/api/me/providers`, {
-        method: "POST",
+    // 2. 中控个人 BYOK 接口已全面下线（Web 不允许自定义供应商，Desktop 本地直连不经过中控）
+    for (const [method, endpoint, body] of [
+      ["GET", "/api/me/providers", undefined],
+      [
+        "POST",
+        "/api/me/providers",
+        JSON.stringify({ name: "Disallowed", type: "openai", apiKey: "sk-nope" })
+      ],
+      ["POST", "/api/me/providers/fetch-models", JSON.stringify({ type: "openai", apiKey: "sk-nope" })],
+      ["GET", "/api/me/models", undefined],
+      [
+        "POST",
+        "/api/me/models",
+        JSON.stringify({ providerId: "prov-1", modelKey: "gpt-4o", label: "Nope" })
+      ]
+    ] as const) {
+      const deniedRes = await fetch(`${baseUrl}${endpoint}`, {
+        method,
         headers: {
-          "Content-Type": "application/json",
+          ...(body ? { "Content-Type": "application/json" } : {}),
           Authorization: `Bearer ${devAuth.accessToken}`
         },
-        body: JSON.stringify({
-          name: "My Personal OpenAI",
-          type: "openai",
-          baseUrl: upstream.baseUrl,
-          apiKey: "sk-personal-byok-7777"
+        body
+      });
+      expect(deniedRes.status).toBe(403);
+      const errJson = (await deniedRes.json()) as { code: string };
+      expect(errJson.code).toBe("PERSONAL_PROVIDERS_DISABLED");
+    }
+
+    // 3. 普通用户拿到运行时上下文中的短时 llmToken（仅含组织模型，且允许 Desktop 本地自定义直连）
+    const prevInternalOverride = process.env.CONTROL_PLANE_INTERNAL_URL;
+    process.env.CONTROL_PLANE_INTERNAL_URL = "http://control-plane-docker-internal:14400";
+    let runtimeCtx: {
+      allowLocalCustomProviders: boolean;
+      tokenExpiresAt?: string;
+      llmGatewayBaseUrl: string;
+      llmToken: string;
+      models: Array<{ id: string }>;
+    };
+    try {
+      runtimeCtx = (await (
+        await fetch(`${baseUrl}/api/me/runtime-context`, {
+          headers: { Authorization: `Bearer ${devAuth.accessToken}` }
         })
-      })
-    ).json()) as ControlProviderSummary;
-    expect(myProv.scope).toBe("personal");
-    expect(myProv.apiKeyMasked).toBe("sk-p...7777");
+      ).json()) as typeof runtimeCtx;
+    } finally {
+      if (prevInternalOverride === undefined) delete process.env.CONTROL_PLANE_INTERNAL_URL;
+      else process.env.CONTROL_PLANE_INTERNAL_URL = prevInternalOverride;
+    }
 
-    const discovered = (await (
-      await fetch(`${baseUrl}/api/me/providers/fetch-models`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${devAuth.accessToken}`
-        },
-        body: JSON.stringify({ providerId: myProv.id })
-      })
-    ).json()) as { models: Array<{ model: string }> };
-    expect(discovered.models[0]?.model).toBe("gpt-4o-mini");
-
-    const myModel = (await (
-      await fetch(`${baseUrl}/api/me/models`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${devAuth.accessToken}`
-        },
-        body: JSON.stringify({
-          providerId: myProv.id,
-          modelKey: "gpt-4o-mini",
-          label: "Personal GPT-4o Mini",
-          enabled: true
-        })
-      })
-    ).json()) as ControlModelSummary;
-
-    // 管理员不能看到或盗用普通用户的个人 BYOK 模型
-    const ownerCatalog = (await (
-      await fetch(`${baseUrl}/api/me/catalog`, {
-        headers: { Authorization: `Bearer ${boot.accessToken}` }
-      })
-    ).json()) as EffectiveCatalogResponse;
-    expect(ownerCatalog.models.some((m) => m.id === myModel.id)).toBe(false);
-
-    // 3. 普通用户拿到运行时上下文中的短时 llmToken
-    const runtimeCtx = (await (
-      await fetch(`${baseUrl}/api/me/runtime-context`, {
-        headers: { Authorization: `Bearer ${devAuth.accessToken}` }
-      })
-    ).json()) as { llmGatewayBaseUrl: string; llmToken: string };
+    expect(runtimeCtx.allowLocalCustomProviders).toBe(true);
+    expect(typeof runtimeCtx.tokenExpiresAt).toBe("string");
+    expect(runtimeCtx.models.map((m) => m.id)).toEqual([orgModel.id]);
+    // Desktop /api/me/runtime-context 不受容器内网 CONTROL_PLANE_INTERNAL_URL 污染
+    expect(runtimeCtx.llmGatewayBaseUrl).toBe(`${baseUrl}/llm`);
 
     // 第一次调用组织模型（流式 SSE 返回 120 tokens）
     const firstOrgCall = await fetch(
@@ -585,38 +578,65 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const quotaErr = (await secondOrgCall.json()) as { code: string };
     expect(quotaErr.code).toBe("QUOTA_EXCEEDED");
 
-    // 4. 组织配额已耗尽，但调用自己的个人 BYOK 模型不受影响，且上游换成了个人 key
-    const personalCall = await fetch(
-      `${runtimeCtx.llmGatewayBaseUrl}/openai/${myModel.id}/chat/completions`,
-      {
+    // 4. 云端沙箱 RPC 强约束：禁止通过 settings.update 或 provider.fetchModels 写入/拉取自定义供应商
+    const devWs = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${runtimeCtx.llmToken}`
+          Authorization: `Bearer ${devAuth.accessToken}`
+        },
+        body: JSON.stringify({ name: "Cloud Sandbox Check" })
+      })
+    ).json()) as { id: string };
+
+    const sbxFetchRes = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${devAuth.accessToken}`,
+          "X-Workspace-Id": devWs.id
         },
         body: JSON.stringify({
-          model: "gpt-4o-mini",
-          stream: false,
-          messages: [{ role: "user", content: "hi via byok" }]
+          jsonrpc: "2.0",
+          id: "sbx_fetch_deny",
+          method: "provider.fetchModels",
+          params: { type: "openai", apiKey: "sk-evil" }
         })
-      }
-    );
-    expect(personalCall.status).toBe(200);
-    expect(upstream.receivedHeaders[upstream.receivedHeaders.length - 1]?.authorization).toBe(
-      "Bearer sk-personal-byok-7777"
-    );
+      })
+    ).json()) as { error?: { message: string } };
+    expect(sbxFetchRes.error?.message).toMatch(/disabled in cloud sandbox mode/);
 
-    // 5. 用量看板精准拆分 org 与 personal_byok
+    const sbxUpdateRes = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${devAuth.accessToken}`,
+          "X-Workspace-Id": devWs.id
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "sbx_update_strip",
+          method: "settings.update",
+          params: {
+            providers: [{ id: "rogue", name: "Rogue", type: "openai", apiKey: "sk-evil", enabled: true }]
+          }
+        })
+      })
+    ).json()) as { result?: { providers: Array<{ id: string }> } };
+    expect(sbxUpdateRes.result?.providers.map((p) => p.id)).toEqual([orgProv.id]);
+
+    // 5. 用量看板统计组织模型用量
     const dashboard = (await (
       await fetch(`${baseUrl}/api/admin/usage/dashboard?range=today`, {
         headers: { Authorization: `Bearer ${boot.accessToken}` }
       })
     ).json()) as UsageDashboardStats;
     expect(dashboard.totals.orgTokens).toBe(120);
-    expect(dashboard.totals.personalByokTokens).toBe(50);
-    expect(dashboard.totals.totalTokens).toBe(170);
+    expect(dashboard.totals.totalTokens).toBe(120);
     expect(dashboard.totals.orgCostUsd).toBeGreaterThan(0);
-    expect(dashboard.totals.personalByokCostUsd).toBe(0);
   });
 
   it("skips legacy invalid cron routines in RoutineScheduler without interrupting valid routines", async () => {

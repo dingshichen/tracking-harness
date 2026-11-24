@@ -483,8 +483,10 @@ export type FetchProviderModelsResult = z.infer<typeof FetchProviderModelsResult
 
 export const ManagedRuntimeContextSchema = z.object({
   managed: z.boolean().default(true),
+  allowLocalCustomProviders: z.boolean().default(false),
   llmGatewayBaseUrl: z.string().optional(),
   llmToken: z.string().optional(),
+  tokenExpiresAt: z.string().optional(),
   models: z.array(EffectiveModelCatalogItemSchema).default([]),
   defaultModelId: z.string().optional(),
   policy: OrgPolicyConfigSchema.optional()

@@ -72,12 +72,19 @@ export interface HarnessEngineOptions {
   driver: IHarnessDriver;
   modelFactoryOptions?: ModelFactoryOptions;
   defaultSettings?: Partial<HarnessSettings>;
+  /** 是否允许在宿主模式下配置与直连本地自定义供应商（云端沙箱始终强制禁用）。 */
+  allowLocalCustomProviders?: boolean;
 }
 
 interface PendingInterruptInfo {
   interruptId: string;
   kind: "approval" | "clarification" | "takeover";
   hitlToolCount?: number;
+}
+
+interface ResolvedModelExecutionTarget {
+  config: ModelConfig;
+  viaControlPlaneGateway: boolean;
 }
 
 const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant operating inside the Tracking Harness workbench.
@@ -105,9 +112,12 @@ export class HarnessEngine {
   private readonly deletedSessionIds = new Set<string>();
   private managedContext: ManagedRuntimeContext | null = null;
   private readonly routineRunIds = new Set<string>();
+  private readonly allowLocalCustomProviders: boolean;
 
   constructor(options: HarnessEngineOptions) {
     this.driver = options.driver;
+    this.allowLocalCustomProviders =
+      options.allowLocalCustomProviders ?? (this.driver.mode === "local");
     this.modelFactoryOptions = options.modelFactoryOptions ?? {};
     this.storeAdapter = new DriverLangGraphStore(this.driver.persistence.kvStore);
     this.defaultSettings = normalizeHarnessSettings({
@@ -159,12 +169,27 @@ export class HarnessEngine {
     }
   }
 
+  private allowsLocalCustomProviders(): boolean {
+    if (this.driver.mode === "sandbox" || !this.allowLocalCustomProviders) {
+      return false;
+    }
+    if (this.managedContext?.managed) {
+      return this.managedContext.allowLocalCustomProviders === true;
+    }
+    return true;
+  }
+
+  private isManagedOrgModel(modelId: string): boolean {
+    if (!this.managedContext?.managed) return false;
+    return this.managedContext.models.some((m) => m.id === modelId);
+  }
+
   private buildManagedCatalogSettings(base: HarnessSettings): HarnessSettings {
     const ctx = this.managedContext;
     if (!ctx?.managed) return base;
 
     const providerMap = new Map<string, ProviderConfig>();
-    const projectedModels: ModelConfig[] = ctx.models.map((item) => {
+    const managedModels: ModelConfig[] = ctx.models.map((item) => {
       if (!providerMap.has(item.providerId)) {
         providerMap.set(item.providerId, {
           id: item.providerId,
@@ -193,6 +218,25 @@ export class HarnessEngine {
       };
     });
 
+    const managedProviders = Array.from(providerMap.values());
+    const allowLocalCustom = this.allowsLocalCustomProviders();
+
+    let combinedProviders = managedProviders;
+    let combinedModels = managedModels;
+
+    if (allowLocalCustom) {
+      const managedProviderIds = new Set(managedProviders.map((p) => p.id));
+      const managedModelIds = new Set(managedModels.map((m) => m.id));
+      const localProviders = (base.providers ?? [])
+        .filter((p) => !p.managed && p.scope !== "org" && !managedProviderIds.has(p.id))
+        .map((p) => ({ ...p, scope: "local" as const, managed: false }));
+      const localModels = (base.models ?? [])
+        .filter((m) => !m.managed && m.scope !== "org" && !managedModelIds.has(m.id))
+        .map((m) => ({ ...m, scope: "local" as const, managed: false }));
+      combinedProviders = [...managedProviders, ...localProviders];
+      combinedModels = [...managedModels, ...localModels];
+    }
+
     const allowedModes = ctx.policy?.allowedPermissionModes;
     let permissionMode = base.permissionMode;
     if (allowedModes && allowedModes.length > 0 && !allowedModes.includes(permissionMode)) {
@@ -202,19 +246,24 @@ export class HarnessEngine {
           : allowedModes[0]!;
     }
 
+    const enabledPool = getEnabledModels({
+      ...base,
+      providers: combinedProviders,
+      models: combinedModels
+    });
+
     const validActive =
-      base.activeModelId && projectedModels.some((m) => m.id === base.activeModelId && m.enabled)
+      base.activeModelId && enabledPool.some((m) => m.id === base.activeModelId)
         ? base.activeModelId
-        : (ctx.defaultModelId &&
-          projectedModels.some((m) => m.id === ctx.defaultModelId && m.enabled)
+        : (ctx.defaultModelId && enabledPool.some((m) => m.id === ctx.defaultModelId)
             ? ctx.defaultModelId
-            : projectedModels.find((m) => m.enabled)?.id ?? "");
+            : enabledPool[0]?.id ?? "");
 
     return {
       ...base,
       activeModelId: validActive,
-      providers: Array.from(providerMap.values()),
-      models: projectedModels,
+      providers: combinedProviders,
+      models: combinedModels,
       permissionMode
     };
   }
@@ -234,25 +283,58 @@ export class HarnessEngine {
       : this.defaultSettings;
 
     const isManaged = Boolean(this.managedContext?.managed);
+    const allowLocalCustom = this.allowsLocalCustomProviders();
     if (patch.permissionMode !== undefined) {
       this.assertPermissionModeAllowed(patch.permissionMode);
     }
 
-    const sanitizedPatch: Partial<HarnessSettings> = isManaged
-      ? {
-          ...patch,
-          // 托管模式下禁止通过本地 RPC 覆写组织/个人供应商或模型目录
-          providers: undefined,
-          models: undefined
-        }
-      : patch;
+    const stripManagedEntries = (
+      providersInput: ProviderConfig[],
+      modelsInput: ModelConfig[]
+    ): { providers: ProviderConfig[]; models: ModelConfig[] } => {
+      const managedProviderIds = new Set(
+        (this.managedContext?.models ?? []).map((m) => m.providerId)
+      );
+      const managedModelIds = new Set((this.managedContext?.models ?? []).map((m) => m.id));
+      return {
+        providers: providersInput
+          .filter((p) => !p.managed && p.scope !== "org" && !managedProviderIds.has(p.id))
+          .map((p) => ({ ...p, scope: "local" as const, managed: false })),
+        models: modelsInput
+          .filter((m) => !m.managed && m.scope !== "org" && !managedModelIds.has(m.id))
+          .map((m) => ({ ...m, scope: "local" as const, managed: false }))
+      };
+    };
+
+    const sanitizedPatch: Partial<HarnessSettings> =
+      isManaged && !allowLocalCustom
+        ? {
+            ...patch,
+            // 云端沙箱托管模式下禁止通过本地 RPC 覆写或写入任何自定义供应商/模型
+            providers: undefined,
+            models: undefined
+          }
+        : patch;
+
+    let nextProviders = sanitizedPatch.providers ?? current.providers;
+    let nextModels = sanitizedPatch.models ?? current.models;
+    if (isManaged) {
+      if (!allowLocalCustom) {
+        nextProviders = [];
+        nextModels = [];
+      } else {
+        const cleaned = stripManagedEntries(nextProviders, nextModels);
+        nextProviders = cleaned.providers;
+        nextModels = cleaned.models;
+      }
+    }
 
     const merged = normalizeHarnessSettings(
       {
         ...current,
         ...sanitizedPatch,
-        providers: sanitizedPatch.providers ?? current.providers,
-        models: sanitizedPatch.models ?? current.models,
+        providers: nextProviders,
+        models: nextModels,
         mcpServers: sanitizedPatch.mcpServers ?? current.mcpServers,
         plugins: sanitizedPatch.plugins ?? current.plugins,
         gateways: sanitizedPatch.gateways ?? current.gateways
@@ -277,6 +359,10 @@ export class HarnessEngine {
     apiKey?: string;
     apiKeyEnv?: string;
   }): Promise<{ models: DiscoveredModel[] }> {
+    if (this.managedContext?.managed && !this.allowsLocalCustomProviders()) {
+      throw new Error("Fetching custom provider models is disabled in cloud sandbox mode.");
+    }
+
     const settings = await this.getSettings();
     const existing = input.providerId
       ? settings.providers.find((p) => p.id === input.providerId)
@@ -284,6 +370,9 @@ export class HarnessEngine {
 
     if (input.providerId && !existing && !input.type) {
       throw new Error(`Provider not found: ${input.providerId}`);
+    }
+    if (existing?.managed) {
+      throw new Error("Cannot fetch models directly for an organization-managed provider.");
     }
 
     const type = input.type ?? existing?.type;
@@ -678,15 +767,11 @@ export class HarnessEngine {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
     const settings = await this.getSettings();
-    const modelConfig = this.resolveModelConfig(settings, session.modelId);
-    const model = createChatModel(modelConfig, {
-      ...this.modelFactoryOptions,
-      extraHeaders: {
-        ...this.modelFactoryOptions.extraHeaders,
-        "x-harness-session-id": input.sessionId,
-        "x-harness-call-source": "interactive"
-      }
-    });
+    const target = this.resolveModelExecutionTarget(settings, session.modelId);
+    const model = createChatModel(
+      target.config,
+      this.createModelFactoryOptionsForTarget(target, input.sessionId, "interactive")
+    );
 
     // 从主线程事件/状态生成的只读上下文快照
     const existingEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
@@ -823,8 +908,8 @@ export class HarnessEngine {
       await this.transitionStatus(sessionId, runId, "running");
 
       const settings = await this.getSettings();
-      const modelConfig = this.resolveModelConfig(settings, session.modelId);
-      const { agent, cleanupMcp } = await this.buildAgentForSession(session, settings, modelConfig);
+      const modelTarget = this.resolveModelExecutionTarget(settings, session.modelId);
+      const { agent, cleanupMcp } = await this.buildAgentForSession(session, settings, modelTarget);
 
       const stream = await agent.stream(input as never, {
         configurable: { thread_id: sessionId },
@@ -1041,21 +1126,35 @@ export class HarnessEngine {
     });
   }
 
-  private async buildAgentForSession(
-    session: SessionSummary,
-    settings: HarnessSettings,
-    modelConfig: ModelConfig
-  ): Promise<{ agent: DeepAgent; cleanupMcp: () => Promise<void> }> {
-    const callSource = this.routineRunIds.has(session.id) ? "routine" : "interactive";
-    const factoryOpts: ModelFactoryOptions = {
+  private createModelFactoryOptionsForTarget(
+    target: ResolvedModelExecutionTarget,
+    sessionId: string,
+    callSource: "interactive" | "routine"
+  ): ModelFactoryOptions {
+    if (!target.viaControlPlaneGateway) {
+      return this.modelFactoryOptions;
+    }
+    return {
       ...this.modelFactoryOptions,
       extraHeaders: {
         ...this.modelFactoryOptions.extraHeaders,
-        "x-harness-session-id": session.id,
+        "x-harness-session-id": sessionId,
         "x-harness-call-source": callSource
       }
     };
-    const model = createChatModel(modelConfig, factoryOpts);
+  }
+
+  private async buildAgentForSession(
+    session: SessionSummary,
+    settings: HarnessSettings,
+    primaryTarget: ResolvedModelExecutionTarget
+  ): Promise<{ agent: DeepAgent; cleanupMcp: () => Promise<void> }> {
+    const callSource = this.routineRunIds.has(session.id) ? "routine" : "interactive";
+    const modelConfig = primaryTarget.config;
+    const model = createChatModel(
+      modelConfig,
+      this.createModelFactoryOptionsForTarget(primaryTarget, session.id, callSource)
+    );
     const mcpToolset = await this.mcpManager.loadEnabledTools(settings.mcpServers);
     const skills = await this.driver.env.listSkills(session.workspaceRoot);
     const memoryFiles = await this.driver.env.listMemoryFiles(session.workspaceRoot);
@@ -1091,13 +1190,18 @@ export class HarnessEngine {
       .filter((id) => enabledModels.some((m) => m.id === id))
       .map((id) => {
         try {
-          return this.resolveModelConfig(settings, id, true);
+          return this.resolveModelExecutionTarget(settings, id, true);
         } catch {
           return null;
         }
       })
-      .filter((m): m is ModelConfig => Boolean(m))
-      .map((m) => createChatModel(m, factoryOpts));
+      .filter((m): m is ResolvedModelExecutionTarget => Boolean(m))
+      .map((target) =>
+        createChatModel(
+          target.config,
+          this.createModelFactoryOptionsForTarget(target, session.id, callSource)
+        )
+      );
 
     const emitForRun = (event: HarnessEvent) => {
       void this.emitEvent(session.id, "telemetry", event);
@@ -1197,6 +1301,14 @@ export class HarnessEngine {
     overrideId?: string,
     strictOverride = false
   ): ModelConfig {
+    return this.resolveModelExecutionTarget(settings, overrideId, strictOverride).config;
+  }
+
+  private resolveModelExecutionTarget(
+    settings: HarnessSettings,
+    overrideId?: string,
+    strictOverride = false
+  ): ResolvedModelExecutionTarget {
     const enabled = getEnabledModels(settings);
     if (enabled.length === 0) {
       throw new Error(
@@ -1213,21 +1325,45 @@ export class HarnessEngine {
       );
     }
 
-    if (this.managedContext?.managed && resolved.provider !== "mock") {
-      const gatewayBase = this.managedContext.llmGatewayBaseUrl?.replace(/\/+$/, "");
-      const llmToken = this.managedContext.llmToken?.trim();
-      if (!gatewayBase || !llmToken) {
-        throw new Error("Managed LLM gateway context is missing token or baseUrl.");
-      }
+    if (resolved.provider === "mock") {
       return {
-        ...resolved,
-        baseUrl: `${gatewayBase}/${resolved.provider}/${encodeURIComponent(resolved.id)}`,
-        apiKey: llmToken,
-        apiKeyEnv: undefined
+        config: resolved,
+        viaControlPlaneGateway: false
       };
     }
 
-    return resolved;
+    if (this.managedContext?.managed) {
+      if (this.isManagedOrgModel(resolved.id)) {
+        const gatewayBase = this.managedContext.llmGatewayBaseUrl?.replace(/\/+$/, "");
+        const llmToken = this.managedContext.llmToken?.trim();
+        if (!gatewayBase || !llmToken) {
+          throw new Error("Managed LLM gateway context is missing token or baseUrl.");
+        }
+        return {
+          config: {
+            ...resolved,
+            baseUrl: `${gatewayBase}/${resolved.provider}/${encodeURIComponent(resolved.id)}`,
+            apiKey: llmToken,
+            apiKeyEnv: undefined
+          },
+          viaControlPlaneGateway: true
+        };
+      }
+
+      if (!this.allowsLocalCustomProviders()) {
+        throw new Error("Custom providers are not allowed in cloud sandbox mode.");
+      }
+
+      return {
+        config: resolved,
+        viaControlPlaneGateway: false
+      };
+    }
+
+    return {
+      config: resolved,
+      viaControlPlaneGateway: false
+    };
   }
 
   private async transitionStatus(

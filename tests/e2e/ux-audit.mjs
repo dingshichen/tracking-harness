@@ -555,27 +555,75 @@ async function main() {
       return { screenshot, telemetry };
     });
 
-    // 3. Settings 弹窗通过中控配置个人 BYOK Mock 供应商并启用模型
+    // 3. 验证 Web 端禁止自定义供应商，改由中控管理员下发组织 Mock 模型并在 Settings 启用使用
     await runScenario(scenarios, "03-settings-provider-mock", async () => {
       await page.locator('button[aria-label="Set up a model in Settings"]').click();
       await page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]').waitFor({ state: "visible" });
-      await page.locator('button:has-text("Add Personal Provider")').click();
-      await page.locator('select[aria-label="Personal Provider Protocol"]').selectOption("mock");
-      await page.locator('input[aria-label="Personal Provider Name"]').fill("Mock Offline E2E");
-      await page.locator('button:has-text("Save & Fetch Models")').click();
 
-      const modelCheckbox = page.locator('input[aria-label="Enable personal model mock-echo-agent"]');
-      await modelCheckbox.waitFor({ state: "visible", timeout: 10_000 });
-      if (!(await modelCheckbox.isChecked())) {
-        await modelCheckbox.click();
-        await page.waitForFunction(
-          () => {
-            const el = document.querySelector('input[aria-label="Enable personal model mock-echo-agent"]');
-            return Boolean(el && el.checked);
-          },
-          { timeout: 10_000 }
-        );
+      // Web 云端模式严禁出现自定义供应商入口
+      const customSectionCount = await page.locator('[data-testid="local-custom-providers-section"]').count();
+      const addCustomBtnCount = await page.locator('button:has-text("Add Custom Provider"), button:has-text("Add Personal Provider")').count();
+      if (customSectionCount !== 0 || addCustomBtnCount !== 0) {
+        throw new Error(`Web 云端模式不应渲染自定义供应商入口: ${JSON.stringify({ customSectionCount, addCustomBtnCount })}`);
       }
+
+      // 校验中控个人 BYOK API 返回 403
+      const deniedPersonalRes = await fetch(`${controlPlaneUrl}/api/me/providers`, {
+        headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+      });
+      if (deniedPersonalRes.status !== 403) {
+        throw new Error(`期望 /api/me/providers 返回 403，实际为 HTTP ${deniedPersonalRes.status}`);
+      }
+
+      // 通过中控管理员 API 发布组织级 Mock 供应商与模型
+      const adminProvRes = await fetch(`${controlPlaneUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${e2eAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          name: "Org Mock E2E",
+          type: "mock",
+          enabled: true
+        })
+      });
+      if (!adminProvRes.ok) {
+        throw new Error(`创建组织 Mock 供应商失败: HTTP ${adminProvRes.status}`);
+      }
+      const adminProv = await adminProvRes.json();
+
+      const adminModelRes = await fetch(`${controlPlaneUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${e2eAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: adminProv.id,
+          modelKey: "mock-echo-agent",
+          label: "Mock Agent (Org Managed)",
+          enabled: true,
+          reasoningEffort: "xhigh",
+          contextWindowTokens: 1000000,
+          maxOutputTokens: 16384,
+          temperature: 0.2,
+          fallbackModelIds: [],
+          visibility: "org_all"
+        })
+      });
+      if (!adminModelRes.ok) {
+        throw new Error(`创建组织 Mock 模型失败: HTTP ${adminModelRes.status}`);
+      }
+      const adminModel = await adminModelRes.json();
+
+      // 刷新页面拉取中控下发组织模型，打开 Settings 验证只读组织模型展示
+      await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+      await page.locator('button[title="Settings"]').click();
+      await page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]').waitFor({ state: "visible" });
+      await page.locator(`[data-testid="org-model-item-${adminModel.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
+
       await page.waitForTimeout(300);
       const screenshot = await snap(page, "03-settings-provider-mock.png");
 
@@ -3336,8 +3384,8 @@ async function main() {
         }
         await ensureDensity("normal");
 
-        // 2) 真实后端 error 事件：经中控创建无 apiKey 的个人 Anthropic BYOK 模型并发送消息，触发网关缺失 Key -> ENGINE_EXECUTION_ERROR
-        const provCreateRes = await fetch(`${controlPlaneUrl}/api/me/providers`, {
+        // 2) 真实后端 error 事件：经中控管理员创建无 apiKey 的组织 Anthropic 模型并发送消息，触发网关缺失 Key -> ENGINE_EXECUTION_ERROR
+        const provCreateRes = await fetch(`${controlPlaneUrl}/api/admin/providers`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -3350,12 +3398,12 @@ async function main() {
           })
         });
         if (!provCreateRes.ok) {
-          throw new Error(`创建 Error Probe 个人供应商失败: HTTP ${provCreateRes.status}`);
+          throw new Error(`创建 Error Probe 组织供应商失败: HTTP ${provCreateRes.status}`);
         }
         const createdProv = await provCreateRes.json();
         createdErrProviderId = createdProv.id;
 
-        const modelUpsertRes = await fetch(`${controlPlaneUrl}/api/me/models`, {
+        const modelUpsertRes = await fetch(`${controlPlaneUrl}/api/admin/models`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -3370,11 +3418,12 @@ async function main() {
             contextWindowTokens: 128000,
             maxOutputTokens: 4096,
             temperature: 0.2,
-            fallbackModelIds: []
+            fallbackModelIds: [],
+            visibility: "org_all"
           })
         });
         if (!modelUpsertRes.ok) {
-          throw new Error(`创建 Error Probe 个人模型失败: HTTP ${modelUpsertRes.status}`);
+          throw new Error(`创建 Error Probe 组织模型失败: HTTP ${modelUpsertRes.status}`);
         }
         const createdModel = await modelUpsertRes.json();
         createdErrModelId = createdModel.id;
@@ -3525,13 +3574,13 @@ async function main() {
           await removeProbeAtt.click().catch(() => {});
         }
         if (createdErrModelId) {
-          await fetch(`${controlPlaneUrl}/api/me/models/${encodeURIComponent(createdErrModelId)}`, {
+          await fetch(`${controlPlaneUrl}/api/admin/models/${encodeURIComponent(createdErrModelId)}`, {
             method: "DELETE",
             headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
           }).catch(() => {});
         }
         if (createdErrProviderId) {
-          await fetch(`${controlPlaneUrl}/api/me/providers/${encodeURIComponent(createdErrProviderId)}`, {
+          await fetch(`${controlPlaneUrl}/api/admin/providers/${encodeURIComponent(createdErrProviderId)}`, {
             method: "DELETE",
             headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
           }).catch(() => {});
@@ -3601,13 +3650,60 @@ async function main() {
     await runScenario(scenarios, "11-desktop-renderer-1440", async () => {
       await desktopPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
       await desktopPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
-      await desktopPage.locator('text=Desktop mode requires Control Center login').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.locator('text=Desktop mode runs locally via Local Daemon').waitFor({ state: "visible", timeout: 5_000 });
       await desktopPage.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
       await desktopPage.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
       await desktopPage.locator('button[type="submit"]').click();
       await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.waitForTimeout(600);
+
+      // 验证 Desktop 永久使用 Local Daemon：左侧栏无 Workspaces 与 Cloud Sandbox 模式切换器
+      const accountBtn = desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Local Daemon")');
+      await accountBtn.waitFor({ state: "visible", timeout: 5_000 });
+      await accountBtn.click();
+      const cloudSwitchCount = await desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Cloud Sandbox")').count();
+      const wsHeaderCount = await desktopPage.locator('aside[aria-label="Left Sidebar"] >> text=Workspaces').count();
+      if (cloudSwitchCount !== 0 || wsHeaderCount !== 0) {
+        throw new Error(`Desktop 端不应包含 Cloud Sandbox 或云端 Workspaces: ${JSON.stringify({ cloudSwitchCount, wsHeaderCount })}`);
+      }
+      await accountBtn.click();
+
+      // Desktop 独立连接 Local Daemon（拥有独立的本地 SQLite），需在本地生成含 Todo / Diff / Artifact 的会话
+      await sendPrompt(desktopPage, "Plan [todo] for desktop validation");
+      await desktopPage
+        .locator('[data-message-role="assistant"]')
+        .filter({ has: desktopPage.locator('[data-tool-name="write_todos"]') })
+        .locator('[data-tool-status="complete"]')
+        .waitFor({ state: "attached", timeout: 15_000 });
+      await desktopPage
+        .locator('button[aria-label="Send message"]')
+        .waitFor({ state: "visible", timeout: 10_000 });
+      await desktopPage.waitForFunction(
+        () => {
+          const el = document.querySelector('textarea[placeholder="Type / for commands"]');
+          return Boolean(el);
+        },
+        undefined,
+        { timeout: 10_000 }
+      );
+
+      await sendPrompt(desktopPage, "Create [write:/desktop-probe.md] on local daemon");
+      await desktopPage
+        .locator('[data-message-role="assistant"]')
+        .filter({ has: desktopPage.locator('[data-tool-name="write_file"]') })
+        .locator('[data-pill-kind="diff"]')
+        .first()
+        .waitFor({ state: "attached", timeout: 15_000 });
+
+      await sendPrompt(desktopPage, "Build [artifact] Produce architecture overview artifact");
+      await desktopPage.locator('section[aria-label="Artifacts Preview Pane"]').waitFor({ state: "visible", timeout: 15_000 });
+      await desktopPage
+        .locator('[data-message-role="assistant"]')
+        .filter({ has: desktopPage.locator('[data-tool-name="emit_artifact"]') })
+        .locator('[data-pill-kind="artifact"]')
+        .waitFor({ state: "attached", timeout: 15_000 });
+
       const telemetry = await collectDomTelemetry(desktopPage);
       const scopedPills = await assertScopedMessagePills(desktopPage, { includeFile: true });
       const liveTodo = await assertLiveTodoDocked(desktopPage);
@@ -4220,15 +4316,21 @@ async function main() {
         if ((await diffToggle.getAttribute("aria-pressed")) === "true") {
           await diffToggle.click();
         }
+        const beforeNewRows = await desktopPage
+          .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
+          .count();
         await desktopPage
           .locator('aside[aria-label="Left Sidebar"]')
           .getByRole("button", { name: "New", exact: true })
           .click();
         await desktopPage.waitForFunction(
-          () => document.querySelectorAll('[data-message-role="user"]').length === 0,
-          undefined,
-          { timeout: 8_000 }
+          (expected) =>
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected &&
+            document.querySelectorAll('[data-message-role="user"]').length === 0,
+          beforeNewRows + 1,
+          { timeout: 10_000 }
         );
+        await desktopPage.waitForTimeout(150);
 
         const fileInput = desktopPage.locator('input[aria-label="Upload files or photos"]');
         const attachBar = desktopPage.locator('[data-testid="composer-attachments-bar"]');
@@ -4349,6 +4451,164 @@ async function main() {
           await lightSwitch.click().catch(() => {});
         }
         await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+      }
+    });
+
+    // 15c. Desktop 本地自定义供应商直连校验（不经过中控）
+    await runScenario(scenarios, "15c-desktop-local-custom-provider-direct", async () => {
+      const httpMod = await import("node:http");
+      const directHits = [];
+      const directServer = httpMod.default.createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          directHits.push({ method: req.method, url: req.url, headers: { ...req.headers } });
+          if (req.method === "GET" && req.url?.includes("/models")) {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ data: [{ id: "desktop-direct-e2e", owned_by: "local" }] }));
+            return;
+          }
+          let isStream = false;
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            isStream = Boolean(parsed?.stream);
+          } catch {
+            isStream = false;
+          }
+          if (isStream) {
+            res.writeHead(200, { "Content-Type": "text/event-stream" });
+            res.write(
+              `data: ${JSON.stringify({
+                id: "chatcmpl-desktop-direct",
+                object: "chat.completion.chunk",
+                created: Math.floor(Date.now() / 1000),
+                model: "desktop-direct-e2e",
+                choices: [
+                  {
+                    index: 0,
+                    delta: { role: "assistant", content: "Direct response from local custom provider!" },
+                    finish_reason: null
+                  }
+                ]
+              })}\n\n`
+            );
+            res.write(
+              `data: ${JSON.stringify({
+                id: "chatcmpl-desktop-direct",
+                object: "chat.completion.chunk",
+                created: Math.floor(Date.now() / 1000),
+                model: "desktop-direct-e2e",
+                choices: [{ index: 0, delta: {}, finish_reason: "stop" }]
+              })}\n\n`
+            );
+            res.end("data: [DONE]\n\n");
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              id: "chatcmpl-desktop-direct",
+              object: "chat.completion",
+              created: Math.floor(Date.now() / 1000),
+              model: "desktop-direct-e2e",
+              choices: [
+                {
+                  index: 0,
+                  message: { role: "assistant", content: "Direct response from local custom provider!" },
+                  finish_reason: "stop"
+                }
+              ],
+              usage: { prompt_tokens: 4, completion_tokens: 6, total_tokens: 10 }
+            })
+          );
+        });
+      });
+      await new Promise((resolve) => directServer.listen(0, "127.0.0.1", resolve));
+      const directPort = directServer.address().port;
+      const directBaseUrl = `http://127.0.0.1:${directPort}/v1`;
+
+      const beforeLogsRes = await fetch(`${controlPlaneUrl}/api/admin/usage/logs?limit=100`, {
+        headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+      });
+      const beforeLogsCount = ((await beforeLogsRes.json()).items ?? []).length;
+
+      try {
+        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+          await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+        await desktopPage.locator('button[title="Settings"]').click();
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="local-custom-providers-section"]').waitFor({ state: "visible", timeout: 5_000 });
+
+        await dialog.locator('button:has-text("Add Custom Provider")').click();
+        await dialog.locator('select[aria-label="Custom Provider Protocol"]').selectOption("openai");
+        await dialog.locator('input[aria-label="Custom Provider Name"]').fill("Local Direct Stub");
+        await dialog.locator('input[aria-label="Custom Provider Base URL"]').fill(directBaseUrl);
+        await dialog.locator('input[aria-label="Custom Provider API Key"]').fill("sk-desktop-direct-123");
+        await dialog.locator('button:has-text("Save & Fetch Models")').click();
+
+        const modelCheckbox = dialog.locator('input[aria-label="Enable custom model desktop-direct-e2e"]');
+        await modelCheckbox.waitFor({ state: "visible", timeout: 10_000 });
+        if (!(await modelCheckbox.isChecked())) {
+          await modelCheckbox.click();
+        }
+        const localProvCard = dialog.locator('[data-testid^="local-provider-"]').first();
+        const useBtn = localProvCard.locator('button:has-text("Use")');
+        await useBtn.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
+        if (await useBtn.isVisible().catch(() => false)) {
+          await useBtn.click();
+        }
+        await localProvCard.locator('text=Active').waitFor({ state: "visible", timeout: 5_000 });
+        const screenshot = await snap(desktopPage, "15c-desktop-local-custom-provider.png");
+        await closeAnyModal(desktopPage);
+
+        // 新建会话并发送消息，验证请求直接命中本地直连上游而非中控网关
+        const beforeCount15c = await desktopPage
+          .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
+          .count();
+        await desktopPage.locator('aside[aria-label="Left Sidebar"]').getByRole("button", { name: "New", exact: true }).click();
+        await desktopPage.waitForFunction(
+          (expected) =>
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected &&
+            document.querySelectorAll('[data-message-role="user"]').length === 0,
+          beforeCount15c + 1,
+          { timeout: 10_000 }
+        );
+        await sendPrompt(desktopPage, "Verify desktop direct local custom provider");
+        await desktopPage.locator('text=Direct response from local custom provider!').waitFor({ state: "visible", timeout: 15_000 });
+
+        const afterLogsRes = await fetch(`${controlPlaneUrl}/api/admin/usage/logs?limit=100`, {
+          headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+        });
+        const afterLogsCount = ((await afterLogsRes.json()).items ?? []).length;
+
+        const chatHit = directHits.find((h) => h.url?.includes("/chat/completions"));
+        if (!chatHit) {
+          throw new Error(`本地直连自定义供应商未收到对话请求: ${JSON.stringify(directHits)}`);
+        }
+        if (chatHit.headers.authorization !== "Bearer sk-desktop-direct-123" || chatHit.headers["x-harness-session-id"]) {
+          throw new Error(`本地直连请求头异常: ${JSON.stringify(chatHit.headers)}`);
+        }
+        if (afterLogsCount !== beforeLogsCount) {
+          throw new Error(`Desktop 本地自定义模型不应经过中控，但中控新增了 ${afterLogsCount - beforeLogsCount} 条 usage 日志`);
+        }
+
+        const telemetry = await collectDomTelemetry(desktopPage);
+        return { screenshot, telemetry, directHitsCount: directHits.length };
+      } finally {
+        await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "cleanup-local-prov",
+            method: "settings.update",
+            params: { providers: [], models: [], activeModelId: "" }
+          })
+        }).catch(() => {});
+        await new Promise((resolve) => directServer.close(() => resolve()));
       }
     });
 

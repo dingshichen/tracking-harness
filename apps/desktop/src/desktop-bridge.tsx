@@ -1,22 +1,9 @@
-import React, { useEffect, useRef } from "react";
-import RFB from "@novnc/novnc";
 import {
   createBrowserPlatformBridge,
   type IPlatformBridge,
   type PersistedAuthSession,
   type PlatformKind
 } from "@tracking-harness/ui";
-
-const DesktopVncViewport: React.FC<{ vncUrl: string }> = ({ vncUrl }) => {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!ref.current || !vncUrl) return;
-    const rfb = new RFB(ref.current, vncUrl, { shared: true });
-    rfb.scaleViewport = true;
-    return () => rfb.disconnect();
-  }, [vncUrl]);
-  return <div ref={ref} className="h-full w-full bg-[#121110]" />;
-};
 
 function detectPlatformKind(): PlatformKind {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
@@ -43,12 +30,9 @@ function resolveDefaultControlCenterUrl(): string {
 }
 
 export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
-  const renderTakeoverViewport = ({ vncUrl }: { vncUrl: string }) => (
-    <DesktopVncViewport vncUrl={vncUrl} />
-  );
   const defaultControlCenterUrl = resolveDefaultControlCenterUrl();
 
-  // 1. Tauri v2 运行时（Windows 和 macOS）
+  // 1. Tauri v2 运行时（Windows 和 macOS）— 永远使用 Local Daemon
   if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
     const [{ getCurrentWindow }, { invoke }, { open }] = await Promise.all([
       import("@tauri-apps/api/window"),
@@ -64,6 +48,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
     return {
       platform: detectPlatformKind(),
       isDesktop: true,
+      runtimeMode: "local-daemon",
       defaultServerUrl: daemonUrl,
       localDaemonUrl: daemonUrl,
       defaultControlCenterUrl: configuredCcUrl?.trim() || defaultControlCenterUrl,
@@ -90,12 +75,11 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
           results.push({ name, path: p, contentBase64: b64 });
         }
         return results;
-      },
-      renderTakeoverViewport
+      }
     };
   }
 
-  // 2. Electron 运行时（Linux）
+  // 2. Electron 运行时（Linux）— 永远使用 Local Daemon
   if (typeof window !== "undefined" && window.electronAPI) {
     const api = window.electronAPI;
     const [daemonUrl, configuredCcUrl] = await Promise.all([
@@ -105,6 +89,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
     return {
       platform: api.platform === "linux" ? "linux" : api.platform === "darwin" ? "macos" : "windows",
       isDesktop: true,
+      runtimeMode: "local-daemon",
       defaultServerUrl: daemonUrl,
       localDaemonUrl: daemonUrl,
       defaultControlCenterUrl: configuredCcUrl?.trim() || defaultControlCenterUrl,
@@ -116,19 +101,18 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       closeWindow: api.closeWindow,
       pickFolder: api.pickFolder,
       pickFiles: api.pickFiles,
-      openExternalUrl: api.openExternalUrl,
-      renderTakeoverViewport
+      openExternalUrl: api.openExternalUrl
     };
   }
 
-  // 3. 浏览器开发回退方案
+  // 3. Desktop 渲染器开发回退方案 — 同样锁定 Local Daemon
   const localUrl = import.meta.env.VITE_HARNESS_URL || "http://127.0.0.1:14310";
   return createBrowserPlatformBridge({
-    isDesktop: false,
+    isDesktop: true,
+    runtimeMode: "local-daemon",
     defaultServerUrl: localUrl,
     localDaemonUrl: localUrl,
     defaultControlCenterUrl,
-    requireControlCenterAuth: true,
-    renderTakeoverViewport
+    requireControlCenterAuth: true
   });
 }

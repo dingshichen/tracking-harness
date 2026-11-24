@@ -31,7 +31,7 @@ pnpm test
 
 - **协议与运行时边界。** `packages/protocol` 定义 Zod RPC 参数、事件信封、会话状态机和 `IHarnessDriver`。`packages/harness-core/src/engine/harness-engine.ts` 将模型、MCP 工具、驱动适配器、LangGraph 检查点和中间件装配给 Deep Agents；澄清、审批和浏览器接管通过中断与恢复进入同一会话流程。核心不依赖具体宿主驱动；文件、Shell、浏览器和持久化通过驱动注入。按 `design.md`，优先复用 LangChain / Deep Agents 自带中间件。
 - **请求和事件分离。** `packages/harness-server/src/rpc-dispatcher.ts` 校验并分派 JSON-RPC；`server.ts` 提供 HTTP `/rpc`、WebSocket `/ws`、SSE `/events/:sessionId` 和交互终端 `/ws/terminal/:sessionId`。引擎把事件写入驱动的会话事件日志；WS 用 `afterSeq`，SSE 用 `afterSeq` 或 `Last-Event-ID` 回放。新增 RPC 或事件时，从协议追到分派器或事件生产者，再核对客户端消费，包括回放和实时两条路径。
-- **客户端共享工作台。** Web 和桌面都渲染 `packages/ui` 的 `WorkbenchLayout`，通过 `IPlatformBridge` 注入原生能力和接管视窗。`HarnessRpcClient` 发送 RPC 并按序号重连；Zustand `useHarnessStore` 从会话历史重建状态并归约实时事件，`useHarnessRuntime` 将聊天状态接入 assistant-ui。工作台交互规格见 `desktop-design.md`。
+- **客户端共享工作台。** Web 和桌面都渲染 `packages/ui` 的 `WorkbenchLayout`，通过 `IPlatformBridge` 注入原生能力与 `runtimeMode`。Web 端固定为纯云端沙箱模式，不允许添加自定义供应商，只能使用中控下发的组织模型；Desktop 端固定为纯 Local Daemon 模式（与 Cloud Sandbox 解耦），可同步中控组织模型（经中控 `/llm` 网关调用），并支持本地添加自定义供应商直接请求上游。`HarnessRpcClient` 发送 RPC 并按序号重连；Zustand `useHarnessStore` 从会话历史重建状态并归约实时事件，`useHarnessRuntime` 将聊天状态接入 assistant-ui。工作台交互规格见 `desktop-design.md`。
 - **本地和云端复用同一守护进程。** 本地使用 `driver-local`（宿主机文件与终端、SQLite）；沙箱模式使用 `driver-sandbox`（持久卷、有头 Playwright、PostgreSQL 检查点及持久化、Redis 事件缓存与实时分发）。`apps/control-plane` 按工作区启动或恢复守护进程，转发 RPC、事件、终端和 noVNC，并调度 Cron/Webhook Routines，不直接执行智能体回合。只有 `SANDBOX_RUNTIME=docker` 才启用 Docker 编排；需要镜像及可从容器访问的 PostgreSQL/Redis。`docker-compose.yml` 提供可独立运行的 `sandbox-default` 和数据库，`infra/sandbox-image` 用 supervisord 启动守护进程与虚拟桌面栈。完整运行拓扑见 `README.md`。
 
 ## Antigravity Automations

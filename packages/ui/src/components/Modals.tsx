@@ -922,7 +922,6 @@ export const SettingsModal: React.FC = () => {
     activeWorkspaceId,
     controlCenterUrl,
     executionMode,
-    switchExecutionMode,
     platformBridge,
     setServerUrl,
     setActiveModel,
@@ -2183,43 +2182,36 @@ export const SettingsModal: React.FC = () => {
             className="space-y-2 rounded-xl p-3 text-xs"
             style={{ backgroundColor: "var(--bg-sidebar)" }}
           >
-            <div className="font-semibold">Control Center Connection (Managed)</div>
+            <div className="font-semibold">
+              {executionMode === "local-daemon"
+                ? "Local Daemon & Control Center Auth"
+                : "Control Center Connection (Cloud Sandbox)"}
+            </div>
             <div className="grid grid-cols-2 gap-2 text-[11px]" style={{ color: "var(--text-secondary)" }}>
               <div>
                 Organization: <strong style={{ color: "var(--text-primary)" }}>{activeOrg?.name}</strong>
               </div>
-              <div>
-                Workspace:{" "}
-                <strong style={{ color: "var(--text-primary)" }}>
-                  {workspaces.find((w) => w.id === activeWorkspaceId)?.name ?? activeWorkspaceId}
-                </strong>
-              </div>
+              {executionMode === "cloud" ? (
+                <div>
+                  Workspace:{" "}
+                  <strong style={{ color: "var(--text-primary)" }}>
+                    {workspaces.find((w) => w.id === activeWorkspaceId)?.name ?? activeWorkspaceId}
+                  </strong>
+                </div>
+              ) : (
+                <div>
+                  Runtime: <strong style={{ color: "var(--text-primary)" }}>Local Daemon</strong>
+                </div>
+              )}
               <div className="col-span-2 truncate font-code">
-                Endpoint: {controlCenterUrl}
+                Control Center: {controlCenterUrl}
               </div>
+              {executionMode === "local-daemon" && (
+                <div className="col-span-2 truncate font-code">
+                  Local Daemon: {platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl}
+                </div>
+              )}
             </div>
-            {platformBridge?.localDaemonUrl && (
-              <div className="flex items-center gap-2 pt-1">
-                <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                  Execution Target:
-                </span>
-                {(["cloud", "local-daemon"] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => void switchExecutionMode(mode)}
-                    className="rounded-lg px-2.5 py-1 text-[11px] font-medium"
-                    style={{
-                      backgroundColor:
-                        executionMode === mode ? "var(--accent-soft)" : "var(--bg-elevated)",
-                      color: executionMode === mode ? "var(--accent)" : "var(--text-secondary)"
-                    }}
-                  >
-                    {mode === "cloud" ? "Cloud Sandbox" : "Local Daemon"}
-                  </button>
-                ))}
-              </div>
-            )}
           </section>
         ) : (
         <section

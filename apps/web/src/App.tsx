@@ -34,6 +34,7 @@ export const App: React.FC = () => {
     return createBrowserPlatformBridge({
       platform: "web",
       isDesktop: false,
+      runtimeMode: "cloud",
       defaultServerUrl: import.meta.env.VITE_HARNESS_URL?.trim() || defaultControlCenter,
       defaultControlCenterUrl: defaultControlCenter,
       requireControlCenterAuth: true,

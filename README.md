@@ -94,8 +94,9 @@ flowchart TB
   webClient -->|"HTTP RPC / WS / SSE / noVNC"| controlPlane
 
   desktopClient -.->|"本地按需拉起守护进程"| localServer
-  desktopClient -->|"HTTP RPC / WS / SSE"| localServer
-  desktopClient -->|"HTTP RPC / WS / SSE / noVNC"| controlPlane
+  desktopClient -->|"HTTP RPC / WS / SSE (永远 Local Daemon)"| localServer
+  desktopClient -.->|"仅认证与同步组织模型目录"| controlPlane
+  localServer -.->|"仅组织模型经网关转发"| controlPlane
 
   controlPlane -->|"Docker 容器编排与代理转发"| sandboxServer
   controlPlane -.->|"local-process 回退模式"| localServer
@@ -133,8 +134,8 @@ pnpm dev:web
 本系统已实现企业级中控治理体系，核心职责划分如下：
 
 - **统一中控后端与执行网关 (`apps/control-plane`, 默认端口 `14400`)**：
-  - **PostgreSQL 独占存储**：组织、用户、成员角色（`platform_admin` / `org_admin` / `auditor` / `member`）、登录会话与吊销、工作区元数据、组织与个人加密供应商密钥（AES-256-GCM）、模型目录与定价授权、额度配额、LLM 调用记账与不可篡改审计日志均由中控独占（支持外部 `POSTGRES_URL` 或无依赖开发/测试模式 `CONTROL_PLANE_DB_MODE=pglite`）。
-  - **多协议 LLM 透明代理与配额拦截 (`/llm/:protocol/:modelId/*`)**：支持 OpenAI Compatible、Anthropic、Google Gemini、DeepSeek 协议的密钥注入、流式 SSE / 非流式 Usage 真实提取、费用归集与月/日硬性限额拦截（个人 BYOK 供应商独立通道并豁免组织配额限制）。
+  - **PostgreSQL 独占存储**：组织、用户、成员角色（`platform_admin` / `org_admin` / `auditor` / `member`）、登录会话与吊销、工作区元数据、组织加密供应商密钥（AES-256-GCM）、模型目录与定价授权、额度配额、LLM 调用记账与不可篡改审计日志均由中控独占（支持外部 `POSTGRES_URL` 或无依赖开发/测试模式 `CONTROL_PLANE_DB_MODE=pglite`）。
+  - **多协议 LLM 透明代理与配额拦截 (`/llm/:protocol/:modelId/*`)**：仅代理组织授权模型，支持 OpenAI Compatible、Anthropic、Google Gemini、DeepSeek 协议的密钥注入、流式 SSE / 非流式 Usage 真实提取、费用归集与月/日硬性限额拦截（已下线中控侧个人 BYOK 接口）。
   - **沙箱容器生命周期与内网代理**：`SANDBOX_RUNTIME=docker` 下每工作区对应 1 个独立容器 + `/data` 持久卷（运行期通过 `X-Harness-Internal-Token` 在 Docker 内部桥接网络 `th_sandbox_internal` 鉴权通信，不对外暴露明文密钥、不向沙箱注入中心 PG/Redis 凭据，且不 `PublishAllPorts`）。
 - **独立中控管理控制台 (`apps/admin`, Vite 默认端口 `15175`)**：
   - 仅允许 `org_admin`（或 `platform_admin`）及只读 `auditor` 访问，普通 `member` 登录将被拦截；`auditor` 自动裁剪所有写操作按钮。
@@ -142,8 +143,9 @@ pnpm dev:web
 - **独立沙箱持久化 (`packages/driver-sandbox` / `packages/harness-server`)**：
   - 云端沙箱与本地守护进程均使用各自 `/data/harness.db` SQLite 持久化对话、消息事件流、Artifacts 与 Routines；支持通过中控执行网关代理内部 JSON-RPC 查看运行数据。
 - **Web 与桌面客户端 (`apps/web`, `apps/desktop`)**：
-  - 强制要求接入中控登录（支持首次部署管理员初始化、JWT Access/Refresh 自动续期、桌面端 `Tauri`/`Electron` 原生持久化 Refresh Token 及 `Cloud Sandbox` / `Local Daemon` 模式切换）。
-  - 工作台设置支持只读使用组织托管模型，并可自助添加加密托管于中控的个人 BYOK 模型供应商。
+  - 强制要求接入中控登录（支持首次部署管理员初始化、JWT Access/Refresh 自动续期、桌面端 `Tauri`/`Electron` 原生持久化 Refresh Token）。
+  - **Web 端（纯云端沙箱模式）**：永远经中控接入云端持久化沙箱，禁止添加自定义供应商，只能选用中控下发的组织托管模型并经中控 `/llm` 网关调用。
+  - **Desktop 端（纯 Local Daemon 模式）**：与 Cloud Sandbox 彻底解耦，永远运行在本地 `harness-server`；登录中控后可同步使用组织托管模型（经中控网关代理），同时支持在本地添加自定义供应商并由本地守护进程直连上游端点，完全不经过中控。
 
 ### 中控台本地启动
 

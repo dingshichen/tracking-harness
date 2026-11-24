@@ -76,19 +76,19 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
             <StatCard
               label="今日用量 (Token / 费用)"
               value={formatTokens(data.todayUsage.totalTokens)}
-              hint={`请求 ${data.todayUsage.requests} 次 · 组织 ${formatUsd(data.todayUsage.orgCostUsd)} · BYOK ${formatUsd(data.todayUsage.personalByokCostUsd)}`}
+              hint={`请求 ${data.todayUsage.requests} 次 · 组织支出 ${formatUsd(data.todayUsage.orgCostUsd)}`}
             />
             <StatCard
               label="本月累计用量"
               value={formatTokens(data.monthUsage.totalTokens)}
-              hint={`组织花费 ${formatUsd(data.monthUsage.orgCostUsd)} · BYOK ${formatUsd(data.monthUsage.personalByokCostUsd)}`}
+              hint={`组织花费 ${formatUsd(data.monthUsage.orgCostUsd)}`}
             />
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <PanelCard
               title="模型网关健康度"
-              subtitle="近 7 天按平台/个人模型统计请求成功率与平均耗时"
+              subtitle="近 7 天按组织模型统计请求成功率与平均耗时"
             >
               {data.modelHealth.length === 0 ? (
                 <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>

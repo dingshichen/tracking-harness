@@ -117,6 +117,7 @@ async function buildEncodedRuntimeContext(
   ]);
   const ctx: ManagedRuntimeContext = {
     managed: true,
+    allowLocalCustomProviders: false,
     llmGatewayBaseUrl: deps.resolveLlmGatewayUrl(reqHost, proto),
     llmToken,
     models: catalog.models,

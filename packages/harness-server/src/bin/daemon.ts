@@ -44,7 +44,11 @@ async function main() {
           headlessBrowser: process.env.HARNESS_HEADLESS !== "false"
         });
 
-  const server = await createHarnessServer({ driver, internalToken });
+  const server = await createHarnessServer({
+    driver,
+    internalToken,
+    allowLocalCustomProviders: mode !== "sandbox"
+  });
   const address = await server.listen(port, host);
   console.log(
     `[harness-server] Listening at ${address} (driver=${mode}, workspace=${workspaceRoot})`

@@ -618,11 +618,11 @@ export class ProviderModelService {
   }
 
   /**
-   * 合并「组织授权模型」与「用户本人启用的个人 BYOK 模型」，生成供工作台及沙箱使用的有效目录。
+   * 仅汇总「组织授权模型」，生成供工作台及沙箱使用的有效目录（不再包含个人 BYOK 模型）。
    * @author ding.shichen
    */
   async getEffectiveCatalog(orgId: string, userId: string): Promise<EffectiveCatalogResponse> {
-    const [policy, orgModelsRes, personalModelsRes] = await Promise.all([
+    const [policy, orgModelsRes] = await Promise.all([
       this.orgUserService.getOrgPolicy(orgId),
       this.db.query<ModelRow>(
         `SELECT m.*, p.type AS provider_type, p.name AS provider_name
@@ -644,18 +644,6 @@ export class ProviderModelService {
            )
          ORDER BY m.created_at ASC`,
         [orgId, userId]
-      ),
-      this.db.query<ModelRow>(
-        `SELECT m.*, p.type AS provider_type, p.name AS provider_name
-         FROM cc_models m
-         JOIN cc_providers p ON p.id = m.provider_id
-         WHERE m.org_id = $1
-           AND m.scope = 'personal'
-           AND m.owner_user_id = $2
-           AND m.enabled = TRUE
-           AND p.enabled = TRUE
-         ORDER BY m.created_at ASC`,
-        [orgId, userId]
       )
     ]);
 
@@ -675,10 +663,7 @@ export class ProviderModelService {
       fallbackModelIds: parseFallbackIds(row.fallback_model_ids)
     });
 
-    const models = [
-      ...orgModelsRes.rows.map(toEffectiveItem),
-      ...personalModelsRes.rows.map(toEffectiveItem)
-    ];
+    const models = orgModelsRes.rows.map(toEffectiveItem);
 
     return {
       models,
@@ -688,7 +673,7 @@ export class ProviderModelService {
   }
 
   /**
-   * 仅供中控 LLM 网关内部使用：校验用户对指定模型的使用权限，并解密供应商上游 API Key。
+   * 仅供中控 LLM 网关内部使用：校验用户对指定组织模型的使用权限，并解密供应商上游 API Key。
    * @author ding.shichen
    */
   async resolveGatewayModel(
@@ -717,9 +702,11 @@ export class ProviderModelService {
     }
 
     if (mRow.scope === "personal") {
-      if (mRow.owner_user_id !== userId) {
-        throw new HttpError(403, "MODEL_ACCESS_DENIED", "Cannot use another user's personal BYOK model.");
-      }
+      throw new HttpError(
+        403,
+        "PERSONAL_MODEL_DISABLED",
+        "Personal BYOK models are disabled on Control Center. Configure custom providers locally on Desktop."
+      );
     } else if (mRow.visibility === "selected_users") {
       const grantRes = await this.db.query<{ id: string }>(
         "SELECT id FROM cc_model_grants WHERE model_id = $1 AND user_id = $2",

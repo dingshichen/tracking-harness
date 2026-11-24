@@ -7319,7 +7319,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     cleanup();
     render(<LoginView platformBridge={{ ...bridge, isDesktop: true, platform: "windows" }} />);
     expect(screen.queryByLabelText("Control Center URL")).toBeNull();
-    expect(screen.getByText(/Desktop mode requires Control Center login/)).toBeTruthy();
+    expect(screen.getByText(/Desktop mode runs locally via Local Daemon/)).toBeTruthy();
   });
 
   it("bootstrapControlCenter clears stale session when saved controlCenterUrl differs from startup config", async () => {
@@ -7342,31 +7342,18 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     expect(useHarnessStore.getState().authStatus).toBe("unauthenticated");
   });
 
-  it("ControlCenterProvidersSection separates read-only org models and editable personal BYOK providers", async () => {
+  it("ControlCenterProvidersSection blocks custom providers in Web cloud mode and enables local direct providers on Desktop", async () => {
     const setActiveModel = vi.fn(async () => {});
-    const createMyProvider = vi.fn(async () => ({
-      id: "prov-byok-2",
-      orgId: "org-1",
-      scope: "personal" as const,
-      ownerUserId: "u-1",
-      name: "My DeepSeek",
-      type: "deepseek" as const,
-      baseUrl: "https://api.deepseek.com",
-      apiKeyMasked: "sk-****7890",
-      hasApiKey: true,
-      enabled: true,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    }));
-    const syncMyProviderModels = vi.fn(async () => 2);
+    const upsertProvider = vi.fn(async () => {});
+    const fetchAndSyncProviderModels = vi.fn(async () => 2);
 
-    useHarnessStore.setState({
+    const baseState = {
       settings: {
         activeModelId: "org-m-1",
         providers: [],
         models: [],
         systemInstructions: "",
-        permissionMode: "auto",
+        permissionMode: "auto" as const,
         autocompactThresholdRatio: 0.82,
         autocompactBufferRatio: 0.15,
         mcpServers: [],
@@ -7380,12 +7367,12 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
             id: "org-m-1",
             providerId: "prov-org-1",
             providerName: "Corp OpenAI",
-            providerType: "openai",
-            scope: "org",
+            providerType: "openai" as const,
+            scope: "org" as const,
             modelKey: "gpt-4o",
             label: "GPT-4o Corp",
             enabled: true,
-            reasoningEffort: "high",
+            reasoningEffort: "high" as const,
             contextWindowTokens: 128000,
             maxOutputTokens: 16384,
             temperature: 0.2,
@@ -7393,31 +7380,14 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
           }
         ],
         policy: {
-          defaultPermissionMode: "auto",
-          allowedPermissionModes: ["code", "ask", "plan", "auto"],
+          defaultPermissionMode: "auto" as const,
+          allowedPermissionModes: ["code", "ask", "plan", "auto"] as ("code" | "ask" | "plan" | "auto")[],
           systemInstructionsPrefix: ""
         },
         defaultModelId: "org-m-1"
       },
-      myProviders: [
-        {
-          id: "prov-byok-1",
-          orgId: "org-1",
-          scope: "personal",
-          ownerUserId: "u-1",
-          name: "Personal OpenAI",
-          type: "openai",
-          baseUrl: "https://api.openai.com/v1",
-          apiKeyMasked: "sk-****1234",
-          hasApiKey: true,
-          enabled: true,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
-        }
-      ],
-      myModels: [],
       myUsageDashboard: {
-        range: "30d",
+        range: "30d" as const,
         from: new Date(Date.now() - 30 * 86400_000).toISOString(),
         to: new Date().toISOString(),
         totals: {
@@ -7426,10 +7396,10 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
           outputTokens: 500,
           totalTokens: 2000,
           costUsd: 0.02,
-          orgCostUsd: 0.015,
-          personalByokCostUsd: 0.005,
-          orgTokens: 1200,
-          personalByokTokens: 800
+          orgCostUsd: 0.02,
+          personalByokCostUsd: 0,
+          orgTokens: 2000,
+          personalByokTokens: 0
         },
         byUser: [],
         byModel: [],
@@ -7437,75 +7407,103 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
         byDay: []
       },
       setActiveModel,
-      createMyProvider,
-      syncMyProviderModels
+      upsertProvider,
+      fetchAndSyncProviderModels
+    };
+
+    // 1. Web Cloud Sandbox 模式：仅展示只读组织模型，严禁出现任何添加自定义供应商入口
+    useHarnessStore.setState({
+      ...baseState,
+      executionMode: "cloud"
     });
-
     render(<ControlCenterProvidersSection />);
-    const section = screen.getByTestId("control-center-providers-section");
-    expect(within(section).getByTestId("org-model-item-org-m-1")).toBeTruthy();
-    expect(within(section).getByText("GPT-4o Corp")).toBeTruthy();
-    expect(within(section).getByText("sk-****1234")).toBeTruthy();
+    const webSection = screen.getByTestId("control-center-providers-section");
+    expect(within(webSection).getByTestId("org-model-item-org-m-1")).toBeTruthy();
+    expect(within(webSection).getByText("GPT-4o Corp")).toBeTruthy();
+    expect(within(webSection).queryByTestId("local-custom-providers-section")).toBeNull();
+    expect(within(webSection).queryByRole("button", { name: /Add Custom Provider/i })).toBeNull();
 
-    fireEvent.click(within(section).getByRole("button", { name: "Add Personal Provider" }));
-    fireEvent.change(within(section).getByLabelText("Personal Provider Protocol"), {
+    cleanup();
+
+    // 2. Desktop Local Daemon 模式：保留组织模型（走中控网关）并支持本地直连自定义供应商
+    useHarnessStore.setState({
+      ...baseState,
+      executionMode: "local-daemon"
+    });
+    render(<ControlCenterProvidersSection />);
+    const desktopSection = screen.getByTestId("control-center-providers-section");
+    expect(within(desktopSection).getByTestId("org-model-item-org-m-1")).toBeTruthy();
+    expect(within(desktopSection).getByTestId("local-custom-providers-section")).toBeTruthy();
+
+    fireEvent.click(within(desktopSection).getByRole("button", { name: "Add Custom Provider" }));
+    fireEvent.change(within(desktopSection).getByLabelText("Custom Provider Protocol"), {
       target: { value: "deepseek" }
     });
-    fireEvent.change(within(section).getByLabelText("Personal Provider Name"), {
-      target: { value: "My DeepSeek" }
+    fireEvent.change(within(desktopSection).getByLabelText("Custom Provider Name"), {
+      target: { value: "My Local DeepSeek" }
     });
-    fireEvent.change(within(section).getByLabelText("Personal Provider API Key"), {
-      target: { value: "sk-secret-key-7890" }
+    fireEvent.change(within(desktopSection).getByLabelText("Custom Provider Base URL"), {
+      target: { value: "http://127.0.0.1:11434/v1" }
     });
-    fireEvent.click(within(section).getByRole("button", { name: "Save & Fetch Models" }));
+    fireEvent.change(within(desktopSection).getByLabelText("Custom Provider API Key"), {
+      target: { value: "sk-local-key-7890" }
+    });
+    fireEvent.click(within(desktopSection).getByRole("button", { name: "Save & Fetch Models" }));
 
     await waitFor(() => {
-      expect(createMyProvider).toHaveBeenCalledWith({
-        name: "My DeepSeek",
-        type: "deepseek",
-        baseUrl: undefined,
-        apiKey: "sk-secret-key-7890",
-        enabled: true
-      });
-      expect(syncMyProviderModels).toHaveBeenCalledWith("prov-byok-2");
+      expect(upsertProvider).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "My Local DeepSeek",
+          type: "deepseek",
+          baseUrl: "http://127.0.0.1:11434/v1",
+          apiKey: "sk-local-key-7890",
+          enabled: true,
+          scope: "local",
+          managed: false
+        })
+      );
+      expect(fetchAndSyncProviderModels).toHaveBeenCalledTimes(1);
     });
   });
 
-  it("LeftSidebar shows Control Center user, workspaces, execution mode switcher and sign-out", async () => {
+  it("LeftSidebar shows Workspaces only in Web cloud mode and shows Local Runtime on Desktop without mode switcher", async () => {
     const selectWorkspace = vi.fn(async () => {});
-    const switchExecutionMode = vi.fn(async () => {});
     const logoutFromControlCenter = vi.fn(async () => {});
     const now = new Date().toISOString();
 
+    const commonUser = {
+      id: "u-1",
+      email: "dev@company.com",
+      displayName: "Dev User",
+      platformRole: "user" as const,
+      status: "active" as const,
+      createdAt: now
+    };
+    const commonOrg = {
+      id: "org-1",
+      name: "Engineering",
+      slug: "engineering",
+      status: "active" as const,
+      defaultPermissionMode: "auto" as const,
+      allowedPermissionModes: ["ask", "auto"] as ("ask" | "auto")[],
+      maxSandboxes: 10,
+      maxRunningSandboxes: 5,
+      sandboxImage: "tracking-harness-sandbox:latest",
+      systemInstructionsPrefix: "",
+      createdAt: now,
+      updatedAt: now
+    };
+
+    // 1. Web Cloud Sandbox 模式
     useHarnessStore.setState({
       leftSidebarOpen: true,
       platformBridge: createBrowserPlatformBridge({
+        runtimeMode: "cloud",
         defaultControlCenterUrl: "http://127.0.0.1:14400",
-        localDaemonUrl: "http://127.0.0.1:14310",
         requireControlCenterAuth: true
       }),
-      currentUser: {
-        id: "u-1",
-        email: "dev@company.com",
-        displayName: "Dev User",
-        platformRole: "user",
-        status: "active",
-        createdAt: now
-      },
-      activeOrg: {
-        id: "org-1",
-        name: "Engineering",
-        slug: "engineering",
-        status: "active",
-        defaultPermissionMode: "auto",
-        allowedPermissionModes: ["ask", "auto"],
-        maxSandboxes: 10,
-        maxRunningSandboxes: 5,
-        sandboxImage: "tracking-harness-sandbox:latest",
-        systemInstructionsPrefix: "",
-        createdAt: now,
-        updatedAt: now
-      },
+      currentUser: commonUser,
+      activeOrg: commonOrg,
       workspaces: [
         {
           id: "ws-1",
@@ -7535,7 +7533,6 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       sessions: [],
       sessionGroups: [],
       selectWorkspace,
-      switchExecutionMode,
       logoutFromControlCenter
     });
 
@@ -7544,19 +7541,148 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
         <LeftSidebar />
       </ContextMenuProvider>
     );
-    const trigger = screen.getByRole("button", { name: /Dev User/ });
-    fireEvent.click(trigger);
+    const webTrigger = screen.getByRole("button", { name: /Dev User/ });
+    fireEvent.click(webTrigger);
 
     expect(screen.getByText("dev@company.com · Engineering")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Local Daemon" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Cloud Sandbox B/ }));
     expect(selectWorkspace).toHaveBeenCalledWith("ws-2");
 
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole("button", { name: "Local Daemon" }));
-    expect(switchExecutionMode).toHaveBeenCalledWith("local-daemon");
+    cleanup();
 
-    fireEvent.click(trigger);
+    // 2. Desktop Local Daemon 模式：无 Workspaces，无 Cloud Sandbox 模式切换器
+    useHarnessStore.setState({
+      leftSidebarOpen: true,
+      platformBridge: createBrowserPlatformBridge({
+        isDesktop: true,
+        runtimeMode: "local-daemon",
+        defaultControlCenterUrl: "http://127.0.0.1:14400",
+        localDaemonUrl: "http://127.0.0.1:14310",
+        requireControlCenterAuth: true
+      }),
+      currentUser: commonUser,
+      activeOrg: commonOrg,
+      workspaces: [],
+      activeWorkspaceId: null,
+      executionMode: "local-daemon",
+      sessions: [],
+      sessionGroups: [],
+      selectWorkspace,
+      logoutFromControlCenter
+    });
+
+    render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+    const desktopTrigger = screen.getByRole("button", { name: /Dev User/ });
+    expect(within(desktopTrigger).getByText(/Local Daemon/)).toBeTruthy();
+    fireEvent.click(desktopTrigger);
+
+    expect(screen.queryByText("Workspaces")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cloud Sandbox" })).toBeNull();
+    expect(screen.getByText("Local Runtime")).toBeTruthy();
+    expect(screen.getByText("http://127.0.0.1:14310")).toBeTruthy();
+
     fireEvent.click(screen.getByRole("button", { name: /Sign out/ }));
     expect(logoutFromControlCenter).toHaveBeenCalledTimes(1);
+  });
+
+  it("useHarnessStore skips Control Center token refresh for local direct models and refreshes expiring org models", async () => {
+    const syncSpy = vi.fn(async () => {});
+    useHarnessStore.setState({
+      executionMode: "local-daemon",
+      authStatus: "authenticated",
+      managedTokenExpiresAt: new Date(Date.now() + 10_000).toISOString(),
+      activeSessionId: "sess-1",
+      sessions: [
+        {
+          id: "sess-1",
+          title: "Test",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/tmp",
+          modelId: "local-m-1",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      settings: {
+        activeModelId: "local-m-1",
+        providers: [
+          {
+            id: "prov-org",
+            name: "Org",
+            type: "openai",
+            enabled: true,
+            scope: "org",
+            managed: true
+          },
+          {
+            id: "prov-local",
+            name: "Local",
+            type: "openai",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            apiKey: "sk-local",
+            enabled: true,
+            scope: "local",
+            managed: false
+          }
+        ],
+        models: [
+          {
+            id: "org-m-1",
+            providerId: "prov-org",
+            provider: "openai",
+            model: "gpt-4o",
+            label: "Org GPT-4o",
+            enabled: true,
+            reasoningEffort: "high",
+            contextWindowTokens: 128000,
+            maxOutputTokens: 16384,
+            temperature: 0.2,
+            fallbackModels: [],
+            scope: "org",
+            managed: true
+          },
+          {
+            id: "local-m-1",
+            providerId: "prov-local",
+            provider: "openai",
+            model: "llama3.3",
+            label: "Local Llama",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 64000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: [],
+            scope: "local",
+            managed: false
+          }
+        ],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      },
+      syncLocalDaemonRuntimeContext: syncSpy
+    });
+
+    // 1. 当前模型为本地自定义直连模型 -> 不触发中控续期
+    await useHarnessStore.getState().ensureFreshLocalDaemonRuntimeContextIfNeeded();
+    expect(syncSpy).not.toHaveBeenCalled();
+
+    // 2. 切换为即将过期的组织模型 -> 自动触发中控续期
+    await useHarnessStore.getState().ensureFreshLocalDaemonRuntimeContextIfNeeded("org-m-1");
+    expect(syncSpy).toHaveBeenCalledTimes(1);
   });
 });

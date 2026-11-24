@@ -14,9 +14,12 @@ export interface PersistedAuthSession {
   refreshToken: string;
 }
 
+export type BridgeRuntimeMode = "cloud" | "local-daemon";
+
 export interface IPlatformBridge {
   readonly platform: PlatformKind;
   readonly isDesktop: boolean;
+  readonly runtimeMode?: BridgeRuntimeMode;
   readonly defaultServerUrl: string;
   readonly defaultControlCenterUrl?: string;
   readonly localDaemonUrl?: string;
@@ -34,6 +37,20 @@ export interface IPlatformBridge {
     onConnected?: () => void;
     onDisconnected?: () => void;
   }) => React.ReactNode;
+}
+
+/**
+ * 解析当前端运行模式：Desktop 永远使用 local-daemon，Web 永远使用 cloud。
+ * @author ding.shichen
+ */
+export function resolveBridgeRuntimeMode(bridge?: IPlatformBridge | null): BridgeRuntimeMode {
+  if (bridge?.runtimeMode) {
+    return bridge.runtimeMode;
+  }
+  if (bridge?.isDesktop || bridge?.localDaemonUrl) {
+    return "local-daemon";
+  }
+  return "cloud";
 }
 
 const WEB_AUTH_STORAGE_KEY = "tracking-harness:cc-auth-session";
