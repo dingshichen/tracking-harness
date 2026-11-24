@@ -1,7 +1,13 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import {
+  collectSkillsFromDirectories,
+  readSkillFileFromDirectories,
+  resolveSkillDirectories
+} from "@tracking-harness/driver-local";
 import type {
   EnvironmentInfo,
   IEnvMetadataDriver,
@@ -44,7 +50,8 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
   constructor(
     private readonly sandboxId: string,
     private readonly dataDir = "/data",
-    private readonly dbPath = path.join(dataDir, "harness.db")
+    private readonly dbPath = path.join(dataDir, "harness.db"),
+    private readonly homeDir = os.homedir()
   ) {}
 
   async getEnvironmentInfo(activeRoot: string): Promise<EnvironmentInfo> {
@@ -80,30 +87,20 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
     };
   }
 
+  private getSkillDirs(workspaceRoot: string): string[] {
+    return resolveSkillDirectories({
+      workspaceRoot,
+      homeDir: this.homeDir,
+      extraDirs: [path.join(this.dataDir, "skills")]
+    });
+  }
+
   async listSkills(workspaceRoot: string): Promise<SkillSummary[]> {
-    const dirs = [
-      path.join(workspaceRoot, ".tracking-harness", "skills"),
-      path.join(this.dataDir, "skills")
-    ];
-    const out: SkillSummary[] = [];
-    for (const dir of dirs) {
-      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const body = await fs.readFile(path.join(dir, entry.name, "SKILL.md"), "utf8").catch(() => null);
-        if (!body) continue;
-        const desc = body.match(/description:\s*(.+)/i)?.[1]?.trim() ?? "Sandbox skill";
-        out.push({
-          id: entry.name,
-          name: entry.name,
-          description: desc,
-          path: `/skills/${entry.name}/SKILL.md`,
-          enabled: true,
-          tokensEstimate: Math.ceil(body.length / 4)
-        });
-      }
-    }
-    return out;
+    return collectSkillsFromDirectories(this.getSkillDirs(workspaceRoot), "Sandbox skill");
+  }
+
+  async readSkillFile(workspaceRoot: string, relativePath: string): Promise<string | null> {
+    return readSkillFileFromDirectories(this.getSkillDirs(workspaceRoot), relativePath);
   }
 
   async listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]> {

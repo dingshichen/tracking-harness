@@ -399,6 +399,8 @@ export interface IEnvMetadataDriver {
   getEnvironmentInfo(activeRoot: string): Promise<EnvironmentInfo>;
   /** 扫描并列出工作区内的可用技能（Skill） */
   listSkills(workspaceRoot: string): Promise<SkillSummary[]>;
+  /** 读取指定虚拟技能路径下的文件内容 */
+  readSkillFile?(workspaceRoot: string, relativePath: string): Promise<string | null>;
   /** 扫描并列出工作区内的记忆文件 */
   listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]>;
   /** 获取工作区磁盘存储占用统计（可选能力） */

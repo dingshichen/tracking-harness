@@ -42,7 +42,10 @@ import {
   type ToolCategory,
   type WorkbenchMode
 } from "@tracking-harness/protocol";
-import { createHarnessCompositeBackend } from "../backends/driver-backend-adapter.js";
+import {
+  createHarnessCompositeBackend,
+  type SkillsBackendSource
+} from "../backends/driver-backend-adapter.js";
 import { DriverLangGraphStore } from "../backends/driver-store-adapter.js";
 import { HarnessMcpManager } from "../mcp/mcp-manager.js";
 import { createArtifactEmitterMiddleware } from "../middleware/artifact-emitter.js";
@@ -1275,13 +1278,26 @@ export class HarnessEngine {
 
     const skillPaths = skills.length > 0 ? ["/skills/"] : undefined;
     const memoryPaths = memoryFiles.map((m) => m.path);
+    const workspaceRoot = this.driver.fs.getRootPath();
+    const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
+    const skillsSource: SkillsBackendSource | undefined = readSkillFile
+      ? {
+          listSkills: () => this.driver.env.listSkills(workspaceRoot),
+          readSkillFile: (relativePath) => readSkillFile(workspaceRoot, relativePath)
+        }
+      : undefined;
 
     const agent = createDeepAgent({
       name: "tracking-harness-agent",
       model,
       tools: mcpToolset.tools,
       systemPrompt,
-      backend: createHarnessCompositeBackend(this.driver.fs, this.driver.shell, this.storeAdapter),
+      backend: createHarnessCompositeBackend(
+        this.driver.fs,
+        this.driver.shell,
+        this.storeAdapter,
+        skillsSource
+      ),
       store: this.storeAdapter,
       checkpointer,
       middleware: customMiddlewares as never,

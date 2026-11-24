@@ -30,7 +30,12 @@ import type {
   WorkspaceTreeNode,
   WriteFileResult
 } from "@tracking-harness/protocol";
-import { buildContextSnapshot, HarnessEngine } from "../index.js";
+import {
+  buildContextSnapshot,
+  createHarnessCompositeBackend,
+  HarnessEngine,
+  SkillVirtualBackend
+} from "../index.js";
 
 async function enableMockProviderAndModel(engine: HarnessEngine) {
   await engine.updateSettings({
@@ -1103,5 +1108,89 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     await waitForStatus(engine, runningSess.id, "idle");
     const runningDetail = await engine.getSessionDetail(runningSess.id);
     expect(runningDetail.events.filter((e) => e.event.type === "message.user")).toHaveLength(1);
+  });
+
+  it("#81 SkillVirtualBackend 通过 /skills/ 路由提供只读技能读取、downloadFiles 与 HarnessEngine 装配", async () => {
+    const skillContent = [
+      "---",
+      "name: virtual-skill",
+      "description: Virtual mounted skill for deepagents",
+      "---",
+      "",
+      "# Virtual Skill",
+      "Follow these virtual skill instructions."
+    ].join("\n");
+
+    const baseDriver = createInMemoryDriver();
+    const skillSummary = {
+      id: "virtual-skill",
+      name: "virtual-skill",
+      description: "Virtual mounted skill for deepagents",
+      path: "/skills/virtual-skill/SKILL.md",
+      enabled: true,
+      tokensEstimate: Math.ceil(skillContent.length / 4)
+    };
+    const listSkills = async () => [skillSummary];
+    const readSkillFile = async (_wsRoot: string, relPath: string) => {
+      const normalized = relPath.replace(/^\/+/, "");
+      if (normalized === "virtual-skill/SKILL.md" || normalized === "skills/virtual-skill/SKILL.md") {
+        return skillContent;
+      }
+      return null;
+    };
+    const driver = {
+      ...baseDriver,
+      env: {
+        ...baseDriver.env,
+        listSkills,
+        readSkillFile
+      }
+    };
+
+    const composite = createHarnessCompositeBackend(driver.fs, driver.shell, undefined, {
+      listSkills,
+      readSkillFile: (relPath) => readSkillFile("/workspace", relPath)
+    });
+
+    const rootLs = await composite.ls("/skills/");
+    expect(rootLs.files?.map((f) => f.path)).toContain("/skills/virtual-skill/");
+
+    const dirLs = await composite.ls("/skills/virtual-skill");
+    expect(dirLs.files?.map((f) => f.path)).toContain("/skills/virtual-skill/SKILL.md");
+
+    const readRes = await composite.read("/skills/virtual-skill/SKILL.md");
+    expect(readRes.content).toContain("# Virtual Skill");
+
+    const dl = await composite.downloadFiles([
+      "/skills/virtual-skill/SKILL.md",
+      "/skills/missing/SKILL.md"
+    ]);
+    expect(dl[0]?.error).toBeNull();
+    expect(new TextDecoder().decode(dl[0]?.content ?? new Uint8Array())).toContain(
+      "Follow these virtual skill instructions."
+    );
+    expect(dl[1]?.error).toBe("file_not_found");
+
+    const writeRes = await composite.write("/skills/virtual-skill/SKILL.md", "mutated");
+    expect(writeRes.error).toContain("read-only");
+
+    const globRes = await composite.glob("**/SKILL.md", "/skills");
+    expect(globRes.files?.map((f) => f.path)).toContain("/skills/virtual-skill/SKILL.md");
+
+    const grepRes = await composite.grep("Virtual Skill", "/skills");
+    expect(grepRes.matches?.some((m) => m.path === "/skills/virtual-skill/SKILL.md")).toBe(true);
+
+    const standalone = new SkillVirtualBackend({
+      listSkills: async () => [skillSummary],
+      readSkillFile: async () => skillContent
+    });
+    const rawRes = await standalone.readRaw("/virtual-skill/SKILL.md");
+    expect(rawRes.data?.content).toBe(skillContent);
+
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+    const session = await engine.createSession({ title: "Skill virtual mount run" });
+    await engine.sendMessage({ sessionId: session.id, content: "Check loaded skills" });
+    await waitForStatus(engine, session.id, "idle");
   });
 });

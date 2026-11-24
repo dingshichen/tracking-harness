@@ -12,10 +12,12 @@ export * from "./shell-driver.js";
 export * from "./sqlite-persistence.js";
 export * from "./browser-driver.js";
 export * from "./env-driver.js";
+export * from "./skills-loader.js";
 
 export interface LocalDriverOptions {
   workspaceRoot?: string;
   dbPath?: string;
+  homeDir?: string;
   enableBrowser?: boolean;
   headlessBrowser?: boolean;
 }
@@ -29,7 +31,7 @@ export function createLocalDriver(options: LocalDriverOptions = {}): IHarnessDri
   const fs = new LocalFileSystemDriver(workspaceRoot);
   const shell = new LocalShellDriver(workspaceRoot);
   const persistence = new SqlitePersistenceDriver(dbPath);
-  const env = new LocalEnvMetadataDriver();
+  const env = new LocalEnvMetadataDriver(options.homeDir);
   const browser =
     options.enableBrowser === false
       ? undefined

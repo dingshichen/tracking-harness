@@ -174,4 +174,104 @@ describe("driver-local", () => {
       await driver.close();
     }
   });
+
+  it("#81 扫描工作区与用户目录 .agents/skills、支持多行 YAML frontmatter 及安全读取虚拟技能文件", async () => {
+    const wsDir = await makeTempWorkspace();
+    const homeDir = await makeTempWorkspace();
+    const sharedDir = await makeTempWorkspace();
+
+    try {
+      await fs.mkdir(path.join(wsDir, ".tracking-harness", "skills", "priority-skill"), { recursive: true });
+      await fs.writeFile(
+        path.join(wsDir, ".tracking-harness", "skills", "priority-skill", "SKILL.md"),
+        "---\nname: priority-skill\ndescription: Workspace tracking-harness wins\n---\n# TH\n",
+        "utf8"
+      );
+
+      await fs.mkdir(path.join(wsDir, ".agents", "skills", "priority-skill"), { recursive: true });
+      await fs.writeFile(
+        path.join(wsDir, ".agents", "skills", "priority-skill", "SKILL.md"),
+        "---\nname: priority-skill\ndescription: Should be shadowed by tracking-harness\n---\n# Shadowed\n",
+        "utf8"
+      );
+
+      await fs.mkdir(path.join(wsDir, ".agents", "skills", "ws-agent-skill", "references"), { recursive: true });
+      await fs.writeFile(
+        path.join(wsDir, ".agents", "skills", "ws-agent-skill", "SKILL.md"),
+        [
+          "---",
+          "name: ws-agent-skill",
+          "description: >-",
+          "  Folded workspace agent",
+          "  description line.",
+          "---",
+          "# Workspace Agent Skill"
+        ].join("\n"),
+        "utf8"
+      );
+      await fs.writeFile(
+        path.join(wsDir, ".agents", "skills", "ws-agent-skill", "references", "guide.md"),
+        "Workspace guide content\n",
+        "utf8"
+      );
+
+      await fs.mkdir(path.join(homeDir, ".agents", "skills", "ws-agent-skill"), { recursive: true });
+      await fs.writeFile(
+        path.join(homeDir, ".agents", "skills", "ws-agent-skill", "SKILL.md"),
+        "---\ndescription: Shadowed home agent skill\n---\n# Home Shadowed\n",
+        "utf8"
+      );
+
+      await fs.mkdir(path.join(homeDir, ".agents", "skills", "user-agent-skill"), { recursive: true });
+      await fs.writeFile(
+        path.join(homeDir, ".agents", "skills", "user-agent-skill", "SKILL.md"),
+        "---\nname: user-agent-skill\ndescription: |\n  Literal user line 1\n  Literal user line 2\n---\n# User Skill\n",
+        "utf8"
+      );
+
+      await fs.writeFile(
+        path.join(sharedDir, "SKILL.md"),
+        "---\nname: symlinked-agent-skill\ndescription: Linked global skill\n---\n# Linked\n",
+        "utf8"
+      );
+      await fs.symlink(
+        sharedDir,
+        path.join(homeDir, ".agents", "skills", "symlinked-agent-skill"),
+        process.platform === "win32" ? "junction" : "dir"
+      );
+
+      await fs.writeFile(path.join(wsDir, "secret.txt"), "top-secret\n", "utf8");
+
+      const driver = createLocalDriver({
+        workspaceRoot: wsDir,
+        dbPath: ":memory:",
+        homeDir
+      });
+
+      try {
+        const skills = await driver.env.listSkills(wsDir);
+        const byId = new Map(skills.map((s) => [s.id, s]));
+
+        expect(byId.get("priority-skill")?.description).toBe("Workspace tracking-harness wins");
+        expect(byId.get("ws-agent-skill")?.description).toBe("Folded workspace agent description line.");
+        expect(byId.get("ws-agent-skill")?.path).toBe("/skills/ws-agent-skill/SKILL.md");
+        expect(byId.get("user-agent-skill")?.description).toContain("Literal user line 1");
+        expect(byId.get("symlinked-agent-skill")?.description).toBe("Linked global skill");
+
+        const readSkill = await driver.env.readSkillFile?.(wsDir, "/skills/ws-agent-skill/SKILL.md");
+        expect(readSkill).toContain("# Workspace Agent Skill");
+
+        const readRef = await driver.env.readSkillFile?.(wsDir, "/skills/ws-agent-skill/references/guide.md");
+        expect(readRef).toBe("Workspace guide content\n");
+
+        const traversal = await driver.env.readSkillFile?.(wsDir, "/skills/ws-agent-skill/../../../secret.txt");
+        expect(traversal).toBeNull();
+      } finally {
+        await driver.close();
+      }
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+      await fs.rm(homeDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -3249,6 +3249,8 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(within(memoryPanel).getByText("AGENTS.md")).toBeTruthy();
     expect(within(skillsPanel).getByText(/No skills loaded/i)).toBeTruthy();
     expect(within(skillsPanel).getByText(".tracking-harness/skills/")).toBeTruthy();
+    expect(within(skillsPanel).getByText(".agents/skills/")).toBeTruthy();
+    expect(within(skillsPanel).getByText("~/.agents/skills/")).toBeTruthy();
   });
 });
 
