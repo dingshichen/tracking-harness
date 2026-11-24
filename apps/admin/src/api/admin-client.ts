@@ -47,9 +47,20 @@ export class AdminApiError extends Error {
   }
 }
 
+declare const __STARTUP_CONTROL_CENTER_URL__: string | undefined;
+
 export function resolveDefaultAdminControlCenterUrl(): string {
+  const fromWindow =
+    typeof window !== "undefined"
+      ? (window as unknown as { __CONTROL_CENTER_URL__?: string }).__CONTROL_CENTER_URL__?.trim()
+      : undefined;
   const fromEnv = import.meta.env.VITE_CONTROL_CENTER_URL?.trim();
-  if (fromEnv) return fromEnv.replace(/\/+$/, "");
+  const fromStartupDefine =
+    typeof __STARTUP_CONTROL_CENTER_URL__ === "string"
+      ? __STARTUP_CONTROL_CENTER_URL__.trim()
+      : "";
+  const resolved = fromWindow || fromEnv || fromStartupDefine;
+  if (resolved) return resolved.replace(/\/+$/, "");
   if (typeof window !== "undefined" && window.location?.protocol?.startsWith("http")) {
     return `${window.location.protocol}//${window.location.hostname}:14400`;
   }

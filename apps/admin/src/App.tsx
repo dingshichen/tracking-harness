@@ -71,7 +71,7 @@ const NAV_ITEMS: NavItem[] = [
  * @author ding.shichen
  */
 export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ initialClient }) => {
-  const [ccUrl, setCcUrl] = useState(resolveDefaultAdminControlCenterUrl);
+  const [ccUrl] = useState(resolveDefaultAdminControlCenterUrl);
   const [authState, setAuthState] = useState<"checking" | "unauthenticated" | "authenticated">("checking");
   const [user, setUser] = useState<AuthUser | null>(null);
   const [activeOrg, setActiveOrg] = useState<OrganizationSummary | null>(null);
@@ -111,7 +111,6 @@ export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ in
 
   const applyTokens = (tokens: AuthTokensResponse, baseUrl?: string) => {
     const resolvedUrl = (baseUrl ?? ccUrl).replace(/\/+$/, "");
-    setCcUrl(resolvedUrl);
     client.setBaseUrl(resolvedUrl);
     client.setTokens(tokens.accessToken, tokens.refreshToken);
     savePersistedAdminSession({
@@ -133,12 +132,20 @@ export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ in
         if (!cancelled) setAuthState("unauthenticated");
         return;
       }
-      setCcUrl(saved.controlCenterUrl);
-      client.setBaseUrl(saved.controlCenterUrl);
+      const savedCcUrl = saved.controlCenterUrl.trim().replace(/\/+$/, "");
+      if (savedCcUrl && savedCcUrl !== ccUrl) {
+        savePersistedAdminSession(null);
+        if (!cancelled) {
+          setAuthError(null);
+          setAuthState("unauthenticated");
+        }
+        return;
+      }
+      client.setBaseUrl(ccUrl);
       try {
         const tokens = await client.refreshWithToken(saved.refreshToken);
         if (!cancelled) {
-          applyTokens(tokens, saved.controlCenterUrl);
+          applyTokens(tokens, ccUrl);
         }
       } catch (err) {
         savePersistedAdminSession(null);
@@ -185,7 +192,6 @@ export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ in
       <AdminLoginView
         client={client}
         controlCenterUrl={ccUrl}
-        onChangeControlCenterUrl={setCcUrl}
         onAuthenticated={(tokens) => applyTokens(tokens)}
         initialError={authError}
       />

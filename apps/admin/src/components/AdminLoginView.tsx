@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Loader2, Lock, Server, ShieldCheck } from "lucide-react";
+import { Loader2, Lock, ShieldCheck } from "lucide-react";
 import type { AuthTokensResponse } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 
@@ -10,19 +10,18 @@ import type { AdminControlCenterClient } from "../api/admin-client.js";
 export const AdminLoginView: React.FC<{
   client: AdminControlCenterClient;
   controlCenterUrl: string;
-  onChangeControlCenterUrl: (url: string) => void;
   onAuthenticated: (tokens: AuthTokensResponse) => void;
   initialError?: string | null;
 }> = ({
   client,
   controlCenterUrl,
-  onChangeControlCenterUrl,
   onAuthenticated,
   initialError
 }) => {
-  const [urlInput, setUrlInput] = useState(controlCenterUrl);
+  const configuredControlCenterUrl = controlCenterUrl.trim().replace(/\/+$/, "");
   const [initialized, setInitialized] = useState<boolean | null>(null);
   const [checking, setChecking] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [orgName, setOrgName] = useState("Default Organization");
   const [displayName, setDisplayName] = useState("Admin");
   const [email, setEmail] = useState("");
@@ -34,24 +33,25 @@ export const AdminLoginView: React.FC<{
     const clean = target.trim().replace(/\/+$/, "");
     if (!clean) return;
     setChecking(true);
-    setError(null);
-    onChangeControlCenterUrl(clean);
+    setStatusError(null);
     client.setBaseUrl(clean);
     try {
       const status = await client.getAuthStatus();
       setInitialized(status.initialized);
     } catch (err) {
       setInitialized(null);
-      setError(err instanceof Error ? err.message : String(err));
+      setStatusError(err instanceof Error ? err.message : String(err));
     } finally {
       setChecking(false);
     }
   };
 
   useEffect(() => {
-    void probe(urlInput);
+    if (configuredControlCenterUrl) {
+      void probe(configuredControlCenterUrl);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [configuredControlCenterUrl]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,9 +63,7 @@ export const AdminLoginView: React.FC<{
 
     setSubmitting(true);
     try {
-      const cleanUrl = urlInput.trim().replace(/\/+$/, "");
-      onChangeControlCenterUrl(cleanUrl);
-      client.setBaseUrl(cleanUrl);
+      client.setBaseUrl(configuredControlCenterUrl);
       const tokens =
         initialized === false
           ? await client.bootstrapAdmin({
@@ -86,6 +84,8 @@ export const AdminLoginView: React.FC<{
       setSubmitting(false);
     }
   };
+
+  const displayError = error || statusError;
 
   return (
     <div
@@ -111,48 +111,11 @@ export const AdminLoginView: React.FC<{
             <h1 className="font-editorial text-lg font-semibold">
               {initialized === false ? "初始化中控台" : "Tracking Harness 中控管理台"}
             </h1>
-            <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-              {initialized === false
-                ? "首次部署：创建默认组织和平台管理员账号。"
-                : "仅限组织管理员或只读审计员登录治理。"}
-            </p>
-          </div>
-        </div>
-
-        <div className="mb-4">
-          <label
-            htmlFor="admin-cc-url"
-            className="mb-1 flex items-center gap-1.5 text-[11px] font-medium"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            <Server className="h-3 w-3" />
-            <span>中控服务地址 (Control Center URL)</span>
-          </label>
-          <div className="flex gap-1.5">
-            <input
-              id="admin-cc-url"
-              type="url"
-              aria-label="Control Center URL"
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              className="font-code flex-1 rounded-xl px-3 py-2 text-xs outline-none"
-              style={{
-                backgroundColor: "var(--bg-composer)",
-                border: "1px solid var(--border-subtle)"
-              }}
-            />
-            <button
-              type="button"
-              disabled={checking}
-              onClick={() => void probe(urlInput)}
-              className="rounded-xl px-3 py-2 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)"
-              }}
-            >
-              {checking ? "检测中..." : "检测"}
-            </button>
+            {initialized === false && (
+              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                首次部署：创建默认组织和平台管理员账号。
+              </p>
+            )}
           </div>
         </div>
 
@@ -250,12 +213,22 @@ export const AdminLoginView: React.FC<{
             />
           </div>
 
-          {error && (
+          {displayError && (
             <div
               role="alert"
-              className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500"
+              className="flex items-center justify-between gap-2 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500"
             >
-              {error}
+              <span>{displayError}</span>
+              {statusError && !error && (
+                <button
+                  type="button"
+                  disabled={checking}
+                  onClick={() => void probe(configuredControlCenterUrl)}
+                  className="shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-medium underline disabled:opacity-50"
+                >
+                  {checking ? "重试中..." : "重试"}
+                </button>
+              )}
             </div>
           )}
 

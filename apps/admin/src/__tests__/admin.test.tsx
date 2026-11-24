@@ -16,7 +16,11 @@ import type {
   WorkspaceRuntimeDetail,
   WorkspaceSummary
 } from "@tracking-harness/protocol";
-import { AdminControlCenterClient, savePersistedAdminSession } from "../api/admin-client.js";
+import {
+  AdminControlCenterClient,
+  resolveDefaultAdminControlCenterUrl,
+  savePersistedAdminSession
+} from "../api/admin-client.js";
 import { App } from "../App.js";
 
 const now = "2026-11-23T08:00:00.000Z";
@@ -347,10 +351,78 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllEnvs();
+  delete (window as unknown as { __CONTROL_CENTER_URL__?: string }).__CONTROL_CENTER_URL__;
   savePersistedAdminSession(null);
 });
 
 describe("apps/admin Control Center Console", () => {
+  it("hides Control Center URL field and role subtitle on login view and reads frontend config", async () => {
+    vi.stubEnv("VITE_CONTROL_CENTER_URL", "http://127.0.0.1:14491");
+    expect(resolveDefaultAdminControlCenterUrl()).toBe("http://127.0.0.1:14491");
+
+    (window as unknown as { __CONTROL_CENTER_URL__?: string }).__CONTROL_CENTER_URL__ =
+      "http://127.0.0.1:14492/";
+    expect(resolveDefaultAdminControlCenterUrl()).toBe("http://127.0.0.1:14492");
+
+    const mockClient = makeMockAdminClient();
+    const setBaseUrlSpy = vi.spyOn(mockClient, "setBaseUrl");
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-login-view")).toBeTruthy();
+      expect(screen.getByText("Tracking Harness 中控管理台")).toBeTruthy();
+    });
+
+    expect(screen.queryByLabelText("Control Center URL")).toBeNull();
+    expect(screen.queryByText("中控服务地址 (Control Center URL)")).toBeNull();
+    expect(screen.queryByText("仅限组织管理员或只读审计员登录治理。")).toBeNull();
+    expect(setBaseUrlSpy).toHaveBeenCalledWith("http://127.0.0.1:14492");
+  });
+
+  it("clears stale session when persisted controlCenterUrl differs from frontend config", async () => {
+    vi.stubEnv("VITE_CONTROL_CENTER_URL", "http://127.0.0.1:14495");
+    savePersistedAdminSession({
+      controlCenterUrl: "http://127.0.0.1:19999",
+      refreshToken: "rt-stale"
+    });
+    const refreshSpy = vi.fn(async () => makeTokens("org_admin"));
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: refreshSpy
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-login-view")).toBeTruthy();
+    });
+    expect(refreshSpy).not.toHaveBeenCalled();
+  });
+
+  it("shows retry button when auth status probe fails", async () => {
+    const getAuthStatusSpy = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Control Center unreachable"))
+      .mockResolvedValueOnce({
+        initialized: true,
+        oidcEnabled: false,
+        registrationAllowed: false
+      });
+    const mockClient = makeMockAdminClient({
+      getAuthStatus: getAuthStatusSpy
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Control Center unreachable");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => {
+      expect(getAuthStatusSpy).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
+
   it("denies member role and prompts bootstrap when uninitialized", async () => {
     const mockClient = makeMockAdminClient({
       getAuthStatus: vi.fn(async () => ({
@@ -378,7 +450,7 @@ describe("apps/admin Control Center Console", () => {
 
   it("clips write actions and policy menu for read-only auditor role", async () => {
     savePersistedAdminSession({
-      controlCenterUrl: "http://127.0.0.1:14400",
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
       refreshToken: "rt-auditor"
     });
     const mockClient = makeMockAdminClient({
@@ -410,7 +482,7 @@ describe("apps/admin Control Center Console", () => {
 
   it("renders org_admin views with masked provider keys, runtime stats and audit logs", async () => {
     savePersistedAdminSession({
-      controlCenterUrl: "http://127.0.0.1:14400",
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
       refreshToken: "rt-admin"
     });
     const mockClient = makeMockAdminClient({
