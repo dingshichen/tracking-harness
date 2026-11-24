@@ -57,7 +57,9 @@ async function collectDomTelemetry(page) {
     const mainRect = main ? main.getBoundingClientRect() : null;
     const conversation = document.querySelector('[data-testid="main-conversation-column"]');
     const conversationRect = conversation ? conversation.getBoundingClientRect() : null;
-    const composer = document.querySelector('textarea[placeholder="Type / for commands"]');
+    const composer = document.querySelector(
+      '[data-testid="composer-input"], textarea[placeholder="Type / for commands"]'
+    );
     const composerRect = composer ? composer.getBoundingClientRect() : null;
     const hitAtComposerCenter = composerRect
       ? document.elementFromPoint(composerRect.left + composerRect.width / 2, composerRect.top + composerRect.height / 2)
@@ -1266,18 +1268,109 @@ async function main() {
       }
     });
 
-    // 5. 澄清式卡片中断与点选恢复
+    // 5. 澄清式卡片中断与点选恢复（含工具胶囊等待态、主输入框保护、后端互斥与刷新回放一致性 #68）
     await runScenario(scenarios, "05-clarify-card", async () => {
       let resumeClarificationCalls = 0;
+      let blockedSendCalls = 0;
+      let watchBlockedSend = false;
       const onRequest = (req) => {
         if (req.url().endsWith("/rpc") && req.postData()?.includes("session.resumeClarification")) {
           resumeClarificationCalls += 1;
+        }
+        if (watchBlockedSend && req.url().endsWith("/rpc") && req.postData()?.includes('"session.send"')) {
+          blockedSendCalls += 1;
         }
       };
       page.on("request", onRequest);
       try {
         await sendPrompt(page, "[clarify] Generate a project UX audit report");
         await page.locator("text=Clarify task scope").waitFor({ state: "visible", timeout: 15_000 });
+
+        // 5a. 工具胶囊必须处于 awaiting-input，不可误显绿色完成 CheckCircle2
+        const clarifyCapsule = page.locator('[data-tool-name="request_clarification"]').last();
+        await clarifyCapsule.waitFor({ state: "visible", timeout: 5_000 });
+        const capsuleCheck = await clarifyCapsule.evaluate((el) => {
+          const icon = el.querySelector("svg");
+          const badge = el.querySelector('[data-testid="tool-call-awaiting-badge"]');
+          return {
+            statusAttr: el.getAttribute("data-tool-status"),
+            badgeText: badge?.textContent?.trim() ?? null,
+            iconColor: icon ? getComputedStyle(icon).color : ""
+          };
+        });
+        if (
+          capsuleCheck.statusAttr !== "awaiting-input" ||
+          capsuleCheck.badgeText !== "Awaiting input" ||
+          capsuleCheck.iconColor === "rgb(27, 127, 55)" ||
+          capsuleCheck.iconColor === "rgb(126, 231, 135)"
+        ) {
+          throw new Error(`中断挂起期工具胶囊未呈现等待输入态: ${JSON.stringify(capsuleCheck)}`);
+        }
+
+        // 5b. 主输入框展示中断等待提示，输入普通消息时发送按钮禁用且按 Enter 不发出 session.send
+        const guardBanner = page.locator('[data-testid="composer-interrupt-guard"]');
+        await guardBanner.waitFor({ state: "visible", timeout: 5_000 });
+        const composerInput = page.locator('[data-testid="composer-input"]');
+        const guardPlaceholder = await composerInput.getAttribute("placeholder");
+        if (guardPlaceholder !== "Resolve the pending prompt above to continue...") {
+          throw new Error(`中断挂起期主输入框占位符异常: ${guardPlaceholder}`);
+        }
+        const sendBtn = page.locator('button[aria-label="Send message"]');
+        watchBlockedSend = true;
+        await composerInput.fill("Attempt bypass while awaiting clarification");
+        const sendDisabledWhileAwaiting = await sendBtn.isDisabled();
+        if (!sendDisabledWhileAwaiting) {
+          throw new Error("中断挂起期间输入普通消息时 Send 按钮未被禁用");
+        }
+        await composerInput.press("Enter");
+        await page.waitForTimeout(200);
+        watchBlockedSend = false;
+        if (blockedSendCalls > 0) {
+          throw new Error(`中断挂起期间按 Enter 不应触发 session.send RPC (calls=${blockedSendCalls})`);
+        }
+        await composerInput.fill("");
+
+        // 5c. 验证后端 session.send 互斥拒绝且不破坏 awaiting_clarification 状态
+        const rpcListRes = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: "clarify-mutex-list", method: "session.list", params: {} })
+        }).then((r) => r.json());
+        const activeSid = rpcListRes.result?.[0]?.id;
+        if (!activeSid) throw new Error("澄清中断探测找不到活跃会话");
+        const directReject = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "clarify-mutex-send",
+            method: "session.send",
+            params: { sessionId: activeSid, content: "bypass via direct rpc" }
+          })
+        }).then((r) => r.json());
+        if (!directReject.error || directReject.result) {
+          throw new Error(`awaiting_clarification 期间直调 session.send 未被拒绝: ${JSON.stringify(directReject)}`);
+        }
+
+        // 5d. 刷新回放后工具胶囊等待态、澄清卡片与主输入框保护必须完全一致
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await page.locator("text=Clarify task scope").waitFor({ state: "visible", timeout: 15_000 });
+        const replayCapsuleStatus = await page
+          .locator('[data-tool-name="request_clarification"]')
+          .last()
+          .getAttribute("data-tool-status");
+        if (replayCapsuleStatus !== "awaiting-input") {
+          throw new Error(`刷新回放后工具胶囊状态应为 awaiting-input，实际为: ${replayCapsuleStatus}`);
+        }
+        await page.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 5_000 });
 
         const mdOption = page.locator('button[role="radio"]:has-text("Markdown Report")');
         const jsonOption = page.locator('button[role="radio"]:has-text("Structured JSON")');
@@ -1308,11 +1401,19 @@ async function main() {
             `选中预设项后澄清卡片状态异常: mdChecked=${mdCheckedAfter}, disabledAfter=${disabledAfter}`
           );
         }
+        const telemetry = await collectDomTelemetry(page);
         const screenshot = await snap(page, "05-clarify-card.png");
         await continueBtn.click();
         await page.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
-        await page.waitForTimeout(500);
-        return { screenshot };
+        await page
+          .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
+          .last()
+          .waitFor({ state: "attached", timeout: 15_000 });
+        await page
+          .locator('textarea[placeholder="Type / for commands"]')
+          .waitFor({ state: "visible", timeout: 10_000 });
+        await page.waitForTimeout(300);
+        return { screenshot, telemetry, capsuleCheck };
       } finally {
         page.off("request", onRequest);
       }

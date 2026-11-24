@@ -998,4 +998,110 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
       await Promise.all([gatewayStub.close(), customUpstreamStub.close()]);
     }
   });
+
+  it("defers message.completed on interrupt and rejects concurrent sendMessage while running or awaiting user decision", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    // 1. awaiting_clarification: 不提前发出 message.completed，拒绝 sendMessage，且恢复后正常完结
+    const clarifySess = await engine.createSession({ title: "Clarify Mutex" });
+    await engine.sendMessage({ sessionId: clarifySess.id, content: "[clarify] audit workspace" });
+    await waitForStatus(engine, clarifySess.id, "awaiting_clarification");
+
+    const clarifyDetail = await engine.getSessionDetail(clarifySess.id);
+    expect(clarifyDetail.events.some((e) => e.event.type === "message.completed")).toBe(false);
+    expect(clarifyDetail.events.some((e) => e.event.type === "tool.completed")).toBe(false);
+    expect(
+      clarifyDetail.events.some(
+        (e) => e.event.type === "tool.started" && e.event.toolName === "request_clarification"
+      )
+    ).toBe(true);
+
+    await expect(
+      engine.sendMessage({ sessionId: clarifySess.id, content: "bypass clarification" })
+    ).rejects.toThrow(/awaiting user clarification/i);
+
+    const afterRejectedClarify = await engine.getSessionDetail(clarifySess.id);
+    expect(afterRejectedClarify.session.status).toBe("awaiting_clarification");
+    expect(afterRejectedClarify.events.filter((e) => e.event.type === "message.user")).toHaveLength(1);
+
+    const clarifyEvent = clarifyDetail.events.find((e) => e.event.type === "clarification.requested");
+    expect(clarifyEvent).toBeDefined();
+    if (clarifyEvent?.event.type === "clarification.requested") {
+      await engine.resumeClarification({
+        sessionId: clarifySess.id,
+        interruptId: clarifyEvent.event.interruptId,
+        answers: { output_format: "md" }
+      });
+    }
+    await waitForStatus(engine, clarifySess.id, "idle");
+    const completedClarify = await engine.getSessionDetail(clarifySess.id);
+    expect(
+      completedClarify.events.some(
+        (e) => e.event.type === "tool.completed" && e.event.toolName === "request_clarification"
+      )
+    ).toBe(true);
+    expect(completedClarify.events.some((e) => e.event.type === "message.completed")).toBe(true);
+
+    // 2. awaiting_approval: 不提前发出 message.completed，拒绝 sendMessage，且审批后正常完结
+    const approvalSess = await engine.createSession({
+      title: "Approval Mutex",
+      permissionMode: "ask"
+    });
+    await engine.sendMessage({ sessionId: approvalSess.id, content: "[write:/ask-guard.txt] content" });
+    await waitForStatus(engine, approvalSess.id, "awaiting_approval");
+
+    const approvalDetail = await engine.getSessionDetail(approvalSess.id);
+    expect(approvalDetail.events.some((e) => e.event.type === "message.completed")).toBe(false);
+    expect(approvalDetail.events.some((e) => e.event.type === "tool.completed")).toBe(false);
+
+    await expect(
+      engine.sendMessage({ sessionId: approvalSess.id, content: "bypass approval" })
+    ).rejects.toThrow(/awaiting user approval/i);
+
+    const approvalEvent = approvalDetail.events.find((e) => e.event.type === "approval.requested");
+    expect(approvalEvent).toBeDefined();
+    if (approvalEvent?.event.type === "approval.requested") {
+      await engine.resumeApproval({
+        sessionId: approvalSess.id,
+        interruptId: approvalEvent.event.interruptId,
+        decision: "approve"
+      });
+    }
+    await waitForStatus(engine, approvalSess.id, "idle");
+
+    // 3. awaiting_takeover: 不提前发出 message.completed，拒绝 sendMessage，且接管后正常完结
+    const takeoverSess = await engine.createSession({ title: "Takeover Mutex" });
+    await engine.sendMessage({ sessionId: takeoverSess.id, content: "[takeover] portal login" });
+    await waitForStatus(engine, takeoverSess.id, "awaiting_takeover");
+
+    const takeoverDetail = await engine.getSessionDetail(takeoverSess.id);
+    expect(takeoverDetail.events.some((e) => e.event.type === "message.completed")).toBe(false);
+    await expect(
+      engine.sendMessage({ sessionId: takeoverSess.id, content: "bypass takeover" })
+    ).rejects.toThrow(/awaiting user takeover/i);
+
+    const takeoverEvent = takeoverDetail.events.find((e) => e.event.type === "takeover.requested");
+    expect(takeoverEvent).toBeDefined();
+    if (takeoverEvent?.event.type === "takeover.requested") {
+      await engine.resumeTakeover({
+        sessionId: takeoverSess.id,
+        interruptId: takeoverEvent.event.interruptId,
+        resolution: "resumed"
+      });
+    }
+    await waitForStatus(engine, takeoverSess.id, "idle");
+
+    // 4. running 期间并发 sendMessage 同样被拒绝
+    const runningSess = await engine.createSession({ title: "Running Mutex" });
+    const firstSend = await engine.sendMessage({ sessionId: runningSess.id, content: "first turn" });
+    expect(firstSend.accepted).toBe(true);
+    await expect(
+      engine.sendMessage({ sessionId: runningSess.id, content: "concurrent second turn" })
+    ).rejects.toThrow(/already in progress/i);
+    await waitForStatus(engine, runningSess.id, "idle");
+    const runningDetail = await engine.getSessionDetail(runningSess.id);
+    expect(runningDetail.events.filter((e) => e.event.type === "message.user")).toHaveLength(1);
+  });
 });
