@@ -885,6 +885,18 @@ export class HarnessEngine {
     routine: RoutineDefinition,
     trigger: "cron" | "webhook" | "manual" = "manual"
   ): Promise<{ sessionId: string; runId: string }> {
+    if (trigger === "cron" && !routine.enabled) {
+      throw new Error(`Routine is paused or disabled: ${routine.id}`);
+    }
+    if (trigger === "webhook") {
+      if (!routine.enabled) {
+        throw new Error(`Routine is paused or disabled: ${routine.id}`);
+      }
+      if (!routine.webhookEnabled) {
+        throw new Error(`Webhook trigger is disabled for routine: ${routine.id}`);
+      }
+    }
+
     const settings = await this.getSettings();
     const allowedModes = this.managedContext?.managed
       ? this.managedContext.policy?.allowedPermissionModes

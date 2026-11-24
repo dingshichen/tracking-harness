@@ -4,9 +4,11 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Eye,
   EyeOff,
   Loader2,
+  Pause,
   Pencil,
   Play,
   Plug,
@@ -20,7 +22,8 @@ import {
   type LlmProviderId,
   type McpServerConfig,
   type ProviderConfig,
-  type ReasoningEffort
+  type ReasoningEffort,
+  type RoutineDefinition
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import {
@@ -530,36 +533,79 @@ export const RoutinesModal: React.FC = () => {
     routinesModalOpen,
     setModalOpen,
     routines,
+    activeWorkspaceId,
+    client,
     upsertRoutine,
     deleteRoutine,
     triggerRoutine
   } = useHarnessStore();
+  const [editingRoutine, setEditingRoutine] = useState<RoutineDefinition | null>(null);
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [cron, setCron] = useState("0 9 * * *");
   const [cronError, setCronError] = useState<string | null>(null);
   const [webhookEnabled, setWebhookEnabled] = useState(false);
+  const [savingForm, setSavingForm] = useState(false);
+  const [busyAction, setBusyAction] = useState<{
+    id: string;
+    kind: "run" | "toggle" | "delete";
+  } | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 组件常驻挂载，弹窗关闭后重置 Webhook 开关与表单提示，避免再次打开时沿用上次勾选
+  const resetFormState = () => {
+    setEditingRoutine(null);
+    setName("");
+    setPrompt("");
+    setCron("0 9 * * *");
+    setWebhookEnabled(false);
+    setCronError(null);
+  };
+
+  // 组件常驻挂载，弹窗关闭后重置 Webhook 开关、编辑状态与提示信息，避免再次打开时串态
   useEffect(() => {
     if (!routinesModalOpen) {
-      setWebhookEnabled(false);
-      setCronError(null);
+      resetFormState();
       setFeedback(null);
+      setActionError(null);
+      setCopiedId(null);
+      setBusyAction(null);
     }
   }, [routinesModalOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   if (!routinesModalOpen) return null;
 
   const handleClose = () => {
-    setWebhookEnabled(false);
-    setCronError(null);
+    resetFormState();
     setFeedback(null);
+    setActionError(null);
+    setCopiedId(null);
     setModalOpen("routines", false);
   };
 
-  const handleAdd = async () => {
+  const handleStartEdit = (routine: RoutineDefinition) => {
+    setEditingRoutine(routine);
+    setName(routine.name);
+    setPrompt(routine.prompt);
+    setCron(routine.scheduleCron ?? "");
+    setWebhookEnabled(routine.webhookEnabled);
+    setCronError(null);
+    setFeedback(null);
+    setActionError(null);
+    queueMicrotask(() => nameInputRef.current?.focus());
+  };
+
+  const handleSubmit = async () => {
+    if (savingForm) return;
     const nextCronError = validateRoutineCronField(cron);
     setCronError(nextCronError);
 
@@ -572,26 +618,118 @@ export const RoutinesModal: React.FC = () => {
       return;
     }
 
+    setSavingForm(true);
+    setActionError(null);
+    const isEditing = Boolean(editingRoutine);
     try {
-      await upsertRoutine({
-        id: `rtn_${Date.now()}`,
-        name: name.trim(),
-        prompt: prompt.trim(),
-        scheduleCron: cron.trim() || undefined,
-        webhookEnabled,
-        enabled: true,
-        workspaceId: "default",
-        lastStatus: "idle"
-      });
-      setName("");
-      setPrompt("");
-      setWebhookEnabled(false);
-      setCronError(null);
-      setFeedback({ ok: true, text: "Routine added." });
+      const targetRoutine: RoutineDefinition = editingRoutine
+        ? {
+            ...editingRoutine,
+            name: name.trim(),
+            prompt: prompt.trim(),
+            scheduleCron: cron.trim() || undefined,
+            webhookEnabled
+          }
+        : {
+            id: `rtn_${Date.now()}`,
+            name: name.trim(),
+            prompt: prompt.trim(),
+            scheduleCron: cron.trim() || undefined,
+            webhookEnabled,
+            enabled: true,
+            workspaceId: activeWorkspaceId || "default",
+            lastStatus: "idle"
+          };
+      await upsertRoutine(targetRoutine);
+      resetFormState();
+      setFeedback({ ok: true, text: isEditing ? "Routine updated." : "Routine added." });
     } catch (err) {
-      setFeedback({ ok: false, text: `Failed to add routine: ${err instanceof Error ? err.message : String(err)}` });
+      setFeedback({
+        ok: false,
+        text: `Failed to ${isEditing ? "update" : "add"} routine: ${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setSavingForm(false);
     }
   };
+
+  const handleToggleEnabled = async (routine: RoutineDefinition) => {
+    if (busyAction || savingForm) return;
+    setBusyAction({ id: routine.id, kind: "toggle" });
+    setActionError(null);
+    try {
+      const updated = { ...routine, enabled: !routine.enabled };
+      await upsertRoutine(updated);
+      if (editingRoutine?.id === routine.id) {
+        setEditingRoutine(updated);
+      }
+    } catch (err) {
+      setActionError(
+        `Failed to ${routine.enabled ? "pause" : "enable"} "${routine.name}": ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleTrigger = async (routine: RoutineDefinition) => {
+    if (busyAction || savingForm) return;
+    setBusyAction({ id: routine.id, kind: "run" });
+    setActionError(null);
+    try {
+      await triggerRoutine(routine.id);
+    } catch (err) {
+      setActionError(
+        `Failed to run "${routine.name}": ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDelete = async (routine: RoutineDefinition) => {
+    if (busyAction || savingForm) return;
+    setBusyAction({ id: routine.id, kind: "delete" });
+    setActionError(null);
+    try {
+      await deleteRoutine(routine.id);
+      if (editingRoutine?.id === routine.id) {
+        resetFormState();
+      }
+    } catch (err) {
+      setActionError(
+        `Failed to delete "${routine.name}": ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCopyWebhookUrl = async (routine: RoutineDefinition, url: string) => {
+    setActionError(null);
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard API unavailable.");
+      }
+      await navigator.clipboard.writeText(url);
+      setCopiedId(routine.id);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedId((cur) => (cur === routine.id ? null : cur));
+      }, 1800);
+    } catch (err) {
+      setActionError(
+        `Failed to copy webhook URL for "${routine.name}": ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  };
+
+  const baseUrl =
+    typeof client?.getBaseUrl === "function" ? client.getBaseUrl().trim().replace(/\/+$/, "") : "";
 
   return (
     <ModalBackdrop title="Background Routines & Automations" onClose={handleClose}>
@@ -600,18 +738,27 @@ export const RoutinesModal: React.FC = () => {
           className="space-y-2 rounded-xl p-3"
           style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
         >
-          <div className="font-semibold">Create Routine</div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="font-semibold">{editingRoutine ? "Edit Routine" : "Create Routine"}</div>
+            {editingRoutine && (
+              <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                id: {editingRoutine.id}
+              </span>
+            )}
+          </div>
           <div className="grid grid-cols-2 items-start gap-2">
             <input
+              ref={nameInputRef}
               type="text"
               aria-label="Routine name"
               placeholder="Routine name (e.g. Daily Digest)"
               value={name}
+              disabled={savingForm}
               onChange={(e) => {
                 setName(e.target.value);
                 if (feedback) setFeedback(null);
               }}
-              className="w-full rounded-lg px-2.5 py-1.5 outline-none"
+              className="w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60"
               style={{
                 backgroundColor: "var(--bg-elevated)",
                 border: "1px solid var(--border-subtle)"
@@ -625,6 +772,7 @@ export const RoutinesModal: React.FC = () => {
                 aria-describedby={cronError ? "routine-cron-error" : undefined}
                 placeholder="Cron expression (e.g. 0 9 * * *)"
                 value={cron}
+                disabled={savingForm}
                 onChange={(e) => {
                   const next = e.target.value;
                   setCron(next);
@@ -634,7 +782,7 @@ export const RoutinesModal: React.FC = () => {
                   if (feedback?.ok) setFeedback(null);
                 }}
                 onBlur={() => setCronError(validateRoutineCronField(cron))}
-                className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
+                className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60"
                 style={{
                   backgroundColor: "var(--bg-elevated)",
                   border: cronError ? "1px solid var(--diff-del-fg)" : "1px solid var(--border-subtle)"
@@ -658,11 +806,12 @@ export const RoutinesModal: React.FC = () => {
             aria-label="Routine prompt"
             placeholder="Autonomous prompt executed by persistent agent..."
             value={prompt}
+            disabled={savingForm}
             onChange={(e) => {
               setPrompt(e.target.value);
               if (feedback) setFeedback(null);
             }}
-            className="w-full rounded-lg px-2.5 py-1.5 outline-none"
+            className="w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60"
             style={{
               backgroundColor: "var(--bg-elevated)",
               border: "1px solid var(--border-subtle)"
@@ -673,6 +822,7 @@ export const RoutinesModal: React.FC = () => {
               <input
                 type="checkbox"
                 checked={webhookEnabled}
+                disabled={savingForm}
                 onChange={(e) => setWebhookEnabled(e.target.checked)}
               />
               <span>Enable Webhook Trigger</span>
@@ -680,88 +830,239 @@ export const RoutinesModal: React.FC = () => {
             <div className="flex items-center gap-2">
               {feedback && (
                 <span
-                  role="status"
+                  role={feedback.ok ? "status" : "alert"}
                   className="text-[12px]"
                   style={{ color: feedback.ok ? "var(--text-secondary)" : "var(--diff-del-fg)" }}
                 >
                   {feedback.text}
                 </span>
               )}
+              {editingRoutine && (
+                <button
+                  type="button"
+                  aria-label="Cancel editing routine"
+                  disabled={savingForm}
+                  onClick={() => {
+                    resetFormState();
+                    setFeedback(null);
+                  }}
+                  className="rounded-lg px-2.5 py-1.5 text-xs transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  Cancel
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => void handleAdd()}
-                className="flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white"
+                disabled={savingForm}
+                aria-busy={savingForm || undefined}
+                onClick={() => void handleSubmit()}
+                className="flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white disabled:cursor-not-allowed disabled:opacity-60"
                 style={{ backgroundColor: "var(--accent)" }}
               >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Add Routine</span>
+                {savingForm ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : editingRoutine ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <Plus className="h-3.5 w-3.5" />
+                )}
+                <span>{savingForm ? "Saving..." : editingRoutine ? "Save Changes" : "Add Routine"}</span>
               </button>
             </div>
           </div>
         </div>
 
+        {actionError && (
+          <div
+            role="alert"
+            data-testid="routine-action-error"
+            className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+            style={{
+              backgroundColor: "var(--diff-del-bg)",
+              border: "1px solid var(--diff-del-fg)",
+              color: "var(--diff-del-fg)"
+            }}
+          >
+            <span className="min-w-0 break-words">{actionError}</span>
+            <button
+              type="button"
+              aria-label="Dismiss routine error"
+              onClick={() => setActionError(null)}
+              className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         <div className="space-y-2">
           {routines.map((r) => {
             const promptSummary = r.prompt.replace(/\s+/g, " ").trim();
+            const isRowBusy = busyAction?.id === r.id;
+            const isRunning = isRowBusy && busyAction?.kind === "run";
+            const isToggling = isRowBusy && busyAction?.kind === "toggle";
+            const isDeleting = isRowBusy && busyAction?.kind === "delete";
+            const isPaused = !r.enabled;
+            const isCopied = copiedId === r.id;
+            const wsId = r.workspaceId || activeWorkspaceId || "default";
+            const webhookUrl = `${baseUrl}/webhooks/${encodeURIComponent(r.id)}?workspaceId=${encodeURIComponent(wsId)}`;
+
             return (
               <div
                 key={r.id}
                 data-testid={`routine-item-${r.id}`}
-                className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5"
-                style={{ backgroundColor: "var(--bg-sidebar)" }}
+                data-enabled={r.enabled ? "true" : "false"}
+                className="space-y-2 rounded-xl px-3 py-2.5 transition"
+                style={{
+                  backgroundColor: "var(--bg-sidebar)",
+                  border:
+                    editingRoutine?.id === r.id
+                      ? "1px solid var(--accent)"
+                      : "1px solid var(--border-subtle)",
+                  opacity: isPaused ? 0.72 : 1
+                }}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate font-medium">{r.name}</span>
-                    {r.webhookEnabled && (
-                      <span
-                        data-testid="routine-webhook-badge"
-                        className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
-                        style={{
-                          backgroundColor: "var(--accent-soft)",
-                          color: "var(--accent)"
-                        }}
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="truncate font-medium">{r.name}</span>
+                      {isPaused && (
+                        <span
+                          data-testid="routine-paused-badge"
+                          className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                          style={{
+                            backgroundColor: "var(--bg-elevated)",
+                            color: "var(--text-muted)",
+                            border: "1px solid var(--border-subtle)"
+                          }}
+                        >
+                          paused
+                        </span>
+                      )}
+                      {r.webhookEnabled && (
+                        <span
+                          data-testid="routine-webhook-badge"
+                          className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                          style={{
+                            backgroundColor: "var(--accent-soft)",
+                            color: "var(--accent)"
+                          }}
+                        >
+                          webhook on
+                        </span>
+                      )}
+                    </div>
+                    {promptSummary && (
+                      <div
+                        data-testid="routine-prompt-summary"
+                        title={promptSummary}
+                        className="mt-0.5 truncate text-[11px]"
+                        style={{ color: "var(--text-secondary)" }}
                       >
-                        webhook on
-                      </span>
+                        {promptSummary}
+                      </div>
                     )}
-                  </div>
-                  {promptSummary && (
                     <div
-                      data-testid="routine-prompt-summary"
-                      title={promptSummary}
-                      className="mt-0.5 truncate text-[11px]"
+                      className="font-code mt-0.5 truncate text-[11px]"
+                      style={{ color: r.lastStatus === "error" ? "var(--diff-del-fg)" : "var(--text-muted)" }}
+                    >
+                      cron: {r.scheduleCron ?? "manual"} · status: {r.lastStatus}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={isRowBusy || savingForm}
+                      aria-busy={isToggling || undefined}
+                      aria-label={r.enabled ? `Pause routine ${r.name}` : `Enable routine ${r.name}`}
+                      title={r.enabled ? "Pause routine" : "Enable routine"}
+                      onClick={() => void handleToggleEnabled(r)}
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      style={{
+                        color: r.enabled ? "var(--text-secondary)" : "var(--accent)",
+                        backgroundColor: "var(--bg-elevated)"
+                      }}
+                    >
+                      {isToggling ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : r.enabled ? (
+                        <Pause className="h-3 w-3" />
+                      ) : (
+                        <Play className="h-3 w-3" />
+                      )}
+                      <span>{r.enabled ? "Pause" : "Enable"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRowBusy || savingForm}
+                      aria-label={`Edit routine ${r.name}`}
+                      title="Edit routine"
+                      onClick={() => handleStartEdit(r)}
+                      className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                       style={{ color: "var(--text-secondary)" }}
                     >
-                      {promptSummary}
-                    </div>
-                  )}
-                  <div
-                    className="font-code mt-0.5 truncate text-[11px]"
-                    style={{ color: r.lastStatus === "error" ? "var(--diff-del-fg)" : "var(--text-muted)" }}
-                  >
-                    cron: {r.scheduleCron ?? "manual"} · status: {r.lastStatus}
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRowBusy || savingForm}
+                      aria-busy={isRunning || undefined}
+                      aria-label={`Run routine ${r.name}`}
+                      title="Run now"
+                      onClick={() => void handleTrigger(r)}
+                      className="rounded-lg p-1.5 text-white transition disabled:cursor-not-allowed disabled:opacity-50"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    >
+                      {isRunning ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRowBusy || savingForm}
+                      aria-busy={isDeleting || undefined}
+                      aria-label={`Delete routine ${r.name}`}
+                      title="Delete"
+                      onClick={() => void handleDelete(r)}
+                      className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isDeleting ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                    </button>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    title="Run now"
-                    onClick={() => void triggerRoutine(r.id)}
-                    className="rounded-lg p-1.5 text-white"
-                    style={{ backgroundColor: "var(--accent)" }}
+
+                {r.webhookEnabled && (
+                  <div
+                    className="flex items-center gap-1.5 rounded-lg px-2 py-1"
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      border: "1px solid var(--border-subtle)"
+                    }}
                   >
-                    <Play className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Delete"
-                    onClick={() => void deleteRoutine(r.id)}
-                    className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                    <code
+                      data-testid="routine-webhook-url"
+                      title={webhookUrl}
+                      className="font-code min-w-0 flex-1 truncate text-[11px]"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {webhookUrl}
+                    </code>
+                    <button
+                      type="button"
+                      aria-label={`Copy webhook URL for ${r.name}`}
+                      title="Copy webhook URL"
+                      onClick={() => void handleCopyWebhookUrl(r, webhookUrl)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition hover:bg-[var(--bg-hover)]"
+                      style={{ color: isCopied ? "var(--accent)" : "var(--text-secondary)" }}
+                    >
+                      {isCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                      <span>{isCopied ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}

@@ -7,6 +7,7 @@ import type {
   FileDiffRecord,
   HarnessEventEnvelope,
   HarnessSettings,
+  RoutineDefinition,
   SessionGroup,
   SessionSummary
 } from "@tracking-harness/protocol";
@@ -1330,6 +1331,125 @@ describe("packages/ui form state sync & feedback", () => {
       "Handle external CI dispatch"
     );
     expect(onRow.getByText("cron: 0 9 * * * · status: success")).toBeTruthy();
+  });
+
+  it("Routines 弹窗支持启停切换、保留原 ID 编辑更新、Webhook URL 复制与报错告警 (#77)", async () => {
+    const prev = useHarnessStore.getState();
+    const origClipboard = navigator.clipboard;
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText }
+    });
+
+    try {
+      const routinesState: RoutineDefinition[] = [
+        {
+          id: "rtn-edit-1",
+          name: "Release Gate",
+          prompt: "Check CI and release tags",
+          scheduleCron: "0 */6 * * *",
+          webhookEnabled: true,
+          enabled: true,
+          workspaceId: "ws-prod",
+          lastStatus: "idle"
+        }
+      ];
+      let currentRoutines: RoutineDefinition[] = [...routinesState];
+      const upsertRoutine = vi.fn(async (next: RoutineDefinition) => {
+        currentRoutines = currentRoutines.map((r) => (r.id === next.id ? next : r));
+        useHarnessStore.setState({ routines: currentRoutines });
+      });
+      const triggerRoutine = vi.fn(async () => {
+        throw new Error("No enabled model configured");
+      });
+      const deleteRoutine = vi.fn(async () => {});
+
+      useHarnessStore.setState({
+        routinesModalOpen: true,
+        activeWorkspaceId: "ws-prod",
+        client: { getBaseUrl: () => "http://127.0.0.1:14400" } as never,
+        routines: currentRoutines,
+        upsertRoutine,
+        triggerRoutine,
+        deleteRoutine
+      });
+
+      render(<RoutinesModal />);
+      const row = within(screen.getByTestId("routine-item-rtn-edit-1"));
+
+      // 1) Webhook URL 展示与一键复制
+      const expectedUrl = "http://127.0.0.1:14400/webhooks/rtn-edit-1?workspaceId=ws-prod";
+      expect(row.getByTestId("routine-webhook-url").textContent).toBe(expectedUrl);
+      fireEvent.click(row.getByRole("button", { name: "Copy webhook URL for Release Gate" }));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(expectedUrl);
+        expect(row.getByText("Copied")).toBeTruthy();
+      });
+
+      // 2) 暂停与恢复切换即时调用 upsertRoutine 并展示 paused 徽章与弱化态
+      fireEvent.click(row.getByRole("button", { name: "Pause routine Release Gate" }));
+      await waitFor(() => {
+        expect(upsertRoutine).toHaveBeenCalledWith(
+          expect.objectContaining({ id: "rtn-edit-1", enabled: false })
+        );
+        expect(row.getByTestId("routine-paused-badge").textContent).toBe("paused");
+        expect(screen.getByTestId("routine-item-rtn-edit-1").style.opacity).toBe("0.72");
+      });
+
+      // 3) 编辑模式：回填字段、修改名称与 Cron 并保留原 id 与 enabled: false 状态
+      fireEvent.click(row.getByRole("button", { name: "Edit routine Release Gate" }));
+      expect(screen.getByText("Edit Routine")).toBeTruthy();
+      expect((screen.getByLabelText("Routine name") as HTMLInputElement).value).toBe("Release Gate");
+      fireEvent.change(screen.getByLabelText("Routine name"), {
+        target: { value: "Release Gate v2" }
+      });
+      fireEvent.change(screen.getByLabelText("Cron expression"), {
+        target: { value: "0 */4 * * *" }
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+      await waitFor(() => {
+        expect(upsertRoutine).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            id: "rtn-edit-1",
+            name: "Release Gate v2",
+            scheduleCron: "0 */4 * * *",
+            enabled: false,
+            webhookEnabled: true
+          })
+        );
+        expect(screen.getByText("Routine updated.")).toBeTruthy();
+      });
+
+      // 4) 编辑模式 Cancel 重置表单；恢复启用并检验操作失败时以 role="alert" 提示
+      const updatedRow = within(screen.getByTestId("routine-item-rtn-edit-1"));
+      fireEvent.click(updatedRow.getByRole("button", { name: "Edit routine Release Gate v2" }));
+      expect(screen.getByText("Edit Routine")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel editing routine" }));
+      expect(screen.getByText("Create Routine")).toBeTruthy();
+
+      fireEvent.click(updatedRow.getByRole("button", { name: "Enable routine Release Gate v2" }));
+      await waitFor(() => {
+        expect(updatedRow.queryByTestId("routine-paused-badge")).toBeNull();
+      });
+
+      expect(updatedRow.getByRole("button", { name: "Delete routine Release Gate v2" })).toBeTruthy();
+      fireEvent.click(updatedRow.getByRole("button", { name: "Run routine Release Gate v2" }));
+      const alertBox = await screen.findByRole("alert");
+      expect(alertBox.textContent).toContain("No enabled model configured");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClipboard });
+      useHarnessStore.setState({
+        routinesModalOpen: prev.routinesModalOpen,
+        activeWorkspaceId: prev.activeWorkspaceId,
+        client: prev.client,
+        routines: prev.routines,
+        upsertRoutine: prev.upsertRoutine,
+        triggerRoutine: prev.triggerRoutine,
+        deleteRoutine: prev.deleteRoutine
+      });
+    }
   });
 
   it("Settings 连接失败时在弹窗内展示错误，即使未加载 settings 也可见网关输入", async () => {
