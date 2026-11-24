@@ -814,7 +814,9 @@ export const RightInspector: React.FC<{
               emptyHint={
                 <>
                   No skills loaded. Place <code className="font-code">SKILL.md</code> folders under{" "}
-                  <code className="font-code">.tracking-harness/skills/</code>.
+                  <code className="font-code">.tracking-harness/skills/</code>,{" "}
+                  <code className="font-code">.agents/skills/</code>, or{" "}
+                  <code className="font-code">~/.agents/skills/</code>.
                 </>
               }
             />

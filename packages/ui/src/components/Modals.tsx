@@ -485,7 +485,9 @@ export const CustomizeModal: React.FC = () => {
           <div className="mb-1.5 font-semibold">Discovered Skills ({skills.length})</div>
           {skills.length === 0 ? (
             <div style={{ color: "var(--text-muted)" }}>
-              Place SKILL.md folders under <code>.tracking-harness/skills/</code>.
+              Place <code>SKILL.md</code> folders under{" "}
+              <code>.tracking-harness/skills/</code>, <code>.agents/skills/</code>, or{" "}
+              <code>~/.agents/skills/</code>.
             </div>
           ) : (
             <div className="space-y-1">

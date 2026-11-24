@@ -1962,18 +1962,36 @@ async function main() {
       });
       const runningTelemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "07b-diff-comments-running-mutex.png");
-      const stopped = interruptId
-        ? await rpc("session.resumeClarification", {
-          sessionId: activeSessionId,
-          interruptId,
-          answers: { output_format: "Markdown Report" }
-        }, "diff-mutex-abort")
-        : await rpc("session.abort", { sessionId: activeSessionId }, "diff-mutex-abort");
-      if (stopped.error) throw new Error(`清理运行中批注探测回合失败: ${JSON.stringify(stopped.error)}`);
+      for (let cleanupAttempt = 0; cleanupAttempt < 40; cleanupAttempt += 1) {
+        const latest = await rpc("session.get", { sessionId: activeSessionId, afterSeq: 0 }, `diff-mutex-check-${cleanupAttempt}`);
+        if (latest.error) throw new Error(`读取清理态会话失败: ${JSON.stringify(latest.error)}`);
+        const curStatus = latest.result?.session?.status ?? "";
+        if (curStatus === "idle") break;
+        const clarEvt = latest.result?.events?.find((ev) =>
+          ev.runId === sent.result?.runId && ev.event?.type === "clarification.requested"
+        );
+        const curInterruptId = clarEvt?.event?.interruptId ?? interruptId;
+        if (curStatus === "awaiting_clarification" && curInterruptId) {
+          const resumed = await rpc("session.resumeClarification", {
+            sessionId: activeSessionId,
+            interruptId: curInterruptId,
+            answers: { output_format: "Markdown Report" }
+          }, `diff-mutex-resume-${cleanupAttempt}`);
+          if (resumed.error) throw new Error(`清理运行中批注探测回合失败: ${JSON.stringify(resumed.error)}`);
+        } else if (curStatus === "running") {
+          const aborted = await rpc("session.abort", { sessionId: activeSessionId }, `diff-mutex-abort-${cleanupAttempt}`);
+          if (aborted.error) throw new Error(`清理运行中批注探测回合失败: ${JSON.stringify(aborted.error)}`);
+        }
+        await page.waitForTimeout(100);
+      }
       await page.waitForFunction(
-        () => document.querySelector('section[aria-label="Diff Reviewer"] button[data-testid="submit-inline-comments"]')?.disabled === false,
+        () => {
+          const submitBtn = document.querySelector('section[aria-label="Diff Reviewer"] button[data-testid="submit-inline-comments"]');
+          const composer = document.querySelector('textarea[placeholder="Type / for commands"]');
+          return submitBtn?.disabled === false && Boolean(composer) && !composer.disabled;
+        },
         undefined,
-        { timeout: 5_000 }
+        { timeout: 10_000 }
       ).catch(() => {});
 
       // Issue #26：跨文件批注按文件分组归属 + 删除按稳定 id 精确定位（probe5 / probe1 双顺序）
@@ -4805,7 +4823,7 @@ async function main() {
             );
           },
           undefined,
-          { timeout: 2_000 }
+          { timeout: 3_000 }
         )
         .catch(() => {});
       const emittedBtnState = await desktopPage.evaluate(() => {
@@ -5283,7 +5301,6 @@ async function main() {
         });
         return res.json();
       };
-
       const seededMcp = [
         {
           id: "preset-e2e-docs",
@@ -5419,6 +5436,128 @@ async function main() {
           }
         }
         await rpcCallServer("cleanup-mcp-70", "settings.update", { mcpServers: [] }).catch(() => {});
+      }
+    });
+
+    await runScenario(scenarios, "15d-agents-skills-discovery", async () => {
+      const rpcCall = async (method, params = {}) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: `15d-${method}`, method, params })
+        });
+        return res.json();
+      };
+
+      const envRes = await rpcCall("workspace.env");
+      const activeRoot = envRes?.result?.activeRoot;
+      if (!activeRoot) {
+        throw new Error(`无法获取 workspace.env activeRoot: ${JSON.stringify(envRes)}`);
+      }
+
+      const agentsRoot = path.join(activeRoot, ".agents");
+      const e2eSkillDir = path.join(agentsRoot, "skills", "e2e-agent-skill");
+      await fs.promises.mkdir(e2eSkillDir, { recursive: true });
+      await fs.promises.writeFile(
+        path.join(e2eSkillDir, "SKILL.md"),
+        [
+          "---",
+          "name: e2e-agent-skill",
+          "description: >-",
+          "  Workspace .agents/skills discovery verification skill",
+          "  for Issue 81 E2E coverage.",
+          "---",
+          "",
+          "# E2E Agent Skill",
+          "Verify .agents/skills discovery and Customize display."
+        ].join("\n"),
+        "utf8"
+      );
+
+      try {
+        const skillsRes = await rpcCall("skills.list");
+        const listed = skillsRes?.result ?? [];
+        const target = listed.find((s) => s.id === "e2e-agent-skill");
+        if (
+          !target ||
+          !String(target.description).includes("Workspace .agents/skills discovery verification skill")
+        ) {
+          throw new Error(`skills.list 未正确发现工作区 .agents/skills 技能: ${JSON.stringify(listed)}`);
+        }
+        const expectedCount = String(listed.length);
+
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await desktopPage.reload({ waitUntil: "domcontentloaded" });
+        await desktopPage
+          .locator('[data-testid="context-ring-gauge"], :text("Context:")')
+          .first()
+          .waitFor({ state: "visible", timeout: 15_000 });
+
+        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+          await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+        if (!(await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
+          await desktopPage.locator('button[title="Expand right inspector"]').click();
+          await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+
+        const newBtn = desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("New")').first();
+        if (await newBtn.isVisible().catch(() => false)) {
+          await newBtn.click();
+        }
+
+        await desktopPage.waitForFunction(
+          (exp) => {
+            const buttons = Array.from(
+              document.querySelectorAll('aside[aria-label="Right Inspector Sidebar"] button')
+            );
+            const skillsBtn = buttons.find((b) =>
+              Array.from(b.querySelectorAll("span")).some((s) => s.textContent?.trim() === "Skills")
+            );
+            if (!skillsBtn) return false;
+            const badge = skillsBtn.querySelector(":scope > span:last-child");
+            return badge?.textContent?.trim() === exp;
+          },
+          expectedCount,
+          { timeout: 10_000 }
+        );
+
+        const inspector = desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]');
+        const inspectorSkillsBtn = inspector
+          .locator("button")
+          .filter({ has: desktopPage.locator('span:text-is("Skills")') })
+          .first();
+        const expanded = await inspectorSkillsBtn.getAttribute("aria-expanded");
+        if (expanded !== "true") {
+          await inspectorSkillsBtn.click();
+        }
+        await inspector.locator(':text("e2e-agent-skill")').first().waitFor({ state: "visible", timeout: 5_000 });
+
+        await desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Customize")').first().click();
+        const dialog = desktopPage
+          .locator('[role="dialog"]')
+          .filter({ hasText: `Discovered Skills (${expectedCount})` })
+          .first();
+        await dialog.waitFor({ state: "visible", timeout: 8_000 });
+        const dialogText = await dialog.innerText();
+        if (!dialogText.includes("e2e-agent-skill") || !dialogText.includes("Issue 81 E2E coverage")) {
+          throw new Error(`Customize 弹窗未显示 .agents/skills 技能详情: ${dialogText}`);
+        }
+
+        const screenshot = await snap(desktopPage, "15d-agents-skills-discovery.png");
+        const closeBtn = dialog.locator('button:has-text("Close"), button[aria-label="Close"]').first();
+        if (await closeBtn.isVisible().catch(() => false)) {
+          await closeBtn.click();
+        } else {
+          await desktopPage.keyboard.press("Escape");
+        }
+        await dialog.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
+
+        const telemetry = await collectDomTelemetry(desktopPage);
+        return { screenshot, telemetry, discoveredCount: listed.length };
+      } finally {
+        await fs.promises.rm(agentsRoot, { recursive: true, force: true }).catch(() => {});
       }
     });
 

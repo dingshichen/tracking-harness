@@ -1,0 +1,278 @@
+/**
+ * Skills discovery, YAML frontmatter parsing, and safe file reading helpers.
+ *
+ * @author ding.shichen
+ */
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { SkillSummary } from "@tracking-harness/protocol";
+
+export interface ParsedSkillFrontmatter {
+  name?: string;
+  description?: string;
+}
+
+export interface ResolveSkillDirsOptions {
+  workspaceRoot: string;
+  homeDir?: string;
+  extraDirs?: string[];
+}
+
+function unquoteYamlScalar(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+/**
+ * 解析 SKILL.md 的 YAML Frontmatter，兼容单行与 `>` / `>-` / `|` / `|-` 多行折叠/字面块标量。
+ *
+ * @author ding.shichen
+ */
+export function parseSkillFrontmatter(content: string): ParsedSkillFrontmatter {
+  const normalized = content.replace(/\r\n/g, "\n");
+  const fmMatch = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+  if (!fmMatch) {
+    const descMatch = normalized.match(/description:\s*(.+)/i);
+    const nameMatch = normalized.match(/^name:\s*(.+)$/im);
+    return {
+      name: nameMatch?.[1] ? unquoteYamlScalar(nameMatch[1]) : undefined,
+      description: descMatch?.[1] ? unquoteYamlScalar(descMatch[1]) : undefined
+    };
+  }
+
+  const frontmatterBody = fmMatch[1] ?? "";
+  const lines = frontmatterBody.split("\n");
+  const result: ParsedSkillFrontmatter = {};
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    const keyMatch = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+    if (!keyMatch) continue;
+
+    const key = (keyMatch[1] ?? "").toLowerCase();
+    const rawValue = (keyMatch[2] ?? "").trim();
+    if (key !== "name" && key !== "description") continue;
+
+    const blockMatch = rawValue.match(/^([>|])([+-]?\d*|\d*[+-]?)$/);
+    if (blockMatch) {
+      const style = blockMatch[1];
+      const blockLines: string[] = [];
+      let baseIndent: number | null = null;
+      let j = i + 1;
+
+      for (; j < lines.length; j++) {
+        const sub = lines[j] ?? "";
+        if (sub.trim() === "") {
+          blockLines.push("");
+          continue;
+        }
+        const indentMatch = sub.match(/^(\s+)/);
+        if (!indentMatch) {
+          break;
+        }
+        const indent = (indentMatch[1] ?? "").length;
+        if (baseIndent === null) {
+          baseIndent = indent;
+        }
+        if (indent < baseIndent) {
+          break;
+        }
+        blockLines.push(sub.slice(baseIndent));
+      }
+
+      i = j - 1;
+
+      while (blockLines.length > 0 && blockLines[blockLines.length - 1] === "") {
+        blockLines.pop();
+      }
+
+      let parsedValue: string;
+      if (style === ">") {
+        const paragraphs: string[] = [];
+        let current: string[] = [];
+        for (const bl of blockLines) {
+          if (bl.trim() === "") {
+            if (current.length > 0) {
+              paragraphs.push(current.join(" "));
+              current = [];
+            }
+          } else {
+            current.push(bl.trim());
+          }
+        }
+        if (current.length > 0) {
+          paragraphs.push(current.join(" "));
+        }
+        parsedValue = paragraphs.join("\n").trim();
+      } else {
+        parsedValue = blockLines.join("\n").trim();
+      }
+
+      if (parsedValue) {
+        result[key] = parsedValue;
+      }
+    } else if (rawValue) {
+      result[key] = unquoteYamlScalar(rawValue);
+    }
+  }
+
+  if (!result.description) {
+    const fallbackDesc = normalized.match(/description:\s*(.+)/i);
+    if (fallbackDesc?.[1]) {
+      result.description = unquoteYamlScalar(fallbackDesc[1]);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * 按优先级生成技能搜索目录列表：工作区目录优先于全局/用户目录，`.tracking-harness/skills` 优先于 `.agents/skills`。
+ *
+ * @author ding.shichen
+ */
+export function resolveSkillDirectories(options: ResolveSkillDirsOptions): string[] {
+  const homeDir = options.homeDir ?? os.homedir();
+  const candidates = [
+    path.join(options.workspaceRoot, ".tracking-harness", "skills"),
+    path.join(options.workspaceRoot, ".agents", "skills"),
+    ...(options.extraDirs ?? []),
+    path.join(homeDir, ".tracking-harness", "skills"),
+    path.join(homeDir, ".agents", "skills")
+  ];
+
+  const seen = new Set<string>();
+  const resolved: string[] = [];
+  for (const dir of candidates) {
+    const abs = path.resolve(dir);
+    if (seen.has(abs)) continue;
+    seen.add(abs);
+    resolved.push(abs);
+  }
+  return resolved;
+}
+
+async function isSkillDirectoryEntry(baseDir: string, entryName: string, isDir: boolean, isSymlink: boolean): Promise<boolean> {
+  if (isDir) return true;
+  if (!isSymlink) return false;
+  const stat = await fs.stat(path.join(baseDir, entryName)).catch(() => null);
+  return stat?.isDirectory() ?? false;
+}
+
+/**
+ * 从按优先级排列的目录中收集可用技能（按技能目录名去重，保留首个命中目录）。
+ *
+ * @author ding.shichen
+ */
+export async function collectSkillsFromDirectories(
+  dirs: string[],
+  defaultDescription = "Local workspace skill"
+): Promise<SkillSummary[]> {
+  const skills: SkillSummary[] = [];
+  const seenIds = new Set<string>();
+
+  for (const baseDir of dirs) {
+    const entries = await fs.readdir(baseDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (seenIds.has(entry.name)) continue;
+      const validDir = await isSkillDirectoryEntry(
+        baseDir,
+        entry.name,
+        entry.isDirectory(),
+        entry.isSymbolicLink()
+      );
+      if (!validDir) continue;
+
+      const skillMd = path.join(baseDir, entry.name, "SKILL.md");
+      const content = await fs.readFile(skillMd, "utf8").catch(() => null);
+      if (!content) continue;
+
+      const meta = parseSkillFrontmatter(content);
+      seenIds.add(entry.name);
+      skills.push({
+        id: entry.name,
+        name: entry.name,
+        description: meta.description || defaultDescription,
+        path: `/skills/${entry.name}/SKILL.md`,
+        enabled: true,
+        tokensEstimate: Math.ceil(content.length / 4)
+      });
+    }
+  }
+
+  return skills;
+}
+
+function isPathInsideRoot(rootPath: string, candidatePath: string): boolean {
+  const rel = path.relative(rootPath, candidatePath);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * 安全读取虚拟路径 `/skills/<skillId>/...` 对应的真实文件内容，防路径穿越，并遵循技能覆盖优先级。
+ *
+ * @author ding.shichen
+ */
+export async function readSkillFileFromDirectories(
+  dirs: string[],
+  relativePath: string
+): Promise<string | null> {
+  if (!relativePath || relativePath.includes("\0") || relativePath.includes("\\")) {
+    return null;
+  }
+
+  const trimmed = relativePath.replace(/^\/+/, "");
+  const withoutPrefix = trimmed.startsWith("skills/") ? trimmed.slice("skills/".length) : trimmed;
+  const segments = withoutPrefix.split("/").filter(Boolean);
+  if (segments.length < 2) {
+    return null;
+  }
+  if (segments.some((seg) => seg === "." || seg === "..")) {
+    return null;
+  }
+
+  const [skillId, ...fileSegments] = segments;
+  if (!skillId) {
+    return null;
+  }
+
+  for (const baseDir of dirs) {
+    const skillRoot = path.join(baseDir, skillId);
+    const hasSkillMd = await fs.stat(path.join(skillRoot, "SKILL.md")).catch(() => null);
+    if (!hasSkillMd?.isFile()) {
+      continue;
+    }
+
+    const realBaseDir = await fs.realpath(baseDir).catch(() => null);
+    const realSkillRoot = await fs.realpath(skillRoot).catch(() => null);
+    if (!realBaseDir || !realSkillRoot) {
+      return null;
+    }
+
+    const targetPath = path.resolve(skillRoot, ...fileSegments);
+    if (!isPathInsideRoot(skillRoot, targetPath)) {
+      return null;
+    }
+
+    const realTarget = await fs.realpath(targetPath).catch(() => null);
+    if (!realTarget || !isPathInsideRoot(realSkillRoot, realTarget)) {
+      return null;
+    }
+
+    const targetStat = await fs.stat(realTarget).catch(() => null);
+    if (!targetStat?.isFile()) {
+      return null;
+    }
+
+    return await fs.readFile(realTarget, "utf8").catch(() => null);
+  }
+
+  return null;
+}

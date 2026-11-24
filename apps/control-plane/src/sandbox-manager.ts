@@ -318,6 +318,7 @@ export class LocalProcessSandboxLifecycleManager implements ISandboxLifecycleMan
     const driver = createLocalDriver({
       workspaceRoot: dir,
       dbPath: useLegacy ? legacyDb : dbPath,
+      homeDir: dir,
       enableBrowser: false
     });
     const server = await createHarnessServer({
