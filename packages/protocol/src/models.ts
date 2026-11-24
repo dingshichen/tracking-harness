@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { validateCronExpression } from "./cron.js";
 
+/**
+ * 大模型供应商标识枚举 Schema。
+ * @author ding.shichen
+ */
 export const LlmProviderIdSchema = z.enum([
   "anthropic",
   "openai",
@@ -8,20 +12,60 @@ export const LlmProviderIdSchema = z.enum([
   "deepseek",
   "mock"
 ]);
+/**
+ * 大模型供应商标识类型。
+ * @author ding.shichen
+ */
 export type LlmProviderId = z.infer<typeof LlmProviderIdSchema>;
 
+/**
+ * 模型推理深度（Reasoning Effort）枚举 Schema。
+ * @author ding.shichen
+ */
 export const ReasoningEffortSchema = z.enum(["low", "medium", "high", "xhigh"]);
+/**
+ * 模型推理深度类型。
+ * @author ding.shichen
+ */
 export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
 
+/**
+ * 会话工具执行权限模式枚举 Schema。
+ * @author ding.shichen
+ */
 export const PermissionModeSchema = z.enum(["ask", "plan", "code", "auto"]);
+/**
+ * 会话工具执行权限模式类型。
+ * @author ding.shichen
+ */
 export type PermissionMode = z.infer<typeof PermissionModeSchema>;
 
+/**
+ * 工作台交互模式枚举 Schema（通用协作 cowork / 代码开发 code）。
+ * @author ding.shichen
+ */
 export const WorkbenchModeSchema = z.enum(["cowork", "code"]);
+/**
+ * 工作台交互模式类型。
+ * @author ding.shichen
+ */
 export type WorkbenchMode = z.infer<typeof WorkbenchModeSchema>;
 
+/**
+ * 界面信息展示密度枚举 Schema。
+ * @author ding.shichen
+ */
 export const ViewDensitySchema = z.enum(["summary", "normal", "verbose"]);
+/**
+ * 界面信息展示密度类型。
+ * @author ding.shichen
+ */
 export type ViewDensity = z.infer<typeof ViewDensitySchema>;
 
+/**
+ * 模型供应商配置数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ProviderConfigSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -35,8 +79,16 @@ export const ProviderConfigSchema = z.object({
   apiKeyMasked: z.string().optional(),
   ownerUserId: z.string().optional()
 });
+/**
+ * 模型供应商配置类型。
+ * @author ding.shichen
+ */
 export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;
 
+/**
+ * 从供应商接口自动发现的可用模型信息 Schema。
+ * @author ding.shichen
+ */
 export const DiscoveredModelSchema = z.object({
   model: z.string(),
   label: z.string(),
@@ -44,8 +96,16 @@ export const DiscoveredModelSchema = z.object({
   maxOutputTokens: z.number().int().positive().optional(),
   ownedBy: z.string().optional()
 });
+/**
+ * 从供应商接口自动发现的模型信息类型。
+ * @author ding.shichen
+ */
 export type DiscoveredModel = z.infer<typeof DiscoveredModelSchema>;
 
+/**
+ * 单个模型配置数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ModelConfigSchema = z.object({
   id: z.string(),
   providerId: z.string().optional(),
@@ -65,8 +125,16 @@ export const ModelConfigSchema = z.object({
   managed: z.boolean().optional(),
   providerName: z.string().optional()
 });
+/**
+ * 单个模型配置类型。
+ * @author ding.shichen
+ */
 export type ModelConfig = z.infer<typeof ModelConfigSchema>;
 
+/**
+ * MCP 服务器连接配置数据结构 Schema。
+ * @author ding.shichen
+ */
 export const McpServerConfigSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -80,8 +148,16 @@ export const McpServerConfigSchema = z.object({
   enabled: z.boolean().default(true),
   toolCount: z.number().int().nonnegative().default(0)
 });
+/**
+ * MCP 服务器连接配置类型。
+ * @author ding.shichen
+ */
 export type McpServerConfig = z.infer<typeof McpServerConfigSchema>;
 
+/**
+ * 插件包配置数据结构 Schema。
+ * @author ding.shichen
+ */
 export const PluginConfigSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -90,8 +166,16 @@ export const PluginConfigSchema = z.object({
   skills: z.array(z.string()).default([]),
   mcpServerIds: z.array(z.string()).default([])
 });
+/**
+ * 插件包配置类型。
+ * @author ding.shichen
+ */
 export type PluginConfig = z.infer<typeof PluginConfigSchema>;
 
+/**
+ * 技能（Skill）摘要信息数据结构 Schema。
+ * @author ding.shichen
+ */
 export const SkillSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -100,16 +184,32 @@ export const SkillSummarySchema = z.object({
   enabled: z.boolean().default(true),
   tokensEstimate: z.number().int().nonnegative().default(0)
 });
+/**
+ * 技能（Skill）摘要信息类型。
+ * @author ding.shichen
+ */
 export type SkillSummary = z.infer<typeof SkillSummarySchema>;
 
+/**
+ * 记忆文件（Memory File）摘要信息数据结构 Schema。
+ * @author ding.shichen
+ */
 export const MemoryFileSummarySchema = z.object({
   path: z.string(),
   title: z.string(),
   tokensEstimate: z.number().int().nonnegative().default(0),
   updatedAt: z.string().optional()
 });
+/**
+ * 记忆文件摘要信息类型。
+ * @author ding.shichen
+ */
 export type MemoryFileSummary = z.infer<typeof MemoryFileSummarySchema>;
 
+/**
+ * 定时/Webhook 自动化任务（Routine）定义数据结构 Schema。
+ * @author ding.shichen
+ */
 export const RoutineDefinitionSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -135,8 +235,16 @@ export const RoutineDefinitionSchema = z.object({
   nextRunAt: z.string().optional(),
   lastStatus: z.enum(["idle", "running", "success", "error"]).default("idle")
 });
+/**
+ * 自动化任务定义类型。
+ * @author ding.shichen
+ */
 export type RoutineDefinition = z.infer<typeof RoutineDefinitionSchema>;
 
+/**
+ * 当前运行环境元数据信息数据结构 Schema。
+ * @author ding.shichen
+ */
 export const EnvironmentInfoSchema = z.object({
   hostLabel: z.string(),
   mode: z.enum(["local", "sandbox"]),
@@ -148,8 +256,16 @@ export const EnvironmentInfoSchema = z.object({
   sandboxId: z.string().optional(),
   vncAvailable: z.boolean().default(false)
 });
+/**
+ * 当前运行环境元数据信息类型。
+ * @author ding.shichen
+ */
 export type EnvironmentInfo = z.infer<typeof EnvironmentInfoSchema>;
 
+/**
+ * 工作区环境预设模板数据结构 Schema。
+ * @author ding.shichen
+ */
 export const EnvironmentPresetSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -158,8 +274,16 @@ export const EnvironmentPresetSchema = z.object({
   permissionMode: PermissionModeSchema.default("auto"),
   createdAt: z.string()
 });
+/**
+ * 工作区环境预设模板类型。
+ * @author ding.shichen
+ */
 export type EnvironmentPreset = z.infer<typeof EnvironmentPresetSchema>;
 
+/**
+ * 网关接入端点配置数据结构 Schema。
+ * @author ding.shichen
+ */
 export const GatewayEndpointSchema = z.object({
   id: z.string(),
   label: z.string(),
@@ -169,8 +293,16 @@ export const GatewayEndpointSchema = z.object({
   managedByOrg: z.boolean().optional(),
   controlCenterUrl: z.string().optional()
 });
+/**
+ * 网关接入端点配置类型。
+ * @author ding.shichen
+ */
 export type GatewayEndpoint = z.infer<typeof GatewayEndpointSchema>;
 
+/**
+ * Harness 全局配置数据结构 Schema。
+ * @author ding.shichen
+ */
 export const HarnessSettingsSchema = z.object({
   activeModelId: z.string().default(""),
   providers: z.array(ProviderConfigSchema).default([]),
@@ -184,6 +316,10 @@ export const HarnessSettingsSchema = z.object({
   activeGatewayId: z.string().default("local-daemon"),
   gateways: z.array(GatewayEndpointSchema).default([])
 });
+/**
+ * Harness 全局配置类型。
+ * @author ding.shichen
+ */
 export type HarnessSettings = z.infer<typeof HarnessSettingsSchema>;
 
 /**
@@ -204,6 +340,10 @@ export const HarnessSettingsPatchSchema = z.object({
   activeGatewayId: z.string().optional(),
   gateways: z.array(GatewayEndpointSchema).optional()
 });
+/**
+ * Harness 全局配置部分更新类型。
+ * @author ding.shichen
+ */
 export type HarnessSettingsPatch = z.infer<typeof HarnessSettingsPatchSchema>;
 
 /**
@@ -273,6 +413,10 @@ export function normalizeHarnessSettings(
   });
 }
 
+/**
+ * 会话消息附件引用数据结构 Schema。
+ * @author ding.shichen
+ */
 export const AttachmentRefSchema = z.object({
   id: z.string(),
   kind: z.enum(["file", "folder", "image", "connector"]),
@@ -281,8 +425,16 @@ export const AttachmentRefSchema = z.object({
   mimeType: z.string().optional(),
   sizeBytes: z.number().int().nonnegative().optional()
 });
+/**
+ * 会话消息附件引用类型。
+ * @author ding.shichen
+ */
 export type AttachmentRef = z.infer<typeof AttachmentRefSchema>;
 
+/**
+ * 工作区磁盘存储空间占用统计数据结构 Schema。
+ * @author ding.shichen
+ */
 export const WorkspaceStorageStatsSchema = z.object({
   workspaceBytes: z.number().int().nonnegative(),
   dataBytes: z.number().int().nonnegative(),
@@ -293,4 +445,8 @@ export const WorkspaceStorageStatsSchema = z.object({
   fileCount: z.number().int().nonnegative(),
   collectedAt: z.string()
 });
+/**
+ * 工作区磁盘存储空间占用统计类型。
+ * @author ding.shichen
+ */
 export type WorkspaceStorageStats = z.infer<typeof WorkspaceStorageStatsSchema>;

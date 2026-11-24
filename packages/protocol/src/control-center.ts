@@ -9,33 +9,109 @@ import {
 } from "./models.js";
 import { SessionSummarySchema } from "./state-machine.js";
 
+/**
+ * 平台级用户角色枚举 Schema（平台管理员 / 普通用户）。
+ * @author ding.shichen
+ */
 export const PlatformRoleSchema = z.enum(["platform_admin", "user"]);
+/**
+ * 平台级用户角色类型。
+ * @author ding.shichen
+ */
 export type PlatformRole = z.infer<typeof PlatformRoleSchema>;
 
+/**
+ * 组织内用户角色枚举 Schema（组织管理员 / 审计员 / 普通成员）。
+ * @author ding.shichen
+ */
 export const OrgRoleSchema = z.enum(["org_admin", "auditor", "member"]);
+/**
+ * 组织内用户角色类型。
+ * @author ding.shichen
+ */
 export type OrgRole = z.infer<typeof OrgRoleSchema>;
 
+/**
+ * 用户账号状态枚举 Schema。
+ * @author ding.shichen
+ */
 export const UserStatusSchema = z.enum(["active", "disabled"]);
+/**
+ * 用户账号状态类型。
+ * @author ding.shichen
+ */
 export type UserStatus = z.infer<typeof UserStatusSchema>;
 
+/**
+ * 供应商作用域枚举 Schema（组织级托管 / 个人级 BYOK）。
+ * @author ding.shichen
+ */
 export const ProviderScopeSchema = z.enum(["org", "personal"]);
+/**
+ * 供应商作用域类型。
+ * @author ding.shichen
+ */
 export type ProviderScope = z.infer<typeof ProviderScopeSchema>;
 
+/**
+ * 模型可见范围枚举 Schema（全员可见 / 指定用户可见 / 仅个人可见）。
+ * @author ding.shichen
+ */
 export const ModelVisibilitySchema = z.enum(["org_all", "selected_users", "personal_only"]);
+/**
+ * 模型可见范围类型。
+ * @author ding.shichen
+ */
 export type ModelVisibility = z.infer<typeof ModelVisibilitySchema>;
 
+/**
+ * 计费来源枚举 Schema（组织托管 / 个人 BYOK）。
+ * @author ding.shichen
+ */
 export const BillingSourceSchema = z.enum(["org", "personal_byok"]);
+/**
+ * 计费来源类型。
+ * @author ding.shichen
+ */
 export type BillingSource = z.infer<typeof BillingSourceSchema>;
 
+/**
+ * 配额限制目标类型枚举 Schema（组织 / 用户 / 工作区 / 模型）。
+ * @author ding.shichen
+ */
 export const QuotaTargetTypeSchema = z.enum(["org", "user", "workspace", "model"]);
+/**
+ * 配额限制目标类型。
+ * @author ding.shichen
+ */
 export type QuotaTargetType = z.infer<typeof QuotaTargetTypeSchema>;
 
+/**
+ * 配额统计周期枚举 Schema（按月 / 按日）。
+ * @author ding.shichen
+ */
 export const QuotaPeriodSchema = z.enum(["monthly", "daily"]);
+/**
+ * 配额统计周期类型。
+ * @author ding.shichen
+ */
 export type QuotaPeriod = z.infer<typeof QuotaPeriodSchema>;
 
+/**
+ * 沙箱容器运行状态枚举 Schema。
+ * @author ding.shichen
+ */
 export const SandboxStatusSchema = z.enum(["stopped", "starting", "running", "error"]);
+/**
+ * 沙箱容器运行状态类型。
+ * @author ding.shichen
+ */
 export type SandboxStatus = z.infer<typeof SandboxStatusSchema>;
 
+/**
+ * 已认证用户信息数据结构 Schema。
+ * @author ding.shichen
+ */
 export const AuthUserSchema = z.object({
   id: z.string(),
   email: z.string().email(),
@@ -45,8 +121,16 @@ export const AuthUserSchema = z.object({
   lastLoginAt: z.string().nullable().optional(),
   createdAt: z.string()
 });
+/**
+ * 已认证用户信息类型。
+ * @author ding.shichen
+ */
 export type AuthUser = z.infer<typeof AuthUserSchema>;
 
+/**
+ * 组织摘要信息与默认策略配置数据结构 Schema。
+ * @author ding.shichen
+ */
 export const OrganizationSummarySchema = z.object({
   id: z.string(),
   slug: z.string(),
@@ -61,45 +145,93 @@ export const OrganizationSummarySchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string()
 });
+/**
+ * 组织摘要信息类型。
+ * @author ding.shichen
+ */
 export type OrganizationSummary = z.infer<typeof OrganizationSummarySchema>;
 
+/**
+ * 用户所属组织成员关系条目数据结构 Schema。
+ * @author ding.shichen
+ */
 export const OrgMembershipItemSchema = z.object({
   orgId: z.string(),
   orgSlug: z.string(),
   orgName: z.string(),
   role: OrgRoleSchema
 });
+/**
+ * 用户所属组织成员关系条目类型。
+ * @author ding.shichen
+ */
 export type OrgMembershipItem = z.infer<typeof OrgMembershipItemSchema>;
 
+/**
+ * 中控认证初始化状态响应数据结构 Schema。
+ * @author ding.shichen
+ */
 export const AuthStatusResponseSchema = z.object({
   initialized: z.boolean(),
   oidcEnabled: z.boolean().default(false),
   registrationAllowed: z.boolean().default(false)
 });
+/**
+ * 中控认证初始化状态响应类型。
+ * @author ding.shichen
+ */
 export type AuthStatusResponse = z.infer<typeof AuthStatusResponseSchema>;
 
+/**
+ * 首次初始化组织与管理员账号请求数据结构 Schema。
+ * @author ding.shichen
+ */
 export const AuthBootstrapRequestSchema = z.object({
   orgName: z.string().trim().min(1).max(80),
   email: z.string().trim().email(),
   displayName: z.string().trim().min(1).max(80),
   password: z.string().min(8).max(128)
 });
+/**
+ * 首次初始化组织与管理员账号请求类型。
+ * @author ding.shichen
+ */
 export type AuthBootstrapRequest = z.infer<typeof AuthBootstrapRequestSchema>;
 
+/**
+ * 用户登录请求数据结构 Schema。
+ * @author ding.shichen
+ */
 export const AuthLoginRequestSchema = z.object({
   email: z.string().trim().email(),
   password: z.string().min(1),
   orgSlug: z.string().optional(),
   deviceLabel: z.string().max(120).optional()
 });
+/**
+ * 用户登录请求类型。
+ * @author ding.shichen
+ */
 export type AuthLoginRequest = z.infer<typeof AuthLoginRequestSchema>;
 
+/**
+ * 刷新访问令牌或切换激活组织请求数据结构 Schema。
+ * @author ding.shichen
+ */
 export const AuthRefreshRequestSchema = z.object({
   refreshToken: z.string().min(1),
   orgId: z.string().optional()
 });
+/**
+ * 刷新访问令牌或切换激活组织请求类型。
+ * @author ding.shichen
+ */
 export type AuthRefreshRequest = z.infer<typeof AuthRefreshRequestSchema>;
 
+/**
+ * 登录/刷新令牌成功响应数据结构 Schema。
+ * @author ding.shichen
+ */
 export const AuthTokensResponseSchema = z.object({
   accessToken: z.string(),
   refreshToken: z.string(),
@@ -109,32 +241,72 @@ export const AuthTokensResponseSchema = z.object({
   orgRole: OrgRoleSchema,
   organizations: z.array(OrgMembershipItemSchema)
 });
+/**
+ * 登录/刷新令牌成功响应类型。
+ * @author ding.shichen
+ */
 export type AuthTokensResponse = z.infer<typeof AuthTokensResponseSchema>;
 
+/**
+ * 当前登录用户上下文信息响应数据结构 Schema。
+ * @author ding.shichen
+ */
 export const AuthMeResponseSchema = z.object({
   user: AuthUserSchema,
   activeOrg: OrganizationSummarySchema,
   orgRole: OrgRoleSchema,
   organizations: z.array(OrgMembershipItemSchema)
 });
+/**
+ * 当前登录用户上下文信息响应类型。
+ * @author ding.shichen
+ */
 export type AuthMeResponse = z.infer<typeof AuthMeResponseSchema>;
 
+/**
+ * 短期 WebSocket/SSE/VNC 一次性票据用途枚举 Schema。
+ * @author ding.shichen
+ */
 export const WsTicketPurposeSchema = z.enum(["ws", "terminal", "sse", "vnc"]);
+/**
+ * 一次性连接票据用途类型。
+ * @author ding.shichen
+ */
 export type WsTicketPurpose = z.infer<typeof WsTicketPurposeSchema>;
 
+/**
+ * 申请一次性连接票据请求数据结构 Schema。
+ * @author ding.shichen
+ */
 export const WsTicketRequestSchema = z.object({
   purpose: WsTicketPurposeSchema,
   workspaceId: z.string().min(1),
   sessionId: z.string().optional()
 });
+/**
+ * 申请一次性连接票据请求类型。
+ * @author ding.shichen
+ */
 export type WsTicketRequest = z.infer<typeof WsTicketRequestSchema>;
 
+/**
+ * 一次性连接票据响应数据结构 Schema。
+ * @author ding.shichen
+ */
 export const WsTicketResponseSchema = z.object({
   ticket: z.string(),
   expiresAt: z.string()
 });
+/**
+ * 一次性连接票据响应类型。
+ * @author ding.shichen
+ */
 export type WsTicketResponse = z.infer<typeof WsTicketResponseSchema>;
 
+/**
+ * 用户登录会话摘要数据结构 Schema。
+ * @author ding.shichen
+ */
 export const AuthSessionSummarySchema = z.object({
   id: z.string(),
   userId: z.string(),
@@ -147,8 +319,16 @@ export const AuthSessionSummarySchema = z.object({
   expiresAt: z.string(),
   revokedAt: z.string().nullable().optional()
 });
+/**
+ * 用户登录会话摘要类型。
+ * @author ding.shichen
+ */
 export type AuthSessionSummary = z.infer<typeof AuthSessionSummarySchema>;
 
+/**
+ * 组织成员摘要信息数据结构 Schema。
+ * @author ding.shichen
+ */
 export const OrgMemberSummarySchema = z.object({
   id: z.string(),
   orgId: z.string(),
@@ -162,8 +342,16 @@ export const OrgMemberSummarySchema = z.object({
   lastLoginAt: z.string().nullable().optional(),
   createdAt: z.string()
 });
+/**
+ * 组织成员摘要信息类型。
+ * @author ding.shichen
+ */
 export type OrgMemberSummary = z.infer<typeof OrgMemberSummarySchema>;
 
+/**
+ * 管理员创建组织用户入参数据结构 Schema。
+ * @author ding.shichen
+ */
 export const CreateOrgUserInputSchema = z.object({
   email: z.string().trim().email(),
   displayName: z.string().trim().min(1).max(80),
@@ -171,16 +359,32 @@ export const CreateOrgUserInputSchema = z.object({
   orgRole: OrgRoleSchema.default("member"),
   platformRole: PlatformRoleSchema.optional()
 });
+/**
+ * 管理员创建组织用户入参类型。
+ * @author ding.shichen
+ */
 export type CreateOrgUserInput = z.infer<typeof CreateOrgUserInputSchema>;
 
+/**
+ * 更新组织成员信息入参数据结构 Schema。
+ * @author ding.shichen
+ */
 export const UpdateOrgMemberInputSchema = z.object({
   displayName: z.string().trim().min(1).max(80).optional(),
   orgRole: OrgRoleSchema.optional(),
   status: UserStatusSchema.optional(),
   resetPassword: z.string().min(8).max(128).optional()
 });
+/**
+ * 更新组织成员信息入参类型。
+ * @author ding.shichen
+ */
 export type UpdateOrgMemberInput = z.infer<typeof UpdateOrgMemberInputSchema>;
 
+/**
+ * 中控托管工作区摘要信息数据结构 Schema。
+ * @author ding.shichen
+ */
 export const WorkspaceSummarySchema = z.object({
   id: z.string(),
   orgId: z.string(),
@@ -197,13 +401,29 @@ export const WorkspaceSummarySchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string()
 });
+/**
+ * 中控托管工作区摘要信息类型。
+ * @author ding.shichen
+ */
 export type WorkspaceSummary = z.infer<typeof WorkspaceSummarySchema>;
 
+/**
+ * 创建工作区入参数据结构 Schema。
+ * @author ding.shichen
+ */
 export const CreateWorkspaceInputSchema = z.object({
   name: z.string().trim().min(1).max(80)
 });
+/**
+ * 创建工作区入参类型。
+ * @author ding.shichen
+ */
 export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
 
+/**
+ * 中控托管模型供应商摘要信息数据结构 Schema（密钥仅返回脱敏掩码）。
+ * @author ding.shichen
+ */
 export const ControlProviderSummarySchema = z.object({
   id: z.string(),
   orgId: z.string(),
@@ -223,8 +443,16 @@ export const ControlProviderSummarySchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string()
 });
+/**
+ * 中控托管模型供应商摘要信息类型。
+ * @author ding.shichen
+ */
 export type ControlProviderSummary = z.infer<typeof ControlProviderSummarySchema>;
 
+/**
+ * 中控新增或更新模型供应商入参数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ControlProviderUpsertInputSchema = z.object({
   name: z.string().trim().min(1).max(80),
   type: LlmProviderIdSchema,
@@ -234,16 +462,32 @@ export const ControlProviderUpsertInputSchema = z.object({
   enabled: z.boolean().default(true),
   remark: z.string().max(500).optional()
 });
+/**
+ * 中控新增或更新模型供应商入参类型。
+ * @author ding.shichen
+ */
 export type ControlProviderUpsertInput = z.infer<typeof ControlProviderUpsertInputSchema>;
 
+/**
+ * 供应商连通性检测结果数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ProviderCheckResultSchema = z.object({
   ok: z.boolean(),
   latencyMs: z.number().int().nonnegative(),
   error: z.string().optional(),
   discoveredCount: z.number().int().nonnegative().optional()
 });
+/**
+ * 供应商连通性检测结果类型。
+ * @author ding.shichen
+ */
 export type ProviderCheckResult = z.infer<typeof ProviderCheckResultSchema>;
 
+/**
+ * 中控托管模型配置摘要数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ControlModelSummarySchema = z.object({
   id: z.string(),
   providerId: z.string(),
@@ -268,8 +512,16 @@ export const ControlModelSummarySchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string()
 });
+/**
+ * 中控托管模型配置摘要类型。
+ * @author ding.shichen
+ */
 export type ControlModelSummary = z.infer<typeof ControlModelSummarySchema>;
 
+/**
+ * 中控新增或更新模型配置入参数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ControlModelUpsertInputSchema = z.object({
   id: z.string().optional(),
   providerId: z.string(),
@@ -287,15 +539,31 @@ export const ControlModelUpsertInputSchema = z.object({
   visibility: ModelVisibilitySchema.optional(),
   grantedUserIds: z.array(z.string()).optional()
 });
+/**
+ * 中控新增或更新模型配置入参类型。
+ * @author ding.shichen
+ */
 export type ControlModelUpsertInput = z.infer<typeof ControlModelUpsertInputSchema>;
 
+/**
+ * 组织级安全与行为策略配置数据结构 Schema。
+ * @author ding.shichen
+ */
 export const OrgPolicyConfigSchema = z.object({
   defaultPermissionMode: PermissionModeSchema,
   allowedPermissionModes: z.array(PermissionModeSchema),
   systemInstructionsPrefix: z.string()
 });
+/**
+ * 组织级安全与行为策略配置类型。
+ * @author ding.shichen
+ */
 export type OrgPolicyConfig = z.infer<typeof OrgPolicyConfigSchema>;
 
+/**
+ * 当前用户实际可用的模型目录条目数据结构 Schema。
+ * @author ding.shichen
+ */
 export const EffectiveModelCatalogItemSchema = z.object({
   id: z.string(),
   providerId: z.string(),
@@ -311,15 +579,31 @@ export const EffectiveModelCatalogItemSchema = z.object({
   temperature: z.number().min(0).max(2),
   fallbackModelIds: z.array(z.string()).default([])
 });
+/**
+ * 当前用户实际可用的模型目录条目类型。
+ * @author ding.shichen
+ */
 export type EffectiveModelCatalogItem = z.infer<typeof EffectiveModelCatalogItemSchema>;
 
+/**
+ * 当前用户生效模型目录与组织策略响应数据结构 Schema。
+ * @author ding.shichen
+ */
 export const EffectiveCatalogResponseSchema = z.object({
   models: z.array(EffectiveModelCatalogItemSchema),
   policy: OrgPolicyConfigSchema,
   defaultModelId: z.string().optional()
 });
+/**
+ * 当前用户生效模型目录与组织策略响应类型。
+ * @author ding.shichen
+ */
 export type EffectiveCatalogResponse = z.infer<typeof EffectiveCatalogResponseSchema>;
 
+/**
+ * LLM 用量配额限制规则数据结构 Schema。
+ * @author ding.shichen
+ */
 export const QuotaRuleSchema = z.object({
   id: z.string(),
   orgId: z.string(),
@@ -332,8 +616,16 @@ export const QuotaRuleSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string()
 });
+/**
+ * LLM 用量配额限制规则类型。
+ * @author ding.shichen
+ */
 export type QuotaRule = z.infer<typeof QuotaRuleSchema>;
 
+/**
+ * 新增或更新配额限制规则入参数据结构 Schema。
+ * @author ding.shichen
+ */
 export const QuotaRuleUpsertInputSchema = z.object({
   id: z.string().optional(),
   targetType: QuotaTargetTypeSchema,
@@ -343,8 +635,16 @@ export const QuotaRuleUpsertInputSchema = z.object({
   maxTotalTokens: z.number().int().nonnegative().nullable().optional(),
   enabled: z.boolean().default(true)
 });
+/**
+ * 新增或更新配额限制规则入参类型。
+ * @author ding.shichen
+ */
 export type QuotaRuleUpsertInput = z.infer<typeof QuotaRuleUpsertInputSchema>;
 
+/**
+ * 单次 LLM 调用用量明细日志数据结构 Schema。
+ * @author ding.shichen
+ */
 export const UsageLogRecordSchema = z.object({
   id: z.string(),
   requestId: z.string(),
@@ -371,8 +671,16 @@ export const UsageLogRecordSchema = z.object({
   errorCode: z.string().nullable().optional(),
   createdAt: z.string()
 });
+/**
+ * 单次 LLM 调用用量明细日志类型。
+ * @author ding.shichen
+ */
 export type UsageLogRecord = z.infer<typeof UsageLogRecordSchema>;
 
+/**
+ * LLM 用量汇总统计指标数据结构 Schema。
+ * @author ding.shichen
+ */
 export const UsageTotalsSchema = z.object({
   requests: z.number().int().nonnegative(),
   inputTokens: z.number().int().nonnegative(),
@@ -384,8 +692,16 @@ export const UsageTotalsSchema = z.object({
   orgTokens: z.number().int().nonnegative(),
   personalByokTokens: z.number().int().nonnegative()
 });
+/**
+ * LLM 用量汇总统计指标类型。
+ * @author ding.shichen
+ */
 export type UsageTotals = z.infer<typeof UsageTotalsSchema>;
 
+/**
+ * 按维度聚合的用量分组统计条目数据结构 Schema。
+ * @author ding.shichen
+ */
 export const UsageBreakdownItemSchema = z.object({
   key: z.string(),
   label: z.string(),
@@ -393,8 +709,16 @@ export const UsageBreakdownItemSchema = z.object({
   totalTokens: z.number().int().nonnegative(),
   costUsd: z.number().nonnegative()
 });
+/**
+ * 按维度聚合的用量分组统计条目类型。
+ * @author ding.shichen
+ */
 export type UsageBreakdownItem = z.infer<typeof UsageBreakdownItemSchema>;
 
+/**
+ * 管理台用量看板聚合统计数据结构 Schema。
+ * @author ding.shichen
+ */
 export const UsageDashboardStatsSchema = z.object({
   range: z.enum(["today", "7d", "30d", "custom"]),
   from: z.string(),
@@ -405,8 +729,16 @@ export const UsageDashboardStatsSchema = z.object({
   byWorkspace: z.array(UsageBreakdownItemSchema),
   byDay: z.array(UsageBreakdownItemSchema)
 });
+/**
+ * 管理台用量看板聚合统计类型。
+ * @author ding.shichen
+ */
 export type UsageDashboardStats = z.infer<typeof UsageDashboardStatsSchema>;
 
+/**
+ * 审计日志记录数据结构 Schema。
+ * @author ding.shichen
+ */
 export const AuditLogRecordSchema = z.object({
   id: z.string(),
   orgId: z.string().nullable().optional(),
@@ -420,8 +752,16 @@ export const AuditLogRecordSchema = z.object({
   detailJson: z.record(z.string(), z.unknown()).default({}),
   createdAt: z.string()
 });
+/**
+ * 审计日志记录类型。
+ * @author ding.shichen
+ */
 export type AuditLogRecord = z.infer<typeof AuditLogRecordSchema>;
 
+/**
+ * 工作区运行时详情数据结构 Schema（含健康检查、会话列表、自动化任务与存储统计）。
+ * @author ding.shichen
+ */
 export const WorkspaceRuntimeDetailSchema = z.object({
   workspace: WorkspaceSummarySchema,
   health: z
@@ -435,8 +775,16 @@ export const WorkspaceRuntimeDetailSchema = z.object({
   routines: z.array(RoutineDefinitionSchema),
   storageStats: WorkspaceStorageStatsSchema.optional()
 });
+/**
+ * 工作区运行时详情类型。
+ * @author ding.shichen
+ */
 export type WorkspaceRuntimeDetail = z.infer<typeof WorkspaceRuntimeDetailSchema>;
 
+/**
+ * 模型健康度统计条目数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ModelHealthItemSchema = z.object({
   modelId: z.string(),
   label: z.string(),
@@ -446,8 +794,16 @@ export const ModelHealthItemSchema = z.object({
   successRate: z.number().min(0).max(1),
   avgLatencyMs: z.number().nonnegative()
 });
+/**
+ * 模型健康度统计条目类型。
+ * @author ding.shichen
+ */
 export type ModelHealthItem = z.infer<typeof ModelHealthItemSchema>;
 
+/**
+ * 配额使用率告警条目数据结构 Schema。
+ * @author ding.shichen
+ */
 export const QuotaWarningItemSchema = z.object({
   quotaId: z.string(),
   targetType: QuotaTargetTypeSchema,
@@ -460,8 +816,16 @@ export const QuotaWarningItemSchema = z.object({
   maxTotalTokens: z.number().int().nullable().optional(),
   utilizationRatio: z.number().nonnegative()
 });
+/**
+ * 配额使用率告警条目类型。
+ * @author ding.shichen
+ */
 export type QuotaWarningItem = z.infer<typeof QuotaWarningItemSchema>;
 
+/**
+ * 管理控制台总览统计数据结构 Schema。
+ * @author ding.shichen
+ */
 export const AdminOverviewStatsSchema = z.object({
   activeUsers: z.number().int().nonnegative(),
   totalUsers: z.number().int().nonnegative(),
@@ -474,13 +838,29 @@ export const AdminOverviewStatsSchema = z.object({
   modelHealth: z.array(ModelHealthItemSchema),
   quotaWarnings: z.array(QuotaWarningItemSchema)
 });
+/**
+ * 管理控制台总览统计类型。
+ * @author ding.shichen
+ */
 export type AdminOverviewStats = z.infer<typeof AdminOverviewStatsSchema>;
 
+/**
+ * 拉取供应商可用模型列表响应数据结构 Schema。
+ * @author ding.shichen
+ */
 export const FetchProviderModelsResultSchema = z.object({
   models: z.array(DiscoveredModelSchema)
 });
+/**
+ * 拉取供应商可用模型列表响应类型。
+ * @author ding.shichen
+ */
 export type FetchProviderModelsResult = z.infer<typeof FetchProviderModelsResultSchema>;
 
+/**
+ * 中控下发给运行时的托管上下文数据结构 Schema（含 LLM 代理地址、临时令牌与生效目录）。
+ * @author ding.shichen
+ */
 export const ManagedRuntimeContextSchema = z.object({
   managed: z.boolean().default(true),
   allowLocalCustomProviders: z.boolean().default(false),
@@ -491,4 +871,8 @@ export const ManagedRuntimeContextSchema = z.object({
   defaultModelId: z.string().optional(),
   policy: OrgPolicyConfigSchema.optional()
 });
+/**
+ * 中控下发给运行时的托管上下文类型。
+ * @author ding.shichen
+ */
 export type ManagedRuntimeContext = z.infer<typeof ManagedRuntimeContextSchema>;

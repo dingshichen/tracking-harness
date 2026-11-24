@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+/**
+ * 会话状态枚举 Schema，定义会话在生命周期内可能处于的所有状态。
+ * @author ding.shichen
+ */
 export const SessionStatusSchema = z.enum([
   "idle",
   "running",
@@ -9,8 +13,16 @@ export const SessionStatusSchema = z.enum([
   "paused",
   "error"
 ]);
+/**
+ * 会话运行状态类型。
+ * @author ding.shichen
+ */
 export type SessionStatus = z.infer<typeof SessionStatusSchema>;
 
+/**
+ * 会话状态机的合法状态迁移映射表，键为当前状态，值为允许迁移的目标状态列表。
+ * @author ding.shichen
+ */
 export const ALLOWED_SESSION_TRANSITIONS: Record<SessionStatus, readonly SessionStatus[]> = {
   idle: ["running", "error"],
   running: [
@@ -28,17 +40,29 @@ export const ALLOWED_SESSION_TRANSITIONS: Record<SessionStatus, readonly Session
   error: ["running", "idle"]
 };
 
+/**
+ * 判断会话状态是否允许从 `from` 迁移到 `to`（同状态迁移视为合法）。
+ * @author ding.shichen
+ */
 export function canTransitionSessionStatus(from: SessionStatus, to: SessionStatus): boolean {
   if (from === to) return true;
   return ALLOWED_SESSION_TRANSITIONS[from].includes(to);
 }
 
+/**
+ * 断言会话状态迁移合法，若不合法则抛出异常。
+ * @author ding.shichen
+ */
 export function assertValidSessionTransition(from: SessionStatus, to: SessionStatus): void {
   if (!canTransitionSessionStatus(from, to)) {
     throw new Error(`Invalid session status transition: ${from} -> ${to}`);
   }
 }
 
+/**
+ * 会话自定义分组数据结构 Schema。
+ * @author ding.shichen
+ */
 export const SessionGroupSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -46,8 +70,16 @@ export const SessionGroupSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string()
 });
+/**
+ * 会话自定义分组信息类型。
+ * @author ding.shichen
+ */
 export type SessionGroup = z.infer<typeof SessionGroupSchema>;
 
+/**
+ * 会话摘要信息数据结构 Schema。
+ * @author ding.shichen
+ */
 export const SessionSummarySchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -64,4 +96,8 @@ export const SessionSummarySchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string()
 });
+/**
+ * 会话摘要信息类型。
+ * @author ding.shichen
+ */
 export type SessionSummary = z.infer<typeof SessionSummarySchema>;

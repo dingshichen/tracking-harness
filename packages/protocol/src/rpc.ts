@@ -24,37 +24,73 @@ import {
 } from "./events.js";
 import { SessionGroupSchema, SessionSummarySchema } from "./state-machine.js";
 
+/**
+ * JSON-RPC 2.0 请求报文数据结构 Schema。
+ * @author ding.shichen
+ */
 export const JsonRpcRequestSchema = z.object({
   jsonrpc: z.literal("2.0"),
   id: z.union([z.string(), z.number()]),
   method: z.string(),
   params: z.unknown().optional()
 });
+/**
+ * JSON-RPC 2.0 请求报文类型。
+ * @author ding.shichen
+ */
 export type JsonRpcRequest = z.infer<typeof JsonRpcRequestSchema>;
 
+/**
+ * JSON-RPC 2.0 错误对象数据结构 Schema。
+ * @author ding.shichen
+ */
 export const JsonRpcErrorSchema = z.object({
   code: z.number().int(),
   message: z.string(),
   data: z.unknown().optional()
 });
+/**
+ * JSON-RPC 2.0 错误对象类型。
+ * @author ding.shichen
+ */
 export type JsonRpcError = z.infer<typeof JsonRpcErrorSchema>;
 
+/**
+ * JSON-RPC 2.0 响应报文数据结构 Schema。
+ * @author ding.shichen
+ */
 export const JsonRpcResponseSchema = z.object({
   jsonrpc: z.literal("2.0"),
   id: z.union([z.string(), z.number(), z.null()]),
   result: z.unknown().optional(),
   error: JsonRpcErrorSchema.optional()
 });
+/**
+ * JSON-RPC 2.0 响应报文类型。
+ * @author ding.shichen
+ */
 export type JsonRpcResponse = z.infer<typeof JsonRpcResponseSchema>;
 
+/**
+ * 代码差异（Diff）行内评审批注数据结构 Schema。
+ * @author ding.shichen
+ */
 export const InlineDiffCommentSchema = z.object({
   filePath: z.string(),
   line: z.number().int().positive(),
   side: z.enum(["before", "after"]).default("after"),
   comment: z.string()
 });
+/**
+ * 代码差异行内评审批注类型。
+ * @author ding.shichen
+ */
 export type InlineDiffComment = z.infer<typeof InlineDiffCommentSchema>;
 
+/**
+ * 工作区文件目录树节点类型（支持递归子节点）。
+ * @author ding.shichen
+ */
 export type WorkspaceTreeNode = {
   name: string;
   path: string;
@@ -63,6 +99,10 @@ export type WorkspaceTreeNode = {
   children?: WorkspaceTreeNode[];
 };
 
+/**
+ * 工作区文件目录树节点递归校验 Schema。
+ * @author ding.shichen
+ */
 export const WorkspaceTreeNodeSchema: z.ZodType<WorkspaceTreeNode> = z.lazy(() =>
   z.object({
     name: z.string(),
@@ -73,6 +113,10 @@ export const WorkspaceTreeNodeSchema: z.ZodType<WorkspaceTreeNode> = z.lazy(() =
   })
 );
 
+/**
+ * 会话完整详情响应数据结构 Schema（包含摘要、事件流、待办、Diff、产物等）。
+ * @author ding.shichen
+ */
 export const SessionDetailSchema = z.object({
   session: SessionSummarySchema,
   events: z.array(HarnessEventEnvelopeSchema),
@@ -82,8 +126,16 @@ export const SessionDetailSchema = z.object({
   context: ContextSnapshotSchema.optional(),
   environment: EnvironmentInfoSchema.optional()
 });
+/**
+ * 会话完整详情响应类型。
+ * @author ding.shichen
+ */
 export type SessionDetail = z.infer<typeof SessionDetailSchema>;
 
+/**
+ * Harness JSON-RPC 方法契约注册表，定义各方法的入参（params）与出参（result）校验 Schema。
+ * @author ding.shichen
+ */
 export const RpcMethodSchemas = {
   "session.create": {
     params: z.object({
@@ -339,6 +391,18 @@ export const RpcMethodSchemas = {
   }
 } as const;
 
+/**
+ * 所有已注册的 JSON-RPC 方法名联合类型。
+ * @author ding.shichen
+ */
 export type RpcMethodName = keyof typeof RpcMethodSchemas;
+/**
+ * 根据 JSON-RPC 方法名推导的入参类型。
+ * @author ding.shichen
+ */
 export type RpcParams<M extends RpcMethodName> = z.infer<(typeof RpcMethodSchemas)[M]["params"]>;
+/**
+ * 根据 JSON-RPC 方法名推导的返回值类型。
+ * @author ding.shichen
+ */
 export type RpcResult<M extends RpcMethodName> = z.infer<(typeof RpcMethodSchemas)[M]["result"]>;

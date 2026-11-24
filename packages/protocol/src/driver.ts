@@ -11,126 +11,255 @@ import type { HarnessEventEnvelope } from "./events.js";
 import type { WorkspaceTreeNode } from "./rpc.js";
 import type { SessionGroup, SessionStatus, SessionSummary } from "./state-machine.js";
 
+/**
+ * 文件或目录条目基础信息。
+ * @author ding.shichen
+ */
 export interface FileEntryInfo {
+  /** 文件或目录路径 */
   path: string;
+  /** 文件或目录名称 */
   name: string;
+  /** 是否为目录 */
   isDir: boolean;
+  /** 文件大小（字节） */
   size: number;
+  /** 最后修改时间（ISO 字符串） */
   modifiedAt?: string;
 }
 
+/**
+ * 文本正则搜索（grep）单条匹配结果。
+ * @author ding.shichen
+ */
 export interface GrepMatch {
+  /** 命中的文件路径 */
   path: string;
+  /** 命中的行号（从 1 开始） */
   line: number;
+  /** 命中行的文本内容 */
   text: string;
 }
 
+/**
+ * 文件写入操作结果。
+ * @author ding.shichen
+ */
 export interface WriteFileResult {
+  /** 写入失败时的错误信息 */
   error?: string;
+  /** 成功写入的目标文件路径 */
   path?: string;
 }
 
+/**
+ * 文件局部编辑操作结果。
+ * @author ding.shichen
+ */
 export interface EditFileResult {
+  /** 编辑失败时的错误信息 */
   error?: string;
+  /** 成功编辑的目标文件路径 */
   path?: string;
+  /** 实际替换匹配的次数 */
   occurrences?: number;
 }
 
+/**
+ * Shell 命令执行选项。
+ * @author ding.shichen
+ */
 export interface ShellExecuteOptions {
+  /** 命令执行的工作目录 */
   cwd?: string;
+  /** 执行超时时间（毫秒） */
   timeoutMs?: number;
+  /** 追加或覆盖的环境变量 */
   env?: Record<string, string>;
+  /** 用于取消命令执行的中止信号 */
   signal?: AbortSignal;
+  /** 实时输出流回调 */
   onOutput?: (stream: "stdout" | "stderr", chunk: string) => void;
 }
 
+/**
+ * Shell 命令执行结果。
+ * @author ding.shichen
+ */
 export interface ShellExecuteResult {
+  /** 合并后的命令输出文本 */
   output: string;
+  /** 进程退出码（被信号终止或超时时可能为 null） */
   exitCode: number | null;
+  /** 输出是否因超出上限而被截断 */
   truncated: boolean;
 }
 
+/**
+ * 交互式伪终端（PTY）会话句柄。
+ * @author ding.shichen
+ */
 export interface PtyHandle {
+  /** PTY 会话唯一标识 */
   id: string;
+  /** 向伪终端写入输入数据 */
   write: (data: string) => void;
+  /** 调整伪终端窗口行列尺寸 */
   resize: (cols: number, rows: number) => void;
+  /** 强制终止伪终端进程 */
   kill: () => void;
+  /** 订阅伪终端输出数据，返回取消订阅函数 */
   onData: (cb: (data: string) => void) => () => void;
+  /** 订阅伪终端退出事件，返回取消订阅函数 */
   onExit: (cb: (code: number) => void) => () => void;
 }
 
+/**
+ * 文件系统驱动接口，抽象本地或沙箱中的文件读写、搜索与目录树能力。
+ * @author ding.shichen
+ */
 export interface IFileSystemDriver {
+  /** 驱动实例标识 */
   readonly id: string;
+  /** 获取当前工作区根路径 */
   getRootPath(): string;
+  /** 切换当前工作区根路径 */
   setRootPath(rootPath: string): Promise<void>;
+  /** 列出指定目录下的文件与子目录条目 */
   lsInfo(dirPath: string): Promise<FileEntryInfo[]>;
+  /** 读取文件内容，支持按行偏移与行数限制 */
   read(filePath: string, offset?: number, limit?: number): Promise<string>;
+  /** 读取文件原始行数组及创建/修改时间戳 */
   readRaw(filePath: string): Promise<{ content: string[]; createdAt: string; modifiedAt: string }>;
+  /** 写入完整文件内容（覆盖或新建） */
   write(filePath: string, content: string): Promise<WriteFileResult>;
+  /** 对文件内容执行字符串替换编辑 */
   edit(
     filePath: string,
     oldString: string,
     newString: string,
     replaceAll?: boolean
   ): Promise<EditFileResult>;
+  /** 按 glob 模式匹配文件或目录条目 */
   globInfo(pattern: string, dirPath?: string): Promise<FileEntryInfo[]>;
+  /** 按正则表达式搜索文件内容 */
   grepRaw(
     pattern: string,
     dirPath?: string | null,
     glob?: string | null
   ): Promise<GrepMatch[] | string>;
+  /** 判断指定路径是否存在 */
   exists(filePath: string): Promise<boolean>;
+  /** 获取工作区目录树结构 */
   tree(dirPath?: string, maxDepth?: number): Promise<WorkspaceTreeNode[]>;
 }
 
+/**
+ * Shell 执行驱动接口，提供非交互命令执行与可选的 PTY 终端能力。
+ * @author ding.shichen
+ */
 export interface IShellDriver {
+  /** 驱动实例标识 */
   readonly id: string;
+  /** 执行单次 Shell 命令 */
   execute(command: string, options?: ShellExecuteOptions): Promise<ShellExecuteResult>;
+  /** 启动交互式伪终端会话（可选能力） */
   spawnPty?(options?: { cwd?: string; cols?: number; rows?: number }): Promise<PtyHandle>;
 }
 
+/**
+ * 浏览器自动化阻塞检测信息（如验证码、登录页、二次验证）。
+ * @author ding.shichen
+ */
 export interface BrowserBlockerInfo {
+  /** 是否检测到人工接管阻塞 */
   blocked: boolean;
+  /** 阻塞原因分类 */
   reason?: "captcha" | "login" | "mfa";
+  /** 当前页面 URL */
   url: string;
+  /** 附加提示说明 */
   message?: string;
 }
 
+/**
+ * 浏览器单步操作返回结果。
+ * @author ding.shichen
+ */
 export interface BrowserActionResult {
+  /** 操作后当前页面 URL */
   url: string;
+  /** 当前页面标题 */
   title?: string;
+  /** 页面文本内容摘要 */
   textSummary?: string;
+  /** 页面截图 Base64 编码 */
   screenshotBase64?: string;
+  /** 阻塞检测结果（若触发接管条件） */
   blocker?: BrowserBlockerInfo;
 }
 
+/**
+ * 浏览器驱动接口，封装导航、点击、输入、截图与人工接管检测能力。
+ * @author ding.shichen
+ */
 export interface IBrowserDriver {
+  /** 是否具备图形界面（如 VNC）接管能力 */
   readonly isGuiCapable: boolean;
+  /** 获取可用于人工接管的 VNC 端点地址 */
   getVncEndpoint(): string | undefined;
+  /** 导航至指定 URL */
   navigate(url: string): Promise<BrowserActionResult>;
+  /** 点击指定选择器匹配的元素 */
   click(selector: string): Promise<BrowserActionResult>;
+  /** 向指定选择器匹配的输入框输入文本 */
   type(selector: string, text: string): Promise<BrowserActionResult>;
+  /** 截取当前页面截图 */
   screenshot(): Promise<{ base64: string; url: string }>;
+  /** 获取当前页面快照（URL、标题、文本内容及阻塞状态） */
   snapshot(): Promise<{ url: string; title: string; content: string; blocker: BrowserBlockerInfo }>;
+  /** 检测当前页面是否存在验证码、登录或 MFA 阻塞 */
   detectBlocker(): Promise<BrowserBlockerInfo>;
+  /** 关闭浏览器驱动并释放资源 */
   close(): Promise<void>;
 }
 
+/**
+ * 键值存储单条记录结构。
+ * @author ding.shichen
+ */
 export interface StoreEntryRecord {
+  /** 命名空间路径段数组 */
   namespace: string[];
+  /** 记录键名 */
   key: string;
+  /** 存储的 JSON 对象值 */
   value: Record<string, unknown>;
+  /** 创建时间（ISO 字符串） */
   createdAt: string;
+  /** 更新时间（ISO 字符串） */
   updatedAt: string;
 }
 
+/**
+ * 命名空间键值存储接口，供 LangGraph Store 适配与持久化使用。
+ * @author ding.shichen
+ */
 export interface IKeyValueStore {
+  /** 读取指定命名空间与键名的记录 */
   get(namespace: string[], key: string): Promise<StoreEntryRecord | null>;
+  /** 写入或更新指定命名空间与键名的记录 */
   put(namespace: string[], key: string, value: Record<string, unknown>): Promise<void>;
+  /** 删除指定命名空间与键名的记录 */
   delete(namespace: string[], key: string): Promise<void>;
+  /** 按命名空间前缀分页列举记录 */
   list(namespacePrefix: string[], limit?: number, offset?: number): Promise<StoreEntryRecord[]>;
 }
 
+/**
+ * 会话更新补丁类型，支持部分字段更新以及将 `groupId` 显式置为 `null` 以移出分组。
+ * @author ding.shichen
+ */
 export type SessionUpdatePatch = Partial<
   Pick<
     SessionSummary,
@@ -150,12 +279,22 @@ export type SessionUpdatePatch = Partial<
   groupId?: string | null;
 };
 
+/**
+ * 会话元数据持久化仓储接口。
+ * @author ding.shichen
+ */
 export interface ISessionRepository {
+  /** 创建新会话记录 */
   create(session: SessionSummary): Promise<SessionSummary>;
+  /** 根据会话 ID 查询会话摘要 */
   get(sessionId: string): Promise<SessionSummary | null>;
+  /** 列出全部会话摘要 */
   list(): Promise<SessionSummary[]>;
+  /** 按补丁字段更新会话元数据 */
   update(sessionId: string, patch: SessionUpdatePatch): Promise<SessionSummary>;
+  /** 根据会话 ID 删除会话 */
   delete(sessionId: string): Promise<boolean>;
+  /** 更新会话运行状态 */
   setStatus(sessionId: string, status: SessionStatus): Promise<SessionSummary>;
 }
 
@@ -164,67 +303,125 @@ export interface ISessionRepository {
  * @author ding.shichen
  */
 export interface ISessionGroupRepository {
+  /** 列出全部会话分组 */
   list(): Promise<SessionGroup[]>;
+  /** 根据分组 ID 查询分组详情 */
   get(groupId: string): Promise<SessionGroup | null>;
+  /** 创建新会话分组 */
   create(group: SessionGroup): Promise<SessionGroup>;
+  /** 重命名指定会话分组 */
   rename(groupId: string, name: string): Promise<SessionGroup>;
+  /** 删除指定会话分组 */
   delete(groupId: string): Promise<boolean>;
 }
 
+/**
+ * 会话事件日志存储接口，支持追加、按序号回放与实时订阅。
+ * @author ding.shichen
+ */
 export interface IEventLogStore {
+  /** 向指定会话追加一条事件并返回封装后的事件信封 */
   append(
     sessionId: string,
     runId: string,
     event: HarnessEventEnvelope["event"]
   ): Promise<HarnessEventEnvelope>;
+  /** 读取指定序号之后的会话历史事件 */
   readAfter(sessionId: string, afterSeq?: number): Promise<HarnessEventEnvelope[]>;
+  /** 订阅指定会话的实时事件推送，返回取消订阅函数 */
   subscribe(
     sessionId: string,
     listener: (envelope: HarnessEventEnvelope) => void
   ): () => void;
 }
 
+/**
+ * 定时/Webhook 自动化任务（Routine）持久化仓储接口。
+ * @author ding.shichen
+ */
 export interface IRoutineRepository {
+  /** 列出全部自动化任务定义 */
   list(): Promise<RoutineDefinition[]>;
+  /** 根据任务 ID 查询自动化任务 */
   get(id: string): Promise<RoutineDefinition | null>;
+  /** 新增或更新自动化任务定义 */
   upsert(routine: RoutineDefinition): Promise<RoutineDefinition>;
+  /** 删除指定自动化任务 */
   delete(id: string): Promise<boolean>;
 }
 
+/**
+ * 系统设置与环境预设持久化仓储接口。
+ * @author ding.shichen
+ */
 export interface ISettingsRepository {
+  /** 读取已持久化的全局设置 */
   get(): Promise<HarnessSettings | null>;
+  /** 保存全局设置 */
   save(settings: HarnessSettings): Promise<HarnessSettings>;
+  /** 列出全部环境预设模板 */
   listPresets(): Promise<EnvironmentPreset[]>;
+  /** 保存环境预设模板 */
   savePreset(preset: EnvironmentPreset): Promise<EnvironmentPreset>;
 }
 
+/**
+ * 持久化驱动聚合接口，统一暴露检查点、键值存储与各类业务仓储。
+ * @author ding.shichen
+ */
 export interface IPersistenceDriver {
   /** 由 driver-local 与 driver-sandbox（均为 SqliteSaver）提供的 LangGraph BaseCheckpointSaver 实例 */
   readonly checkpointer: unknown;
   /** 可选的 LangGraph BaseStore 实例；若未提供，harness-core 会适配 `kvStore` */
   readonly langgraphStore?: unknown;
+  /** 命名空间键值存储实例 */
   readonly kvStore: IKeyValueStore;
+  /** 会话元数据仓储 */
   readonly sessions: ISessionRepository;
+  /** 会话分组仓储 */
   readonly sessionGroups: ISessionGroupRepository;
+  /** 会话事件日志存储 */
   readonly events: IEventLogStore;
+  /** 自动化任务仓储 */
   readonly routines: IRoutineRepository;
+  /** 全局设置与预设仓储 */
   readonly settings: ISettingsRepository;
+  /** 关闭持久化连接并释放资源 */
   close(): Promise<void>;
 }
 
+/**
+ * 运行环境元数据驱动接口，提供工作区信息、技能与记忆文件发现及存储统计。
+ * @author ding.shichen
+ */
 export interface IEnvMetadataDriver {
+  /** 获取指定工作区根路径的运行环境元数据 */
   getEnvironmentInfo(activeRoot: string): Promise<EnvironmentInfo>;
+  /** 扫描并列出工作区内的可用技能（Skill） */
   listSkills(workspaceRoot: string): Promise<SkillSummary[]>;
+  /** 扫描并列出工作区内的记忆文件 */
   listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]>;
+  /** 获取工作区磁盘存储占用统计（可选能力） */
   getStorageStats?(workspaceRoot: string): Promise<WorkspaceStorageStats>;
 }
 
+/**
+ * Harness 宿主驱动顶层接口，聚合文件系统、Shell、浏览器、持久化与环境元数据驱动。
+ * @author ding.shichen
+ */
 export interface IHarnessDriver {
+  /** 驱动运行模式（本地模式 / 沙箱模式） */
   readonly mode: "local" | "sandbox";
+  /** 文件系统驱动 */
   readonly fs: IFileSystemDriver;
+  /** Shell 执行驱动 */
   readonly shell: IShellDriver;
+  /** 浏览器驱动（部分运行模式可能未启用） */
   readonly browser?: IBrowserDriver;
+  /** 持久化驱动 */
   readonly persistence: IPersistenceDriver;
+  /** 运行环境元数据驱动 */
   readonly env: IEnvMetadataDriver;
+  /** 关闭全部底层驱动并释放资源 */
   close(): Promise<void>;
 }

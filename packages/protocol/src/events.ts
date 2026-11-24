@@ -2,22 +2,42 @@ import { z } from "zod";
 import { AttachmentRefSchema } from "./models.js";
 import { SessionStatusSchema } from "./state-machine.js";
 
+/**
+ * 待办任务项数据结构 Schema。
+ * @author ding.shichen
+ */
 export const TodoItemSchema = z.object({
   id: z.string(),
   content: z.string(),
   status: z.enum(["pending", "in_progress", "completed", "cancelled"]),
   activeForm: z.string().optional()
 });
+/**
+ * 待办任务项类型。
+ * @author ding.shichen
+ */
 export type TodoItem = z.infer<typeof TodoItemSchema>;
 
+/**
+ * 澄清问题选项数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ClarifyingOptionSchema = z.object({
   id: z.string(),
   label: z.string(),
   description: z.string().optional(),
   recommended: z.boolean().optional()
 });
+/**
+ * 澄清问题选项类型。
+ * @author ding.shichen
+ */
 export type ClarifyingOption = z.infer<typeof ClarifyingOptionSchema>;
 
+/**
+ * 澄清问题数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ClarifyingQuestionSchema = z.object({
   id: z.string(),
   question: z.string(),
@@ -25,8 +45,16 @@ export const ClarifyingQuestionSchema = z.object({
   allowFreeText: z.boolean().default(true),
   options: z.array(ClarifyingOptionSchema).min(1)
 });
+/**
+ * 澄清问题类型。
+ * @author ding.shichen
+ */
 export type ClarifyingQuestion = z.infer<typeof ClarifyingQuestionSchema>;
 
+/**
+ * 文件变更差异记录数据结构 Schema。
+ * @author ding.shichen
+ */
 export const FileDiffRecordSchema = z.object({
   diffId: z.string(),
   filePath: z.string(),
@@ -37,8 +65,16 @@ export const FileDiffRecordSchema = z.object({
   afterContent: z.string().optional(),
   timestamp: z.string()
 });
+/**
+ * 文件变更差异记录类型。
+ * @author ding.shichen
+ */
 export type FileDiffRecord = z.infer<typeof FileDiffRecordSchema>;
 
+/**
+ * 生成产物记录数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ArtifactRecordSchema = z.object({
   artifactId: z.string(),
   title: z.string(),
@@ -49,8 +85,16 @@ export const ArtifactRecordSchema = z.object({
   filePath: z.string().optional(),
   createdAt: z.string()
 });
+/**
+ * 生成产物记录类型。
+ * @author ding.shichen
+ */
 export type ArtifactRecord = z.infer<typeof ArtifactRecordSchema>;
 
+/**
+ * 上下文分类 Token 占用统计数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ContextCategoryUsageSchema = z.object({
   key: z.enum([
     "messages",
@@ -68,16 +112,32 @@ export const ContextCategoryUsageSchema = z.object({
   color: z.string(),
   detail: z.string().optional()
 });
+/**
+ * 上下文分类 Token 占用统计类型。
+ * @author ding.shichen
+ */
 export type ContextCategoryUsage = z.infer<typeof ContextCategoryUsageSchema>;
 
+/**
+ * 上下文资产条目（如 MCP 工具、记忆文件、技能）数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ContextAssetItemSchema = z.object({
   id: z.string(),
   name: z.string(),
   source: z.string().optional(),
   tokens: z.number().int().nonnegative()
 });
+/**
+ * 上下文资产条目类型。
+ * @author ding.shichen
+ */
 export type ContextAssetItem = z.infer<typeof ContextAssetItemSchema>;
 
+/**
+ * 会话上下文窗口占用快照数据结构 Schema。
+ * @author ding.shichen
+ */
 export const ContextSnapshotSchema = z.object({
   usedTokens: z.number().int().nonnegative(),
   totalTokens: z.number().int().positive(),
@@ -93,8 +153,16 @@ export const ContextSnapshotSchema = z.object({
   memoryFilesList: z.array(ContextAssetItemSchema).default([]),
   skillsList: z.array(ContextAssetItemSchema).default([])
 });
+/**
+ * 会话上下文窗口占用快照类型。
+ * @author ding.shichen
+ */
 export type ContextSnapshot = z.infer<typeof ContextSnapshotSchema>;
 
+/**
+ * 工具所属类别枚举 Schema。
+ * @author ding.shichen
+ */
 export const ToolCategorySchema = z.enum([
   "filesystem",
   "shell",
@@ -104,8 +172,16 @@ export const ToolCategorySchema = z.enum([
   "subagent",
   "system"
 ]);
+/**
+ * 工具所属类别类型。
+ * @author ding.shichen
+ */
 export type ToolCategory = z.infer<typeof ToolCategorySchema>;
 
+/**
+ * Harness 运行时可产生的各类事件联合 Schema（按 `type` 判别）。
+ * @author ding.shichen
+ */
 export const HarnessEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("session.status"),
@@ -226,8 +302,16 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     recoverable: z.boolean().default(true)
   })
 ]);
+/**
+ * Harness 运行时事件联合类型。
+ * @author ding.shichen
+ */
 export type HarnessEvent = z.infer<typeof HarnessEventSchema>;
 
+/**
+ * 带序号与会话上下文的事件信封数据结构 Schema。
+ * @author ding.shichen
+ */
 export const HarnessEventEnvelopeSchema = z.object({
   seq: z.number().int().positive(),
   sessionId: z.string(),
@@ -236,4 +320,8 @@ export const HarnessEventEnvelopeSchema = z.object({
   replay: z.boolean().optional(),
   event: HarnessEventSchema
 });
+/**
+ * 事件信封类型。
+ * @author ding.shichen
+ */
 export type HarnessEventEnvelope = z.infer<typeof HarnessEventEnvelopeSchema>;

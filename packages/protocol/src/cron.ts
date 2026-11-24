@@ -1,7 +1,13 @@
 import { CronPattern } from "croner";
 
+/**
+ * Cron 表达式校验结果。
+ * @author ding.shichen
+ */
 export interface CronValidationResult {
+  /** 表达式是否合法 */
   valid: boolean;
+  /** 校验失败时的错误提示信息 */
   error?: string;
 }
 
