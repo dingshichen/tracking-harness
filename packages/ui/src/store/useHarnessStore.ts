@@ -207,6 +207,7 @@ export interface HarnessUiState {
   sideChatOpen: boolean;
   sideChatMessages: SideChatMessage[];
   sideChatLoading: boolean;
+  sideChatModelWarning: boolean;
   searchModalOpen: boolean;
   customizeModalOpen: boolean;
   routinesModalOpen: boolean;
@@ -263,6 +264,7 @@ export interface HarnessUiState {
   toggleTheme: () => void;
   toggleLeftSidebar: () => void;
   toggleRightInspector: () => void;
+  setRightInspectorOpen: (open: boolean) => void;
   setWorkbenchMode: (mode: WorkbenchMode) => Promise<void>;
   setPermissionMode: (mode: PermissionMode) => Promise<void>;
   setActiveModel: (modelId: string) => Promise<void>;
@@ -308,6 +310,7 @@ export interface HarnessUiState {
   submitTakeover: (resolution: "resumed" | "aborted") => Promise<void>;
 
   sendSideChat: (prompt: string) => Promise<void>;
+  clearSideChat: () => void;
   addInlineComment: (comment: InlineDiffComment) => string;
   removeInlineComment: (id: string) => void;
   submitInlineComments: () => Promise<void>;
@@ -366,6 +369,7 @@ let initSeq = 0;
 let inFlightBootstrap: { bridge: IPlatformBridge; seq: number; promise: Promise<void> } | null = null;
 let bootstrapSeq = 0;
 let selectSessionSeq = 0;
+let sideChatReqSeq = 0;
 let workspaceTreeTimer: ReturnType<typeof setTimeout> | null = null;
 
 const FILE_MUTATING_TOOLS = new Set([
@@ -402,6 +406,8 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   interruptError: null as string | null,
   sessionError: null as SessionErrorState | null,
   sideChatMessages: [] as SideChatMessage[],
+  sideChatLoading: false,
+  sideChatModelWarning: false,
   inlineComments: [] as PendingInlineComment[],
   lastSeenSeq: 0,
   activeArtifactId: null as string | null,
@@ -513,6 +519,18 @@ function resolveSessionStatusError(
     return { ...current, message: trimmedReason };
   }
   return current;
+}
+
+/**
+ * 判断会话状态是否处于等待用户交互的中断挂起态（澄清 / 审批 / 人工接管）。
+ * @author ding.shichen
+ */
+export function isAwaitingInterruptStatus(status: SessionStatus): boolean {
+  return (
+    status === "awaiting_clarification" ||
+    status === "awaiting_approval" ||
+    status === "awaiting_takeover"
+  );
 }
 
 function buildMessagesFromEvents(
@@ -682,10 +700,13 @@ function buildMessagesFromEvents(
           sessionError = null;
           messages = settleMessagesOnTerminate(messages, false);
         } else if (ev.status === "running") {
+          pendingInterrupt = null;
           sessionError = null;
         } else if (ev.status === "paused") {
+          pendingInterrupt = null;
           messages = settleMessagesOnTerminate(messages, false);
         } else if (ev.status === "error") {
+          pendingInterrupt = null;
           messages = settleMessagesOnTerminate(messages, true);
           sessionError = resolveSessionStatusError(sessionError, ev.reason, env.timestamp);
         }
@@ -694,6 +715,7 @@ function buildMessagesFromEvents(
   }
 
   if (fallbackStatus === "error") {
+    pendingInterrupt = null;
     messages = settleMessagesOnTerminate(messages, true);
     if (!sessionError) {
       sessionError = {
@@ -703,6 +725,7 @@ function buildMessagesFromEvents(
       };
     }
   } else if (fallbackStatus === "idle" || fallbackStatus === "paused") {
+    pendingInterrupt = null;
     messages = settleMessagesOnTerminate(messages, false);
   }
 
@@ -920,6 +943,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   sideChatOpen: false,
   sideChatMessages: [],
   sideChatLoading: false,
+  sideChatModelWarning: false,
   searchModalOpen: false,
   customizeModalOpen: false,
   routinesModalOpen: false,
@@ -1000,6 +1024,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       },
       onSessionExpired: async () => {
         inFlightBootstrap = null;
+        sideChatReqSeq += 1;
         clearActiveSubscription();
         await (get().platformBridge ?? bridge).saveAuthSession?.(null);
         set({
@@ -1161,6 +1186,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   logoutFromControlCenter: async () => {
     inFlightBootstrap = null;
     bootstrapSeq += 1;
+    sideChatReqSeq += 1;
     clearActiveSubscription();
     const { controlCenterClient, platformBridge } = get();
     await controlCenterClient.logout();
@@ -1228,6 +1254,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { workspaces, controlCenterUrl, executionMode } = get();
     if (executionMode !== "cloud") return;
     if (!workspaces.some((w) => w.id === workspaceId)) return;
+    sideChatReqSeq += 1;
     set({
       activeWorkspaceId: workspaceId,
       sessionDrafts: {},
@@ -1303,6 +1330,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           }
         : {}
     );
+    if (switchedServer) {
+      sideChatReqSeq += 1;
+    }
     set(
       switchedServer
         ? { client, connectionError: null, sessionDrafts: {}, ...EMPTY_ACTIVE_SESSION_STATE }
@@ -1384,7 +1414,22 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   toggleTheme: () => set((s) => ({ theme: s.theme === "light" ? "dark" : "light" })),
 
   toggleLeftSidebar: () => set((s) => ({ leftSidebarOpen: !s.leftSidebarOpen })),
-  toggleRightInspector: () => set((s) => ({ rightInspectorOpen: !s.rightInspectorOpen })),
+  /**
+   * 切换右侧检查器可见态；当 Side Chat 处于打开态时先关闭它并立即展示检查器，避免幽灵切换。
+   * @author ding.shichen
+   */
+  toggleRightInspector: () =>
+    set((s) =>
+      s.sideChatOpen
+        ? { sideChatOpen: false, rightInspectorOpen: true }
+        : { rightInspectorOpen: !s.rightInspectorOpen }
+    ),
+  setRightInspectorOpen: (open: boolean) =>
+    set(() =>
+      open
+        ? { rightInspectorOpen: true, sideChatOpen: false }
+        : { rightInspectorOpen: false }
+    ),
 
   setWorkbenchMode: async (mode: WorkbenchMode) => {
     const { activeSessionId, client } = get();
@@ -1488,7 +1533,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   setModalOpen: (modal, open) => {
     switch (modal) {
       case "sideChat":
-        set({ sideChatOpen: open });
+        set({
+          sideChatOpen: open,
+          ...(open ? {} : { sideChatModelWarning: false })
+        });
         break;
       case "search":
         set({ searchModalOpen: open });
@@ -1556,6 +1604,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const nextActiveArtifactId =
       detail.artifacts[detail.artifacts.length - 1]?.artifactId ?? null;
 
+    // 切换或刷新会话时递增 Side Chat 请求序号，使在途旧请求失效并解除新会话锁定
+    sideChatReqSeq += 1;
+
     set((s) => {
       const isSameSession = s.activeSessionId === sessionId;
       let nextDrafts = s.sessionDrafts;
@@ -1603,6 +1654,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         activeDiffId: nextActiveDiffId,
         openPanels: nextActiveArtifactId ? stripRightSplitPanels(s.openPanels) : s.openPanels,
         sideChatMessages: [],
+        sideChatLoading: false,
+        sideChatModelWarning: false,
         navHistory: nextHistory,
         navCursor: nextCursor,
         sessions: wasUnread
@@ -1706,6 +1759,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         await get().selectSession(fallback.id, true);
       } else {
         selectSessionSeq += 1;
+        sideChatReqSeq += 1;
         clearActiveSubscription();
         set((s) => ({
           ...EMPTY_ACTIVE_SESSION_STATE,
@@ -1749,6 +1803,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const deletingActive = activeSessionId === sessionId;
     if (deletingActive) {
       selectSessionSeq += 1;
+      sideChatReqSeq += 1;
       clearActiveSubscription();
     }
 
@@ -1889,6 +1944,21 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }),
 
   sendMessage: async (content: string) => {
+    const preState = get();
+    if (
+      preState.activeSessionId &&
+      (preState.activeSessionStatus === "running" ||
+        isAwaitingInterruptStatus(preState.activeSessionStatus) ||
+        preState.pendingInterrupt !== null)
+    ) {
+      preState.showToast(
+        preState.activeSessionStatus === "running"
+          ? "A turn is already in progress. Wait for it to finish or stop it first."
+          : "Resolve the pending prompt above to continue."
+      );
+      return false;
+    }
+
     const hadNoSession = !get().activeSessionId;
     const preSessionAttachments = hadNoSession ? get().pendingAttachments : [];
     let targetSessionId: string | null = get().activeSessionId;
@@ -2034,16 +2104,36 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     );
   },
 
+  clearSideChat: () => {
+    sideChatReqSeq += 1;
+    set({
+      sideChatMessages: [],
+      sideChatLoading: false,
+      sideChatModelWarning: false
+    });
+  },
+
   sendSideChat: async (prompt: string) => {
     if (!prompt.trim()) return;
+    if (getEnabledModels(get().settings).length === 0) {
+      set({ sideChatOpen: true, sideChatModelWarning: true });
+      return;
+    }
+    const initialSessionId = get().activeSessionId;
+    const initialSelectSeq = selectSessionSeq;
     const activeSessionId = await ensureActiveSessionId(get);
     if (!activeSessionId) return;
+    if (initialSessionId && selectSessionSeq !== initialSelectSeq) return;
     if (needsLocalDaemonRuntimeContextRefresh(get())) {
       await get().syncLocalDaemonRuntimeContext();
     }
+    if (get().activeSessionId !== activeSessionId) return;
+
+    const reqSeq = ++sideChatReqSeq;
     const { client } = get();
-    const sideChatId = `side_${Date.now()}`;
+    const sideChatId = `side_${Date.now()}_${reqSeq}`;
     set((s) => ({
+      sideChatModelWarning: false,
       sideChatLoading: true,
       sideChatMessages: [
         ...s.sideChatMessages,
@@ -2057,21 +2147,31 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         sideChatId,
         prompt
       });
-      set((s) => ({
-        sideChatLoading: false,
-        sideChatMessages: s.sideChatMessages.map((m) =>
-          m.id === sideChatId ? { ...m, text: res.answer } : m
-        )
-      }));
+      set((s) => {
+        if (reqSeq !== sideChatReqSeq || s.activeSessionId !== activeSessionId) {
+          return {};
+        }
+        return {
+          sideChatLoading: false,
+          sideChatMessages: s.sideChatMessages.map((m) =>
+            m.id === sideChatId ? { ...m, text: res?.answer ?? m.text } : m
+          )
+        };
+      });
     } catch (err) {
-      set((s) => ({
-        sideChatLoading: false,
-        sideChatMessages: s.sideChatMessages.map((m) =>
-          m.id === sideChatId
-            ? { ...m, text: `Error: ${err instanceof Error ? err.message : String(err)}` }
-            : m
-        )
-      }));
+      set((s) => {
+        if (reqSeq !== sideChatReqSeq || s.activeSessionId !== activeSessionId) {
+          return {};
+        }
+        return {
+          sideChatLoading: false,
+          sideChatMessages: s.sideChatMessages.map((m) =>
+            m.id === sideChatId
+              ? { ...m, text: `Error: ${err instanceof Error ? err.message : String(err)}` }
+              : m
+          )
+        };
+      });
     }
   },
 
@@ -2522,12 +2622,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const ev = env.event;
 
     if (ev.type === "sidechat.delta") {
-      set((s) => ({
-        lastSeenSeq: env.seq,
-        sideChatMessages: s.sideChatMessages.map((m) =>
-          m.id === ev.sideChatId ? { ...m, text: m.text + ev.delta } : m
-        )
-      }));
+      set((s) => {
+        if (!s.sideChatMessages.some((m) => m.id === ev.sideChatId)) {
+          return { lastSeenSeq: env.seq };
+        }
+        return {
+          lastSeenSeq: env.seq,
+          sideChatMessages: s.sideChatMessages.map((m) =>
+            m.id === ev.sideChatId ? { ...m, text: m.text + ev.delta } : m
+          )
+        };
+      });
       return;
     }
 
@@ -2616,10 +2721,19 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             nextSessionError = null;
             nextMsgs = settleMessagesOnTerminate(nextMsgs, false);
           } else if (ev.status === "running") {
+            nextInterrupt = null;
+            nextInterruptSubmitting = false;
+            nextInterruptError = null;
             nextSessionError = null;
           } else if (ev.status === "paused") {
+            nextInterrupt = null;
+            nextInterruptSubmitting = false;
+            nextInterruptError = null;
             nextMsgs = settleMessagesOnTerminate(nextMsgs, false);
           } else if (ev.status === "error") {
+            nextInterrupt = null;
+            nextInterruptSubmitting = false;
+            nextInterruptError = null;
             nextMsgs = settleMessagesOnTerminate(nextMsgs, true);
             nextSessionError = resolveSessionStatusError(nextSessionError, ev.reason, env.timestamp);
           }

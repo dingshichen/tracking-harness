@@ -5,10 +5,22 @@ import {
   type AppendMessage,
   type ThreadMessageLike
 } from "@assistant-ui/react";
-import { getEnabledModels } from "@tracking-harness/protocol";
-import { useHarnessStore, type UiChatMessage } from "../store/useHarnessStore.js";
+import { getEnabledModels, type SessionStatus } from "@tracking-harness/protocol";
+import {
+  isAwaitingInterruptStatus,
+  useHarnessStore,
+  type PendingInterruptState,
+  type UiChatMessage
+} from "../store/useHarnessStore.js";
 
-function toThreadMessageLike(msg: UiChatMessage): ThreadMessageLike {
+function toThreadMessageLike(
+  msg: UiChatMessage,
+  options: {
+    isAwaitingMessage: boolean;
+    pendingInterrupt: PendingInterruptState | null;
+    sessionStatus: SessionStatus;
+  }
+): ThreadMessageLike {
   if (msg.role === "user") {
     return {
       id: msg.id,
@@ -28,6 +40,8 @@ function toThreadMessageLike(msg: UiChatMessage): ThreadMessageLike {
         args: Record<string, unknown>;
         result?: string;
         isError?: boolean;
+        isPreliminary?: boolean;
+        interrupt?: { type: "human"; payload: unknown };
       }
     | { type: "text"; text: string }
   > = [];
@@ -36,13 +50,23 @@ function toThreadMessageLike(msg: UiChatMessage): ThreadMessageLike {
     parts.push({ type: "reasoning", text: msg.reasoning });
   }
   for (const tc of msg.toolCalls) {
+    const isPendingTool = tc.status === "running";
     parts.push({
       type: "tool-call",
       toolCallId: tc.toolCallId,
       toolName: tc.toolName,
       args: tc.args as never,
       result: tc.result,
-      isError: tc.isError
+      isError: tc.isError,
+      ...(isPendingTool ? { isPreliminary: true } : {}),
+      ...(options.isAwaitingMessage && isPendingTool
+        ? {
+            interrupt: {
+              type: "human" as const,
+              payload: options.pendingInterrupt ?? { kind: options.sessionStatus }
+            }
+          }
+        : {})
     });
   }
   if (msg.text || parts.length === 0) {
@@ -53,7 +77,11 @@ function toThreadMessageLike(msg: UiChatMessage): ThreadMessageLike {
     id: msg.id,
     role: "assistant",
     createdAt: new Date(msg.createdAt),
-    status: msg.isStreaming ? { type: "running" } : { type: "complete", reason: "stop" },
+    status: options.isAwaitingMessage
+      ? { type: "requires-action", reason: "interrupt" }
+      : msg.isStreaming
+        ? { type: "running" }
+        : { type: "complete", reason: "stop" },
     content: parts as ThreadMessageLike["content"]
   };
 }
@@ -61,8 +89,26 @@ function toThreadMessageLike(msg: UiChatMessage): ThreadMessageLike {
 export function useHarnessRuntime() {
   const messages = useHarnessStore((s) => s.messages);
   const status = useHarnessStore((s) => s.activeSessionStatus);
+  const pendingInterrupt = useHarnessStore((s) => s.pendingInterrupt);
   const sendMessage = useHarnessStore((s) => s.sendMessage);
   const abortRun = useHarnessStore((s) => s.abortRun);
+
+  const isAwaitingSession =
+    Boolean(pendingInterrupt) || isAwaitingInterruptStatus(status);
+
+  const awaitingMessageId = useMemo(() => {
+    if (!isAwaitingSession) return null;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!;
+      if (
+        m.role === "assistant" &&
+        (m.toolCalls.some((tc) => tc.status === "running") || m.isStreaming)
+      ) {
+        return m.id;
+      }
+    }
+    return null;
+  }, [isAwaitingSession, messages]);
 
   const onNew = useCallback(
     async (message: AppendMessage) => {
@@ -91,19 +137,25 @@ export function useHarnessRuntime() {
   }, [abortRun]);
 
   const convertMessage = useCallback(
-    (msg: UiChatMessage) => toThreadMessageLike(msg),
-    []
+    (msg: UiChatMessage) =>
+      toThreadMessageLike(msg, {
+        isAwaitingMessage: awaitingMessageId !== null && msg.id === awaitingMessageId,
+        pendingInterrupt,
+        sessionStatus: status
+      }),
+    [awaitingMessageId, pendingInterrupt, status]
   );
 
   const storeAdapter = useMemo(
     () => ({
       isRunning: status === "running",
+      isSendDisabled: status === "running" || isAwaitingSession,
       messages,
       convertMessage,
       onNew,
       onCancel
     }),
-    [status, messages, convertMessage, onNew, onCancel]
+    [status, isAwaitingSession, messages, convertMessage, onNew, onCancel]
   );
 
   return useExternalStoreRuntime(storeAdapter);

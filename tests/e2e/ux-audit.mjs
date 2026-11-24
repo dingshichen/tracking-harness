@@ -57,7 +57,9 @@ async function collectDomTelemetry(page) {
     const mainRect = main ? main.getBoundingClientRect() : null;
     const conversation = document.querySelector('[data-testid="main-conversation-column"]');
     const conversationRect = conversation ? conversation.getBoundingClientRect() : null;
-    const composer = document.querySelector('textarea[placeholder="Type / for commands"]');
+    const composer = document.querySelector(
+      '[data-testid="composer-input"], textarea[placeholder="Type / for commands"]'
+    );
     const composerRect = composer ? composer.getBoundingClientRect() : null;
     const hitAtComposerCenter = composerRect
       ? document.elementFromPoint(composerRect.left + composerRect.width / 2, composerRect.top + composerRect.height / 2)
@@ -557,6 +559,34 @@ async function main() {
 
     // 3. 验证 Web 端禁止自定义供应商，改由中控管理员下发组织 Mock 模型并在 Settings 启用使用
     await runScenario(scenarios, "03-settings-provider-mock", async () => {
+      // 先校验无启用模型时 Side Chat 温和引导与直达 Settings（#66）
+      await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
+      const sideGuideDrawer = page.locator('aside[aria-label="Side Chat Drawer"]');
+      await sideGuideDrawer.waitFor({ state: "visible", timeout: 5_000 });
+      await sideGuideDrawer
+        .getByText("No enabled organization model assigned. Ask an admin to publish a model or inspect Settings.")
+        .waitFor({ state: "visible", timeout: 5_000 });
+      const guideInput = sideGuideDrawer.locator('input[aria-label="Ask side question"]');
+      await guideInput.fill("Probe side chat without model");
+      await guideInput.press("Enter");
+      await page.waitForTimeout(150);
+      const emptyVisible = await sideGuideDrawer
+        .getByText("Ask a quick verification question without altering your main task thread.")
+        .isVisible();
+      const hasProbeBubble = (await sideGuideDrawer.getByText("Probe side chat without model").count()) > 0;
+      const draftPreserved = await guideInput.inputValue();
+      if (!emptyVisible || hasProbeBubble || draftPreserved !== "Probe side chat without model") {
+        throw new Error(
+          `无模型时 Side Chat 未拦截提交或误清草稿: ${JSON.stringify({ emptyVisible, hasProbeBubble, draftPreserved })}`
+        );
+      }
+      const noModelSideScreenshot = await snap(page, "03a-sidechat-nomodel-guide.png");
+      await sideGuideDrawer.getByRole("button", { name: "Open Settings", exact: true }).click();
+      await page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]').waitFor({ state: "visible" });
+      await closeAnyModal(page);
+      await sideGuideDrawer.locator('button[aria-label="Close side chat"]').click();
+      await sideGuideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
+
       await page.locator('button[aria-label="Set up a model in Settings"]').click();
       await page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]').waitFor({ state: "visible" });
 
@@ -645,7 +675,7 @@ async function main() {
         throw new Error(`点击快捷提示卡片后未填入 Composer 或未聚焦: ${JSON.stringify(composerState)}`);
       }
       await page.locator('textarea[placeholder="Type / for commands"]').fill("");
-      return { screenshot };
+      return { screenshot, noModelSideScreenshot };
     });
 
     // 3b. Settings MCP Connectors 全链路 CRUD、校验拦截、空态直达与双主题联动 (#53)
@@ -1238,18 +1268,109 @@ async function main() {
       }
     });
 
-    // 5. 澄清式卡片中断与点选恢复
+    // 5. 澄清式卡片中断与点选恢复（含工具胶囊等待态、主输入框保护、后端互斥与刷新回放一致性 #68）
     await runScenario(scenarios, "05-clarify-card", async () => {
       let resumeClarificationCalls = 0;
+      let blockedSendCalls = 0;
+      let watchBlockedSend = false;
       const onRequest = (req) => {
         if (req.url().endsWith("/rpc") && req.postData()?.includes("session.resumeClarification")) {
           resumeClarificationCalls += 1;
+        }
+        if (watchBlockedSend && req.url().endsWith("/rpc") && req.postData()?.includes('"session.send"')) {
+          blockedSendCalls += 1;
         }
       };
       page.on("request", onRequest);
       try {
         await sendPrompt(page, "[clarify] Generate a project UX audit report");
         await page.locator("text=Clarify task scope").waitFor({ state: "visible", timeout: 15_000 });
+
+        // 5a. 工具胶囊必须处于 awaiting-input，不可误显绿色完成 CheckCircle2
+        const clarifyCapsule = page.locator('[data-tool-name="request_clarification"]').last();
+        await clarifyCapsule.waitFor({ state: "visible", timeout: 5_000 });
+        const capsuleCheck = await clarifyCapsule.evaluate((el) => {
+          const icon = el.querySelector("svg");
+          const badge = el.querySelector('[data-testid="tool-call-awaiting-badge"]');
+          return {
+            statusAttr: el.getAttribute("data-tool-status"),
+            badgeText: badge?.textContent?.trim() ?? null,
+            iconColor: icon ? getComputedStyle(icon).color : ""
+          };
+        });
+        if (
+          capsuleCheck.statusAttr !== "awaiting-input" ||
+          capsuleCheck.badgeText !== "Awaiting input" ||
+          capsuleCheck.iconColor === "rgb(27, 127, 55)" ||
+          capsuleCheck.iconColor === "rgb(126, 231, 135)"
+        ) {
+          throw new Error(`中断挂起期工具胶囊未呈现等待输入态: ${JSON.stringify(capsuleCheck)}`);
+        }
+
+        // 5b. 主输入框展示中断等待提示，输入普通消息时发送按钮禁用且按 Enter 不发出 session.send
+        const guardBanner = page.locator('[data-testid="composer-interrupt-guard"]');
+        await guardBanner.waitFor({ state: "visible", timeout: 5_000 });
+        const composerInput = page.locator('[data-testid="composer-input"]');
+        const guardPlaceholder = await composerInput.getAttribute("placeholder");
+        if (guardPlaceholder !== "Resolve the pending prompt above to continue...") {
+          throw new Error(`中断挂起期主输入框占位符异常: ${guardPlaceholder}`);
+        }
+        const sendBtn = page.locator('button[aria-label="Send message"]');
+        watchBlockedSend = true;
+        await composerInput.fill("Attempt bypass while awaiting clarification");
+        const sendDisabledWhileAwaiting = await sendBtn.isDisabled();
+        if (!sendDisabledWhileAwaiting) {
+          throw new Error("中断挂起期间输入普通消息时 Send 按钮未被禁用");
+        }
+        await composerInput.press("Enter");
+        await page.waitForTimeout(200);
+        watchBlockedSend = false;
+        if (blockedSendCalls > 0) {
+          throw new Error(`中断挂起期间按 Enter 不应触发 session.send RPC (calls=${blockedSendCalls})`);
+        }
+        await composerInput.fill("");
+
+        // 5c. 验证后端 session.send 互斥拒绝且不破坏 awaiting_clarification 状态
+        const rpcListRes = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: "clarify-mutex-list", method: "session.list", params: {} })
+        }).then((r) => r.json());
+        const activeSid = rpcListRes.result?.[0]?.id;
+        if (!activeSid) throw new Error("澄清中断探测找不到活跃会话");
+        const directReject = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "clarify-mutex-send",
+            method: "session.send",
+            params: { sessionId: activeSid, content: "bypass via direct rpc" }
+          })
+        }).then((r) => r.json());
+        if (!directReject.error || directReject.result) {
+          throw new Error(`awaiting_clarification 期间直调 session.send 未被拒绝: ${JSON.stringify(directReject)}`);
+        }
+
+        // 5d. 刷新回放后工具胶囊等待态、澄清卡片与主输入框保护必须完全一致
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await page.locator("text=Clarify task scope").waitFor({ state: "visible", timeout: 15_000 });
+        const replayCapsuleStatus = await page
+          .locator('[data-tool-name="request_clarification"]')
+          .last()
+          .getAttribute("data-tool-status");
+        if (replayCapsuleStatus !== "awaiting-input") {
+          throw new Error(`刷新回放后工具胶囊状态应为 awaiting-input，实际为: ${replayCapsuleStatus}`);
+        }
+        await page.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 5_000 });
 
         const mdOption = page.locator('button[role="radio"]:has-text("Markdown Report")');
         const jsonOption = page.locator('button[role="radio"]:has-text("Structured JSON")');
@@ -1280,11 +1401,19 @@ async function main() {
             `选中预设项后澄清卡片状态异常: mdChecked=${mdCheckedAfter}, disabledAfter=${disabledAfter}`
           );
         }
+        const telemetry = await collectDomTelemetry(page);
         const screenshot = await snap(page, "05-clarify-card.png");
         await continueBtn.click();
         await page.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
-        await page.waitForTimeout(500);
-        return { screenshot };
+        await page
+          .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
+          .last()
+          .waitFor({ state: "attached", timeout: 15_000 });
+        await page
+          .locator('textarea[placeholder="Type / for commands"]')
+          .waitFor({ state: "visible", timeout: 10_000 });
+        await page.waitForTimeout(300);
+        return { screenshot, telemetry, capsuleCheck };
       } finally {
         page.off("request", onRequest);
       }
@@ -2038,7 +2167,124 @@ async function main() {
       if (sideSlashCheck.value !== "" || !sideSlashCheck.focused) {
         throw new Error(`执行 /side 指令后 Composer 未清空或未保持焦点: ${JSON.stringify(sideSlashCheck)}`);
       }
-      return { screenshot, telemetry, sideSlashCheck, terminalLight, terminalResized, terminalDark, terminalDragged, darkScreenshot, terminalLightScreenshot };
+
+      // 8d. Side Chat 输入框语义标签、IME 防误提交、自动滚动到底部与顶栏清空重置 (#66)
+      const sideInput = sideDrawer.locator('input[aria-label="Ask side question"]');
+      await sideInput.waitFor({ state: "visible", timeout: 3_000 });
+      await sideInput.fill("zhuyin-draft");
+      await sideInput.evaluate((el) => {
+        el.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            keyCode: 229,
+            isComposing: true,
+            bubbles: true,
+            cancelable: true
+          })
+        );
+      });
+      await page.waitForTimeout(120);
+      if ((await sideInput.inputValue()) !== "zhuyin-draft") {
+        throw new Error("Side Chat 在 IME isComposing 期间按 Enter 误清除了输入草稿");
+      }
+
+      // 逐轮提交多条支线问题，待每轮完成再发下一轮，验证列表溢出后自动滚动至底部且顶栏出现清空按钮
+      for (const [idx, followUp] of [
+        "Follow-up side verification #2: summarize workspace rules",
+        "Follow-up side verification #3: verify checkpoint isolation",
+        "Follow-up side verification #4: confirm read-only main context",
+        "Follow-up side verification #5: confirm auto-scroll reaches bottom"
+      ].entries()) {
+        await sideInput.fill(followUp);
+        await sideInput.press("Enter");
+        await sideDrawer.getByText(followUp, { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        const expectedCount = (idx + 2) * 2;
+        await page.waitForFunction(
+          (minCount) => {
+            const list = document.querySelector('[data-testid="side-chat-messages"]');
+            const clearBtn = document.querySelector('button[aria-label="Clear side chat"]');
+            if (!list || !clearBtn) return false;
+            return list.children.length >= minCount && !list.textContent?.includes("Thinking...");
+          },
+          expectedCount,
+          { timeout: 20_000 }
+        );
+      }
+      await page.waitForTimeout(350);
+      const sideScrollMetrics = await sideDrawer.locator('[data-testid="side-chat-messages"]').evaluate((el) => ({
+        scrollTop: el.scrollTop,
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight
+      }));
+      if (
+        sideScrollMetrics.scrollHeight > sideScrollMetrics.clientHeight &&
+        sideScrollMetrics.scrollTop + sideScrollMetrics.clientHeight < sideScrollMetrics.scrollHeight - 40
+      ) {
+        throw new Error(`Side Chat 新消息/流式更新后未自动滚动到底部: ${JSON.stringify(sideScrollMetrics)}`);
+      }
+      const sideFilledLightScreenshot = await snap(page, "08d-sidechat-filled-light.png");
+      await page.locator('button[title="Switch to dark theme"]').click();
+      await page.waitForTimeout(200);
+      const sideFilledDarkScreenshot = await snap(page, "08e-sidechat-filled-dark.png");
+      await page.locator('button[title="Switch to light theme"]').click();
+      await page.waitForTimeout(200);
+
+      const clearSideBtn = sideDrawer.locator('button[aria-label="Clear side chat"]');
+      await clearSideBtn.click();
+      await sideDrawer
+        .getByText("Ask a quick verification question without altering your main task thread.")
+        .waitFor({ state: "visible", timeout: 3_000 });
+      if ((await clearSideBtn.count()) !== 0) {
+        throw new Error("点击 Clear side chat 后未隐藏清空按钮");
+      }
+
+      // 8e. Issue #69 (情形 B)：Side Chat 打开且 rightInspectorOpen=true 时，ContextRingGauge 提示需按实际可见态展示
+      // "Click to open Context Inspector"，且单击 ContextRingGauge / LeftSidebar 开关 / 顶栏展开按钮均立即关闭 Side Chat 并切回 RightInspector
+      const ringGauge = page.getByTestId("context-ring-gauge");
+      const ringLabelWhileSideChat = (await ringGauge.getAttribute("aria-label")) ?? "";
+      if (
+        !ringLabelWhileSideChat.includes("Click to open Context Inspector") ||
+        ringLabelWhileSideChat.includes("Click to collapse Context Inspector")
+      ) {
+        throw new Error(`Side Chat 打开时 ContextRingGauge aria-label 未按实际可见态更新: ${ringLabelWhileSideChat}`);
+      }
+      await ringGauge.click();
+      await sideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
+      const rightInspector = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+      await rightInspector.waitFor({ state: "visible", timeout: 3_000 });
+      const ringLabelAfterSwitch = (await ringGauge.getAttribute("aria-label")) ?? "";
+      if (!ringLabelAfterSwitch.includes("Click to collapse Context Inspector")) {
+        throw new Error(`切回 RightInspector 后 ContextRingGauge aria-label 未更新: ${ringLabelAfterSwitch}`);
+      }
+
+      await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
+      await sideDrawer.waitFor({ state: "visible", timeout: 3_000 });
+      await page.locator('aside[aria-label="Left Sidebar"] button[title="Toggle inspector panel"]').click();
+      await sideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
+      await rightInspector.waitFor({ state: "visible", timeout: 3_000 });
+
+      await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
+      await sideDrawer.waitFor({ state: "visible", timeout: 3_000 });
+      await page.getByRole("button", { name: "Expand right inspector", exact: true }).click();
+      await sideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
+      await rightInspector.waitFor({ state: "visible", timeout: 3_000 });
+      const switchInspectorScreenshot = await snap(page, "08f-sidechat-switch-to-inspector.png");
+
+      return {
+        screenshot,
+        telemetry,
+        sideSlashCheck,
+        sideScrollMetrics,
+        sideFilledLightScreenshot,
+        sideFilledDarkScreenshot,
+        switchInspectorScreenshot,
+        terminalLight,
+        terminalResized,
+        terminalDark,
+        terminalDragged,
+        darkScreenshot,
+        terminalLightScreenshot
+      };
     });
 
     // 9. 1024x768 紧凑屏布局审计
@@ -4075,11 +4321,91 @@ async function main() {
       }
       const compactSideChatScreenshot = await snap(desktopPage, "13d-desktop-compact-1024-sidechat.png");
 
+      // 13e. Issue #69 (情形 A + 1024px 检查器抽屉化)：在 1024x768 + Side Chat + Artifacts 状态下，
+      // 核对 ContextRingGauge 文案并单击顶栏 Expand right inspector -> 立即关闭 Side Chat 并以 fixed 覆盖抽屉打开 RightInspector
+      const desktopRingLabel = (await desktopPage.getByTestId("context-ring-gauge").getAttribute("aria-label")) ?? "";
+      if (!desktopRingLabel.includes("Click to open Context Inspector")) {
+        throw new Error(`1024px Side Chat 打开时 ContextRingGauge aria-label 异常: ${desktopRingLabel}`);
+      }
+      await desktopPage.getByRole("button", { name: "Expand right inspector", exact: true }).click();
+      await desktopPage.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "hidden", timeout: 3_000 });
+      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.waitForTimeout(250);
+
+      const compactInspectorDrawerCheck = await desktopPage.evaluate(() => {
+        const doc = document.documentElement;
+        const main = document.querySelector("main");
+        const conv = document.querySelector('[data-testid="main-conversation-column"]');
+        const pane = document.querySelector('section[aria-label="Artifacts Preview Pane"]');
+        const inspector = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
+        const drawerWrapper = inspector?.parentElement ?? null;
+        const backdrop = document.querySelector('button[aria-label="Close compact inspector"]');
+        const wrapperStyle = drawerWrapper ? getComputedStyle(drawerWrapper) : null;
+        const backdropStyle = backdrop ? getComputedStyle(backdrop) : null;
+        const mainRect = main?.getBoundingClientRect() ?? null;
+        const convRect = conv?.getBoundingClientRect() ?? null;
+        const paneRect = pane?.getBoundingClientRect() ?? null;
+        const inspectorRect = inspector?.getBoundingClientRect() ?? null;
+        return {
+          horizontalOverflowPx: Math.max(0, doc.scrollWidth - doc.clientWidth),
+          mainWidth: mainRect ? Math.round(mainRect.width) : 0,
+          convWidth: convRect ? Math.round(convRect.width) : 0,
+          paneWidth: paneRect ? Math.round(paneRect.width) : 0,
+          paneFitsInMain: Boolean(mainRect && paneRect && paneRect.left >= mainRect.left - 0.5 && paneRect.right <= mainRect.right + 0.5),
+          inspectorWidth: inspectorRect ? Math.round(inspectorRect.width) : 0,
+          drawerPosition: wrapperStyle?.position ?? "",
+          drawerRight: wrapperStyle?.right ?? "",
+          drawerZIndex: Number(wrapperStyle?.zIndex || 0),
+          backdropFound: Boolean(backdrop),
+          backdropPosition: backdropStyle?.position ?? "",
+          backdropZIndex: Number(backdropStyle?.zIndex || 0)
+        };
+      });
+      if (
+        compactInspectorDrawerCheck.horizontalOverflowPx > 0 ||
+        compactInspectorDrawerCheck.convWidth < 420 ||
+        !compactInspectorDrawerCheck.paneFitsInMain ||
+        compactInspectorDrawerCheck.drawerPosition !== "fixed" ||
+        compactInspectorDrawerCheck.drawerRight !== "0px" ||
+        compactInspectorDrawerCheck.drawerZIndex < 50 ||
+        !compactInspectorDrawerCheck.backdropFound ||
+        compactInspectorDrawerCheck.backdropPosition !== "fixed" ||
+        compactInspectorDrawerCheck.backdropZIndex < 40
+      ) {
+        throw new Error(`1024px 紧凑屏 RightInspector 覆盖抽屉布局异常: ${JSON.stringify(compactInspectorDrawerCheck)}`);
+      }
+      const compactInspectorControlsCheck = await assertDesktopControlsState(
+        "13e-compact-1024-inspector-drawer",
+        'aside[aria-label="Right Inspector Sidebar"] > div[data-tauri-drag-region]',
+        'button[title="More options / Settings"]'
+      );
+      const compactInspectorDrawerScreenshot = await snap(
+        desktopPage,
+        "13e-desktop-compact-1024-inspector-drawer.png"
+      );
+
+      // Esc 应关闭紧凑检查器抽屉并把窗口控件归还主工作区顶栏
+      await desktopPage.keyboard.press("Escape");
+      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "hidden", timeout: 3_000 });
+      await desktopPage.waitForTimeout(200);
+      await assertDesktopControlsState(
+        "13e-compact-1024-inspector-esc",
+        "main > header",
+        'button[title="Expand right inspector"]'
+      );
+
+      // 重新展开后点击外部遮罩也应关闭抽屉
+      await desktopPage.getByRole("button", { name: "Expand right inspector", exact: true }).click();
+      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 3_000 });
+      await desktopPage.locator('button[aria-label="Close compact inspector"]').click({ position: { x: 120, y: 200 } });
+      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "hidden", timeout: 3_000 });
+
       return {
         screenshot: sideChatScreenshot,
         collapsedScreenshot,
         compactScreenshot,
         compactSideChatScreenshot,
+        compactInspectorDrawerScreenshot,
         telemetry: compactTelemetry,
         sideChatTelemetry,
         collapsedTelemetry,
@@ -4090,6 +4416,8 @@ async function main() {
         compactCheck,
         compactSideChatCheck,
         compactArtifactSideChatCheck,
+        compactInspectorDrawerCheck,
+        compactInspectorControlsCheck,
         hoverFeedback: { beforeHoverStyle, afterHoverStyle }
       };
     });

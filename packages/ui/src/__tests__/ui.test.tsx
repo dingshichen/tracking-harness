@@ -26,6 +26,7 @@ import { ArtifactsPane } from "../components/ArtifactsPane.js";
 import { BuiltInBrowserPane } from "../components/BuiltInBrowserPane.js";
 import { ControlCenterProvidersSection } from "../components/ControlCenterSettingsSection.js";
 import { LeftSidebar } from "../components/LeftSidebar.js";
+import { SideChatDrawer } from "../components/SideChatDrawer.js";
 import { LoginView } from "../components/LoginView.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
@@ -116,7 +117,10 @@ afterEach(() => {
     routinesModalOpen: false,
     settingsModalOpen: false,
     settingsFocusSection: null,
-    sideChatOpen: false
+    sideChatOpen: false,
+    sideChatMessages: [],
+    sideChatLoading: false,
+    sideChatModelWarning: false
   });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
@@ -7237,6 +7241,495 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(secondBubble).toBeTruthy();
     expect(within(secondBubble).getByText("notes-only.txt")).toBeTruthy();
   });
+
+  it("中断挂起期工具胶囊展示等待输入态而非绿色完成，刷新回放与恢复转绿表现一致（Issue #68）", async () => {
+    const sessLive = makeSessionSummary("sess-68-live", "Live Clarify");
+    const sessReplay = makeSessionSummary("sess-68-replay", "Replay Clarify", "awaiting_clarification");
+    const sessLegacyReplay = makeSessionSummary(
+      "sess-68-legacy",
+      "Legacy Clarify",
+      "awaiting_clarification"
+    );
+    const sessResumed = makeSessionSummary("sess-68-resumed", "Resumed Mid Run", "running");
+
+    const buildReplayEvents = (
+      sessionId: string,
+      includePrematureMessageCompleted: boolean,
+      includeResumeRunning = false
+    ): HarnessEventEnvelope[] => {
+      const ts = "2026-11-24T08:00:00.000Z";
+      const list: HarnessEventEnvelope[] = [
+        {
+          seq: 1,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: { type: "message.user", messageId: "u-1", content: "[clarify] audit", attachments: [] }
+        },
+        {
+          seq: 2,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: { type: "session.status", status: "running" }
+        },
+        {
+          seq: 3,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: { type: "reasoning.delta", messageId: "ast-1", delta: "Checking files first." }
+        },
+        {
+          seq: 4,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: {
+            type: "tool.started",
+            toolCallId: "tc-ls",
+            toolName: "ls",
+            args: { path: "/" },
+            category: "filesystem"
+          }
+        },
+        {
+          seq: 5,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: {
+            type: "tool.completed",
+            toolCallId: "tc-ls",
+            toolName: "ls",
+            result: "README.md",
+            durationMs: 5,
+            isError: false
+          }
+        },
+        {
+          seq: 6,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: {
+            type: "tool.started",
+            toolCallId: "tc-clarify",
+            toolName: "request_clarification",
+            args: { title: "Clarify task scope" },
+            category: "system"
+          }
+        },
+        {
+          seq: 7,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: { type: "session.status", status: "awaiting_clarification" }
+        },
+        {
+          seq: 8,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: {
+            type: "clarification.requested",
+            interruptId: "int-68-1",
+            title: "Clarify task scope",
+            questions: [
+              {
+                id: "output_format",
+                question: "Which output format should be generated?",
+                multiSelect: false,
+                allowFreeText: true,
+                options: [
+                  { id: "md", label: "Markdown Report", recommended: true },
+                  { id: "json", label: "Structured JSON" }
+                ]
+              }
+            ]
+          }
+        }
+      ];
+      if (includePrematureMessageCompleted) {
+        list.push({
+          seq: 9,
+          sessionId,
+          runId: "run-r1",
+          timestamp: ts,
+          event: {
+            type: "message.completed",
+            messageId: "ast-1",
+            content: "",
+            reasoning: "Checking files first."
+          }
+        });
+      }
+      if (includeResumeRunning) {
+        list.push({
+          seq: 10,
+          sessionId,
+          runId: "run-r2",
+          timestamp: ts,
+          event: { type: "session.status", status: "running" }
+        });
+      }
+      return list;
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "");
+        if (sid === sessReplay.id) {
+          return {
+            session: sessReplay,
+            events: buildReplayEvents(sessReplay.id, false),
+            todos: [],
+            diffs: [],
+            artifacts: []
+          };
+        }
+        if (sid === sessLegacyReplay.id) {
+          return {
+            session: sessLegacyReplay,
+            events: buildReplayEvents(sessLegacyReplay.id, true),
+            todos: [],
+            diffs: [],
+            artifacts: []
+          };
+        }
+        if (sid === sessResumed.id) {
+          return {
+            session: sessResumed,
+            events: buildReplayEvents(sessResumed.id, false, true),
+            todos: [],
+            diffs: [],
+            artifacts: []
+          };
+        }
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sessLive, sessReplay, sessLegacyReplay, sessResumed],
+      activeSessionId: sessLive.id,
+      activeSessionStatus: "idle",
+      viewDensity: "normal",
+      settings: makeMockSettings(),
+      lastSeenSeq: 0
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 实时流路径：已完成前置工具为绿色 complete，挂起工具为 awaiting-input 且带陶土橙等待图标与徽章
+    act(() => {
+      for (const env of buildReplayEvents(sessLive.id, false)) {
+        useHarnessStore.getState().applyEventEnvelope(env);
+      }
+    });
+
+    const lsCapsule = container.querySelector('[data-tool-name="ls"]') as HTMLElement;
+    const clarifyCapsule = container.querySelector('[data-tool-name="request_clarification"]') as HTMLElement;
+    expect(lsCapsule.getAttribute("data-tool-status")).toBe("complete");
+    expect((lsCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-add-fg)");
+
+    expect(clarifyCapsule.getAttribute("data-tool-status")).toBe("awaiting-input");
+    expect(within(clarifyCapsule).getByTestId("tool-call-awaiting-badge").textContent).toBe(
+      "Awaiting input"
+    );
+    expect((clarifyCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--accent)");
+    expect(screen.getByText("Clarify task scope")).toBeTruthy();
+
+    // Summary 密度下仍保留 awaiting-input 胶囊，已完成胶囊则折叠
+    act(() => {
+      useHarnessStore.getState().setViewDensity("summary");
+    });
+    expect(container.querySelector('[data-tool-name="ls"]')).toBeNull();
+    expect(
+      container.querySelector('[data-tool-name="request_clarification"][data-tool-status="awaiting-input"]')
+    ).toBeTruthy();
+    act(() => {
+      useHarnessStore.getState().setViewDensity("normal");
+    });
+
+    // 2. 刷新回放路径（含历史提前 message.completed 日志）均保持等待输入态一致
+    for (const replayId of [sessReplay.id, sessLegacyReplay.id]) {
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(replayId, false);
+      });
+      const replayedCapsule = container.querySelector(
+        '[data-tool-name="request_clarification"]'
+      ) as HTMLElement;
+      expect(replayedCapsule.getAttribute("data-tool-status")).toBe("awaiting-input");
+      expect(within(replayedCapsule).getByTestId("tool-call-awaiting-badge").textContent).toBe(
+        "Awaiting input"
+      );
+      expect(screen.getByText("Clarify task scope")).toBeTruthy();
+    }
+
+    // 3. 恢复后进入 running 状态，刷新回放不再残存幽灵澄清卡片
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessResumed.id, false);
+    });
+    expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
+    expect(screen.queryByText("Clarify task scope")).toBeNull();
+    expect(
+      container.querySelector('[data-tool-name="request_clarification"]')?.getAttribute("data-tool-status")
+    ).toBe("running");
+
+    // 4. 实时流收到 tool.completed + idle 后转为绿色完成态
+    act(() => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 11,
+        sessionId: sessResumed.id,
+        runId: "run-r2",
+        timestamp: "2026-11-24T08:00:05.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-clarify",
+          toolName: "request_clarification",
+          result: '{"status":"clarified"}',
+          durationMs: 25,
+          isError: false
+        }
+      });
+      apply({
+        seq: 12,
+        sessionId: sessResumed.id,
+        runId: "run-r2",
+        timestamp: "2026-11-24T08:00:06.000Z",
+        event: {
+          type: "message.completed",
+          messageId: "ast-2",
+          content: "Report generated."
+        }
+      });
+      apply({
+        seq: 13,
+        sessionId: sessResumed.id,
+        runId: "run-r2",
+        timestamp: "2026-11-24T08:00:07.000Z",
+        event: { type: "session.status", status: "idle" }
+      });
+    });
+
+    const settledCapsule = container.querySelector(
+      '[data-tool-name="request_clarification"]'
+    ) as HTMLElement;
+    expect(settledCapsule.getAttribute("data-tool-status")).toBe("complete");
+    expect(within(settledCapsule).queryByTestId("tool-call-awaiting-badge")).toBeNull();
+    expect((settledCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-add-fg)");
+
+    // 5. 验证 awaiting_approval 与 awaiting_takeover 工具胶囊同样显示等待输入态
+    act(() => {
+      useHarnessStore.setState({
+        activeSessionStatus: "awaiting_approval",
+        pendingInterrupt: {
+          kind: "approval",
+          interruptId: "int-app-68",
+          toolName: "write_file",
+          args: { file_path: "/x.txt" },
+          description: "Approve write_file"
+        },
+        messages: [
+          {
+            id: "ast-app",
+            role: "assistant",
+            text: "",
+            toolCalls: [
+              {
+                toolCallId: "tc-app",
+                toolName: "write_file",
+                args: { file_path: "/x.txt" },
+                category: "filesystem",
+                status: "running"
+              }
+            ],
+            diffs: [],
+            artifacts: [],
+            createdAt: "2026-11-24T08:01:00.000Z",
+            isStreaming: true
+          }
+        ]
+      });
+    });
+    expect(
+      container.querySelector('[data-tool-name="write_file"]')?.getAttribute("data-tool-status")
+    ).toBe("awaiting-input");
+
+    act(() => {
+      useHarnessStore.setState({
+        activeSessionStatus: "awaiting_takeover",
+        pendingInterrupt: {
+          kind: "takeover",
+          interruptId: "int-take-68",
+          reason: "captcha",
+          url: "https://example.com/login",
+          message: "Solve captcha"
+        },
+        messages: [
+          {
+            id: "ast-take",
+            role: "assistant",
+            text: "",
+            toolCalls: [
+              {
+                toolCallId: "tc-take",
+                toolName: "browser_request_takeover",
+                args: {},
+                category: "browser",
+                status: "running"
+              }
+            ],
+            diffs: [],
+            artifacts: [],
+            createdAt: "2026-11-24T08:02:00.000Z",
+            isStreaming: true
+          }
+        ]
+      });
+    });
+    expect(
+      container
+        .querySelector('[data-tool-name="browser_request_takeover"]')
+        ?.getAttribute("data-tool-status")
+    ).toBe("awaiting-input");
+  });
+
+  it("中断挂起期间锁定 Composer 普通消息发送与 store.sendMessage 并发入口，同时保留 / 本地指令（Issue #68）", async () => {
+    const sess = makeSessionSummary("sess-68-composer", "Composer Guard", "awaiting_clarification");
+    const newSess = makeSessionSummary("sess-68-new", "New Session", "idle");
+    const att = makeAttachment("att-68-guard", "spec.md");
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.sideChat") {
+        return { sideChatId: String(params?.sideChatId ?? "s1"), answer: "Side explanation" };
+      }
+      if (method === "session.create") {
+        return newSess;
+      }
+      if (method === "session.get") {
+        return { session: newSess, events: [], todos: [], diffs: [], artifacts: [] };
+      }
+      if (method === "session.list") {
+        return [sess, newSess];
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "awaiting_clarification",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-guard-1",
+        title: "Clarify task scope",
+        questions: [
+          {
+            id: "fmt",
+            question: "Select format",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [{ id: "md", label: "Markdown" }]
+          }
+        ]
+      },
+      messages: [
+        {
+          id: "u-guard",
+          role: "user",
+          text: "[clarify] test",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: "2026-11-24T08:05:00.000Z"
+        }
+      ],
+      settings: makeMockSettings(),
+      sideChatOpen: false,
+      sideChatMessages: []
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 引导条与输入框占位符提示等待上方确认
+    expect(screen.getByTestId("composer-interrupt-guard").textContent).toContain(
+      "Waiting for your clarification above before continuing"
+    );
+    const textarea = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+    expect(textarea.placeholder).toBe("Resolve the pending prompt above to continue...");
+    const sendButton = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+
+    // 2. 输入普通消息或挂载附件时禁用发送按钮，按 Enter 也不会触发 session.send
+    fireEvent.change(textarea, { target: { value: "Bypass clarification card" } });
+    expect(sendButton.disabled).toBe(true);
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
+    expect(useHarnessStore.getState().pendingInterrupt?.interruptId).toBe("int-guard-1");
+
+    act(() => {
+      useHarnessStore.getState().addPendingAttachment(att);
+    });
+    expect(sendButton.disabled).toBe(true);
+
+    // 3. 直接调用 store.sendMessage 同样被拒绝，且保留 pendingInterrupt 与附件
+    let directSendOk = true;
+    await act(async () => {
+      directSendOk = await useHarnessStore.getState().sendMessage("Direct store bypass");
+    });
+    expect(directSendOk).toBe(false);
+    expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
+    expect(useHarnessStore.getState().pendingInterrupt?.interruptId).toBe("int-guard-1");
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([att]);
+
+    // 4. 保留 / 本地指令：/side 与 /new 在中断挂起期间均可正常执行
+    fireEvent.change(textarea, { target: { value: "/side explain options" } });
+    expect(sendButton.disabled).toBe(false);
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "session.sideChat",
+        expect.objectContaining({ sessionId: sess.id, prompt: "explain options" })
+      );
+    });
+
+    fireEvent.change(textarea, { target: { value: "/new" } });
+    expect(sendButton.disabled).toBe(false);
+    fireEvent.click(sendButton);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.create", expect.anything());
+    });
+    expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
+
+    // 复位 sideChat 状态避免影响后续用例
+    act(() => {
+      useHarnessStore.setState({ sideChatOpen: false, sideChatMessages: [] });
+    });
+  });
 });
 
 describe("Control Center auth, BYOK providers & workspace sidebar", () => {
@@ -7684,5 +8177,628 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     // 2. 切换为即将过期的组织模型 -> 自动触发中控续期
     await useHarnessStore.getState().ensureFreshLocalDaemonRuntimeContextIfNeeded("org-m-1");
     expect(syncSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () => {
+  const realClient = useHarnessStore.getState().client;
+
+  const makeSideChatSettings = (enabled = true): HarnessSettings => ({
+    activeModelId: enabled ? "p-sc::mock-echo" : "",
+    providers: [
+      {
+        id: "p-sc",
+        name: "Mock Provider",
+        type: "mock",
+        enabled: true,
+        baseUrl: ""
+      }
+    ],
+    models: enabled
+      ? [
+          {
+            id: "p-sc::mock-echo",
+            providerId: "p-sc",
+            provider: "mock",
+            model: "mock-echo",
+            label: "Mock Echo",
+            enabled: true,
+            reasoningEffort: "high",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 16_384,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ]
+      : [],
+    systemInstructions: "",
+    permissionMode: "auto",
+    autocompactThresholdRatio: 0.82,
+    autocompactBufferRatio: 0.15,
+    mcpServers: [],
+    plugins: [],
+    activeGatewayId: "local-daemon",
+    gateways: []
+  });
+
+  const makeSessionSummary = (id: string, title: string): SessionSummary => ({
+    id,
+    title,
+    status: "idle",
+    workbenchMode: "cowork",
+    permissionMode: "auto",
+    workspaceRoot: "/repo",
+    lastSeq: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  });
+
+  afterEach(() => {
+    useHarnessStore.setState({
+      client: realClient,
+      init: REAL_INIT,
+      connected: false,
+      sessions: [],
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      settings: null,
+      authStatus: "unauthenticated",
+      executionMode: "cloud",
+      sideChatOpen: false,
+      sideChatMessages: [],
+      sideChatLoading: false,
+      sideChatModelWarning: false
+    });
+  });
+
+  it("在途 Side Chat 请求期间切换会话会重置加载态且旧响应或报错不污染新会话", async () => {
+    const sessA = makeSessionSummary("sess-sc-a", "Session A");
+    const sessB = makeSessionSummary("sess-sc-b", "Session B");
+
+    const pendingRequests: Array<{
+      sessionId: string;
+      prompt: string;
+      resolve: (v: { sideChatId: string; answer: string }) => void;
+      reject: (err: Error) => void;
+    }> = [];
+
+    const fakeClient = {
+      call: vi.fn((method: string, params?: unknown) => {
+        if (method === "session.get") {
+          const { sessionId } = params as { sessionId: string };
+          const session = sessionId === sessB.id ? sessB : sessA;
+          return Promise.resolve({
+            session,
+            events: [],
+            todos: [],
+            diffs: [],
+            artifacts: [],
+            context: null
+          });
+        }
+        if (method === "session.sideChat") {
+          const p = params as { sessionId: string; sideChatId: string; prompt: string };
+          return new Promise<{ sideChatId: string; answer: string }>((resolve, reject) => {
+            pendingRequests.push({
+              sessionId: p.sessionId,
+              prompt: p.prompt,
+              resolve,
+              reject
+            });
+          });
+        }
+        return Promise.resolve({});
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310"
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sessA, sessB],
+      activeSessionId: sessA.id,
+      activeSessionStatus: "idle",
+      settings: makeSideChatSettings(true),
+      sideChatOpen: true,
+      sideChatMessages: [],
+      sideChatLoading: false
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const sideInput = screen.getByRole("textbox", { name: "Ask side question" }) as HTMLInputElement;
+    const sendBtn = screen.getByRole("button", { name: "Send side question" }) as HTMLButtonElement;
+
+    // 1. 在会话 A 发起第一次 Side Chat，请求在途中
+    fireEvent.change(sideInput, { target: { value: "Question from A" } });
+    fireEvent.click(sendBtn);
+
+    await waitFor(() => {
+      expect(pendingRequests).toHaveLength(1);
+    });
+    expect(useHarnessStore.getState().sideChatLoading).toBe(true);
+    expect(useHarnessStore.getState().sideChatMessages).toHaveLength(2);
+    expect(sendBtn.disabled).toBe(true);
+
+    // 2. 请求尚未返回时切换至会话 B：loading 必须立即重置为 false 且消息清空
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessB.id, true);
+    });
+
+    expect(useHarnessStore.getState().activeSessionId).toBe(sessB.id);
+    expect(useHarnessStore.getState().sideChatLoading).toBe(false);
+    expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
+
+    // 3. 会话 B 的发送按钮解锁，立即在会话 B 发起新提问
+    fireEvent.change(sideInput, { target: { value: "Question from B" } });
+    expect(sendBtn.disabled).toBe(false);
+    fireEvent.click(sendBtn);
+
+    await waitFor(() => {
+      expect(pendingRequests).toHaveLength(2);
+    });
+    expect(useHarnessStore.getState().sideChatLoading).toBe(true);
+    expect(useHarnessStore.getState().sideChatMessages.map((m) => m.text)).toEqual([
+      "Question from B",
+      ""
+    ]);
+
+    // 4. 会话 A 的迟到响应返回，严禁污染会话 B 的消息或提前把 sideChatLoading 置为 false
+    await act(async () => {
+      pendingRequests[0]!.resolve({ sideChatId: "ignored-a", answer: "Stale answer from A" });
+      await Promise.resolve();
+    });
+
+    expect(useHarnessStore.getState().sideChatLoading).toBe(true);
+    expect(useHarnessStore.getState().sideChatMessages.map((m) => m.text)).toEqual([
+      "Question from B",
+      ""
+    ]);
+    expect(screen.queryByText("Stale answer from A")).toBeNull();
+
+    // 5. 会话 B 自己完成响应后正常收口
+    await act(async () => {
+      pendingRequests[1]!.resolve({ sideChatId: "ok-b", answer: "Fresh answer for B" });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(useHarnessStore.getState().sideChatLoading).toBe(false);
+    });
+    expect(screen.getByText("Fresh answer for B")).toBeTruthy();
+
+    // 6. 再次测试在途请求异常报错并在切走后 reject 的场景，同样不得污染目标会话
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessA.id, true);
+    });
+    fireEvent.change(sideInput, { target: { value: "Failing A" } });
+    fireEvent.click(sendBtn);
+    await waitFor(() => {
+      expect(pendingRequests).toHaveLength(3);
+    });
+
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessB.id, true);
+    });
+    expect(useHarnessStore.getState().sideChatLoading).toBe(false);
+
+    await act(async () => {
+      pendingRequests[2]!.reject(new Error("Network dropped on A"));
+      await Promise.resolve();
+    });
+    expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
+    expect(useHarnessStore.getState().sideChatLoading).toBe(false);
+    expect(screen.queryByText(/Network dropped on A/)).toBeNull();
+  });
+
+  it("未配置可用模型时阻止盲目调用 session.sideChat 并展示温和 Settings 引导", async () => {
+    const sess = makeSessionSummary("sess-sc-nomodel", "No Model");
+    const callMock = vi.fn(async () => ({ answer: "should not be called" }));
+
+    useHarnessStore.setState({
+      client: {
+        call: callMock,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        setBaseUrl: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      authStatus: "authenticated",
+      executionMode: "local-daemon",
+      settings: makeSideChatSettings(false),
+      sideChatOpen: true,
+      sideChatMessages: [],
+      sideChatLoading: false
+    });
+
+    render(
+      <ContextMenuProvider>
+        <SideChatDrawer />
+      </ContextMenuProvider>
+    );
+
+    const sideDrawer = screen.getByLabelText("Side Chat Drawer");
+    expect(
+      within(sideDrawer).getByText(
+        "No enabled model configured. Add a provider and enable a model in Settings first."
+      )
+    ).toBeTruthy();
+
+    const sideInput = within(sideDrawer).getByRole("textbox", {
+      name: "Ask side question"
+    }) as HTMLInputElement;
+    fireEvent.change(sideInput, { target: { value: "Verify without model" } });
+    fireEvent.click(within(sideDrawer).getByRole("button", { name: "Send side question" }));
+
+    await act(async () => {
+      await useHarnessStore.getState().sendSideChat("Direct store call without model");
+    });
+
+    // 严禁盲目发起 RPC，也不应清空用户输入或将报错堆进气泡
+    expect(callMock).not.toHaveBeenCalledWith("session.sideChat", expect.anything());
+    expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
+    expect(sideInput.value).toBe("Verify without model");
+
+    // 云端模式下显示组织模型专属引导文案
+    act(() => {
+      useHarnessStore.setState({ executionMode: "cloud" });
+    });
+    expect(
+      within(sideDrawer).getByText(
+        "No enabled organization model assigned. Ask an admin to publish a model or inspect Settings."
+      )
+    ).toBeTruthy();
+
+    // 点击 Open Settings 直达设置弹窗并聚焦到供应商分区
+    fireEvent.click(within(sideDrawer).getByRole("button", { name: "Open Settings" }));
+    expect(useHarnessStore.getState().settingsModalOpen).toBe(true);
+    expect(useHarnessStore.getState().settingsFocusSection).toBe("providers");
+  });
+
+  it("支持输入框语义标签、IME isComposing 防误提交、顶栏清空重置与不打断回看的自动滚动", async () => {
+    const sess = makeSessionSummary("sess-sc-ux", "Side Chat UX");
+    let resolveInFlight: ((v: { sideChatId: string; answer: string }) => void) | null = null;
+    const sentPrompts: string[] = [];
+
+    const fakeClient = {
+      call: vi.fn((method: string, params?: unknown) => {
+        if (method === "session.sideChat") {
+          const p = params as { sideChatId: string; prompt: string };
+          sentPrompts.push(p.prompt);
+          if (p.prompt === "In-flight question") {
+            return new Promise<{ sideChatId: string; answer: string }>((resolve) => {
+              resolveInFlight = resolve;
+            });
+          }
+          return Promise.resolve({ sideChatId: p.sideChatId, answer: `Echo: ${p.prompt}` });
+        }
+        return Promise.resolve({});
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310"
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      settings: makeSideChatSettings(true),
+      sideChatOpen: true,
+      sideChatMessages: [],
+      sideChatLoading: false
+    });
+
+    render(
+      <ContextMenuProvider>
+        <SideChatDrawer />
+      </ContextMenuProvider>
+    );
+
+    // 初始空态时不显示清空按钮
+    expect(screen.queryByRole("button", { name: "Clear side chat" })).toBeNull();
+
+    const listEl = screen.getByTestId("side-chat-messages");
+    let mockScrollHeight = 600;
+    let mockScrollTop = 0;
+    Object.defineProperty(listEl, "scrollHeight", {
+      configurable: true,
+      get: () => mockScrollHeight
+    });
+    Object.defineProperty(listEl, "clientHeight", {
+      configurable: true,
+      get: () => 200
+    });
+    Object.defineProperty(listEl, "scrollTop", {
+      configurable: true,
+      get: () => mockScrollTop,
+      set: (v: number) => {
+        mockScrollTop = v;
+      }
+    });
+    const scrollToSpy = vi.fn((opts?: ScrollToOptions) => {
+      if (typeof opts?.top === "number") {
+        mockScrollTop = opts.top;
+      }
+    });
+    Object.defineProperty(listEl, "scrollTo", {
+      configurable: true,
+      value: scrollToSpy
+    });
+
+    const sideInput = screen.getByRole("textbox", { name: "Ask side question" }) as HTMLInputElement;
+
+    // 1. IME isComposing 期间按 Enter 不触发提交
+    fireEvent.change(sideInput, { target: { value: "ceshi" } });
+    fireEvent.keyDown(sideInput, { key: "Enter", isComposing: true });
+    fireEvent.compositionStart(sideInput);
+    fireEvent.keyDown(sideInput, { key: "Enter" });
+    expect(sentPrompts).toEqual([]);
+    expect(sideInput.value).toBe("ceshi");
+
+    // 2. 结束组合后按 Enter 正常提交，并自动平滑滚动到底部
+    fireEvent.compositionEnd(sideInput);
+    fireEvent.keyDown(sideInput, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(sentPrompts).toEqual(["ceshi"]);
+    });
+    expect(sideInput.value).toBe("");
+    await waitFor(() => {
+      expect(screen.getByText("Echo: ceshi")).toBeTruthy();
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 600, behavior: "smooth" });
+
+    // 3. 用户手动向上滚动回看（距底部 > 32px）时，流式更新不得强行拉回底部
+    scrollToSpy.mockClear();
+    mockScrollHeight = 720;
+    mockScrollTop = 40;
+    fireEvent.scroll(listEl);
+
+    act(() => {
+      useHarnessStore.setState((s) => ({
+        sideChatMessages: [
+          ...s.sideChatMessages,
+          { id: "side-stream-1", role: "assistant", text: "Streaming token" }
+        ]
+      }));
+    });
+    expect(scrollToSpy).not.toHaveBeenCalled();
+
+    // 用户滚回底部（距底部 <= 32px）后，后续增量恢复自动滚动
+    mockScrollTop = 510;
+    fireEvent.scroll(listEl);
+    mockScrollHeight = 760;
+    act(() => {
+      useHarnessStore.setState((s) => ({
+        sideChatMessages: s.sideChatMessages.map((m) =>
+          m.id === "side-stream-1" ? { ...m, text: "Streaming token continued" } : m
+        )
+      }));
+    });
+    await waitFor(() => {
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 760, behavior: "auto" });
+    });
+
+    // 4. 在途请求期间点击 Clear side chat 立即清空并重置 loading，迟到旧响应不得回写
+    fireEvent.change(sideInput, { target: { value: "In-flight question" } });
+    fireEvent.keyDown(sideInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(useHarnessStore.getState().sideChatLoading).toBe(true);
+    });
+
+    const clearBtn = screen.getByRole("button", { name: "Clear side chat" });
+    fireEvent.click(clearBtn);
+
+    expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
+    expect(useHarnessStore.getState().sideChatLoading).toBe(false);
+    expect(screen.queryByRole("button", { name: "Clear side chat" })).toBeNull();
+
+    await act(async () => {
+      resolveInFlight?.({ sideChatId: "stale-cleared", answer: "Should be discarded" });
+      await Promise.resolve();
+    });
+    expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
+    expect(screen.queryByText("Should be discarded")).toBeNull();
+  });
+});
+
+describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑抽屉 (#69)", () => {
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      sideChatOpen: false,
+      artifacts: [],
+      activeArtifactId: null,
+      contextSnapshot: null
+    });
+  });
+
+  it("Side Chat 打开时单击右侧检查器三处入口均立即切换显示检查器，且 ContextRingGauge 文案与实际可见态一致 (#69)", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: false,
+      sideChatOpen: true,
+      sessions: [],
+      settings: null,
+      contextSnapshot: {
+        usedTokens: 405,
+        totalTokens: 1_000_000,
+        usedPercent: 0.04,
+        reservedTokens: 150_000,
+        reservedPercent: 15,
+        allocatedTokens: 150_405,
+        allocatedPercent: 15,
+        freeTokens: 849_595,
+        freePercent: 85,
+        categories: [
+          { key: "messages", label: "Messages", tokens: 405, percent: 0.04, color: "#C96442" },
+          { key: "autocompact_buffer", label: "Autocompact buffer", tokens: 150_000, percent: 15, color: "#A89F91" },
+          { key: "free_space", label: "Free space", tokens: 849_595, percent: 85, color: "#E4E1D8" }
+        ],
+        mcpToolsList: [],
+        memoryFilesList: [],
+        skillsList: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 情形 A：sideChatOpen=true 且 rightInspectorOpen=false
+    expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+    expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+    const ring = screen.getByTestId("context-ring-gauge");
+    expect(ring.getAttribute("aria-label")).toContain("Click to open Context Inspector");
+    expect(ring.textContent).toContain("Click to open Context Inspector");
+
+    // 1. 点击顶栏 Expand right inspector 应单次点击关闭 Side Chat 并立即展示 RightInspector
+    fireEvent.click(screen.getByRole("button", { name: "Expand right inspector" }));
+    expect(screen.queryByLabelText("Side Chat Drawer")).toBeNull();
+    expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+    expect(useHarnessStore.getState().sideChatOpen).toBe(false);
+    expect(useHarnessStore.getState().rightInspectorOpen).toBe(true);
+    expect(ring.getAttribute("aria-label")).toContain("Click to collapse Context Inspector");
+    expect(ring.textContent).toContain("Click to collapse Context Inspector");
+
+    // 情形 B：从检查器展开态打开 Side Chat（sideChatOpen=true 且 rightInspectorOpen=true）
+    fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+    expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+    expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+    expect(ring.getAttribute("aria-label")).toContain("Click to open Context Inspector");
+    expect(ring.textContent).toContain("Click to open Context Inspector");
+    expect(screen.getByRole("button", { name: "Expand right inspector" })).toBeTruthy();
+
+    // 2. 点击底部 ContextRingGauge 应单次点击关闭 Side Chat 并立即展示 RightInspector
+    fireEvent.click(ring);
+    expect(screen.queryByLabelText("Side Chat Drawer")).toBeNull();
+    expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+    expect(ring.getAttribute("aria-label")).toContain("Click to collapse Context Inspector");
+
+    // 3. 再次打开 Side Chat 后点击左侧栏 Toggle inspector panel，同样一次生效
+    fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+    expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+    fireEvent.click(screen.getByTitle("Toggle inspector panel"));
+    expect(screen.queryByLabelText("Side Chat Drawer")).toBeNull();
+    expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+  });
+
+  it("1024px 紧凑屏展开 RightInspector 使用固定覆盖抽屉并支持遮罩与 Esc 关闭且保留分屏与窗口控件 (#69)", async () => {
+    let resizeLayout: (() => void) | undefined;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const originalWidth = window.innerWidth;
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) {
+        resizeLayout = callback;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        sessions: [],
+        settings: null,
+        artifacts: [
+          {
+            artifactId: "art-69",
+            title: "Compact Drawer Check",
+            kind: "markdown",
+            version: 1,
+            content: "# Ready",
+            createdAt: new Date().toISOString()
+          }
+        ],
+        activeArtifactId: "art-69"
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      // 切换到 1024px 紧凑屏，默认自动折叠两侧边栏
+      act(() => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+        resizeLayout?.();
+      });
+      await waitFor(() => {
+        expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
+        expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+      });
+
+      // 打开 Side Chat，再直接点击 Expand right inspector -> 立即切换为 RightInspector 固定覆盖抽屉
+      fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+      expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Expand right inspector" }));
+      expect(screen.queryByLabelText("Side Chat Drawer")).toBeNull();
+
+      const inspector = screen.getByLabelText("Right Inspector Sidebar");
+      const drawerWrapper = inspector.parentElement as HTMLElement;
+      expect(drawerWrapper.className).toContain("fixed");
+      expect(drawerWrapper.className).toContain("inset-y-0");
+      expect(drawerWrapper.className).toContain("right-0");
+      expect(drawerWrapper.className).toContain("z-50");
+
+      const backdrop = screen.getByRole("button", { name: "Close compact inspector" });
+      expect(backdrop.className).toContain("fixed");
+      expect(backdrop.className).toContain("inset-0");
+      expect(backdrop.className).toContain("z-40");
+
+      // 主对话列与 Artifacts 分屏保留，桌面窗口控件唯一留在 RightInspector 顶栏
+      expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy();
+      expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[420px]");
+      const controlsInInspector = screen.getAllByTestId("desktop-window-controls");
+      expect(controlsInInspector).toHaveLength(1);
+      expect(inspector.contains(controlsInInspector[0]!)).toBe(true);
+
+      // 若模态弹窗打开时按 Esc 优先关闭弹窗而非收起检查器
+      act(() => useHarnessStore.getState().setModalOpen("settings", true));
+      expect(screen.getByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeTruthy();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeNull();
+      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+
+      // 无弹窗时按 Esc 应关闭紧凑检查器抽屉并把窗口控件归还主顶栏
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+      const mainHeader = document.querySelector("main > header") as HTMLElement;
+      const controlsInHeader = screen.getAllByTestId("desktop-window-controls");
+      expect(controlsInHeader).toHaveLength(1);
+      expect(mainHeader.contains(controlsInHeader[0]!)).toBe(true);
+
+      // 再次展开并通过点击遮罩关闭
+      fireEvent.click(screen.getByRole("button", { name: "Expand right inspector" }));
+      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Close compact inspector" }));
+      expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
   });
 });

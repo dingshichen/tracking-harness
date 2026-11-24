@@ -11,6 +11,7 @@ import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
   ChevronRight,
+  Clock,
   FolderPlus,
   ImagePlus,
   Loader2,
@@ -31,7 +32,10 @@ import {
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  isAwaitingInterruptStatus,
+  useHarnessStore
+} from "../store/useHarnessStore.js";
 import {
   deriveContextMetrics,
   formatCompactTokens,
@@ -60,6 +64,17 @@ const SLASH_COMMANDS = [
   { cmd: "/mode code", desc: "Switch execution permission to Code" },
   { cmd: "/routines", desc: "Open background Routines manager" }
 ];
+
+function isLocalSlashCommand(rawCmd: string): boolean {
+  const trimmed = rawCmd.trim();
+  return (
+    trimmed === "/new" ||
+    trimmed === "/routines" ||
+    /^\/mode\s+(ask|plan|code)$/i.test(trimmed) ||
+    trimmed === "/side" ||
+    trimmed.startsWith("/side ")
+  );
+}
 
 // + 菜单主项顺序即键盘导航顺序（与渲染顺序一致）
 const PLUS_ITEMS = ["files", "folder", "slash", "connectors", "plugins"] as const;
@@ -175,9 +190,13 @@ export const ContextRingGauge: React.FC<{
     ? formatContextPercent(metrics.freePercent, metrics.freeTokens)
     : `${Math.max(0, Number((100 - activePct).toFixed(1)))}%`;
 
+  const inspectorToggleHint = rightInspectorOpen
+    ? "Click to collapse Context Inspector"
+    : "Click to open Context Inspector";
+
   const label = metrics
-    ? `Context: ${allocatedText} allocated (${formatCompactTokens(metrics.allocatedTokens)} / ${formatCompactTokens(metrics.totalTokens)}) · Active ${formatCompactTokens(metrics.usedTokens)} (${activeText}) · Buffer ${formatCompactTokens(metrics.reservedTokens)} (${bufferText}) · Free ${formatCompactTokens(metrics.freeTokens)} (${freeText})`
-    : `Context ${activeText} used`;
+    ? `Context: ${allocatedText} allocated (${formatCompactTokens(metrics.allocatedTokens)} / ${formatCompactTokens(metrics.totalTokens)}) · Active ${formatCompactTokens(metrics.usedTokens)} (${activeText}) · Buffer ${formatCompactTokens(metrics.reservedTokens)} (${bufferText}) · Free ${formatCompactTokens(metrics.freeTokens)} (${freeText}) · ${inspectorToggleHint}`
+    : `Context ${activeText} used · ${inspectorToggleHint}`;
 
   return (
     <button
@@ -269,7 +288,7 @@ export const ContextRingGauge: React.FC<{
             className="mt-1.5 pt-1 text-[10px]"
             style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
           >
-            {rightInspectorOpen ? "Click to collapse Context Inspector" : "Click to open Context Inspector"}
+            {inspectorToggleHint}
           </div>
         </div>
       )}
@@ -283,6 +302,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const {
     activeSessionStatus,
     activeSessionId,
+    pendingInterrupt,
     sessions,
     settings,
     authStatus,
@@ -290,6 +310,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     effectiveCatalog,
     contextSnapshot,
     rightInspectorOpen,
+    sideChatOpen,
     toggleRightInspector,
     pendingAttachments,
     addPendingAttachment,
@@ -337,10 +358,32 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const sendingAttachmentsRef = useRef<Set<string>>(new Set());
   const isSendingAttachmentsOnly = Boolean(sendingAttachmentsBySession[currentSessionKey]);
   const isRunning = activeSessionStatus === "running";
+  const isAwaitingInterrupt =
+    Boolean(pendingInterrupt) || isAwaitingInterruptStatus(activeSessionStatus);
   const hasText = inputValue.trim().length > 0;
   const hasPendingAttachments = pendingAttachments.length > 0;
+  const canRunSlashWhileAwaiting = isAwaitingInterrupt && isLocalSlashCommand(inputValue);
   const sendDisabled =
-    isRunning || isSendingAttachmentsOnly || (!hasText && !hasPendingAttachments);
+    isRunning ||
+    isSendingAttachmentsOnly ||
+    (isAwaitingInterrupt && !canRunSlashWhileAwaiting) ||
+    (!hasText && !hasPendingAttachments);
+  const awaitingKind =
+    pendingInterrupt?.kind ??
+    (activeSessionStatus === "awaiting_approval"
+      ? "approval"
+      : activeSessionStatus === "awaiting_takeover"
+        ? "takeover"
+        : "clarification");
+  const awaitingNoticeText =
+    awaitingKind === "approval"
+      ? "Waiting for your approval above before continuing. Slash commands (/) stay available."
+      : awaitingKind === "takeover"
+        ? "Complete the browser takeover above before continuing. Slash commands (/) stay available."
+        : "Waiting for your clarification above before continuing. Slash commands (/) stay available.";
+  const composerPlaceholder = isAwaitingInterrupt
+    ? "Resolve the pending prompt above to continue..."
+    : "Type / for commands";
   const [modelWarning, setModelWarning] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);
@@ -853,6 +896,17 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       e.preventDefault();
       return "blocked";
     }
+    if (isAwaitingInterrupt) {
+      if (executeSlashCommand(inputValue, false)) {
+        e.preventDefault();
+        return "blocked";
+      }
+      e.preventDefault();
+      if (hasText || hasPendingAttachments) {
+        showToast("Resolve the pending prompt above to continue.");
+      }
+      return "blocked";
+    }
     if (enabledModels.length === 0) {
       e.preventDefault();
       setModelWarning(true);
@@ -1358,6 +1412,27 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         </div>
       )}
 
+      {/* Pending Interrupt Guidance Strip */}
+      {isAwaitingInterrupt && !isRunning && (
+        <div
+          role="status"
+          data-testid="composer-interrupt-guard"
+          className="mb-2 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-xs"
+          style={{
+            backgroundColor: "var(--bg-sidebar)",
+            border: "1px solid var(--border-strong)",
+            color: "var(--text-secondary)"
+          }}
+        >
+          <Clock
+            className="h-3.5 w-3.5 shrink-0"
+            style={{ color: "var(--accent)" }}
+            aria-hidden="true"
+          />
+          <span className="min-w-0 truncate">{awaitingNoticeText}</span>
+        </div>
+      )}
+
       {/* Pending Attachments & Upload Progress Bar */}
       {(pendingAttachments.length > 0 || uploadingCount > 0) && (
         <div className="mb-2 flex flex-wrap items-center gap-1.5" data-testid="composer-attachments-bar">
@@ -1612,10 +1687,13 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
         <ComposerPrimitive.Root
           onSubmit={handleSendAttempt}
+          data-awaiting-interrupt={isAwaitingInterrupt ? "true" : "false"}
           className="flex items-end gap-2 rounded-3xl px-3 py-2"
           style={{
             backgroundColor: "var(--bg-composer)",
-            border: "1px solid var(--border-strong)"
+            border: isAwaitingInterrupt
+              ? "1px solid var(--border-subtle)"
+              : "1px solid var(--border-strong)"
           }}
         >
           <button
@@ -1643,7 +1721,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <ComposerPrimitive.Input
             ref={inputRef}
             autoFocus
-            placeholder="Type / for commands"
+            data-testid="composer-input"
+            placeholder={composerPlaceholder}
             rows={1}
             onContextMenu={(e) => {
               if (!ctxMenu) return;
@@ -1683,6 +1762,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <button
             type="button"
             aria-label="Send message"
+            title={
+              isAwaitingInterrupt && !canRunSlashWhileAwaiting
+                ? "Resolve the pending prompt above to continue"
+                : "Send message"
+            }
             disabled={sendDisabled}
             onClick={handleSendButtonClick}
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition disabled:cursor-not-allowed disabled:opacity-35"
@@ -1754,7 +1838,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
         <ContextRingGauge
           snapshot={contextSnapshot}
-          rightInspectorOpen={rightInspectorOpen}
+          rightInspectorOpen={rightInspectorOpen && !sideChatOpen}
           onClick={toggleRightInspector}
         />
       </div>
