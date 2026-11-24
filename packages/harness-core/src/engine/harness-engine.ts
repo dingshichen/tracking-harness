@@ -48,7 +48,10 @@ import {
 } from "../backends/driver-backend-adapter.js";
 import { DriverLangGraphStore } from "../backends/driver-store-adapter.js";
 import { HarnessMcpManager } from "../mcp/mcp-manager.js";
-import { createArtifactEmitterMiddleware } from "../middleware/artifact-emitter.js";
+import {
+  buildArtifactVersionMap,
+  createArtifactEmitterMiddleware
+} from "../middleware/artifact-emitter.js";
 import {
   createBrowserTakeoverMiddleware,
   type TakeoverInterruptPayload
@@ -888,6 +891,18 @@ export class HarnessEngine {
     routine: RoutineDefinition,
     trigger: "cron" | "webhook" | "manual" = "manual"
   ): Promise<{ sessionId: string; runId: string }> {
+    if (trigger === "cron" && !routine.enabled) {
+      throw new Error(`Routine is paused or disabled: ${routine.id}`);
+    }
+    if (trigger === "webhook") {
+      if (!routine.enabled) {
+        throw new Error(`Routine is paused or disabled: ${routine.id}`);
+      }
+      if (!routine.webhookEnabled) {
+        throw new Error(`Webhook trigger is disabled for routine: ${routine.id}`);
+      }
+    }
+
     const settings = await this.getSettings();
     const allowedModes = this.managedContext?.managed
       ? this.managedContext.policy?.allowedPermissionModes
@@ -1195,9 +1210,14 @@ export class HarnessEngine {
       modelConfig,
       this.createModelFactoryOptionsForTarget(primaryTarget, session.id, callSource)
     );
-    const mcpToolset = await this.mcpManager.loadEnabledTools(settings.mcpServers);
-    const skills = await this.driver.env.listSkills(session.workspaceRoot);
-    const memoryFiles = await this.driver.env.listMemoryFiles(session.workspaceRoot);
+    await this.flushEmits(session.id);
+    const [mcpToolset, skills, memoryFiles, existingEvents] = await Promise.all([
+      this.mcpManager.loadEnabledTools(settings.mcpServers),
+      this.driver.env.listSkills(session.workspaceRoot),
+      this.driver.env.listMemoryFiles(session.workspaceRoot),
+      this.driver.persistence.events.readAfter(session.id, 0)
+    ]);
+    const initialArtifactVersions = buildArtifactVersionMap(existingEvents);
 
     const checkpointer =
       (this.driver.persistence.checkpointer as BaseCheckpointSaver | undefined) ??
@@ -1255,7 +1275,7 @@ export class HarnessEngine {
       createSteeringMiddleware(session.id, this.steeringMailbox, emitForRun),
       createDiffTrackerMiddleware(this.driver.fs, emitForRun),
       createBrowserTakeoverMiddleware(this.driver.browser),
-      createArtifactEmitterMiddleware(emitForRun),
+      createArtifactEmitterMiddleware(emitForRun, initialArtifactVersions),
       createContextTelemetryMiddleware({
         totalTokens: modelConfig.contextWindowTokens,
         autocompactBufferRatio: settings.autocompactBufferRatio,
