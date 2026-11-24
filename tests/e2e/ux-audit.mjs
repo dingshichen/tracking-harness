@@ -4723,6 +4723,70 @@ async function main() {
       await sendPrompt(desktopPage, "[artifact] Verify mutex sync on emitted artifact");
       await artifactPane.waitFor({ state: "visible", timeout: 15_000 });
       await browserPane.waitFor({ state: "hidden", timeout: 5_000 });
+      // Issue #75：跨回合再次发射 Architecture Summary，聊天徽章应为 (v1) / (v2)，版本下拉框应包含 v1 与 v2 且可回溯切换首版正文
+      await desktopPage.waitForFunction(
+        () => document.querySelectorAll('[data-pill-kind="artifact"]').length >= 2,
+        undefined,
+        { timeout: 10_000 }
+      );
+      const versionCheck = await desktopPage.evaluate(() => {
+        const pillTexts = Array.from(document.querySelectorAll('[data-pill-kind="artifact"]')).map((el) =>
+          (el.textContent || "").trim()
+        );
+        const sel = document.querySelector('select[aria-label="Artifact Version"]');
+        const options = sel
+          ? Array.from(sel.querySelectorAll("option")).map((o) => ({
+              value: o.value,
+              label: (o.textContent || "").trim()
+            }))
+          : [];
+        const selectedOption = sel && sel instanceof HTMLSelectElement ? sel.selectedOptions[0]?.textContent?.trim() : null;
+        const bodyText = document.querySelector('[data-testid="artifacts-preview-body"]')?.textContent || "";
+        return { pillTexts, options, selectedOption, bodyText };
+      });
+      if (
+        !versionCheck.pillTexts.includes("Architecture Summary (v1)") ||
+        !versionCheck.pillTexts.includes("Architecture Summary (v2)")
+      ) {
+        throw new Error(`跨回合 Artifact 聊天徽章版本应分别为 (v1) 与 (v2)，实际: ${JSON.stringify(versionCheck)}`);
+      }
+      if (
+        versionCheck.selectedOption !== "v2" ||
+        versionCheck.options.map((o) => o.label).join(",") !== "v1,v2"
+      ) {
+        throw new Error(`Artifact Version 下拉项或默认选中版本异常: ${JSON.stringify(versionCheck)}`);
+      }
+      if (!versionCheck.bodyText.includes("Verify mutex sync on emitted artifact")) {
+        throw new Error(`默认选中 v2 时 Preview 正文应为第 2 版内容，实际: ${versionCheck.bodyText}`);
+      }
+
+      // 切换回 v1 检查 Preview 与 Code 视图内容同步切换，随后切回 v2
+      const versionSelect = artifactPane.locator('select[aria-label="Artifact Version"]');
+      await versionSelect.selectOption(versionCheck.options[0].value);
+      await desktopPage.waitForFunction(
+        () =>
+          (document.querySelector('[data-testid="artifacts-preview-body"]')?.textContent || "").includes(
+            "Build [artifact] Produce architecture overview artifact"
+          ),
+        undefined,
+        { timeout: 5_000 }
+      );
+      await artifactPane.getByRole("button", { name: "Code", exact: true }).click();
+      const v1CodeText = (await artifactPane.locator('[data-testid="artifacts-preview-body"]').textContent()) || "";
+      if (!v1CodeText.includes("Build [artifact] Produce architecture overview artifact")) {
+        throw new Error(`切回 v1 后 Code 视图内容应为首版内容，实际: ${v1CodeText}`);
+      }
+      await artifactPane.getByRole("button", { name: "Preview", exact: true }).click();
+      await versionSelect.selectOption(versionCheck.options[1].value);
+      await desktopPage.waitForFunction(
+        () =>
+          (document.querySelector('[data-testid="artifacts-preview-body"]')?.textContent || "").includes(
+            "Verify mutex sync on emitted artifact"
+          ),
+        undefined,
+        { timeout: 5_000 }
+      );
+
       await desktopPage.mouse.move(0, 0);
       await desktopPage
         .waitForFunction(
@@ -4791,6 +4855,12 @@ async function main() {
         .click();
       await artifactPane.waitFor({ state: "visible", timeout: 8_000 });
       await browserPane.waitFor({ state: "hidden", timeout: 5_000 });
+      const replayVersionLabels = await artifactPane
+        .locator('select[aria-label="Artifact Version"] option')
+        .allTextContents();
+      if (replayVersionLabels.map((s) => s.trim()).join(",") !== "v1,v2") {
+        throw new Error(`selectSession 回放后 Artifact Version 下拉项应仍为 v1,v2，实际: ${JSON.stringify(replayVersionLabels)}`);
+      }
       if (
         (await browserToggle.getAttribute("aria-pressed")) !== "false" ||
         (await diffToggle.getAttribute("aria-pressed")) !== "false"

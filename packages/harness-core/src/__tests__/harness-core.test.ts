@@ -7,6 +7,7 @@ import type {
   EnvironmentPreset,
   FileEntryInfo,
   GrepMatch,
+  HarnessEvent,
   HarnessEventEnvelope,
   HarnessSettings,
   IBrowserDriver,
@@ -1103,6 +1104,65 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     await waitForStatus(engine, runningSess.id, "idle");
     const runningDetail = await engine.getSessionDetail(runningSess.id);
     expect(runningDetail.events.filter((e) => e.event.type === "message.user")).toHaveLength(1);
+  });
+
+  it("increments artifact versions monotonically across turns and engine restarts (#75)", async () => {
+    const driver = createInMemoryDriver();
+    const engine1 = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine1);
+
+    const session = await engine1.createSession({ title: "Artifact Versioning" });
+
+    // 第 1 回合：生成 v1
+    await engine1.sendMessage({ sessionId: session.id, content: "[artifact] first draft" });
+    await waitForStatus(engine1, session.id, "idle");
+
+    // 第 2 回合：同会话再次生成同名产物 -> 必须递增为 v2
+    await engine1.sendMessage({ sessionId: session.id, content: "[artifact] second revision" });
+    await waitForStatus(engine1, session.id, "idle");
+
+    const detailAfterTwoTurns = await engine1.getSessionDetail(session.id);
+    expect(detailAfterTwoTurns.artifacts.map((a) => `${a.title}:v${a.version}`)).toEqual([
+      "Architecture Summary:v1",
+      "Architecture Summary:v2"
+    ]);
+
+    // 模拟守护进程重启：使用同一持久化驱动重建 HarnessEngine 实例，第 3 回合必须继续递增为 v3
+    const engine2 = new HarnessEngine({ driver });
+    await engine2.sendMessage({ sessionId: session.id, content: "[artifact] third revision after restart" });
+    await waitForStatus(engine2, session.id, "idle");
+
+    const detailAfterRestart = await engine2.getSessionDetail(session.id);
+    expect(detailAfterRestart.artifacts.map((a) => `${a.title}:v${a.version}`)).toEqual([
+      "Architecture Summary:v1",
+      "Architecture Summary:v2",
+      "Architecture Summary:v3"
+    ]);
+    expect(detailAfterRestart.artifacts[0]?.content).toContain("first draft");
+    expect(detailAfterRestart.artifacts[1]?.content).toContain("second revision");
+    expect(detailAfterRestart.artifacts[2]?.content).toContain("third revision after restart");
+
+    // 验证 buildArtifactVersionMap 与 createArtifactEmitterMiddleware 对同名跨 kind 产物保持单调递增
+    const { buildArtifactVersionMap, createArtifactEmitterMiddleware } = await import(
+      "../middleware/artifact-emitter.js"
+    );
+    const seedVersions = buildArtifactVersionMap(detailAfterRestart.events);
+    expect(seedVersions.get("Architecture Summary")).toBe(3);
+
+    const emittedEvents: HarnessEvent[] = [];
+    const mw = createArtifactEmitterMiddleware((ev) => emittedEvents.push(ev), seedVersions);
+    const emitTool = mw.tools?.[0];
+    expect(emitTool).toBeDefined();
+    await emitTool!.invoke({
+      title: "Architecture Summary",
+      kind: "html",
+      content: "<div>HTML v4</div>"
+    });
+    expect(emittedEvents).toHaveLength(1);
+    expect(emittedEvents[0]?.type).toBe("artifact.emitted");
+    if (emittedEvents[0]?.type === "artifact.emitted") {
+      expect(emittedEvents[0].artifact.version).toBe(4);
+    }
   });
 
   it("enforces enabled and webhookEnabled flags in triggerRoutine without creating sessions (#77)", async () => {

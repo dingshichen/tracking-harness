@@ -16,7 +16,28 @@ export const ArtifactsPane: React.FC = () => {
     artifacts[artifacts.length - 1];
   if (!active || !activeArtifactId) return null;
 
-  const versions = artifacts.filter((a) => a.title === active.title);
+  const versions = artifacts
+    .filter((a) => a.title === active.title)
+    .slice()
+    .sort((a, b) => a.version - b.version);
+
+  const versionCounts = new Map<number, number>();
+  for (const item of versions) {
+    versionCounts.set(item.version, (versionCounts.get(item.version) ?? 0) + 1);
+  }
+  const versionSeen = new Map<string, number>();
+  const formatVersionLabel = (v: (typeof versions)[number]): string => {
+    if ((versionCounts.get(v.version) ?? 0) <= 1) {
+      return `v${v.version}`;
+    }
+    const kindKey = `${v.version}:${v.kind}`;
+    const seenIdx = (versionSeen.get(kindKey) ?? 0) + 1;
+    versionSeen.set(kindKey, seenIdx);
+    const sameKindCount = versions.filter(
+      (item) => item.version === v.version && item.kind === v.kind
+    ).length;
+    return sameKindCount > 1 ? `v${v.version} (${v.kind} #${seenIdx})` : `v${v.version} (${v.kind})`;
+  };
 
   const handleCopy = async () => {
     await navigator.clipboard?.writeText(active.content);
@@ -125,7 +146,7 @@ export const ArtifactsPane: React.FC = () => {
             >
               {versions.map((v) => (
                 <option key={v.artifactId} value={v.artifactId}>
-                  v{v.version}
+                  {formatVersionLabel(v)}
                 </option>
               ))}
             </select>
