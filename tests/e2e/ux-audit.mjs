@@ -2238,6 +2238,38 @@ async function main() {
         throw new Error("点击 Clear side chat 后未隐藏清空按钮");
       }
 
+      // 8e. Issue #69 (情形 B)：Side Chat 打开且 rightInspectorOpen=true 时，ContextRingGauge 提示需按实际可见态展示
+      // "Click to open Context Inspector"，且单击 ContextRingGauge / LeftSidebar 开关 / 顶栏展开按钮均立即关闭 Side Chat 并切回 RightInspector
+      const ringGauge = page.getByTestId("context-ring-gauge");
+      const ringLabelWhileSideChat = (await ringGauge.getAttribute("aria-label")) ?? "";
+      if (
+        !ringLabelWhileSideChat.includes("Click to open Context Inspector") ||
+        ringLabelWhileSideChat.includes("Click to collapse Context Inspector")
+      ) {
+        throw new Error(`Side Chat 打开时 ContextRingGauge aria-label 未按实际可见态更新: ${ringLabelWhileSideChat}`);
+      }
+      await ringGauge.click();
+      await sideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
+      const rightInspector = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+      await rightInspector.waitFor({ state: "visible", timeout: 3_000 });
+      const ringLabelAfterSwitch = (await ringGauge.getAttribute("aria-label")) ?? "";
+      if (!ringLabelAfterSwitch.includes("Click to collapse Context Inspector")) {
+        throw new Error(`切回 RightInspector 后 ContextRingGauge aria-label 未更新: ${ringLabelAfterSwitch}`);
+      }
+
+      await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
+      await sideDrawer.waitFor({ state: "visible", timeout: 3_000 });
+      await page.locator('aside[aria-label="Left Sidebar"] button[title="Toggle inspector panel"]').click();
+      await sideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
+      await rightInspector.waitFor({ state: "visible", timeout: 3_000 });
+
+      await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
+      await sideDrawer.waitFor({ state: "visible", timeout: 3_000 });
+      await page.getByRole("button", { name: "Expand right inspector", exact: true }).click();
+      await sideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
+      await rightInspector.waitFor({ state: "visible", timeout: 3_000 });
+      const switchInspectorScreenshot = await snap(page, "08f-sidechat-switch-to-inspector.png");
+
       return {
         screenshot,
         telemetry,
@@ -2245,6 +2277,7 @@ async function main() {
         sideScrollMetrics,
         sideFilledLightScreenshot,
         sideFilledDarkScreenshot,
+        switchInspectorScreenshot,
         terminalLight,
         terminalResized,
         terminalDark,
@@ -4288,11 +4321,91 @@ async function main() {
       }
       const compactSideChatScreenshot = await snap(desktopPage, "13d-desktop-compact-1024-sidechat.png");
 
+      // 13e. Issue #69 (情形 A + 1024px 检查器抽屉化)：在 1024x768 + Side Chat + Artifacts 状态下，
+      // 核对 ContextRingGauge 文案并单击顶栏 Expand right inspector -> 立即关闭 Side Chat 并以 fixed 覆盖抽屉打开 RightInspector
+      const desktopRingLabel = (await desktopPage.getByTestId("context-ring-gauge").getAttribute("aria-label")) ?? "";
+      if (!desktopRingLabel.includes("Click to open Context Inspector")) {
+        throw new Error(`1024px Side Chat 打开时 ContextRingGauge aria-label 异常: ${desktopRingLabel}`);
+      }
+      await desktopPage.getByRole("button", { name: "Expand right inspector", exact: true }).click();
+      await desktopPage.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "hidden", timeout: 3_000 });
+      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.waitForTimeout(250);
+
+      const compactInspectorDrawerCheck = await desktopPage.evaluate(() => {
+        const doc = document.documentElement;
+        const main = document.querySelector("main");
+        const conv = document.querySelector('[data-testid="main-conversation-column"]');
+        const pane = document.querySelector('section[aria-label="Artifacts Preview Pane"]');
+        const inspector = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
+        const drawerWrapper = inspector?.parentElement ?? null;
+        const backdrop = document.querySelector('button[aria-label="Close compact inspector"]');
+        const wrapperStyle = drawerWrapper ? getComputedStyle(drawerWrapper) : null;
+        const backdropStyle = backdrop ? getComputedStyle(backdrop) : null;
+        const mainRect = main?.getBoundingClientRect() ?? null;
+        const convRect = conv?.getBoundingClientRect() ?? null;
+        const paneRect = pane?.getBoundingClientRect() ?? null;
+        const inspectorRect = inspector?.getBoundingClientRect() ?? null;
+        return {
+          horizontalOverflowPx: Math.max(0, doc.scrollWidth - doc.clientWidth),
+          mainWidth: mainRect ? Math.round(mainRect.width) : 0,
+          convWidth: convRect ? Math.round(convRect.width) : 0,
+          paneWidth: paneRect ? Math.round(paneRect.width) : 0,
+          paneFitsInMain: Boolean(mainRect && paneRect && paneRect.left >= mainRect.left - 0.5 && paneRect.right <= mainRect.right + 0.5),
+          inspectorWidth: inspectorRect ? Math.round(inspectorRect.width) : 0,
+          drawerPosition: wrapperStyle?.position ?? "",
+          drawerRight: wrapperStyle?.right ?? "",
+          drawerZIndex: Number(wrapperStyle?.zIndex || 0),
+          backdropFound: Boolean(backdrop),
+          backdropPosition: backdropStyle?.position ?? "",
+          backdropZIndex: Number(backdropStyle?.zIndex || 0)
+        };
+      });
+      if (
+        compactInspectorDrawerCheck.horizontalOverflowPx > 0 ||
+        compactInspectorDrawerCheck.convWidth < 420 ||
+        !compactInspectorDrawerCheck.paneFitsInMain ||
+        compactInspectorDrawerCheck.drawerPosition !== "fixed" ||
+        compactInspectorDrawerCheck.drawerRight !== "0px" ||
+        compactInspectorDrawerCheck.drawerZIndex < 50 ||
+        !compactInspectorDrawerCheck.backdropFound ||
+        compactInspectorDrawerCheck.backdropPosition !== "fixed" ||
+        compactInspectorDrawerCheck.backdropZIndex < 40
+      ) {
+        throw new Error(`1024px 紧凑屏 RightInspector 覆盖抽屉布局异常: ${JSON.stringify(compactInspectorDrawerCheck)}`);
+      }
+      const compactInspectorControlsCheck = await assertDesktopControlsState(
+        "13e-compact-1024-inspector-drawer",
+        'aside[aria-label="Right Inspector Sidebar"] > div[data-tauri-drag-region]',
+        'button[title="More options / Settings"]'
+      );
+      const compactInspectorDrawerScreenshot = await snap(
+        desktopPage,
+        "13e-desktop-compact-1024-inspector-drawer.png"
+      );
+
+      // Esc 应关闭紧凑检查器抽屉并把窗口控件归还主工作区顶栏
+      await desktopPage.keyboard.press("Escape");
+      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "hidden", timeout: 3_000 });
+      await desktopPage.waitForTimeout(200);
+      await assertDesktopControlsState(
+        "13e-compact-1024-inspector-esc",
+        "main > header",
+        'button[title="Expand right inspector"]'
+      );
+
+      // 重新展开后点击外部遮罩也应关闭抽屉
+      await desktopPage.getByRole("button", { name: "Expand right inspector", exact: true }).click();
+      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 3_000 });
+      await desktopPage.locator('button[aria-label="Close compact inspector"]').click({ position: { x: 120, y: 200 } });
+      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "hidden", timeout: 3_000 });
+
       return {
         screenshot: sideChatScreenshot,
         collapsedScreenshot,
         compactScreenshot,
         compactSideChatScreenshot,
+        compactInspectorDrawerScreenshot,
         telemetry: compactTelemetry,
         sideChatTelemetry,
         collapsedTelemetry,
@@ -4303,6 +4416,8 @@ async function main() {
         compactCheck,
         compactSideChatCheck,
         compactArtifactSideChatCheck,
+        compactInspectorDrawerCheck,
+        compactInspectorControlsCheck,
         hoverFeedback: { beforeHoverStyle, afterHoverStyle }
       };
     });

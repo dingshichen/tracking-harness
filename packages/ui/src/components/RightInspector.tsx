@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ChevronRight,
   Folder,
@@ -79,12 +79,17 @@ const CollapsibleAssetList: React.FC<CollapsibleAssetListProps> = ({
   </div>
 );
 
-export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
-  platformBridge
+export const RightInspector: React.FC<{
+  platformBridge: IPlatformBridge;
+  compact?: boolean;
+}> = ({
+  platformBridge,
+  compact = false
 }) => {
   const {
     rightInspectorOpen,
     toggleRightInspector,
+    setRightInspectorOpen,
     openPanels,
     activeArtifactId,
     togglePanel,
@@ -104,6 +109,19 @@ export const RightInspector: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const [memoryExpanded, setMemoryExpanded] = useState(false);
   const [skillsExpanded, setSkillsExpanded] = useState(false);
   const [presetSavedNotice, setPresetSavedNotice] = useState(false);
+
+  // 紧凑屏覆盖抽屉态支持 Esc 收起；模态弹窗打开或浮层已消费 Esc 时跳过
+  useEffect(() => {
+    if (!compact || !rightInspectorOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector('[data-modal-backdrop="true"]')) return;
+      if (e.key === "Escape") {
+        setRightInspectorOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [compact, rightInspectorOpen, setRightInspectorOpen]);
 
   if (!rightInspectorOpen) return null;
 

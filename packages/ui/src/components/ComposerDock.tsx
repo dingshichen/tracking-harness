@@ -190,9 +190,13 @@ export const ContextRingGauge: React.FC<{
     ? formatContextPercent(metrics.freePercent, metrics.freeTokens)
     : `${Math.max(0, Number((100 - activePct).toFixed(1)))}%`;
 
+  const inspectorToggleHint = rightInspectorOpen
+    ? "Click to collapse Context Inspector"
+    : "Click to open Context Inspector";
+
   const label = metrics
-    ? `Context: ${allocatedText} allocated (${formatCompactTokens(metrics.allocatedTokens)} / ${formatCompactTokens(metrics.totalTokens)}) · Active ${formatCompactTokens(metrics.usedTokens)} (${activeText}) · Buffer ${formatCompactTokens(metrics.reservedTokens)} (${bufferText}) · Free ${formatCompactTokens(metrics.freeTokens)} (${freeText})`
-    : `Context ${activeText} used`;
+    ? `Context: ${allocatedText} allocated (${formatCompactTokens(metrics.allocatedTokens)} / ${formatCompactTokens(metrics.totalTokens)}) · Active ${formatCompactTokens(metrics.usedTokens)} (${activeText}) · Buffer ${formatCompactTokens(metrics.reservedTokens)} (${bufferText}) · Free ${formatCompactTokens(metrics.freeTokens)} (${freeText}) · ${inspectorToggleHint}`
+    : `Context ${activeText} used · ${inspectorToggleHint}`;
 
   return (
     <button
@@ -284,7 +288,7 @@ export const ContextRingGauge: React.FC<{
             className="mt-1.5 pt-1 text-[10px]"
             style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
           >
-            {rightInspectorOpen ? "Click to collapse Context Inspector" : "Click to open Context Inspector"}
+            {inspectorToggleHint}
           </div>
         </div>
       )}
@@ -306,6 +310,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     effectiveCatalog,
     contextSnapshot,
     rightInspectorOpen,
+    sideChatOpen,
     toggleRightInspector,
     pendingAttachments,
     addPendingAttachment,
@@ -1833,7 +1838,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
         <ContextRingGauge
           snapshot={contextSnapshot}
-          rightInspectorOpen={rightInspectorOpen}
+          rightInspectorOpen={rightInspectorOpen && !sideChatOpen}
           onClick={toggleRightInspector}
         />
       </div>

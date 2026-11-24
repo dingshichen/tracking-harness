@@ -264,6 +264,7 @@ export interface HarnessUiState {
   toggleTheme: () => void;
   toggleLeftSidebar: () => void;
   toggleRightInspector: () => void;
+  setRightInspectorOpen: (open: boolean) => void;
   setWorkbenchMode: (mode: WorkbenchMode) => Promise<void>;
   setPermissionMode: (mode: PermissionMode) => Promise<void>;
   setActiveModel: (modelId: string) => Promise<void>;
@@ -1413,7 +1414,22 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   toggleTheme: () => set((s) => ({ theme: s.theme === "light" ? "dark" : "light" })),
 
   toggleLeftSidebar: () => set((s) => ({ leftSidebarOpen: !s.leftSidebarOpen })),
-  toggleRightInspector: () => set((s) => ({ rightInspectorOpen: !s.rightInspectorOpen })),
+  /**
+   * 切换右侧检查器可见态；当 Side Chat 处于打开态时先关闭它并立即展示检查器，避免幽灵切换。
+   * @author ding.shichen
+   */
+  toggleRightInspector: () =>
+    set((s) =>
+      s.sideChatOpen
+        ? { sideChatOpen: false, rightInspectorOpen: true }
+        : { rightInspectorOpen: !s.rightInspectorOpen }
+    ),
+  setRightInspectorOpen: (open: boolean) =>
+    set(() =>
+      open
+        ? { rightInspectorOpen: true, sideChatOpen: false }
+        : { rightInspectorOpen: false }
+    ),
 
   setWorkbenchMode: async (mode: WorkbenchMode) => {
     const { activeSessionId, client } = get();
