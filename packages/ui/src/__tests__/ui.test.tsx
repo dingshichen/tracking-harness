@@ -9,6 +9,7 @@ import type {
   HarnessEventEnvelope,
   HarnessSettings,
   PermissionMode,
+  RoutineDefinition,
   SessionGroup,
   SessionSummary
 } from "@tracking-harness/protocol";
@@ -1332,6 +1333,125 @@ describe("packages/ui form state sync & feedback", () => {
       "Handle external CI dispatch"
     );
     expect(onRow.getByText("cron: 0 9 * * * · status: success")).toBeTruthy();
+  });
+
+  it("Routines 弹窗支持启停切换、保留原 ID 编辑更新、Webhook URL 复制与报错告警 (#77)", async () => {
+    const prev = useHarnessStore.getState();
+    const origClipboard = navigator.clipboard;
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText }
+    });
+
+    try {
+      const routinesState: RoutineDefinition[] = [
+        {
+          id: "rtn-edit-1",
+          name: "Release Gate",
+          prompt: "Check CI and release tags",
+          scheduleCron: "0 */6 * * *",
+          webhookEnabled: true,
+          enabled: true,
+          workspaceId: "ws-prod",
+          lastStatus: "idle"
+        }
+      ];
+      let currentRoutines: RoutineDefinition[] = [...routinesState];
+      const upsertRoutine = vi.fn(async (next: RoutineDefinition) => {
+        currentRoutines = currentRoutines.map((r) => (r.id === next.id ? next : r));
+        useHarnessStore.setState({ routines: currentRoutines });
+      });
+      const triggerRoutine = vi.fn(async () => {
+        throw new Error("No enabled model configured");
+      });
+      const deleteRoutine = vi.fn(async () => {});
+
+      useHarnessStore.setState({
+        routinesModalOpen: true,
+        activeWorkspaceId: "ws-prod",
+        client: { getBaseUrl: () => "http://127.0.0.1:14400" } as never,
+        routines: currentRoutines,
+        upsertRoutine,
+        triggerRoutine,
+        deleteRoutine
+      });
+
+      render(<RoutinesModal />);
+      const row = within(screen.getByTestId("routine-item-rtn-edit-1"));
+
+      // 1) Webhook URL 展示与一键复制
+      const expectedUrl = "http://127.0.0.1:14400/webhooks/rtn-edit-1?workspaceId=ws-prod";
+      expect(row.getByTestId("routine-webhook-url").textContent).toBe(expectedUrl);
+      fireEvent.click(row.getByRole("button", { name: "Copy webhook URL for Release Gate" }));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(expectedUrl);
+        expect(row.getByText("Copied")).toBeTruthy();
+      });
+
+      // 2) 暂停与恢复切换即时调用 upsertRoutine 并展示 paused 徽章与弱化态
+      fireEvent.click(row.getByRole("button", { name: "Pause routine Release Gate" }));
+      await waitFor(() => {
+        expect(upsertRoutine).toHaveBeenCalledWith(
+          expect.objectContaining({ id: "rtn-edit-1", enabled: false })
+        );
+        expect(row.getByTestId("routine-paused-badge").textContent).toBe("paused");
+        expect(screen.getByTestId("routine-item-rtn-edit-1").style.opacity).toBe("0.72");
+      });
+
+      // 3) 编辑模式：回填字段、修改名称与 Cron 并保留原 id 与 enabled: false 状态
+      fireEvent.click(row.getByRole("button", { name: "Edit routine Release Gate" }));
+      expect(screen.getByText("Edit Routine")).toBeTruthy();
+      expect((screen.getByLabelText("Routine name") as HTMLInputElement).value).toBe("Release Gate");
+      fireEvent.change(screen.getByLabelText("Routine name"), {
+        target: { value: "Release Gate v2" }
+      });
+      fireEvent.change(screen.getByLabelText("Cron expression"), {
+        target: { value: "0 */4 * * *" }
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+      await waitFor(() => {
+        expect(upsertRoutine).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            id: "rtn-edit-1",
+            name: "Release Gate v2",
+            scheduleCron: "0 */4 * * *",
+            enabled: false,
+            webhookEnabled: true
+          })
+        );
+        expect(screen.getByText("Routine updated.")).toBeTruthy();
+      });
+
+      // 4) 编辑模式 Cancel 重置表单；恢复启用并检验操作失败时以 role="alert" 提示
+      const updatedRow = within(screen.getByTestId("routine-item-rtn-edit-1"));
+      fireEvent.click(updatedRow.getByRole("button", { name: "Edit routine Release Gate v2" }));
+      expect(screen.getByText("Edit Routine")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel editing routine" }));
+      expect(screen.getByText("Create Routine")).toBeTruthy();
+
+      fireEvent.click(updatedRow.getByRole("button", { name: "Enable routine Release Gate v2" }));
+      await waitFor(() => {
+        expect(updatedRow.queryByTestId("routine-paused-badge")).toBeNull();
+      });
+
+      expect(updatedRow.getByRole("button", { name: "Delete routine Release Gate v2" })).toBeTruthy();
+      fireEvent.click(updatedRow.getByRole("button", { name: "Run routine Release Gate v2" }));
+      const alertBox = await screen.findByRole("alert");
+      expect(alertBox.textContent).toContain("No enabled model configured");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClipboard });
+      useHarnessStore.setState({
+        routinesModalOpen: prev.routinesModalOpen,
+        activeWorkspaceId: prev.activeWorkspaceId,
+        client: prev.client,
+        routines: prev.routines,
+        upsertRoutine: prev.upsertRoutine,
+        triggerRoutine: prev.triggerRoutine,
+        deleteRoutine: prev.deleteRoutine
+      });
+    }
   });
 
   it("Settings 连接失败时在弹窗内展示错误，即使未加载 settings 也可见网关输入", async () => {
@@ -4140,6 +4260,92 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     expect(svgIframe.getAttribute("sandbox")).toBe("allow-scripts");
   });
 
+  it("ArtifactsPane 顶栏短标题完整展示且长标题携带 title 与无障碍名称并保留 Preview/Code 切换 (#22)", () => {
+    const originalWidth = window.innerWidth;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const longTitle =
+      "Enterprise Multi-Tenant Control Plane Architecture & Security Boundary Specification Summary";
+
+    globalThis.ResizeObserver = class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        sessions: [],
+        settings: null,
+        artifacts: [
+          {
+            artifactId: "art-short-22",
+            title: "Architecture Summary",
+            kind: "markdown",
+            version: 1,
+            content: "# System Overview\n\n- Engine: `harness-core`\n",
+            createdAt: new Date().toISOString()
+          },
+          {
+            artifactId: "art-long-22",
+            title: longTitle,
+            kind: "markdown",
+            version: 1,
+            content: "# Detailed Spec\n\nLong title artifact body.\n",
+            createdAt: new Date().toISOString()
+          }
+        ],
+        activeArtifactId: "art-short-22"
+      });
+
+      render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge()} />);
+
+      // 1440×900 且右侧检查器打开时，短标题保持完整且顶栏允许折行避让右侧按钮
+      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+      const artifactPane = screen.getByLabelText("Artifacts Preview Pane");
+      const header = artifactPane.querySelector("header") as HTMLElement;
+      expect(header.className).toContain("flex-wrap");
+
+      const shortTitleEl = within(artifactPane).getByRole("heading", {
+        name: "Architecture Summary"
+      });
+      expect(shortTitleEl.textContent).toBe("Architecture Summary");
+      expect(shortTitleEl.getAttribute("title")).toBe("Architecture Summary");
+      expect(shortTitleEl.getAttribute("aria-label")).toBe("Architecture Summary");
+      expect(shortTitleEl.parentElement?.className).toContain("min-w-[min(100%,220px)]");
+      expect(shortTitleEl.scrollWidth).toBeLessThanOrEqual(shortTitleEl.clientWidth);
+
+      // 切换到长标题产物：保留截断样式与完整 tooltip / aria-label
+      act(() => {
+        useHarnessStore.getState().openArtifact("art-long-22");
+      });
+      const longTitleEl = within(artifactPane).getByRole("heading", { name: longTitle });
+      expect(longTitleEl.textContent).toBe(longTitle);
+      expect(longTitleEl.getAttribute("title")).toBe(longTitle);
+      expect(longTitleEl.getAttribute("aria-label")).toBe(longTitle);
+      expect(longTitleEl.className).toContain("truncate");
+      expect(longTitleEl.className).toContain("min-w-0");
+
+      // 不改变 Preview / Code 切换行为
+      fireEvent.click(within(artifactPane).getByRole("button", { name: "Code" }));
+      expect(screen.getByTestId("artifacts-preview-body").querySelector("pre")?.textContent).toContain(
+        "# Detailed Spec"
+      );
+      fireEvent.click(within(artifactPane).getByRole("button", { name: "Preview" }));
+      expect(screen.getByTestId("artifacts-preview-body").querySelector("h1")?.textContent).toBe(
+        "Detailed Spec"
+      );
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
+  });
+
   it("存在 takeover vncUrl 时保留 noVNC 接管视图与关闭按钮可访问性", () => {
     const renderTakeoverViewport = vi.fn(({ vncUrl }: { vncUrl: string }) => (
       <div data-testid="mock-novnc-viewport">{vncUrl}</div>
@@ -4741,7 +4947,6 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     fireEvent.keyDown(textarea, { key: "ArrowRight" });
     expect(screen.getByText("No MCP connectors configured")).toBeTruthy();
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
-    fireEvent.keyDown(textarea, { key: "Enter" });
     fireEvent.keyDown(textarea, { key: "ArrowLeft" });
     expect(screen.queryByText("No MCP connectors configured")).toBeNull();
 
@@ -4870,7 +5075,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     fireEvent.click(screen.getByRole("menuitem", { name: /Connectors/ }));
     const connectorsSubmenu = screen.getByTestId("composer-plus-submenu-connectors");
     expect(within(connectorsSubmenu).getByText("No MCP connectors configured")).toBeTruthy();
-    fireEvent.click(within(connectorsSubmenu).getByRole("button", { name: "Add Connector in Settings" }));
+    fireEvent.click(within(connectorsSubmenu).getByRole("menuitem", { name: "Add Connector in Settings" }));
 
     const reopenedDialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
     const reopenedNameInput = within(reopenedDialog).getByLabelText("MCP Connector Name");
@@ -5093,7 +5298,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
 
     // 从 + -> Connectors > 点击 Manage Connectors in Settings 删除连接器并还原空态
     fireEvent.click(
-      within(screen.getByTestId("composer-plus-submenu-connectors")).getByRole("button", {
+      within(screen.getByTestId("composer-plus-submenu-connectors")).getByRole("menuitem", {
         name: "Manage Connectors in Settings"
       })
     );
@@ -9069,5 +9274,300 @@ describe("packages/ui RightInspector Environment presets (#70)", () => {
     await waitFor(() => {
       expect(within(rightInspector).queryByTestId("environment-presets-list")).toBeNull();
     });
+  });
+});
+
+describe("packages/ui Artifact 跨回合版本递增与切换回溯 (#75)", () => {
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      artifacts: [],
+      activeArtifactId: null,
+      messages: [],
+      sessions: [],
+      activeSessionId: null
+    });
+  });
+
+  it("displays distinct v1/v2 badges and switches Preview & Code views between artifact versions (#75)", () => {
+    const artV1: ArtifactRecord = {
+      artifactId: "art-v1-75",
+      title: "Architecture Summary",
+      kind: "markdown",
+      content: "# System Overview\n\n- Version: first draft content",
+      version: 1,
+      createdAt: "2026-11-24T01:00:00.000Z"
+    };
+    const artV2: ArtifactRecord = {
+      artifactId: "art-v2-75",
+      title: "Architecture Summary",
+      kind: "markdown",
+      content: "# System Overview\n\n- Version: updated v2 content",
+      version: 2,
+      createdAt: "2026-11-24T01:05:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [
+        {
+          id: "sess-art-75",
+          title: "Artifact Versions",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 4,
+          createdAt: "2026-11-24T01:00:00.000Z",
+          updatedAt: "2026-11-24T01:05:00.000Z"
+        }
+      ],
+      activeSessionId: "sess-art-75",
+      messages: [
+        {
+          id: "ast-1",
+          role: "assistant",
+          text: "First artifact ready.",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [artV1],
+          createdAt: "2026-11-24T01:00:01.000Z"
+        },
+        {
+          id: "ast-2",
+          role: "assistant",
+          text: "Second artifact ready.",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [artV2],
+          createdAt: "2026-11-24T01:05:01.000Z"
+        }
+      ],
+      artifacts: [artV1, artV2],
+      activeArtifactId: artV2.artifactId
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 对话流中两条消息徽章分别精确显示 (v1) 与 (v2)
+    const pills = screen
+      .getAllByRole("button", { name: /Architecture Summary \(v\d+\)/ })
+      .map((el) => el.textContent?.trim());
+    expect(pills).toEqual(["Architecture Summary (v1)", "Architecture Summary (v2)"]);
+
+    // 2. Artifacts 顶栏下拉框默认选中最新版本 v2，且选项互不重复
+    const versionSelect = screen.getByLabelText("Artifact Version") as HTMLSelectElement;
+    const optionTexts = Array.from(versionSelect.options).map((o) => o.textContent?.trim());
+    expect(optionTexts).toEqual(["v1", "v2"]);
+    expect(versionSelect.value).toBe("art-v2-75");
+
+    const previewBody = screen.getByTestId("artifacts-preview-body");
+    expect(previewBody.textContent).toContain("updated v2 content");
+
+    // 3. 切回 v1 后 Preview 与 Code 视图同步切回第 1 版内容
+    fireEvent.change(versionSelect, { target: { value: "art-v1-75" } });
+    expect(versionSelect.value).toBe("art-v1-75");
+    expect(previewBody.textContent).toContain("first draft content");
+
+    fireEvent.click(screen.getByRole("button", { name: "Code" }));
+    expect(previewBody.textContent).toContain("- Version: first draft content");
+
+    // 切回 v2 的 Code 视图也同步更新
+    fireEvent.change(versionSelect, { target: { value: "art-v2-75" } });
+    expect(previewBody.textContent).toContain("- Version: updated v2 content");
+  });
+
+  it("disambiguates duplicate version numbers in ArtifactsPane selector if present (#75)", () => {
+    const legacyMd: ArtifactRecord = {
+      artifactId: "art-dup-1",
+      title: "Dual View",
+      kind: "markdown",
+      content: "# Markdown v1",
+      version: 1,
+      createdAt: "2026-11-24T01:00:00.000Z"
+    };
+    const legacyHtml: ArtifactRecord = {
+      artifactId: "art-dup-2",
+      title: "Dual View",
+      kind: "html",
+      content: "<div>HTML v1</div>",
+      version: 1,
+      createdAt: "2026-11-24T01:01:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      artifacts: [legacyMd, legacyHtml],
+      activeArtifactId: legacyHtml.artifactId
+    });
+
+    render(<ArtifactsPane />);
+    const versionSelect = screen.getByLabelText("Artifact Version") as HTMLSelectElement;
+    const labels = Array.from(versionSelect.options).map((o) => o.textContent?.trim());
+    expect(labels).toEqual(["v1 (markdown)", "v1 (html)"]);
+  });
+});
+
+describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口全键盘可达性 (#76)", () => {
+  it("computePlusSubMenuPosition 夹紧底部触发项使底边不越过 mainRect.bottom 并计算 maxHeight 避免遮挡 Composer", () => {
+    const mainPos = computePlusMenuPosition(
+      { left: 260, top: 800, bottom: 856 },
+      { width: 256, height: 220 },
+      { width: 1440, height: 900 }
+    );
+    const mainRect = {
+      left: mainPos.left,
+      top: mainPos.top,
+      right: mainPos.left + 256,
+      bottom: mainPos.top + 220,
+      width: 256,
+      height: 220
+    };
+    expect(mainRect.bottom).toBeLessThan(800);
+
+    // 底部 Connectors / Plugins 触发项，子菜单高 160px 时底边必须向上收口贴紧 mainRect.bottom
+    const bottomTriggered = computePlusSubMenuPosition(
+      mainRect,
+      { top: mainRect.bottom - 38, bottom: mainRect.bottom - 4 },
+      { width: 224, height: 160 },
+      { width: 1440, height: 900 }
+    );
+    expect(bottomTriggered.top + 160).toBeLessThanOrEqual(mainRect.bottom);
+    expect(bottomTriggered.top).toBe(mainRect.bottom - 160);
+
+    // 超长列表场景下通过 maxHeight 限制并用滚动承载，依然不得穿透 mainRect.bottom 或视口顶边距
+    const overflowing = computePlusSubMenuPosition(
+      mainRect,
+      { top: mainRect.bottom - 38, bottom: mainRect.bottom - 4 },
+      { width: 224, height: 980 },
+      { width: 1440, height: 900 }
+    );
+    expect(overflowing.top).toBe(8);
+    expect(overflowing.maxHeight).toBe(mainRect.bottom - 8);
+    expect(overflowing.top + overflowing.maxHeight).toBe(mainRect.bottom);
+
+    // 主菜单靠右侧时向左翻转且底部仍然不超过 mainRect.bottom
+    const flipped = computePlusSubMenuPosition(
+      { left: 1160, top: 520, right: 1416, bottom: 740, width: 256, height: 220 },
+      { top: 700, bottom: 734 },
+      { width: 224, height: 150 },
+      { width: 1440, height: 900 }
+    );
+    expect(flipped.left).toBe(1160 - 224 - 4);
+    expect(flipped.top + 150).toBeLessThanOrEqual(740);
+  });
+
+  it("空连接器态下可通过键盘高亮并回车触发 Add Connector in Settings 打开 Settings MCP", async () => {
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        settingsModalOpen: false,
+        settingsFocusSection: null,
+        settings: {
+          activeModelId: "",
+          providers: [],
+          models: [],
+          systemInstructions: "",
+          permissionMode: "auto",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [],
+          plugins: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        },
+        sessions: []
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+      const textarea = screen.getByPlaceholderText("Type / for commands");
+
+      fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowRight" });
+
+      const sub = screen.getByTestId("composer-plus-submenu-connectors");
+      const addItem = within(sub).getByRole("menuitem", { name: "Add Connector in Settings" });
+      expect(addItem.getAttribute("data-highlighted")).toBe("true");
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+      expect(within(dialog).getByLabelText("MCP Connector Name")).toBe(document.activeElement);
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it("有连接器态下 ArrowDown 到 Manage Connectors in Settings 具备高亮与 Enter 跳转能力", async () => {
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        settingsModalOpen: false,
+        settingsFocusSection: null,
+        settings: {
+          activeModelId: "",
+          providers: [],
+          models: [],
+          systemInstructions: "",
+          permissionMode: "auto",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [
+            { id: "m1", name: "Context7", transport: "stdio", enabled: true, toolCount: 2 },
+            { id: "m2", name: "Github MCP", transport: "sse", enabled: false, toolCount: 1 }
+          ],
+          plugins: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        },
+        sessions: []
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+      const textarea = screen.getByPlaceholderText("Type / for commands");
+
+      fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowRight" });
+
+      const sub = screen.getByTestId("composer-plus-submenu-connectors");
+      const items = within(sub).getAllByRole("menuitem");
+      expect(items).toHaveLength(3);
+      expect(items[2]!.textContent).toContain("Manage Connectors in Settings");
+
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      expect(items[2]!.getAttribute("data-highlighted")).toBe("true");
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+
+      fireEvent.keyDown(textarea, { key: "ArrowUp" });
+      expect(items[1]!.getAttribute("data-highlighted")).toBe("true");
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      expect(items[2]!.getAttribute("data-highlighted")).toBe("true");
+
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+      expect(within(dialog).getByRole("button", { name: "Add Connector" })).toBe(document.activeElement);
+      expect(within(dialog).getByTestId("settings-mcp-section")).toBeTruthy();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 });
