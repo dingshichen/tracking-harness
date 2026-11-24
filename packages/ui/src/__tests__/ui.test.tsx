@@ -7253,6 +7253,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
         oidcEnabled: false,
         registrationAllowed: false
       });
+    const setCcUrlSpy = vi.fn();
     const bootstrapSpy = vi.fn(async () => {});
     const loginSpy = vi.fn(async () => {});
 
@@ -7260,7 +7261,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       authStatus: "unauthenticated",
       authError: null,
       controlCenterUrl: "http://127.0.0.1:14400",
-      setControlCenterUrl: vi.fn(),
+      setControlCenterUrl: setCcUrlSpy,
       checkControlCenterStatus: checkStatus,
       bootstrapControlCenterAdmin: bootstrapSpy,
       loginToControlCenter: loginSpy
@@ -7271,10 +7272,16 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       requireControlCenterAuth: true
     });
 
-    const { rerender } = render(<LoginView platformBridge={bridge} />);
+    const firstRender = render(<LoginView platformBridge={bridge} />);
     await waitFor(() => {
       expect(screen.getByText("Initialize Tracking Harness")).toBeTruthy();
     });
+    expect(screen.queryByLabelText("Control Center URL")).toBeNull();
+    expect(
+      screen.queryByText(/Organization models and personal BYOK keys are encrypted in Control Center/)
+    ).toBeNull();
+    expect(setCcUrlSpy).toHaveBeenCalledWith("http://127.0.0.1:14400");
+    expect(checkStatus).toHaveBeenCalledWith("http://127.0.0.1:14400");
 
     fireEvent.change(screen.getByLabelText("Organization Name"), { target: { value: "Acme Org" } });
     fireEvent.change(screen.getByLabelText("Admin Display Name"), { target: { value: "Alice" } });
@@ -7291,11 +7298,15 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       });
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    firstRender.unmount();
+
+    render(<LoginView platformBridge={bridge} />);
     await waitFor(() => {
       expect(screen.getByText("Sign in to Tracking Harness")).toBeTruthy();
     });
 
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "alice@acme.dev" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Str0ngPass!" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
     await waitFor(() => {
       expect(loginSpy).toHaveBeenCalledWith({
@@ -7305,8 +7316,30 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       });
     });
 
-    rerender(<LoginView platformBridge={{ ...bridge, isDesktop: true, platform: "windows" }} />);
+    cleanup();
+    render(<LoginView platformBridge={{ ...bridge, isDesktop: true, platform: "windows" }} />);
+    expect(screen.queryByLabelText("Control Center URL")).toBeNull();
     expect(screen.getByText(/Desktop mode requires Control Center login/)).toBeTruthy();
+  });
+
+  it("bootstrapControlCenter clears stale session when saved controlCenterUrl differs from startup config", async () => {
+    const saveAuthSession = vi.fn(async () => {});
+    const loadAuthSession = vi.fn(async () => ({
+      controlCenterUrl: "http://127.0.0.1:19999",
+      refreshToken: "stale-refresh-token"
+    }));
+    const bridge = createBrowserPlatformBridge({
+      defaultControlCenterUrl: "http://127.0.0.1:14455",
+      requireControlCenterAuth: true,
+      loadAuthSession,
+      saveAuthSession
+    });
+
+    await useHarnessStore.getState().bootstrapControlCenter(bridge);
+
+    expect(saveAuthSession).toHaveBeenCalledWith(null);
+    expect(useHarnessStore.getState().controlCenterUrl).toBe("http://127.0.0.1:14455");
+    expect(useHarnessStore.getState().authStatus).toBe("unauthenticated");
   });
 
   it("ControlCenterProvidersSection separates read-only org models and editable personal BYOK providers", async () => {

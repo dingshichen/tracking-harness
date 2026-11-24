@@ -1024,45 +1024,56 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         authError: null
       });
 
-      const saved = await bridge.loadAuthSession?.().catch(() => null);
-      if (!saved?.refreshToken) {
-        if (currentBootstrapSeq === bootstrapSeq) {
-          set({ authStatus: "unauthenticated" });
-        }
-        return;
-      }
-
-      const effectiveCcUrl = saved.controlCenterUrl.trim().replace(/\/+$/, "") || defaultCcUrl;
-      ccClient.setBaseUrl(effectiveCcUrl);
-      set({ controlCenterUrl: effectiveCcUrl });
-
       try {
-        const tokens = await ccClient.refreshWithToken(saved.refreshToken);
-        await bridge.saveAuthSession?.({
-          controlCenterUrl: effectiveCcUrl,
-          refreshToken: tokens.refreshToken
-        });
-        set({
-          authStatus: "authenticated",
-          authError: null,
-          currentUser: tokens.user,
-          activeOrg: tokens.activeOrg,
-          orgRole: tokens.orgRole
-        });
-        await get().refreshControlCenterData();
-        const targetUrl =
-          get().executionMode === "local-daemon" && bridge.localDaemonUrl
-            ? bridge.localDaemonUrl
-            : effectiveCcUrl;
-        if (get().executionMode === "local-daemon" && bridge.localDaemonUrl) {
-          await get().syncLocalDaemonRuntimeContext();
+        const saved = await bridge.loadAuthSession?.().catch(() => null);
+        if (!saved?.refreshToken) {
+          if (currentBootstrapSeq === bootstrapSeq) {
+            set({ authStatus: "unauthenticated" });
+          }
+          return;
         }
-        await get().init(targetUrl);
-      } catch {
-        await bridge.saveAuthSession?.(null);
-        ccClient.clearTokens();
-        if (currentBootstrapSeq === bootstrapSeq) {
-          set({ authStatus: "unauthenticated", authError: null });
+
+        const savedCcUrl = saved.controlCenterUrl.trim().replace(/\/+$/, "");
+        if (savedCcUrl && savedCcUrl !== defaultCcUrl) {
+          await bridge.saveAuthSession?.(null);
+          ccClient.clearTokens();
+          if (currentBootstrapSeq === bootstrapSeq) {
+            set({ authStatus: "unauthenticated", authError: null });
+          }
+          return;
+        }
+
+        ccClient.setBaseUrl(defaultCcUrl);
+        set({ controlCenterUrl: defaultCcUrl });
+
+        try {
+          const tokens = await ccClient.refreshWithToken(saved.refreshToken);
+          await bridge.saveAuthSession?.({
+            controlCenterUrl: defaultCcUrl,
+            refreshToken: tokens.refreshToken
+          });
+          set({
+            authStatus: "authenticated",
+            authError: null,
+            currentUser: tokens.user,
+            activeOrg: tokens.activeOrg,
+            orgRole: tokens.orgRole
+          });
+          await get().refreshControlCenterData();
+          const targetUrl =
+            get().executionMode === "local-daemon" && bridge.localDaemonUrl
+              ? bridge.localDaemonUrl
+              : defaultCcUrl;
+          if (get().executionMode === "local-daemon" && bridge.localDaemonUrl) {
+            await get().syncLocalDaemonRuntimeContext();
+          }
+          await get().init(targetUrl);
+        } catch {
+          await bridge.saveAuthSession?.(null);
+          ccClient.clearTokens();
+          if (currentBootstrapSeq === bootstrapSeq) {
+            set({ authStatus: "unauthenticated", authError: null });
+          }
         }
       } finally {
         if (inFlightBootstrap?.seq === currentBootstrapSeq) {

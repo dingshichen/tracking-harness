@@ -78,6 +78,44 @@ ipcMain.handle("window:close", () => {
 
 ipcMain.handle("daemon:url", () => DAEMON_URL);
 
+function readControlCenterUrlArg(): string | null {
+  const args = process.argv.slice(1);
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg.startsWith("--control-center-url=")) {
+      const val = arg.slice("--control-center-url=".length).trim();
+      if (val) return val;
+    } else if (arg === "--control-center-url" && args[i + 1]) {
+      const val = args[i + 1]!.trim();
+      if (val) return val;
+    }
+  }
+  return null;
+}
+
+async function resolveStartupControlCenterUrl(): Promise<string | null> {
+  const fromArg = readControlCenterUrlArg();
+  if (fromArg) return fromArg;
+
+  const fromEnv =
+    process.env.CONTROL_CENTER_URL?.trim() || process.env.VITE_CONTROL_CENTER_URL?.trim();
+  if (fromEnv) return fromEnv;
+
+  try {
+    const configPath = path.join(app.getPath("userData"), "config.json");
+    const raw = await fs.readFile(configPath, "utf-8");
+    const parsed = JSON.parse(raw) as { controlCenterUrl?: unknown };
+    if (typeof parsed.controlCenterUrl === "string" && parsed.controlCenterUrl.trim()) {
+      return parsed.controlCenterUrl.trim();
+    }
+  } catch {
+    // 无本地启动配置文件时回退至默认逻辑
+  }
+  return null;
+}
+
+ipcMain.handle("controlCenter:url", async () => resolveStartupControlCenterUrl());
+
 ipcMain.handle("dialog:pickFolder", async () => {
   if (!mainWindow) return null;
   const res = await dialog.showOpenDialog(mainWindow, {

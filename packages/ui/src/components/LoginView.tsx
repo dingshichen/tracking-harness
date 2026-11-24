@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Loader2, Lock, Server, ShieldCheck, Sparkles } from "lucide-react";
+import { Loader2, Lock, ShieldCheck, Sparkles } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 
@@ -18,9 +18,14 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
     bootstrapControlCenterAdmin
   } = useHarnessStore();
 
-  const [serverInput, setServerInput] = useState(
-    platformBridge.defaultControlCenterUrl || controlCenterUrl || "http://127.0.0.1:14400"
-  );
+  const configuredControlCenterUrl = (
+    platformBridge.defaultControlCenterUrl ||
+    controlCenterUrl ||
+    "http://127.0.0.1:14400"
+  )
+    .trim()
+    .replace(/\/+$/, "");
+
   const [initialized, setInitialized] = useState<boolean | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [checkingServer, setCheckingServer] = useState(false);
@@ -50,28 +55,11 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
   };
 
   useEffect(() => {
-    if (controlCenterUrl && controlCenterUrl !== serverInput) {
-      setServerInput(controlCenterUrl);
+    if (authStatus === "unauthenticated" && configuredControlCenterUrl) {
+      void probeServer(configuredControlCenterUrl);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controlCenterUrl]);
-
-  useEffect(() => {
-    if (authStatus === "unauthenticated") {
-      const target = (
-        useHarnessStore.getState().controlCenterUrl ||
-        platformBridge.defaultControlCenterUrl ||
-        serverInput
-      )
-        .trim()
-        .replace(/\/+$/, "");
-      if (target) {
-        if (target !== serverInput) setServerInput(target);
-        void probeServer(target);
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authStatus]);
+  }, [authStatus, configuredControlCenterUrl]);
 
   if (authStatus === "checking") {
     return (
@@ -96,7 +84,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
 
     setSubmitting(true);
     try {
-      setControlCenterUrl(serverInput);
+      setControlCenterUrl(configuredControlCenterUrl);
       if (initialized === false) {
         if (!orgName.trim() || !displayName.trim()) {
           setLocalError("Organization name and display name are required.");
@@ -162,45 +150,6 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
                 ? "Create the first organization and platform administrator account."
                 : "Authenticate via Control Center to access workspaces and models."}
             </p>
-          </div>
-        </div>
-
-        {/* Control Center Endpoint */}
-        <div className="mb-4">
-          <label
-            htmlFor="cc-url-input"
-            className="mb-1 flex items-center gap-1.5 text-[11px] font-medium"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            <Server className="h-3 w-3" />
-            <span>Control Center URL</span>
-          </label>
-          <div className="flex gap-1.5">
-            <input
-              id="cc-url-input"
-              type="url"
-              aria-label="Control Center URL"
-              value={serverInput}
-              onChange={(e) => setServerInput(e.target.value)}
-              placeholder="http://127.0.0.1:14400"
-              className="font-code flex-1 rounded-xl px-3 py-2 text-xs outline-none"
-              style={{
-                backgroundColor: "var(--bg-composer)",
-                border: "1px solid var(--border-subtle)"
-              }}
-            />
-            <button
-              type="button"
-              disabled={checkingServer}
-              onClick={() => void probeServer(serverInput)}
-              className="rounded-xl px-3 py-2 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)"
-              }}
-            >
-              {checkingServer ? "Checking..." : "Check"}
-            </button>
           </div>
         </div>
 
@@ -304,9 +253,19 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
             <div
               role="alert"
               data-testid="login-error-alert"
-              className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500"
+              className="flex items-center justify-between gap-2 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500"
             >
-              {displayError}
+              <span>{displayError}</span>
+              {statusError && !localError && !authError && (
+                <button
+                  type="button"
+                  disabled={checkingServer}
+                  onClick={() => void probeServer(configuredControlCenterUrl)}
+                  className="shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-medium underline disabled:opacity-50"
+                >
+                  {checkingServer ? "Retrying..." : "Retry"}
+                </button>
+              )}
             </div>
           )}
 
@@ -331,14 +290,14 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
           </button>
         </form>
 
-        <div
-          className="mt-4 pt-3 text-[11px]"
-          style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
-        >
-          {platformBridge.isDesktop
-            ? "Desktop mode requires Control Center login. You can switch between Cloud Sandbox and Local Daemon after signing in."
-            : "Organization models and personal BYOK keys are encrypted in Control Center."}
-        </div>
+        {platformBridge.isDesktop && (
+          <div
+            className="mt-4 pt-3 text-[11px]"
+            style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
+          >
+            Desktop mode requires Control Center login. You can switch between Cloud Sandbox and Local Daemon after signing in.
+          </div>
+        )}
       </div>
     </div>
   );

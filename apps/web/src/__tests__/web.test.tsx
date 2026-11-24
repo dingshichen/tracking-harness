@@ -8,6 +8,7 @@ import { App } from "../App.js";
 afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
+  delete (window as unknown as { __CONTROL_CENTER_URL__?: string }).__CONTROL_CENTER_URL__;
 });
 
 describe("apps/web", () => {
@@ -30,6 +31,10 @@ describe("apps/web", () => {
     render(<App />);
     expect(screen.getByTestId("control-center-login-view")).toBeTruthy();
     expect(screen.getByText(/Sign in to Tracking Harness/)).toBeTruthy();
+    expect(screen.queryByLabelText("Control Center URL")).toBeNull();
+    expect(
+      screen.queryByText(/Organization models and personal BYOK keys are encrypted in Control Center/)
+    ).toBeNull();
     expect(bootstrapSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -83,6 +88,28 @@ describe("apps/web", () => {
       expect.objectContaining({
         defaultControlCenterUrl: "http://127.0.0.1:14490",
         defaultServerUrl: "http://127.0.0.1:14390",
+        requireControlCenterAuth: true
+      })
+    );
+  });
+
+  it("reads runtime window.__CONTROL_CENTER_URL__ startup configuration when present", () => {
+    const bootstrapSpy = vi.fn(async () => {});
+    (window as unknown as { __CONTROL_CENTER_URL__?: string }).__CONTROL_CENTER_URL__ =
+      "http://127.0.0.1:14499";
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: bootstrapSpy,
+      authStatus: "authenticated",
+      connected: true,
+      pendingInterrupt: null,
+      messages: []
+    });
+
+    render(<App />);
+    expect(bootstrapSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        defaultControlCenterUrl: "http://127.0.0.1:14499",
         requireControlCenterAuth: true
       })
     );

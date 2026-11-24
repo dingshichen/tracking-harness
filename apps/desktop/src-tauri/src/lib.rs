@@ -14,6 +14,62 @@ fn daemon_port() -> u16 {
         .unwrap_or(14310)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartupConfig {
+    control_center_url: Option<String>,
+}
+
+fn non_empty_trimmed(val: Option<String>) -> Option<String> {
+    val.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn read_control_center_url_arg() -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if let Some(val) = arg.strip_prefix("--control-center-url=") {
+            if let Some(clean) = non_empty_trimmed(Some(val.to_string())) {
+                return Some(clean);
+            }
+        } else if arg == "--control-center-url" {
+            if let Some(clean) = non_empty_trimmed(args.next()) {
+                return Some(clean);
+            }
+        }
+    }
+    None
+}
+
+fn read_control_center_url_from_file(path: PathBuf) -> Option<String> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let parsed = serde_json::from_str::<StartupConfig>(&raw).ok()?;
+    non_empty_trimmed(parsed.control_center_url)
+}
+
+#[tauri::command]
+fn get_control_center_url(app: tauri::AppHandle) -> Option<String> {
+    if let Some(from_arg) = read_control_center_url_arg() {
+        return Some(from_arg);
+    }
+    if let Some(from_env) = non_empty_trimmed(std::env::var("CONTROL_CENTER_URL").ok()) {
+        return Some(from_env);
+    }
+    if let Some(from_vite_env) = non_empty_trimmed(std::env::var("VITE_CONTROL_CENTER_URL").ok()) {
+        return Some(from_vite_env);
+    }
+    if let Ok(config_dir) = app.path().app_config_dir() {
+        if let Some(from_cfg) = read_control_center_url_from_file(config_dir.join("config.json")) {
+            return Some(from_cfg);
+        }
+    }
+    if let Ok(data_dir) = app.path().app_data_dir() {
+        if let Some(from_data) = read_control_center_url_from_file(data_dir.join("config.json")) {
+            return Some(from_data);
+        }
+    }
+    None
+}
+
 #[tauri::command]
 fn get_daemon_url() -> String {
     format!("http://127.0.0.1:{}", daemon_port())
@@ -109,6 +165,7 @@ pub fn run() {
         .manage(DaemonState(Mutex::new(child)))
         .invoke_handler(tauri::generate_handler![
             get_daemon_url,
+            get_control_center_url,
             read_file_base64,
             load_auth_session,
             save_auth_session

@@ -26,8 +26,16 @@ function detectPlatformKind(): PlatformKind {
 }
 
 function resolveDefaultControlCenterUrl(): string {
+  const fromWindow =
+    typeof window !== "undefined" ? window.__CONTROL_CENTER_URL__?.trim() : undefined;
+  if (fromWindow) return fromWindow;
   const fromEnv = import.meta.env.VITE_CONTROL_CENTER_URL?.trim();
   if (fromEnv) return fromEnv;
+  const fromStartupDefine =
+    typeof __STARTUP_CONTROL_CENTER_URL__ === "string"
+      ? __STARTUP_CONTROL_CENTER_URL__.trim()
+      : "";
+  if (fromStartupDefine) return fromStartupDefine;
   if (typeof window !== "undefined" && window.location?.protocol?.startsWith("http")) {
     return `${window.location.protocol}//${window.location.hostname}:14400`;
   }
@@ -48,14 +56,17 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       import("@tauri-apps/plugin-dialog")
     ]);
     const win = getCurrentWindow();
-    const daemonUrl = await invoke<string>("get_daemon_url").catch(() => "http://127.0.0.1:14310");
+    const [daemonUrl, configuredCcUrl] = await Promise.all([
+      invoke<string>("get_daemon_url").catch(() => "http://127.0.0.1:14310"),
+      invoke<string | null>("get_control_center_url").catch(() => null)
+    ]);
 
     return {
       platform: detectPlatformKind(),
       isDesktop: true,
       defaultServerUrl: daemonUrl,
       localDaemonUrl: daemonUrl,
-      defaultControlCenterUrl,
+      defaultControlCenterUrl: configuredCcUrl?.trim() || defaultControlCenterUrl,
       requireControlCenterAuth: true,
       loadAuthSession: async () =>
         invoke<PersistedAuthSession | null>("load_auth_session").catch(() => null),
@@ -87,13 +98,16 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
   // 2. Electron 运行时（Linux）
   if (typeof window !== "undefined" && window.electronAPI) {
     const api = window.electronAPI;
-    const daemonUrl = await api.getDaemonUrl().catch(() => "http://127.0.0.1:14310");
+    const [daemonUrl, configuredCcUrl] = await Promise.all([
+      api.getDaemonUrl().catch(() => "http://127.0.0.1:14310"),
+      api.getControlCenterUrl?.().catch(() => null) ?? Promise.resolve(null)
+    ]);
     return {
       platform: api.platform === "linux" ? "linux" : api.platform === "darwin" ? "macos" : "windows",
       isDesktop: true,
       defaultServerUrl: daemonUrl,
       localDaemonUrl: daemonUrl,
-      defaultControlCenterUrl,
+      defaultControlCenterUrl: configuredCcUrl?.trim() || defaultControlCenterUrl,
       requireControlCenterAuth: true,
       loadAuthSession: api.loadAuthSession,
       saveAuthSession: api.saveAuthSession,
