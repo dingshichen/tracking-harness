@@ -97,4 +97,54 @@ describe("driver-sandbox", () => {
     expect(stats!.dbBytes).toBeGreaterThan(0);
     expect(stats!.fileCount).toBeGreaterThanOrEqual(2);
   });
+
+  it("#81 沙箱驱动支持工作区与主目录 .agents/skills、优先级去重及 readSkillFile", async () => {
+    const tempBase = await fs.mkdtemp(path.join(path.dirname(path.resolve(".")), "th-sandbox-skills-"));
+    const ws = path.join(tempBase, "ws");
+    const data = path.join(tempBase, "data");
+    const home = path.join(tempBase, "home");
+
+    await fs.mkdir(path.join(ws, ".agents", "skills", "ws-sandbox-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(ws, ".agents", "skills", "ws-sandbox-skill", "SKILL.md"),
+      "---\ndescription: Sandbox workspace agent skill\n---\n# WS Sandbox\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(data, "skills", "ws-sandbox-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(data, "skills", "ws-sandbox-skill", "SKILL.md"),
+      "---\ndescription: Shadowed dataDir skill\n---\n# Shadowed\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(home, ".agents", "skills", "home-sandbox-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(home, ".agents", "skills", "home-sandbox-skill", "SKILL.md"),
+      "---\ndescription: >-\n  Home sandbox agent\n  skill description\n---\n# Home Sandbox\n",
+      "utf8"
+    );
+
+    const driver = createSandboxDriver({
+      sandboxId: "sb-skills-81",
+      workspaceRoot: ws,
+      dataDir: data,
+      dbPath: ":memory:",
+      homeDir: home
+    });
+
+    try {
+      const skills = await driver.env.listSkills(ws);
+      const byId = new Map(skills.map((s) => [s.id, s]));
+      expect(byId.get("ws-sandbox-skill")?.description).toBe("Sandbox workspace agent skill");
+      expect(byId.get("home-sandbox-skill")?.description).toBe("Home sandbox agent skill description");
+
+      const body = await driver.env.readSkillFile?.(ws, "/skills/home-sandbox-skill/SKILL.md");
+      expect(body).toContain("# Home Sandbox");
+      expect(await driver.env.readSkillFile?.(ws, "/skills/../etc/passwd")).toBeNull();
+    } finally {
+      await driver.close();
+      await fs.rm(tempBase, { recursive: true, force: true });
+    }
+  });
 });

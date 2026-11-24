@@ -10,9 +10,17 @@ import type {
   SkillSummary
 } from "@tracking-harness/protocol";
 
+import {
+  collectSkillsFromDirectories,
+  readSkillFileFromDirectories,
+  resolveSkillDirectories
+} from "./skills-loader.js";
+
 const execFileAsync = promisify(execFile);
 
 export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
+  constructor(private readonly homeDir: string = os.homedir()) {}
+
   async getEnvironmentInfo(activeRoot: string): Promise<EnvironmentInfo> {
     const resolved = path.resolve(activeRoot);
     let gitBranch: string | undefined;
@@ -50,31 +58,19 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
   }
 
   async listSkills(workspaceRoot: string): Promise<SkillSummary[]> {
-    const dirs = [
-      path.join(workspaceRoot, ".tracking-harness", "skills"),
-      path.join(os.homedir(), ".tracking-harness", "skills")
-    ];
-    const skills: SkillSummary[] = [];
+    const dirs = resolveSkillDirectories({
+      workspaceRoot,
+      homeDir: this.homeDir
+    });
+    return collectSkillsFromDirectories(dirs, "Local workspace skill");
+  }
 
-    for (const baseDir of dirs) {
-      const entries = await fs.readdir(baseDir, { withFileTypes: true }).catch(() => []);
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const skillMd = path.join(baseDir, entry.name, "SKILL.md");
-        const content = await fs.readFile(skillMd, "utf8").catch(() => null);
-        if (!content) continue;
-        const descMatch = content.match(/description:\s*(.+)/i);
-        skills.push({
-          id: entry.name,
-          name: entry.name,
-          description: descMatch?.[1]?.trim() ?? "Local workspace skill",
-          path: `/skills/${entry.name}/SKILL.md`,
-          enabled: true,
-          tokensEstimate: Math.ceil(content.length / 4)
-        });
-      }
-    }
-    return skills;
+  async readSkillFile(workspaceRoot: string, relativePath: string): Promise<string | null> {
+    const dirs = resolveSkillDirectories({
+      workspaceRoot,
+      homeDir: this.homeDir
+    });
+    return readSkillFileFromDirectories(dirs, relativePath);
   }
 
   async listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]> {

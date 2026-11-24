@@ -16,6 +16,7 @@ export interface SandboxDriverOptions {
   workspaceRoot?: string;
   dataDir?: string;
   dbPath?: string;
+  homeDir?: string;
   vncEndpoint?: string;
 }
 
@@ -40,7 +41,7 @@ export function createSandboxDriver(options: SandboxDriverOptions = {}): IHarnes
     vncEndpoint: options.vncEndpoint ?? process.env.SANDBOX_VNC_WS_URL ?? "ws://127.0.0.1:6080"
   });
   const persistence = new SqlitePersistenceDriver(dbPath);
-  const env = new SandboxEnvMetadataDriver(sandboxId, dataDir, dbPath);
+  const env = new SandboxEnvMetadataDriver(sandboxId, dataDir, dbPath, options.homeDir);
 
   return {
     mode: "sandbox",
