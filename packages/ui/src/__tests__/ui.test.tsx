@@ -8802,3 +8802,136 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
     }
   });
 });
+
+describe("packages/ui Artifact 跨回合版本递增与切换回溯 (#75)", () => {
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      artifacts: [],
+      activeArtifactId: null,
+      messages: [],
+      sessions: [],
+      activeSessionId: null
+    });
+  });
+
+  it("displays distinct v1/v2 badges and switches Preview & Code views between artifact versions (#75)", () => {
+    const artV1: ArtifactRecord = {
+      artifactId: "art-v1-75",
+      title: "Architecture Summary",
+      kind: "markdown",
+      content: "# System Overview\n\n- Version: first draft content",
+      version: 1,
+      createdAt: "2026-11-24T01:00:00.000Z"
+    };
+    const artV2: ArtifactRecord = {
+      artifactId: "art-v2-75",
+      title: "Architecture Summary",
+      kind: "markdown",
+      content: "# System Overview\n\n- Version: updated v2 content",
+      version: 2,
+      createdAt: "2026-11-24T01:05:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [
+        {
+          id: "sess-art-75",
+          title: "Artifact Versions",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 4,
+          createdAt: "2026-11-24T01:00:00.000Z",
+          updatedAt: "2026-11-24T01:05:00.000Z"
+        }
+      ],
+      activeSessionId: "sess-art-75",
+      messages: [
+        {
+          id: "ast-1",
+          role: "assistant",
+          text: "First artifact ready.",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [artV1],
+          createdAt: "2026-11-24T01:00:01.000Z"
+        },
+        {
+          id: "ast-2",
+          role: "assistant",
+          text: "Second artifact ready.",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [artV2],
+          createdAt: "2026-11-24T01:05:01.000Z"
+        }
+      ],
+      artifacts: [artV1, artV2],
+      activeArtifactId: artV2.artifactId
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 对话流中两条消息徽章分别精确显示 (v1) 与 (v2)
+    const pills = screen
+      .getAllByRole("button", { name: /Architecture Summary \(v\d+\)/ })
+      .map((el) => el.textContent?.trim());
+    expect(pills).toEqual(["Architecture Summary (v1)", "Architecture Summary (v2)"]);
+
+    // 2. Artifacts 顶栏下拉框默认选中最新版本 v2，且选项互不重复
+    const versionSelect = screen.getByLabelText("Artifact Version") as HTMLSelectElement;
+    const optionTexts = Array.from(versionSelect.options).map((o) => o.textContent?.trim());
+    expect(optionTexts).toEqual(["v1", "v2"]);
+    expect(versionSelect.value).toBe("art-v2-75");
+
+    const previewBody = screen.getByTestId("artifacts-preview-body");
+    expect(previewBody.textContent).toContain("updated v2 content");
+
+    // 3. 切回 v1 后 Preview 与 Code 视图同步切回第 1 版内容
+    fireEvent.change(versionSelect, { target: { value: "art-v1-75" } });
+    expect(versionSelect.value).toBe("art-v1-75");
+    expect(previewBody.textContent).toContain("first draft content");
+
+    fireEvent.click(screen.getByRole("button", { name: "Code" }));
+    expect(previewBody.textContent).toContain("- Version: first draft content");
+
+    // 切回 v2 的 Code 视图也同步更新
+    fireEvent.change(versionSelect, { target: { value: "art-v2-75" } });
+    expect(previewBody.textContent).toContain("- Version: updated v2 content");
+  });
+
+  it("disambiguates duplicate version numbers in ArtifactsPane selector if present (#75)", () => {
+    const legacyMd: ArtifactRecord = {
+      artifactId: "art-dup-1",
+      title: "Dual View",
+      kind: "markdown",
+      content: "# Markdown v1",
+      version: 1,
+      createdAt: "2026-11-24T01:00:00.000Z"
+    };
+    const legacyHtml: ArtifactRecord = {
+      artifactId: "art-dup-2",
+      title: "Dual View",
+      kind: "html",
+      content: "<div>HTML v1</div>",
+      version: 1,
+      createdAt: "2026-11-24T01:01:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      artifacts: [legacyMd, legacyHtml],
+      activeArtifactId: legacyHtml.artifactId
+    });
+
+    render(<ArtifactsPane />);
+    const versionSelect = screen.getByLabelText("Artifact Version") as HTMLSelectElement;
+    const labels = Array.from(versionSelect.options).map((o) => o.textContent?.trim());
+    expect(labels).toEqual(["v1 (markdown)", "v1 (html)"]);
+  });
+});
