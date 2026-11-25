@@ -17,6 +17,7 @@ declare module "@novnc/novnc" {
 }
 
 declare const __STARTUP_CONTROL_CENTER_URL__: string | undefined;
+declare const __STARTUP_CONTROL_CENTER_PORTAL_URL__: string | undefined;
 
 interface ElectronBridgeApi {
   platform: "linux" | "win32" | "darwin";
@@ -27,7 +28,14 @@ interface ElectronBridgeApi {
   pickFiles: () => Promise<Array<{ name: string; path: string; contentBase64: string }>>;
   getDaemonUrl: () => Promise<string>;
   getControlCenterUrl?: () => Promise<string | null>;
+  getControlCenterPortalUrl?: () => Promise<string | null>;
   openExternalUrl: (url: string) => Promise<void>;
+  startSsoLoopback?: () => Promise<{ port: number; redirectUri: string }>;
+  awaitSsoLoopback?: (
+    expectedState: string,
+    timeoutMs?: number
+  ) => Promise<{ code?: string; state?: string; error?: string; errorDescription?: string }>;
+  cancelSsoLoopback?: () => Promise<void>;
   loadAuthSession?: () => Promise<{ controlCenterUrl: string; refreshToken: string } | null>;
   saveAuthSession?: (
     session: { controlCenterUrl: string; refreshToken: string } | null
@@ -37,5 +45,6 @@ interface ElectronBridgeApi {
 interface Window {
   __TAURI_INTERNALS__?: unknown;
   __CONTROL_CENTER_URL__?: string;
+  __CONTROL_CENTER_PORTAL_URL__?: string;
   electronAPI?: ElectronBridgeApi;
 }

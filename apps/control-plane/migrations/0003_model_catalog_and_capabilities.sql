@@ -1,4 +1,4 @@
--- 0002_model_catalog_and_capabilities.sql
+-- 0003_model_catalog_and_capabilities.sql
 -- 新增知名大模型元数据目录表、同步状态表，并为 cc_models 扩展关联目录与能力字段
 -- 作者: ding.shichen
 

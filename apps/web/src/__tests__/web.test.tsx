@@ -31,6 +31,9 @@ describe("apps/web", () => {
     render(<App />);
     expect(screen.getByTestId("control-center-login-view")).toBeTruthy();
     expect(screen.getByText(/Sign in to Tracking Harness/)).toBeTruthy();
+    expect(screen.getByTestId("sso-browser-login-btn")).toBeTruthy();
+    expect(screen.queryByLabelText("Email")).toBeNull();
+    expect(screen.queryByLabelText("Password")).toBeNull();
     expect(screen.queryByLabelText("Control Center URL")).toBeNull();
     expect(
       screen.queryByText(/Organization models and personal BYOK keys are encrypted in Control Center/)

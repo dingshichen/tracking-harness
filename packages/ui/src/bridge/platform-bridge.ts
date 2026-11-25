@@ -16,12 +16,25 @@ export interface PersistedAuthSession {
 
 export type BridgeRuntimeMode = "cloud" | "local-daemon";
 
+export interface SsoLoopbackStartResult {
+  port: number;
+  redirectUri: string;
+}
+
+export interface SsoLoopbackCallbackPayload {
+  code?: string;
+  state?: string;
+  error?: string;
+  errorDescription?: string;
+}
+
 export interface IPlatformBridge {
   readonly platform: PlatformKind;
   readonly isDesktop: boolean;
   readonly runtimeMode?: BridgeRuntimeMode;
   readonly defaultServerUrl: string;
   readonly defaultControlCenterUrl?: string;
+  readonly defaultControlCenterPortalUrl?: string;
   readonly localDaemonUrl?: string;
   readonly requireControlCenterAuth?: boolean;
   minimizeWindow?: () => Promise<void>;
@@ -30,6 +43,9 @@ export interface IPlatformBridge {
   pickFolder?: () => Promise<string | null>;
   pickFiles?: () => Promise<PickedLocalFile[]>;
   openExternalUrl?: (url: string) => Promise<void>;
+  startSsoLoopback?: () => Promise<SsoLoopbackStartResult>;
+  awaitSsoLoopback?: (expectedState: string, timeoutMs?: number) => Promise<SsoLoopbackCallbackPayload>;
+  cancelSsoLoopback?: () => Promise<void>;
   saveAuthSession?: (session: PersistedAuthSession | null) => Promise<void>;
   loadAuthSession?: () => Promise<PersistedAuthSession | null>;
   renderTakeoverViewport?: (props: {

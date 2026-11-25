@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Clock,
   Code2,
+  ExternalLink,
   Folder,
   LogOut,
   MessageSquare,
@@ -166,6 +167,7 @@ export const LeftSidebar: React.FC = () => {
     createWorkspace,
     executionMode,
     platformBridge,
+    openControlCenterPortal,
     logoutFromControlCenter
   } = useHarnessStore();
 
@@ -935,7 +937,19 @@ export const LeftSidebar: React.FC = () => {
                   </div>
                 )}
 
-                <div className="pt-1" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                <div className="space-y-0.5 pt-1" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGatewayOpen(false);
+                      void openControlCenterPortal();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                    <span>账号与用量（中控门户）</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {

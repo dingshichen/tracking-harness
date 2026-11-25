@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { jwtVerify, SignJWT } from "jose";
 import type {
   AuthBootstrapRequest,
@@ -7,11 +8,17 @@ import type {
   AuthStatusResponse,
   AuthTokensResponse,
   AuthUser,
+  ChangeMyPasswordInput,
   OrganizationSummary,
   OrgMembershipItem,
   OrgRole,
   PermissionMode,
   PlatformRole,
+  SsoAuthorizeRequest,
+  SsoAuthorizeResponse,
+  SsoClientType,
+  SsoExchangeRequest,
+  UpdateMyProfileInput,
   UserStatus,
   WsTicketPurpose,
   WsTicketRequest,
@@ -44,8 +51,26 @@ export interface AuthServiceOptions {
   accessTokenTtlSec?: number;
   refreshTokenTtlSec?: number;
   wsTicketTtlSec?: number;
+  ssoCodeTtlSec?: number;
+  portalUrl?: string;
+  allowedRedirectOrigins?: string[];
   oidcProvider?: IOidcAuthProvider;
   onSessionRevoked?: (userId: string, sessionId?: string) => void | Promise<void>;
+}
+
+interface SsoAuthCodeRow extends Record<string, unknown> {
+  id: string;
+  code_hash: string;
+  user_id: string;
+  org_id: string;
+  client_type: SsoClientType;
+  redirect_uri: string;
+  code_challenge: string;
+  code_challenge_method: "S256";
+  device_label: string;
+  expires_at: unknown;
+  consumed_at: unknown;
+  created_at: unknown;
 }
 
 interface WsTicketEntry {
@@ -146,6 +171,9 @@ export class AuthService {
   private readonly accessTokenTtlSec: number;
   private readonly refreshTokenTtlSec: number;
   private readonly wsTicketTtlSec: number;
+  private readonly ssoCodeTtlSec: number;
+  private readonly configuredPortalUrl?: string;
+  private readonly allowedRedirectOrigins: string[];
   private readonly oidcProvider: IOidcAuthProvider;
   private readonly wsTickets = new Map<string, WsTicketEntry>();
   private onSessionRevoked?: (userId: string, sessionId?: string) => void | Promise<void>;
@@ -163,6 +191,15 @@ export class AuthService {
     this.accessTokenTtlSec = options.accessTokenTtlSec ?? 900;
     this.refreshTokenTtlSec = options.refreshTokenTtlSec ?? 7 * 24 * 3600;
     this.wsTicketTtlSec = options.wsTicketTtlSec ?? 60;
+    this.ssoCodeTtlSec = options.ssoCodeTtlSec ?? 120;
+    const rawPortal = options.portalUrl?.trim() || process.env.CONTROL_PLANE_PORTAL_URL?.trim();
+    this.configuredPortalUrl = rawPortal ? rawPortal.replace(/\/+$/, "") : undefined;
+    const rawOrigins =
+      options.allowedRedirectOrigins ??
+      (process.env.CONTROL_PLANE_ALLOWED_REDIRECT_ORIGINS?.split(",") ?? []);
+    this.allowedRedirectOrigins = rawOrigins
+      .map((o) => o.trim().replace(/\/+$/, ""))
+      .filter(Boolean);
     this.oidcProvider = options.oidcProvider ?? new DisabledOidcAuthProvider();
     this.onSessionRevoked = options.onSessionRevoked;
   }
@@ -171,13 +208,27 @@ export class AuthService {
     this.onSessionRevoked = handler;
   }
 
-  async getStatus(): Promise<AuthStatusResponse> {
+  resolvePortalUrl(reqMeta?: { host?: string; proto?: string }): string {
+    if (this.configuredPortalUrl) {
+      return this.configuredPortalUrl;
+    }
+    const hostHeader = reqMeta?.host?.trim();
+    const proto = reqMeta?.proto === "https" ? "https" : "http";
+    if (hostHeader) {
+      const hostname = hostHeader.split(":")[0]?.trim() || "127.0.0.1";
+      return `${proto}://${hostname}:15175`;
+    }
+    return "http://127.0.0.1:15175";
+  }
+
+  async getStatus(reqMeta?: { host?: string; proto?: string }): Promise<AuthStatusResponse> {
     const res = await this.db.query<{ cnt: string | number }>("SELECT COUNT(*)::int AS cnt FROM cc_users");
     const count = Number(res.rows[0]?.cnt ?? 0);
     return {
       initialized: count > 0,
       oidcEnabled: this.oidcProvider.isEnabled(),
-      registrationAllowed: false
+      registrationAllowed: false,
+      portalUrl: this.resolvePortalUrl(reqMeta)
     };
   }
 
@@ -548,8 +599,413 @@ export class AuthService {
       user: ctx.user,
       activeOrg: ctx.activeOrg,
       orgRole: ctx.orgRole,
-      organizations: ctx.organizations
+      organizations: ctx.organizations,
+      currentSessionId: ctx.sessionId
     };
+  }
+
+  /**
+   * 校验统一单点登录回调地址白名单，防止 Open Redirect 劫持授权码。
+   * @author ding.shichen
+   */
+  validateSsoRedirectUri(
+    clientType: SsoClientType,
+    redirectUri: string,
+    reqMeta?: { host?: string; proto?: string }
+  ): void {
+    let parsed: URL;
+    try {
+      parsed = new URL(redirectUri);
+    } catch {
+      throw new HttpError(400, "INVALID_REDIRECT_URI", "Malformed SSO redirect_uri.");
+    }
+
+    if (parsed.username || parsed.password) {
+      throw new HttpError(400, "INVALID_REDIRECT_URI", "SSO redirect_uri must not contain credentials.");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new HttpError(400, "INVALID_REDIRECT_URI", "SSO redirect_uri must use http or https.");
+    }
+    if (parsed.pathname !== "/auth/callback") {
+      throw new HttpError(400, "INVALID_REDIRECT_URI", "SSO redirect_uri path must be /auth/callback.");
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+    const origin = parsed.origin.replace(/\/+$/, "");
+
+    if (clientType === "desktop") {
+      if (isLoopback && parsed.protocol === "http:") {
+        return;
+      }
+      if (this.allowedRedirectOrigins.includes(origin)) {
+        return;
+      }
+      throw new HttpError(
+        400,
+        "INVALID_REDIRECT_URI",
+        "Desktop SSO redirect_uri must target a local loopback callback."
+      );
+    }
+
+    if (this.allowedRedirectOrigins.length > 0) {
+      if (!this.allowedRedirectOrigins.includes(origin)) {
+        throw new HttpError(
+          400,
+          "INVALID_REDIRECT_URI",
+          `Web SSO redirect_uri origin '${origin}' is not in allowed redirect origins.`
+        );
+      }
+      return;
+    }
+
+    if (isLoopback) {
+      return;
+    }
+
+    try {
+      const portalHost = new URL(this.resolvePortalUrl(reqMeta)).hostname.toLowerCase();
+      if (host === portalHost && (parsed.protocol === "https:" || host === "127.0.0.1" || host === "localhost")) {
+        return;
+      }
+    } catch {
+      // 忽略无效门户 URL
+    }
+
+    throw new HttpError(
+      400,
+      "INVALID_REDIRECT_URI",
+      "Web SSO redirect_uri origin is not allowed."
+    );
+  }
+
+  /**
+   * 为已登录中控门户的用户签发一次性、绑定 PKCE S256 挑战与回调地址的短时 SSO 授权码。
+   * @author ding.shichen
+   */
+  async createSsoAuthCode(
+    ctx: AuthenticatedContext,
+    input: SsoAuthorizeRequest,
+    reqMeta?: { host?: string; proto?: string }
+  ): Promise<SsoAuthorizeResponse> {
+    try {
+      this.validateSsoRedirectUri(input.clientType, input.redirectUri, reqMeta);
+    } catch (err) {
+      await this.audit.record({
+        orgId: ctx.activeOrg.id,
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        action: "auth.sso.authorize",
+        targetType: "sso_auth_code",
+        sourceIp: ctx.sourceIp,
+        result: "denied",
+        detail: {
+          clientType: input.clientType,
+          redirectUri: input.redirectUri,
+          reason: "invalid_redirect_uri"
+        }
+      });
+      throw err;
+    }
+
+    let targetOrgId = ctx.activeOrg.id;
+    if (input.orgId?.trim()) {
+      const targetMembership = ctx.organizations.find((m) => m.orgId === input.orgId!.trim());
+      if (!targetMembership) {
+        throw new HttpError(403, "ORG_ACCESS_DENIED", "Requested organization is not available.");
+      }
+      await this.loadOrganizationOrThrow(targetMembership.orgId);
+      targetOrgId = targetMembership.orgId;
+    }
+
+    const id = newId("sso");
+    const code = `sso_${randomTokenHex(32)}`;
+    const codeHash = sha256Hex(code);
+    const expiresAt = new Date(Date.now() + this.ssoCodeTtlSec * 1000).toISOString();
+    const deviceLabel =
+      input.deviceLabel?.trim() || (input.clientType === "desktop" ? "Desktop Client" : "Web Workbench");
+
+    await this.db.transaction(async (tx) => {
+      await tx.query("DELETE FROM cc_sso_auth_codes WHERE expires_at < NOW() - INTERVAL '1 hour'");
+      await tx.query(
+        `INSERT INTO cc_sso_auth_codes
+         (id, code_hash, user_id, org_id, client_type, redirect_uri, code_challenge, code_challenge_method, device_label, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'S256', $8, $9::timestamptz)`,
+        [
+          id,
+          codeHash,
+          ctx.user.id,
+          targetOrgId,
+          input.clientType,
+          input.redirectUri,
+          input.codeChallenge,
+          deviceLabel,
+          expiresAt
+        ]
+      );
+      await this.audit.record(
+        {
+          orgId: targetOrgId,
+          actorUserId: ctx.user.id,
+          actorEmail: ctx.user.email,
+          action: "auth.sso.authorize",
+          targetType: "sso_auth_code",
+          targetId: id,
+          sourceIp: ctx.sourceIp,
+          result: "success",
+          detail: { clientType: input.clientType, deviceLabel }
+        },
+        tx
+      );
+    });
+
+    return {
+      code,
+      state: input.state,
+      redirectUri: input.redirectUri,
+      expiresInSec: this.ssoCodeTtlSec
+    };
+  }
+
+  /**
+   * 原子消费一次性 SSO 授权码并校验 PKCE S256 与回调绑定，签发独立端会话令牌。
+   * @author ding.shichen
+   */
+  async exchangeSsoAuthCode(
+    input: SsoExchangeRequest,
+    meta: { sourceIp?: string; userAgent?: string } = {}
+  ): Promise<AuthTokensResponse> {
+    const codeHash = sha256Hex(input.code);
+    const consumedRes = await this.db.query<SsoAuthCodeRow>(
+      `UPDATE cc_sso_auth_codes
+       SET consumed_at = NOW()
+       WHERE code_hash = $1 AND consumed_at IS NULL AND expires_at > NOW()
+       RETURNING *`,
+      [codeHash]
+    );
+    const codeRow = consumedRes.rows[0];
+    if (!codeRow) {
+      await this.audit.record({
+        action: "auth.sso.exchange",
+        targetType: "sso_auth_code",
+        sourceIp: meta.sourceIp,
+        result: "failed",
+        detail: { clientType: input.clientType, reason: "invalid_or_expired_code" }
+      });
+      throw new HttpError(401, "INVALID_SSO_CODE", "SSO authorization code is invalid, expired, or already used.");
+    }
+
+    if (codeRow.client_type !== input.clientType || codeRow.redirect_uri !== input.redirectUri) {
+      await this.audit.record({
+        orgId: codeRow.org_id,
+        actorUserId: codeRow.user_id,
+        action: "auth.sso.exchange",
+        targetType: "sso_auth_code",
+        targetId: codeRow.id,
+        sourceIp: meta.sourceIp,
+        result: "denied",
+        detail: { reason: "sso_binding_mismatch" }
+      });
+      throw new HttpError(400, "SSO_BINDING_MISMATCH", "SSO authorization code binding mismatch.");
+    }
+
+    const computedChallenge = crypto
+      .createHash("sha256")
+      .update(input.codeVerifier, "ascii")
+      .digest("base64url");
+    const expectedBuf = Buffer.from(codeRow.code_challenge, "utf8");
+    const actualBuf = Buffer.from(computedChallenge, "utf8");
+    const pkceMatched =
+      expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+    if (!pkceMatched) {
+      await this.audit.record({
+        orgId: codeRow.org_id,
+        actorUserId: codeRow.user_id,
+        action: "auth.sso.exchange",
+        targetType: "sso_auth_code",
+        targetId: codeRow.id,
+        sourceIp: meta.sourceIp,
+        result: "denied",
+        detail: { reason: "invalid_pkce_verifier" }
+      });
+      throw new HttpError(401, "INVALID_PKCE_VERIFIER", "Invalid PKCE code_verifier.");
+    }
+
+    const userRes = await this.db.query<UserRow>("SELECT * FROM cc_users WHERE id = $1", [codeRow.user_id]);
+    const userRow = userRes.rows[0];
+    if (!userRow || userRow.status !== "active") {
+      throw new HttpError(403, "USER_DISABLED", "Account is disabled.");
+    }
+
+    const memberships = await this.loadUserMemberships(userRow.id);
+    const chosen = memberships.find((m) => m.orgId === codeRow.org_id);
+    if (!chosen) {
+      throw new HttpError(403, "ORG_ACCESS_DENIED", "Organization membership revoked or inactive.");
+    }
+
+    const org = await this.loadOrganizationOrThrow(chosen.orgId);
+    const sessionId = newId("auths");
+    const refreshToken = randomTokenHex(32);
+    const refreshHash = sha256Hex(refreshToken);
+    const expiresAt = new Date(Date.now() + this.refreshTokenTtlSec * 1000).toISOString();
+    const deviceLabel = input.deviceLabel?.trim() || codeRow.device_label || "Workbench Client";
+
+    await this.db.transaction(async (tx) => {
+      await tx.query("UPDATE cc_users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1", [
+        userRow.id
+      ]);
+      await tx.query(
+        `INSERT INTO cc_auth_sessions (id, user_id, active_org_id, refresh_token_hash, device_label, ip_address, user_agent, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)`,
+        [
+          sessionId,
+          userRow.id,
+          org.id,
+          refreshHash,
+          deviceLabel,
+          meta.sourceIp ?? null,
+          meta.userAgent ?? null,
+          expiresAt
+        ]
+      );
+      await this.audit.record(
+        {
+          orgId: org.id,
+          actorUserId: userRow.id,
+          actorEmail: userRow.email,
+          action: "auth.sso.exchange",
+          targetType: "auth_session",
+          targetId: sessionId,
+          sourceIp: meta.sourceIp,
+          result: "success",
+          detail: { clientType: input.clientType, deviceLabel }
+        },
+        tx
+      );
+    });
+
+    const user = mapUserRow(userRow);
+    const accessToken = await this.signAccessToken({
+      userId: user.id,
+      email: user.email,
+      orgId: org.id,
+      orgRole: chosen.role,
+      platformRole: user.platformRole,
+      sessionId
+    });
+
+    return {
+      accessToken,
+      refreshToken,
+      expiresInSec: this.accessTokenTtlSec,
+      user,
+      activeOrg: org,
+      orgRole: chosen.role,
+      organizations: memberships
+    };
+  }
+
+  /**
+   * 普通用户或管理员自助更新本人显示名称。
+   * @author ding.shichen
+   */
+  async updateMyProfile(ctx: AuthenticatedContext, input: UpdateMyProfileInput): Promise<AuthUser> {
+    const nextName = input.displayName.trim();
+    const res = await this.db.query<UserRow>(
+      `UPDATE cc_users SET display_name = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
+      [nextName, ctx.user.id]
+    );
+    const row = res.rows[0];
+    if (!row) {
+      throw new HttpError(404, "USER_NOT_FOUND", "User not found.");
+    }
+    await this.audit.record({
+      orgId: ctx.activeOrg.id,
+      actorUserId: ctx.user.id,
+      actorEmail: ctx.user.email,
+      action: "user.profile.update",
+      targetType: "user",
+      targetId: ctx.user.id,
+      sourceIp: ctx.sourceIp,
+      result: "success",
+      detail: { displayName: nextName }
+    });
+    return mapUserRow(row);
+  }
+
+  /**
+   * 普通用户或管理员校验当前密码后修改本人登录密码，并可选下线其它设备会话。
+   * @author ding.shichen
+   */
+  async changeMyPassword(
+    ctx: AuthenticatedContext,
+    input: ChangeMyPasswordInput
+  ): Promise<{ ok: boolean; revokedSessions: number }> {
+    const userRes = await this.db.query<UserRow>("SELECT * FROM cc_users WHERE id = $1", [ctx.user.id]);
+    const userRow = userRes.rows[0];
+    if (!userRow || userRow.status !== "active") {
+      throw new HttpError(403, "USER_DISABLED", "Account is disabled.");
+    }
+
+    const currentValid = await verifyPassword(input.currentPassword, userRow.password_hash);
+    if (!currentValid) {
+      await this.audit.record({
+        orgId: ctx.activeOrg.id,
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        action: "user.password.change",
+        targetType: "user",
+        targetId: ctx.user.id,
+        sourceIp: ctx.sourceIp,
+        result: "failed",
+        detail: { reason: "invalid_current_password" }
+      });
+      throw new HttpError(400, "INVALID_CURRENT_PASSWORD", "Current password is incorrect.");
+    }
+
+    const samePassword = await verifyPassword(input.newPassword, userRow.password_hash);
+    if (samePassword) {
+      throw new HttpError(400, "PASSWORD_UNCHANGED", "New password must be different from current password.");
+    }
+
+    const nextHash = await hashPassword(input.newPassword);
+    let revokedSessions = 0;
+
+    await this.db.transaction(async (tx) => {
+      await tx.query("UPDATE cc_users SET password_hash = $1, updated_at = NOW() WHERE id = $2", [
+        nextHash,
+        ctx.user.id
+      ]);
+      if (input.revokeOtherSessions) {
+        const revRes = await tx.query(
+          `UPDATE cc_auth_sessions
+           SET revoked_at = COALESCE(revoked_at, NOW())
+           WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`,
+          [ctx.user.id, ctx.sessionId]
+        );
+        revokedSessions = revRes.rowCount ?? 0;
+      }
+      await this.audit.record(
+        {
+          orgId: ctx.activeOrg.id,
+          actorUserId: ctx.user.id,
+          actorEmail: ctx.user.email,
+          action: "user.password.change",
+          targetType: "user",
+          targetId: ctx.user.id,
+          sourceIp: ctx.sourceIp,
+          result: "success",
+          detail: { revokeOtherSessions: input.revokeOtherSessions, revokedSessions }
+        },
+        tx
+      );
+    });
+
+    if (input.revokeOtherSessions && revokedSessions > 0) {
+      await this.onSessionRevoked?.(ctx.user.id);
+    }
+
+    return { ok: true, revokedSessions };
   }
 
   async listUserSessions(userId: string): Promise<AuthSessionSummary[]> {

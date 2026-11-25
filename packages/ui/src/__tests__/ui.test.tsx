@@ -7991,86 +7991,233 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
 });
 
 describe("Control Center auth, BYOK providers & workspace sidebar", () => {
-  it("LoginView renders bootstrap form when uninitialized and sign-in form when initialized", async () => {
+  it("LoginView renders browser SSO guide without embedded password inputs and triggers startBrowserSsoLogin", async () => {
+    const prev = useHarnessStore.getState();
+    const realActions = {
+      setControlCenterUrl: prev.setControlCenterUrl,
+      checkControlCenterStatus: prev.checkControlCenterStatus,
+      startBrowserSsoLogin: prev.startBrowserSsoLogin,
+      cancelBrowserSsoLogin: prev.cancelBrowserSsoLogin
+    };
+
     const checkStatus = vi
       .fn()
       .mockResolvedValueOnce({
         initialized: false,
         oidcEnabled: false,
-        registrationAllowed: false
+        registrationAllowed: false,
+        portalUrl: "http://127.0.0.1:15175"
       })
       .mockResolvedValueOnce({
         initialized: true,
         oidcEnabled: false,
-        registrationAllowed: false
+        registrationAllowed: false,
+        portalUrl: "http://127.0.0.1:15175"
       });
     const setCcUrlSpy = vi.fn();
-    const bootstrapSpy = vi.fn(async () => {});
-    const loginSpy = vi.fn(async () => {});
+    const startSsoSpy = vi.fn(async () => {});
+    const cancelSsoSpy = vi.fn(async () => {});
 
-    useHarnessStore.setState({
-      authStatus: "unauthenticated",
-      authError: null,
-      controlCenterUrl: "http://127.0.0.1:14400",
-      setControlCenterUrl: setCcUrlSpy,
-      checkControlCenterStatus: checkStatus,
-      bootstrapControlCenterAdmin: bootstrapSpy,
-      loginToControlCenter: loginSpy
-    });
-
-    const bridge = createBrowserPlatformBridge({
-      defaultControlCenterUrl: "http://127.0.0.1:14400",
-      requireControlCenterAuth: true
-    });
-
-    const firstRender = render(<LoginView platformBridge={bridge} />);
-    await waitFor(() => {
-      expect(screen.getByText("Initialize Tracking Harness")).toBeTruthy();
-    });
-    expect(screen.queryByLabelText("Control Center URL")).toBeNull();
-    expect(
-      screen.queryByText(/Organization models and personal BYOK keys are encrypted in Control Center/)
-    ).toBeNull();
-    expect(setCcUrlSpy).toHaveBeenCalledWith("http://127.0.0.1:14400");
-    expect(checkStatus).toHaveBeenCalledWith("http://127.0.0.1:14400");
-
-    fireEvent.change(screen.getByLabelText("Organization Name"), { target: { value: "Acme Org" } });
-    fireEvent.change(screen.getByLabelText("Admin Display Name"), { target: { value: "Alice" } });
-    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "alice@acme.dev" } });
-    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Str0ngPass!" } });
-    fireEvent.click(screen.getByRole("button", { name: "Initialize & Sign In" }));
-
-    await waitFor(() => {
-      expect(bootstrapSpy).toHaveBeenCalledWith({
-        orgName: "Acme Org",
-        displayName: "Alice",
-        email: "alice@acme.dev",
-        password: "Str0ngPass!"
+    try {
+      useHarnessStore.setState({
+        authStatus: "unauthenticated",
+        authError: null,
+        ssoFlowState: "idle",
+        ssoAuthorizeUrl: null,
+        controlCenterUrl: "http://127.0.0.1:14400",
+        controlCenterPortalUrl: "http://127.0.0.1:15175",
+        setControlCenterUrl: setCcUrlSpy,
+        checkControlCenterStatus: checkStatus,
+        startBrowserSsoLogin: startSsoSpy,
+        cancelBrowserSsoLogin: cancelSsoSpy
       });
-    });
 
-    firstRender.unmount();
-
-    render(<LoginView platformBridge={bridge} />);
-    await waitFor(() => {
-      expect(screen.getByText("Sign in to Tracking Harness")).toBeTruthy();
-    });
-
-    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "alice@acme.dev" } });
-    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Str0ngPass!" } });
-    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
-    await waitFor(() => {
-      expect(loginSpy).toHaveBeenCalledWith({
-        email: "alice@acme.dev",
-        password: "Str0ngPass!",
-        deviceLabel: "Web Workbench"
+      const bridge = createBrowserPlatformBridge({
+        defaultControlCenterUrl: "http://127.0.0.1:14400",
+        defaultControlCenterPortalUrl: "http://127.0.0.1:15175",
+        requireControlCenterAuth: true
       });
+
+      const firstRender = render(<LoginView platformBridge={bridge} />);
+      await waitFor(() => {
+        expect(screen.getByText("Sign in to Tracking Harness")).toBeTruthy();
+        expect(screen.getByRole("button", { name: /前往浏览器初始化并登录/ })).toBeTruthy();
+      });
+      expect(screen.queryByLabelText("Control Center URL")).toBeNull();
+      expect(screen.queryByLabelText("Email")).toBeNull();
+      expect(screen.queryByLabelText("Password")).toBeNull();
+      expect(setCcUrlSpy).toHaveBeenCalledWith("http://127.0.0.1:14400");
+      expect(checkStatus).toHaveBeenCalledWith("http://127.0.0.1:14400");
+
+      fireEvent.click(screen.getByTestId("sso-browser-login-btn"));
+      await waitFor(() => {
+        expect(startSsoSpy).toHaveBeenCalledTimes(1);
+      });
+
+      firstRender.unmount();
+
+      useHarnessStore.setState({
+        ssoFlowState: "waiting_browser",
+        ssoAuthorizeUrl: "http://127.0.0.1:15175/sso/authorize?state=abc"
+      });
+      render(<LoginView platformBridge={bridge} />);
+      expect(screen.getByTestId("sso-waiting-browser-panel")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "重新打开浏览器" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "复制登录链接" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "取消" }));
+      expect(cancelSsoSpy).toHaveBeenCalledTimes(1);
+
+      cleanup();
+      useHarnessStore.setState({ ssoFlowState: "idle", ssoAuthorizeUrl: null });
+      render(<LoginView platformBridge={{ ...bridge, isDesktop: true, platform: "windows" }} />);
+      expect(screen.queryByLabelText("Control Center URL")).toBeNull();
+      expect(screen.getByText(/Desktop mode runs locally via Local Daemon/)).toBeTruthy();
+    } finally {
+      useHarnessStore.setState(realActions);
+    }
+  });
+
+  it("startBrowserSsoLogin supports Desktop loopback flow and exchanges PKCE code", async () => {
+    const prev = useHarnessStore.getState();
+    const realActions = {
+      checkControlCenterStatus: prev.checkControlCenterStatus,
+      completeSsoExchange: prev.completeSsoExchange
+    };
+    const startLoopback = vi.fn(async () => ({
+      port: 54321,
+      redirectUri: "http://127.0.0.1:54321/auth/callback"
+    }));
+    let capturedUrl = "";
+    const openExternalUrl = vi.fn(async (url: string) => {
+      capturedUrl = url;
+    });
+    const awaitLoopback = vi.fn(async (expectedState: string) => ({
+      code: "sso_" + "a".repeat(32),
+      state: expectedState
+    }));
+    const completeSsoExchange = vi.fn(async () => {});
+
+    try {
+      useHarnessStore.setState({
+        authStatus: "unauthenticated",
+        controlCenterUrl: "http://127.0.0.1:14400",
+        controlCenterPortalUrl: "http://127.0.0.1:15175",
+        platformBridge: createBrowserPlatformBridge({
+          isDesktop: true,
+          platform: "windows",
+          runtimeMode: "local-daemon",
+          defaultControlCenterUrl: "http://127.0.0.1:14400",
+          defaultControlCenterPortalUrl: "http://127.0.0.1:15175",
+          startSsoLoopback: startLoopback,
+          awaitSsoLoopback: awaitLoopback,
+          openExternalUrl
+        }),
+        checkControlCenterStatus: vi.fn(async () => ({
+          initialized: true,
+          oidcEnabled: false,
+          registrationAllowed: false,
+          portalUrl: "http://127.0.0.1:15175"
+        })),
+        completeSsoExchange
+      });
+
+      await useHarnessStore.getState().startBrowserSsoLogin();
+
+      expect(startLoopback).toHaveBeenCalledTimes(1);
+      expect(openExternalUrl).toHaveBeenCalledTimes(1);
+      const parsedAuthUrl = new URL(capturedUrl);
+      expect(parsedAuthUrl.origin).toBe("http://127.0.0.1:15175");
+      expect(parsedAuthUrl.pathname).toBe("/sso/authorize");
+      expect(parsedAuthUrl.searchParams.get("client")).toBe("desktop");
+      expect(parsedAuthUrl.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:54321/auth/callback");
+      expect(parsedAuthUrl.searchParams.get("code_challenge_method")).toBe("S256");
+
+      expect(completeSsoExchange).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: "sso_" + "a".repeat(32),
+          redirectUri: "http://127.0.0.1:54321/auth/callback",
+          clientType: "desktop"
+        })
+      );
+    } finally {
+      useHarnessStore.setState(realActions);
+    }
+  });
+
+  it("handles browser popup postMessage callback with origin/state validation and same-page /auth/callback redirect", async () => {
+    const prev = useHarnessStore.getState();
+    const realActions = {
+      checkControlCenterStatus: prev.checkControlCenterStatus,
+      completeSsoExchange: prev.completeSsoExchange
+    };
+    const completeSsoExchange = vi.fn(async () => {});
+    let openedUrl = "";
+    const mockPopup = { closed: false, close: vi.fn() } as unknown as Window;
+    const openSpy = vi.spyOn(window, "open").mockImplementation((url) => {
+      openedUrl = String(url ?? "");
+      return mockPopup;
     });
 
-    cleanup();
-    render(<LoginView platformBridge={{ ...bridge, isDesktop: true, platform: "windows" }} />);
-    expect(screen.queryByLabelText("Control Center URL")).toBeNull();
-    expect(screen.getByText(/Desktop mode runs locally via Local Daemon/)).toBeTruthy();
+    try {
+      useHarnessStore.setState({
+        authStatus: "unauthenticated",
+        controlCenterUrl: "http://127.0.0.1:14400",
+        controlCenterPortalUrl: "http://127.0.0.1:15175",
+        platformBridge: createBrowserPlatformBridge({
+          defaultControlCenterUrl: "http://127.0.0.1:14400",
+          defaultControlCenterPortalUrl: "http://127.0.0.1:15175",
+          requireControlCenterAuth: true
+        }),
+        checkControlCenterStatus: vi.fn(async () => ({
+          initialized: true,
+          oidcEnabled: false,
+          registrationAllowed: false,
+          portalUrl: "http://127.0.0.1:15175"
+        })),
+        completeSsoExchange
+      });
+
+      await useHarnessStore.getState().startBrowserSsoLogin();
+      const state = new URL(openedUrl).searchParams.get("state")!;
+      expect(useHarnessStore.getState().ssoFlowState).toBe("waiting_browser");
+
+      // 1. 非同源消息必须被忽略
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "https://evil.example.com",
+          data: { type: "th-sso-callback", code: "sso_bad", state }
+        })
+      );
+      expect(completeSsoExchange).not.toHaveBeenCalled();
+
+      // 2. 错误 state 必须被忽略
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: window.location.origin,
+          data: { type: "th-sso-callback", code: "sso_wrong_state", state: "wrong-state" }
+        })
+      );
+      expect(completeSsoExchange).not.toHaveBeenCalled();
+
+      // 3. 合法同源 + state 匹配消息触发换取
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: window.location.origin,
+          data: { type: "th-sso-callback", code: "sso_" + "b".repeat(32), state }
+        })
+      );
+      await waitFor(() => {
+        expect(completeSsoExchange).toHaveBeenCalledWith(
+          expect.objectContaining({
+            code: "sso_" + "b".repeat(32),
+            clientType: "web"
+          })
+        );
+      });
+    } finally {
+      openSpy.mockRestore();
+      useHarnessStore.setState(realActions);
+    }
   });
 
   it("bootstrapControlCenter clears stale session when saved controlCenterUrl differs from startup config", async () => {
@@ -8337,6 +8484,20 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     expect(screen.getByText("Local Runtime")).toBeTruthy();
     expect(screen.getByText("http://127.0.0.1:14310")).toBeTruthy();
 
+    fireEvent.click(screen.getByRole("button", { name: /账号与用量/ }));
+    cleanup();
+    const openPortalSpy = vi.fn(async () => {});
+    useHarnessStore.setState({ openControlCenterPortal: openPortalSpy });
+    render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Dev User/ }));
+    fireEvent.click(screen.getByRole("button", { name: /账号与用量/ }));
+    expect(openPortalSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Dev User/ }));
     fireEvent.click(screen.getByRole("button", { name: /Sign out/ }));
     expect(logoutFromControlCenter).toHaveBeenCalledTimes(1);
   });

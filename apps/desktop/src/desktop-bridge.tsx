@@ -29,8 +29,23 @@ function resolveDefaultControlCenterUrl(): string {
   return "http://127.0.0.1:14400";
 }
 
+function resolveDefaultControlCenterPortalUrl(): string | undefined {
+  const fromWindow =
+    typeof window !== "undefined" ? window.__CONTROL_CENTER_PORTAL_URL__?.trim() : undefined;
+  if (fromWindow) return fromWindow.replace(/\/+$/, "");
+  const fromEnv = import.meta.env.VITE_CONTROL_CENTER_PORTAL_URL?.trim();
+  if (fromEnv) return fromEnv.replace(/\/+$/, "");
+  const fromStartupDefine =
+    typeof __STARTUP_CONTROL_CENTER_PORTAL_URL__ === "string"
+      ? __STARTUP_CONTROL_CENTER_PORTAL_URL__.trim()
+      : "";
+  if (fromStartupDefine) return fromStartupDefine.replace(/\/+$/, "");
+  return undefined;
+}
+
 export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
   const defaultControlCenterUrl = resolveDefaultControlCenterUrl();
+  const defaultControlCenterPortalUrl = resolveDefaultControlCenterPortalUrl();
 
   // 1. Tauri v2 运行时（Windows 和 macOS）— 永远使用 Local Daemon
   if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
@@ -40,9 +55,10 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       import("@tauri-apps/plugin-dialog")
     ]);
     const win = getCurrentWindow();
-    const [daemonUrl, configuredCcUrl] = await Promise.all([
+    const [daemonUrl, configuredCcUrl, configuredPortalUrl] = await Promise.all([
       invoke<string>("get_daemon_url").catch(() => "http://127.0.0.1:14310"),
-      invoke<string | null>("get_control_center_url").catch(() => null)
+      invoke<string | null>("get_control_center_url").catch(() => null),
+      invoke<string | null>("get_control_center_portal_url").catch(() => null)
     ]);
 
     return {
@@ -52,7 +68,20 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       defaultServerUrl: daemonUrl,
       localDaemonUrl: daemonUrl,
       defaultControlCenterUrl: configuredCcUrl?.trim() || defaultControlCenterUrl,
+      defaultControlCenterPortalUrl: configuredPortalUrl?.trim() || defaultControlCenterPortalUrl,
       requireControlCenterAuth: true,
+      openExternalUrl: async (url: string) => {
+        await invoke("open_external_url", { url });
+      },
+      startSsoLoopback: async () => invoke<{ port: number; redirectUri: string }>("start_sso_loopback"),
+      awaitSsoLoopback: async (expectedState: string, timeoutMs?: number) =>
+        invoke<{ code?: string; state?: string; error?: string; errorDescription?: string }>(
+          "await_sso_loopback",
+          { expectedState, timeoutMs }
+        ),
+      cancelSsoLoopback: async () => {
+        await invoke("cancel_sso_loopback").catch(() => {});
+      },
       loadAuthSession: async () =>
         invoke<PersistedAuthSession | null>("load_auth_session").catch(() => null),
       saveAuthSession: async (session) => {
@@ -82,9 +111,10 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
   // 2. Electron 运行时（Linux）— 永远使用 Local Daemon
   if (typeof window !== "undefined" && window.electronAPI) {
     const api = window.electronAPI;
-    const [daemonUrl, configuredCcUrl] = await Promise.all([
+    const [daemonUrl, configuredCcUrl, configuredPortalUrl] = await Promise.all([
       api.getDaemonUrl().catch(() => "http://127.0.0.1:14310"),
-      api.getControlCenterUrl?.().catch(() => null) ?? Promise.resolve(null)
+      api.getControlCenterUrl?.().catch(() => null) ?? Promise.resolve(null),
+      api.getControlCenterPortalUrl?.().catch(() => null) ?? Promise.resolve(null)
     ]);
     return {
       platform: api.platform === "linux" ? "linux" : api.platform === "darwin" ? "macos" : "windows",
@@ -93,6 +123,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       defaultServerUrl: daemonUrl,
       localDaemonUrl: daemonUrl,
       defaultControlCenterUrl: configuredCcUrl?.trim() || defaultControlCenterUrl,
+      defaultControlCenterPortalUrl: configuredPortalUrl?.trim() || defaultControlCenterPortalUrl,
       requireControlCenterAuth: true,
       loadAuthSession: api.loadAuthSession,
       saveAuthSession: api.saveAuthSession,
@@ -101,7 +132,10 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       closeWindow: api.closeWindow,
       pickFolder: api.pickFolder,
       pickFiles: api.pickFiles,
-      openExternalUrl: api.openExternalUrl
+      openExternalUrl: api.openExternalUrl,
+      startSsoLoopback: api.startSsoLoopback,
+      awaitSsoLoopback: api.awaitSsoLoopback,
+      cancelSsoLoopback: api.cancelSsoLoopback
     };
   }
 
@@ -113,6 +147,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
     defaultServerUrl: localUrl,
     localDaemonUrl: localUrl,
     defaultControlCenterUrl,
+    defaultControlCenterPortalUrl,
     requireControlCenterAuth: true
   });
 }

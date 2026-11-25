@@ -293,6 +293,8 @@ async function main() {
           CONTROL_PLANE_PGLITE_DIR: path.join(tempRoot, "control-center-pg"),
           CONTROL_PLANE_JWT_SECRET: "e2e-verify-jwt-secret-must-be-at-least-32-chars",
           CONTROL_PLANE_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          CONTROL_PLANE_PORTAL_URL: `http://127.0.0.1:${ports.admin}`,
+          CONTROL_PLANE_ALLOWED_REDIRECT_ORIGINS: `http://127.0.0.1:${ports.web},http://127.0.0.1:${ports.desktop}`,
           SANDBOX_DATA_ROOT: path.join(tempRoot, "sandbox-volumes"),
           SANDBOX_RUNTIME: "local-process"
         }
@@ -309,7 +311,8 @@ async function main() {
           env: {
             ...env,
             VITE_HARNESS_URL: `http://127.0.0.1:${ports.controlPlane}`,
-            VITE_CONTROL_CENTER_URL: `http://127.0.0.1:${ports.controlPlane}`
+            VITE_CONTROL_CENTER_URL: `http://127.0.0.1:${ports.controlPlane}`,
+            VITE_CONTROL_CENTER_PORTAL_URL: `http://127.0.0.1:${ports.admin}`
           }
         }
       );
@@ -325,7 +328,8 @@ async function main() {
           env: {
             ...env,
             VITE_HARNESS_URL: `http://127.0.0.1:${ports.server}`,
-            VITE_CONTROL_CENTER_URL: `http://127.0.0.1:${ports.controlPlane}`
+            VITE_CONTROL_CENTER_URL: `http://127.0.0.1:${ports.controlPlane}`,
+            VITE_CONTROL_CENTER_PORTAL_URL: `http://127.0.0.1:${ports.admin}`
           }
         }
       );

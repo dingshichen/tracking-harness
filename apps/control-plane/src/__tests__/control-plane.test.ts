@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -1206,4 +1207,267 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(meCatalog.models[0]?.supportedReasoningEfforts).toEqual(["low", "medium", "high"]);
     expect(meCatalog.models[0]?.contextWindowTokens).toBe(512_000);
   });
+
+  it("supports PKCE S256 browser SSO authorize/exchange, single-session logout isolation, and member self-service endpoints", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sso-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({
+      sandboxManager: manager,
+      portalUrl: "http://127.0.0.1:15175",
+      allowedRedirectOrigins: ["http://127.0.0.1:15173"]
+    });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    // 1. status 返回 portalUrl，初始化平台管理员并创建普通 member
+    const statusRes = await fetch(`${baseUrl}/api/auth/status`);
+    expect(statusRes.status).toBe(200);
+    const statusJson = (await statusRes.json()) as { initialized: boolean; portalUrl?: string };
+    expect(statusJson.initialized).toBe(false);
+    expect(statusJson.portalUrl).toBe("http://127.0.0.1:15175");
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "SSO Org",
+        email: "admin@sso.dev",
+        displayName: "SSO Admin",
+        password: "AdminPassword123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const adminTokens = (await bootRes.json()) as AuthTokensResponse;
+
+    const createMemberRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "member@sso.dev",
+        displayName: "Regular Member",
+        password: "MemberPassword123!",
+        orgRole: "member"
+      })
+    });
+    expect(createMemberRes.status).toBe(201);
+    const memberSummary = (await createMemberRes.json()) as { userId: string };
+
+    // 管理员为普通成员与组织分别配置配额
+    await fetch(`${baseUrl}/api/admin/quotas`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        targetType: "user",
+        targetId: memberSummary.userId,
+        period: "monthly",
+        maxCostUsd: 25,
+        maxTotalTokens: 100000
+      })
+    });
+
+    // 2. 普通成员先在浏览器登录中控门户，然后完成 Desktop 回环 SSO PKCE 授权与换取
+    const portalLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "member@sso.dev",
+        password: "MemberPassword123!",
+        deviceLabel: "Control Center Portal"
+      })
+    });
+    expect(portalLoginRes.status).toBe(200);
+    const portalTokens = (await portalLoginRes.json()) as AuthTokensResponse;
+
+    // 2a. 拦截非法 redirectUri（Open Redirect 防护）
+    const codeVerifier = "verifier_" + "a".repeat(55);
+    const codeChallenge = crypto.createHash("sha256").update(codeVerifier, "ascii").digest("base64url");
+    const badRedirectRes = await fetch(`${baseUrl}/api/auth/sso/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${portalTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        clientType: "web",
+        redirectUri: "https://evil.example.com/auth/callback",
+        codeChallenge,
+        codeChallengeMethod: "S256",
+        state: "state-evil-check"
+      })
+    });
+    expect(badRedirectRes.status).toBe(400);
+
+    // 2b. 合法 Desktop loopback 授权码签发
+    const desktopRedirect = "http://127.0.0.1:54321/auth/callback";
+    const ssoAuthRes = await fetch(`${baseUrl}/api/auth/sso/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${portalTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        clientType: "desktop",
+        redirectUri: desktopRedirect,
+        codeChallenge,
+        codeChallengeMethod: "S256",
+        state: "state-desktop-1234",
+        deviceLabel: "Desktop (windows)"
+      })
+    });
+    expect(ssoAuthRes.status).toBe(200);
+    const ssoAuth = (await ssoAuthRes.json()) as { code: string; state: string; redirectUri: string };
+    expect(ssoAuth.code).toMatch(/^sso_/);
+
+    // 2c. 正确 codeVerifier 换取独立客户端令牌
+    const exchangeRes = await fetch(`${baseUrl}/api/auth/sso/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: ssoAuth.code,
+        codeVerifier,
+        redirectUri: desktopRedirect,
+        clientType: "desktop",
+        deviceLabel: "Desktop (windows)"
+      })
+    });
+    expect(exchangeRes.status).toBe(200);
+    const desktopTokens = (await exchangeRes.json()) as AuthTokensResponse;
+    expect(desktopTokens.user.email).toBe("member@sso.dev");
+    expect(desktopTokens.refreshToken).not.toBe(portalTokens.refreshToken);
+
+    // 2d. 一次性授权码严禁重放
+    const replayRes = await fetch(`${baseUrl}/api/auth/sso/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: ssoAuth.code,
+        codeVerifier,
+        redirectUri: desktopRedirect,
+        clientType: "desktop"
+      })
+    });
+    expect(replayRes.status).toBe(401);
+
+    // 2e. 错误 codeVerifier 拒绝且销毁授权码
+    const webVerifier = "web_verifier_" + "b".repeat(52);
+    const webChallenge = crypto.createHash("sha256").update(webVerifier, "ascii").digest("base64url");
+    const webAuthRes = await fetch(`${baseUrl}/api/auth/sso/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${portalTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        clientType: "web",
+        redirectUri: "http://127.0.0.1:15173/auth/callback",
+        codeChallenge: webChallenge,
+        codeChallengeMethod: "S256",
+        state: "state-web-9999"
+      })
+    });
+    const webAuth = (await webAuthRes.json()) as { code: string };
+    const wrongVerifierRes = await fetch(`${baseUrl}/api/auth/sso/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: webAuth.code,
+        codeVerifier: "wrong_verifier_" + "x".repeat(50),
+        redirectUri: "http://127.0.0.1:15173/auth/callback",
+        clientType: "web"
+      })
+    });
+    expect(wrongVerifierRes.status).toBe(401);
+
+    // 3. 单端退出仅吊销桌面客户端会话，浏览器中控门户会话保持有效
+    const logoutDesktopRes = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${desktopTokens.accessToken}` }
+    });
+    expect(logoutDesktopRes.status).toBe(200);
+
+    const desktopMeAfterLogout = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${desktopTokens.accessToken}` }
+    });
+    expect(desktopMeAfterLogout.status).toBe(401);
+
+    const portalMeStillAlive = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${portalTokens.accessToken}` }
+    });
+    expect(portalMeStillAlive.status).toBe(200);
+    const portalMeJson = (await portalMeStillAlive.json()) as { currentSessionId?: string };
+    expect(portalMeJson.currentSessionId).toBeTruthy();
+
+    // 4. 普通成员个人中心接口（资料更新、个人配额、修改密码）可用，且 CORS preflight 放行 PATCH，/api/admin/* 仍严格 403
+    const preflightPatch = await fetch(`${baseUrl}/api/me/profile`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "http://127.0.0.1:15175",
+        "Access-Control-Request-Method": "PATCH",
+        "Access-Control-Request-Headers": "authorization,content-type"
+      }
+    });
+    expect([200, 204]).toContain(preflightPatch.status);
+    expect(preflightPatch.headers.get("access-control-allow-methods") ?? "").toContain("PATCH");
+
+    const patchProfileRes = await fetch(`${baseUrl}/api/me/profile`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${portalTokens.accessToken}`
+      },
+      body: JSON.stringify({ displayName: "Updated Member Name" })
+    });
+    expect(patchProfileRes.status).toBe(200);
+    const updatedUser = (await patchProfileRes.json()) as { displayName: string };
+    expect(updatedUser.displayName).toBe("Updated Member Name");
+
+    const myQuotasRes = await fetch(`${baseUrl}/api/me/quotas`, {
+      headers: { Authorization: `Bearer ${portalTokens.accessToken}` }
+    });
+    expect(myQuotasRes.status).toBe(200);
+    const myQuotas = (await myQuotasRes.json()) as Array<{ targetType: string; maxCostUsd: number }>;
+    expect(myQuotas.some((q) => q.targetType === "user" && q.maxCostUsd === 25)).toBe(true);
+
+    const badPwdRes = await fetch(`${baseUrl}/api/me/password`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${portalTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        currentPassword: "WrongPassword!",
+        newPassword: "NewMemberPassword456!"
+      })
+    });
+    expect(badPwdRes.status).toBe(400);
+
+    const changePwdRes = await fetch(`${baseUrl}/api/me/password`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${portalTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        currentPassword: "MemberPassword123!",
+        newPassword: "NewMemberPassword456!",
+        revokeOtherSessions: false
+      })
+    });
+    expect(changePwdRes.status).toBe(200);
+
+    const adminOverviewAsMember = await fetch(`${baseUrl}/api/admin/overview`, {
+      headers: { Authorization: `Bearer ${portalTokens.accessToken}` }
+    });
+    expect(adminOverviewAsMember.status).toBe(403);
+  }, 15_000);
 });

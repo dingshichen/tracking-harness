@@ -1,19 +1,27 @@
 import { describe, expect, it } from "vitest";
 import {
   assertValidSessionTransition,
+  AuthMeResponseSchema,
+  AuthStatusResponseSchema,
   canTransitionSessionStatus,
+  ChangeMyPasswordInputSchema,
   getEnabledModels,
   HarnessEventEnvelopeSchema,
   HarnessSettingsSchema,
   isValidCronExpression,
   ModelCatalogEntrySchema,
   ModelConfigSchema,
+  MyQuotaStatusItemSchema,
   ReasoningEffortSchema,
   resolveEffectiveModelConfig,
   RoutineDefinitionSchema,
   RpcMethodSchemas,
   SessionGroupSchema,
   SessionSummarySchema,
+  SsoAuthorizeRequestSchema,
+  SsoAuthorizeResponseSchema,
+  SsoExchangeRequestSchema,
+  UpdateMyProfileInputSchema,
   validateCronExpression
 } from "../index.js";
 
@@ -309,5 +317,79 @@ describe("protocol state machine & schemas", () => {
     expect(RpcMethodSchemas["modelCatalog.list"].params.parse({ visionOnly: true })).toEqual({
       visionOnly: true
     });
+  });
+
+  it("validates SSO PKCE and self-service profile/password/quota schemas", () => {
+    const status = AuthStatusResponseSchema.parse({
+      initialized: true,
+      portalUrl: "http://127.0.0.1:15175"
+    });
+    expect(status.portalUrl).toBe("http://127.0.0.1:15175");
+
+    const challenge = "a".repeat(43);
+    const authReq = SsoAuthorizeRequestSchema.parse({
+      clientType: "desktop",
+      redirectUri: "http://127.0.0.1:54321/auth/callback",
+      codeChallenge: challenge,
+      state: "state-token-1234",
+      deviceLabel: "Desktop (windows)"
+    });
+    expect(authReq.codeChallengeMethod).toBe("S256");
+
+    const authResp = SsoAuthorizeResponseSchema.parse({
+      code: "sso_" + "f".repeat(32),
+      state: "state-token-1234",
+      redirectUri: "http://127.0.0.1:54321/auth/callback",
+      expiresInSec: 120
+    });
+    expect(authResp.expiresInSec).toBe(120);
+
+    const exchReq = SsoExchangeRequestSchema.parse({
+      code: "sso_" + "f".repeat(32),
+      codeVerifier: "v".repeat(64),
+      redirectUri: "http://127.0.0.1:54321/auth/callback",
+      clientType: "desktop"
+    });
+    expect(exchReq.clientType).toBe("desktop");
+
+    expect(
+      SsoAuthorizeRequestSchema.safeParse({
+        clientType: "web",
+        redirectUri: "not-a-url",
+        codeChallenge: "short",
+        state: "bad"
+      }).success
+    ).toBe(false);
+
+    const profile = UpdateMyProfileInputSchema.parse({ displayName: "  普通成员  " });
+    expect(profile.displayName).toBe("普通成员");
+    expect(UpdateMyProfileInputSchema.safeParse({ displayName: "   " }).success).toBe(false);
+
+    const pwd = ChangeMyPasswordInputSchema.parse({
+      currentPassword: "OldPassword1!",
+      newPassword: "NewStrongPassword2!"
+    });
+    expect(pwd.revokeOtherSessions).toBe(false);
+    expect(
+      ChangeMyPasswordInputSchema.safeParse({
+        currentPassword: "Old",
+        newPassword: "123"
+      }).success
+    ).toBe(false);
+
+    const quota = MyQuotaStatusItemSchema.parse({
+      quotaId: "q-1",
+      targetType: "user",
+      targetId: "usr-1",
+      period: "monthly",
+      usedCostUsd: 1.5,
+      maxCostUsd: 10,
+      usedTokens: 12000,
+      maxTotalTokens: null,
+      utilizationRatio: 0.15
+    });
+    expect(quota.utilizationRatio).toBe(0.15);
+
+    expect(AuthMeResponseSchema.shape.currentSessionId).toBeDefined();
   });
 });

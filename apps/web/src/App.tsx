@@ -3,6 +3,7 @@ import { createBrowserPlatformBridge, WorkbenchLayout } from "@tracking-harness/
 import { VncTakeoverViewport } from "./components/VncTakeoverViewport.js";
 
 declare const __STARTUP_CONTROL_CENTER_URL__: string | undefined;
+declare const __STARTUP_CONTROL_CENTER_PORTAL_URL__: string | undefined;
 
 function resolveStartupControlCenterUrl(): string {
   const fromWindow =
@@ -27,9 +28,24 @@ function resolveStartupControlCenterUrl(): string {
   );
 }
 
+function resolveStartupControlCenterPortalUrl(): string | undefined {
+  const fromWindow =
+    typeof window !== "undefined"
+      ? (window as unknown as { __CONTROL_CENTER_PORTAL_URL__?: string }).__CONTROL_CENTER_PORTAL_URL__?.trim()
+      : undefined;
+  const fromViteEnv = import.meta.env.VITE_CONTROL_CENTER_PORTAL_URL?.trim();
+  const fromStartupDefine =
+    typeof __STARTUP_CONTROL_CENTER_PORTAL_URL__ === "string"
+      ? __STARTUP_CONTROL_CENTER_PORTAL_URL__.trim()
+      : "";
+  const resolved = fromWindow || fromViteEnv || fromStartupDefine;
+  return resolved ? resolved.replace(/\/+$/, "") : undefined;
+}
+
 export const App: React.FC = () => {
   const bridge = useMemo(() => {
     const defaultControlCenter = resolveStartupControlCenterUrl();
+    const defaultControlCenterPortalUrl = resolveStartupControlCenterPortalUrl();
 
     return createBrowserPlatformBridge({
       platform: "web",
@@ -37,6 +53,7 @@ export const App: React.FC = () => {
       runtimeMode: "cloud",
       defaultServerUrl: import.meta.env.VITE_HARNESS_URL?.trim() || defaultControlCenter,
       defaultControlCenterUrl: defaultControlCenter,
+      defaultControlCenterPortalUrl,
       requireControlCenterAuth: true,
       renderTakeoverViewport: ({ vncUrl, onConnected, onDisconnected }) => (
         <VncTakeoverViewport
