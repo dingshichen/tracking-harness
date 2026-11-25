@@ -6,6 +6,7 @@ import type {
   AuthTokensResponse,
   EffectiveCatalogResponse,
   ManagedRuntimeContext,
+  SsoExchangeRequest,
   UsageDashboardStats,
   UsageLogRecord,
   WorkspaceSummary,
@@ -162,6 +163,21 @@ export class ControlCenterClient {
 
   async login(input: AuthLoginRequest): Promise<AuthTokensResponse> {
     const tokens = await this.request<AuthTokensResponse>("/api/auth/login", {
+      method: "POST",
+      auth: false,
+      body: JSON.stringify(input)
+    });
+    this.setTokens(tokens.accessToken, tokens.refreshToken);
+    await this.hooks.onTokensUpdated?.(tokens);
+    return tokens;
+  }
+
+  /**
+   * 使用浏览器 SSO 一次性授权码与 PKCE verifier 换取独立客户端/Web 会话令牌。
+   * @author ding.shichen
+   */
+  async exchangeSsoCode(input: SsoExchangeRequest): Promise<AuthTokensResponse> {
+    const tokens = await this.request<AuthTokensResponse>("/api/auth/sso/exchange", {
       method: "POST",
       auth: false,
       body: JSON.stringify(input)

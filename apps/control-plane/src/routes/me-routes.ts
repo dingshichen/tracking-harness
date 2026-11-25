@@ -1,7 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import {
+  ChangeMyPasswordInputSchema,
   CreateWorkspaceInputSchema,
-  type ManagedRuntimeContext
+  type ManagedRuntimeContext,
+  UpdateMyProfileInputSchema
 } from "@tracking-harness/protocol";
 import { requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
@@ -179,5 +181,28 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
       })
     ]);
     return { dashboard, logs: logs.items };
+  });
+
+  app.get("/api/me/quotas", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    return deps.quotaUsageService.getUserQuotaStatuses(ctx.activeOrg.id, ctx.user.id);
+  });
+
+  app.patch("/api/me/profile", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    const parsed = UpdateMyProfileInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid profile payload.", parsed.error.flatten());
+    }
+    return deps.authService.updateMyProfile(ctx, parsed.data);
+  });
+
+  app.post("/api/me/password", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    const parsed = ChangeMyPasswordInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid password change payload.", parsed.error.flatten());
+    }
+    return deps.authService.changeMyPassword(ctx, parsed.data);
   });
 }

@@ -23,10 +23,24 @@ export default defineConfig(({ mode }) => {
           ""
         ).trim();
 
+  const startupControlCenterPortalUrl =
+    mode === "test"
+      ? ""
+      : (
+          process.env.VITE_CONTROL_CENTER_PORTAL_URL ||
+          process.env.CONTROL_CENTER_PORTAL_URL ||
+          appEnv.VITE_CONTROL_CENTER_PORTAL_URL ||
+          appEnv.CONTROL_CENTER_PORTAL_URL ||
+          rootEnv.VITE_CONTROL_CENTER_PORTAL_URL ||
+          rootEnv.CONTROL_CENTER_PORTAL_URL ||
+          ""
+        ).trim();
+
   return {
     plugins: [react(), tailwindcss()],
     define: {
-      __STARTUP_CONTROL_CENTER_URL__: JSON.stringify(startupControlCenterUrl)
+      __STARTUP_CONTROL_CENTER_URL__: JSON.stringify(startupControlCenterUrl),
+      __STARTUP_CONTROL_CENTER_PORTAL_URL__: JSON.stringify(startupControlCenterPortalUrl)
     },
     clearScreen: false,
     server: {

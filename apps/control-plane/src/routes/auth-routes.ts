@@ -3,6 +3,8 @@ import {
   AuthBootstrapRequestSchema,
   AuthLoginRequestSchema,
   AuthRefreshRequestSchema,
+  SsoAuthorizeRequestSchema,
+  SsoExchangeRequestSchema,
   WsTicketRequestSchema
 } from "@tracking-harness/protocol";
 import { extractClientIp, requireAuth } from "../auth/auth-middleware.js";
@@ -16,8 +18,48 @@ export interface AuthRoutesDeps {
 }
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): void {
-  app.get("/api/auth/status", async () => {
-    return deps.authService.getStatus();
+  app.get("/api/auth/status", async (req) => {
+    const proto =
+      typeof req.headers["x-forwarded-proto"] === "string"
+        ? req.headers["x-forwarded-proto"]
+        : req.protocol;
+    return deps.authService.getStatus({
+      host: req.headers.host,
+      proto
+    });
+  });
+
+  app.post("/api/auth/sso/authorize", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    const parsed = SsoAuthorizeRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid SSO authorize payload.", parsed.error.flatten());
+    }
+    const proto =
+      typeof req.headers["x-forwarded-proto"] === "string"
+        ? req.headers["x-forwarded-proto"]
+        : req.protocol;
+    return deps.authService.createSsoAuthCode(ctx, parsed.data, {
+      host: req.headers.host,
+      proto
+    });
+  });
+
+  app.post("/api/auth/sso/exchange", async (req) => {
+    const parsed = SsoExchangeRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid SSO exchange payload.", parsed.error.flatten());
+    }
+    const tokens = await deps.authService.exchangeSsoAuthCode(parsed.data, {
+      sourceIp: extractClientIp(req),
+      userAgent: req.headers["user-agent"]
+    });
+    await deps.workspaceService.ensureDefaultWorkspace(
+      tokens.activeOrg.id,
+      { id: tokens.user.id, email: tokens.user.email },
+      extractClientIp(req)
+    );
+    return tokens;
   });
 
   app.post("/api/auth/bootstrap", async (req, reply) => {

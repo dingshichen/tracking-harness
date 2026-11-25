@@ -174,7 +174,8 @@ export type OrgMembershipItem = z.infer<typeof OrgMembershipItemSchema>;
 export const AuthStatusResponseSchema = z.object({
   initialized: z.boolean(),
   oidcEnabled: z.boolean().default(false),
-  registrationAllowed: z.boolean().default(false)
+  registrationAllowed: z.boolean().default(false),
+  portalUrl: z.string().optional()
 });
 /**
  * 中控认证初始化状态响应类型。
@@ -255,7 +256,8 @@ export const AuthMeResponseSchema = z.object({
   user: AuthUserSchema,
   activeOrg: OrganizationSummarySchema,
   orgRole: OrgRoleSchema,
-  organizations: z.array(OrgMembershipItemSchema)
+  organizations: z.array(OrgMembershipItemSchema),
+  currentSessionId: z.string().optional()
 });
 /**
  * 当前登录用户上下文信息响应类型。
@@ -876,3 +878,115 @@ export const ManagedRuntimeContextSchema = z.object({
  * @author ding.shichen
  */
 export type ManagedRuntimeContext = z.infer<typeof ManagedRuntimeContextSchema>;
+
+/**
+ * 统一浏览器单点登录客户端类型枚举 Schema。
+ * @author ding.shichen
+ */
+export const SsoClientTypeSchema = z.enum(["desktop", "web"]);
+/**
+ * 统一浏览器单点登录客户端类型。
+ * @author ding.shichen
+ */
+export type SsoClientType = z.infer<typeof SsoClientTypeSchema>;
+
+/**
+ * 浏览器中控门户签发一次性 SSO 授权码请求数据结构 Schema。
+ * @author ding.shichen
+ */
+export const SsoAuthorizeRequestSchema = z.object({
+  clientType: SsoClientTypeSchema,
+  redirectUri: z.string().url(),
+  codeChallenge: z.string().min(43).max(128),
+  codeChallengeMethod: z.literal("S256").default("S256"),
+  state: z.string().min(8).max(256),
+  deviceLabel: z.string().max(120).optional(),
+  orgId: z.string().optional()
+});
+/**
+ * 浏览器中控门户签发一次性 SSO 授权码请求类型。
+ * @author ding.shichen
+ */
+export type SsoAuthorizeRequest = z.infer<typeof SsoAuthorizeRequestSchema>;
+
+/**
+ * 浏览器中控门户签发一次性 SSO 授权码响应数据结构 Schema。
+ * @author ding.shichen
+ */
+export const SsoAuthorizeResponseSchema = z.object({
+  code: z.string(),
+  state: z.string(),
+  redirectUri: z.string().url(),
+  expiresInSec: z.number().int().positive()
+});
+/**
+ * 浏览器中控门户签发一次性 SSO 授权码响应类型。
+ * @author ding.shichen
+ */
+export type SsoAuthorizeResponse = z.infer<typeof SsoAuthorizeResponseSchema>;
+
+/**
+ * 客户端/Web 使用一次性授权码 + PKCE Verifier 换取会话令牌请求数据结构 Schema。
+ * @author ding.shichen
+ */
+export const SsoExchangeRequestSchema = z.object({
+  code: z.string().min(16),
+  codeVerifier: z.string().min(43).max(128),
+  redirectUri: z.string().url(),
+  clientType: SsoClientTypeSchema,
+  deviceLabel: z.string().max(120).optional()
+});
+/**
+ * 客户端/Web 使用一次性授权码换取会话令牌请求类型。
+ * @author ding.shichen
+ */
+export type SsoExchangeRequest = z.infer<typeof SsoExchangeRequestSchema>;
+
+/**
+ * 普通用户更新个人资料请求数据结构 Schema。
+ * @author ding.shichen
+ */
+export const UpdateMyProfileInputSchema = z.object({
+  displayName: z.string().trim().min(1).max(80)
+});
+/**
+ * 普通用户更新个人资料请求类型。
+ * @author ding.shichen
+ */
+export type UpdateMyProfileInput = z.infer<typeof UpdateMyProfileInputSchema>;
+
+/**
+ * 普通用户修改个人登录密码请求数据结构 Schema。
+ * @author ding.shichen
+ */
+export const ChangeMyPasswordInputSchema = z.object({
+  currentPassword: z.string().min(1),
+  newPassword: z.string().min(8).max(128),
+  revokeOtherSessions: z.boolean().default(false)
+});
+/**
+ * 普通用户修改个人登录密码请求类型。
+ * @author ding.shichen
+ */
+export type ChangeMyPasswordInput = z.infer<typeof ChangeMyPasswordInputSchema>;
+
+/**
+ * 当前登录用户适用的配额与用量进度条目数据结构 Schema。
+ * @author ding.shichen
+ */
+export const MyQuotaStatusItemSchema = z.object({
+  quotaId: z.string(),
+  targetType: z.enum(["org", "user"]),
+  targetId: z.string(),
+  period: QuotaPeriodSchema,
+  usedCostUsd: z.number().nonnegative(),
+  maxCostUsd: z.number().nullable().optional(),
+  usedTokens: z.number().int().nonnegative(),
+  maxTotalTokens: z.number().int().nullable().optional(),
+  utilizationRatio: z.number().nonnegative()
+});
+/**
+ * 当前登录用户适用的配额与用量进度条目类型。
+ * @author ding.shichen
+ */
+export type MyQuotaStatusItem = z.infer<typeof MyQuotaStatusItemSchema>;

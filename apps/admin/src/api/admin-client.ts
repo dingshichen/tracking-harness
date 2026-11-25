@@ -8,13 +8,16 @@ import type {
   AuthStatusResponse,
   AuthTokensResponse,
   BillingSource,
+  ChangeMyPasswordInput,
   ControlModelSummary,
   ControlModelUpsertInput,
   ControlProviderSummary,
   ControlProviderUpsertInput,
   CreateOrgUserInput,
   DiscoveredModel,
+  EffectiveCatalogResponse,
   LlmProviderId,
+  MyQuotaStatusItem,
   OrganizationSummary,
   OrgMemberSummary,
   PermissionMode,
@@ -22,9 +25,13 @@ import type {
   QuotaRule,
   QuotaRuleUpsertInput,
   SessionDetail,
+  SsoAuthorizeRequest,
+  SsoAuthorizeResponse,
+  UpdateMyProfileInput,
   UpdateOrgMemberInput,
   UsageDashboardStats,
   UsageLogRecord,
+  AuthUser,
   WorkspaceRuntimeDetail,
   WorkspaceSummary
 } from "@tracking-harness/protocol";
@@ -200,13 +207,21 @@ export class AdminControlCenterClient {
     const text = await res.text();
     const json = text ? (JSON.parse(text) as Record<string, unknown>) : undefined;
     if (!res.ok) {
-      const errObj = json?.error as { message?: string; code?: string } | undefined;
+      const rawError = json?.error;
+      const errObj =
+        typeof rawError === "object" && rawError !== null
+          ? (rawError as { message?: string; code?: string })
+          : undefined;
       const msg =
-        errObj?.message ||
+        (typeof rawError === "string" ? rawError : errObj?.message) ||
         (typeof json?.message === "string" ? json.message : undefined) ||
         res.statusText ||
         `HTTP ${res.status}`;
-      throw new AdminApiError(msg, res.status, errObj?.code);
+      const code =
+        typeof json?.code === "string"
+          ? json.code
+          : errObj?.code;
+      throw new AdminApiError(msg, res.status, code);
     }
     return json as T;
   }
@@ -265,6 +280,93 @@ export class AdminControlCenterClient {
 
   getMe(): Promise<AuthMeResponse> {
     return this.rawRequest<AuthMeResponse>("/api/auth/me", { method: "GET" });
+  }
+
+  authorizeSso(input: SsoAuthorizeRequest): Promise<SsoAuthorizeResponse> {
+    return this.rawRequest<SsoAuthorizeResponse>("/api/auth/sso/authorize", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  // --- 个人中心（全员可用） ---
+  listMySessions(): Promise<AuthSessionSummary[]> {
+    return this.rawRequest<AuthSessionSummary[]>("/api/auth/sessions", { method: "GET" });
+  }
+
+  revokeMySession(sessionId: string): Promise<{ revoked: boolean }> {
+    return this.rawRequest<{ revoked: boolean }>(
+      `/api/auth/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" }
+    );
+  }
+
+  updateMyProfile(input: UpdateMyProfileInput): Promise<AuthUser> {
+    return this.rawRequest<AuthUser>("/api/me/profile", {
+      method: "PATCH",
+      body: JSON.stringify(input)
+    });
+  }
+
+  changeMyPassword(input: ChangeMyPasswordInput): Promise<{ ok: boolean; revokedSessions?: number }> {
+    return this.rawRequest<{ ok: boolean; revokedSessions?: number }>("/api/me/password", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  getMyUsage(
+    range: "today" | "7d" | "30d" = "30d"
+  ): Promise<{ dashboard: UsageDashboardStats; logs: UsageLogRecord[] }> {
+    return this.rawRequest<{ dashboard: UsageDashboardStats; logs: UsageLogRecord[] }>(
+      `/api/me/usage?range=${range}`,
+      { method: "GET" }
+    );
+  }
+
+  getMyQuotas(): Promise<MyQuotaStatusItem[]> {
+    return this.rawRequest<MyQuotaStatusItem[]>("/api/me/quotas", { method: "GET" });
+  }
+
+  listMyWorkspaces(): Promise<WorkspaceSummary[]> {
+    return this.rawRequest<WorkspaceSummary[]>("/api/me/workspaces", { method: "GET" });
+  }
+
+  createMyWorkspace(name: string): Promise<WorkspaceSummary> {
+    return this.rawRequest<WorkspaceSummary>("/api/me/workspaces", {
+      method: "POST",
+      body: JSON.stringify({ name })
+    });
+  }
+
+  renameMyWorkspace(workspaceId: string, name: string): Promise<WorkspaceSummary> {
+    return this.rawRequest<WorkspaceSummary>(`/api/me/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name })
+    });
+  }
+
+  wakeMyWorkspace(workspaceId: string): Promise<{ sandboxId: string; workspaceId: string; status: string }> {
+    return this.rawRequest(`/api/me/workspaces/${encodeURIComponent(workspaceId)}/wake`, {
+      method: "POST"
+    });
+  }
+
+  stopMyWorkspace(workspaceId: string): Promise<{ stopped: boolean }> {
+    return this.rawRequest(`/api/me/workspaces/${encodeURIComponent(workspaceId)}/stop`, {
+      method: "POST"
+    });
+  }
+
+  deleteMyWorkspace(workspaceId: string): Promise<{ deleted: boolean }> {
+    return this.rawRequest<{ deleted: boolean }>(
+      `/api/me/workspaces/${encodeURIComponent(workspaceId)}`,
+      { method: "DELETE" }
+    );
+  }
+
+  getMyCatalog(): Promise<EffectiveCatalogResponse> {
+    return this.rawRequest<EffectiveCatalogResponse>("/api/me/catalog", { method: "GET" });
   }
 
   // --- 概览与组织策略 ---

@@ -353,6 +353,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
   delete (window as unknown as { __CONTROL_CENTER_URL__?: string }).__CONTROL_CENTER_URL__;
+  window.history.replaceState({}, "", "/");
   savePersistedAdminSession(null);
 });
 
@@ -371,7 +372,7 @@ describe("apps/admin Control Center Console", () => {
     render(<App initialClient={mockClient} />);
     await waitFor(() => {
       expect(screen.getByTestId("admin-login-view")).toBeTruthy();
-      expect(screen.getByText("Tracking Harness 中控管理台")).toBeTruthy();
+      expect(screen.getByText("Tracking Harness 中控中心")).toBeTruthy();
     });
 
     expect(screen.queryByLabelText("Control Center URL")).toBeNull();
@@ -423,28 +424,246 @@ describe("apps/admin Control Center Console", () => {
     });
   });
 
-  it("denies member role and prompts bootstrap when uninitialized", async () => {
+  it("allows member role to access personal portal (usage, profile, workspaces) without calling admin APIs", async () => {
+    const getOverviewSpy = vi.fn(async () => ({}) as AdminOverviewStats);
+    const updateProfileSpy = vi.fn(async ({ displayName }: { displayName: string }) => ({
+      ...makeTokens("member").user,
+      displayName
+    }));
+    const revokeMySessionSpy = vi.fn(async () => ({ revoked: true }));
+    const listMySessionsSpy = vi.fn(async () => [
+      {
+        id: "sess-portal",
+        userId: "u-member",
+        activeOrgId: "org-1",
+        deviceLabel: "Control Center Portal",
+        ipAddress: "127.0.0.1",
+        createdAt: now,
+        lastSeenAt: now,
+        expiresAt: now
+      },
+      {
+        id: "sess-desktop",
+        userId: "u-member",
+        activeOrgId: "org-1",
+        deviceLabel: "Desktop (windows)",
+        ipAddress: "127.0.0.1",
+        createdAt: now,
+        lastSeenAt: now,
+        expiresAt: now
+      }
+    ]);
+
     const mockClient = makeMockAdminClient({
       getAuthStatus: vi.fn(async () => ({
-        initialized: false,
+        initialized: true,
         oidcEnabled: false,
         registrationAllowed: false
       })),
-      bootstrapAdmin: vi.fn(async () => makeTokens("member"))
+      login: vi.fn(async () => makeTokens("member")),
+      getMe: vi.fn(async () => ({
+        user: makeTokens("member").user,
+        activeOrg: makeOrg(),
+        orgRole: "member" as const,
+        organizations: makeTokens("member").organizations,
+        currentSessionId: "sess-portal"
+      })),
+      getOverview: getOverviewSpy,
+      getMyUsage: vi.fn(async () => ({
+        dashboard: {
+          range: "30d" as const,
+          from: now,
+          to: now,
+          totals: {
+            requests: 12,
+            inputTokens: 8000,
+            outputTokens: 2000,
+            totalTokens: 10000,
+            costUsd: 0.25,
+            orgCostUsd: 0.25,
+            personalByokCostUsd: 0,
+            orgTokens: 10000,
+            personalByokTokens: 0
+          },
+          byUser: [],
+          byModel: [{ key: "m-1", label: "gpt-4o", requests: 12, totalTokens: 10000, costUsd: 0.25 }],
+          byWorkspace: [{ key: "ws-1", label: "Default Workspace", requests: 12, totalTokens: 10000, costUsd: 0.25 }],
+          byDay: []
+        },
+        logs: []
+      })),
+      getMyQuotas: vi.fn(async () => [
+        {
+          quotaId: "q-user-1",
+          targetType: "user" as const,
+          targetId: "u-member",
+          period: "monthly" as const,
+          usedCostUsd: 5,
+          maxCostUsd: 25,
+          usedTokens: 10000,
+          maxTotalTokens: 100000,
+          utilizationRatio: 0.2
+        }
+      ]),
+      listMySessions: listMySessionsSpy,
+      revokeMySession: revokeMySessionSpy,
+      updateMyProfile: updateProfileSpy,
+      listMyWorkspaces: vi.fn(async () => [
+        {
+          id: "ws-1",
+          orgId: "org-1",
+          ownerUserId: "u-member",
+          name: "My Cloud Space",
+          status: "active" as const,
+          sandboxStatus: "running" as const,
+          lastActiveAt: now,
+          createdAt: now,
+          updatedAt: now
+        }
+      ]),
+      getMyCatalog: vi.fn(async () => ({
+        models: [
+          {
+            id: "m-1",
+            providerId: "prov-org-1",
+            providerName: "Enterprise OpenAI",
+            providerType: "openai" as const,
+            scope: "org" as const,
+            modelKey: "gpt-4o",
+            label: "GPT-4o Enterprise",
+            enabled: true,
+            reasoningEffort: "high" as const,
+            contextWindowTokens: 128000,
+            maxOutputTokens: 16384,
+            temperature: 0.2,
+            fallbackModelIds: []
+          }
+        ],
+        policy: {
+          defaultPermissionMode: "auto" as const,
+          allowedPermissionModes: ["ask", "auto", "plan"] as ("ask" | "auto" | "plan")[],
+          systemInstructionsPrefix: "Follow policy."
+        }
+      }))
     });
 
     render(<App initialClient={mockClient} />);
     await waitFor(() => {
-      expect(screen.getByText("初始化中控台")).toBeTruthy();
+      expect(screen.getByText("Tracking Harness 中控中心")).toBeTruthy();
     });
 
-    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "carl@acme.dev" } });
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "member@acme.dev" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Str0ngPass!" } });
-    fireEvent.click(screen.getByRole("button", { name: "初始化并登录" }));
+    fireEvent.click(screen.getByRole("button", { name: "登录中控中心" }));
 
     await waitFor(() => {
-      expect(screen.getByTestId("admin-forbidden-view")).toBeTruthy();
-      expect(screen.getByText("无权访问中控管理控制台")).toBeTruthy();
+      expect(screen.getByTestId("portal-my-usage-view")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("admin-forbidden-view")).toBeNull();
+    expect(screen.getByText("member (普通成员)")).toBeTruthy();
+    expect(getOverviewSpy).not.toHaveBeenCalled();
+
+    const nav = screen.getByLabelText("Control Center Sections");
+    expect(within(nav).queryByText("组织管理")).toBeNull();
+    expect(within(nav).queryByText("总览 Overview")).toBeNull();
+    expect(within(nav).getByText("我的用量")).toBeTruthy();
+    expect(within(nav).getByText("个人资料与安全")).toBeTruthy();
+    expect(within(nav).getByText("我的工作区与模型")).toBeTruthy();
+
+    // 切换至个人资料与安全，修改显示名并下线桌面设备
+    fireEvent.click(within(nav).getByText("个人资料与安全"));
+    await waitFor(() => {
+      expect(screen.getByTestId("portal-my-profile-view")).toBeTruthy();
+    });
+    fireEvent.change(screen.getByLabelText("个人显示名称"), { target: { value: "Carl Updated" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存资料" }));
+    await waitFor(() => {
+      expect(updateProfileSpy).toHaveBeenCalledWith({ displayName: "Carl Updated" });
+    });
+
+    const desktopSessionRow = await screen.findByTestId("my-session-row-sess-desktop");
+    fireEvent.click(within(desktopSessionRow).getByRole("button", { name: "下线" }));
+    await waitFor(() => {
+      expect(revokeMySessionSpy).toHaveBeenCalledWith("sess-desktop");
+    });
+
+    // 切换至我的工作区与模型
+    fireEvent.click(within(nav).getByText("我的工作区与模型"));
+    await waitFor(() => {
+      expect(screen.getByTestId("portal-my-resources-view")).toBeTruthy();
+      expect(screen.getByText("My Cloud Space")).toBeTruthy();
+      expect(screen.getByText("GPT-4o Enterprise")).toBeTruthy();
+    });
+  });
+
+  it("handles /sso/authorize confirm page when already logged in and auto-authorizes on interactive login", async () => {
+    const challenge = "c".repeat(43);
+    window.history.replaceState(
+      {},
+      "",
+      `/sso/authorize?client=desktop&redirect_uri=${encodeURIComponent("http://127.0.0.1:54321/auth/callback")}&code_challenge=${challenge}&code_challenge_method=S256&state=state-sso-1234`
+    );
+
+    // 1. 已登录态进入 /sso/authorize：展示一键确认页，点击确认后回跳 redirect_uri?code=...&state=...
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-member-sso"
+    });
+    const authorizeSsoSpy = vi.fn(async () => ({
+      code: "sso_" + "9".repeat(32),
+      state: "state-sso-1234",
+      redirectUri: "http://127.0.0.1:54321/auth/callback",
+      expiresInSec: 120
+    }));
+    const redirectSpy = vi.fn();
+
+    const mockClient1 = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("member")),
+      authorizeSso: authorizeSsoSpy
+    });
+
+    render(<App initialClient={mockClient1} onSsoRedirect={redirectSpy} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("sso-authorize-confirm")).toBeTruthy();
+      expect(screen.getByText("以 Carl Member 继续并授权")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("sso-confirm-authorize-btn"));
+    await waitFor(() => {
+      expect(authorizeSsoSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          clientType: "desktop",
+          redirectUri: "http://127.0.0.1:54321/auth/callback",
+          state: "state-sso-1234"
+        })
+      );
+      expect(redirectSpy).toHaveBeenCalledWith(
+        `http://127.0.0.1:54321/auth/callback?code=${"sso_" + "9".repeat(32)}&state=state-sso-1234`
+      );
+    });
+
+    cleanup();
+    savePersistedAdminSession(null);
+
+    // 2. 未登录态进入 /sso/authorize：显示授权来源提示横幅，登录成功后自动签发授权码并回跳
+    const autoRedirectSpy = vi.fn();
+    const mockClient2 = makeMockAdminClient({
+      login: vi.fn(async () => makeTokens("member")),
+      authorizeSso: authorizeSsoSpy
+    });
+
+    render(<App initialClient={mockClient2} onSsoRedirect={autoRedirectSpy} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-login-sso-banner")).toBeTruthy();
+    });
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "member@acme.dev" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Str0ngPass!" } });
+    fireEvent.click(screen.getByRole("button", { name: "登录并授权返回" }));
+
+    await waitFor(() => {
+      expect(autoRedirectSpy).toHaveBeenCalledWith(
+        `http://127.0.0.1:54321/auth/callback?code=${"sso_" + "9".repeat(32)}&state=state-sso-1234`
+      );
     });
   });
 

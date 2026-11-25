@@ -33,6 +33,7 @@ import {
   type SessionStatus,
   type SessionSummary,
   type SkillSummary,
+  type SsoExchangeRequest,
   type TodoItem,
   type UsageDashboardStats,
   type ViewDensity,
@@ -43,6 +44,16 @@ import {
 import { resolveBridgeRuntimeMode, type IPlatformBridge } from "../bridge/platform-bridge.js";
 import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
+import {
+  buildSsoAuthorizeUrl,
+  computeCodeChallengeS256,
+  consumePendingBrowserSso,
+  generateCodeVerifier,
+  generateRandomBase64Url,
+  isSsoCallbackLocation,
+  resolveControlCenterPortalUrl,
+  savePendingBrowserSso
+} from "../utils/sso-pkce.js";
 
 export interface UiToolCallRecord {
   toolCallId: string;
@@ -154,6 +165,8 @@ export function resolveRightPaneVisibility(
 
 export type SettingsSection = "providers" | "mcp" | "gateway";
 
+export type SsoFlowState = "idle" | "waiting_browser" | "exchanging" | "popup_callback_done";
+
 /**
  * UI 本地待提交批注：在协议 InlineDiffComment 基础上附加客户端稳定 id，
  * 删除按 id 精确定位，避免渲染索引与全局数组索引耦合导致误删他文件批注。
@@ -180,6 +193,9 @@ export interface HarnessUiState {
   authStatus: "checking" | "unauthenticated" | "authenticated";
   authError: string | null;
   controlCenterUrl: string;
+  controlCenterPortalUrl: string;
+  ssoFlowState: SsoFlowState;
+  ssoAuthorizeUrl: string | null;
   currentUser: AuthUser | null;
   activeOrg: OrganizationSummary | null;
   orgRole: OrgRole | null;
@@ -251,6 +267,10 @@ export interface HarnessUiState {
   bootstrapControlCenter: (bridge: IPlatformBridge) => Promise<void>;
   setControlCenterUrl: (url: string) => void;
   checkControlCenterStatus: (url?: string) => Promise<AuthStatusResponse>;
+  startBrowserSsoLogin: () => Promise<void>;
+  cancelBrowserSsoLogin: () => Promise<void>;
+  completeSsoExchange: (input: SsoExchangeRequest) => Promise<void>;
+  openControlCenterPortal: (tab?: string) => Promise<void>;
   loginToControlCenter: (input: AuthLoginRequest) => Promise<void>;
   bootstrapControlCenterAdmin: (input: AuthBootstrapRequest) => Promise<void>;
   logoutFromControlCenter: () => Promise<void>;
@@ -371,6 +391,8 @@ let inFlightInit: { serverUrl: string; seq: number; promise: Promise<void> } | n
 let initSeq = 0;
 let inFlightBootstrap: { bridge: IPlatformBridge; seq: number; promise: Promise<void> } | null = null;
 let bootstrapSeq = 0;
+let activeSsoFlowSeq = 0;
+let activeBrowserPopupCleanup: (() => void) | null = null;
 let selectSessionSeq = 0;
 let sessionActionSeq = 0;
 let serverEpoch = 0;
@@ -923,6 +945,8 @@ async function resolveTakeoverVncUrlIfNeeded(
 const UNAUTHENTICATED_AUTH_RESET = {
   authStatus: "unauthenticated" as const,
   authError: null as string | null,
+  ssoFlowState: "idle" as SsoFlowState,
+  ssoAuthorizeUrl: null as string | null,
   currentUser: null,
   activeOrg: null,
   orgRole: null,
@@ -981,7 +1005,9 @@ async function hydrateControlCenterSession(
 
   set({
     authStatus: "authenticated",
-    authError: null
+    authError: null,
+    ssoFlowState: "idle",
+    ssoAuthorizeUrl: null
   });
 }
 
@@ -1024,6 +1050,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   authStatus: "checking",
   authError: null,
   controlCenterUrl: "http://127.0.0.1:14400",
+  controlCenterPortalUrl: "http://127.0.0.1:15175",
+  ssoFlowState: "idle",
+  ssoAuthorizeUrl: null,
   currentUser: null,
   activeOrg: null,
   orgRole: null,
@@ -1098,6 +1127,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     )
       .trim()
       .replace(/\/+$/, "");
+    const defaultPortalUrl = resolveControlCenterPortalUrl({
+      bridgePortalUrl: bridge.defaultControlCenterPortalUrl,
+      controlCenterUrl: defaultCcUrl
+    });
     const resolvedExecutionMode = resolveBridgeRuntimeMode(bridge);
 
     if (inFlightBootstrap && inFlightBootstrap.bridge === bridge) {
@@ -1136,6 +1169,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         inFlightBootstrap = null;
         inFlightInit = null;
         bootstrapSeq += 1;
+        activeSsoFlowSeq += 1;
+        activeBrowserPopupCleanup?.();
+        activeBrowserPopupCleanup = null;
         initSeq += 1;
         selectSessionSeq += 1;
         sessionActionSeq += 1;
@@ -1147,6 +1183,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         set({
           authStatus: "unauthenticated",
           authError: "Your session has expired or been revoked. Please sign in again.",
+          ssoFlowState: "idle",
+          ssoAuthorizeUrl: null,
           connected: false,
           currentUser: null,
           activeOrg: null,
@@ -1165,16 +1203,94 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       set({
         platformBridge: bridge,
         controlCenterUrl: defaultCcUrl,
+        controlCenterPortalUrl: defaultPortalUrl,
         executionMode: resolvedExecutionMode,
         authStatus: "checking",
         authError: null
       });
 
       try {
+        // 优先处理浏览器 SSO 回调（弹窗 postMessage 或同页跳转回调）
+        if (typeof window !== "undefined" && isSsoCallbackLocation(window.location)) {
+          const sp = new URLSearchParams(window.location.search);
+          const cbState = sp.get("state") ?? "";
+          const cbCode = sp.get("code") ?? undefined;
+          const cbError = sp.get("error") ?? undefined;
+          const cbErrorDesc = sp.get("error_description") ?? undefined;
+
+          if (window.opener && window.opener !== window) {
+            try {
+              window.opener.postMessage(
+                {
+                  type: "th-sso-callback",
+                  code: cbCode,
+                  state: cbState,
+                  error: cbError,
+                  errorDescription: cbErrorDesc
+                },
+                window.location.origin
+              );
+            } catch {
+              // 忽略受限窗口通信异常
+            }
+            set({
+              authStatus: "unauthenticated",
+              ssoFlowState: "popup_callback_done",
+              authError: null
+            });
+            try {
+              window.close();
+            } catch {
+              // 忽略浏览器拒绝脚本关窗
+            }
+            return;
+          }
+
+          const pending = cbState ? consumePendingBrowserSso(cbState) : null;
+          window.history.replaceState({}, "", "/");
+
+          if (cbError) {
+            set({
+              ...UNAUTHENTICATED_AUTH_RESET,
+              authError: cbErrorDesc || cbError
+            });
+            return;
+          }
+          if (!pending || !cbCode) {
+            set({
+              ...UNAUTHENTICATED_AUTH_RESET,
+              authError: "SSO login session expired or mismatched. Please sign in again."
+            });
+            return;
+          }
+
+          ccClient.setBaseUrl(pending.controlCenterUrl);
+          set({
+            controlCenterUrl: pending.controlCenterUrl,
+            ssoFlowState: "exchanging",
+            authError: null
+          });
+          try {
+            await get().completeSsoExchange({
+              code: cbCode,
+              codeVerifier: pending.codeVerifier,
+              redirectUri: pending.redirectUri,
+              clientType: pending.clientType,
+              deviceLabel: pending.deviceLabel
+            });
+          } catch (err) {
+            set({
+              ...UNAUTHENTICATED_AUTH_RESET,
+              authError: err instanceof Error ? err.message : String(err)
+            });
+          }
+          return;
+        }
+
         const saved = await bridge.loadAuthSession?.().catch(() => null);
         if (currentBootstrapSeq !== bootstrapSeq) return;
         if (!saved?.refreshToken) {
-          set({ authStatus: "unauthenticated" });
+          set({ authStatus: "unauthenticated", ssoFlowState: "idle" });
           return;
         }
 
@@ -1183,7 +1299,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           await bridge.saveAuthSession?.(null);
           ccClient.clearTokens();
           if (currentBootstrapSeq === bootstrapSeq) {
-            set({ authStatus: "unauthenticated", authError: null });
+            set({ ...UNAUTHENTICATED_AUTH_RESET });
           }
           return;
         }
@@ -1230,7 +1346,278 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (url) {
       client.setBaseUrl(url);
     }
-    return client.getAuthStatus();
+    const status = await client.getAuthStatus();
+    const resolvedPortal = resolveControlCenterPortalUrl({
+      bridgePortalUrl: get().platformBridge?.defaultControlCenterPortalUrl,
+      statusPortalUrl: status.portalUrl,
+      controlCenterUrl: url ? url.trim().replace(/\/+$/, "") : get().controlCenterUrl
+    });
+    set({ controlCenterPortalUrl: resolvedPortal });
+    return status;
+  },
+
+  completeSsoExchange: async (input: SsoExchangeRequest) => {
+    await executeControlCenterSignIn(get, set, () => get().controlCenterClient.exchangeSsoCode(input));
+  },
+
+  startBrowserSsoLogin: async () => {
+    const bridge = get().platformBridge;
+    const ccUrl = get().controlCenterUrl;
+    const flowSeq = ++activeSsoFlowSeq;
+    activeBrowserPopupCleanup?.();
+    activeBrowserPopupCleanup = null;
+
+    set({ authError: null, ssoFlowState: "idle", ssoAuthorizeUrl: null });
+
+    const status = await get().checkControlCenterStatus(ccUrl);
+    if (flowSeq !== activeSsoFlowSeq) return;
+
+    const portalUrl = resolveControlCenterPortalUrl({
+      bridgePortalUrl: bridge?.defaultControlCenterPortalUrl,
+      statusPortalUrl: status.portalUrl,
+      controlCenterUrl: ccUrl
+    });
+    set({ controlCenterPortalUrl: portalUrl });
+
+    const codeVerifier = generateCodeVerifier();
+    const codeChallenge = await computeCodeChallengeS256(codeVerifier);
+    const state = generateRandomBase64Url(24);
+    const deviceLabel = bridge?.isDesktop ? `Desktop (${bridge.platform})` : "Web Workbench";
+
+    // 分支 A：Desktop 原生壳（Tauri / Electron）使用本机回环服务 + 系统浏览器
+    if (bridge?.startSsoLoopback && bridge?.awaitSsoLoopback && bridge?.openExternalUrl) {
+      const { redirectUri } = await bridge.startSsoLoopback();
+      if (flowSeq !== activeSsoFlowSeq) {
+        await bridge.cancelSsoLoopback?.().catch(() => {});
+        return;
+      }
+      const authorizeUrl = buildSsoAuthorizeUrl({
+        portalUrl,
+        clientType: "desktop",
+        redirectUri,
+        codeChallenge,
+        state,
+        deviceLabel
+      });
+
+      set({
+        ssoFlowState: "waiting_browser",
+        ssoAuthorizeUrl: authorizeUrl,
+        authError: null
+      });
+
+      try {
+        await bridge.openExternalUrl(authorizeUrl);
+        const cb = await bridge.awaitSsoLoopback(state, 300_000);
+        if (flowSeq !== activeSsoFlowSeq) return;
+
+        if (cb.error) {
+          set({
+            ssoFlowState: "idle",
+            ssoAuthorizeUrl: null,
+            authError: cb.errorDescription || cb.error
+          });
+          return;
+        }
+        if (!cb.code || cb.state !== state) {
+          set({
+            ssoFlowState: "idle",
+            ssoAuthorizeUrl: null,
+            authError: "SSO callback returned invalid code or mismatched state."
+          });
+          return;
+        }
+
+        set({ ssoFlowState: "exchanging" });
+        await get().completeSsoExchange({
+          code: cb.code,
+          codeVerifier,
+          redirectUri,
+          clientType: "desktop",
+          deviceLabel
+        });
+      } catch (err) {
+        if (flowSeq !== activeSsoFlowSeq) return;
+        await bridge.cancelSsoLoopback?.().catch(() => {});
+        set({
+          ssoFlowState: "idle",
+          ssoAuthorizeUrl: null,
+          authError: err instanceof Error ? err.message : String(err)
+        });
+      }
+      return;
+    }
+
+    // 分支 B：Web 端与 Desktop 浏览器开发回退态使用弹窗 postMessage（弹窗受阻时自动降级同页跳转）
+    if (typeof window === "undefined") {
+      throw new Error("Browser window is required for SSO sign-in.");
+    }
+    const clientType = bridge?.isDesktop ? "desktop" : "web";
+    const redirectUri = `${window.location.origin}/auth/callback`;
+    savePendingBrowserSso({
+      state,
+      codeVerifier,
+      redirectUri,
+      clientType,
+      controlCenterUrl: ccUrl,
+      deviceLabel,
+      createdAt: Date.now()
+    });
+
+    const authorizeUrl = buildSsoAuthorizeUrl({
+      portalUrl,
+      clientType,
+      redirectUri,
+      codeChallenge,
+      state,
+      deviceLabel
+    });
+
+    const width = 520;
+    const height = 740;
+    const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
+    const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+    const popup = window.open(
+      authorizeUrl,
+      "tracking-harness-sso",
+      `popup=yes,width=${width},height=${height},left=${left},top=${top}`
+    );
+
+    if (!popup) {
+      set({
+        ssoFlowState: "waiting_browser",
+        ssoAuthorizeUrl: authorizeUrl,
+        authError: null
+      });
+      window.location.assign(authorizeUrl);
+      return;
+    }
+
+    set({
+      ssoFlowState: "waiting_browser",
+      ssoAuthorizeUrl: authorizeUrl,
+      authError: null
+    });
+
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    const cleanup = () => {
+      window.removeEventListener("message", onMessage);
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (activeBrowserPopupCleanup === cleanup) {
+        activeBrowserPopupCleanup = null;
+      }
+    };
+
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.origin !== window.location.origin) return;
+      const data = ev.data as {
+        type?: unknown;
+        code?: unknown;
+        state?: unknown;
+        error?: unknown;
+        errorDescription?: unknown;
+      } | null;
+      if (!data || data.type !== "th-sso-callback" || data.state !== state) return;
+
+      cleanup();
+      try {
+        popup.close();
+      } catch {
+        // 忽略受限关窗异常
+      }
+      if (flowSeq !== activeSsoFlowSeq) return;
+
+      const pending = consumePendingBrowserSso(state);
+      if (typeof data.error === "string" && data.error) {
+        set({
+          ssoFlowState: "idle",
+          ssoAuthorizeUrl: null,
+          authError:
+            typeof data.errorDescription === "string" && data.errorDescription
+              ? data.errorDescription
+              : data.error
+        });
+        return;
+      }
+      if (typeof data.code !== "string" || !data.code || !pending) {
+        set({
+          ssoFlowState: "idle",
+          ssoAuthorizeUrl: null,
+          authError: "SSO callback missing authorization code."
+        });
+        return;
+      }
+
+      set({ ssoFlowState: "exchanging" });
+      void get()
+        .completeSsoExchange({
+          code: data.code,
+          codeVerifier: pending.codeVerifier,
+          redirectUri: pending.redirectUri,
+          clientType: pending.clientType,
+          deviceLabel: pending.deviceLabel
+        })
+        .catch((err) => {
+          if (flowSeq !== activeSsoFlowSeq) return;
+          set({
+            ssoFlowState: "idle",
+            ssoAuthorizeUrl: null,
+            authError: err instanceof Error ? err.message : String(err)
+          });
+        });
+    };
+
+    window.addEventListener("message", onMessage);
+    pollTimer = setInterval(() => {
+      if (popup.closed) {
+        cleanup();
+        if (flowSeq === activeSsoFlowSeq && get().ssoFlowState === "waiting_browser") {
+          consumePendingBrowserSso(state);
+          set({
+            ssoFlowState: "idle",
+            ssoAuthorizeUrl: null
+          });
+        }
+      }
+    }, 450);
+
+    activeBrowserPopupCleanup = cleanup;
+  },
+
+  cancelBrowserSsoLogin: async () => {
+    activeSsoFlowSeq += 1;
+    activeBrowserPopupCleanup?.();
+    activeBrowserPopupCleanup = null;
+    await get().platformBridge?.cancelSsoLoopback?.().catch(() => {});
+    set({
+      ssoFlowState: "idle",
+      ssoAuthorizeUrl: null,
+      authError: null
+    });
+  },
+
+  openControlCenterPortal: async (tab?: string) => {
+    const bridge = get().platformBridge;
+    let portalUrl = get().controlCenterPortalUrl;
+    if (!portalUrl) {
+      portalUrl = resolveControlCenterPortalUrl({
+        bridgePortalUrl: bridge?.defaultControlCenterPortalUrl,
+        controlCenterUrl: get().controlCenterUrl
+      });
+    }
+    const target = new URL(portalUrl);
+    if (tab) {
+      target.searchParams.set("tab", tab);
+    }
+    const finalUrl = target.toString();
+    if (bridge?.openExternalUrl) {
+      await bridge.openExternalUrl(finalUrl);
+    } else if (typeof window !== "undefined") {
+      window.open(finalUrl, "_blank", "noopener,noreferrer");
+    }
   },
 
   loginToControlCenter: async (input: AuthLoginRequest) => {
@@ -1247,6 +1634,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     inFlightBootstrap = null;
     inFlightInit = null;
     bootstrapSeq += 1;
+    activeSsoFlowSeq += 1;
+    activeBrowserPopupCleanup?.();
+    activeBrowserPopupCleanup = null;
     initSeq += 1;
     selectSessionSeq += 1;
     sessionActionSeq += 1;
@@ -1255,11 +1645,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     sideChatReqSeq += 1;
     clearActiveSubscription();
     const { controlCenterClient, platformBridge } = get();
+    await platformBridge?.cancelSsoLoopback?.().catch(() => {});
     await controlCenterClient.logout();
     await platformBridge?.saveAuthSession?.(null);
     set({
       authStatus: "unauthenticated",
       authError: null,
+      ssoFlowState: "idle",
+      ssoAuthorizeUrl: null,
       connected: false,
       currentUser: null,
       activeOrg: null,

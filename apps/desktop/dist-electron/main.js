@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
@@ -70,16 +71,17 @@ ipcMain.handle("window:close", () => {
     mainWindow?.close();
 });
 ipcMain.handle("daemon:url", () => DAEMON_URL);
-function readControlCenterUrlArg() {
+function readCliFlagValue(flagName) {
+    const prefix = `${flagName}=`;
     const args = process.argv.slice(1);
     for (let i = 0; i < args.length; i += 1) {
         const arg = args[i] ?? "";
-        if (arg.startsWith("--control-center-url=")) {
-            const val = arg.slice("--control-center-url=".length).trim();
+        if (arg.startsWith(prefix)) {
+            const val = arg.slice(prefix.length).trim();
             if (val)
                 return val;
         }
-        else if (arg === "--control-center-url" && args[i + 1]) {
+        else if (arg === flagName && args[i + 1]) {
             const val = args[i + 1].trim();
             if (val)
                 return val;
@@ -88,7 +90,7 @@ function readControlCenterUrlArg() {
     return null;
 }
 async function resolveStartupControlCenterUrl() {
-    const fromArg = readControlCenterUrlArg();
+    const fromArg = readCliFlagValue("--control-center-url");
     if (fromArg)
         return fromArg;
     const fromEnv = process.env.CONTROL_CENTER_URL?.trim() || process.env.VITE_CONTROL_CENTER_URL?.trim();
@@ -107,7 +109,30 @@ async function resolveStartupControlCenterUrl() {
     }
     return null;
 }
+async function resolveStartupControlCenterPortalUrl() {
+    const fromArg = readCliFlagValue("--control-center-portal-url");
+    if (fromArg)
+        return fromArg;
+    const fromEnv = process.env.CONTROL_CENTER_PORTAL_URL?.trim() ||
+        process.env.VITE_CONTROL_CENTER_PORTAL_URL?.trim();
+    if (fromEnv)
+        return fromEnv;
+    try {
+        const configPath = path.join(app.getPath("userData"), "config.json");
+        const raw = await fs.readFile(configPath, "utf-8");
+        const parsed = JSON.parse(raw);
+        if (typeof parsed.controlCenterPortalUrl === "string" &&
+            parsed.controlCenterPortalUrl.trim()) {
+            return parsed.controlCenterPortalUrl.trim();
+        }
+    }
+    catch {
+        // 无本地启动配置文件时回退至默认逻辑
+    }
+    return null;
+}
 ipcMain.handle("controlCenter:url", async () => resolveStartupControlCenterUrl());
+ipcMain.handle("controlCenter:portalUrl", async () => resolveStartupControlCenterPortalUrl());
 ipcMain.handle("dialog:pickFolder", async () => {
     if (!mainWindow)
         return null;
@@ -136,7 +161,131 @@ ipcMain.handle("dialog:pickFiles", async () => {
     return items;
 });
 ipcMain.handle("shell:openExternal", async (_ev, url) => {
-    await shell.openExternal(url);
+    const trimmed = String(url ?? "").trim();
+    if (!(trimmed.startsWith("http://") || trimmed.startsWith("https://"))) {
+        throw new Error("Only http:// or https:// URLs can be opened externally.");
+    }
+    await shell.openExternal(trimmed);
+});
+let activeElectronLoopback = null;
+function renderLoopbackResultHtml(success, title, detail) {
+    const badge = success ? "✓" : "!";
+    const color = success ? "#15803d" : "#b91c1c";
+    const autoClose = success
+        ? "<script>setTimeout(function(){try{window.close();}catch(e){}}, 900);</script>"
+        : "";
+    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><title>${title}</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f7f5f0;color:#1c1b19}.card{max-width:420px;padding:32px;border-radius:16px;background:#fff;border:1px solid #e5e0d5;box-shadow:0 12px 32px rgba(0,0,0,.08);text-align:center}.badge{width:44px;height:44px;margin:0 auto 14px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:#fff;background:${color}}h1{margin:0 0 8px;font-size:18px}p{margin:0;font-size:13px;line-height:1.6;color:#5c5852}</style></head><body><div class="card"><div class="badge">${badge}</div><h1>${title}</h1><p>${detail}</p></div>${autoClose}</body></html>`;
+}
+ipcMain.handle("auth:startSsoLoopback", async () => {
+    activeElectronLoopback?.cancel();
+    activeElectronLoopback = null;
+    const server = http.createServer();
+    await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => {
+            server.removeListener("error", reject);
+            resolve();
+        });
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+        server.close();
+        throw new Error("Failed to bind Electron SSO loopback server.");
+    }
+    const redirectUri = `http://127.0.0.1:${addr.port}/auth/callback`;
+    activeElectronLoopback = {
+        server,
+        port: addr.port,
+        redirectUri,
+        cancel: () => {
+            try {
+                server.close();
+            }
+            catch {
+                // 忽略关闭异常
+            }
+        }
+    };
+    return { port: addr.port, redirectUri };
+});
+ipcMain.handle("auth:awaitSsoLoopback", async (_ev, expectedState, timeoutMs = 300_000) => {
+    const current = activeElectronLoopback;
+    if (!current) {
+        throw new Error("SSO loopback listener is not active.");
+    }
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+            clearTimeout(timer);
+            if (activeElectronLoopback === current) {
+                activeElectronLoopback = null;
+            }
+            try {
+                current.server.close();
+            }
+            catch {
+                // 忽略关闭异常
+            }
+        };
+        const finish = (payload) => {
+            if (settled)
+                return;
+            settled = true;
+            cleanup();
+            if (payload instanceof Error)
+                reject(payload);
+            else
+                resolve(payload);
+        };
+        current.cancel = () => {
+            finish(new Error("SSO login cancelled."));
+        };
+        const timer = setTimeout(() => {
+            finish(new Error("Timed out waiting for browser SSO callback."));
+        }, Math.min(Math.max(timeoutMs, 5_000), 600_000));
+        current.server.on("request", (req, res) => {
+            const parsed = new URL(req.url ?? "/", `http://127.0.0.1:${current.port}`);
+            if (parsed.pathname === "/favicon.ico") {
+                res.writeHead(204);
+                res.end();
+                return;
+            }
+            if (parsed.pathname !== "/auth/callback") {
+                res.writeHead(404, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+                res.end(renderLoopbackResultHtml(false, "无效的回调路径", "请关闭此页面并重试。"));
+                return;
+            }
+            const code = parsed.searchParams.get("code") ?? undefined;
+            const cbState = parsed.searchParams.get("state") ?? undefined;
+            const err = parsed.searchParams.get("error") ?? undefined;
+            const errDesc = parsed.searchParams.get("error_description") ?? undefined;
+            if (!err && cbState !== expectedState) {
+                res.writeHead(400, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+                res.end(renderLoopbackResultHtml(false, "登录状态校验失败", "state 参数不匹配，请回到客户端重新发起登录。"));
+                finish({
+                    state: cbState,
+                    error: "state_mismatch",
+                    errorDescription: "SSO state parameter mismatch."
+                });
+                return;
+            }
+            res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+            res.end(err
+                ? renderLoopbackResultHtml(false, "授权未完成", errDesc || err)
+                : renderLoopbackResultHtml(true, "登录成功", "您已成功授权 Tracking Harness 客户端，正在返回应用（可关闭此浏览器标签页）。"));
+            if (mainWindow) {
+                if (mainWindow.isMinimized())
+                    mainWindow.restore();
+                mainWindow.show();
+                mainWindow.focus();
+            }
+            finish({ code, state: cbState, error: err, errorDescription: errDesc });
+        });
+    });
+});
+ipcMain.handle("auth:cancelSsoLoopback", async () => {
+    activeElectronLoopback?.cancel();
+    activeElectronLoopback = null;
 });
 const AUTH_SESSION_FILE = () => path.join(app.getPath("userData"), "control-center-session.json");
 ipcMain.handle("auth:loadSession", async () => {

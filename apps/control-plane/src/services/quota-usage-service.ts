@@ -3,6 +3,7 @@ import type {
   BillingSource,
   LlmProviderId,
   ModelHealthItem,
+  MyQuotaStatusItem,
   QuotaPeriod,
   QuotaRule,
   QuotaRuleUpsertInput,
@@ -150,6 +151,46 @@ export class QuotaUsageService {
       [orgId]
     );
     return res.rows.map(mapQuotaRow);
+  }
+
+  /**
+   * 获取当前用户适用的本人及所属组织配额使用进度（严格限定本人与本组织范围）。
+   * @author ding.shichen
+   */
+  async getUserQuotaStatuses(orgId: string, userId: string): Promise<MyQuotaStatusItem[]> {
+    const res = await this.db.query<QuotaRow>(
+      `SELECT * FROM cc_quotas
+       WHERE org_id = $1
+         AND enabled = TRUE
+         AND (
+           (target_type = 'user' AND target_id = $2)
+           OR (target_type = 'org' AND target_id = $1)
+         )
+       ORDER BY CASE WHEN target_type = 'user' THEN 0 ELSE 1 END ASC, period ASC`,
+      [orgId, userId]
+    );
+
+    const items: MyQuotaStatusItem[] = [];
+    for (const row of res.rows) {
+      const rule = mapQuotaRow(row);
+      const usage = await this.measureQuotaUsage(rule);
+      const tokenRatio =
+        rule.maxTotalTokens && rule.maxTotalTokens > 0 ? usage.usedTokens / rule.maxTotalTokens : 0;
+      const costRatio =
+        rule.maxCostUsd && rule.maxCostUsd > 0 ? usage.usedCostUsd / rule.maxCostUsd : 0;
+      items.push({
+        quotaId: rule.id,
+        targetType: rule.targetType === "user" ? "user" : "org",
+        targetId: rule.targetId,
+        period: rule.period,
+        usedCostUsd: usage.usedCostUsd,
+        maxCostUsd: rule.maxCostUsd,
+        usedTokens: usage.usedTokens,
+        maxTotalTokens: rule.maxTotalTokens,
+        utilizationRatio: Number(Math.max(tokenRatio, costRatio).toFixed(4))
+      });
+    }
+    return items;
   }
 
   async upsertQuota(

@@ -10,7 +10,11 @@ electron_1.contextBridge.exposeInMainWorld("electronAPI", {
     pickFiles: () => electron_1.ipcRenderer.invoke("dialog:pickFiles"),
     getDaemonUrl: () => electron_1.ipcRenderer.invoke("daemon:url"),
     getControlCenterUrl: () => electron_1.ipcRenderer.invoke("controlCenter:url"),
+    getControlCenterPortalUrl: () => electron_1.ipcRenderer.invoke("controlCenter:portalUrl"),
     openExternalUrl: (url) => electron_1.ipcRenderer.invoke("shell:openExternal", url),
+    startSsoLoopback: () => electron_1.ipcRenderer.invoke("auth:startSsoLoopback"),
+    awaitSsoLoopback: (expectedState, timeoutMs) => electron_1.ipcRenderer.invoke("auth:awaitSsoLoopback", expectedState, timeoutMs),
+    cancelSsoLoopback: () => electron_1.ipcRenderer.invoke("auth:cancelSsoLoopback"),
     loadAuthSession: () => electron_1.ipcRenderer.invoke("auth:loadSession"),
     saveAuthSession: (session) => electron_1.ipcRenderer.invoke("auth:saveSession", session)
 });
