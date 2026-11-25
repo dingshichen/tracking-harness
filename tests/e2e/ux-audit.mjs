@@ -1905,9 +1905,14 @@ async function main() {
         const actionsLightScreenshot = await snap(page, "04k-message-actions-light.png");
 
         // 1. 编辑第 1 条用户消息重发并勾选「回退对话并还原该回合文件变更」
-        const firstUserRow = page
+        const firstUserRowInitial = page
           .locator('[data-message-role="user"]', { hasText: "Turn one checkpoint probe alpha" })
           .first();
+        const firstUserMsgId = await firstUserRowInitial.getAttribute("data-user-message-id");
+        if (!firstUserMsgId) {
+          throw new Error("未找到第一条用户消息的 data-user-message-id");
+        }
+        const firstUserRow = page.locator(`[data-user-message-id="${firstUserMsgId}"]`).first();
         await firstUserRow.locator('[data-testid="msg-action-edit"]').click();
         const editInput = firstUserRow.locator('[data-testid="user-message-edit-input"]');
         await editInput.waitFor({ state: "visible", timeout: 5_000 });
@@ -1940,13 +1945,14 @@ async function main() {
           .locator('[data-message-role="user"]', { hasText: "Turn one edited prompt omega" })
           .first()
           .waitFor({ state: "visible", timeout: 8_000 });
-        const turnTwoStillVisible = await page
-          .locator('[data-message-role="user"]', { hasText: "turn two probe" })
-          .isVisible()
-          .catch(() => false);
-        if (turnTwoStillVisible) {
-          throw new Error("编辑重发后第 2 回合消息未从对话流中移除");
-        }
+        await page.waitForFunction(
+          () =>
+            !Array.from(document.querySelectorAll('[data-message-role="user"]')).some((el) =>
+              (el.textContent || "").includes("turn two probe")
+            ),
+          undefined,
+          { timeout: 8_000 }
+        );
         const probeAfterEdit = await rpcCall(
           "workspace.readFile",
           { path: "/rewind-probe-101.txt" },
@@ -1957,29 +1963,49 @@ async function main() {
         }
 
         // 2. 重新生成助手回复并校验生成新 checkpointId
+        await page
+          .locator('[data-message-role="assistant"][data-checkpoint-id]')
+          .last()
+          .waitFor({ state: "visible", timeout: 8_000 });
+        await page
+          .locator('[data-message-role="assistant"] [data-testid="msg-action-regenerate"]:not([disabled])')
+          .last()
+          .waitFor({ state: "visible", timeout: 8_000 });
         const cpBeforeRegen = await page
           .locator('[data-message-role="assistant"][data-checkpoint-id]')
           .last()
           .getAttribute("data-checkpoint-id");
-        await page.locator('[data-message-role="assistant"] [data-testid="msg-action-regenerate"]').last().click();
-        await waitIdle(primarySessionId);
         await page
-          .waitForFunction(
-            (prevId) => {
-              const nodes = Array.from(document.querySelectorAll('[data-message-role="assistant"][data-checkpoint-id]'));
-              const last = nodes[nodes.length - 1];
-              return Boolean(last && last.getAttribute("data-checkpoint-id") && last.getAttribute("data-checkpoint-id") !== prevId);
-            },
-            cpBeforeRegen,
-            { timeout: 8_000 }
-          );
+          .locator('[data-message-role="assistant"] [data-testid="msg-action-regenerate"]:not([disabled])')
+          .last()
+          .click();
+        await waitIdle(primarySessionId);
+        await page.waitForFunction(
+          (prevId) => {
+            const nodes = Array.from(
+              document.querySelectorAll('[data-message-role="assistant"][data-checkpoint-id]')
+            );
+            const last = nodes[nodes.length - 1];
+            const nextId = last?.getAttribute("data-checkpoint-id");
+            return Boolean(nextId && nextId !== prevId);
+          },
+          cpBeforeRegen,
+          { timeout: 8_000 }
+        );
+        await page
+          .locator('[data-message-role="assistant"] [data-testid="msg-action-fork"]:not([disabled])')
+          .last()
+          .waitFor({ state: "visible", timeout: 8_000 });
 
         // 3. 从当前助手回合分叉新会话再切换回主会话
         const beforeForkList = await rpcCall("session.list", {}, "cp-e2e-list-before-fork");
         const existingIds = new Set(
           (Array.isArray(beforeForkList?.result) ? beforeForkList.result : []).map((s) => s.id)
         );
-        await page.locator('[data-message-role="assistant"] [data-testid="msg-action-fork"]').last().click();
+        await page
+          .locator('[data-message-role="assistant"] [data-testid="msg-action-fork"]:not([disabled])')
+          .last()
+          .click();
         await page.waitForFunction(
           () =>
             Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]')).some(
@@ -2014,11 +2040,19 @@ async function main() {
           .locator('[data-message-role="user"]', { hasText: "turn two second run" })
           .first()
           .waitFor({ state: "visible", timeout: 8_000 });
+        await page
+          .locator('[data-pill-kind="diff"]', { hasText: "rewind-probe-2.txt" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+        await page
+          .locator('[data-message-role="assistant"][data-checkpoint-id]')
+          .nth(1)
+          .waitFor({ state: "visible", timeout: 8_000 });
 
         const firstAssistantRewindBtn = page
           .locator('[data-message-role="assistant"]')
           .first()
-          .locator('[data-testid="msg-action-rewind"]');
+          .locator('[data-testid="msg-action-rewind"]:not([disabled])');
         await firstAssistantRewindBtn.waitFor({ state: "visible", timeout: 5_000 });
         await firstAssistantRewindBtn.click();
 
@@ -2028,12 +2062,14 @@ async function main() {
         await dialog.waitFor({ state: "hidden", timeout: 8_000 });
 
         await waitIdle(primarySessionId);
-        const turn2Gone = await page
-          .locator('[data-message-role="user"]', { hasText: "turn two second run" })
-          .count();
-        if (turn2Gone !== 0) {
-          throw new Error("回退到此检查点后第 2 回合仍显示在消息列表");
-        }
+        await page.waitForFunction(
+          () =>
+            !Array.from(document.querySelectorAll('[data-message-role="user"]')).some((el) =>
+              (el.textContent || "").includes("turn two second run")
+            ),
+          undefined,
+          { timeout: 8_000 }
+        );
         const probe2AfterRewind = await rpcCall(
           "workspace.readFile",
           { path: "/rewind-probe-2.txt" },
