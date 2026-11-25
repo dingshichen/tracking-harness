@@ -11,6 +11,7 @@ import { requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError } from "../errors.js";
 import type { ModelCatalogService } from "../services/model-catalog-service.js";
+import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
@@ -20,6 +21,7 @@ export interface MeRoutesDeps {
   workspaceService: WorkspaceService;
   providerModelService: ProviderModelService;
   modelCatalogService: ModelCatalogService;
+  orgMcpCatalogService: OrgMcpCatalogService;
   quotaUsageService: QuotaUsageService;
   resolvePublicLlmGatewayUrl: (reqHost?: string, proto?: string) => string;
 }
@@ -110,7 +112,14 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
 
   app.get("/api/me/catalog", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
-    return deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id);
+    const [catalog, mcpCatalog] = await Promise.all([
+      deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
+      deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true })
+    ]);
+    return {
+      ...catalog,
+      mcpCatalog
+    };
   });
 
   app.get("/api/model-catalog", async (req) => {
@@ -159,10 +168,10 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
     const query = (req.query ?? {}) as { workspaceId?: string };
     const workspaceId = query.workspaceId?.trim() || "local-desktop";
     const ttlSec = 900;
-    const catalog = await deps.providerModelService.getEffectiveCatalog(
-      ctx.activeOrg.id,
-      ctx.user.id
-    );
+    const [catalog, mcpCatalog] = await Promise.all([
+      deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
+      deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true })
+    ]);
     const llmToken = await deps.authService.issueLlmExecutionToken(
       {
         orgId: ctx.activeOrg.id,
@@ -184,7 +193,8 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
       tokenExpiresAt: new Date(Date.now() + ttlSec * 1000).toISOString(),
       models: catalog.models,
       defaultModelId: catalog.defaultModelId,
-      policy: catalog.policy
+      policy: catalog.policy,
+      mcpCatalog
     };
   });
 

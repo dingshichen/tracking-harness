@@ -25,6 +25,7 @@ import {
 import { RoutineScheduler } from "./scheduler.js";
 import { AuditService } from "./services/audit-service.js";
 import { ModelCatalogService } from "./services/model-catalog-service.js";
+import { OrgMcpCatalogService } from "./services/org-mcp-catalog-service.js";
 import { OrgUserService } from "./services/org-user-service.js";
 import { ProviderModelService } from "./services/provider-model-service.js";
 import { QuotaUsageService } from "./services/quota-usage-service.js";
@@ -55,6 +56,7 @@ export interface ControlPlaneInstance {
   workspaceService: WorkspaceService;
   providerModelService: ProviderModelService;
   modelCatalogService: ModelCatalogService;
+  orgMcpCatalogService: OrgMcpCatalogService;
   quotaUsageService: QuotaUsageService;
   auditService: AuditService;
   runtimeDataService: RuntimeDataService;
@@ -110,6 +112,7 @@ export async function createControlPlaneServer(
     fetchImpl: options.fetchImpl,
     modelCatalogService
   });
+  const orgMcpCatalogService = new OrgMcpCatalogService(db, auditService, options.encryptionKey);
   const quotaUsageService = new QuotaUsageService(db, auditService);
   const runtimeDataService = new RuntimeDataService(db, workspaceService, auditService);
 
@@ -142,8 +145,9 @@ export async function createControlPlaneServer(
     db,
     ensureSandbox: (workspaceId) => workspaceService.ensureWorkspaceSandboxRunning(workspaceId),
     buildRuntimeContextHeader: async (orgId, userId, workspaceId) => {
-      const [catalog, llmToken] = await Promise.all([
+      const [catalog, mcpCatalog, llmToken] = await Promise.all([
         providerModelService.getEffectiveCatalog(orgId, userId),
+        orgMcpCatalogService.listCatalog(orgId, { enabledOnly: true }),
         authService.issueLlmExecutionToken({ orgId, userId, workspaceId })
       ]);
       const ctx: ManagedRuntimeContext = {
@@ -153,7 +157,8 @@ export async function createControlPlaneServer(
         llmToken,
         models: catalog.models,
         defaultModelId: catalog.defaultModelId,
-        policy: catalog.policy
+        policy: catalog.policy,
+        mcpCatalog
       };
       return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
     }
@@ -218,6 +223,7 @@ export async function createControlPlaneServer(
     workspaceService,
     providerModelService,
     modelCatalogService,
+    orgMcpCatalogService,
     quotaUsageService,
     resolvePublicLlmGatewayUrl
   });
@@ -227,6 +233,7 @@ export async function createControlPlaneServer(
     workspaceService,
     providerModelService,
     modelCatalogService,
+    orgMcpCatalogService,
     quotaUsageService,
     runtimeDataService,
     auditService
@@ -241,6 +248,7 @@ export async function createControlPlaneServer(
     authService,
     workspaceService,
     providerModelService,
+    orgMcpCatalogService,
     runtimeDataService,
     auditService,
     scheduler,
@@ -258,6 +266,7 @@ export async function createControlPlaneServer(
     workspaceService,
     providerModelService,
     modelCatalogService,
+    orgMcpCatalogService,
     quotaUsageService,
     auditService,
     runtimeDataService,

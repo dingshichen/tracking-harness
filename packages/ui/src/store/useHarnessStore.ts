@@ -20,6 +20,7 @@ import {
   type InlineDiffComment,
   type LlmProviderId,
   type McpServerConfig,
+  type McpTestResult,
   type MemoryFileSummary,
   type ModelCatalogEntry,
   type ModelCatalogMatchResult,
@@ -29,6 +30,7 @@ import {
   type OrganizationSummary,
   type OrgRole,
   type PermissionMode,
+  type PluginConfig,
   type ProviderConfig,
   type ReasoningEffort,
   type RoutineDefinition,
@@ -189,7 +191,7 @@ export function resolveRightPaneVisibility(
   };
 }
 
-export type SettingsSection = "providers" | "mcp" | "compaction" | "appearance" | "gateway";
+export type SettingsSection = "providers" | "mcp" | "plugins" | "compaction" | "appearance" | "gateway";
 
 export interface UiCompactionRecord {
   id: string;
@@ -470,7 +472,10 @@ export interface HarnessUiState {
   }>;
   writeMemoryFile: (path: string, content: string) => Promise<MemoryFileSummary>;
   toggleMcpServer: (id: string, enabled: boolean) => Promise<void>;
+  testMcpServer: (input: { id?: string; server?: McpServerConfig }) => Promise<McpTestResult>;
   togglePlugin: (id: string, enabled: boolean) => Promise<void>;
+  upsertPlugin: (plugin: PluginConfig) => Promise<void>;
+  deletePlugin: (pluginId: string) => Promise<void>;
   upsertMcpServer: (server: McpServerConfig) => Promise<void>;
   deleteMcpServer: (serverId: string) => Promise<void>;
   savePreset: (name: string) => Promise<EnvironmentPreset | null>;
@@ -3466,12 +3471,45 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     await refreshBaselineContext(get, set);
   },
 
+  testMcpServer: async (input: { id?: string; server?: McpServerConfig }) => {
+    const { client } = get();
+    const result = await client.call("mcp.test", input);
+    if (!input.server && input.id) {
+      try {
+        const settings = await client.call("settings.get");
+        set({ settings });
+      } catch {
+        // 忽略离线或测试简化 mock
+      }
+      await refreshBaselineContext(get, set);
+    }
+    return result;
+  },
+
   togglePlugin: async (id: string, enabled: boolean) => {
     const { settings } = get();
     if (!settings) return;
     const nextPlugins = (settings.plugins ?? []).map((p) =>
       p.id === id ? { ...p, enabled } : p
     );
+    await get().updateSettings({ plugins: nextPlugins });
+  },
+
+  upsertPlugin: async (plugin: PluginConfig) => {
+    const { settings } = get();
+    if (!settings) return;
+    const existing = settings.plugins ?? [];
+    const exists = existing.some((p) => p.id === plugin.id);
+    const nextPlugins = exists
+      ? existing.map((p) => (p.id === plugin.id ? plugin : p))
+      : [...existing, plugin];
+    await get().updateSettings({ plugins: nextPlugins });
+  },
+
+  deletePlugin: async (pluginId: string) => {
+    const { settings } = get();
+    if (!settings) return;
+    const nextPlugins = (settings.plugins ?? []).filter((p) => p.id !== pluginId);
     await get().updateSettings({ plugins: nextPlugins });
   },
 
@@ -3622,6 +3660,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { client } = get();
     const saved = await client.call("settings.update", patch);
     set({ settings: saved });
+    if (patch.plugins !== undefined || patch.disabledSkillIds !== undefined) {
+      try {
+        const refreshedSkills = await client.call("skills.list");
+        if (Array.isArray(refreshedSkills)) {
+          set({ skills: refreshedSkills });
+        }
+      } catch {
+        // 忽略未实现 skills.list 的简化测试 mock
+      }
+    }
     await refreshBaselineContext(get, set);
   },
 

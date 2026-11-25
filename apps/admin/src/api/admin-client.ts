@@ -17,12 +17,15 @@ import type {
   DiscoveredModel,
   EffectiveCatalogResponse,
   LlmProviderId,
+  McpSecurityPolicy,
   ModelCatalogListQuery,
   ModelCatalogMatchResult,
   ModelCatalogResponse,
   ModelCatalogSyncStatus,
   MyQuotaStatusItem,
   OrganizationSummary,
+  OrgMcpCatalogItem,
+  OrgMcpCatalogUpsertInput,
   OrgMemberSummary,
   PermissionMode,
   ProviderCheckResult,
@@ -390,11 +393,31 @@ export class AdminControlCenterClient {
     maxRunningSandboxes?: number;
     sandboxImage?: string;
     systemInstructionsPrefix?: string;
+    mcpPolicy?: McpSecurityPolicy;
   }): Promise<OrganizationSummary> {
     return this.rawRequest<OrganizationSummary>("/api/admin/organization", {
       method: "PATCH",
       body: JSON.stringify(patch)
     });
+  }
+
+  // --- 组织推荐 MCP 目录 ---
+  listOrgMcpCatalog(): Promise<OrgMcpCatalogItem[]> {
+    return this.rawRequest<OrgMcpCatalogItem[]>("/api/admin/mcp-catalog", { method: "GET" });
+  }
+
+  upsertOrgMcpCatalogItem(input: OrgMcpCatalogUpsertInput): Promise<OrgMcpCatalogItem> {
+    return this.rawRequest<OrgMcpCatalogItem>("/api/admin/mcp-catalog", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  deleteOrgMcpCatalogItem(itemId: string): Promise<{ deleted: boolean }> {
+    return this.rawRequest<{ deleted: boolean }>(
+      `/api/admin/mcp-catalog/${encodeURIComponent(itemId)}`,
+      { method: "DELETE" }
+    );
   }
 
   // --- 用户与会话 ---
