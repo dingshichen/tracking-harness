@@ -401,6 +401,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
   delete (window as unknown as { __CONTROL_CENTER_URL__?: string }).__CONTROL_CENTER_URL__;
   window.history.replaceState({}, "", "/");
+  window.localStorage.removeItem("tracking-harness:admin-theme");
+  document.documentElement.classList.remove("dark");
   savePersistedAdminSession(null);
 });
 
@@ -1027,5 +1029,113 @@ describe("apps/admin Control Center Console", () => {
         contextWindowTokens: 300_000
       })
     );
+  });
+
+  it("persists dark theme preference, expands audit detail JSON, and renders quota labels with USD unit and target selectors (#92)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-92"
+    });
+    const upsertQuotaSpy = vi.fn(async (input) => ({
+      id: "q-new-92",
+      orgId: "org-1",
+      targetType: input.targetType,
+      targetId: input.targetId,
+      period: input.period,
+      maxCostUsd: input.maxCostUsd ?? null,
+      maxTotalTokens: input.maxTotalTokens ?? null,
+      enabled: input.enabled ?? true,
+      createdAt: now,
+      updatedAt: now
+    }));
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      upsertQuota: upsertQuotaSpy
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    // 1) 状态徽章与 StatCard 使用语义 CSS 变量而非硬编码浅色深字
+    const roleBadge = screen.getByText("org_admin").closest("[data-status-tone]") as HTMLElement;
+    expect(roleBadge.style.color).toBe("var(--status-accent-fg)");
+    expect(roleBadge.style.backgroundColor).toBe("var(--status-accent-bg)");
+
+    // 2) 切换深色主题并刷新（重挂载）校验持久化
+    fireEvent.click(screen.getByRole("button", { name: "深色" }));
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(window.localStorage.getItem("tracking-harness:admin-theme")).toBe("dark");
+
+    cleanup();
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(screen.getByRole("button", { name: "浅色" })).toBeTruthy();
+
+    // 3) 配额与用量：验证全部字段可见 label、USD 单位与目标对象选择器
+    const nav = screen.getByLabelText("Control Center Sections");
+    fireEvent.click(within(nav).getByText("配额与用量"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-quotas-usage-view")).toBeTruthy();
+    });
+
+    const quotaForm = screen.getByTestId("quota-create-form");
+    const targetTypeSelect = within(quotaForm).getByLabelText("目标维度") as HTMLSelectElement;
+    const targetIdSelect = within(quotaForm).getByLabelText("目标对象") as HTMLSelectElement;
+    expect(within(quotaForm).getByLabelText("周期")).toBeTruthy();
+    expect(within(quotaForm).getByLabelText("费用上限 (USD)")).toBeTruthy();
+    expect(within(quotaForm).getByLabelText("Token 上限")).toBeTruthy();
+    expect(within(quotaForm).getByText("USD")).toBeTruthy();
+    expect(targetIdSelect.options[0]?.textContent).toContain("Acme Corp");
+    expect(within(screen.getByTestId("admin-quotas-usage-view")).getByText("Acme Corp")).toBeTruthy();
+
+    // 切换为 user 与 model 维度时自动提供可读下拉选项并提交正确 ID
+    fireEvent.change(targetTypeSelect, { target: { value: "user" } });
+    const userTargetSelect = within(quotaForm).getByLabelText("目标对象") as HTMLSelectElement;
+    expect(Array.from(userTargetSelect.options).some((o) => o.textContent?.includes("Alice Admin"))).toBe(true);
+
+    fireEvent.change(targetTypeSelect, { target: { value: "model" } });
+    const modelTargetSelect = within(quotaForm).getByLabelText("目标对象") as HTMLSelectElement;
+    expect(Array.from(modelTargetSelect.options).some((o) => o.textContent?.includes("GPT-4o Enterprise"))).toBe(true);
+    fireEvent.change(modelTargetSelect, { target: { value: "m-1" } });
+    fireEvent.click(within(quotaForm).getByRole("button", { name: "新增配额" }));
+
+    await waitFor(() => {
+      expect(upsertQuotaSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetType: "model",
+          targetId: "m-1",
+          period: "monthly",
+          maxCostUsd: 100
+        })
+      );
+    });
+
+    // 4) 审计日志：使用 .slim-scroll 容器、单元格完整 title 与点击展开格式化 JSON
+    fireEvent.click(within(nav).getByText("审计日志"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-audit-logs-view")).toBeTruthy();
+    });
+
+    const tableContainer = await screen.findByTestId("audit-logs-table-container");
+    expect(tableContainer.classList.contains("slim-scroll")).toBe(true);
+
+    const detailToggle = screen.getByTestId("audit-detail-toggle-aud-1");
+    expect(detailToggle.getAttribute("title")).toBe('{"scope":"org"}');
+    expect(detailToggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(detailToggle);
+    expect(detailToggle.getAttribute("aria-expanded")).toBe("true");
+    const expandedRow = screen.getByTestId("audit-detail-row-aud-1");
+    expect(expandedRow.textContent).toContain('"scope": "org"');
+    const pre = expandedRow.querySelector("pre");
+    expect(pre?.classList.contains("slim-scroll")).toBe(true);
+
+    fireEvent.click(detailToggle);
+    expect(screen.queryByTestId("audit-detail-row-aud-1")).toBeNull();
   });
 });

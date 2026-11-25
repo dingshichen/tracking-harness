@@ -23,6 +23,16 @@
   --diff-add-fg: #1b7f37;
   --diff-del-bg: rgba(207, 34, 46, 0.1);
   --diff-del-fg: #b42318;
+  --status-neutral-bg: rgba(31, 30, 29, 0.08);
+  --status-neutral-fg: #4e4a44;
+  --status-success-bg: rgba(22, 163, 74, 0.14);
+  --status-success-fg: #115e2f;
+  --status-warn-bg: rgba(217, 119, 6, 0.14);
+  --status-warn-fg: #92400e;
+  --status-danger-bg: rgba(220, 38, 38, 0.13);
+  --status-danger-fg: #a91919;
+  --status-accent-bg: rgba(201, 100, 66, 0.12);
+  --status-accent-fg: #9f4324;
   --shadow-popover: 0 12px 32px rgba(24, 22, 18, 0.1);
 
   --font-serif: "Newsreader", "Source Serif 4", "Georgia", "Noto Serif SC", serif;
@@ -57,6 +67,16 @@
   --diff-add-fg: #7ee787;
   --diff-del-bg: rgba(248, 81, 73, 0.14);
   --diff-del-fg: #ffa198;
+  --status-neutral-bg: rgba(236, 234, 228, 0.11);
+  --status-neutral-fg: #d1cdc4;
+  --status-success-bg: rgba(74, 222, 128, 0.16);
+  --status-success-fg: #7ee787;
+  --status-warn-bg: rgba(245, 158, 11, 0.18);
+  --status-warn-fg: #fcd34d;
+  --status-danger-bg: rgba(248, 113, 113, 0.18);
+  --status-danger-fg: #fca5a5;
+  --status-accent-bg: rgba(217, 119, 87, 0.18);
+  --status-accent-fg: #f09b7e;
   --shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.45);
 }
 

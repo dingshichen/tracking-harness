@@ -287,7 +287,7 @@ export const UsersView: React.FC<{
                           className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
                           style={{
                             backgroundColor: "var(--bg-sidebar)",
-                            color: u.userStatus === "active" ? "#dc2626" : "#15803d"
+                            color: u.userStatus === "active" ? "var(--status-danger-fg)" : "var(--status-success-fg)"
                           }}
                         >
                           {u.userStatus === "active" ? (

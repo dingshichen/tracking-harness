@@ -6151,6 +6151,32 @@ async function main() {
 
         await nav.getByText("配额与用量").click();
         await adminPage.locator('[data-testid="admin-quotas-usage-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        const quotaFormCheck = await adminPage.evaluate(() => {
+          const form = document.querySelector('[data-testid="quota-create-form"]');
+          if (!form) return { found: false };
+          const labels = Array.from(form.querySelectorAll("label")).map((l) => l.textContent?.trim() ?? "");
+          const targetSelect = document.getElementById("quota-target-id");
+          const selectedTargetLabel =
+            targetSelect instanceof HTMLSelectElement
+              ? targetSelect.options[targetSelect.selectedIndex]?.textContent?.trim() ?? ""
+              : "";
+          return {
+            found: true,
+            labels,
+            hasUsdUnit: Array.from(form.querySelectorAll("span")).some((s) => s.textContent?.trim() === "USD"),
+            selectedTargetLabel
+          };
+        });
+        const expectedQuotaLabels = ["目标维度", "目标对象", "周期", "费用上限 (USD)", "Token 上限"];
+        const missingQuotaLabels = expectedQuotaLabels.filter((lbl) => !quotaFormCheck.labels?.includes(lbl));
+        if (
+          !quotaFormCheck.found ||
+          missingQuotaLabels.length > 0 ||
+          !quotaFormCheck.hasUsdUnit ||
+          !quotaFormCheck.selectedTargetLabel.includes(e2eCredentials.orgName)
+        ) {
+          throw new Error(`配额表单标签、USD 单位或可读目标选择异常 (#92): ${JSON.stringify(quotaFormCheck)}`);
+        }
         await assertAdminViewTelemetry("Quotas");
         const providersQuotasShot = await snap(adminPage, "16c-admin-providers-quotas.png");
 
@@ -6235,6 +6261,87 @@ async function main() {
         await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('button:has-text("深色")').click();
         await adminPage.waitForTimeout(200);
+
+        // 验证深色主题写入 localStorage 且刷新页面后仍保持深色模式 (#92)
+        const storedTheme = await adminPage.evaluate(() => window.localStorage.getItem("tracking-harness:admin-theme"));
+        if (storedTheme !== "dark") {
+          throw new Error(`切换深色主题后未持久化至 localStorage: ${storedTheme}`);
+        }
+        await adminPage.reload({ waitUntil: "domcontentloaded", timeout: 20_000 });
+        await adminPage.locator('[data-testid="admin-overview-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const darkAfterReload = await adminPage.evaluate(() => document.documentElement.classList.contains("dark"));
+        if (!darkAfterReload) {
+          throw new Error("刷新中控台页面后未能保持深色主题偏好 (#92)");
+        }
+
+        await nav.getByText("审计日志").click();
+        await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="audit-logs-table-container"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.waitForTimeout(200);
+
+        // 验证深色模式下 StatusBadge 与 StatCard 语义颜色对比度满足 WCAG AA >= 4.5:1 (#92)
+        const badgeContrastAudit = await adminPage.evaluate(() => {
+          const parseRgba = (raw) => {
+            const m = raw.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+            if (!m) return null;
+            return {
+              r: Number(m[1]),
+              g: Number(m[2]),
+              b: Number(m[3]),
+              a: m[4] === undefined ? 1 : Number(m[4])
+            };
+          };
+          const blend = (fg, bg) => ({
+            r: fg.r * fg.a + bg.r * (1 - fg.a),
+            g: fg.g * fg.a + bg.g * (1 - fg.a),
+            b: fg.b * fg.a + bg.b * (1 - fg.a),
+            a: 1
+          });
+          const luminance = (c) => {
+            const toLin = (v) => {
+              const s = v / 255;
+              return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+            };
+            return 0.2126 * toLin(c.r) + 0.7152 * toLin(c.g) + 0.0722 * toLin(c.b);
+          };
+          const resolveBackdrop = (el) => {
+            let cur = el.parentElement;
+            const layers = [];
+            while (cur) {
+              const bg = parseRgba(getComputedStyle(cur).backgroundColor);
+              if (bg && bg.a > 0) layers.push(bg);
+              cur = cur.parentElement;
+            }
+            let base = { r: 36, g: 35, b: 32, a: 1 };
+            for (let i = layers.length - 1; i >= 0; i -= 1) {
+              base = blend(layers[i], base);
+            }
+            return base;
+          };
+
+          const badges = Array.from(document.querySelectorAll('[data-status-tone]'));
+          return badges.map((badge) => {
+            const style = getComputedStyle(badge);
+            const fg = parseRgba(style.color);
+            const bgRaw = parseRgba(style.backgroundColor);
+            const backdrop = resolveBackdrop(badge);
+            const effectiveBg = bgRaw ? blend(bgRaw, backdrop) : backdrop;
+            const l1 = fg ? luminance(fg) : 0;
+            const l2 = luminance(effectiveBg);
+            const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+            return {
+              tone: badge.getAttribute("data-status-tone"),
+              label: badge.textContent?.trim() ?? "",
+              color: style.color,
+              ratio: Number(ratio.toFixed(2))
+            };
+          });
+        });
+        const lowContrastBadges = badgeContrastAudit.filter((b) => b.ratio < 4.5);
+        if (badgeContrastAudit.length === 0 || lowContrastBadges.length > 0) {
+          throw new Error(`深色模式 StatusBadge 对比度低于 WCAG AA 4.5:1 (#92): ${JSON.stringify(badgeContrastAudit)}`);
+        }
+
         const darkAuditTelemetry = await assertAdminViewTelemetry("Audit Dark");
         if (!darkAuditTelemetry.darkTheme) {
           throw new Error(`Admin Audit 深色主题未生效: ${JSON.stringify(darkAuditTelemetry)}`);
@@ -6244,7 +6351,50 @@ async function main() {
         await adminPage.setViewportSize({ width: 1024, height: 768 });
         await adminPage.waitForTimeout(200);
         const compactTelemetry = await assertAdminViewTelemetry("Compact 1024");
+        const compactAuditCheck = await adminPage.evaluate(() => {
+          const container = document.querySelector('[data-testid="audit-logs-table-container"]');
+          const card = container?.closest("section");
+          const cardRect = card ? card.getBoundingClientRect() : null;
+          const toggle = document.querySelector('[data-testid^="audit-detail-toggle-"]');
+          const actorCell = document.querySelector('[data-testid="audit-logs-table-container"] tbody tr td:nth-child(2) > div');
+          const toggleRect = toggle ? toggle.getBoundingClientRect() : null;
+          const actorRect = actorCell ? actorCell.getBoundingClientRect() : null;
+          const span = toggle?.querySelector("span");
+          return {
+            hasSlimScroll: Boolean(container?.classList.contains("slim-scroll")),
+            containerOverflowPx: container ? Math.max(0, container.scrollWidth - container.clientWidth) : -1,
+            toggleHasTitle: Boolean(toggle?.getAttribute("title")?.startsWith("{")),
+            toggleClipsOutsideCard: Boolean(toggleRect && cardRect && toggleRect.right > cardRect.right + 1),
+            toggleUsesEllipsis: span ? getComputedStyle(span).textOverflow === "ellipsis" : false,
+            actorLineHeightPx: actorRect ? Math.round(actorRect.height) : 0
+          };
+        });
+        if (
+          !compactAuditCheck.hasSlimScroll ||
+          compactAuditCheck.containerOverflowPx > 1 ||
+          !compactAuditCheck.toggleHasTitle ||
+          compactAuditCheck.toggleClipsOutsideCard ||
+          !compactAuditCheck.toggleUsesEllipsis ||
+          compactAuditCheck.actorLineHeightPx > 28
+        ) {
+          throw new Error(`1024px 紧凑屏审计表存在裁切或折行异常 (#92): ${JSON.stringify(compactAuditCheck)}`);
+        }
         const compactShot = await snap(adminPage, "16f-admin-compact-1024.png");
+
+        // 点击首行摘要详情按钮，验证可展开完整格式化 JSON 且无横向溢出
+        const firstDetailToggle = adminPage.locator('[data-testid^="audit-detail-toggle-"]').first();
+        if (await firstDetailToggle.isVisible().catch(() => false)) {
+          await firstDetailToggle.click();
+          const expandedDetail = adminPage.locator('[data-testid^="audit-detail-row-"]').first();
+          await expandedDetail.waitFor({ state: "visible", timeout: 5_000 });
+          const expandedText = (await expandedDetail.textContent()) || "";
+          if (!expandedText.includes("{")) {
+            throw new Error(`展开审计详情后未显示格式化 JSON: ${expandedText}`);
+          }
+          await assertAdminViewTelemetry("Compact 1024 Detail Expanded");
+          await firstDetailToggle.click();
+          await expandedDetail.waitFor({ state: "hidden", timeout: 5_000 });
+        }
 
         return {
           isPortalView: true,
@@ -6259,13 +6409,16 @@ async function main() {
           overviewTelemetry,
           runtimeTelemetry,
           darkAuditTelemetry,
-          compactTelemetry
+          compactTelemetry,
+          badgeContrastAudit,
+          compactAuditCheck
         };
       } finally {
         const lightSwitch = adminPage.locator('button:has-text("浅色")');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
         }
+        await adminPage.evaluate(() => window.localStorage.removeItem("tracking-harness:admin-theme")).catch(() => {});
         await adminPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
       }
     });
