@@ -18,7 +18,12 @@ import {
   type WriteResult
 } from "deepagents/browser";
 import type { BaseStore } from "@langchain/langgraph-checkpoint";
-import type { IFileSystemDriver, IShellDriver, SkillSummary } from "@tracking-harness/protocol";
+import type {
+  IFileSystemDriver,
+  IShellDriver,
+  MemoryFileSummary,
+  SkillSummary
+} from "@tracking-harness/protocol";
 import { normalizePosixPath } from "../utils/id.js";
 
 /**
@@ -372,10 +377,295 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
   }
 }
 
+export interface MemoriesBackendSource {
+  listMemoryFiles: () => Promise<MemoryFileSummary[]>;
+  readMemoryFile: (memoryPath: string) => Promise<string | null>;
+  writeMemoryFile?: (memoryPath: string, content: string) => Promise<MemoryFileSummary>;
+}
+
+const MANAGED_MEMORY_VIRTUAL_PATHS = new Set([
+  "/memories/AGENTS.md",
+  "/memories/MEMORY.md",
+  "/memories/USER_AGENTS.md",
+  "/memories/SANDBOX_AGENTS.md"
+]);
+
+function toCanonicalMemoryPath(rawPath: string): string {
+  const normalized = normalizePosixPath(rawPath);
+  if (normalized === "/" || normalized === "") {
+    return "/memories/";
+  }
+  const stripped = normalized.replace(/^\/+/, "");
+  return stripped.startsWith("memories/") ? `/${stripped}` : `/memories/${stripped}`;
+}
+
+function toRelativeMemoryRoutePath(canonicalVirtualPath: string): string {
+  const stripped = canonicalVirtualPath.replace(/^\/+/, "");
+  const withoutPrefix = stripped.startsWith("memories/")
+    ? stripped.slice("memories/".length)
+    : stripped;
+  return `/${withoutPrefix}`;
+}
+
+/**
+ * 虚拟 /memories/ 后端：对宿主的托管记忆文件（AGENTS.md / MEMORY.md / USER_AGENTS.md 等）
+ * 结合启用状态直接从环境驱动按需读写，其余自由记忆文件继续委托给持久化 StoreBackend。
+ *
+ * @author ding.shichen
+ */
+export class MemoryVirtualBackend implements BackendProtocolV2 {
+  private readonly encoder = new TextEncoder();
+
+  constructor(
+    private readonly source: MemoriesBackendSource,
+    private readonly fallback: BackendProtocolV2
+  ) {}
+
+  private async isEnabledManagedPath(canonicalPath: string): Promise<boolean> {
+    const active = await this.source.listMemoryFiles();
+    return active.some((item) => item.path === canonicalPath);
+  }
+
+  private async isManagedMemoryRoute(canonicalPath: string): Promise<boolean> {
+    if (MANAGED_MEMORY_VIRTUAL_PATHS.has(canonicalPath)) {
+      return true;
+    }
+    const active = await this.source.listMemoryFiles();
+    return active.some((item) => item.path === canonicalPath);
+  }
+
+  async ls(dirPath: string): Promise<LsResult> {
+    try {
+      const normalized = normalizePosixPath(dirPath);
+      const fallbackRes = await this.fallback.ls(normalized);
+      if (normalized !== "/" && normalized !== "") {
+        return fallbackRes;
+      }
+
+      const active = await this.source.listMemoryFiles();
+      const managedFiles: FileInfo[] = active.map((m) => ({
+        path: toRelativeMemoryRoutePath(m.path),
+        is_dir: false,
+        size: Math.max(1, m.tokensEstimate * 4),
+        modified_at: m.updatedAt
+      }));
+
+      const seen = new Set(managedFiles.map((f) => f.path));
+      const fallbackFiles = (fallbackRes.files ?? []).filter((f) => !seen.has(f.path));
+      return { files: [...managedFiles, ...fallbackFiles] };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async read(filePath: string, offset = 0, limit = 500): Promise<ReadResult> {
+    try {
+      const canonical = toCanonicalMemoryPath(filePath);
+      if (await this.isManagedMemoryRoute(canonical)) {
+        if (!(await this.isEnabledManagedPath(canonical))) {
+          return { error: `Memory file is disabled or not found: ${canonical}` };
+        }
+        const text = await this.source.readMemoryFile(canonical);
+        if (text === null) {
+          return { error: `Memory file not found: ${canonical}` };
+        }
+        const allLines = text.split("\n");
+        const sliced = allLines.slice(offset, offset + limit);
+        return {
+          content: sliced.join("\n"),
+          mimeType: "text/markdown",
+          startLine: offset + 1,
+          endLine: offset + sliced.length
+        };
+      }
+      return this.fallback.read(filePath, offset, limit);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async readRaw(filePath: string): Promise<ReadRawResult> {
+    try {
+      const canonical = toCanonicalMemoryPath(filePath);
+      if (await this.isManagedMemoryRoute(canonical)) {
+        if (!(await this.isEnabledManagedPath(canonical))) {
+          return { error: `Memory file is disabled or not found: ${canonical}` };
+        }
+        const text = await this.source.readMemoryFile(canonical);
+        if (text === null) {
+          return { error: `Memory file not found: ${canonical}` };
+        }
+        const now = new Date().toISOString();
+        return {
+          data: {
+            content: text,
+            mimeType: "text/markdown",
+            created_at: now,
+            modified_at: now
+          }
+        };
+      }
+      return this.fallback.readRaw(filePath);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async downloadFiles(paths: string[]): Promise<FileDownloadResponse[]> {
+    return Promise.all(
+      paths.map(async (rawPath): Promise<FileDownloadResponse> => {
+        try {
+          const canonical = toCanonicalMemoryPath(rawPath);
+          if (await this.isManagedMemoryRoute(canonical)) {
+            if (!(await this.isEnabledManagedPath(canonical))) {
+              return { path: rawPath, content: null, error: "file_not_found" };
+            }
+            const text = await this.source.readMemoryFile(canonical);
+            if (text === null) {
+              return { path: rawPath, content: null, error: "file_not_found" };
+            }
+            return {
+              path: rawPath,
+              content: this.encoder.encode(text),
+              error: null
+            };
+          }
+          if (this.fallback.downloadFiles) {
+            const [res] = await this.fallback.downloadFiles([rawPath]);
+            return res ?? { path: rawPath, content: null, error: "file_not_found" };
+          }
+          const raw = await this.fallback.readRaw(rawPath);
+          if (raw.error || !raw.data) {
+            return { path: rawPath, content: null, error: "file_not_found" };
+          }
+          const contentStr = Array.isArray(raw.data.content)
+            ? raw.data.content.join("\n")
+            : String(raw.data.content);
+          return { path: rawPath, content: this.encoder.encode(contentStr), error: null };
+        } catch {
+          return { path: rawPath, content: null, error: "invalid_path" };
+        }
+      })
+    );
+  }
+
+  async write(filePath: string, content: string): Promise<WriteResult> {
+    const canonical = toCanonicalMemoryPath(filePath);
+    if (await this.isManagedMemoryRoute(canonical)) {
+      if (!this.source.writeMemoryFile) {
+        return {
+          error: "Writing managed memory file is not supported",
+          path: normalizePosixPath(filePath),
+          filesUpdate: null
+        };
+      }
+      await this.source.writeMemoryFile(canonical, content);
+      return { path: normalizePosixPath(filePath), filesUpdate: null };
+    }
+    return this.fallback.write(filePath, content);
+  }
+
+  async edit(
+    filePath: string,
+    oldString: string,
+    newString: string,
+    replaceAll = false
+  ): Promise<EditResult> {
+    const canonical = toCanonicalMemoryPath(filePath);
+    if (await this.isManagedMemoryRoute(canonical)) {
+      if (!(await this.isEnabledManagedPath(canonical)) || !this.source.writeMemoryFile) {
+        return {
+          error: `Memory file is disabled or read-only: ${canonical}`,
+          path: normalizePosixPath(filePath),
+          occurrences: 0,
+          filesUpdate: null
+        };
+      }
+      const existing = await this.source.readMemoryFile(canonical);
+      if (existing === null || !existing.includes(oldString)) {
+        return {
+          error: `Text not found in ${canonical}`,
+          path: normalizePosixPath(filePath),
+          occurrences: 0,
+          filesUpdate: null
+        };
+      }
+      const parts = existing.split(oldString);
+      const occurrences = replaceAll ? parts.length - 1 : 1;
+      const updated = replaceAll ? parts.join(newString) : existing.replace(oldString, newString);
+      await this.source.writeMemoryFile(canonical, updated);
+      return { path: normalizePosixPath(filePath), occurrences, filesUpdate: null };
+    }
+    return this.fallback.edit(filePath, oldString, newString, replaceAll);
+  }
+
+  async grep(
+    pattern: string,
+    targetPath?: string | null,
+    glob?: string | null,
+    maxCount?: number | null
+  ): Promise<GrepResult> {
+    const matches: GrepMatch[] = [];
+    const active = await this.source.listMemoryFiles();
+    const regex = new RegExp(pattern, "i");
+    const globRegex = glob ? globToRegExp(glob) : null;
+    const targetNorm = targetPath ? normalizePosixPath(targetPath) : "/";
+
+    for (const item of active) {
+      const rel = toRelativeMemoryRoutePath(item.path);
+      if (targetNorm !== "/" && rel !== targetNorm) continue;
+      if (globRegex && !globRegex.test(rel)) continue;
+      const body = await this.source.readMemoryFile(item.path);
+      if (!body) continue;
+      const lines = body.split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        const text = lines[i] ?? "";
+        if (regex.test(text)) {
+          matches.push({ path: rel, line: i + 1, text });
+          if (maxCount && matches.length >= maxCount) {
+            return { matches, truncated: true };
+          }
+        }
+      }
+    }
+
+    const fallbackRes = await this.fallback.grep(pattern, targetPath, glob, maxCount);
+    const merged = [...matches, ...(fallbackRes.matches ?? [])];
+    if (maxCount && merged.length > maxCount) {
+      return { matches: merged.slice(0, maxCount), truncated: true };
+    }
+    return { matches: merged };
+  }
+
+  async glob(pattern: string, targetPath = "/"): Promise<GlobResult> {
+    const active = await this.source.listMemoryFiles();
+    const regex = globToRegExp(pattern);
+    const baseNorm = normalizePosixPath(targetPath).replace(/\/+$/, "");
+    const files: FileInfo[] = [];
+    for (const item of active) {
+      const rel = toRelativeMemoryRoutePath(item.path);
+      if (baseNorm && rel !== baseNorm && !rel.startsWith(`${baseNorm}/`)) continue;
+      if (regex.test(rel) || regex.test(rel.replace(/^\/+/, ""))) {
+        files.push({
+          path: rel,
+          is_dir: false,
+          size: Math.max(1, item.tokensEstimate * 4),
+          modified_at: item.updatedAt
+        });
+      }
+    }
+    const fallbackRes = await this.fallback.glob(pattern, targetPath);
+    const seen = new Set(files.map((f) => f.path));
+    return {
+      files: [...files, ...(fallbackRes.files ?? []).filter((f) => !seen.has(f.path))]
+    };
+  }
+}
+
 /**
  * 构建组合式 Deep Agents backend：
  * - default：DriverSandboxBackend（工作区文件系统 + shell 执行）
- * - /memories/：持久化的 LangGraph StoreBackend（跨线程记忆和 AGENTS.md）
+ * - /memories/：托管记忆文件与持久化 LangGraph StoreBackend（跨线程记忆和 AGENTS.md）
  * - /scratch/：线程级临时 StateBackend
  * - /skills/：聚合发现的只读虚拟技能目录（可选）
  */
@@ -383,7 +673,8 @@ export function createHarnessCompositeBackend(
   fsDriver: IFileSystemDriver,
   shellDriver: IShellDriver,
   store?: BaseStore,
-  skillsSource?: SkillsBackendSource
+  skillsSource?: SkillsBackendSource,
+  memoriesSource?: MemoriesBackendSource
 ): CompositeBackend {
   const workspaceBackend = new DriverSandboxBackend(fsDriver, shellDriver);
   const storeBackend = store
@@ -393,8 +684,12 @@ export function createHarnessCompositeBackend(
       })
     : new StateBackend();
 
+  const memoriesRouteBackend: BackendProtocolV2 = memoriesSource
+    ? new MemoryVirtualBackend(memoriesSource, storeBackend)
+    : storeBackend;
+
   const routes: Record<string, BackendProtocolV2> = {
-    "/memories/": storeBackend,
+    "/memories/": memoriesRouteBackend,
     "/scratch/": new StateBackend()
   };
 

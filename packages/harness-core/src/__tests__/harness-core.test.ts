@@ -696,7 +696,13 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
 
     const driver = createInMemoryDriver();
     driver.env.listMemoryFiles = async () => [
-      { path: "/memories/AGENTS.md", title: "Project AGENTS.md", tokensEstimate: 120 }
+      {
+        path: "/memories/AGENTS.md",
+        title: "Project AGENTS.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: 120
+      }
     ];
     driver.env.listSkills = async () => [
       {
@@ -704,6 +710,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
         name: "qa-skill",
         description: "QA skill",
         path: "/skills/qa-skill/SKILL.md",
+        scope: "project",
         enabled: true,
         tokensEstimate: 80
       }
@@ -1148,11 +1155,12 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     ].join("\n");
 
     const baseDriver = createInMemoryDriver();
-    const skillSummary = {
+    const skillSummary: SkillSummary = {
       id: "virtual-skill",
       name: "virtual-skill",
       description: "Virtual mounted skill for deepagents",
       path: "/skills/virtual-skill/SKILL.md",
+      scope: "project",
       enabled: true,
       tokensEstimate: Math.ceil(skillContent.length / 4)
     };
@@ -1667,5 +1675,215 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     await expect(engine.compactSession({ sessionId: clarifySess.id })).rejects.toThrow(
       /awaiting user clarification/i
     );
+  }, 20_000);
+
+  it("filters disabled skills & memories from context snapshot and next model turn, and reflects edited memory (#98)", async () => {
+    const baseDriver = createInMemoryDriver();
+    const skillDocs = new Map<string, string>([
+      [
+        "proj-skill",
+        "---\nname: proj-skill\ndescription: Project workflow skill alpha\n---\n# Proj Skill\nUse project workflow."
+      ],
+      [
+        "global-skill",
+        "---\nname: global-skill\ndescription: Global workflow skill beta\n---\n# Global Skill\nUse global workflow."
+      ]
+    ]);
+    const memoryDocs = new Map<string, string>([
+      ["/memories/AGENTS.md", "PROJECT_MEMORY_TOKEN_V1: Follow strict TS conventions."],
+      ["/memories/USER_AGENTS.md", "GLOBAL_MEMORY_TOKEN_V1: Prefer concise Chinese answers."]
+    ]);
+
+    const buildSkills = (): SkillSummary[] => [
+      {
+        id: "proj-skill",
+        name: "proj-skill",
+        description: "Project workflow skill alpha",
+        path: "/skills/proj-skill/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: Math.ceil((skillDocs.get("proj-skill") ?? "").length / 4)
+      },
+      {
+        id: "global-skill",
+        name: "global-skill",
+        description: "Global workflow skill beta",
+        path: "/skills/global-skill/SKILL.md",
+        scope: "global",
+        enabled: true,
+        tokensEstimate: Math.ceil((skillDocs.get("global-skill") ?? "").length / 4)
+      }
+    ];
+
+    const buildMemories = (): MemoryFileSummary[] => [
+      {
+        path: "/memories/AGENTS.md",
+        title: "Project AGENTS.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: Math.ceil((memoryDocs.get("/memories/AGENTS.md") ?? "").length / 4)
+      },
+      {
+        path: "/memories/USER_AGENTS.md",
+        title: "Global User Memory",
+        scope: "global",
+        enabled: true,
+        tokensEstimate: Math.ceil((memoryDocs.get("/memories/USER_AGENTS.md") ?? "").length / 4)
+      }
+    ];
+
+    const driver: IHarnessDriver = {
+      ...baseDriver,
+      env: {
+        ...baseDriver.env,
+        listSkills: async () => buildSkills(),
+        readSkillFile: async (_wsRoot, relPath) => {
+          const normalized = relPath.replace(/^\/+/, "");
+          const parts = normalized.replace(/^skills\//, "").split("/").filter(Boolean);
+          if (parts[1] === "SKILL.md" && parts[0]) {
+            return skillDocs.get(parts[0]) ?? null;
+          }
+          return null;
+        },
+        listMemoryFiles: async () => buildMemories(),
+        readMemoryFile: async (_wsRoot, memoryPath) => memoryDocs.get(memoryPath) ?? null,
+        writeMemoryFile: async (_wsRoot, memoryPath, content) => {
+          memoryDocs.set(memoryPath, content);
+          return {
+            path: memoryPath,
+            title: memoryPath.endsWith("USER_AGENTS.md") ? "Global User Memory" : "Project AGENTS.md",
+            scope: memoryPath.endsWith("USER_AGENTS.md") ? "global" : "project",
+            enabled: true,
+            tokensEstimate: content ? Math.max(1, Math.ceil(content.length / 4)) : 0,
+            updatedAt: new Date().toISOString()
+          };
+        }
+      }
+    };
+
+    const capturedSystemPrompts: string[] = [];
+    const recordSystemPrompt = (messages: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[0]) => {
+      const systemContent = messages
+        .filter((m) => m.getType() === "system")
+        .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+        .join("\n");
+      capturedSystemPrompts.push(systemContent);
+    };
+
+    class SystemPromptProbeModel extends DeterministicMockChatModel {
+      override bindTools(...args: Parameters<DeterministicMockChatModel["bindTools"]>) {
+        const baseBound = super.bindTools(...args);
+        const clone = new SystemPromptProbeModel({ modelName: this.modelName });
+        Object.assign(clone, baseBound);
+        return clone;
+      }
+
+      override async _generate(
+        messages: Parameters<DeterministicMockChatModel["_generate"]>[0],
+        options: Parameters<DeterministicMockChatModel["_generate"]>[1],
+        runManager?: Parameters<DeterministicMockChatModel["_generate"]>[2]
+      ) {
+        recordSystemPrompt(messages);
+        return super._generate(messages, options, runManager);
+      }
+
+      override async *_streamResponseChunks(
+        messages: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[0],
+        options: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[1],
+        runManager?: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[2]
+      ) {
+        recordSystemPrompt(messages);
+        yield* super._streamResponseChunks(messages, options, runManager);
+      }
+    }
+
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: {
+        mockModelFactory: (cfg) => new SystemPromptProbeModel({ modelName: cfg.model })
+      }
+    });
+    await enableMockProviderAndModel(engine);
+
+    const session = await engine.createSession({ title: "Skills & Memory Toggle #98" });
+    const initialDetail = await engine.getSessionDetail(session.id);
+    const initialSkillsTokens =
+      initialDetail.context?.categories.find((c) => c.key === "skills")?.tokens ?? 0;
+    const initialMemoryTokens =
+      initialDetail.context?.categories.find((c) => c.key === "memory_files")?.tokens ?? 0;
+    expect(initialSkillsTokens).toBeGreaterThan(0);
+    expect(initialMemoryTokens).toBeGreaterThan(0);
+    expect(initialDetail.context?.skillsList).toHaveLength(2);
+    expect(initialDetail.context?.memoryFilesList).toHaveLength(2);
+
+    // 第 1 轮：全部技能与记忆均启用，模型系统提示词应包含全部内容
+    await engine.sendMessage({ sessionId: session.id, content: "Turn 1: check all enabled" });
+    await waitForStatus(engine, session.id, "idle");
+    expect(capturedSystemPrompts[0]).toContain("proj-skill");
+    expect(capturedSystemPrompts[0]).toContain("global-skill");
+    expect(capturedSystemPrompts[0]).toContain("PROJECT_MEMORY_TOKEN_V1");
+    expect(capturedSystemPrompts[0]).toContain("GLOBAL_MEMORY_TOKEN_V1");
+
+    // 禁用 proj-skill 与 /memories/AGENTS.md，验证 list/context 即时同步下降
+    const toggledSkill = await engine.toggleSkill("proj-skill", false);
+    expect(toggledSkill.enabled).toBe(false);
+    const toggledMem = await engine.toggleMemoryFile("/memories/AGENTS.md", false);
+    expect(toggledMem.enabled).toBe(false);
+
+    const afterDisable = await engine.getSessionDetail(session.id);
+    const afterSkillsTokens =
+      afterDisable.context?.categories.find((c) => c.key === "skills")?.tokens ?? 0;
+    const afterMemoryTokens =
+      afterDisable.context?.categories.find((c) => c.key === "memory_files")?.tokens ?? 0;
+    expect(afterSkillsTokens).toBeLessThan(initialSkillsTokens);
+    expect(afterMemoryTokens).toBeLessThan(initialMemoryTokens);
+    expect(afterDisable.context?.skillsList.map((s) => s.id)).toEqual(["global-skill"]);
+    expect(afterDisable.context?.memoryFilesList.map((m) => m.id)).toEqual([
+      "/memories/USER_AGENTS.md"
+    ]);
+
+    // 验证列表接口仍返回全部条目并带 enabled 标记，且即使禁用了技能也能通过预览接口查看 SKILL.md
+    const listedSkills = await engine.listSkills();
+    expect(listedSkills.find((s) => s.id === "proj-skill")?.enabled).toBe(false);
+    expect((await engine.readSkillFile({ id: "proj-skill" })).content).toContain("# Proj Skill");
+
+    // 第 2 轮（同一会话）：禁用项不得再注入给模型
+    await engine.sendMessage({ sessionId: session.id, content: "Turn 2: disabled omitted" });
+    await waitForStatus(engine, session.id, "idle");
+    expect(capturedSystemPrompts[1]).not.toContain("proj-skill");
+    expect(capturedSystemPrompts[1]).toContain("global-skill");
+    expect(capturedSystemPrompts[1]).not.toContain("PROJECT_MEMORY_TOKEN_V1");
+    expect(capturedSystemPrompts[1]).toContain("GLOBAL_MEMORY_TOKEN_V1");
+
+    // 在线编辑保存启用的 /memories/USER_AGENTS.md，验证 Token 更新及第 3 轮模型收到新内容
+    const editedMemContent =
+      "GLOBAL_MEMORY_TOKEN_V2_EDITED: Always include regression tests and static DDL notes when editing.";
+    const savedMem = await engine.writeMemoryFile("/memories/USER_AGENTS.md", editedMemContent);
+    expect(savedMem.tokensEstimate).toBe(Math.ceil(editedMemContent.length / 4));
+    const afterEdit = await engine.getSessionDetail(session.id);
+    const editedMemoryTokens =
+      afterEdit.context?.categories.find((c) => c.key === "memory_files")?.tokens ?? 0;
+    expect(editedMemoryTokens).toBeGreaterThan(afterMemoryTokens);
+
+    await engine.sendMessage({ sessionId: session.id, content: "Turn 3: edited memory" });
+    await waitForStatus(engine, session.id, "idle");
+    expect(capturedSystemPrompts[2]).toContain("GLOBAL_MEMORY_TOKEN_V2_EDITED");
+    expect(capturedSystemPrompts[2]).not.toContain("GLOBAL_MEMORY_TOKEN_V1");
+
+    // 全部禁用后，第 4 轮模型提示词不再包含任何技能或记忆，且 context 中两类占用归零
+    await engine.toggleSkill("global-skill", false);
+    await engine.toggleMemoryFile("/memories/USER_AGENTS.md", false);
+    const afterDisableAll = await engine.getSessionDetail(session.id);
+    expect(
+      afterDisableAll.context?.categories.find((c) => c.key === "skills")?.tokens
+    ).toBe(0);
+    expect(
+      afterDisableAll.context?.categories.find((c) => c.key === "memory_files")?.tokens
+    ).toBe(0);
+
+    await engine.sendMessage({ sessionId: session.id, content: "Turn 4: all disabled" });
+    await waitForStatus(engine, session.id, "idle");
+    expect(capturedSystemPrompts[3]).not.toContain("global-skill");
+    expect(capturedSystemPrompts[3]).not.toContain("GLOBAL_MEMORY_TOKEN_V2_EDITED");
   }, 20_000);
 });

@@ -405,4 +405,114 @@ describe("driver-local", () => {
       await fs.rm(homeExternal, { recursive: true, force: true });
     }
   });
+
+  it("#98 区分 Skills 与 Memory 作用域、支持安全在线读写 Memory 并拦截路径穿越与符号链接逃逸", async () => {
+    const wsDir = await makeTempWorkspace();
+    const homeDir = await makeTempWorkspace();
+    const outsideDir = await makeTempWorkspace();
+
+    try {
+      await fs.mkdir(path.join(wsDir, ".agents", "skills", "proj-skill"), { recursive: true });
+      await fs.writeFile(
+        path.join(wsDir, ".agents", "skills", "proj-skill", "SKILL.md"),
+        "---\nname: proj-skill\ndescription: Project scoped skill\n---\n# Project Skill\n",
+        "utf8"
+      );
+
+      await fs.mkdir(path.join(homeDir, ".agents", "skills", "global-skill"), { recursive: true });
+      await fs.writeFile(
+        path.join(homeDir, ".agents", "skills", "global-skill", "SKILL.md"),
+        "---\nname: global-skill\ndescription: Global scoped skill\n---\n# Global Skill\n",
+        "utf8"
+      );
+
+      // 工作区同名技能覆盖全局时应标记为 project 作用域
+      await fs.mkdir(path.join(homeDir, ".agents", "skills", "proj-skill"), { recursive: true });
+      await fs.writeFile(
+        path.join(homeDir, ".agents", "skills", "proj-skill", "SKILL.md"),
+        "---\nname: proj-skill\ndescription: Shadowed global skill\n---\n# Global Shadow\n",
+        "utf8"
+      );
+
+      await fs.writeFile(path.join(wsDir, "AGENTS.md"), "# Project Rules\nInitial rule\n", "utf8");
+      await fs.mkdir(path.join(homeDir, ".tracking-harness"), { recursive: true });
+      await fs.writeFile(
+        path.join(homeDir, ".tracking-harness", "AGENTS.md"),
+        "# Global Rules\nUser preference\n",
+        "utf8"
+      );
+      await fs.writeFile(path.join(outsideDir, "secret.txt"), "DO_NOT_TOUCH", "utf8");
+
+      const driver = createLocalDriver({
+        workspaceRoot: wsDir,
+        dbPath: ":memory:",
+        homeDir,
+        enableBrowser: false
+      });
+
+      try {
+        const skills = await driver.env.listSkills(wsDir);
+        const skillMap = new Map(skills.map((s) => [s.id, s]));
+        expect(skillMap.get("proj-skill")?.scope).toBe("project");
+        expect(skillMap.get("proj-skill")?.description).toBe("Project scoped skill");
+        expect(skillMap.get("global-skill")?.scope).toBe("global");
+
+        const memories = await driver.env.listMemoryFiles(wsDir);
+        const memMap = new Map(memories.map((m) => [m.path, m]));
+        expect(memMap.get("/memories/AGENTS.md")?.scope).toBe("project");
+        expect(memMap.get("/memories/AGENTS.md")?.enabled).toBe(true);
+        expect(memMap.get("/memories/USER_AGENTS.md")?.scope).toBe("global");
+
+        // 合法读取与在线编辑写入
+        const initialBody = await driver.env.readMemoryFile?.(wsDir, "/memories/AGENTS.md");
+        expect(initialBody).toContain("Initial rule");
+
+        const updatedBody = "# Project Rules\nUpdated enterprise policy with detailed guidelines.\n";
+        const saved = await driver.env.writeMemoryFile?.(wsDir, "/memories/AGENTS.md", updatedBody);
+        expect(saved?.tokensEstimate).toBe(Math.ceil(updatedBody.length / 4));
+        expect(await fs.readFile(path.join(wsDir, "AGENTS.md"), "utf8")).toBe(updatedBody);
+
+        // 新建 .tracking-harness/MEMORY.md
+        const createdMem = await driver.env.writeMemoryFile?.(
+          wsDir,
+          "/memories/MEMORY.md",
+          "# Workspace Memory\nSaved note.\n"
+        );
+        expect(createdMem?.path).toBe("/memories/MEMORY.md");
+        expect(createdMem?.scope).toBe("project");
+
+        // 路径穿越与非法虚拟路径全部拦截
+        expect(await driver.env.readMemoryFile?.(wsDir, "/memories/../outside/secret.txt")).toBeNull();
+        expect(await driver.env.readMemoryFile?.(wsDir, "/memories/unknown.md")).toBeNull();
+        expect(await driver.env.readMemoryFile?.(wsDir, "..\\secret.txt")).toBeNull();
+        await expect(
+          driver.env.writeMemoryFile!(wsDir, "/memories/../secret.txt", "pwned")
+        ).rejects.toThrow(/denied/i);
+        await expect(
+          driver.env.writeMemoryFile!(wsDir, "/memories/custom.md", "unauthorized")
+        ).rejects.toThrow(/denied/i);
+
+        // 若 .tracking-harness 目录被替换为指向外部目录的符号链接/junction，必须拒绝读写
+        const thDir = path.join(wsDir, ".tracking-harness");
+        await fs.writeFile(path.join(outsideDir, "MEMORY.md"), "OUTSIDE_MEM_SECRET", "utf8");
+        await fs.rm(thDir, { recursive: true, force: true });
+        await fs.symlink(
+          outsideDir,
+          thDir,
+          process.platform === "win32" ? "junction" : "dir"
+        );
+        expect(await driver.env.readMemoryFile?.(wsDir, "/memories/MEMORY.md")).toBeNull();
+        await expect(
+          driver.env.writeMemoryFile!(wsDir, "/memories/MEMORY.md", "overwrite-outside")
+        ).rejects.toThrow(/escapes allowed root/i);
+        expect(await fs.readFile(path.join(outsideDir, "MEMORY.md"), "utf8")).toBe("OUTSIDE_MEM_SECRET");
+        expect(await fs.readFile(path.join(outsideDir, "secret.txt"), "utf8")).toBe("DO_NOT_TOUCH");
+      } finally {
+        await driver.close();
+      }
+    } finally {
+      await fs.rm(homeDir, { recursive: true, force: true });
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
+  });
 });

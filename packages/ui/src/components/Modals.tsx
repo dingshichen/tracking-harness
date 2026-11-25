@@ -34,6 +34,7 @@ import {
 } from "./ContextMenu.js";
 import { ControlCenterProvidersSection } from "./ControlCenterSettingsSection.js";
 import { AppearancePreferencesSection } from "./AppearancePreferencesSection.js";
+import { CustomizeMemorySection, CustomizeSkillsSection } from "./CustomizeSections.js";
 import {
   CustomModelEditorForm,
   ModelCapabilityBadges,
@@ -419,18 +420,20 @@ export const CustomizeModal: React.FC = () => {
     setModalOpen,
     settings,
     updateSettings,
-    skills,
-    memories
+    refreshCustomizeAssets
   } = useHarnessStore();
   const savedInstructions = settings?.systemInstructions ?? "";
   const [instructions, setInstructions] = useState(savedInstructions);
   const [saving, setSaving] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // 组件常驻挂载，需在打开弹窗或服务端指令变化时回显最新已保存内容
+  // 组件常驻挂载，需在打开弹窗或服务端指令变化时回显最新已保存内容并刷新技能与记忆列表
   useEffect(() => {
     setInstructions(savedInstructions);
-  }, [customizeModalOpen, savedInstructions]);
+    if (customizeModalOpen) {
+      void refreshCustomizeAssets();
+    }
+  }, [customizeModalOpen, savedInstructions, refreshCustomizeAssets]);
 
   if (!customizeModalOpen) return null;
 
@@ -488,43 +491,9 @@ export const CustomizeModal: React.FC = () => {
           </div>
         </div>
 
-        <div>
-          <div className="mb-1.5 font-semibold">Discovered Skills ({skills.length})</div>
-          {skills.length === 0 ? (
-            <div style={{ color: "var(--text-muted)" }}>
-              Place <code>SKILL.md</code> folders under{" "}
-              <code>.tracking-harness/skills/</code>, <code>.agents/skills/</code>, or{" "}
-              <code>~/.agents/skills/</code>.
-            </div>
-          ) : (
-            <div className="space-y-1">
-              {skills.map((sk) => (
-                <div key={sk.id} className="rounded-lg px-3 py-2" style={{ backgroundColor: "var(--bg-sidebar)" }}>
-                  <div className="font-medium">{sk.name}</div>
-                  <div style={{ color: "var(--text-secondary)" }}>{sk.description}</div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <CustomizeSkillsSection modalOpen={customizeModalOpen} />
 
-        <div>
-          <div className="mb-1.5 font-semibold">Memory Files ({memories.length})</div>
-          {memories.length === 0 ? (
-            <div style={{ color: "var(--text-muted)" }}>
-              Create <code>AGENTS.md</code> in workspace root to inject persistent team memory.
-            </div>
-          ) : (
-            <div className="space-y-1">
-              {memories.map((m) => (
-                <div key={m.path} className="flex justify-between rounded-lg px-3 py-2" style={{ backgroundColor: "var(--bg-sidebar)" }}>
-                  <span>{m.title}</span>
-                  <span className="font-code">{m.tokensEstimate} tok</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <CustomizeMemorySection modalOpen={customizeModalOpen} />
       </div>
     </ModalBackdrop>
   );

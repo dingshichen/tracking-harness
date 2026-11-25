@@ -884,10 +884,20 @@ export const RightInspector: React.FC<{
               expanded={memoryExpanded}
               onToggle={() => setMemoryExpanded((v) => !v)}
               emptyHint={
-                <>
-                  No memory files loaded. Add <code className="font-code">AGENTS.md</code> or{" "}
-                  <code className="font-code">.tracking-harness/MEMORY.md</code> in workspace.
-                </>
+                <div className="space-y-1">
+                  <div>
+                    No memory files loaded. Add <code className="font-code">AGENTS.md</code> or{" "}
+                    <code className="font-code">.tracking-harness/MEMORY.md</code> in workspace.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen("customize", true)}
+                    className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80"
+                    style={{ color: "var(--accent)" }}
+                  >
+                    <span>Open Customize</span>
+                  </button>
+                </div>
               }
             />
             <CollapsibleAssetList
@@ -897,12 +907,22 @@ export const RightInspector: React.FC<{
               expanded={skillsExpanded}
               onToggle={() => setSkillsExpanded((v) => !v)}
               emptyHint={
-                <>
-                  No skills loaded. Place <code className="font-code">SKILL.md</code> folders under{" "}
-                  <code className="font-code">.tracking-harness/skills/</code>,{" "}
-                  <code className="font-code">.agents/skills/</code>, or{" "}
-                  <code className="font-code">~/.agents/skills/</code>.
-                </>
+                <div className="space-y-1">
+                  <div>
+                    No skills loaded. Place <code className="font-code">SKILL.md</code> folders under{" "}
+                    <code className="font-code">.tracking-harness/skills/</code>,{" "}
+                    <code className="font-code">.agents/skills/</code>, or{" "}
+                    <code className="font-code">~/.agents/skills/</code>.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen("customize", true)}
+                    className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80"
+                    style={{ color: "var(--accent)" }}
+                  >
+                    <span>Open Customize</span>
+                  </button>
+                </div>
               }
             />
           </div>

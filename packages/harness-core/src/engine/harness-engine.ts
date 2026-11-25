@@ -1,25 +1,29 @@
 import { AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
-import { Command, MemorySaver, REMOVE_ALL_MESSAGES, isInterrupted, type CompiledStateGraph } from "@langchain/langgraph";
+import { Command, MemorySaver, REMOVE_ALL_MESSAGES, StateSchema, isInterrupted, type CompiledStateGraph } from "@langchain/langgraph";
 import {
   createDeepAgent,
+  skillsMetadataValue,
   type DeepAgent,
   type FilesystemPermission,
   type SubAgent
 } from "deepagents/browser";
 import {
+  createMiddleware,
   modelFallbackMiddleware,
   todoListMiddleware,
   toolCallLimitMiddleware,
   type HITLRequest,
   type InterruptOnConfig
 } from "langchain";
+import { z } from "zod";
 import {
   assertValidSessionTransition,
   getEnabledModels,
   normalizeHarnessSettings,
   resolveEffectiveModelConfig,
   type AttachmentRef,
+  type ContextAssetItem,
   type ContextSnapshot,
   type DiscoveredModel,
   type EnvironmentInfo,
@@ -30,6 +34,7 @@ import {
   type InlineDiffComment,
   type LlmProviderId,
   type ManagedRuntimeContext,
+  type MemoryFileSummary,
   type ModelCatalogEntry,
   type ModelCatalogListQuery,
   type ModelCatalogMatchResult,
@@ -43,12 +48,14 @@ import {
   type SessionGroup,
   type SessionStatus,
   type SessionSummary,
+  type SkillSummary,
   type TodoItem,
   type ToolCategory,
   type WorkbenchMode
 } from "@tracking-harness/protocol";
 import {
   createHarnessCompositeBackend,
+  type MemoriesBackendSource,
   type SkillsBackendSource
 } from "../backends/driver-backend-adapter.js";
 import { DriverLangGraphStore } from "../backends/driver-store-adapter.js";
@@ -369,6 +376,8 @@ export class HarnessEngine {
       },
       this.defaultSettings
     );
+    const stringListChanged = (a: readonly string[], b: readonly string[]): boolean =>
+      a.length !== b.length || a.some((val, idx) => val !== b[idx]);
     const compactionConfigChanged =
       (sanitizedPatch.autocompactThresholdRatio !== undefined &&
         merged.autocompactThresholdRatio !== current.autocompactThresholdRatio) ||
@@ -380,7 +389,11 @@ export class HarnessEngine {
       sanitizedPatch.models !== undefined ||
       sanitizedPatch.activeModelId !== undefined ||
       sanitizedPatch.systemInstructions !== undefined ||
-      sanitizedPatch.mcpServers !== undefined;
+      sanitizedPatch.mcpServers !== undefined ||
+      (sanitizedPatch.disabledSkillIds !== undefined &&
+        stringListChanged(merged.disabledSkillIds, current.disabledSkillIds)) ||
+      (sanitizedPatch.disabledMemoryPaths !== undefined &&
+        stringListChanged(merged.disabledMemoryPaths, current.disabledMemoryPaths));
 
     if (contextAffectingChanged) {
       this.activeAgents.clear();
@@ -391,6 +404,185 @@ export class HarnessEngine {
       await this.refreshSessionContextSnapshots(effective);
     }
     return effective;
+  }
+
+  /**
+   * 列出当前工作区可用技能，并按设置中的禁用列表标注启停状态。
+   * @author ding.shichen
+   */
+  async listSkills(workspaceRoot = this.driver.fs.getRootPath()): Promise<SkillSummary[]> {
+    const [settings, discovered] = await Promise.all([
+      this.getSettings(),
+      this.driver.env.listSkills(workspaceRoot)
+    ]);
+    const disabledSet = new Set(settings.disabledSkillIds ?? []);
+    return discovered.map((skill) => ({
+      ...skill,
+      scope: skill.scope ?? "project",
+      enabled: skill.enabled !== false && !disabledSet.has(skill.id)
+    }));
+  }
+
+  /**
+   * 安全读取指定技能的 SKILL.md 内容用于前端详情预览。
+   * @author ding.shichen
+   */
+  async readSkillFile(input: {
+    id?: string;
+    path?: string;
+  }): Promise<{ id: string; path: string; content: string }> {
+    if (!this.driver.env.readSkillFile) {
+      throw new Error("Reading skill files is not supported by the active driver.");
+    }
+    const workspaceRoot = this.driver.fs.getRootPath();
+    const rawTarget = input.path?.trim() || input.id?.trim() || "";
+    if (!rawTarget || rawTarget.includes("\0") || rawTarget.includes("\\")) {
+      throw new Error("Invalid skill identifier or path.");
+    }
+    const trimmed = rawTarget.replace(/^\/+/, "");
+    const withoutPrefix = trimmed.startsWith("skills/") ? trimmed.slice("skills/".length) : trimmed;
+    const segments = withoutPrefix.split("/").filter(Boolean);
+    if (segments.length === 0 || segments.some((s) => s === "." || s === "..")) {
+      throw new Error("Path traversal is not allowed in skill paths.");
+    }
+    const skillId = segments[0]!;
+    const virtualPath = segments.length === 1 ? `/skills/${skillId}/SKILL.md` : `/skills/${segments.join("/")}`;
+    const content = await this.driver.env.readSkillFile(workspaceRoot, virtualPath);
+    if (content === null) {
+      throw new Error(`Skill file not found: ${virtualPath}`);
+    }
+    return {
+      id: skillId,
+      path: virtualPath,
+      content
+    };
+  }
+
+  /**
+   * 切换指定技能的启用/禁用状态，并立即刷新活跃会话上下文快照。
+   * @author ding.shichen
+   */
+  async toggleSkill(id: string, enabled: boolean): Promise<SkillSummary> {
+    const discovered = await this.driver.env.listSkills(this.driver.fs.getRootPath());
+    const target = discovered.find((item) => item.id === id);
+    if (!target) {
+      throw new Error(`Skill not found: ${id}`);
+    }
+    const settings = await this.getSettings();
+    const nextDisabled = new Set(settings.disabledSkillIds ?? []);
+    if (enabled) {
+      nextDisabled.delete(id);
+    } else {
+      nextDisabled.add(id);
+    }
+    await this.updateSettings({ disabledSkillIds: Array.from(nextDisabled) });
+    return {
+      ...target,
+      scope: target.scope ?? "project",
+      enabled
+    };
+  }
+
+  /**
+   * 列出当前工作区与全局记忆文件，并按设置中的禁用列表标注启停状态。
+   * @author ding.shichen
+   */
+  async listMemoryFiles(workspaceRoot = this.driver.fs.getRootPath()): Promise<MemoryFileSummary[]> {
+    const [settings, discovered] = await Promise.all([
+      this.getSettings(),
+      this.driver.env.listMemoryFiles(workspaceRoot)
+    ]);
+    const disabledSet = new Set(settings.disabledMemoryPaths ?? []);
+    return discovered.map((mem) => ({
+      ...mem,
+      scope: mem.scope ?? "project",
+      enabled: mem.enabled !== false && !disabledSet.has(mem.path)
+    }));
+  }
+
+  /**
+   * 读取指定虚拟记忆文件的完整正文及元数据（遵循宿主路径边界校验）。
+   * @author ding.shichen
+   */
+  async readMemoryFile(memoryPath: string): Promise<{
+    path: string;
+    title: string;
+    scope: "project" | "global";
+    enabled: boolean;
+    content: string;
+    tokensEstimate: number;
+    updatedAt?: string;
+  }> {
+    if (!this.driver.env.readMemoryFile) {
+      throw new Error("Reading memory files is not supported by the active driver.");
+    }
+    const workspaceRoot = this.driver.fs.getRootPath();
+    const [content, items] = await Promise.all([
+      this.driver.env.readMemoryFile(workspaceRoot, memoryPath),
+      this.listMemoryFiles(workspaceRoot)
+    ]);
+    if (content === null) {
+      throw new Error(`Memory file not found or access denied: ${memoryPath}`);
+    }
+    const meta = items.find((item) => item.path === memoryPath);
+    return {
+      path: meta?.path ?? memoryPath,
+      title: meta?.title ?? memoryPath,
+      scope: meta?.scope ?? "project",
+      enabled: meta?.enabled ?? true,
+      content,
+      tokensEstimate: meta?.tokensEstimate ?? (content ? Math.max(1, Math.ceil(content.length / 4)) : 0),
+      updatedAt: meta?.updatedAt
+    };
+  }
+
+  /**
+   * 在线编辑并安全保存指定记忆文件，随后清除 Agent 缓存并同步刷新白盒上下文遥测。
+   * @author ding.shichen
+   */
+  async writeMemoryFile(memoryPath: string, content: string): Promise<MemoryFileSummary> {
+    if (!this.driver.env.writeMemoryFile) {
+      throw new Error("Writing memory files is not supported by the active driver.");
+    }
+    const saved = await this.driver.env.writeMemoryFile(
+      this.driver.fs.getRootPath(),
+      memoryPath,
+      content
+    );
+    const settings = await this.getSettings();
+    const enabled = !(settings.disabledMemoryPaths ?? []).includes(saved.path);
+    this.activeAgents.clear();
+    await this.refreshSessionContextSnapshots(settings);
+    return {
+      ...saved,
+      scope: saved.scope ?? "project",
+      enabled
+    };
+  }
+
+  /**
+   * 切换指定记忆文件的启用/禁用状态，并立即同步活跃会话上下文快照。
+   * @author ding.shichen
+   */
+  async toggleMemoryFile(memoryPath: string, enabled: boolean): Promise<MemoryFileSummary> {
+    const discovered = await this.driver.env.listMemoryFiles(this.driver.fs.getRootPath());
+    const target = discovered.find((item) => item.path === memoryPath);
+    if (!target) {
+      throw new Error(`Memory file not found: ${memoryPath}`);
+    }
+    const settings = await this.getSettings();
+    const nextDisabled = new Set(settings.disabledMemoryPaths ?? []);
+    if (enabled) {
+      nextDisabled.delete(memoryPath);
+    } else {
+      nextDisabled.add(memoryPath);
+    }
+    await this.updateSettings({ disabledMemoryPaths: Array.from(nextDisabled) });
+    return {
+      ...target,
+      scope: target.scope ?? "project",
+      enabled
+    };
   }
 
   async fetchProviderModels(input: {
@@ -1474,10 +1666,9 @@ export class HarnessEngine {
       this.createModelFactoryOptionsForTarget(primaryTarget, session.id, callSource)
     );
     await this.flushEmits(session.id);
-    const [mcpToolset, skills, memoryFiles, existingEvents] = await Promise.all([
+    const [mcpToolset, { skills, memoryFiles }, existingEvents] = await Promise.all([
       this.mcpManager.loadEnabledTools(settings.mcpServers),
-      this.driver.env.listSkills(session.workspaceRoot),
-      this.driver.env.listMemoryFiles(session.workspaceRoot),
+      this.loadActiveSkillsAndMemories(session.workspaceRoot, settings),
       this.driver.persistence.events.readAfter(session.id, 0)
     ]);
     const initialArtifactVersions = buildArtifactVersionMap(existingEvents);
@@ -1542,7 +1733,76 @@ export class HarnessEngine {
     };
     const staticOverheadTokens = computeStaticContextTokens(telemetryBaseOptions);
 
+    const workspaceRoot = session.workspaceRoot;
+    const activeSkillIds = new Set(skills.map((s) => s.id));
+    const activeMemoryPaths = new Set(memoryFiles.map((m) => m.path));
+    const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
+    const readMemoryFile = this.driver.env.readMemoryFile?.bind(this.driver.env);
+    const writeMemoryFile = this.driver.env.writeMemoryFile?.bind(this.driver.env);
+
+    const resolveActiveSkillIdFromPath = (relativePath: string): string | null => {
+      const normalized = relativePath.replaceAll("\\", "/").replace(/^\/+/, "");
+      const withoutPrefix = normalized.startsWith("skills/")
+        ? normalized.slice("skills/".length)
+        : normalized;
+      const skillId = withoutPrefix.split("/").filter(Boolean)[0];
+      return skillId ?? null;
+    };
+
+    const skillsSource: SkillsBackendSource | undefined = readSkillFile
+      ? {
+          listSkills: async () => skills,
+          readSkillFile: async (relativePath) => {
+            const skillId = resolveActiveSkillIdFromPath(relativePath);
+            if (!skillId || !activeSkillIds.has(skillId)) {
+              return null;
+            }
+            return readSkillFile(workspaceRoot, relativePath);
+          }
+        }
+      : undefined;
+
+    const memoriesSource: MemoriesBackendSource | undefined = readMemoryFile
+      ? {
+          listMemoryFiles: async () => memoryFiles,
+          readMemoryFile: async (memoryPath) => {
+            if (!activeMemoryPaths.has(memoryPath)) {
+              return null;
+            }
+            return readMemoryFile(workspaceRoot, memoryPath);
+          },
+          writeMemoryFile: writeMemoryFile
+            ? async (memoryPath, content) => writeMemoryFile(workspaceRoot, memoryPath, content)
+            : undefined
+        }
+      : undefined;
+
+    // 每次图执行入口重置线程检查点内缓存的技能与记忆快照，确保启停和在线编辑在下一轮即时生效
+    const dynamicAssetsRefreshMiddleware = createMiddleware({
+      name: "DynamicAssetsRefreshMiddleware",
+      stateSchema: new StateSchema({
+        skillsMetadata: skillsMetadataValue,
+        memoryContents: z.record(z.string(), z.string()).optional()
+      }),
+      beforeAgent: async () => {
+        const memoryContents: Record<string, string> = {};
+        if (readMemoryFile) {
+          for (const mem of memoryFiles) {
+            const body = await readMemoryFile(workspaceRoot, mem.path);
+            if (body) {
+              memoryContents[mem.path] = body;
+            }
+          }
+        }
+        return {
+          skillsMetadata: null,
+          memoryContents
+        };
+      }
+    });
+
     const customMiddlewares = [
+      dynamicAssetsRefreshMiddleware,
       todoListMiddleware(),
       toolCallLimitMiddleware({ threadLimit: 200, runLimit: 40, exitBehavior: "continue" }),
       ...(fallbackModels.length > 0 ? [modelFallbackMiddleware(...fallbackModels)] : []),
@@ -1574,14 +1834,6 @@ export class HarnessEngine {
 
     const skillPaths = skills.length > 0 ? ["/skills/"] : undefined;
     const memoryPaths = memoryFiles.map((m) => m.path);
-    const workspaceRoot = this.driver.fs.getRootPath();
-    const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
-    const skillsSource: SkillsBackendSource | undefined = readSkillFile
-      ? {
-          listSkills: () => this.driver.env.listSkills(workspaceRoot),
-          readSkillFile: (relativePath) => readSkillFile(workspaceRoot, relativePath)
-        }
-      : undefined;
 
     const agent = createDeepAgent({
       name: "tracking-harness-agent",
@@ -1592,7 +1844,8 @@ export class HarnessEngine {
         this.driver.fs,
         this.driver.shell,
         this.storeAdapter,
-        skillsSource
+        skillsSource,
+        memoriesSource
       ),
       store: this.storeAdapter,
       checkpointer,
@@ -1626,6 +1879,22 @@ export class HarnessEngine {
     ].join("");
   }
 
+  private async loadActiveSkillsAndMemories(
+    workspaceRoot: string,
+    settings: HarnessSettings
+  ): Promise<{ skills: SkillSummary[]; memoryFiles: MemoryFileSummary[] }> {
+    const disabledSkills = new Set(settings.disabledSkillIds ?? []);
+    const disabledMemories = new Set(settings.disabledMemoryPaths ?? []);
+    const [allSkills, allMemories] = await Promise.all([
+      this.driver.env.listSkills(workspaceRoot),
+      this.driver.env.listMemoryFiles(workspaceRoot)
+    ]);
+    return {
+      skills: allSkills.filter((s) => s.enabled !== false && !disabledSkills.has(s.id)),
+      memoryFiles: allMemories.filter((m) => m.enabled !== false && !disabledMemories.has(m.path))
+    };
+  }
+
   /**
    * 为尚未产生消息回合的空会话生成初始白盒上下文预算快照。
    * @author ding.shichen
@@ -1633,10 +1902,10 @@ export class HarnessEngine {
   private async buildBaselineContextSnapshot(session: SessionSummary): Promise<ContextSnapshot> {
     const settings = await this.getSettings();
     const resolvedModel = resolveEffectiveModelConfig(settings, session.modelId || undefined);
-    const [skills, memoryFiles] = await Promise.all([
-      this.driver.env.listSkills(session.workspaceRoot),
-      this.driver.env.listMemoryFiles(session.workspaceRoot)
-    ]);
+    const { skills, memoryFiles } = await this.loadActiveSkillsAndMemories(
+      session.workspaceRoot,
+      settings
+    );
 
     return buildContextSnapshot(0, {
       totalTokens: resolvedModel?.contextWindowTokens ?? 1_000_000,
@@ -1651,7 +1920,7 @@ export class HarnessEngine {
   }
 
   /**
-   * 当全局设置（如压缩阈值、Buffer 比例、系统提示词或模型）变化后，
+   * 当全局设置（如压缩阈值、Buffer 比例、系统提示词、技能/记忆开关或模型）变化后，
    * 根据会话已有的最新快照重算白盒上下文指标并保证遥测同步。
    * @author ding.shichen
    */
@@ -1661,10 +1930,10 @@ export class HarnessEngine {
     previous: ContextSnapshot
   ): Promise<ContextSnapshot> {
     const resolvedModel = resolveEffectiveModelConfig(settings, session.modelId || undefined);
-    const [skills, memoryFiles] = await Promise.all([
-      this.driver.env.listSkills(session.workspaceRoot),
-      this.driver.env.listMemoryFiles(session.workspaceRoot)
-    ]);
+    const { skills, memoryFiles } = await this.loadActiveSkillsAndMemories(
+      session.workspaceRoot,
+      settings
+    );
     const messagesTokens =
       previous.categories.find((c) => c.key === "messages")?.tokens ?? 0;
 
@@ -1686,13 +1955,18 @@ export class HarnessEngine {
     previous: ContextSnapshot
   ): Promise<ContextSnapshot> {
     const next = await this.recomputeContextSnapshot(session, settings, previous);
+    const assetListChanged = (a: ContextAssetItem[], b: ContextAssetItem[]) =>
+      a.length !== b.length ||
+      a.some((item, idx) => item.id !== b[idx]?.id || item.tokens !== b[idx]?.tokens);
     const changed =
       previous.autocompactThresholdRatio !== next.autocompactThresholdRatio ||
       previous.thresholdTokens !== next.thresholdTokens ||
       previous.reservedTokens !== next.reservedTokens ||
       previous.reservedPercent !== next.reservedPercent ||
       previous.totalTokens !== next.totalTokens ||
-      previous.usedTokens !== next.usedTokens;
+      previous.usedTokens !== next.usedTokens ||
+      assetListChanged(previous.skillsList ?? [], next.skillsList ?? []) ||
+      assetListChanged(previous.memoryFilesList ?? [], next.memoryFilesList ?? []);
     return changed ? next : previous;
   }
 

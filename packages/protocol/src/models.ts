@@ -184,6 +184,17 @@ export const PluginConfigSchema = z.object({
 export type PluginConfig = z.infer<typeof PluginConfigSchema>;
 
 /**
+ * 技能与记忆文件的作用域类型（工作区项目级 / 用户全局级）。
+ * @author ding.shichen
+ */
+export const AssetScopeSchema = z.enum(["project", "global"]);
+/**
+ * 技能与记忆文件的作用域类型。
+ * @author ding.shichen
+ */
+export type AssetScope = z.infer<typeof AssetScopeSchema>;
+
+/**
  * 技能（Skill）摘要信息数据结构 Schema。
  * @author ding.shichen
  */
@@ -192,6 +203,7 @@ export const SkillSummarySchema = z.object({
   name: z.string(),
   description: z.string(),
   path: z.string(),
+  scope: AssetScopeSchema.default("project"),
   enabled: z.boolean().default(true),
   tokensEstimate: z.number().int().nonnegative().default(0)
 });
@@ -208,6 +220,8 @@ export type SkillSummary = z.infer<typeof SkillSummarySchema>;
 export const MemoryFileSummarySchema = z.object({
   path: z.string(),
   title: z.string(),
+  scope: AssetScopeSchema.default("project"),
+  enabled: z.boolean().default(true),
   tokensEstimate: z.number().int().nonnegative().default(0),
   updatedAt: z.string().optional()
 });
@@ -324,6 +338,8 @@ export const HarnessSettingsSchema = z.object({
   autocompactBufferRatio: z.number().min(0.05).max(0.3).default(0.15),
   mcpServers: z.array(McpServerConfigSchema).default([]),
   plugins: z.array(PluginConfigSchema).default([]),
+  disabledSkillIds: z.array(z.string()).default([]),
+  disabledMemoryPaths: z.array(z.string()).default([]),
   activeGatewayId: z.string().default("local-daemon"),
   gateways: z.array(GatewayEndpointSchema).default([])
 });
@@ -348,6 +364,8 @@ export const HarnessSettingsPatchSchema = z.object({
   autocompactBufferRatio: z.number().min(0.05).max(0.3).optional(),
   mcpServers: z.array(McpServerConfigSchema).optional(),
   plugins: z.array(PluginConfigSchema).optional(),
+  disabledSkillIds: z.array(z.string()).optional(),
+  disabledMemoryPaths: z.array(z.string()).optional(),
   activeGatewayId: z.string().optional(),
   gateways: z.array(GatewayEndpointSchema).optional()
 });
@@ -420,6 +438,10 @@ export function normalizeHarnessSettings(
     models: raw?.models ?? defaults?.models ?? [],
     mcpServers: raw?.mcpServers ?? defaults?.mcpServers ?? [],
     plugins: raw?.plugins ?? defaults?.plugins ?? [],
+    disabledSkillIds: Array.from(new Set(raw?.disabledSkillIds ?? defaults?.disabledSkillIds ?? [])),
+    disabledMemoryPaths: Array.from(
+      new Set(raw?.disabledMemoryPaths ?? defaults?.disabledMemoryPaths ?? [])
+    ),
     gateways: raw?.gateways ?? defaults?.gateways ?? []
   });
 }

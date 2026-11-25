@@ -137,11 +137,34 @@ describe("driver-sandbox", () => {
       const skills = await driver.env.listSkills(ws);
       const byId = new Map(skills.map((s) => [s.id, s]));
       expect(byId.get("ws-sandbox-skill")?.description).toBe("Sandbox workspace agent skill");
+      expect(byId.get("ws-sandbox-skill")?.scope).toBe("project");
       expect(byId.get("home-sandbox-skill")?.description).toBe("Home sandbox agent skill description");
+      expect(byId.get("home-sandbox-skill")?.scope).toBe("global");
 
       const body = await driver.env.readSkillFile?.(ws, "/skills/home-sandbox-skill/SKILL.md");
       expect(body).toContain("# Home Sandbox");
       expect(await driver.env.readSkillFile?.(ws, "/skills/../etc/passwd")).toBeNull();
+
+      // 验证沙箱 Memory 读写与作用域区分及路径穿越防护
+      const savedWsMem = await driver.env.writeMemoryFile?.(
+        ws,
+        "/memories/AGENTS.md",
+        "# Sandbox Project Rules\nStrict check.\n"
+      );
+      expect(savedWsMem?.scope).toBe("project");
+      const savedBotMem = await driver.env.writeMemoryFile?.(
+        ws,
+        "/memories/SANDBOX_AGENTS.md",
+        "# Persistent Bot Memory\nRemember container paths.\n"
+      );
+      expect(savedBotMem?.scope).toBe("global");
+      expect(await driver.env.readMemoryFile?.(ws, "/memories/SANDBOX_AGENTS.md")).toContain(
+        "Remember container paths."
+      );
+      expect(await driver.env.readMemoryFile?.(ws, "/memories/../etc/passwd")).toBeNull();
+      await expect(
+        driver.env.writeMemoryFile!(ws, "/memories/../escape.md", "bad")
+      ).rejects.toThrow(/denied/i);
     } finally {
       await driver.close();
       await fs.rm(tempBase, { recursive: true, force: true });

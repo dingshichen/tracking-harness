@@ -1,14 +1,18 @@
 import { execFile } from "node:child_process";
-import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
+  collectMemoryFilesFromCandidates,
   collectSkillsFromDirectories,
   measureDirStats,
   measureSqliteDbBytes,
+  readMemoryFileFromCandidates,
   readSkillFileFromDirectories,
-  resolveSkillDirectories
+  resolveScopedSkillDirectories,
+  writeMemoryFileToCandidates,
+  type MemoryFileCandidate,
+  type ScopedSkillDirectory
 } from "@tracking-harness/driver-local";
 import type {
   EnvironmentInfo,
@@ -61,12 +65,41 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
     };
   }
 
-  private getSkillDirs(workspaceRoot: string): string[] {
-    return resolveSkillDirectories({
+  private getSkillDirs(workspaceRoot: string): ScopedSkillDirectory[] {
+    return resolveScopedSkillDirectories({
       workspaceRoot,
       homeDir: this.homeDir,
-      extraDirs: [path.join(this.dataDir, "skills")]
+      extraDirs: [path.join(this.dataDir, "skills")],
+      extraDirsScope: "global"
     });
+  }
+
+  private getMemoryCandidates(workspaceRoot: string): MemoryFileCandidate[] {
+    const resolvedWs = path.resolve(workspaceRoot);
+    const resolvedData = path.resolve(this.dataDir);
+    return [
+      {
+        absPath: path.join(resolvedWs, "AGENTS.md"),
+        allowedRoot: resolvedWs,
+        virtualPath: "/memories/AGENTS.md",
+        title: "Project AGENTS.md",
+        scope: "project"
+      },
+      {
+        absPath: path.join(resolvedWs, ".tracking-harness", "MEMORY.md"),
+        allowedRoot: resolvedWs,
+        virtualPath: "/memories/MEMORY.md",
+        title: "Workspace Memory",
+        scope: "project"
+      },
+      {
+        absPath: path.join(resolvedData, "memories", "AGENTS.md"),
+        allowedRoot: resolvedData,
+        virtualPath: "/memories/SANDBOX_AGENTS.md",
+        title: "Persistent Bot Memory",
+        scope: "global"
+      }
+    ];
   }
 
   async listSkills(workspaceRoot: string): Promise<SkillSummary[]> {
@@ -78,21 +111,19 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
   }
 
   async listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]> {
-    const candidates = [
-      { abs: path.join(workspaceRoot, "AGENTS.md"), vpath: "/memories/AGENTS.md", title: "Project AGENTS.md" },
-      { abs: path.join(this.dataDir, "memories", "AGENTS.md"), vpath: "/memories/SANDBOX_AGENTS.md", title: "Persistent Bot Memory" }
-    ];
-    const items: MemoryFileSummary[] = [];
-    for (const c of candidates) {
-      const body = await fs.readFile(c.abs, "utf8").catch(() => null);
-      if (!body) continue;
-      items.push({
-        path: c.vpath,
-        title: c.title,
-        tokensEstimate: Math.max(1, Math.ceil(body.length / 4))
-      });
-    }
-    return items;
+    return collectMemoryFilesFromCandidates(this.getMemoryCandidates(workspaceRoot));
+  }
+
+  async readMemoryFile(workspaceRoot: string, memoryPath: string): Promise<string | null> {
+    return readMemoryFileFromCandidates(this.getMemoryCandidates(workspaceRoot), memoryPath);
+  }
+
+  async writeMemoryFile(
+    workspaceRoot: string,
+    memoryPath: string,
+    content: string
+  ): Promise<MemoryFileSummary> {
+    return writeMemoryFileToCandidates(this.getMemoryCandidates(workspaceRoot), memoryPath, content);
   }
 
   /**

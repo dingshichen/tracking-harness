@@ -6101,6 +6101,240 @@ async function main() {
       }
     });
 
+    // 15g. Skills 作用域/预览/启停 与 Memory 在线查看/编辑/开关全栈闭环（Issue #98）
+    await runScenario(scenarios, "15g-customize-skills-memory", async () => {
+      const rpcCall = async (method, params = {}) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: `15g-${method}`, method, params })
+        });
+        return res.json();
+      };
+
+      const envRes = await rpcCall("workspace.env");
+      const activeRoot = envRes?.result?.activeRoot;
+      if (!activeRoot) {
+        throw new Error(`15g 无法获取 activeRoot: ${JSON.stringify(envRes)}`);
+      }
+
+      const skillRoot = path.join(activeRoot, ".agents");
+      const skillDir = path.join(skillRoot, "skills", "e2e-toggle-skill");
+      const agentsMdPath = path.join(activeRoot, "AGENTS.md");
+      const thDir = path.join(activeRoot, ".tracking-harness");
+      const thMemoryPath = path.join(thDir, "MEMORY.md");
+      const initialAgentsMd = "# E2E Project Agents\nBaseline instruction rule.\n";
+
+      await fs.promises.mkdir(skillDir, { recursive: true });
+      await fs.promises.writeFile(
+        path.join(skillDir, "SKILL.md"),
+        [
+          "---",
+          "name: e2e-toggle-skill",
+          "description: E2E scoped toggle & preview verification skill.",
+          "---",
+          "",
+          "# E2E Toggle Skill",
+          "Inspect SKILL.md preview and toggle state cleanly."
+        ].join("\n"),
+        "utf8"
+      );
+      await fs.promises.writeFile(agentsMdPath, initialAgentsMd, "utf8");
+      await fs.promises.mkdir(thDir, { recursive: true });
+      await fs.promises.writeFile(thMemoryPath, "# Workspace Memory\nShared context note.\n", "utf8");
+
+      try {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await desktopPage.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="context-ring-gauge"]')
+              ?.getAttribute("aria-label")
+              ?.startsWith("Context:"),
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        }
+        if (!(await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
+          await desktopPage.locator('button[title="Expand right inspector"]').click();
+        }
+
+        const inspector = desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]');
+        await inspector.locator('[data-context-row="skills"]').waitFor({ state: "visible", timeout: 10_000 });
+
+        const parseRowTokens = async (rowKey) => {
+          const text = await inspector.locator(`[data-context-row="${rowKey}"] span.font-code`).first().innerText();
+          const trimmed = text.trim().toLowerCase();
+          if (trimmed.endsWith("k")) return Math.round(parseFloat(trimmed) * 1000);
+          return parseInt(trimmed, 10) || 0;
+        };
+
+        const beforeSkillsTok = await parseRowTokens("skills");
+        const beforeMemTok = await parseRowTokens("memory_files");
+        if (beforeSkillsTok <= 0 || beforeMemTok <= 0) {
+          throw new Error(`15g 初始 Skills/Memory Token 异常: skills=${beforeSkillsTok}, mem=${beforeMemTok}`);
+        }
+
+        await desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Customize")').first().click();
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="Customize Instructions, Skills & Memory"]');
+        await dialog.waitFor({ state: "visible", timeout: 8_000 });
+        await dialog.getByText("Project Scope", { exact: false }).first().waitFor({ state: "visible", timeout: 5_000 });
+
+        // 1) 预览 SKILL.md 并切换 Skill 开关
+        await dialog.getByRole("button", { name: "Preview SKILL.md for e2e-toggle-skill" }).click();
+        const preview = dialog.getByTestId("skill-preview-e2e-toggle-skill");
+        await preview.waitFor({ state: "visible", timeout: 5_000 });
+        if (!(await preview.innerText()).includes("Inspect SKILL.md preview")) {
+          throw new Error("15g SKILL.md 预览未正确展示文件内容");
+        }
+
+        await dialog.getByRole("switch", { name: "Disable skill e2e-toggle-skill" }).click();
+        await dialog.getByRole("switch", { name: "Enable skill e2e-toggle-skill" }).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+        await desktopPage.waitForFunction(
+          (prevTok) => {
+            const el = document.querySelector('[data-context-row="skills"] span.font-code');
+            const val = el?.textContent?.trim() || "0";
+            const num = val.endsWith("k") ? Math.round(parseFloat(val) * 1000) : parseInt(val, 10) || 0;
+            return num < prevTok;
+          },
+          beforeSkillsTok,
+          { timeout: 8_000 }
+        );
+        const afterDisableSkillTok = await parseRowTokens("skills");
+
+        // 重新启用技能并打开 Memory 编辑器在线修改保存
+        await dialog.getByRole("switch", { name: "Enable skill e2e-toggle-skill" }).click();
+        await dialog.getByRole("switch", { name: "Disable skill e2e-toggle-skill" }).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+
+        await dialog.getByRole("button", { name: "Edit Project AGENTS.md" }).click();
+        const memEditor = dialog.getByLabel("Memory editor for Project AGENTS.md");
+        await memEditor.waitFor({ state: "visible", timeout: 5_000 });
+        const expandedAgentsMd =
+          "# E2E Project Agents\n" +
+          "Verified strict static DDL, RBAC isolation, and zero secret exposure. ".repeat(8);
+        await memEditor.fill(expandedAgentsMd);
+        await dialog.getByRole("button", { name: "Save Memory" }).click();
+        await dialog.getByText("Memory file saved (/memories/AGENTS.md).", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 8_000
+        });
+
+        const diskContent = await fs.promises.readFile(agentsMdPath, "utf8");
+        if (diskContent !== expandedAgentsMd) {
+          throw new Error("15g 在线保存 AGENTS.md 后磁盘内容未更新");
+        }
+
+        await desktopPage.waitForFunction(
+          (prevTok) => {
+            const el = document.querySelector('[data-context-row="memory_files"] span.font-code');
+            const val = el?.textContent?.trim() || "0";
+            const num = val.endsWith("k") ? Math.round(parseFloat(val) * 1000) : parseInt(val, 10) || 0;
+            return num > prevTok;
+          },
+          beforeMemTok,
+          { timeout: 8_000 }
+        );
+        const afterEditMemTok = await parseRowTokens("memory_files");
+
+        // 保持 Project Scope 与 SKILL.md 预览在视口内采集浅色 After 截图
+        await dialog.getByTestId("skill-item-e2e-toggle-skill").scrollIntoViewIfNeeded();
+        const modalLightTelemetry = await collectDomTelemetry(desktopPage);
+        if (modalLightTelemetry.horizontalOverflowPx > 0 || modalLightTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15g 浅色 Customize 遥测异常: ${JSON.stringify(modalLightTelemetry)}`);
+        }
+        const screenshot = await snap(desktopPage, "15h-customize-skills-memory-light.png");
+
+        // 切深色主题并打开 Memory Edit 展示编辑态与双主题对比度，同时校验 1024px 响应式无溢出
+        await closeAnyModal(desktopPage);
+        await desktopPage.locator('button[title="Switch to dark theme"]').click();
+        await desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Customize")').first().click();
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByRole("button", { name: "Edit Project AGENTS.md" }).click();
+        const darkMemEditor = dialog.getByLabel("Memory editor for Project AGENTS.md");
+        await darkMemEditor.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByTestId("memory-item-/memories/AGENTS.md").scrollIntoViewIfNeeded();
+        const modalDarkTelemetry = await collectDomTelemetry(desktopPage);
+        if (!modalDarkTelemetry.darkTheme || modalDarkTelemetry.horizontalOverflowPx > 0 || modalDarkTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15g 深色 Customize 遥测异常: ${JSON.stringify(modalDarkTelemetry)}`);
+        }
+        const darkScreenshot = await snap(desktopPage, "15i-customize-skills-memory-dark.png");
+
+        // 在 1440x900 右侧栏展开状态下测试禁用 Project AGENTS.md 后 Token 即时下降
+        await dialog.getByRole("switch", { name: "Disable memory Project AGENTS.md" }).click();
+        await desktopPage.waitForFunction(
+          (prevTok) => {
+            const el = document.querySelector('[data-context-row="memory_files"] span.font-code');
+            const val = el?.textContent?.trim() || "0";
+            const num = val.endsWith("k") ? Math.round(parseFloat(val) * 1000) : parseInt(val, 10) || 0;
+            return num < prevTok;
+          },
+          afterEditMemTok,
+          { timeout: 8_000 }
+        );
+        const afterDisableMemTok = await parseRowTokens("memory_files");
+
+        // 随后校验 1024px 响应式弹窗无水平溢出与无未标注按钮，并恢复 1440x900
+        await desktopPage.setViewportSize({ width: 1024, height: 768 });
+        await desktopPage.waitForTimeout(150);
+        const modalCompactTelemetry = await collectDomTelemetry(desktopPage);
+        if (modalCompactTelemetry.horizontalOverflowPx > 0 || modalCompactTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15g 1024px Customize 遥测异常: ${JSON.stringify(modalCompactTelemetry)}`);
+        }
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+
+        // 关闭弹窗并还原浅色后校验工作台主区与 Composer 无遮挡遥测
+        await closeAnyModal(desktopPage);
+        await dialog.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
+        const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click();
+          await desktopPage.waitForTimeout(150);
+        }
+        const telemetry = await collectDomTelemetry(desktopPage);
+        if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0 || !telemetry.composerUnobstructed) {
+          throw new Error(`15g 收尾工作台遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+
+        return {
+          screenshot,
+          darkScreenshot,
+          beforeSkillsTok,
+          afterDisableSkillTok,
+          beforeMemTok,
+          afterEditMemTok,
+          afterDisableMemTok,
+          telemetry,
+          modalLightTelemetry,
+          modalDarkTelemetry,
+          modalCompactTelemetry
+        };
+      } finally {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await closeAnyModal(desktopPage).catch(() => {});
+        const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        await rpcCall("settings.update", {
+          disabledSkillIds: [],
+          disabledMemoryPaths: []
+        }).catch(() => {});
+        await fs.promises.rm(skillRoot, { recursive: true, force: true }).catch(() => {});
+        await fs.promises.rm(agentsMdPath, { force: true }).catch(() => {});
+        await fs.promises.rm(thMemoryPath, { force: true }).catch(() => {});
+      }
+    });
+
     await desktopCtx.close();
 
     // 16. Control Center 中控管理控制台端到端校验 (apps/admin)

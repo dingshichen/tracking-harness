@@ -8,10 +8,12 @@ import type {
   FileDiffRecord,
   HarnessEventEnvelope,
   HarnessSettings,
+  MemoryFileSummary,
   PermissionMode,
   RoutineDefinition,
   SessionGroup,
-  SessionSummary
+  SessionSummary,
+  SkillSummary
 } from "@tracking-harness/protocol";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import {
@@ -29,6 +31,7 @@ import { ArtifactsPane } from "../components/ArtifactsPane.js";
 import { BuiltInBrowserPane } from "../components/BuiltInBrowserPane.js";
 import { ControlCenterProvidersSection } from "../components/ControlCenterSettingsSection.js";
 import { LeftSidebar } from "../components/LeftSidebar.js";
+import { RightInspector } from "../components/RightInspector.js";
 import { SideChatDrawer } from "../components/SideChatDrawer.js";
 import { LoginView } from "../components/LoginView.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
@@ -712,6 +715,8 @@ describe("packages/ui Workbench", () => {
       autocompactBufferRatio: 0.15,
       mcpServers: [],
       plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
       activeGatewayId: "local-daemon",
       gateways: []
     };
@@ -904,6 +909,8 @@ describe("packages/ui Workbench", () => {
       autocompactBufferRatio: 0.15,
       mcpServers: [],
       plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
       activeGatewayId: "local-daemon",
       gateways: []
     };
@@ -1094,6 +1101,8 @@ describe("packages/ui form state sync & feedback", () => {
     autocompactBufferRatio: 0.15,
     mcpServers: [],
     plugins: [],
+    disabledSkillIds: [],
+    disabledMemoryPaths: [],
     activeGatewayId: "local-daemon",
     gateways: []
   };
@@ -2055,6 +2064,8 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
           autocompactBufferRatio: 0.15,
           mcpServers: [],
           plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
           activeGatewayId: "local-daemon",
           gateways: []
         };
@@ -3448,6 +3459,8 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
           autocompactBufferRatio: 0.15,
           mcpServers: [],
           plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
           activeGatewayId: "local-daemon",
           gateways: []
         };
@@ -3508,6 +3521,8 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
       autocompactBufferRatio: 0.15,
       mcpServers: [],
       plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
       activeGatewayId: "local-daemon",
       gateways: []
     };
@@ -3899,6 +3914,8 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
         autocompactBufferRatio: 0.15,
         mcpServers: [],
         plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: []
       },
@@ -4819,6 +4836,8 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
         { id: "plg-1", name: "Code Reviewer", description: "Reviews code", enabled: true, skills: [], mcpServerIds: [] },
         { id: "plg-2", name: "Docs Sync", description: "Syncs docs", enabled: false, skills: [], mcpServerIds: [] }
       ],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
       activeGatewayId: "local-daemon",
       gateways: []
     };
@@ -4980,6 +4999,8 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
         autocompactBufferRatio: 0.15,
         mcpServers: [],
         plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: []
       },
@@ -5023,6 +5044,8 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
       autocompactBufferRatio: 0.15,
       mcpServers: [],
       plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
       activeGatewayId: "local-daemon",
       gateways: [],
       ...initial
@@ -5096,6 +5119,8 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
         autocompactBufferRatio: 0.15,
         mcpServers: [],
         plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: []
       },
@@ -5161,6 +5186,8 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
         autocompactBufferRatio: 0.15,
         mcpServers: [],
         plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: []
       }
@@ -5419,6 +5446,8 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
         autocompactBufferRatio: 0.15,
         mcpServers: [],
         plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: []
       }
@@ -6715,6 +6744,8 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     autocompactBufferRatio: 0.15,
     mcpServers: [],
     plugins: [],
+    disabledSkillIds: [],
+    disabledMemoryPaths: [],
     activeGatewayId: "local-daemon",
     gateways: []
   });
@@ -8354,6 +8385,8 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
         autocompactBufferRatio: 0.15,
         mcpServers: [],
         plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
         activeGatewayId: "gw-1",
         gateways: []
       },
@@ -8681,6 +8714,8 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
         autocompactBufferRatio: 0.15,
         mcpServers: [],
         plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: []
       },
@@ -8734,6 +8769,8 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
     autocompactBufferRatio: 0.15,
     mcpServers: [],
     plugins: [],
+    disabledSkillIds: [],
+    disabledMemoryPaths: [],
     activeGatewayId: "local-daemon",
     gateways: []
   });
@@ -9369,6 +9406,8 @@ describe("packages/ui RightInspector Environment presets (#70)", () => {
         }
       ],
       plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
       activeGatewayId: "local-daemon",
       gateways: []
     };
@@ -9789,6 +9828,8 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
           autocompactBufferRatio: 0.15,
           mcpServers: [],
           plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
           activeGatewayId: "local-daemon",
           gateways: []
         },
@@ -9841,6 +9882,8 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
             { id: "m2", name: "Github MCP", transport: "sse", enabled: false, toolCount: 1 }
           ],
           plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
           activeGatewayId: "local-daemon",
           gateways: []
         },
@@ -9912,6 +9955,8 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
     autocompactBufferRatio: 0.15,
     mcpServers: [],
     plugins: [],
+    disabledSkillIds: [],
+    disabledMemoryPaths: [],
     activeGatewayId: "local-daemon",
     gateways: []
   };
@@ -10295,6 +10340,8 @@ describe("模型目录关联填充、动态推理强度与读图拦截", () => {
       autocompactBufferRatio: 0.15,
       mcpServers: [],
       plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
       activeGatewayId: "local-daemon",
       gateways: []
     };
@@ -10480,6 +10527,8 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
       autocompactBufferRatio: 0.15,
       mcpServers: [],
       plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
       activeGatewayId: "local-daemon",
       gateways: []
     };
@@ -10820,6 +10869,8 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     autocompactBufferRatio: 0.15,
     mcpServers: [],
     plugins: [],
+    disabledSkillIds: [],
+    disabledMemoryPaths: [],
     activeGatewayId: "local-daemon",
     gateways: []
   };
@@ -11191,5 +11242,241 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     });
     expect(useHarnessStore.getState().preventSleepActive).toBe(false);
     expect(preventSleepSpy).toHaveBeenLastCalledWith(false, undefined);
+  });
+});
+
+describe("Customize Skills & Memory (#98)", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("Customize 按作用域分组展示 Skills/Memory、支持 SKILL.md 预览、Memory 编辑与开关实时同步 Context Monitor (#98)", async () => {
+    const initialSkills: SkillSummary[] = [
+      {
+        id: "proj-alpha",
+        name: "proj-alpha",
+        description: "Project scoped alpha skill",
+        path: "/skills/proj-alpha/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: 120
+      },
+      {
+        id: "global-beta",
+        name: "global-beta",
+        description: "Global user beta skill",
+        path: "/skills/global-beta/SKILL.md",
+        scope: "global",
+        enabled: true,
+        tokensEstimate: 80
+      }
+    ];
+    let serverSkills = initialSkills.map((s) => ({ ...s }));
+    let serverMemories: MemoryFileSummary[] = [
+      {
+        path: "/memories/AGENTS.md",
+        title: "Project AGENTS.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: 150
+      },
+      {
+        path: "/memories/USER_AGENTS.md",
+        title: "Global User Memory",
+        scope: "global",
+        enabled: true,
+        tokensEstimate: 50
+      }
+    ];
+    let agentsContent = "# Project Rules\nInitial guidelines.";
+
+    const buildSnapshot = () => {
+      const activeSkills = serverSkills.filter((s) => s.enabled);
+      const activeMems = serverMemories.filter((m) => m.enabled);
+      const skillsTokens = activeSkills.reduce((acc, s) => acc + s.tokensEstimate, 0);
+      const memTokens = activeMems.reduce((acc, m) => acc + m.tokensEstimate, 0);
+      const usedTokens = 500 + skillsTokens + memTokens;
+      return {
+        usedTokens,
+        totalTokens: 100_000,
+        usedPercent: Number(((usedTokens / 100_000) * 100).toFixed(1)),
+        reservedTokens: 15_000,
+        reservedPercent: 15,
+        allocatedTokens: usedTokens + 15_000,
+        allocatedPercent: 16,
+        freeTokens: 85_000 - usedTokens,
+        freePercent: 84,
+        categories: [
+          { key: "messages", label: "Messages", tokens: 500, percent: 0.5, color: "#C96442" },
+          { key: "skills", label: "Skills", tokens: skillsTokens, percent: 0.2, color: "#D19A45" },
+          {
+            key: "memory_files",
+            label: "Memory files",
+            tokens: memTokens,
+            percent: 0.2,
+            color: "#7C8B99"
+          }
+        ],
+        mcpToolsList: [],
+        skillsList: activeSkills.map((s) => ({
+          id: s.id,
+          name: s.name,
+          source: s.path,
+          tokens: s.tokensEstimate
+        })),
+        memoryFilesList: activeMems.map((m) => ({
+          id: m.path,
+          name: m.title,
+          source: m.path,
+          tokens: m.tokensEstimate
+        }))
+      };
+    };
+
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "skills.list") return serverSkills;
+      if (method === "memories.list") return serverMemories;
+      if (method === "skills.read") {
+        return {
+          id: "proj-alpha",
+          path: "/skills/proj-alpha/SKILL.md",
+          content: "---\nname: proj-alpha\n---\n# Alpha Skill Guide\nAlways verify before merge."
+        };
+      }
+      if (method === "skills.toggle") {
+        const p = params as { id: string; enabled: boolean };
+        serverSkills = serverSkills.map((s) => (s.id === p.id ? { ...s, enabled: p.enabled } : s));
+        return serverSkills.find((s) => s.id === p.id)!;
+      }
+      if (method === "memories.read") {
+        const p = params as { path: string };
+        const meta = serverMemories.find((m) => m.path === p.path)!;
+        return {
+          ...meta,
+          content: p.path === "/memories/AGENTS.md" ? agentsContent : "# Global Preferences\nBe concise."
+        };
+      }
+      if (method === "memories.write") {
+        const p = params as { path: string; content: string };
+        agentsContent = p.content;
+        const nextTokens = Math.max(1, Math.ceil(p.content.length / 4));
+        serverMemories = serverMemories.map((m) =>
+          m.path === p.path ? { ...m, tokensEstimate: nextTokens } : m
+        );
+        return serverMemories.find((m) => m.path === p.path)!;
+      }
+      if (method === "memories.toggle") {
+        const p = params as { path: string; enabled: boolean };
+        serverMemories = serverMemories.map((m) =>
+          m.path === p.path ? { ...m, enabled: p.enabled } : m
+        );
+        return serverMemories.find((m) => m.path === p.path)!;
+      }
+      if (method === "session.get") {
+        return {
+          session: {
+            id: "sess-98",
+            title: "Session 98",
+            status: "idle",
+            workbenchMode: "cowork",
+            permissionMode: "auto",
+            workspaceRoot: "/ws",
+            lastSeq: 0,
+            createdAt: "2026-11-25T00:00:00.000Z",
+            updatedAt: "2026-11-25T00:00:00.000Z"
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: buildSnapshot()
+        };
+      }
+      return {};
+    });
+
+    const baseSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    useHarnessStore.setState({
+      client: { call } as never,
+      activeSessionId: "sess-98",
+      rightInspectorOpen: true,
+      customizeModalOpen: true,
+      settings: baseSettings,
+      skills: serverSkills,
+      memories: serverMemories,
+      contextSnapshot: buildSnapshot() as never
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(
+      <>
+        <RightInspector platformBridge={bridge} />
+        <CustomizeModal />
+      </>
+    );
+
+    // 1. 验证按作用域分组展示与初始 Context Monitor Token 数值
+    expect(screen.getByText("Project Scope (1)")).toBeTruthy();
+    expect(screen.getByText("Global Scope (1)")).toBeTruthy();
+    const skillsRow = document.querySelector('[data-context-row="skills"]') as HTMLElement;
+    const memRow = document.querySelector('[data-context-row="memory_files"]') as HTMLElement;
+    expect(skillsRow.textContent).toContain("200");
+    expect(memRow.textContent).toContain("200");
+
+    // 2. 预览 SKILL.md 内容
+    fireEvent.click(screen.getByRole("button", { name: "Preview SKILL.md for proj-alpha" }));
+    const previewBox = await screen.findByTestId("skill-preview-proj-alpha");
+    expect(previewBox.textContent).toContain("# Alpha Skill Guide");
+
+    // 3. 禁用 proj-alpha 后，右侧 Context Monitor Skills Token 从 200 降至 80
+    fireEvent.click(screen.getByRole("switch", { name: "Disable skill proj-alpha" }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("skills.toggle", { id: "proj-alpha", enabled: false });
+      expect(skillsRow.textContent).toContain("80");
+    });
+
+    // 4. 在线编辑保存 Project AGENTS.md 后，列表与 Context Monitor Memory Token 同步更新
+    fireEvent.click(screen.getByRole("button", { name: "Edit Project AGENTS.md" }));
+    const editor = (await screen.findByLabelText("Memory editor for Project AGENTS.md")) as HTMLTextAreaElement;
+    const nextContent = "# Project Rules\n" + "Detailed architecture directive. ".repeat(16);
+    fireEvent.change(editor, { target: { value: nextContent } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Memory" }));
+
+    const expectedUpdatedTok = Math.ceil(nextContent.length / 4);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("memories.write", {
+        path: "/memories/AGENTS.md",
+        content: nextContent
+      });
+      expect(screen.getByTestId("memory-item-/memories/AGENTS.md").textContent).toContain(
+        `${expectedUpdatedTok} tok`
+      );
+      expect(memRow.textContent).toContain(String(expectedUpdatedTok + 50));
+    });
+
+    // 5. 禁用 Project AGENTS.md 后，Context Monitor Memory Token 即时回落至 50
+    fireEvent.click(screen.getByRole("switch", { name: "Disable memory Project AGENTS.md" }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("memories.toggle", {
+        path: "/memories/AGENTS.md",
+        enabled: false
+      });
+      expect(memRow.textContent).toContain("50");
+    });
   });
 });
