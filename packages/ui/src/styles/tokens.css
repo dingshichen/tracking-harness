@@ -28,6 +28,12 @@
   --font-serif: "Newsreader", "Source Serif 4", "Georgia", "Noto Serif SC", serif;
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+
+  --prose-font-scale: 1;
+  --prose-font-size: calc(16px * var(--prose-font-scale));
+  --chat-user-font-size: calc(14.5px * var(--prose-font-scale));
+  --artifact-prose-font-size: calc(15px * var(--prose-font-scale));
+  --sidechat-prose-font-size: calc(13.5px * var(--prose-font-scale));
 }
 
 .dark {

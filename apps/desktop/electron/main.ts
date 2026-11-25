@@ -3,11 +3,12 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Notification, powerSaveBlocker, shell } from "electron";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let mainWindow: BrowserWindow | null = null;
 let daemonProc: ChildProcess | null = null;
+let activePowerSaveBlockerId: number | null = null;
 const DAEMON_PORT = Number(process.env.HARNESS_SERVER_PORT || 14310);
 const DAEMON_URL = `http://127.0.0.1:${DAEMON_PORT}`;
 
@@ -176,6 +177,50 @@ ipcMain.handle("shell:openExternal", async (_ev, url: string) => {
     throw new Error("Only http:// or https:// URLs can be opened externally.");
   }
   await shell.openExternal(trimmed);
+});
+
+/**
+ * 发送 Electron 系统原生通知，点击后自动唤起并聚焦主窗口。
+ * @author ding.shichen
+ */
+ipcMain.handle(
+  "app:sendNotification",
+  async (_ev, payload: { title?: unknown; body?: unknown }) => {
+    if (!Notification.isSupported()) return;
+    const title = String(payload?.title ?? "Tracking Harness").slice(0, 120);
+    const body = String(payload?.body ?? "").slice(0, 400);
+    const notification = new Notification({ title, body });
+    notification.on("click", () => {
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+    notification.show();
+  }
+);
+
+function setElectronPreventSleep(active: boolean): void {
+  if (active) {
+    if (
+      activePowerSaveBlockerId === null ||
+      !powerSaveBlocker.isStarted(activePowerSaveBlockerId)
+    ) {
+      activePowerSaveBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+    }
+    return;
+  }
+  if (activePowerSaveBlockerId !== null) {
+    if (powerSaveBlocker.isStarted(activePowerSaveBlockerId)) {
+      powerSaveBlocker.stop(activePowerSaveBlockerId);
+    }
+    activePowerSaveBlockerId = null;
+  }
+}
+
+ipcMain.handle("power:setPreventSleep", (_ev, active: boolean) => {
+  setElectronPreventSleep(Boolean(active));
 });
 
 interface ElectronLoopbackHandle {
@@ -374,7 +419,12 @@ app.whenReady().then(async () => {
   });
 });
 
+app.on("before-quit", () => {
+  setElectronPreventSleep(false);
+});
+
 app.on("window-all-closed", () => {
+  setElectronPreventSleep(false);
   daemonProc?.kill();
   daemonProc = null;
   if (process.platform !== "darwin") {

@@ -73,6 +73,12 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       openExternalUrl: async (url: string) => {
         await invoke("open_external_url", { url });
       },
+      sendNotification: async (payload) => {
+        await invoke("send_notification", { title: payload.title, body: payload.body });
+      },
+      setPreventSleep: async (active, reason) => {
+        await invoke("set_prevent_sleep", { active, reason });
+      },
       startSsoLoopback: async () => invoke<{ port: number; redirectUri: string }>("start_sso_loopback"),
       awaitSsoLoopback: async (expectedState: string, timeoutMs?: number) =>
         invoke<{ code?: string; state?: string; error?: string; errorDescription?: string }>(
@@ -133,6 +139,8 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       pickFolder: api.pickFolder,
       pickFiles: api.pickFiles,
       openExternalUrl: api.openExternalUrl,
+      sendNotification: api.sendNotification,
+      setPreventSleep: api.setPreventSleep,
       startSsoLoopback: api.startSsoLoopback,
       awaitSsoLoopback: api.awaitSsoLoopback,
       cancelSsoLoopback: api.cancelSsoLoopback

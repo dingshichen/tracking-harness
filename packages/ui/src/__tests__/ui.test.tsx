@@ -10755,3 +10755,441 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
     });
   });
 });
+
+describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防休眠（Issue #97）", () => {
+  const PREFS_KEY = "tracking-harness:ui-prefs";
+  const realMatchMedia = window.matchMedia;
+  const realNotification = window.Notification;
+
+  afterEach(() => {
+    localStorage.clear();
+    document.documentElement.classList.remove("dark");
+    document.documentElement.style.removeProperty("--prose-font-scale");
+    delete document.documentElement.dataset.fontScale;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: realMatchMedia
+    });
+    Object.defineProperty(window, "Notification", {
+      configurable: true,
+      writable: true,
+      value: realNotification
+    });
+    useHarnessStore.setState({
+      platformBridge: null,
+      themePreference: "light",
+      theme: "light",
+      fontSizePreset: "md",
+      sendShortcut: "enter",
+      notificationsEnabled: true,
+      preventSleepEnabled: true,
+      preventSleepActive: false,
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      pendingInterrupt: null,
+      sessionError: null,
+      sessions: [],
+      messages: [],
+      settings: null
+    });
+    vi.restoreAllMocks();
+  });
+
+  const baseSettings: HarnessSettings = {
+    activeModelId: "m-pref",
+    providers: [{ id: "p-pref", name: "Mock", type: "mock", enabled: true }],
+    models: [
+      {
+        id: "m-pref",
+        providerId: "p-pref",
+        provider: "mock",
+        model: "mock-1",
+        label: "Mock 1",
+        enabled: true,
+        reasoningEffort: "medium",
+        contextWindowTokens: 128_000,
+        maxOutputTokens: 4096,
+        temperature: 0.2,
+        fallbackModels: []
+      }
+    ],
+    systemInstructions: "",
+    permissionMode: "auto",
+    autocompactThresholdRatio: 0.82,
+    autocompactBufferRatio: 0.15,
+    mcpServers: [],
+    plugins: [],
+    activeGatewayId: "local-daemon",
+    gateways: []
+  };
+
+  it("支持 Settings 主题三态（light/dark/system）、正文字号缩放、持久化，并在 Web 端隐藏 Desktop 防休眠开关", async () => {
+    let mediaMatches = false;
+    const listeners = new Set<(e: MediaQueryListEvent) => void>();
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("dark") ? mediaMatches : false,
+        media: query,
+        onchange: null,
+        addEventListener: (_type: string, cb: (e: MediaQueryListEvent) => void) => listeners.add(cb),
+        removeEventListener: (_type: string, cb: (e: MediaQueryListEvent) => void) => listeners.delete(cb),
+        addListener: (cb: (e: MediaQueryListEvent) => void) => listeners.add(cb),
+        removeListener: (cb: (e: MediaQueryListEvent) => void) => listeners.delete(cb),
+        dispatchEvent: vi.fn()
+      }))
+    });
+
+    const ts = new Date().toISOString();
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      settings: baseSettings,
+      sessions: [
+        {
+          id: "sess-pref-web",
+          title: "Pref Web",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 1,
+          createdAt: ts,
+          updatedAt: ts
+        }
+      ],
+      activeSessionId: "sess-pref-web",
+      messages: [
+        {
+          id: "ast-pref-1",
+          role: "assistant",
+          text: "Hello typography scale",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: ts
+        }
+      ]
+    });
+
+    const webBridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={webBridge} />);
+
+    // 打开 Settings：Web 端应隐藏 Desktop 防休眠选项，但显示外观与偏好分区
+    fireEvent.click(screen.getByTitle("Settings"));
+    const appearanceSection = await screen.findByTestId("settings-appearance-section");
+    expect(within(appearanceSection).queryByTestId("desktop-prevent-sleep-row")).toBeNull();
+
+    // 切换主题为 system（此时系统为浅色，应保持浅色），随后模拟系统切为深色
+    fireEvent.click(within(appearanceSection).getByTestId("theme-option-system"));
+    expect(useHarnessStore.getState().themePreference).toBe("system");
+    expect(useHarnessStore.getState().theme).toBe("light");
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+
+    mediaMatches = true;
+    // 同步重新通过 setThemePreference("system") 触发系统偏好解析，验证 system -> dark 跟随生效
+    act(() => {
+      useHarnessStore.getState().setThemePreference("system");
+    });
+    expect(useHarnessStore.getState().theme).toBe("dark");
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+    // 正文字号缩放切换为 Large (18px) 并校验 CSS 变量与持久化
+    fireEvent.click(within(appearanceSection).getByTestId("font-size-option-lg"));
+    expect(document.documentElement.style.getPropertyValue("--prose-font-scale")).toBe("1.125");
+    expect(document.documentElement.dataset.fontScale).toBe("lg");
+
+    const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Record<string, unknown>;
+    expect(saved.themePreference).toBe("system");
+    expect(saved.theme).toBe("dark");
+    expect(saved.fontSizePreset).toBe("lg");
+
+    // 保留左侧栏快捷切换主题按钮并可切回浅色
+    fireEvent.click(screen.getByRole("button", { name: "Close modal" }));
+    fireEvent.click(screen.getByTitle("Switch to light theme"));
+    expect(useHarnessStore.getState().theme).toBe("light");
+    expect(useHarnessStore.getState().themePreference).toBe("light");
+  });
+
+  it("发送键支持 Enter 与 Ctrl+Enter 切换，并拦截中文 IME 组合态回车误发送", async () => {
+    const sentContents: string[] = [];
+    const sendSpy = vi.fn(async (content: string) => {
+      sentContents.push(content);
+      return true;
+    });
+    const ts = new Date().toISOString();
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      settings: baseSettings,
+      sendMessage: sendSpy,
+      sessions: [
+        {
+          id: "sess-ime-97",
+          title: "IME Check",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: ts,
+          updatedAt: ts
+        }
+      ],
+      activeSessionId: "sess-ime-97",
+      activeSessionStatus: "idle"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const textarea = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+
+    // 1. 默认 Enter 模式：IME 组合态回车（isComposing / compositionStart / keyCode=229）不得触发发送
+    fireEvent.change(textarea, { target: { value: "nihao" } });
+    fireEvent.keyDown(textarea, { key: "Enter", isComposing: true });
+    fireEvent.compositionStart(textarea);
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.keyDown(textarea, { key: "Enter", keyCode: 229 });
+    expect(sentContents).toEqual([]);
+
+    // 2. 结束组合后按 Enter 正常发送
+    fireEvent.compositionEnd(textarea);
+    fireEvent.change(textarea, { target: { value: "你好" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(sentContents).toEqual(["你好"]));
+
+    // 3. 在 Settings 切换发送键为 Ctrl+Enter：普通 Enter 不发送，Ctrl+Enter 正常发送（且组词期间仍拦截）
+    fireEvent.click(screen.getByTitle("Settings"));
+    const appearanceSection = await screen.findByTestId("settings-appearance-section");
+    fireEvent.click(within(appearanceSection).getByTestId("send-shortcut-option-ctrl_enter"));
+    fireEvent.click(screen.getByRole("button", { name: "Close modal" }));
+
+    expect(screen.getByTestId("composer-send-shortcut-hint").textContent).toContain("Ctrl+Enter");
+    expect(textarea.getAttribute("data-send-shortcut")).toBe("ctrl_enter");
+
+    fireEvent.change(textarea, { target: { value: "Line 1" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(sentContents).toEqual(["你好"]);
+
+    // IME 组合态下按 Ctrl+Enter 也不得误发送
+    fireEvent.compositionStart(textarea);
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    expect(sentContents).toEqual(["你好"]);
+    fireEvent.compositionEnd(textarea);
+
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(sentContents).toEqual(["你好", "Line 1"]));
+  });
+
+  it("窗口失焦时触发双端异步任务通知（聚焦静默、可开关控制），并验证 Desktop 运行中防休眠启停闭环", async () => {
+    const browserNotifications: Array<{ title: string; body?: string; tag?: string }> = [];
+    class MockNotification {
+      static permission: NotificationPermission = "granted";
+      static requestPermission = vi.fn(async () => "granted" as NotificationPermission);
+      onclick: (() => void) | null = null;
+      close = vi.fn();
+      constructor(title: string, options?: NotificationOptions) {
+        browserNotifications.push({ title, body: options?.body, tag: options?.tag });
+      }
+    }
+    Object.defineProperty(window, "Notification", {
+      configurable: true,
+      writable: true,
+      value: MockNotification
+    });
+
+    const ts = new Date().toISOString();
+    const sess: SessionSummary = {
+      id: "sess-notify-97",
+      title: "Long Build Task",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 0,
+      createdAt: ts,
+      updatedAt: ts
+    };
+
+    // A. Web 端：窗口聚焦时不发通知；失焦时发 Browser Notification；关闭开关后不发
+    const webBridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      platformBridge: webBridge,
+      settings: baseSettings,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      lastSeenSeq: 0,
+      notificationsEnabled: true
+    });
+
+    const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    // 聚焦期间完成任务 -> 不发系统通知
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 1,
+        sessionId: sess.id,
+        runId: "r1",
+        timestamp: ts,
+        event: { type: "session.status", status: "running" }
+      });
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 2,
+        sessionId: sess.id,
+        runId: "r1",
+        timestamp: ts,
+        event: { type: "session.status", status: "idle" }
+      });
+    });
+    expect(browserNotifications).toHaveLength(0);
+
+    // 窗口失焦期间：进入审批 / 澄清 / 接管 / 完成 / 异常均只发送一次去重通知
+    hasFocusSpy.mockReturnValue(false);
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 3,
+        sessionId: sess.id,
+        runId: "r2",
+        timestamp: ts,
+        event: { type: "session.status", status: "running" }
+      });
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 4,
+        sessionId: sess.id,
+        runId: "r2",
+        timestamp: ts,
+        event: { type: "session.status", status: "awaiting_approval", reason: "Approve bash" }
+      });
+      // 紧接着的 approval.requested 不应重复弹通知
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 5,
+        sessionId: sess.id,
+        runId: "r2",
+        timestamp: ts,
+        event: {
+          type: "approval.requested",
+          interruptId: "int-1",
+          toolName: "bash",
+          args: {},
+          description: "Approve bash",
+          allowedDecisions: ["approve", "reject"]
+        }
+      });
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 6,
+        sessionId: sess.id,
+        runId: "r2",
+        timestamp: ts,
+        event: { type: "session.status", status: "error", reason: "Quota exceeded" }
+      });
+    });
+    await waitFor(() => expect(browserNotifications).toHaveLength(2));
+    expect(browserNotifications[0]!.title).toContain("Approval Required");
+    expect(browserNotifications[1]!.title).toContain("Task Failed");
+
+    // 关闭通知开关后不再触发
+    useHarnessStore.getState().setNotificationsEnabled(false);
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 7,
+        sessionId: sess.id,
+        runId: "r3",
+        timestamp: ts,
+        event: { type: "session.status", status: "running" }
+      });
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 8,
+        sessionId: sess.id,
+        runId: "r3",
+        timestamp: ts,
+        event: { type: "session.status", status: "idle" }
+      });
+    });
+    expect(browserNotifications).toHaveLength(2);
+
+    // B. Desktop 端：通过 IPlatformBridge 调用原生通知与防休眠（仅 running 激活，结束后释放）
+    const desktopNotifySpy = vi.fn(async (_payload: { title: string; body: string; tag?: string }) => {});
+    const preventSleepSpy = vi.fn(async (_enabled: boolean, _reason?: string) => {});
+    const desktopBridge = createBrowserPlatformBridge({
+      isDesktop: true,
+      platform: "windows",
+      sendNotification: desktopNotifySpy,
+      setPreventSleep: preventSleepSpy
+    });
+
+    useHarnessStore.setState({
+      notificationsEnabled: true,
+      preventSleepEnabled: true,
+      activeSessionStatus: "idle"
+    });
+    render(<WorkbenchLayout platformBridge={desktopBridge} />);
+
+    // Settings 弹窗在 Desktop 端显示防休眠开关
+    fireEvent.click(screen.getByTitle("Settings"));
+    expect(await screen.findByTestId("desktop-prevent-sleep-row")).toBeTruthy();
+
+    // 任务启动 -> 激活防休眠
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 9,
+        sessionId: sess.id,
+        runId: "r4",
+        timestamp: ts,
+        event: { type: "session.status", status: "running" }
+      });
+    });
+    expect(useHarnessStore.getState().preventSleepActive).toBe(true);
+    expect(preventSleepSpy).toHaveBeenLastCalledWith(true, "Tracking Harness agent task running");
+
+    // 等待澄清 -> 释放防休眠，并发送 Desktop 原生通知
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 10,
+        sessionId: sess.id,
+        runId: "r4",
+        timestamp: ts,
+        event: { type: "session.status", status: "awaiting_clarification", reason: "Pick framework" }
+      });
+    });
+    expect(useHarnessStore.getState().preventSleepActive).toBe(false);
+    expect(preventSleepSpy).toHaveBeenLastCalledWith(false, undefined);
+    await waitFor(() => expect(desktopNotifySpy).toHaveBeenCalledTimes(1));
+    expect(desktopNotifySpy.mock.calls[0]![0]).toMatchObject({
+      title: expect.stringContaining("Clarification Needed"),
+      body: expect.stringContaining("Pick framework")
+    });
+
+    // 恢复运行 -> 重新激活防休眠；中止（paused）-> 释放防休眠
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 11,
+        sessionId: sess.id,
+        runId: "r4",
+        timestamp: ts,
+        event: { type: "session.status", status: "running" }
+      });
+    });
+    expect(useHarnessStore.getState().preventSleepActive).toBe(true);
+
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 12,
+        sessionId: sess.id,
+        runId: "r4",
+        timestamp: ts,
+        event: { type: "session.status", status: "paused", reason: "Aborted by user" }
+      });
+    });
+    expect(useHarnessStore.getState().preventSleepActive).toBe(false);
+    expect(preventSleepSpy).toHaveBeenLastCalledWith(false, undefined);
+  });
+});

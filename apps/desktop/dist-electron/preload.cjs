@@ -12,6 +12,8 @@ electron_1.contextBridge.exposeInMainWorld("electronAPI", {
     getControlCenterUrl: () => electron_1.ipcRenderer.invoke("controlCenter:url"),
     getControlCenterPortalUrl: () => electron_1.ipcRenderer.invoke("controlCenter:portalUrl"),
     openExternalUrl: (url) => electron_1.ipcRenderer.invoke("shell:openExternal", url),
+    sendNotification: (payload) => electron_1.ipcRenderer.invoke("app:sendNotification", payload),
+    setPreventSleep: (active, reason) => electron_1.ipcRenderer.invoke("power:setPreventSleep", active, reason),
     startSsoLoopback: () => electron_1.ipcRenderer.invoke("auth:startSsoLoopback"),
     awaitSsoLoopback: (expectedState, timeoutMs) => electron_1.ipcRenderer.invoke("auth:awaitSsoLoopback", expectedState, timeoutMs),
     cancelSsoLoopback: () => electron_1.ipcRenderer.invoke("auth:cancelSsoLoopback"),

@@ -30,6 +30,8 @@ interface ElectronBridgeApi {
   getControlCenterUrl?: () => Promise<string | null>;
   getControlCenterPortalUrl?: () => Promise<string | null>;
   openExternalUrl: (url: string) => Promise<void>;
+  sendNotification?: (payload: { title: string; body: string; tag?: string }) => Promise<void>;
+  setPreventSleep?: (active: boolean, reason?: string) => Promise<void>;
   startSsoLoopback?: () => Promise<{ port: number; redirectUri: string }>;
   awaitSsoLoopback?: (
     expectedState: string,

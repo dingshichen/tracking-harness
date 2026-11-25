@@ -326,6 +326,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     togglePlugin,
     setPermissionMode,
     setActiveModel,
+    sendShortcut,
     sendMessage,
     compactSession,
     steerRun,
@@ -414,6 +415,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const folderInputRef = useRef<HTMLInputElement>(null);
   const mountingFolderRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const isComposingRef = useRef(false);
+  const blockedSubmitUntilRef = useRef(0);
+  const steerComposingRef = useRef(false);
   const plusPortalRef = useRef<HTMLDivElement>(null);
   const mainMenuRef = useRef<HTMLDivElement>(null);
   const subMenuRef = useRef<HTMLDivElement>(null);
@@ -987,6 +991,10 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   };
 
   const handleSendAttempt = (e: { preventDefault: () => void }) => {
+    if (isComposingRef.current || Date.now() <= blockedSubmitUntilRef.current) {
+      e.preventDefault();
+      return;
+    }
     const mode = runPreSendChecks(e);
     if (mode === "attachment-only") {
       e.preventDefault();
@@ -995,6 +1003,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   };
 
   const handleSendButtonClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    blockedSubmitUntilRef.current = 0;
     const mode = runPreSendChecks(e);
     if (mode === "attachment-only") {
       void submitAttachmentsOnlyMessage();
@@ -1181,7 +1190,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       return;
     }
     const accepts = e.key === "Enter" || e.key === "Tab";
-    if (accepts && !e.nativeEvent.isComposing) {
+    if (
+      accepts &&
+      !e.nativeEvent.isComposing &&
+      !isComposingRef.current &&
+      e.keyCode !== 229
+    ) {
       e.preventDefault();
       e.stopPropagation();
       runMenuItem(hl);
@@ -1457,6 +1471,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             type="text"
             value={steerInput}
             onChange={(e) => setSteerInput(e.target.value)}
+            onCompositionStart={() => {
+              steerComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              steerComposingRef.current = false;
+            }}
             onContextMenu={(e) => {
               if (!ctxMenu) return;
               ctxMenu.openContextMenu(
@@ -1465,7 +1485,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               );
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && steerInput.trim()) {
+              if (e.key !== "Enter") return;
+              if (e.nativeEvent.isComposing || steerComposingRef.current || e.keyCode === 229) {
+                return;
+              }
+              const shouldSteer =
+                sendShortcut === "ctrl_enter" ? e.ctrlKey || e.metaKey : !e.shiftKey;
+              if (shouldSteer && steerInput.trim()) {
+                e.preventDefault();
                 void steerRun(steerInput);
                 setSteerInput("");
               }
@@ -1845,8 +1872,27 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             ref={inputRef}
             autoFocus
             data-testid="composer-input"
+            data-send-shortcut={sendShortcut}
+            submitMode={sendShortcut === "ctrl_enter" ? "ctrlEnter" : "enter"}
             placeholder={composerPlaceholder}
             rows={1}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                const composing =
+                  e.nativeEvent.isComposing || isComposingRef.current || e.keyCode === 229;
+                if (composing) {
+                  blockedSubmitUntilRef.current = Date.now() + 80;
+                  return;
+                }
+                blockedSubmitUntilRef.current = 0;
+              }
+            }}
             onContextMenu={(e) => {
               if (!ctxMenu) return;
               const target = e.currentTarget;
@@ -1888,7 +1934,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             title={
               isAwaitingInterrupt && !canRunSlashWhileAwaiting
                 ? "Resolve the pending prompt above to continue"
-                : "Send message"
+                : sendShortcut === "ctrl_enter"
+                  ? "Send message (Ctrl+Enter)"
+                  : "Send message (Enter)"
             }
             disabled={sendDisabled}
             onClick={handleSendButtonClick}
@@ -1905,6 +1953,18 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         className="mt-1.5 flex items-center justify-end gap-3 px-2 text-[11px]"
         style={{ color: "var(--text-muted)" }}
       >
+        <span
+          data-testid="composer-send-shortcut-hint"
+          title={
+            sendShortcut === "ctrl_enter"
+              ? "Send shortcut: Ctrl+Enter (Enter inserts newline)"
+              : "Send shortcut: Enter (Shift+Enter inserts newline)"
+          }
+          className="font-code mr-auto hidden min-w-0 truncate text-[10px] sm:inline"
+          style={{ color: "var(--text-muted)" }}
+        >
+          {sendShortcut === "ctrl_enter" ? "Ctrl+Enter ↵" : "Enter ↵"}
+        </span>
         {enabledModels.length === 0 ? (
           <button
             type="button"

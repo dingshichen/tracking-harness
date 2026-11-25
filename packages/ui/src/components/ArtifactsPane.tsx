@@ -234,8 +234,11 @@ export const ArtifactsPane: React.FC = () => {
           <CodeBlock code={active.content} language={active.kind} />
         ) : (
           <article
-            className="font-editorial min-w-0 break-words text-[15px] leading-7"
-            style={{ color: "var(--text-primary)" }}
+            className="font-editorial min-w-0 break-words leading-7"
+            style={{
+              color: "var(--text-primary)",
+              fontSize: "var(--artifact-prose-font-size, 15px)"
+            }}
           >
             <MarkdownContent content={active.content} />
           </article>

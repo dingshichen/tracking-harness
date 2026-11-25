@@ -59,6 +59,24 @@ import {
   savePendingBrowserSso
 } from "../utils/sso-pkce.js";
 import { formatCompactTokens } from "../utils/context-metrics.js";
+import {
+  applyFontScaleToDocument,
+  applyThemeToDocument,
+  buildTaskNotificationPayload,
+  dispatchPlatformNotification,
+  isWorkbenchWindowFocused,
+  parseInitialUiPrefs,
+  readStoredUiPrefs,
+  resolveEffectiveTheme,
+  resolveSystemTheme,
+  UI_PREF_KEYS,
+  UI_PREFS_KEY,
+  type FontSizePreset,
+  type ResolvedTheme,
+  type SendShortcutMode,
+  type TaskNotificationKind,
+  type ThemePreference
+} from "../utils/preferences.js";
 
 export interface UiToolCallRecord {
   toolCallId: string;
@@ -168,7 +186,7 @@ export function resolveRightPaneVisibility(
   };
 }
 
-export type SettingsSection = "providers" | "mcp" | "compaction" | "gateway";
+export type SettingsSection = "providers" | "mcp" | "compaction" | "appearance" | "gateway";
 
 export interface UiCompactionRecord {
   id: string;
@@ -221,7 +239,13 @@ export interface HarnessUiState {
   effectiveCatalog: EffectiveCatalogResponse | null;
   myUsageDashboard: UsageDashboardStats | null;
 
-  theme: "light" | "dark";
+  themePreference: ThemePreference;
+  theme: ResolvedTheme;
+  fontSizePreset: FontSizePreset;
+  sendShortcut: SendShortcutMode;
+  notificationsEnabled: boolean;
+  preventSleepEnabled: boolean;
+  preventSleepActive: boolean;
   connected: boolean;
   connectionError: string | null;
 
@@ -304,7 +328,13 @@ export interface HarnessUiState {
 
   init: (serverUrl: string) => Promise<void>;
   setServerUrl: (url: string) => Promise<void>;
+  setPlatformBridge: (bridge: IPlatformBridge) => void;
+  setThemePreference: (pref: ThemePreference) => void;
   toggleTheme: () => void;
+  setFontSizePreset: (preset: FontSizePreset) => void;
+  setSendShortcut: (mode: SendShortcutMode) => void;
+  setNotificationsEnabled: (enabled: boolean) => void;
+  setPreventSleepEnabled: (enabled: boolean) => void;
   toggleLeftSidebar: () => void;
   toggleRightInspector: () => void;
   setRightInspectorOpen: (open: boolean) => void;
@@ -939,34 +969,53 @@ async function refreshBaselineContext(
   }
 }
 
-// 工作台偏好持久化：主题、当前会话、视图密度与侧边栏折叠状态，刷新后保持
-const UI_PREFS_KEY = "tracking-harness:ui-prefs";
-const UI_PREF_KEYS = [
-  "theme",
-  "activeSessionId",
-  "viewDensity",
-  "leftSidebarOpen",
-  "rightInspectorOpen"
-] as const;
+const storedPrefs = readStoredUiPrefs();
+const initialUiPrefs = parseInitialUiPrefs(storedPrefs);
+// 模块加载即同步应用主题与正文字号，避免首屏闪烁
+applyThemeToDocument(initialUiPrefs.theme);
+applyFontScaleToDocument(initialUiPrefs.fontSizePreset);
 
-function readUiPrefs(): Partial<Record<(typeof UI_PREF_KEYS)[number], unknown>> {
-  try {
-    return JSON.parse(globalThis.localStorage?.getItem(UI_PREFS_KEY) ?? "{}");
-  } catch {
-    return {};
+const notifiedInterruptForRun = new Map<string, string>();
+let lastSleepBridge: IPlatformBridge | null = null;
+let lastSleepActive = false;
+
+/**
+ * 根据 Desktop 宿主能力、用户开关及当前运行状态同步防休眠锁，确保仅在任务运行期间激活并在结束或中止后及时释放。
+ * @author ding.shichen
+ */
+function syncDesktopPreventSleep(
+  state: HarnessUiState,
+  set: (partial: Partial<HarnessUiState>) => void
+): void {
+  const bridge = state.platformBridge;
+  const canPreventSleep = Boolean(
+    bridge?.isDesktop && typeof bridge.setPreventSleep === "function"
+  );
+  const shouldBeActive =
+    canPreventSleep && state.preventSleepEnabled && state.activeSessionStatus === "running";
+
+  if (lastSleepBridge && lastSleepBridge !== bridge && lastSleepActive) {
+    const prevBridge = lastSleepBridge;
+    lastSleepActive = false;
+    void prevBridge.setPreventSleep?.(false).catch(() => {});
+  }
+  lastSleepBridge = bridge;
+
+  if (shouldBeActive !== lastSleepActive) {
+    lastSleepActive = shouldBeActive;
+    if (bridge?.setPreventSleep) {
+      void bridge
+        .setPreventSleep(
+          shouldBeActive,
+          shouldBeActive ? "Tracking Harness agent task running" : undefined
+        )
+        .catch(() => {});
+    }
+  }
+  if (state.preventSleepActive !== shouldBeActive) {
+    set({ preventSleepActive: shouldBeActive });
   }
 }
-
-function applyTheme(theme: "light" | "dark") {
-  if (typeof document !== "undefined") {
-    document.documentElement.classList.toggle("dark", theme === "dark");
-  }
-}
-
-const storedPrefs = readUiPrefs();
-const initialTheme = storedPrefs.theme === "dark" ? "dark" : "light";
-// 模块加载即同步应用主题类，避免刷新时先闪一下浅色
-applyTheme(initialTheme);
 
 async function resolveTakeoverVncUrlIfNeeded(
   get: () => HarnessUiState,
@@ -1120,7 +1169,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   effectiveCatalog: null,
   myUsageDashboard: null,
 
-  theme: initialTheme,
+  themePreference: initialUiPrefs.themePreference,
+  theme: initialUiPrefs.theme,
+  fontSizePreset: initialUiPrefs.fontSizePreset,
+  sendShortcut: initialUiPrefs.sendShortcut,
+  notificationsEnabled: initialUiPrefs.notificationsEnabled,
+  preventSleepEnabled: initialUiPrefs.preventSleepEnabled,
+  preventSleepActive: false,
   connected: false,
   connectionError: null,
 
@@ -1951,7 +2006,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         if (!hasConcurrentSessionActivity) {
           if (mergedSessions.length > 0) {
             // 优先恢复上次选中的会话，已不存在则回退到首个非归档会话
-            const lastId = readUiPrefs().activeSessionId;
+            const lastId = readStoredUiPrefs().activeSessionId;
             const target =
               mergedSessions.find((item) => item.id === lastId) ??
               mergedSessions.find((item) => !item.isArchived) ??
@@ -1985,7 +2040,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     await get().init(url);
   },
 
-  toggleTheme: () => set((s) => ({ theme: s.theme === "light" ? "dark" : "light" })),
+  setPlatformBridge: (bridge: IPlatformBridge) => {
+    if (get().platformBridge !== bridge) {
+      set({ platformBridge: bridge });
+    }
+  },
+
+  setThemePreference: (pref: ThemePreference) => {
+    const resolved = resolveEffectiveTheme(pref);
+    set({ themePreference: pref, theme: resolved });
+  },
+
+  toggleTheme: () =>
+    set((s) => {
+      const nextTheme: ResolvedTheme = s.theme === "light" ? "dark" : "light";
+      return { themePreference: nextTheme, theme: nextTheme };
+    }),
+
+  setFontSizePreset: (preset: FontSizePreset) => set({ fontSizePreset: preset }),
+
+  setSendShortcut: (mode: SendShortcutMode) => set({ sendShortcut: mode }),
+
+  setNotificationsEnabled: (enabled: boolean) => set({ notificationsEnabled: enabled }),
+
+  setPreventSleepEnabled: (enabled: boolean) => set({ preventSleepEnabled: enabled }),
 
   toggleLeftSidebar: () => set((s) => ({ leftSidebarOpen: !s.leftSidebarOpen })),
   /**
@@ -2168,6 +2246,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const startEpoch = serverEpoch;
     const { client } = get();
     clearActiveSubscription();
+    notifiedInterruptForRun.delete(sessionId);
 
     const detail: SessionDetail = await client.call("session.get", { sessionId });
     if (reqSeq !== selectSessionSeq || startEpoch !== serverEpoch) return;
@@ -3455,6 +3534,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (env.seq <= state.lastSeenSeq) return;
 
     const ev = env.event;
+    const prevStatus = state.activeSessionStatus;
+    const prevInterruptId = state.pendingInterrupt?.interruptId;
+    const activeSessionTitle = state.sessions.find(
+      (item) => item.id === state.activeSessionId
+    )?.title;
 
     if (ev.type === "sidechat.delta") {
       set((s) => {
@@ -3753,13 +3837,114 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         void resolveTakeoverVncUrlIfNeeded(get, set, currentInterrupt);
       }
     }
+
+    const afterState = get();
+    let notifyKind: TaskNotificationKind | null = null;
+    let notifyDetail: string | undefined;
+
+    if (ev.type === "session.status") {
+      if (ev.status === "awaiting_approval" && prevStatus !== "awaiting_approval") {
+        notifyKind = "awaiting_approval";
+        notifyDetail = ev.reason;
+        notifiedInterruptForRun.set(env.sessionId, `${env.runId}:awaiting_approval`);
+      } else if (ev.status === "awaiting_clarification" && prevStatus !== "awaiting_clarification") {
+        notifyKind = "awaiting_clarification";
+        notifyDetail = ev.reason;
+        notifiedInterruptForRun.set(env.sessionId, `${env.runId}:awaiting_clarification`);
+      } else if (ev.status === "awaiting_takeover" && prevStatus !== "awaiting_takeover") {
+        notifyKind = "awaiting_takeover";
+        notifyDetail = ev.reason;
+        notifiedInterruptForRun.set(env.sessionId, `${env.runId}:awaiting_takeover`);
+      } else if (
+        ev.status === "idle" &&
+        (prevStatus === "running" || isAwaitingInterruptStatus(prevStatus))
+      ) {
+        notifyKind = "completed";
+        notifyDetail = ev.reason;
+        notifiedInterruptForRun.delete(env.sessionId);
+      } else if (ev.status === "error" && prevStatus !== "error") {
+        notifyKind = "error";
+        notifyDetail = ev.reason || afterState.sessionError?.message;
+        notifiedInterruptForRun.delete(env.sessionId);
+      } else if (ev.status === "running" || ev.status === "paused") {
+        notifiedInterruptForRun.delete(env.sessionId);
+      }
+    } else if (
+      ev.type === "approval.requested" &&
+      ev.interruptId !== prevInterruptId &&
+      notifiedInterruptForRun.get(env.sessionId) !== `${env.runId}:awaiting_approval`
+    ) {
+      notifyKind = "awaiting_approval";
+      notifyDetail = ev.description || ev.toolName;
+      notifiedInterruptForRun.set(env.sessionId, `${env.runId}:awaiting_approval`);
+    } else if (
+      ev.type === "clarification.requested" &&
+      ev.interruptId !== prevInterruptId &&
+      notifiedInterruptForRun.get(env.sessionId) !== `${env.runId}:awaiting_clarification`
+    ) {
+      notifyKind = "awaiting_clarification";
+      notifyDetail = ev.title;
+      notifiedInterruptForRun.set(env.sessionId, `${env.runId}:awaiting_clarification`);
+    } else if (
+      ev.type === "takeover.requested" &&
+      ev.interruptId !== prevInterruptId &&
+      notifiedInterruptForRun.get(env.sessionId) !== `${env.runId}:awaiting_takeover`
+    ) {
+      notifyKind = "awaiting_takeover";
+      notifyDetail = ev.message;
+      notifiedInterruptForRun.set(env.sessionId, `${env.runId}:awaiting_takeover`);
+    }
+
+    if (notifyKind && afterState.notificationsEnabled && !isWorkbenchWindowFocused()) {
+      void dispatchPlatformNotification(
+        afterState.platformBridge,
+        buildTaskNotificationPayload({
+          kind: notifyKind,
+          sessionTitle: activeSessionTitle,
+          detail: notifyDetail,
+          sessionId: env.sessionId
+        })
+      );
+    }
   }
 }));
 
-// 偏好变化时同步落盘并切换 <html> 的 dark 类（仅在相关字段变化时写入）
+// 监听系统浅色/深色偏好变化，仅在 themePreference === "system" 时跟随切换
+if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+  try {
+    const colorSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    const onColorSchemeChange = () => {
+      const current = useHarnessStore.getState();
+      if (current.themePreference !== "system") return;
+      const nextTheme = resolveSystemTheme();
+      if (current.theme !== nextTheme) {
+        useHarnessStore.setState({ theme: nextTheme });
+      }
+    };
+    if (typeof colorSchemeQuery.addEventListener === "function") {
+      colorSchemeQuery.addEventListener("change", onColorSchemeChange);
+    } else if (typeof colorSchemeQuery.addListener === "function") {
+      colorSchemeQuery.addListener(onColorSchemeChange);
+    }
+  } catch {
+    // 忽略测试环境或受限环境 matchMedia 监听异常
+  }
+}
+
+// 偏好变化时同步落盘、应用主题与正文字号，并在任务运行态变化时同步 Desktop 防休眠
 useHarnessStore.subscribe((state, prev) => {
+  if (
+    state.activeSessionStatus !== prev.activeSessionStatus ||
+    state.preventSleepEnabled !== prev.preventSleepEnabled ||
+    state.platformBridge !== prev.platformBridge
+  ) {
+    syncDesktopPreventSleep(state, useHarnessStore.setState);
+  }
   if (UI_PREF_KEYS.every((key) => state[key] === prev[key])) return;
-  if (state.theme !== prev.theme) applyTheme(state.theme);
+  if (state.theme !== prev.theme) applyThemeToDocument(state.theme);
+  if (state.fontSizePreset !== prev.fontSizePreset) {
+    applyFontScaleToDocument(state.fontSizePreset);
+  }
   try {
     const prefs = Object.fromEntries(UI_PREF_KEYS.map((key) => [key, state[key]]));
     globalThis.localStorage?.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
