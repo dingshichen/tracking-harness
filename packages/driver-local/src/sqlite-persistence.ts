@@ -23,6 +23,7 @@ import {
   type ISessionGroupRepository,
   type ISessionRepository,
   type ISettingsRepository,
+  type ReasoningEffort,
   type RoutineDefinition,
   type SearchableSessionDoc,
   type SessionGroup,
@@ -130,8 +131,8 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         const createTx = this.db.transaction((item: SessionSummary) => {
           this.db
             .prepare(
-              `INSERT INTO sessions (id, title, status, workbench_mode, permission_mode, workspace_root, model_id, last_seq, is_unread, is_pinned, is_archived, group_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              `INSERT INTO sessions (id, title, status, workbench_mode, permission_mode, workspace_root, model_id, reasoning_effort, last_seq, is_unread, is_pinned, is_archived, group_id, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
             )
             .run(
               item.id,
@@ -141,6 +142,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
               item.permissionMode,
               item.workspaceRoot,
               item.modelId ?? null,
+              item.reasoningEffort ?? null,
               item.lastSeq,
               item.isUnread ? 1 : 0,
               item.isPinned ? 1 : 0,
@@ -179,19 +181,24 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         if (!existing) throw new Error(`Session not found: ${sessionId}`);
         const nextGroupId =
           patch.groupId === null ? undefined : (patch.groupId ?? existing.groupId);
+        const nextReasoningEffort =
+          patch.reasoningEffort === null
+            ? undefined
+            : (patch.reasoningEffort ?? existing.reasoningEffort);
         const merged: SessionSummary = {
           ...existing,
           ...patch,
           isUnread: patch.isUnread ?? Boolean(existing.isUnread),
           isPinned: patch.isPinned ?? Boolean(existing.isPinned),
           isArchived: patch.isArchived ?? Boolean(existing.isArchived),
-          groupId: nextGroupId
+          groupId: nextGroupId,
+          reasoningEffort: nextReasoningEffort
         };
         const updateTx = this.db.transaction((item: SessionSummary, titleChanged: boolean) => {
           this.db
             .prepare(
               `UPDATE sessions
-               SET title = ?, status = ?, workbench_mode = ?, permission_mode = ?, workspace_root = ?, model_id = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, updated_at = ?
+               SET title = ?, status = ?, workbench_mode = ?, permission_mode = ?, workspace_root = ?, model_id = ?, reasoning_effort = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, updated_at = ?
                WHERE id = ?`
             )
             .run(
@@ -201,6 +208,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
               item.permissionMode,
               item.workspaceRoot,
               item.modelId ?? null,
+              item.reasoningEffort ?? null,
               item.lastSeq,
               item.isUnread ? 1 : 0,
               item.isPinned ? 1 : 0,
@@ -433,6 +441,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         permission_mode TEXT NOT NULL,
         workspace_root TEXT NOT NULL,
         model_id TEXT,
+        reasoning_effort TEXT,
         last_seq INTEGER NOT NULL DEFAULT 0,
         is_unread INTEGER NOT NULL DEFAULT 0,
         is_pinned INTEGER NOT NULL DEFAULT 0,
@@ -488,6 +497,9 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     }
     if (!cols.has("group_id")) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN group_id TEXT;");
+    }
+    if (!cols.has("reasoning_effort")) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT;");
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions (group_id);");
 
@@ -877,7 +889,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       d.message_id, d.artifact_id, d.artifact_title, d.tool_call_id, d.tool_name,
       d.title_text, d.body_text, d.matched_at,
       s.id, s.title, s.status, s.workbench_mode, s.permission_mode, s.workspace_root,
-      s.model_id, s.last_seq, s.is_unread, s.is_pinned, s.is_archived, s.group_id,
+      s.model_id, s.reasoning_effort, s.last_seq, s.is_unread, s.is_pinned, s.is_archived, s.group_id,
       s.created_at, s.updated_at
     `;
 
@@ -963,6 +975,7 @@ interface SessionRow {
   permission_mode: "ask" | "plan" | "code" | "auto";
   workspace_root: string;
   model_id: string | null;
+  reasoning_effort?: ReasoningEffort | null;
   last_seq: number;
   is_unread?: number | null;
   is_pinned?: number | null;
@@ -1005,6 +1018,7 @@ function rowToSession(row: SessionRow): SessionSummary {
     permissionMode: row.permission_mode,
     workspaceRoot: row.workspace_root,
     modelId: row.model_id ?? undefined,
+    reasoningEffort: row.reasoning_effort ?? undefined,
     lastSeq: row.last_seq,
     isUnread: Boolean(row.is_unread),
     isPinned: Boolean(row.is_pinned),

@@ -1,6 +1,7 @@
 import {
   DEFAULT_MCP_SECURITY_POLICY,
   McpSecurityPolicySchema,
+  normalizeToolRulePatternList,
   type CreateOrgUserInput,
   type McpSecurityPolicy,
   type OrganizationSummary,
@@ -53,6 +54,7 @@ export interface UpdateOrganizationInput {
   name?: string;
   defaultPermissionMode?: PermissionMode;
   allowedPermissionModes?: PermissionMode[];
+  deniedTools?: string[];
   maxSandboxes?: number;
   maxRunningSandboxes?: number;
   sandboxImage?: string;
@@ -88,6 +90,7 @@ export class OrgUserService {
     return {
       defaultPermissionMode: org.defaultPermissionMode,
       allowedPermissionModes: org.allowedPermissionModes,
+      deniedTools: org.deniedTools ?? [],
       systemInstructionsPrefix: org.systemInstructionsPrefix,
       mcpPolicy: org.mcpPolicy ?? DEFAULT_MCP_SECURITY_POLICY
     };
@@ -107,6 +110,10 @@ export class OrgUserService {
     if (!nextAllowed.includes(nextDefault)) {
       nextDefault = nextAllowed[0]!;
     }
+    const nextDeniedTools =
+      patch.deniedTools !== undefined
+        ? normalizeToolRulePatternList(patch.deniedTools)
+        : (current.deniedTools ?? []);
 
     const nextName = patch.name?.trim() || current.name;
     const nextMaxSandboxes = patch.maxSandboxes ?? current.maxSandboxes;
@@ -128,18 +135,20 @@ export class OrgUserService {
        SET name = $1,
            default_permission_mode = $2,
            allowed_permission_modes = $3::text[],
-           max_sandboxes = $4,
-           max_running_sandboxes = $5,
-           sandbox_image = $6,
-           system_instructions_prefix = $7,
-           mcp_policy_json = $8::jsonb,
+           denied_tools = $4::text[],
+           max_sandboxes = $5,
+           max_running_sandboxes = $6,
+           sandbox_image = $7,
+           system_instructions_prefix = $8,
+           mcp_policy_json = $9::jsonb,
            updated_at = NOW()
-       WHERE id = $9
+       WHERE id = $10
        RETURNING *`,
       [
         nextName,
         nextDefault,
         nextAllowed,
+        nextDeniedTools,
         nextMaxSandboxes,
         nextMaxRunning,
         nextImage,

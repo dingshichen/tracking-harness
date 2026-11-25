@@ -24,8 +24,10 @@ import {
   extractSearchDocsFromSessionEvents,
   getEnabledModels,
   normalizeHarnessSettings,
+  normalizeToolPermissionRules,
   redactMcpServerConfig,
   resolveEffectiveModelConfig,
+  resolveToolPermissionDecision,
   restoreMaskedMcpSecrets,
   type AttachmentRef,
   type ContextAssetItem,
@@ -51,6 +53,7 @@ import {
   type ModelConfig,
   type PermissionMode,
   type ProviderConfig,
+  type ReasoningEffort,
   type RoutineDefinition,
   type SearchableSessionDoc,
   type SessionDetail,
@@ -62,6 +65,7 @@ import {
   type SkillSummary,
   type TodoItem,
   type ToolCategory,
+  type ToolPermissionRules,
   type WorkbenchMode
 } from "@tracking-harness/protocol";
 import {
@@ -94,6 +98,7 @@ import {
 } from "../middleware/context-telemetry.js";
 import { createDiffTrackerMiddleware } from "../middleware/diff-tracker.js";
 import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steering.js";
+import { createToolPermissionMiddleware } from "../middleware/tool-permissions.js";
 import {
   createChatModel,
   fetchProviderModels,
@@ -138,8 +143,27 @@ const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant operat
 - When producing rich visual reports, charts, HTML/React prototypes, or diagrams, publish them with \`emit_artifact\`.
 - If browser automation encounters a CAPTCHA, MFA, or login wall, invoke \`browser_request_takeover\` so the user can take over via remote desktop.`;
 
-const DEFAULT_SYSTEM_TOOL_DEFS_TEXT =
-  "ls read_file write_file edit_file delete glob grep execute write_todos task request_clarification browser_navigate browser_click browser_type browser_snapshot browser_request_takeover emit_artifact";
+const DEFAULT_SYSTEM_TOOL_NAMES = [
+  "ls",
+  "read_file",
+  "write_file",
+  "edit_file",
+  "delete",
+  "glob",
+  "grep",
+  "execute",
+  "write_todos",
+  "task",
+  "request_clarification",
+  "browser_navigate",
+  "browser_click",
+  "browser_type",
+  "browser_snapshot",
+  "browser_request_takeover",
+  "emit_artifact"
+] as const;
+
+const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = DEFAULT_SYSTEM_TOOL_NAMES.join(" ");
 
 export class HarnessEngine {
   private readonly driver: IHarnessDriver;
@@ -174,6 +198,9 @@ export class HarnessEngine {
       models: options.defaultSettings?.models ?? [],
       systemInstructions: options.defaultSettings?.systemInstructions ?? "",
       permissionMode: options.defaultSettings?.permissionMode ?? "auto",
+      toolPermissionRules: normalizeToolPermissionRules(
+        options.defaultSettings?.toolPermissionRules
+      ),
       autocompactThresholdRatio: options.defaultSettings?.autocompactThresholdRatio ?? 0.82,
       autocompactBufferRatio: options.defaultSettings?.autocompactBufferRatio ?? 0.15,
       mcpServers: options.defaultSettings?.mcpServers ?? [],
@@ -492,6 +519,9 @@ export class HarnessEngine {
       {
         ...current,
         ...sanitizedPatch,
+        toolPermissionRules: normalizeToolPermissionRules(
+          sanitizedPatch.toolPermissionRules ?? current.toolPermissionRules
+        ),
         providers: nextProviders,
         models: nextModels,
         mcpServers: nextMcpServers,
@@ -508,8 +538,13 @@ export class HarnessEngine {
         merged.autocompactThresholdRatio !== current.autocompactThresholdRatio) ||
       (sanitizedPatch.autocompactBufferRatio !== undefined &&
         merged.autocompactBufferRatio !== current.autocompactBufferRatio);
+    const toolRulesChanged =
+      sanitizedPatch.toolPermissionRules !== undefined &&
+      JSON.stringify(merged.toolPermissionRules) !==
+        JSON.stringify(normalizeToolPermissionRules(current.toolPermissionRules));
     const contextAffectingChanged =
       compactionConfigChanged ||
+      toolRulesChanged ||
       sanitizedPatch.providers !== undefined ||
       sanitizedPatch.models !== undefined ||
       sanitizedPatch.activeModelId !== undefined ||
@@ -896,6 +931,7 @@ export class HarnessEngine {
     workbenchMode?: WorkbenchMode;
     permissionMode?: PermissionMode;
     modelId?: string;
+    reasoningEffort?: ReasoningEffort;
     groupId?: string;
   } = {}): Promise<SessionSummary> {
     const settings = await this.getRawSettings();
@@ -923,6 +959,7 @@ export class HarnessEngine {
       permissionMode: input.permissionMode ?? settings.permissionMode,
       workspaceRoot: this.driver.fs.getRootPath(),
       modelId: (input.modelId || settings.activeModelId) || undefined,
+      ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
       lastSeq: 0,
       isUnread: false,
       isPinned: false,
@@ -1084,6 +1121,7 @@ export class HarnessEngine {
     workbenchMode?: WorkbenchMode;
     permissionMode?: PermissionMode;
     modelId?: string;
+    reasoningEffort?: ReasoningEffort | null;
   }): Promise<SessionSummary> {
     if (input.permissionMode) {
       this.assertPermissionModeAllowed(input.permissionMode);
@@ -1097,6 +1135,7 @@ export class HarnessEngine {
       workbenchMode: input.workbenchMode ?? session.workbenchMode,
       permissionMode: input.permissionMode ?? session.permissionMode,
       modelId: input.modelId ?? session.modelId,
+      ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
       updatedAt: nowIso()
     });
   }
@@ -1118,6 +1157,7 @@ export class HarnessEngine {
     attachments?: AttachmentRef[];
     modelId?: string;
     permissionMode?: PermissionMode;
+    reasoningEffort?: ReasoningEffort | null;
   }): Promise<{ runId: string; accepted: boolean }> {
     const session = await this.driver.persistence.sessions.get(input.sessionId);
     if (!session) {
@@ -1193,11 +1233,12 @@ export class HarnessEngine {
         }
       }
 
-      if (input.modelId || input.permissionMode) {
+      if (input.modelId || input.permissionMode || input.reasoningEffort !== undefined) {
         await this.updateSessionMode({
           sessionId: input.sessionId,
           modelId: input.modelId,
-          permissionMode: input.permissionMode
+          permissionMode: input.permissionMode,
+          reasoningEffort: input.reasoningEffort
         });
       }
 
@@ -1371,7 +1412,7 @@ export class HarnessEngine {
     const settings = await this.getRawSettings();
     const target = this.resolveModelExecutionTarget(settings, session.modelId);
     const model = createChatModel(
-      target.config,
+      this.resolveSessionModelConfig(target.config, session),
       this.createModelFactoryOptionsForTarget(target, input.sessionId, "interactive")
     );
 
@@ -1879,6 +1920,16 @@ export class HarnessEngine {
     };
   }
 
+  private resolveSessionModelConfig(baseConfig: ModelConfig, session: SessionSummary): ModelConfig {
+    if (session.reasoningEffort !== undefined) {
+      return {
+        ...baseConfig,
+        reasoningEffort: session.reasoningEffort
+      };
+    }
+    return baseConfig;
+  }
+
   private async buildAgentForSession(
     session: SessionSummary,
     settings: HarnessSettings,
@@ -1892,7 +1943,7 @@ export class HarnessEngine {
     cleanupMcp: () => Promise<void>;
   }> {
     const callSource = this.routineRunIds.has(session.id) ? "routine" : "interactive";
-    const modelConfig = primaryTarget.config;
+    const modelConfig = this.resolveSessionModelConfig(primaryTarget.config, session);
     const model = createChatModel(
       modelConfig,
       this.createModelFactoryOptionsForTarget(primaryTarget, session.id, callSource)
@@ -1942,17 +1993,31 @@ export class HarnessEngine {
           ]
         : [];
 
+    const orgDeniedTools = this.managedContext?.managed
+      ? (this.managedContext.policy?.deniedTools ?? [])
+      : [];
+    const normalizedRules = normalizeToolPermissionRules(settings.toolPermissionRules);
+    const candidateToolNames = new Set<string>([
+      ...DEFAULT_SYSTEM_TOOL_NAMES,
+      ...mcpToolset.tools.map((t) => t.name),
+      ...normalizedRules.allow.filter((p) => !p.includes("*")),
+      ...normalizedRules.ask.filter((p) => !p.includes("*")),
+      ...normalizedRules.deny.filter((p) => !p.includes("*"))
+    ]);
+    const interruptOnMap: Record<string, boolean | InterruptOnConfig> = {};
+    for (const toolName of candidateToolNames) {
+      const { decision } = resolveToolPermissionDecision(
+        toolName,
+        session.permissionMode,
+        normalizedRules,
+        orgDeniedTools
+      );
+      if (decision === "ask") {
+        interruptOnMap[toolName] = true;
+      }
+    }
     const interruptOn: Record<string, boolean | InterruptOnConfig> | undefined =
-      session.permissionMode === "ask"
-        ? {
-            write_file: true,
-            edit_file: true,
-            delete: true,
-            execute: true
-          }
-        : session.permissionMode === "plan"
-          ? { execute: true }
-          : undefined;
+      Object.keys(interruptOnMap).length > 0 ? interruptOnMap : undefined;
 
     const enabledModels = getEnabledModels(settings);
     const fallbackModels = modelConfig.fallbackModels
@@ -1967,7 +2032,7 @@ export class HarnessEngine {
       .filter((m): m is ResolvedModelExecutionTarget => Boolean(m))
       .map((target) =>
         createChatModel(
-          target.config,
+          this.resolveSessionModelConfig(target.config, session),
           this.createModelFactoryOptionsForTarget(target, session.id, callSource)
         )
       );
@@ -2057,6 +2122,11 @@ export class HarnessEngine {
     });
 
     const customMiddlewares = [
+      createToolPermissionMiddleware({
+        permissionMode: session.permissionMode,
+        rules: normalizedRules,
+        orgDeniedTools
+      }),
       dynamicAssetsRefreshMiddleware,
       todoListMiddleware(),
       toolCallLimitMiddleware({ threadLimit: 200, runLimit: 40, exitBehavior: "continue" }),

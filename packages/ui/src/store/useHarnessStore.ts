@@ -192,7 +192,14 @@ export function resolveRightPaneVisibility(
   };
 }
 
-export type SettingsSection = "providers" | "mcp" | "plugins" | "compaction" | "appearance" | "gateway";
+export type SettingsSection =
+  | "providers"
+  | "permissions"
+  | "mcp"
+  | "plugins"
+  | "compaction"
+  | "appearance"
+  | "gateway";
 
 export interface UiCompactionRecord {
   id: string;
@@ -318,6 +325,7 @@ export interface HarnessUiState {
   sessionGroups: SessionGroup[];
   activeSessionId: string | null;
   activeSessionStatus: SessionStatus;
+  pendingSessionReasoningEffort: ReasoningEffort | null;
   messages: UiChatMessage[];
   pendingAttachments: AttachmentRef[];
   pendingComposerInsertion: { text: string; mode: "append" | "replace"; seq: number } | null;
@@ -385,6 +393,7 @@ export interface HarnessUiState {
   setWorkbenchMode: (mode: WorkbenchMode) => Promise<void>;
   setPermissionMode: (mode: PermissionMode) => Promise<void>;
   setActiveModel: (modelId: string) => Promise<void>;
+  setSessionReasoningEffort: (effort: ReasoningEffort | null) => Promise<void>;
   cycleViewDensity: () => void;
   setViewDensity: (density: ViewDensity) => void;
   togglePanel: (panel: AuxPanelKind) => void;
@@ -593,6 +602,7 @@ function scheduleWorkspaceTreeRefresh(get: () => HarnessUiState, delayMs = 120):
 const EMPTY_ACTIVE_SESSION_STATE = {
   activeSessionId: null as string | null,
   activeSessionStatus: "idle" as SessionStatus,
+  pendingSessionReasoningEffort: null as ReasoningEffort | null,
   messages: [] as UiChatMessage[],
   pendingAttachments: [] as AttachmentRef[],
   todos: [] as TodoItem[],
@@ -1377,6 +1387,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   sessionGroups: [],
   activeSessionId: null,
   activeSessionStatus: "idle",
+  pendingSessionReasoningEffort: null,
   messages: [],
   pendingAttachments: [],
   pendingComposerInsertion: null,
@@ -2322,6 +2333,22 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
   },
 
+  setSessionReasoningEffort: async (effort: ReasoningEffort | null) => {
+    const { activeSessionId, client } = get();
+    if (!activeSessionId) {
+      set({ pendingSessionReasoningEffort: effort });
+      return;
+    }
+    const updated = await client.call("session.updateMode", {
+      sessionId: activeSessionId,
+      reasoningEffort: effort
+    });
+    set((s) => ({
+      pendingSessionReasoningEffort: null,
+      sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item))
+    }));
+  },
+
   cycleViewDensity: () =>
     set((s) => ({
       viewDensity:
@@ -2617,7 +2644,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   createNewSession: async (options) => {
     const startEpoch = serverEpoch;
     sessionActionSeq += 1;
-    const { client, workbenchMode, settings, presets } = get();
+    const { client, workbenchMode, settings, presets, pendingSessionReasoningEffort } = get();
     const preset = options?.presetId
       ? presets.find((p) => p.id === options.presetId)
       : undefined;
@@ -2634,6 +2661,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const created = await client.call("session.create", {
       workbenchMode,
       modelId: preferred || undefined,
+      reasoningEffort: pendingSessionReasoningEffort ?? undefined,
       groupId: options?.groupId,
       ...(targetRoot ? { workspaceRoot: targetRoot } : {}),
       ...(preset ? { permissionMode: preset.permissionMode } : {})
@@ -2644,6 +2672,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       activeInitTracking.deleted.delete(created.id);
     }
     set((s) => ({
+      pendingSessionReasoningEffort: null,
       sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)]
     }));
     await get().selectSession(created.id, true);
@@ -2745,6 +2774,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return {
         activeSessionId: sessionId,
         activeSessionStatus: detail.session.status,
+        pendingSessionReasoningEffort: null,
         workbenchMode: detail.session.workbenchMode,
         messages: built.messages,
         pendingAttachments: targetDraft.pendingAttachments,

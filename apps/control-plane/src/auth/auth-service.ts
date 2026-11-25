@@ -3,6 +3,7 @@ import { jwtVerify, SignJWT } from "jose";
 import {
   DEFAULT_MCP_SECURITY_POLICY,
   McpSecurityPolicySchema,
+  normalizeToolRulePatternList,
   type AuthBootstrapRequest,
   type AuthLoginRequest,
   type AuthMeResponse,
@@ -94,6 +95,7 @@ interface OrgRow extends Record<string, unknown> {
   status: "active" | "suspended";
   default_permission_mode: PermissionMode;
   allowed_permission_modes: unknown;
+  denied_tools?: unknown;
   max_sandboxes: number;
   max_running_sandboxes: number;
   sandbox_image: string;
@@ -143,6 +145,7 @@ function parseMcpPolicy(raw: unknown): McpSecurityPolicy {
 
 export function mapOrgRow(row: OrgRow): OrganizationSummary {
   const allowed = toStringArray(row.allowed_permission_modes) as PermissionMode[];
+  const deniedTools = normalizeToolRulePatternList(toStringArray(row.denied_tools));
   return {
     id: row.id,
     slug: row.slug,
@@ -150,6 +153,7 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
     status: row.status,
     defaultPermissionMode: row.default_permission_mode,
     allowedPermissionModes: allowed.length > 0 ? allowed : ["ask", "plan", "code", "auto"],
+    deniedTools,
     maxSandboxes: Number(row.max_sandboxes),
     maxRunningSandboxes: Number(row.max_running_sandboxes),
     sandboxImage: row.sandbox_image,

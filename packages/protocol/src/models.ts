@@ -19,15 +19,41 @@ export const LlmProviderIdSchema = z.enum([
 export type LlmProviderId = z.infer<typeof LlmProviderIdSchema>;
 
 /**
- * 模型推理深度（Reasoning Effort）枚举 Schema。
+ * 模型推理深度（Reasoning Effort）枚举 Schema；`off` 表示关闭深度思考（快速模式）。
  * @author ding.shichen
  */
-export const ReasoningEffortSchema = z.enum(["low", "medium", "high", "xhigh"]);
+export const ReasoningEffortSchema = z.enum(["off", "low", "medium", "high", "xhigh"]);
 /**
  * 模型推理深度类型。
  * @author ding.shichen
  */
 export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
+
+/**
+ * 工具级执行权限判定动作枚举 Schema。
+ * @author ding.shichen
+ */
+export const ToolPermissionDecisionSchema = z.enum(["allow", "ask", "deny"]);
+/**
+ * 工具级执行权限判定动作类型。
+ * @author ding.shichen
+ */
+export type ToolPermissionDecision = z.infer<typeof ToolPermissionDecisionSchema>;
+
+/**
+ * 细粒度工具级权限规则配置数据结构 Schema（支持精确工具名与 `*` 通配符）。
+ * @author ding.shichen
+ */
+export const ToolPermissionRulesSchema = z.object({
+  allow: z.array(z.string().trim().min(1)).default([]),
+  ask: z.array(z.string().trim().min(1)).default([]),
+  deny: z.array(z.string().trim().min(1)).default([])
+});
+/**
+ * 细粒度工具级权限规则配置类型。
+ * @author ding.shichen
+ */
+export type ToolPermissionRules = z.infer<typeof ToolPermissionRulesSchema>;
 
 /**
  * 会话工具执行权限模式枚举 Schema。
@@ -340,6 +366,7 @@ export const HarnessSettingsSchema = z.object({
   models: z.array(ModelConfigSchema).default([]),
   systemInstructions: z.string().default(""),
   permissionMode: PermissionModeSchema.default("auto"),
+  toolPermissionRules: ToolPermissionRulesSchema.optional(),
   autocompactThresholdRatio: z.number().min(0.4).max(0.95).default(0.82),
   autocompactBufferRatio: z.number().min(0.05).max(0.3).default(0.15),
   mcpServers: z.array(McpServerConfigSchema).default([]),
@@ -366,6 +393,7 @@ export const HarnessSettingsPatchSchema = z.object({
   models: z.array(ModelConfigSchema).optional(),
   systemInstructions: z.string().optional(),
   permissionMode: PermissionModeSchema.optional(),
+  toolPermissionRules: ToolPermissionRulesSchema.optional(),
   autocompactThresholdRatio: z.number().min(0.4).max(0.95).optional(),
   autocompactBufferRatio: z.number().min(0.05).max(0.3).optional(),
   mcpServers: z.array(McpServerConfigSchema).optional(),
@@ -430,6 +458,115 @@ export function resolveEffectiveModelConfig(
 }
 
 /**
+ * 规范化工具权限规则列表（去除空白与重复项并保持原顺序）。
+ * @author ding.shichen
+ */
+export function normalizeToolRulePatternList(raw?: readonly string[] | null): string[] {
+  if (!raw || raw.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+/**
+ * 规范化工具级权限规则配置，填充空列表并去重。
+ * @author ding.shichen
+ */
+export function normalizeToolPermissionRules(
+  raw?: Partial<ToolPermissionRules> | null
+): ToolPermissionRules {
+  return {
+    allow: normalizeToolRulePatternList(raw?.allow),
+    ask: normalizeToolRulePatternList(raw?.ask),
+    deny: normalizeToolRulePatternList(raw?.deny)
+  };
+}
+
+/**
+ * 判断工具名称是否匹配单条规则模式（支持精确名称与 `*` 通配符，如 `browser_*`、`context7__*`）。
+ * @author ding.shichen
+ */
+export function matchToolPermissionPattern(toolName: string, pattern: string): boolean {
+  const cleanName = toolName.trim();
+  const cleanPattern = pattern.trim();
+  if (!cleanName || !cleanPattern) return false;
+  if (cleanPattern === "*") return true;
+  if (!cleanPattern.includes("*")) {
+    return cleanName === cleanPattern;
+  }
+  const escaped = cleanPattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`).test(cleanName);
+}
+
+/**
+ * 默认在 `ask` 模式下需要人工审批的内置交互/写/执行工具列表。
+ * @author ding.shichen
+ */
+export const ASK_DEFAULT_INTERACTIVE_TOOLS: ReadonlySet<string> = new Set([
+  "write_file",
+  "edit_file",
+  "delete",
+  "execute",
+  "browser_navigate",
+  "browser_click",
+  "browser_type"
+]);
+
+/**
+ * 判定单个工具在当前权限模式、用户规则与组织强制黑名单下的执行决策。
+ * 优先级：组织强制黑名单 > 用户拒绝黑名单 > 用户审批列表 > 用户允许白名单 > 权限模式默认策略。
+ * @author ding.shichen
+ */
+export function resolveToolPermissionDecision(
+  toolName: string,
+  permissionMode: PermissionMode,
+  rules?: Partial<ToolPermissionRules> | null,
+  orgDeniedTools?: readonly string[] | null
+): {
+  decision: ToolPermissionDecision;
+  source: "organization" | "user-deny" | "user-ask" | "user-allow" | "mode-default";
+} {
+  const cleanOrgDenied = normalizeToolRulePatternList(orgDeniedTools);
+  if (cleanOrgDenied.some((p) => matchToolPermissionPattern(toolName, p))) {
+    return { decision: "deny", source: "organization" };
+  }
+
+  const normalizedRules = normalizeToolPermissionRules(rules);
+  if (normalizedRules.deny.some((p) => matchToolPermissionPattern(toolName, p))) {
+    return { decision: "deny", source: "user-deny" };
+  }
+  if (normalizedRules.ask.some((p) => matchToolPermissionPattern(toolName, p))) {
+    return { decision: "ask", source: "user-ask" };
+  }
+  if (normalizedRules.allow.some((p) => matchToolPermissionPattern(toolName, p))) {
+    return { decision: "allow", source: "user-allow" };
+  }
+
+  if (permissionMode === "ask") {
+    if (ASK_DEFAULT_INTERACTIVE_TOOLS.has(toolName) || toolName.includes("__")) {
+      return { decision: "ask", source: "mode-default" };
+    }
+    return { decision: "allow", source: "mode-default" };
+  }
+
+  if (permissionMode === "plan") {
+    if (toolName === "execute") {
+      return { decision: "ask", source: "mode-default" };
+    }
+    return { decision: "allow", source: "mode-default" };
+  }
+
+  return { decision: "allow", source: "mode-default" };
+}
+
+/**
  * 根据当前默认值规范化旧版或部分 settings 数据。
  * @author ding.shichen
  */
@@ -440,6 +577,9 @@ export function normalizeHarnessSettings(
   return HarnessSettingsSchema.parse({
     ...defaults,
     ...raw,
+    toolPermissionRules: normalizeToolPermissionRules(
+      raw?.toolPermissionRules ?? defaults?.toolPermissionRules
+    ),
     providers: raw?.providers ?? defaults?.providers ?? [],
     models: raw?.models ?? defaults?.models ?? [],
     mcpServers: raw?.mcpServers ?? defaults?.mcpServers ?? [],

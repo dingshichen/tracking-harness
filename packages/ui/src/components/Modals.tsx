@@ -46,6 +46,7 @@ import { ControlCenterProvidersSection } from "./ControlCenterSettingsSection.js
 import { AppearancePreferencesSection } from "./AppearancePreferencesSection.js";
 import { CustomizeMemorySection, CustomizeSkillsSection } from "./CustomizeSections.js";
 import { SettingsMcpSection, SettingsPluginsSection } from "./SettingsMcpPluginsSections.js";
+import { PermissionSettingsSection } from "./PermissionSettingsSection.js";
 import {
   CustomModelEditorForm,
   ModelCapabilityBadges,
@@ -1765,6 +1766,8 @@ export const SettingsModal: React.FC = () => {
   const [gatewayBusy, setGatewayBusy] = useState(false);
   const [gatewayFeedback, setGatewayFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const permissionsSectionRef = useRef<HTMLElement>(null);
+  const permissionModeSelectRef = useRef<HTMLSelectElement>(null);
   const compactionSectionRef = useRef<HTMLElement>(null);
   const appearanceSectionRef = useRef<HTMLElement>(null);
   const thresholdSliderRef = useRef<HTMLInputElement>(null);
@@ -1783,7 +1786,11 @@ export const SettingsModal: React.FC = () => {
       setCompactionFeedback(null);
       return;
     }
-    if (settingsFocusSection === "compaction") {
+    if (settingsFocusSection === "permissions") {
+      clearSettingsFocusSection();
+      permissionsSectionRef.current?.scrollIntoView?.({ block: "nearest" });
+      permissionModeSelectRef.current?.focus();
+    } else if (settingsFocusSection === "compaction") {
       clearSettingsFocusSection();
       compactionSectionRef.current?.scrollIntoView?.({ block: "nearest" });
       thresholdSliderRef.current?.focus();
@@ -2521,7 +2528,13 @@ export const SettingsModal: React.FC = () => {
         </section>
         )}
 
-        {/* 2. MCP Connectors & Plugins Capability Packs Sections */}
+        {/* 2. Permissions & Per-Tool Rules Section */}
+        <PermissionSettingsSection
+          sectionRef={permissionsSectionRef}
+          permissionModeSelectRef={permissionModeSelectRef}
+        />
+
+        {/* 3. MCP Connectors & Plugins Capability Packs Sections */}
         <SettingsMcpSection modalOpen={settingsModalOpen} />
         <SettingsPluginsSection modalOpen={settingsModalOpen} />
 

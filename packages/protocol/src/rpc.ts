@@ -17,6 +17,7 @@ import {
   McpServerConfigSchema,
   MemoryFileSummarySchema,
   PermissionModeSchema,
+  ReasoningEffortSchema,
   RoutineDefinitionSchema,
   SkillSummarySchema,
   TerminalIdSchema,
@@ -157,6 +158,7 @@ export const RpcMethodSchemas = {
       workbenchMode: WorkbenchModeSchema.optional(),
       permissionMode: PermissionModeSchema.optional(),
       modelId: z.string().optional(),
+      reasoningEffort: ReasoningEffortSchema.optional(),
       groupId: z.string().optional()
     }),
     result: SessionSummarySchema
@@ -222,7 +224,8 @@ export const RpcMethodSchemas = {
       content: z.string(),
       attachments: z.array(AttachmentRefSchema).default([]),
       modelId: z.string().optional(),
-      permissionMode: PermissionModeSchema.optional()
+      permissionMode: PermissionModeSchema.optional(),
+      reasoningEffort: ReasoningEffortSchema.nullable().optional()
     }),
     result: z.object({
       runId: z.string(),
@@ -298,7 +301,8 @@ export const RpcMethodSchemas = {
       sessionId: z.string(),
       workbenchMode: WorkbenchModeSchema.optional(),
       permissionMode: PermissionModeSchema.optional(),
-      modelId: z.string().optional()
+      modelId: z.string().optional(),
+      reasoningEffort: ReasoningEffortSchema.nullable().optional()
     }),
     result: SessionSummarySchema
   },

@@ -112,7 +112,7 @@ function parseFallbackIds(val: unknown): string[] {
 }
 
 function parseSupportedEfforts(val: unknown): ReasoningEffort[] {
-  const valid = new Set<ReasoningEffort>(["low", "medium", "high", "xhigh"]);
+  const valid = new Set<ReasoningEffort>(["off", "low", "medium", "high", "xhigh"]);
   const raw = Array.isArray(val)
     ? val
     : typeof val === "string"

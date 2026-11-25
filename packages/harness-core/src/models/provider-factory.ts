@@ -26,12 +26,12 @@ export interface FetchProviderModelsInput {
   apiKeyEnv?: string;
 }
 
-function mapReasoningToOpenAI(effort: ReasoningEffort): "low" | "medium" | "high" {
+function mapReasoningToOpenAI(effort: Exclude<ReasoningEffort, "off">): "low" | "medium" | "high" {
   if (effort === "xhigh") return "high";
   return effort;
 }
 
-function mapReasoningBudgetAnthropic(effort: ReasoningEffort): number {
+function mapReasoningBudgetAnthropic(effort: Exclude<ReasoningEffort, "off">): number {
   switch (effort) {
     case "low":
       return 1024;
@@ -44,7 +44,7 @@ function mapReasoningBudgetAnthropic(effort: ReasoningEffort): number {
   }
 }
 
-function mapReasoningBudgetGemini(effort: ReasoningEffort): number {
+function mapReasoningBudgetGemini(effort: Exclude<ReasoningEffort, "off">): number {
   switch (effort) {
     case "low":
       return 1024;
@@ -58,6 +58,7 @@ function mapReasoningBudgetGemini(effort: ReasoningEffort): number {
 }
 
 const EFFORT_RANK: Record<ReasoningEffort, number> = {
+  off: -1,
   low: 0,
   medium: 1,
   high: 2,
@@ -65,14 +66,19 @@ const EFFORT_RANK: Record<ReasoningEffort, number> = {
 };
 
 /**
- * 根据模型的显式能力字段解析实际生效的推理强度；不支持推理时返回 null。
+ * 根据模型的显式能力字段与当前推理档位（含 `off` 快速模式）解析实际生效的推理强度；
+ * 不支持推理或显式关闭思考（`off`）时返回 null。
  * @author ding.shichen
  */
-export function resolveEffectiveReasoningEffort(config: ModelConfig): ReasoningEffort | null {
-  if (!config.supportsReasoning) {
+export function resolveEffectiveReasoningEffort(
+  config: ModelConfig
+): Exclude<ReasoningEffort, "off"> | null {
+  if (!config.supportsReasoning || config.reasoningEffort === "off") {
     return null;
   }
-  const supported = config.supportedReasoningEfforts ?? [];
+  const supported = (config.supportedReasoningEfforts ?? []).filter(
+    (e): e is Exclude<ReasoningEffort, "off"> => e !== "off"
+  );
   if (supported.length === 0) {
     return config.reasoningEffort;
   }
@@ -121,12 +127,16 @@ export function createChatModel(
   const baseUrl = normalizeBaseUrl(config.baseUrl);
   const extraHeaders = options.extraHeaders;
   const effectiveEffort = resolveEffectiveReasoningEffort(config);
+  const explicitThinkingOff = Boolean(config.supportsReasoning && config.reasoningEffort === "off");
 
   switch (config.provider) {
     case "mock":
       return options.mockModelFactory
         ? options.mockModelFactory(config)
-        : new DeterministicMockChatModel({ modelName: config.model });
+        : new DeterministicMockChatModel({
+            modelName: config.model,
+            disableReasoning: config.reasoningEffort === "off"
+          });
 
     case "anthropic": {
       if (!apiKey) {
@@ -157,7 +167,9 @@ export function createChatModel(
                 type: "enabled",
                 budget_tokens: thinkingBudget
               }
-            : undefined
+            : explicitThinkingOff
+              ? { type: "disabled" }
+              : undefined
       }) as unknown as BaseChatModel;
     }
 
@@ -166,6 +178,14 @@ export function createChatModel(
         throw new Error(formatMissingApiKeyMessage(`OpenAI model ${config.model}`, envName));
       }
       const reasoningEnabled = effectiveEffort !== null;
+      const offReasoning = explicitThinkingOff
+        ? /gpt-5\.[1-9]/i.test(config.model)
+          ? ({ effort: "none" } as const)
+          : /^gpt-5(?:$|[-_])/i.test(config.model)
+            ? ({ effort: "minimal" } as const)
+            : undefined
+        : undefined;
+      const isGpt5Family = /^gpt-5/i.test(config.model);
       const configuration =
         baseUrl || extraHeaders
           ? {
@@ -176,12 +196,15 @@ export function createChatModel(
       return new ChatOpenAI({
         model: config.model,
         apiKey: apiKey || "EMPTY",
-        temperature: reasoningEnabled ? undefined : config.temperature,
+        temperature:
+          reasoningEnabled || (explicitThinkingOff && isGpt5Family)
+            ? undefined
+            : config.temperature,
         maxTokens: config.maxOutputTokens,
         reasoning:
           reasoningEnabled && effectiveEffort
             ? { effort: mapReasoningToOpenAI(effectiveEffort) }
-            : undefined,
+            : offReasoning,
         configuration
       }) as unknown as BaseChatModel;
     }
@@ -202,7 +225,13 @@ export function createChatModel(
                 thinkingBudget: mapReasoningBudgetGemini(effectiveEffort)
               }
             }
-          : {}),
+          : explicitThinkingOff
+            ? {
+                thinkingConfig: {
+                  thinkingBudget: 0
+                }
+              }
+            : {}),
         ...(extraHeaders ? { customHeaders: extraHeaders } : {})
       }) as unknown as BaseChatModel;
     }
