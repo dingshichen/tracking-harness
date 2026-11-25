@@ -664,8 +664,12 @@ export class AuthService {
     }
 
     try {
-      const portalHost = new URL(this.resolvePortalUrl(reqMeta)).hostname.toLowerCase();
-      if (host === portalHost && (parsed.protocol === "https:" || host === "127.0.0.1" || host === "localhost")) {
+      const portalUrl = new URL(this.resolvePortalUrl(reqMeta));
+      const portalHost = portalUrl.hostname.toLowerCase();
+      if (
+        host === portalHost &&
+        (parsed.protocol === "https:" || parsed.protocol === portalUrl.protocol)
+      ) {
         return;
       }
     } catch {

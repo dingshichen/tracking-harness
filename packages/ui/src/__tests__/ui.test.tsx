@@ -37,6 +37,7 @@ import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
 import { buildSplitRows, parseUnifiedDiff } from "../utils/unified-diff.js";
 import { arrayBufferToBase64 } from "../utils/file-encoding.js";
+import { computeCodeChallengeS256, generateCodeVerifier } from "../utils/sso-pkce.js";
 
 const terminalMocks = vi.hoisted(() => ({
   terminals: [] as Array<{
@@ -8216,6 +8217,103 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       });
     } finally {
       openSpy.mockRestore();
+      useHarnessStore.setState(realActions);
+    }
+  });
+
+  it("computes PKCE S256 challenge and starts browser SSO when crypto.subtle is unavailable (non-secure HTTP origin)", async () => {
+    const prev = useHarnessStore.getState();
+    const realActions = {
+      checkControlCenterStatus: prev.checkControlCenterStatus,
+      completeSsoExchange: prev.completeSsoExchange
+    };
+    const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    const originalCrypto = globalThis.crypto;
+
+    // 1. 先用原生 crypto.subtle 计算基准值，验证非安全上下文降级实现与标准 SHA-256 完全一致
+    const boundaryInputs = [
+      "",
+      "abc",
+      "a".repeat(55),
+      "a".repeat(56),
+      "a".repeat(64),
+      "a".repeat(128),
+      generateCodeVerifier()
+    ];
+    const expectedChallenges = await Promise.all(
+      boundaryInputs.map((input) => computeCodeChallengeS256(input))
+    );
+
+    let openedUrl = "";
+    const mockPopup = { closed: false, close: vi.fn() } as unknown as Window;
+    const openSpy = vi.spyOn(window, "open").mockImplementation((url) => {
+      openedUrl = String(url ?? "");
+      return mockPopup;
+    });
+
+    try {
+      Object.defineProperty(globalThis, "crypto", {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: {
+          getRandomValues: <T extends ArrayBufferView>(arr: T) => originalCrypto.getRandomValues(arr)
+        }
+      });
+
+      expect(globalThis.crypto.subtle).toBeUndefined();
+
+      // RFC 7636 Appendix B 标准测试向量 & NIST 空串/abc 向量
+      await expect(
+        computeCodeChallengeS256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+      ).resolves.toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+      await expect(computeCodeChallengeS256("")).resolves.toBe(
+        "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+      );
+      await expect(computeCodeChallengeS256("abc")).resolves.toBe(
+        "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0"
+      );
+
+      for (let i = 0; i < boundaryInputs.length; i += 1) {
+        await expect(computeCodeChallengeS256(boundaryInputs[i]!)).resolves.toBe(
+          expectedChallenges[i]
+        );
+      }
+
+      useHarnessStore.setState({
+        authStatus: "unauthenticated",
+        controlCenterUrl: "http://172.31.128.29:17721",
+        controlCenterPortalUrl: "http://172.31.128.29:15175",
+        platformBridge: createBrowserPlatformBridge({
+          defaultControlCenterUrl: "http://172.31.128.29:17721",
+          defaultControlCenterPortalUrl: "http://172.31.128.29:15175",
+          requireControlCenterAuth: true
+        }),
+        checkControlCenterStatus: vi.fn(async () => ({
+          initialized: true,
+          oidcEnabled: false,
+          registrationAllowed: false,
+          portalUrl: "http://172.31.128.29:15175"
+        })),
+        completeSsoExchange: vi.fn(async () => {})
+      });
+
+      await useHarnessStore.getState().startBrowserSsoLogin();
+
+      const state = useHarnessStore.getState();
+      expect(state.ssoFlowState).toBe("waiting_browser");
+      expect(state.authError).toBeNull();
+      const parsed = new URL(openedUrl);
+      expect(parsed.origin).toBe("http://172.31.128.29:15175");
+      expect(parsed.pathname).toBe("/sso/authorize");
+      expect(parsed.searchParams.get("code_challenge_method")).toBe("S256");
+      expect(parsed.searchParams.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    } finally {
+      await useHarnessStore.getState().cancelBrowserSsoLogin();
+      openSpy.mockRestore();
+      if (originalCryptoDescriptor) {
+        Object.defineProperty(globalThis, "crypto", originalCryptoDescriptor);
+      }
       useHarnessStore.setState(realActions);
     }
   });
