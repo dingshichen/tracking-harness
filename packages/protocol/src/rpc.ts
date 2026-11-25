@@ -18,6 +18,8 @@ import {
   PermissionModeSchema,
   RoutineDefinitionSchema,
   SkillSummarySchema,
+  TerminalIdSchema,
+  TerminalSessionSummarySchema,
   WorkbenchModeSchema,
   WorkspaceStorageStatsSchema
 } from "./models.js";
@@ -485,6 +487,38 @@ export const RpcMethodSchemas = {
   "preset.delete": {
     params: z.object({ id: z.string().min(1) }),
     result: z.object({ deleted: z.boolean() })
+  },
+  "terminal.list": {
+    params: z.object({
+      sessionId: z.string().min(1)
+    }),
+    result: z.array(TerminalSessionSummarySchema)
+  },
+  "terminal.create": {
+    params: z.object({
+      sessionId: z.string().min(1),
+      terminalId: TerminalIdSchema.optional(),
+      title: z.string().trim().min(1).max(80).optional(),
+      cwd: z.string().optional(),
+      cols: z.number().int().positive().optional(),
+      rows: z.number().int().positive().optional()
+    }),
+    result: TerminalSessionSummarySchema
+  },
+  "terminal.rename": {
+    params: z.object({
+      sessionId: z.string().min(1),
+      terminalId: TerminalIdSchema,
+      title: z.string().trim().min(1).max(80)
+    }),
+    result: TerminalSessionSummarySchema
+  },
+  "terminal.close": {
+    params: z.object({
+      sessionId: z.string().min(1),
+      terminalId: TerminalIdSchema
+    }),
+    result: z.object({ closed: z.boolean() })
   }
 } as const;
 

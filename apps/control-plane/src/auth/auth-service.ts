@@ -79,6 +79,7 @@ interface WsTicketEntry {
   orgId: string;
   workspaceId: string;
   sessionId?: string;
+  terminalId?: string;
   purpose: WsTicketPurpose;
   expiresAtMs: number;
 }
@@ -1095,6 +1096,7 @@ export class AuthService {
       orgId: ctx.activeOrg.id,
       workspaceId: req.workspaceId,
       sessionId: req.sessionId,
+      terminalId: req.terminalId,
       purpose: req.purpose,
       expiresAtMs
     });
@@ -1107,8 +1109,15 @@ export class AuthService {
   async consumeWsTicket(
     ticket: string,
     purpose: WsTicketPurpose,
-    workspaceId?: string
-  ): Promise<{ userId: string; orgId: string; workspaceId: string; sessionId?: string }> {
+    workspaceId?: string,
+    binding?: { sessionId?: string; terminalId?: string }
+  ): Promise<{
+    userId: string;
+    orgId: string;
+    workspaceId: string;
+    sessionId?: string;
+    terminalId?: string;
+  }> {
     this.purgeExpiredTickets();
     const entry = this.wsTickets.get(ticket);
     if (!entry) {
@@ -1126,6 +1135,12 @@ export class AuthService {
     if (workspaceId && entry.workspaceId !== workspaceId) {
       throw new HttpError(403, "TICKET_WORKSPACE_MISMATCH", "Ticket is not valid for this workspace.");
     }
+    if (entry.sessionId && binding?.sessionId !== entry.sessionId) {
+      throw new HttpError(403, "TICKET_SESSION_MISMATCH", "Ticket is not valid for this session.");
+    }
+    if (entry.terminalId && binding?.terminalId !== entry.terminalId) {
+      throw new HttpError(403, "TICKET_TERMINAL_MISMATCH", "Ticket is not valid for this terminal.");
+    }
 
     const userRes = await this.db.query<{ status: UserStatus }>("SELECT status FROM cc_users WHERE id = $1", [
       entry.userId
@@ -1138,7 +1153,8 @@ export class AuthService {
       userId: entry.userId,
       orgId: entry.orgId,
       workspaceId: entry.workspaceId,
-      sessionId: entry.sessionId
+      sessionId: entry.sessionId,
+      terminalId: entry.terminalId
     };
   }
 

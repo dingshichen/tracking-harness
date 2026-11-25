@@ -25,8 +25,11 @@ import {
   SsoAuthorizeRequestSchema,
   SsoAuthorizeResponseSchema,
   SsoExchangeRequestSchema,
+  TerminalIdSchema,
+  TerminalSessionSummarySchema,
   UpdateMyProfileInputSchema,
-  validateCronExpression
+  validateCronExpression,
+  WsTicketRequestSchema
 } from "../index.js";
 
 describe("protocol state machine & schemas", () => {
@@ -526,5 +529,63 @@ describe("protocol state machine & schemas", () => {
         enabled: false
       }).success
     ).toBe(true);
+  });
+
+  it("validates multi-terminal RPC schemas, TerminalIdSchema, and WsTicketRequest terminalId (#100)", () => {
+    expect(TerminalIdSchema.safeParse("term_1").success).toBe(true);
+    expect(TerminalIdSchema.safeParse("tab-dev.01").success).toBe(true);
+    expect(TerminalIdSchema.safeParse("../escape").success).toBe(false);
+    expect(TerminalIdSchema.safeParse("a/b").success).toBe(false);
+    expect(TerminalIdSchema.safeParse("..").success).toBe(false);
+
+    const created = RpcMethodSchemas["terminal.create"].params.parse({
+      sessionId: "sess-1",
+      terminalId: "term_dev",
+      title: "  Dev Server  ",
+      cols: 120,
+      rows: 32
+    });
+    expect(created.title).toBe("Dev Server");
+
+    const summary = TerminalSessionSummarySchema.parse({
+      terminalId: "term_dev",
+      sessionId: "sess-1",
+      title: "Dev Server",
+      cwd: "/workspace",
+      cols: 120,
+      rows: 32,
+      alive: true,
+      createdAt: "2026-11-25T10:00:00.000Z"
+    });
+    expect(summary.alive).toBe(true);
+
+    expect(
+      RpcMethodSchemas["terminal.rename"].params.safeParse({
+        sessionId: "sess-1",
+        terminalId: "term_dev",
+        title: "   "
+      }).success
+    ).toBe(false);
+    expect(
+      RpcMethodSchemas["terminal.close"].params.parse({
+        sessionId: "sess-1",
+        terminalId: "term_dev"
+      })
+    ).toEqual({ sessionId: "sess-1", terminalId: "term_dev" });
+
+    const ticket = WsTicketRequestSchema.parse({
+      purpose: "terminal",
+      workspaceId: "ws-1",
+      sessionId: "sess-1",
+      terminalId: "term_dev"
+    });
+    expect(ticket.terminalId).toBe("term_dev");
+    expect(
+      WsTicketRequestSchema.safeParse({
+        purpose: "terminal",
+        workspaceId: "ws-1",
+        terminalId: "../bad"
+      }).success
+    ).toBe(false);
   });
 });

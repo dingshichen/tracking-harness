@@ -484,3 +484,34 @@ export const WorkspaceStorageStatsSchema = z.object({
  * @author ding.shichen
  */
 export type WorkspaceStorageStats = z.infer<typeof WorkspaceStorageStatsSchema>;
+
+/**
+ * 终端标签 ID 校验规则，仅允许安全路径片段字符，防止目录穿越或路由注入。
+ * @author ding.shichen
+ */
+export const TerminalIdSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[a-zA-Z0-9._-]+$/, "Invalid terminalId format")
+  .refine((v) => v !== "." && v !== "..", "Invalid terminalId");
+
+/**
+ * 交互式终端会话实例摘要数据结构 Schema。
+ * @author ding.shichen
+ */
+export const TerminalSessionSummarySchema = z.object({
+  terminalId: TerminalIdSchema,
+  sessionId: z.string().min(1),
+  title: z.string().min(1),
+  cwd: z.string(),
+  cols: z.number().int().positive().optional(),
+  rows: z.number().int().positive().optional(),
+  alive: z.boolean(),
+  createdAt: z.string()
+});
+/**
+ * 交互式终端会话实例摘要类型。
+ * @author ding.shichen
+ */
+export type TerminalSessionSummary = z.infer<typeof TerminalSessionSummarySchema>;

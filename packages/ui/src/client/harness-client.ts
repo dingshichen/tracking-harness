@@ -14,7 +14,11 @@ export interface HarnessClientAuthOptions {
   /** 返回当前工作区 ID（仅在连接中控网关时附带 X-Workspace-Id）。 */
   getWorkspaceId?: () => string | null;
   /** 为 WS / Terminal / VNC 申请一次性短时票据。 */
-  requestWsTicket?: (purpose: WsTicketPurpose, workspaceId: string) => Promise<string | null>;
+  requestWsTicket?: (
+    purpose: WsTicketPurpose,
+    workspaceId: string,
+    options?: { sessionId?: string; terminalId?: string }
+  ) => Promise<string | null>;
   /** 当收到 401 时尝试刷新 Access Token；成功返回 true 以重试请求。 */
   onUnauthorized?: () => Promise<boolean>;
 }
@@ -214,15 +218,19 @@ export class HarnessRpcClient {
     };
   }
 
-  getTerminalWsUrl(sessionId: string): string {
-    return `${this.baseUrl.replace(/^http/, "ws")}/ws/terminal/${sessionId}`;
+  getTerminalWsUrl(sessionId: string, terminalId?: string): string {
+    const base = `${this.baseUrl.replace(/^http/, "ws")}/ws/terminal/${encodeURIComponent(sessionId)}`;
+    return terminalId ? `${base}/${encodeURIComponent(terminalId)}` : base;
   }
 
-  async resolveTerminalWsUrl(sessionId: string): Promise<string> {
-    const base = this.getTerminalWsUrl(sessionId);
+  async resolveTerminalWsUrl(sessionId: string, terminalId?: string): Promise<string> {
+    const base = this.getTerminalWsUrl(sessionId, terminalId);
     const workspaceId = this.authOptions.getWorkspaceId?.();
     if (workspaceId && this.authOptions.requestWsTicket) {
-      const ticket = await this.authOptions.requestWsTicket("terminal", workspaceId);
+      const ticket = await this.authOptions.requestWsTicket("terminal", workspaceId, {
+        sessionId,
+        terminalId
+      });
       if (ticket) {
         return `${base}?ticket=${encodeURIComponent(ticket)}`;
       }

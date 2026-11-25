@@ -132,8 +132,26 @@ export class LocalShellDriver implements IShellDriver {
         // 基于管道的 shell 会妥善忽略 TIOCSWINSZ
       },
       kill: () => {
-        if (!child.killed) {
-          child.kill();
+        if (child.killed || child.exitCode !== null || child.signalCode !== null) return;
+        try {
+          if (process.platform === "win32") {
+            child.kill();
+          } else {
+            // POSIX 交互式 shell 会忽略 SIGTERM，先发 SIGHUP 并在超时后 SIGKILL 兜底释放资源
+            child.kill("SIGHUP");
+            const forceTimer = setTimeout(() => {
+              if (child.exitCode === null && child.signalCode === null) {
+                try {
+                  child.kill("SIGKILL");
+                } catch {
+                  // 忽略已退出进程异常
+                }
+              }
+            }, 250);
+            forceTimer.unref?.();
+          }
+        } catch {
+          // 忽略已退出进程异常
         }
       },
       onData: (cb) => {

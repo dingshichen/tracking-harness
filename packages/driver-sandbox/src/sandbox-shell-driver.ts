@@ -68,11 +68,12 @@ export class SandboxShellDriver implements IShellDriver {
     });
   }
 
-  async spawnPty(options: { cwd?: string } = {}): Promise<PtyHandle> {
+  async spawnPty(options: { cwd?: string; cols?: number; rows?: number } = {}): Promise<PtyHandle> {
     const shell = process.platform === "win32" ? "powershell.exe" : "/bin/bash";
-    const child = spawn(shell, process.platform === "win32" ? ["-NoLogo"] : ["-i"], {
+    const child = spawn(shell, process.platform === "win32" ? ["-NoLogo", "-NoExit"] : ["-i"], {
       cwd: options.cwd ?? this.workspaceRoot,
-      env: { ...process.env, TERM: "xterm-256color" }
+      env: { ...process.env, TERM: "xterm-256color" },
+      windowsHide: true
     });
 
     const dataListeners = new Set<(d: string) => void>();
@@ -83,9 +84,35 @@ export class SandboxShellDriver implements IShellDriver {
 
     return {
       id: `pty_${crypto.randomUUID()}`,
-      write: (d) => child.stdin?.write(d),
+      write: (d) => {
+        if (!child.killed && child.exitCode === null && child.signalCode === null) {
+          child.stdin?.write(d);
+        }
+      },
       resize: () => {},
-      kill: () => child.kill(),
+      kill: () => {
+        if (child.killed || child.exitCode !== null || child.signalCode !== null) return;
+        try {
+          if (process.platform === "win32") {
+            child.kill();
+          } else {
+            // 容器内 bash -i 会忽略 SIGTERM，先发 SIGHUP 并用 SIGKILL 兜底确保释放进程
+            child.kill("SIGHUP");
+            const forceTimer = setTimeout(() => {
+              if (child.exitCode === null && child.signalCode === null) {
+                try {
+                  child.kill("SIGKILL");
+                } catch {
+                  // 忽略已退出进程异常
+                }
+              }
+            }, 250);
+            forceTimer.unref?.();
+          }
+        } catch {
+          // 忽略已退出进程异常
+        }
+      },
       onData: (fn) => {
         dataListeners.add(fn);
         return () => dataListeners.delete(fn);

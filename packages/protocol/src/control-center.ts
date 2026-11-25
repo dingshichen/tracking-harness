@@ -5,6 +5,7 @@ import {
   PermissionModeSchema,
   ReasoningEffortSchema,
   RoutineDefinitionSchema,
+  TerminalIdSchema,
   WorkspaceStorageStatsSchema
 } from "./models.js";
 import { SessionSummarySchema } from "./state-machine.js";
@@ -283,7 +284,8 @@ export type WsTicketPurpose = z.infer<typeof WsTicketPurposeSchema>;
 export const WsTicketRequestSchema = z.object({
   purpose: WsTicketPurposeSchema,
   workspaceId: z.string().min(1),
-  sessionId: z.string().optional()
+  sessionId: z.string().min(1).optional(),
+  terminalId: TerminalIdSchema.optional()
 });
 /**
  * 申请一次性连接票据请求类型。
