@@ -30,6 +30,10 @@ import {
   HarnessEventEnvelopeSchema,
   TodoItemSchema
 } from "./events.js";
+import {
+  SessionSearchParamsSchema,
+  SessionSearchResponseSchema
+} from "./session-search.js";
 import { SessionGroupSchema, SessionSummarySchema } from "./state-machine.js";
 
 /**
@@ -199,6 +203,10 @@ export const RpcMethodSchemas = {
   "session.list": {
     params: z.object({}).optional(),
     result: z.array(SessionSummarySchema)
+  },
+  "session.search": {
+    params: SessionSearchParamsSchema,
+    result: SessionSearchResponseSchema
   },
   "session.get": {
     params: z.object({

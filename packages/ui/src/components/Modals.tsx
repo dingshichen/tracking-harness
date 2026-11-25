@@ -1,32 +1,46 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  Archive,
+  Bot,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
   Eye,
   EyeOff,
+  FileText,
   Loader2,
+  MessageSquare,
   Pause,
   Pencil,
   Play,
   Plug,
   Plus,
   RefreshCw,
+  Search,
   SlidersHorizontal,
+  Sparkles,
+  Terminal,
   Trash2,
+  User,
   X
 } from "lucide-react";
 import {
+  findHighlightRanges,
   validateCronExpression,
   type LlmProviderId,
   type McpServerConfig,
   type ProviderConfig,
   type ReasoningEffort,
-  type RoutineDefinition
+  type RoutineDefinition,
+  type SearchMatchRange,
+  type SessionSearchHitKind,
+  type SessionSearchResultItem,
+  type SessionSearchScope,
+  type SessionSearchSubHit
 } from "@tracking-harness/protocol";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import { useHarnessStore, type SessionLocateTarget } from "../store/useHarnessStore.js";
 import {
   buildEditableContextMenuItems,
   isTextEditableElement,
@@ -372,44 +386,654 @@ export const ModalBackdrop: React.FC<{
   return typeof document !== "undefined" ? createPortal(overlay, document.body) : overlay;
 };
 
+const SEARCH_SCOPE_OPTIONS: ReadonlyArray<{ id: SessionSearchScope; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "messages", label: "Messages" },
+  { id: "artifacts", label: "Artifacts" },
+  { id: "tools", label: "Tools" },
+  { id: "title", label: "Titles" }
+];
+
+const HIT_KIND_META: Record<
+  SessionSearchHitKind,
+  { label: string; Icon: React.FC<{ className?: string; style?: React.CSSProperties }> }
+> = {
+  title: { label: "Title", Icon: FileText },
+  user_message: { label: "User", Icon: User },
+  assistant_message: { label: "Assistant", Icon: Bot },
+  tool_output: { label: "Tool", Icon: Terminal },
+  artifact: { label: "Artifact", Icon: Sparkles }
+};
+
+function renderHighlightedSegments(
+  text: string,
+  ranges: readonly SearchMatchRange[]
+): React.ReactNode {
+  if (!text) return null;
+  if (ranges.length === 0) return text;
+
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  ranges.forEach(([start, end], idx) => {
+    const safeStart = Math.max(cursor, Math.min(start, text.length));
+    const safeEnd = Math.max(safeStart, Math.min(end, text.length));
+    if (safeStart > cursor) {
+      nodes.push(<React.Fragment key={`t-${idx}`}>{text.slice(cursor, safeStart)}</React.Fragment>);
+    }
+    if (safeEnd > safeStart) {
+      nodes.push(
+        <mark
+          key={`m-${idx}`}
+          className="rounded-sm px-0.5 font-medium"
+          style={{
+            backgroundColor: "var(--accent-soft)",
+            color: "var(--accent)"
+          }}
+        >
+          {text.slice(safeStart, safeEnd)}
+        </mark>
+      );
+    }
+    cursor = safeEnd;
+  });
+  if (cursor < text.length) {
+    nodes.push(<React.Fragment key="tail">{text.slice(cursor)}</React.Fragment>);
+  }
+  return nodes;
+}
+
+function formatSearchTimestamp(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  const diffMs = Date.now() - ts;
+  if (diffMs >= 0 && diffMs < 60_000) return "Just now";
+  const d = new Date(ts);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
 export const SearchModal: React.FC = () => {
-  const { searchModalOpen, setModalOpen, sessions, selectSession } = useHarnessStore();
+  const { searchModalOpen, setModalOpen, sessions, selectSession, searchSessions } =
+    useHarnessStore();
   const [query, setQuery] = useState("");
+  const [scope, setScope] = useState<SessionSearchScope>("all");
+  const [includeArchived, setIncludeArchived] = useState(true);
+  const [results, setResults] = useState<SessionSearchResultItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [searchedQuery, setSearchedQuery] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const reqSeqRef = useRef(0);
+  const lastSearchKeyRef = useRef<string>("");
+  const prevQueryRef = useRef<string>("");
+
+  const trimmedQuery = query.trim();
+  const PAGE_SIZE = 20;
+
+  const executeSearch = React.useCallback(
+    async (
+      targetQuery: string,
+      targetScope: SessionSearchScope,
+      targetArchived: boolean,
+      offset = 0,
+      append = false
+    ) => {
+      const clean = targetQuery.trim();
+      if (!clean) {
+        reqSeqRef.current += 1;
+        setResults([]);
+        setTotal(0);
+        setHasMore(false);
+        setLoading(false);
+        setLoadingMore(false);
+        setError(null);
+        setSearchedQuery("");
+        lastSearchKeyRef.current = "";
+        return;
+      }
+
+      const reqSeq = ++reqSeqRef.current;
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
+
+      try {
+        const res = await searchSessions({
+          query: clean,
+          scope: targetScope,
+          includeArchived: targetArchived,
+          limit: PAGE_SIZE,
+          offset
+        });
+        if (reqSeq !== reqSeqRef.current) return;
+        const nextItems = Array.isArray(res?.items) ? res.items : [];
+        setResults((prev) => (append ? [...prev, ...nextItems] : nextItems));
+        setTotal(typeof res?.total === "number" ? res.total : nextItems.length);
+        setHasMore(Boolean(res?.hasMore));
+        setSearchedQuery(clean);
+        lastSearchKeyRef.current = `${clean}\0${targetScope}\0${targetArchived}`;
+        if (!append) {
+          setActiveIndex(0);
+        }
+      } catch (err) {
+        if (reqSeq !== reqSeqRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+        if (!append) {
+          setResults([]);
+          setTotal(0);
+          setHasMore(false);
+        }
+      } finally {
+        if (reqSeq === reqSeqRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [searchSessions]
+  );
+
+  // 打开搜索框且已有关键词时执行检索：文本输入防抖 200ms，切换范围/归档过滤立即触发
+  useEffect(() => {
+    if (!searchModalOpen) {
+      reqSeqRef.current += 1;
+      setLoading(false);
+      setLoadingMore(false);
+      setError(null);
+      return;
+    }
+
+    if (!trimmedQuery) {
+      prevQueryRef.current = "";
+      reqSeqRef.current += 1;
+      setResults([]);
+      setTotal(0);
+      setHasMore(false);
+      setLoading(false);
+      setLoadingMore(false);
+      setError(null);
+      setSearchedQuery("");
+      setActiveIndex(0);
+      lastSearchKeyRef.current = "";
+      return;
+    }
+
+    const queryChanged = trimmedQuery !== prevQueryRef.current;
+    prevQueryRef.current = trimmedQuery;
+    const delayMs = queryChanged ? 200 : 0;
+
+    const timer = setTimeout(() => {
+      void executeSearch(trimmedQuery, scope, includeArchived, 0, false);
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [searchModalOpen, trimmedQuery, scope, includeArchived, executeSearch]);
+
   if (!searchModalOpen) return null;
 
-  const filtered = sessions.filter((s) =>
-    s.title.toLowerCase().includes(query.toLowerCase())
-  );
+  const recentSessions = sessions
+    .filter((s) => includeArchived || !s.isArchived)
+    .slice(0, PAGE_SIZE);
+
+  const navigateToResult = (sessionId: string, target?: SessionLocateTarget) => {
+    setModalOpen("search", false);
+    void selectSession(sessionId, true, target);
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    const listLen = trimmedQuery ? results.length : recentSessions.length;
+
+    if (e.key === "ArrowDown") {
+      if (listLen === 0) return;
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % listLen);
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      if (listLen === 0) return;
+      e.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + listLen) % listLen);
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (!trimmedQuery) {
+        const recent = recentSessions[activeIndex] ?? recentSessions[0];
+        if (recent) navigateToResult(recent.id);
+        return;
+      }
+      const expectedKey = `${trimmedQuery}\0${scope}\0${includeArchived}`;
+      if (lastSearchKeyRef.current !== expectedKey || loading) {
+        void executeSearch(trimmedQuery, scope, includeArchived, 0, false);
+        return;
+      }
+      const picked = results[activeIndex] ?? results[0];
+      if (picked) {
+        navigateToResult(picked.sessionId, {
+          hitKind: picked.hitKind,
+          messageId: picked.messageId,
+          artifactId: picked.artifactId,
+          toolCallId: picked.toolCallId,
+          query: searchedQuery || trimmedQuery
+        });
+      }
+    }
+  };
+
+  const renderSubHitButton = (
+    item: SessionSearchResultItem,
+    sub: SessionSearchSubHit,
+    idx: number
+  ) => {
+    const meta = HIT_KIND_META[sub.hitKind];
+    const SubIcon = meta.Icon;
+    const label =
+      sub.hitKind === "artifact" && sub.artifactTitle
+        ? sub.artifactTitle
+        : sub.hitKind === "tool_output" && sub.toolName
+          ? sub.toolName
+          : meta.label;
+    return (
+      <button
+        key={`${item.sessionId}-sub-${idx}`}
+        type="button"
+        onClick={() =>
+          navigateToResult(item.sessionId, {
+            hitKind: sub.hitKind,
+            messageId: sub.messageId,
+            artifactId: sub.artifactId,
+            toolCallId: sub.toolCallId,
+            query: searchedQuery || trimmedQuery
+          })
+        }
+        className="inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-[var(--bg-hover)]"
+        style={{
+          backgroundColor: "var(--bg-sidebar)",
+          border: "1px solid var(--border-subtle)",
+          color: "var(--text-secondary)"
+        }}
+        title={`Jump to ${meta.label}: ${sub.snippet}`}
+      >
+        <SubIcon className="h-3 w-3 shrink-0" style={{ color: "var(--accent)" }} />
+        <span className="truncate">{label}</span>
+      </button>
+    );
+  };
 
   return (
     <ModalBackdrop title="Search Conversations" onClose={() => setModalOpen("search", false)}>
-      <input
-        type="text"
-        autoFocus
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        placeholder="Search by session title..."
-        className="mb-3 w-full rounded-xl px-3 py-2 text-xs outline-none"
-        style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
-      />
-      <div className="space-y-1">
-        {filtered.map((s) => (
+      <div className="relative mb-2.5">
+        <Search
+          className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
+          style={{ color: "var(--text-muted)" }}
+          aria-hidden="true"
+        />
+        <input
+          ref={inputRef}
+          data-testid="search-modal-input"
+          type="text"
+          autoFocus
+          aria-label="Search conversations"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={handleInputKeyDown}
+          placeholder="Search conversations, messages, tools, or artifacts..."
+          className="w-full rounded-xl py-2 pl-9 pr-8 text-xs outline-none"
+          style={{
+            backgroundColor: "var(--bg-composer)",
+            border: "1px solid var(--border-subtle)",
+            color: "var(--text-primary)"
+          }}
+        />
+        {query.length > 0 && (
           <button
-            key={s.id}
             type="button"
+            aria-label="Clear search"
+            title="Clear search"
             onClick={() => {
-              setModalOpen("search", false);
-              void selectSession(s.id, true);
+              setQuery("");
+              inputRef.current?.focus();
             }}
-            className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left hover:bg-[var(--bg-hover)]"
+            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 transition hover:bg-[var(--bg-hover)]"
+            style={{ color: "var(--text-muted)" }}
           >
-            <span className="font-medium">{s.title}</span>
-            <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
-              {s.workbenchMode}
-            </span>
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
-        ))}
+        )}
       </div>
+
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div role="group" aria-label="Search scope" className="flex flex-wrap items-center gap-1">
+          {SEARCH_SCOPE_OPTIONS.map((opt) => {
+            const active = scope === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={active}
+                data-search-scope={opt.id}
+                onClick={() => setScope(opt.id)}
+                className="rounded-full px-2.5 py-1 text-[11px] font-medium transition"
+                style={{
+                  backgroundColor: active ? "var(--accent-soft)" : "var(--bg-sidebar)",
+                  color: active ? "var(--accent)" : "var(--text-secondary)",
+                  border: active
+                    ? "1px solid var(--accent)"
+                    : "1px solid var(--border-subtle)"
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          aria-pressed={includeArchived}
+          title="Include archived conversations in search"
+          onClick={() => setIncludeArchived((v) => !v)}
+          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition"
+          style={{
+            backgroundColor: includeArchived ? "var(--bg-hover)" : "transparent",
+            color: includeArchived ? "var(--text-primary)" : "var(--text-muted)",
+            border: "1px solid var(--border-subtle)"
+          }}
+        >
+          <Archive className="h-3 w-3" aria-hidden="true" />
+          <span>Archived</span>
+        </button>
+      </div>
+
+      {trimmedQuery && (
+        <div
+          className="mb-2 flex items-center justify-between text-[11px]"
+          style={{ color: "var(--text-muted)" }}
+        >
+          <span role="status" aria-live="polite">
+            {loading
+              ? "Searching conversations..."
+              : error
+                ? "Search unavailable"
+                : `${total} matching ${total === 1 ? "conversation" : "conversations"}`}
+          </span>
+          {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+        </div>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          className="mb-3 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+          style={{
+            backgroundColor: "var(--diff-del-bg)",
+            border: "1px solid var(--diff-del-fg)",
+            color: "var(--diff-del-fg)"
+          }}
+        >
+          <span className="min-w-0 break-words">{error}</span>
+          <button
+            type="button"
+            onClick={() => void executeSearch(trimmedQuery, scope, includeArchived, 0, false)}
+            className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium hover:opacity-85"
+            style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-primary)" }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!trimmedQuery ? (
+        <div className="space-y-1">
+          <div
+            className="mb-1.5 flex items-center justify-between px-1 text-[11px]"
+            style={{ color: "var(--text-muted)" }}
+          >
+            <span>Recent conversations</span>
+            <span>Search titles, messages, tools & artifacts</span>
+          </div>
+          {recentSessions.length === 0 ? (
+            <div
+              className="rounded-xl px-3 py-6 text-center text-xs"
+              style={{ color: "var(--text-muted)" }}
+            >
+              No conversations yet.
+            </div>
+          ) : (
+            recentSessions.map((s, idx) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => navigateToResult(s.id)}
+                className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition hover:bg-[var(--bg-hover)]"
+                style={{
+                  backgroundColor: idx === activeIndex ? "var(--bg-hover)" : "transparent"
+                }}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <MessageSquare
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{ color: "var(--text-muted)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
+                    {s.title}
+                  </span>
+                  {s.isArchived && (
+                    <span
+                      className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px]"
+                      style={{
+                        backgroundColor: "var(--bg-sidebar)",
+                        color: "var(--text-muted)"
+                      }}
+                    >
+                      Archived
+                    </span>
+                  )}
+                </div>
+                <span className="font-code shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  {s.workbenchMode}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      ) : (
+        <div className="space-y-2" data-testid="search-results-list">
+          {!loading && !error && results.length === 0 && (
+            <div
+              data-testid="search-empty-state"
+              className="rounded-xl px-3 py-6 text-center text-xs"
+              style={{
+                backgroundColor: "var(--bg-sidebar)",
+                border: "1px solid var(--border-subtle)",
+                color: "var(--text-muted)"
+              }}
+            >
+              No matching conversations, messages, tools, or artifacts found for &ldquo;{trimmedQuery}&rdquo;.
+            </div>
+          )}
+
+          {results.map((item, idx) => {
+            const meta = HIT_KIND_META[item.hitKind];
+            const HitIcon = meta.Icon;
+            const titleRanges = findHighlightRanges(
+              item.sessionTitle,
+              searchedQuery || trimmedQuery
+            );
+            const extraHits = (item.hits ?? []).slice(1);
+            const isSelected = idx === activeIndex;
+
+            return (
+              <div
+                key={item.sessionId}
+                data-testid={`search-result-${item.sessionId}`}
+                className="rounded-xl transition"
+                style={{
+                  backgroundColor: isSelected ? "var(--bg-hover)" : "var(--bg-composer)",
+                  border: isSelected
+                    ? "1px solid var(--accent)"
+                    : "1px solid var(--border-subtle)"
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigateToResult(item.sessionId, {
+                      hitKind: item.hitKind,
+                      messageId: item.messageId,
+                      artifactId: item.artifactId,
+                      toolCallId: item.toolCallId,
+                      query: searchedQuery || trimmedQuery
+                    })
+                  }
+                  className="flex w-full flex-col gap-1.5 rounded-xl px-3 py-2.5 text-left"
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <HitIcon
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: "var(--accent)" }}
+                        aria-hidden="true"
+                      />
+                      <span
+                        className="truncate text-xs font-semibold"
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        {renderHighlightedSegments(item.sessionTitle, titleRanges)}
+                      </span>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          color: "var(--accent)"
+                        }}
+                      >
+                        {meta.label}
+                      </span>
+                      {item.matchCount > 1 && (
+                        <span
+                          className="rounded-full px-1.5 py-0.5 text-[10px]"
+                          style={{
+                            backgroundColor: "var(--bg-sidebar)",
+                            color: "var(--text-secondary)"
+                          }}
+                        >
+                          {item.matchCount} hits
+                        </span>
+                      )}
+                      {item.isArchived && (
+                        <span
+                          className="rounded-full px-1.5 py-0.5 text-[10px]"
+                          style={{
+                            backgroundColor: "var(--bg-sidebar)",
+                            color: "var(--text-muted)"
+                          }}
+                        >
+                          Archived
+                        </span>
+                      )}
+                      <span
+                        className="font-code text-[10px]"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {item.workbenchMode}
+                      </span>
+                      <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                        {formatSearchTimestamp(item.matchedAt || item.updatedAt)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {item.snippet && (
+                    <div
+                      className="pl-5 text-[11.5px] leading-relaxed"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {item.hitKind === "artifact" && item.artifactTitle && (
+                        <span
+                          className="mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium"
+                          style={{
+                            backgroundColor: "var(--bg-sidebar)",
+                            border: "1px solid var(--border-subtle)",
+                            color: "var(--text-primary)"
+                          }}
+                        >
+                          {item.artifactTitle}
+                        </span>
+                      )}
+                      {item.hitKind === "tool_output" && item.toolName && (
+                        <span
+                          className="font-code mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px]"
+                          style={{
+                            backgroundColor: "var(--bg-sidebar)",
+                            border: "1px solid var(--border-subtle)",
+                            color: "var(--text-primary)"
+                          }}
+                        >
+                          {item.toolName}
+                        </span>
+                      )}
+                      <span className="break-words">
+                        {renderHighlightedSegments(item.snippet, item.matchRanges)}
+                      </span>
+                    </div>
+                  )}
+                </button>
+
+                {extraHits.length > 0 && (
+                  <div
+                    className="flex flex-wrap items-center gap-1.5 px-3 pb-2 pl-8"
+                    aria-label="Additional matches in this conversation"
+                  >
+                    {extraHits.map((sub, subIdx) => renderSubHitButton(item, sub, subIdx))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {hasMore && (
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                data-testid="search-load-more"
+                disabled={loadingMore}
+                onClick={() =>
+                  void executeSearch(
+                    searchedQuery || trimmedQuery,
+                    scope,
+                    includeArchived,
+                    results.length,
+                    true
+                  )
+                }
+                className="rounded-xl px-3 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-hover)] disabled:opacity-60"
+                style={{
+                  backgroundColor: "var(--bg-sidebar)",
+                  border: "1px solid var(--border-subtle)",
+                  color: "var(--text-primary)"
+                }}
+              >
+                {loadingMore ? "Loading..." : `Load more (${total - results.length} remaining)`}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </ModalBackdrop>
   );
 };

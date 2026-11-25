@@ -3,23 +3,35 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
-import type {
-  EnvironmentPreset,
-  HarnessEvent,
-  HarnessEventEnvelope,
-  HarnessSettings,
-  IEventLogStore,
-  IKeyValueStore,
-  IPersistenceDriver,
-  IRoutineRepository,
-  ISessionGroupRepository,
-  ISessionRepository,
-  ISettingsRepository,
-  RoutineDefinition,
-  SessionGroup,
-  SessionStatus,
-  SessionSummary,
-  StoreEntryRecord
+import {
+  aggregateSessionSearchHits,
+  buildFtsMatchExpression,
+  capIndexedBodyText,
+  extractSearchDocsFromSessionEvents,
+  getHitKindsForScope,
+  prepareFtsIndexText,
+  tokenizeSearchTerms,
+  type EnvironmentPreset,
+  type HarnessEvent,
+  type HarnessEventEnvelope,
+  type HarnessSettings,
+  type IEventLogStore,
+  type IKeyValueStore,
+  type IndexedSessionDocRecord,
+  type IPersistenceDriver,
+  type IRoutineRepository,
+  type ISessionGroupRepository,
+  type ISessionRepository,
+  type ISettingsRepository,
+  type RoutineDefinition,
+  type SearchableSessionDoc,
+  type SessionGroup,
+  type SessionSearchHitKind,
+  type SessionSearchParams,
+  type SessionSearchResponse,
+  type SessionStatus,
+  type SessionSummary,
+  type StoreEntryRecord
 } from "@tracking-harness/protocol";
 
 export class SqlitePersistenceDriver implements IPersistenceDriver {
@@ -115,27 +127,39 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           isArchived: Boolean(session.isArchived),
           groupId: session.groupId || undefined
         };
-        this.db
-          .prepare(
-            `INSERT INTO sessions (id, title, status, workbench_mode, permission_mode, workspace_root, model_id, last_seq, is_unread, is_pinned, is_archived, group_id, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          )
-          .run(
-            normalized.id,
-            normalized.title,
-            normalized.status,
-            normalized.workbenchMode,
-            normalized.permissionMode,
-            normalized.workspaceRoot,
-            normalized.modelId ?? null,
-            normalized.lastSeq,
-            normalized.isUnread ? 1 : 0,
-            normalized.isPinned ? 1 : 0,
-            normalized.isArchived ? 1 : 0,
-            normalized.groupId ?? null,
-            normalized.createdAt,
-            normalized.updatedAt
-          );
+        const createTx = this.db.transaction((item: SessionSummary) => {
+          this.db
+            .prepare(
+              `INSERT INTO sessions (id, title, status, workbench_mode, permission_mode, workspace_root, model_id, last_seq, is_unread, is_pinned, is_archived, group_id, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .run(
+              item.id,
+              item.title,
+              item.status,
+              item.workbenchMode,
+              item.permissionMode,
+              item.workspaceRoot,
+              item.modelId ?? null,
+              item.lastSeq,
+              item.isUnread ? 1 : 0,
+              item.isPinned ? 1 : 0,
+              item.isArchived ? 1 : 0,
+              item.groupId ?? null,
+              item.createdAt,
+              item.updatedAt
+            );
+          this.upsertSearchDoc({
+            sessionId: item.id,
+            docKey: "title",
+            hitKind: "title",
+            seq: 0,
+            titleText: item.title,
+            bodyText: "",
+            matchedAt: item.updatedAt || item.createdAt
+          });
+        });
+        createTx(normalized);
         return normalized;
       },
       get: async (sessionId) => {
@@ -163,31 +187,46 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           isArchived: patch.isArchived ?? Boolean(existing.isArchived),
           groupId: nextGroupId
         };
-        this.db
-          .prepare(
-            `UPDATE sessions
-             SET title = ?, status = ?, workbench_mode = ?, permission_mode = ?, workspace_root = ?, model_id = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, updated_at = ?
-             WHERE id = ?`
-          )
-          .run(
-            merged.title,
-            merged.status,
-            merged.workbenchMode,
-            merged.permissionMode,
-            merged.workspaceRoot,
-            merged.modelId ?? null,
-            merged.lastSeq,
-            merged.isUnread ? 1 : 0,
-            merged.isPinned ? 1 : 0,
-            merged.isArchived ? 1 : 0,
-            merged.groupId ?? null,
-            merged.updatedAt,
-            sessionId
-          );
+        const updateTx = this.db.transaction((item: SessionSummary, titleChanged: boolean) => {
+          this.db
+            .prepare(
+              `UPDATE sessions
+               SET title = ?, status = ?, workbench_mode = ?, permission_mode = ?, workspace_root = ?, model_id = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, updated_at = ?
+               WHERE id = ?`
+            )
+            .run(
+              item.title,
+              item.status,
+              item.workbenchMode,
+              item.permissionMode,
+              item.workspaceRoot,
+              item.modelId ?? null,
+              item.lastSeq,
+              item.isUnread ? 1 : 0,
+              item.isPinned ? 1 : 0,
+              item.isArchived ? 1 : 0,
+              item.groupId ?? null,
+              item.updatedAt,
+              sessionId
+            );
+          if (titleChanged) {
+            this.upsertSearchDoc({
+              sessionId,
+              docKey: "title",
+              hitKind: "title",
+              seq: 0,
+              titleText: item.title,
+              bodyText: "",
+              matchedAt: item.updatedAt
+            });
+          }
+        });
+        updateTx(merged, patch.title !== undefined);
         return merged;
       },
       delete: async (sessionId) => {
         const deleteTx = this.db.transaction((targetId: string): boolean => {
+          this.deleteSessionSearchDocs(targetId);
           this.db.prepare("DELETE FROM event_log WHERE session_id = ?").run(targetId);
           // SqliteSaver 懒创建 checkpoints/writes 表，清理前需先检查表是否存在
           const tables = this.db
@@ -270,6 +309,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         const seq = row.max_seq + 1;
         const timestamp = new Date().toISOString();
         appendStmt.run(sessionId, seq, runId, timestamp, JSON.stringify(event));
+        this.indexEventForSearch(sessionId, seq, runId, timestamp, event);
         return { seq, sessionId, runId, timestamp, event };
       }
     );
@@ -450,6 +490,464 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       this.db.exec("ALTER TABLE sessions ADD COLUMN group_id TEXT;");
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions (group_id);");
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS search_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS search_docs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        doc_key TEXT NOT NULL,
+        hit_kind TEXT NOT NULL,
+        seq INTEGER NOT NULL DEFAULT 0,
+        message_id TEXT,
+        artifact_id TEXT,
+        artifact_title TEXT,
+        tool_call_id TEXT,
+        tool_name TEXT,
+        title_text TEXT NOT NULL DEFAULT '',
+        body_text TEXT NOT NULL DEFAULT '',
+        matched_at TEXT NOT NULL,
+        UNIQUE(session_id, doc_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_search_docs_session ON search_docs (session_id);
+      CREATE INDEX IF NOT EXISTS idx_search_docs_kind ON search_docs (hit_kind);
+      CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_fts USING fts5(
+        title_indexed,
+        body_indexed,
+        tokenize='unicode61 remove_diacritics 2'
+      );
+    `);
+
+    this.backfillSearchIndexIfNeeded();
+  }
+
+  /**
+   * 写入或更新单条搜索索引文档，同步维护 `search_docs` 与 `search_docs_fts`。
+   * @author ding.shichen
+   */
+  private upsertSearchDoc(doc: IndexedSessionDocRecord): void {
+    const existing = this.db
+      .prepare("SELECT id FROM search_docs WHERE session_id = ? AND doc_key = ?")
+      .get(doc.sessionId, doc.docKey) as { id: number } | undefined;
+
+    const titleIndexed = prepareFtsIndexText(doc.titleText);
+    const bodyIndexed = prepareFtsIndexText(doc.bodyText);
+
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE search_docs
+           SET hit_kind = ?, seq = ?, message_id = ?, artifact_id = ?, artifact_title = ?, tool_call_id = ?, tool_name = ?, title_text = ?, body_text = ?, matched_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          doc.hitKind,
+          doc.seq,
+          doc.messageId ?? null,
+          doc.artifactId ?? null,
+          doc.artifactTitle ?? null,
+          doc.toolCallId ?? null,
+          doc.toolName ?? null,
+          doc.titleText,
+          doc.bodyText,
+          doc.matchedAt,
+          existing.id
+        );
+      this.db.prepare("DELETE FROM search_docs_fts WHERE rowid = ?").run(existing.id);
+      this.db
+        .prepare("INSERT INTO search_docs_fts (rowid, title_indexed, body_indexed) VALUES (?, ?, ?)")
+        .run(existing.id, titleIndexed, bodyIndexed);
+      return;
+    }
+
+    const info = this.db
+      .prepare(
+        `INSERT INTO search_docs (
+          session_id, doc_key, hit_kind, seq, message_id, artifact_id, artifact_title,
+          tool_call_id, tool_name, title_text, body_text, matched_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        doc.sessionId,
+        doc.docKey,
+        doc.hitKind,
+        doc.seq,
+        doc.messageId ?? null,
+        doc.artifactId ?? null,
+        doc.artifactTitle ?? null,
+        doc.toolCallId ?? null,
+        doc.toolName ?? null,
+        doc.titleText,
+        doc.bodyText,
+        doc.matchedAt
+      );
+    const rowId = Number(info.lastInsertRowid);
+    this.db
+      .prepare("INSERT INTO search_docs_fts (rowid, title_indexed, body_indexed) VALUES (?, ?, ?)")
+      .run(rowId, titleIndexed, bodyIndexed);
+  }
+
+  private deleteSessionSearchDocs(sessionId: string): void {
+    this.db
+      .prepare(
+        "DELETE FROM search_docs_fts WHERE rowid IN (SELECT id FROM search_docs WHERE session_id = ?)"
+      )
+      .run(sessionId);
+    this.db.prepare("DELETE FROM search_docs WHERE session_id = ?").run(sessionId);
+  }
+
+  /**
+   * 兼容存量 SQLite 数据库：若尚未构建全文检索索引，则从既有 `sessions` 与 `event_log` 一次性回填。
+   * @author ding.shichen
+   */
+  private backfillSearchIndexIfNeeded(): void {
+    const meta = this.db
+      .prepare("SELECT value FROM search_meta WHERE key = 'schema_version'")
+      .get() as { value: string } | undefined;
+    if (meta?.value === "1") return;
+
+    const rebuildTx = this.db.transaction(() => {
+      this.db.exec("DELETE FROM search_docs_fts; DELETE FROM search_docs;");
+      const sessionRows = this.db.prepare("SELECT * FROM sessions").all() as SessionRow[];
+      const eventStmt = this.db.prepare(
+        "SELECT session_id, seq, run_id, timestamp, event_json FROM event_log WHERE session_id = ? ORDER BY seq ASC"
+      );
+
+      for (const sRow of sessionRows) {
+        const session = rowToSession(sRow);
+        const evRows = eventStmt.all(session.id) as Array<{
+          session_id: string;
+          seq: number;
+          run_id: string;
+          timestamp: string;
+          event_json: string;
+        }>;
+        const envelopes: HarnessEventEnvelope[] = [];
+        for (const r of evRows) {
+          try {
+            envelopes.push({
+              seq: r.seq,
+              sessionId: r.session_id,
+              runId: r.run_id,
+              timestamp: r.timestamp,
+              event: JSON.parse(r.event_json) as HarnessEvent
+            });
+          } catch {
+            // 忽略历史损坏事件条目，防止阻断启动回填
+          }
+        }
+        const docs = extractSearchDocsFromSessionEvents(session, envelopes);
+        for (const doc of docs) {
+          this.upsertSearchDoc(doc);
+        }
+      }
+
+      this.db
+        .prepare("INSERT OR REPLACE INTO search_meta (key, value) VALUES ('schema_version', '1')")
+        .run();
+    });
+    rebuildTx();
+  }
+
+  /**
+   * 按实时写入的事件增量更新全文检索索引；对流式增量仅在完结或挂起/中止时落库，兼顾吞吐与完整度。
+   * @author ding.shichen
+   */
+  private indexEventForSearch(
+    sessionId: string,
+    seq: number,
+    runId: string,
+    timestamp: string,
+    event: HarnessEvent
+  ): void {
+    switch (event.type) {
+      case "message.user": {
+        const attachmentNames =
+          event.attachments?.map((a) => a.name).filter(Boolean).join(" ") ?? "";
+        const bodyText = [event.content, attachmentNames].filter(Boolean).join("\n");
+        this.upsertSearchDoc({
+          sessionId,
+          docKey: `user:${event.messageId}`,
+          hitKind: "user_message",
+          seq,
+          messageId: event.messageId,
+          titleText: "",
+          bodyText,
+          matchedAt: timestamp
+        });
+        break;
+      }
+      case "message.completed": {
+        const bodyText = [event.content, event.reasoning].filter(Boolean).join("\n");
+        this.upsertSearchDoc({
+          sessionId,
+          docKey: `assistant:${event.messageId}`,
+          hitKind: "assistant_message",
+          seq,
+          messageId: event.messageId,
+          titleText: "",
+          bodyText,
+          matchedAt: timestamp
+        });
+        break;
+      }
+      case "tool.started": {
+        const argsText =
+          event.args && Object.keys(event.args).length > 0 ? JSON.stringify(event.args) : "";
+        this.upsertSearchDoc({
+          sessionId,
+          docKey: `tool:${event.toolCallId}`,
+          hitKind: "tool_output",
+          seq,
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          titleText: event.toolName,
+          bodyText: capIndexedBodyText(argsText),
+          matchedAt: timestamp
+        });
+        break;
+      }
+      case "tool.output": {
+        if (!event.chunk) break;
+        const docKey = `tool:${event.toolCallId}`;
+        const prev = this.db
+          .prepare("SELECT tool_name, body_text FROM search_docs WHERE session_id = ? AND doc_key = ?")
+          .get(sessionId, docKey) as { tool_name: string | null; body_text: string } | undefined;
+        const toolName = prev?.tool_name ?? "tool";
+        const prevBody = prev?.body_text ?? "";
+        const combined = capIndexedBodyText(prevBody ? `${prevBody}${event.chunk}` : event.chunk);
+        this.upsertSearchDoc({
+          sessionId,
+          docKey,
+          hitKind: "tool_output",
+          seq,
+          toolCallId: event.toolCallId,
+          toolName,
+          titleText: toolName,
+          bodyText: combined,
+          matchedAt: timestamp
+        });
+        break;
+      }
+      case "tool.completed": {
+        const docKey = `tool:${event.toolCallId}`;
+        const prev = this.db
+          .prepare("SELECT body_text FROM search_docs WHERE session_id = ? AND doc_key = ?")
+          .get(sessionId, docKey) as { body_text: string } | undefined;
+        const combined = capIndexedBodyText(
+          [prev?.body_text ?? "", event.result ?? ""].filter(Boolean).join("\n")
+        );
+        this.upsertSearchDoc({
+          sessionId,
+          docKey,
+          hitKind: "tool_output",
+          seq,
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          titleText: event.toolName,
+          bodyText: combined,
+          matchedAt: timestamp
+        });
+        break;
+      }
+      case "artifact.emitted": {
+        const titleText = [event.artifact.title, event.artifact.filePath].filter(Boolean).join(" ");
+        this.upsertSearchDoc({
+          sessionId,
+          docKey: `artifact:${event.artifact.artifactId}`,
+          hitKind: "artifact",
+          seq,
+          artifactId: event.artifact.artifactId,
+          artifactTitle: event.artifact.title,
+          titleText,
+          bodyText: event.artifact.content,
+          matchedAt: event.artifact.createdAt || timestamp
+        });
+        break;
+      }
+      case "session.status": {
+        if (
+          event.status === "paused" ||
+          event.status === "error" ||
+          event.status === "awaiting_approval" ||
+          event.status === "awaiting_clarification" ||
+          event.status === "awaiting_takeover"
+        ) {
+          this.flushUncompletedDeltasForRun(sessionId, runId);
+        }
+        break;
+      }
+    }
+  }
+
+  private flushUncompletedDeltasForRun(sessionId: string, runId: string): void {
+    const rows = this.db
+      .prepare(
+        "SELECT seq, timestamp, event_json FROM event_log WHERE session_id = ? AND run_id = ? ORDER BY seq ASC"
+      )
+      .all(sessionId, runId) as Array<{ seq: number; timestamp: string; event_json: string }>;
+
+    const deltaMap = new Map<
+      string,
+      { text: string; reasoning: string; seq: number; matchedAt: string }
+    >();
+    const completedIds = new Set<string>();
+
+    for (const r of rows) {
+      let ev: HarnessEvent;
+      try {
+        ev = JSON.parse(r.event_json) as HarnessEvent;
+      } catch {
+        continue;
+      }
+      if (ev.type === "token.delta" || ev.type === "reasoning.delta") {
+        const cur = deltaMap.get(ev.messageId) ?? {
+          text: "",
+          reasoning: "",
+          seq: r.seq,
+          matchedAt: r.timestamp
+        };
+        if (ev.type === "token.delta") cur.text += ev.delta;
+        else cur.reasoning += ev.delta;
+        cur.seq = r.seq;
+        cur.matchedAt = r.timestamp;
+        deltaMap.set(ev.messageId, cur);
+      } else if (ev.type === "message.completed") {
+        completedIds.add(ev.messageId);
+      }
+    }
+
+    for (const [messageId, delta] of deltaMap.entries()) {
+      if (completedIds.has(messageId)) continue;
+      const bodyText = [delta.text, delta.reasoning].filter(Boolean).join("\n");
+      if (!bodyText.trim()) continue;
+      this.upsertSearchDoc({
+        sessionId,
+        docKey: `assistant:${messageId}`,
+        hitKind: "assistant_message",
+        seq: delta.seq,
+        messageId,
+        titleText: "",
+        bodyText,
+        matchedAt: delta.matchedAt
+      });
+    }
+  }
+
+  /**
+   * 基于 SQLite FTS5 与子串补充检索历史会话标题、消息正文、工具输出与 Artifact 内容，
+   * 严格限定在当前数据库实例与可选过滤范围内，避免跨工作区越界。
+   * @author ding.shichen
+   */
+  async searchSessions(params: SessionSearchParams): Promise<SessionSearchResponse> {
+    const query = params.query.trim();
+    const limit = params.limit ?? 20;
+    const offset = params.offset ?? 0;
+    if (!query) {
+      return { query: "", items: [], total: 0, limit, offset, hasMore: false };
+    }
+
+    const hitKinds = getHitKindsForScope(params.scope ?? "all");
+    const kindPlaceholders = hitKinds.map(() => "?").join(", ");
+    const filterClauses: string[] = [`d.hit_kind IN (${kindPlaceholders})`];
+    const filterArgs: unknown[] = [...hitKinds];
+
+    if (params.includeArchived === false) {
+      filterClauses.push("s.is_archived = 0");
+    }
+    if (params.workbenchMode) {
+      filterClauses.push("s.workbench_mode = ?");
+      filterArgs.push(params.workbenchMode);
+    }
+    if (params.groupId !== undefined) {
+      filterClauses.push("s.group_id = ?");
+      filterArgs.push(params.groupId);
+    }
+    if (params.workspaceRoot) {
+      filterClauses.push("s.workspace_root = ?");
+      filterArgs.push(params.workspaceRoot);
+    }
+
+    const filterSql = filterClauses.join(" AND ");
+    const selectCols = `
+      d.id AS doc_id, d.session_id AS doc_session_id, d.doc_key, d.hit_kind, d.seq,
+      d.message_id, d.artifact_id, d.artifact_title, d.tool_call_id, d.tool_name,
+      d.title_text, d.body_text, d.matched_at,
+      s.id, s.title, s.status, s.workbench_mode, s.permission_mode, s.workspace_root,
+      s.model_id, s.last_seq, s.is_unread, s.is_pinned, s.is_archived, s.group_id,
+      s.created_at, s.updated_at
+    `;
+
+    const candidateMap = new Map<number, SearchableSessionDoc>();
+    const mapRowToCandidate = (row: SearchJoinRow, ftsScore?: number): SearchableSessionDoc => ({
+      session: rowToSession(row),
+      sessionId: row.doc_session_id ?? row.id,
+      docKey: row.doc_key,
+      hitKind: row.hit_kind,
+      seq: row.seq,
+      messageId: row.message_id ?? undefined,
+      artifactId: row.artifact_id ?? undefined,
+      artifactTitle: row.artifact_title ?? undefined,
+      toolCallId: row.tool_call_id ?? undefined,
+      toolName: row.tool_name ?? undefined,
+      titleText: row.title_text,
+      bodyText: row.body_text,
+      matchedAt: row.matched_at,
+      ftsScore
+    });
+
+    const ftsExpr = buildFtsMatchExpression(query);
+    if (ftsExpr) {
+      try {
+        const ftsRows = this.db
+          .prepare(
+            `SELECT ${selectCols}, bm25(search_docs_fts, 2.0, 1.0) AS fts_score
+             FROM search_docs_fts
+             JOIN search_docs d ON d.id = search_docs_fts.rowid
+             JOIN sessions s ON s.id = d.session_id
+             WHERE search_docs_fts MATCH ? AND ${filterSql}
+             ORDER BY fts_score ASC, s.updated_at DESC
+             LIMIT 500`
+          )
+          .all(ftsExpr, ...filterArgs) as Array<SearchJoinRow & { fts_score: number }>;
+        for (const row of ftsRows) {
+          candidateMap.set(row.doc_id, mapRowToCandidate(row, row.fts_score));
+        }
+      } catch {
+        // FTS5 异常表达式安全降级到字面子串检索
+      }
+    }
+
+    // 针对纯符号、中缀子串（如搜 "earchMod" 命中 "SearchModal"）补充精确 INSTR 检索
+    const terms = tokenizeSearchTerms(query);
+    const anchorTerm = terms.slice().sort((a, b) => b.length - a.length)[0] ?? query;
+    const needsSubstringScan =
+      !ftsExpr ||
+      (candidateMap.size < 200 && /[a-zA-Z0-9\W_]/.test(anchorTerm));
+
+    if (needsSubstringScan && anchorTerm) {
+      const fallbackRows = this.db
+        .prepare(
+          `SELECT ${selectCols}
+           FROM search_docs d
+           JOIN sessions s ON s.id = d.session_id
+           WHERE ${filterSql}
+             AND INSTR(LOWER(d.title_text || char(10) || d.body_text), LOWER(?)) > 0
+           ORDER BY s.updated_at DESC, d.seq DESC
+           LIMIT 300`
+        )
+        .all(...filterArgs, anchorTerm) as SearchJoinRow[];
+      for (const row of fallbackRows) {
+        if (!candidateMap.has(row.doc_id)) {
+          candidateMap.set(row.doc_id, mapRowToCandidate(row));
+        }
+      }
+    }
+
+    return aggregateSessionSearchHits(Array.from(candidateMap.values()), params);
   }
 
   async close(): Promise<void> {
@@ -480,6 +978,22 @@ interface SessionGroupRow {
   sort_order: number;
   created_at: string;
   updated_at: string;
+}
+
+interface SearchJoinRow extends SessionRow {
+  doc_id: number;
+  doc_session_id: string;
+  doc_key: string;
+  hit_kind: SessionSearchHitKind;
+  seq: number;
+  message_id: string | null;
+  artifact_id: string | null;
+  artifact_title: string | null;
+  tool_call_id: string | null;
+  tool_name: string | null;
+  title_text: string;
+  body_text: string;
+  matched_at: string;
 }
 
 function rowToSession(row: SessionRow): SessionSummary {

@@ -1593,6 +1593,201 @@ async function main() {
       }
     });
 
+    // 4h. 会话全文搜索闭环（Ctrl+K 防抖检索 SQLite 消息/产物、范围过滤、高亮、双主题与直达定位 #99）
+    await runScenario(scenarios, "04h-session-fulltext-search", async () => {
+      const rpcCall = async (method, params, id) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        return res.json();
+      };
+
+      let sessSearchA = "";
+      let sessSearchB = "";
+      const restoreLightDesktop = async () => {
+        await closeAnyModal(page).catch(() => {});
+        await page.evaluate(() => {
+          document.documentElement.classList.remove("dark");
+        }).catch(() => {});
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await page.waitForTimeout(250);
+        const leftSidebar = page.locator('aside[aria-label="Left Sidebar"]');
+        if (!(await leftSidebar.isVisible().catch(() => false))) {
+          const expandLeft = page.locator('button[aria-label="Expand left sidebar"]');
+          if (await expandLeft.isVisible().catch(() => false)) {
+            await expandLeft.click().catch(() => {});
+            await leftSidebar.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
+          }
+        }
+        const rightInspector = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+        if (!(await rightInspector.isVisible().catch(() => false))) {
+          const expandRight = page.locator('button[aria-label="Expand right inspector"]');
+          if (await expandRight.isVisible().catch(() => false)) {
+            await expandRight.click().catch(() => {});
+            await rightInspector.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
+          }
+        }
+        const lightBtn = page.locator('button[title="Switch to light theme"]');
+        if (await lightBtn.isVisible().catch(() => false)) {
+          await lightBtn.click().catch(() => {});
+          await page
+            .waitForFunction(() => !document.documentElement.classList.contains("dark"), undefined, {
+              timeout: 3_000
+            })
+            .catch(() => {});
+        }
+      };
+
+      try {
+        const createdA = await rpcCall(
+          "session.create",
+          { title: "全文搜索探针会话 Alpha" },
+          "search-e2e-create-a"
+        );
+        sessSearchA = createdA?.result?.id || "";
+        const createdB = await rpcCall(
+          "session.create",
+          { title: "常规对照会话 Beta" },
+          "search-e2e-create-b"
+        );
+        sessSearchB = createdB?.result?.id || "";
+        if (!sessSearchA || !sessSearchB) {
+          throw new Error("创建全文搜索 E2E 测试会话失败");
+        }
+
+        await rpcCall(
+          "session.send",
+          { sessionId: sessSearchA, content: "[artifact] 检索探针向量索引 SearchProbeOmega" },
+          "search-e2e-send-a"
+        );
+        await rpcCall(
+          "session.send",
+          { sessionId: sessSearchB, content: "Regular session without search marker" },
+          "search-e2e-send-b"
+        );
+
+        const waitIdle = async (sid) => {
+          const deadline = Date.now() + 12_000;
+          while (Date.now() < deadline) {
+            const det = await rpcCall("session.get", { sessionId: sid }, `search-wait-${sid}`);
+            if (det?.result?.session?.status === "idle") return;
+            await new Promise((r) => setTimeout(r, 80));
+          }
+          throw new Error(`等待会话 ${sid} 空闲超时`);
+        };
+        await Promise.all([waitIdle(sessSearchA), waitIdle(sessSearchB)]);
+
+        // 重载并选中对照会话 B，确保随后点击搜索结果能真实切换回会话 A 并定位产物
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+        const rowB = page.locator(`aside[aria-label="Left Sidebar"] [data-session-id="${sessSearchB}"] button`).first();
+        await rowB.waitFor({ state: "visible", timeout: 10_000 });
+        await rowB.click();
+        await page.locator("text=Regular session without search marker").first().waitFor({ state: "visible", timeout: 8_000 });
+
+        // 通过 Ctrl+K 呼出 SearchModal
+        await page.keyboard.press("Control+k");
+        const dialog = page.locator('div[role="dialog"][aria-label="Search Conversations"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        const input = dialog.locator('[data-testid="search-modal-input"]');
+        await input.fill("SearchProbeOmega");
+
+        const resultCardA = dialog.locator(`[data-testid="search-result-${sessSearchA}"]`);
+        await resultCardA.locator("mark", { hasText: "SearchProbeOmega" }).first().waitFor({ state: "visible", timeout: 8_000 });
+        const markText = await resultCardA.locator("mark").first().textContent();
+        if (markText !== "SearchProbeOmega") {
+          throw new Error(`SearchModal 未正确高亮命中片段: mark=${markText}`);
+        }
+        const modalLightTelemetry = await collectDomTelemetry(page);
+        if (modalLightTelemetry.horizontalOverflowPx > 0 || modalLightTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`SearchModal 浅色 1440px 遥测异常: ${JSON.stringify(modalLightTelemetry)}`);
+        }
+        const screenshot = await snap(page, "04h-session-fulltext-search-light.png");
+
+        // 切换 Artifacts 范围过滤 + 中文检索
+        await dialog.locator('[data-search-scope="artifacts"]').click();
+        await input.fill("向量索引");
+        await resultCardA.locator("mark", { hasText: "向量索引" }).first().waitFor({ state: "visible", timeout: 8_000 });
+        const zhMark = await resultCardA.locator("mark", { hasText: "向量索引" }).first().textContent();
+        if (zhMark !== "向量索引") {
+          throw new Error(`SearchModal 中文全文检索高亮异常: mark=${zhMark}`);
+        }
+
+        // 在完整三栏 1440x900 浅色工作台下点击命中结果直达目标会话 A、打开匹配 Artifact 并高亮定位宿主消息
+        await resultCardA.locator("button").first().click();
+        await dialog.waitFor({ state: "hidden", timeout: 5_000 });
+        await page.locator('[data-testid="artifact-header-title"]').waitFor({ state: "visible", timeout: 8_000 });
+        const artTitle = (await page.locator('[data-testid="artifact-header-title"]').textContent()) || "";
+        if (!artTitle.includes("Architecture Summary")) {
+          throw new Error(`点击搜索产物命中后未打开目标 Artifact: ${artTitle}`);
+        }
+        await page.locator('[data-search-highlighted="true"]').waitFor({ state: "visible", timeout: 5_000 });
+        const telemetry = await collectDomTelemetry(page);
+        if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0 || !telemetry.composerUnobstructed) {
+          throw new Error(`搜索跳转定位后工作台遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+        const locateScreenshot = await snap(page, "04j-session-search-locate.png");
+
+        // 重新呼出 SearchModal，在深色主题 1024x768 紧凑视口下复核弹窗响应式排版与对比度
+        await page.keyboard.press("Control+k");
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-search-scope="artifacts"]').click();
+        if ((await input.inputValue()) !== "向量索引") {
+          await input.fill("向量索引");
+        }
+        await resultCardA.locator("mark", { hasText: "向量索引" }).first().waitFor({ state: "visible", timeout: 8_000 });
+
+        await page.evaluate(() => {
+          document.documentElement.classList.add("dark");
+        });
+        await page.setViewportSize({ width: 1024, height: 768 });
+        await page.waitForTimeout(200);
+        const modalDarkCompactTelemetry = await collectDomTelemetry(page);
+        if (modalDarkCompactTelemetry.horizontalOverflowPx > 0 || modalDarkCompactTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`SearchModal 深色 1024px 遥测异常: ${JSON.stringify(modalDarkCompactTelemetry)}`);
+        }
+        const darkScreenshot = await snap(page, "04i-session-fulltext-search-dark-1024.png");
+        await restoreLightDesktop();
+
+        return {
+          screenshot,
+          darkScreenshot,
+          locateScreenshot,
+          telemetry,
+          modalLightTelemetry,
+          modalDarkCompactTelemetry
+        };
+      } finally {
+        await restoreLightDesktop();
+        for (const sid of [sessSearchA, sessSearchB]) {
+          if (sid) {
+            await rpcCall("session.delete", { sessionId: sid }, `search-e2e-del-${sid}`).catch(() => {});
+          }
+        }
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+        await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
+          state: "visible",
+          timeout: 10_000
+        }).catch(() => {});
+        await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({
+          state: "visible",
+          timeout: 10_000
+        }).catch(() => {});
+        if (
+          !(await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false)) ||
+          !(await page.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))
+        ) {
+          await restoreLightDesktop();
+        }
+      }
+    });
+
     // 5. 澄清式卡片中断与点选恢复（含工具胶囊等待态、主输入框保护、后端互斥与刷新回放一致性 #68）
     await runScenario(scenarios, "05-clarify-card", async () => {
       let resumeClarificationCalls = 0;
@@ -6296,9 +6491,10 @@ async function main() {
         await dialog.getByRole("button", { name: "Preview SKILL.md for e2e-toggle-skill" }).click();
         const preview = dialog.getByTestId("skill-preview-e2e-toggle-skill");
         await preview.waitFor({ state: "visible", timeout: 5_000 });
-        if (!(await preview.innerText()).includes("Inspect SKILL.md preview")) {
-          throw new Error("15g SKILL.md 预览未正确展示文件内容");
-        }
+        await preview.getByText("Inspect SKILL.md preview", { exact: false }).waitFor({
+          state: "visible",
+          timeout: 8_000
+        });
 
         await dialog.getByRole("switch", { name: "Disable skill e2e-toggle-skill" }).click();
         await dialog.getByRole("switch", { name: "Enable skill e2e-toggle-skill" }).waitFor({

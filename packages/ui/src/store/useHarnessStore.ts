@@ -34,6 +34,9 @@ import {
   type RoutineDefinition,
   type SessionDetail,
   type SessionGroup,
+  type SessionSearchHitKind,
+  type SessionSearchParams,
+  type SessionSearchResponse,
   type SessionStatus,
   type SessionSummary,
   type SkillSummary,
@@ -236,6 +239,23 @@ export interface TerminalTabItem {
   reconnectNonce: number;
 }
 
+/**
+ * 全文搜索跳转定位目标，用于在切换会话后自动滚动到命中消息并打开对应产物。
+ * @author ding.shichen
+ */
+export interface SessionLocateTarget {
+  hitKind?: SessionSearchHitKind;
+  messageId?: string;
+  artifactId?: string;
+  toolCallId?: string;
+  query?: string;
+}
+
+export interface PendingSearchLocateState extends SessionLocateTarget {
+  sessionId: string;
+  seq: number;
+}
+
 export interface HarnessUiState {
   client: HarnessRpcClient;
   controlCenterClient: ControlCenterClient;
@@ -327,6 +347,8 @@ export interface HarnessUiState {
   terminalTabsBySession: Record<string, TerminalTabItem[]>;
   activeTerminalIdBySession: Record<string, string>;
   lastSeenSeq: number;
+  pendingSearchTarget: PendingSearchLocateState | null;
+  highlightedMessageId: string | null;
 
   // 操作
   bootstrapControlCenter: (bridge: IPlatformBridge) => Promise<void>;
@@ -387,7 +409,14 @@ export interface HarnessUiState {
   clearSettingsFocusSection: () => void;
 
   createNewSession: (options?: { groupId?: string }) => Promise<void>;
-  selectSession: (sessionId: string, pushHistory?: boolean) => Promise<void>;
+  selectSession: (
+    sessionId: string,
+    pushHistory?: boolean,
+    locateTarget?: SessionLocateTarget
+  ) => Promise<void>;
+  searchSessions: (params: SessionSearchParams) => Promise<SessionSearchResponse>;
+  clearPendingSearchTarget: () => void;
+  highlightMessageTemporarily: (messageId: string) => void;
   toggleSessionUnread: (sessionId: string) => Promise<void>;
   toggleSessionPin: (sessionId: string) => Promise<void>;
   renameSession: (sessionId: string, title: string) => Promise<void>;
@@ -528,6 +557,8 @@ let activeInitTracking: {
   deleted: Set<string>;
 } | null = null;
 let sideChatReqSeq = 0;
+let searchLocateSeq = 0;
+let highlightMessageTimer: ReturnType<typeof setTimeout> | null = null;
 let workspaceTreeTimer: ReturnType<typeof setTimeout> | null = null;
 
 const FILE_MUTATING_TOOLS = new Set([
@@ -572,7 +603,9 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   lastSeenSeq: 0,
   activeArtifactId: null as string | null,
   activeDiffId: null as string | null,
-  activePresetId: null as string | null
+  activePresetId: null as string | null,
+  pendingSearchTarget: null as PendingSearchLocateState | null,
+  highlightedMessageId: null as string | null
 };
 
 /**
@@ -1317,6 +1350,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   terminalTabsBySession: {},
   activeTerminalIdBySession: {},
   lastSeenSeq: 0,
+  pendingSearchTarget: null,
+  highlightedMessageId: null,
 
   bootstrapControlCenter: async (bridge: IPlatformBridge) => {
     const defaultCcUrl = (
@@ -2545,7 +2580,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     await get().selectSession(created.id, true);
   },
 
-  selectSession: async (sessionId: string, pushHistory = true) => {
+  selectSession: async (
+    sessionId: string,
+    pushHistory = true,
+    locateTarget?: SessionLocateTarget
+  ) => {
     const reqSeq = ++selectSessionSeq;
     sessionActionSeq += 1;
     const startEpoch = serverEpoch;
@@ -2570,8 +2609,23 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       detail.session.isUnread ||
       get().sessions.find((s) => s.id === sessionId)?.isUnread === true;
 
+    const locatedArtifactId =
+      locateTarget?.artifactId &&
+      detail.artifacts.some((a) => a.artifactId === locateTarget.artifactId)
+        ? locateTarget.artifactId
+        : null;
     const nextActiveArtifactId =
-      detail.artifacts[detail.artifacts.length - 1]?.artifactId ?? null;
+      locatedArtifactId ??
+      detail.artifacts[detail.artifacts.length - 1]?.artifactId ??
+      null;
+
+    const nextPendingSearchTarget: PendingSearchLocateState | null = locateTarget
+      ? { ...locateTarget, sessionId, seq: ++searchLocateSeq }
+      : null;
+    if (highlightMessageTimer) {
+      clearTimeout(highlightMessageTimer);
+      highlightMessageTimer = null;
+    }
 
     // 切换或刷新会话时递增 Side Chat 请求序号，使在途旧请求失效并解除新会话锁定
     sideChatReqSeq += 1;
@@ -2623,6 +2677,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         activeArtifactId: nextActiveArtifactId,
         activeDiffId: nextActiveDiffId,
         activePresetId: isSameSession ? s.activePresetId : null,
+        pendingSearchTarget: nextPendingSearchTarget,
+        highlightedMessageId: null,
         openPanels: nextActiveArtifactId ? stripRightSplitPanels(s.openPanels) : s.openPanels,
         sideChatMessages: [],
         sideChatLoading: false,
@@ -2646,6 +2702,26 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (built.pendingInterrupt?.kind === "takeover") {
       void resolveTakeoverVncUrlIfNeeded(get, set, built.pendingInterrupt);
     }
+  },
+
+  searchSessions: async (params: SessionSearchParams): Promise<SessionSearchResponse> => {
+    const { client } = get();
+    return client.call("session.search", params);
+  },
+
+  clearPendingSearchTarget: () => set({ pendingSearchTarget: null }),
+
+  highlightMessageTemporarily: (messageId: string) => {
+    if (highlightMessageTimer) {
+      clearTimeout(highlightMessageTimer);
+    }
+    set({ highlightedMessageId: messageId });
+    highlightMessageTimer = setTimeout(() => {
+      highlightMessageTimer = null;
+      if (get().highlightedMessageId === messageId) {
+        set({ highlightedMessageId: null });
+      }
+    }, 3000);
   },
 
   toggleSessionUnread: async (sessionId: string) => {
