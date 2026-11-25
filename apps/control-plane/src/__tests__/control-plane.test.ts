@@ -1470,4 +1470,115 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     });
     expect(adminOverviewAsMember.status).toBe(403);
   }, 15_000);
+
+  it("allows same-host same-protocol web SSO redirect_uri for LAN HTTP portal while blocking different hosts and HTTPS downgrades", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sso-lan-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cpLan = await createControlPlaneServer({
+      sandboxManager: manager,
+      portalUrl: "http://172.31.128.29:15175"
+    });
+    const lanBaseUrl = await cpLan.listen(0, "127.0.0.1");
+
+    const tmpDirHttps = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sso-https-"));
+    const managerHttps = new LocalProcessSandboxLifecycleManager(tmpDirHttps);
+    const cpHttps = await createControlPlaneServer({
+      sandboxManager: managerHttps,
+      portalUrl: "https://portal.example.com"
+    });
+    const httpsBaseUrl = await cpHttps.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cpLan.close();
+      await cpHttps.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await fs.rm(tmpDirHttps, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const bootstrapAndGetToken = async (url: string, email: string) => {
+      const res = await fetch(`${url}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Test Org",
+          email,
+          displayName: "Admin",
+          password: "AdminPassword123!"
+        })
+      });
+      expect(res.status).toBe(201);
+      return ((await res.json()) as AuthTokensResponse).accessToken;
+    };
+
+    const lanToken = await bootstrapAndGetToken(lanBaseUrl, "lan@example.com");
+    const challenge = crypto.createHash("sha256").update("verifier_" + "a".repeat(55), "ascii").digest("base64url");
+
+    // 内网 HTTP 门户允许同主机同协议 Web 回调
+    const sameHostHttpRes = await fetch(`${lanBaseUrl}/api/auth/sso/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${lanToken}`
+      },
+      body: JSON.stringify({
+        clientType: "web",
+        redirectUri: "http://172.31.128.29:15173/auth/callback",
+        codeChallenge: challenge,
+        codeChallengeMethod: "S256",
+        state: "state-lan-ok"
+      })
+    });
+    expect(sameHostHttpRes.status).toBe(200);
+
+    // 不同内网主机必须拒绝（防 Open Redirect）
+    const otherHostRes = await fetch(`${lanBaseUrl}/api/auth/sso/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${lanToken}`
+      },
+      body: JSON.stringify({
+        clientType: "web",
+        redirectUri: "http://172.31.128.99:15173/auth/callback",
+        codeChallenge: challenge,
+        codeChallengeMethod: "S256",
+        state: "state-lan-other"
+      })
+    });
+    expect(otherHostRes.status).toBe(400);
+
+    // HTTPS 门户允许同主机 HTTPS 回调，但拒绝降级为 HTTP
+    const httpsToken = await bootstrapAndGetToken(httpsBaseUrl, "https@example.com");
+    const sameHostHttpsRes = await fetch(`${httpsBaseUrl}/api/auth/sso/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${httpsToken}`
+      },
+      body: JSON.stringify({
+        clientType: "web",
+        redirectUri: "https://portal.example.com/auth/callback",
+        codeChallenge: challenge,
+        codeChallengeMethod: "S256",
+        state: "state-https-ok"
+      })
+    });
+    expect(sameHostHttpsRes.status).toBe(200);
+
+    const downgradeHttpRes = await fetch(`${httpsBaseUrl}/api/auth/sso/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${httpsToken}`
+      },
+      body: JSON.stringify({
+        clientType: "web",
+        redirectUri: "http://portal.example.com/auth/callback",
+        codeChallenge: challenge,
+        codeChallengeMethod: "S256",
+        state: "state-https-downgrade"
+      })
+    });
+    expect(downgradeHttpRes.status).toBe(400);
+  }, 15_000);
 });
