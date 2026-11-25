@@ -170,4 +170,85 @@ describe("driver-sandbox", () => {
       await fs.rm(tempBase, { recursive: true, force: true });
     }
   });
+
+  it("#99 云端沙箱 SQLite (/data/harness.db) 支持按沙箱实例隔离的全文检索", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-sbx-search-"));
+    tmpDirs.push(base);
+
+    const driverA = createSandboxDriver({
+      sandboxId: "sbx-search-a",
+      workspaceRoot: path.join(base, "wsA"),
+      dataDir: path.join(base, "dataA"),
+      dbPath: path.join(base, "dataA", "harness.db")
+    });
+    const driverB = createSandboxDriver({
+      sandboxId: "sbx-search-b",
+      workspaceRoot: path.join(base, "wsB"),
+      dataDir: path.join(base, "dataB"),
+      dbPath: path.join(base, "dataB", "harness.db")
+    });
+    cleanups.push(() => driverA.close());
+    cleanups.push(() => driverB.close());
+
+    const now = new Date().toISOString();
+    await driverA.persistence.sessions.create({
+      id: "sess-sbx-a1",
+      title: "Sandbox Alpha Audit",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: path.join(base, "wsA"),
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+    await driverA.persistence.events.append("sess-sbx-a1", "run-a", {
+      type: "message.completed",
+      messageId: "msg-a1",
+      content: "沙箱 A 专属机密令牌 SandboxSecretTokenAlpha"
+    });
+    await driverA.persistence.events.append("sess-sbx-a1", "run-a", {
+      type: "artifact.emitted",
+      artifact: {
+        artifactId: "art-sbx-a1",
+        title: "沙箱产物报告",
+        kind: "markdown",
+        content: "包含 CloudVolumeMetric 指标详情",
+        version: 1,
+        createdAt: now
+      }
+    });
+
+    await driverB.persistence.sessions.create({
+      id: "sess-sbx-b1",
+      title: "Sandbox Beta",
+      status: "idle",
+      workbenchMode: "code",
+      permissionMode: "auto",
+      workspaceRoot: path.join(base, "wsB"),
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+    await driverB.persistence.events.append("sess-sbx-b1", "run-b", {
+      type: "message.completed",
+      messageId: "msg-b1",
+      content: "沙箱 B 普通内容"
+    });
+
+    const hitA = await driverA.persistence.searchSessions!({ query: "CloudVolumeMetric" });
+    expect(hitA.total).toBe(1);
+    expect(hitA.items[0]?.sessionId).toBe("sess-sbx-a1");
+    expect(hitA.items[0]?.hitKind).toBe("artifact");
+    expect(hitA.items[0]?.artifactId).toBe("art-sbx-a1");
+
+    const hitZhA = await driverA.persistence.searchSessions!({ query: "专属机密" });
+    expect(hitZhA.total).toBe(1);
+    expect(hitZhA.items[0]?.messageId).toBe("msg-a1");
+
+    // 沙箱 B 绝对不能检索到沙箱 A 的任何会话、消息或产物
+    const crossLeakB = await driverB.persistence.searchSessions!({ query: "SandboxSecretTokenAlpha" });
+    expect(crossLeakB.total).toBe(0);
+    expect(crossLeakB.items).toEqual([]);
+  });
 });

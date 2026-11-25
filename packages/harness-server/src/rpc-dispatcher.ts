@@ -86,6 +86,10 @@ async function executeRpcMethod(
       return engine.createSession(params as Parameters<HarnessEngine["createSession"]>[0]);
     case "session.list":
       return engine.listSessions();
+    case "session.search":
+      return engine.searchSessions(
+        params as Parameters<HarnessEngine["searchSessions"]>[0]
+      );
     case "session.update":
       return engine.updateSession(params as Parameters<HarnessEngine["updateSession"]>[0]);
     case "session.delete": {

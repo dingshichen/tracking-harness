@@ -1886,4 +1886,36 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     expect(capturedSystemPrompts[3]).not.toContain("global-skill");
     expect(capturedSystemPrompts[3]).not.toContain("GLOBAL_MEMORY_TOKEN_V2_EDITED");
   }, 20_000);
+
+  it("#99 HarnessEngine.searchSessions 支持内存驱动回退全文检索与范围过滤", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    const s1 = await engine.createSession({ title: "Memory Fallback Alpha" });
+    await engine.sendMessage({
+      sessionId: s1.id,
+      content: "[artifact] Verify InMemoryArtifactToken99"
+    });
+    await waitForStatus(engine, s1.id, "idle");
+
+    const s2 = await engine.createSession({ title: "Memory Fallback Beta" });
+    await engine.sendMessage({
+      sessionId: s2.id,
+      content: "Discuss regular workspace topic"
+    });
+    await waitForStatus(engine, s2.id, "idle");
+
+    const allHits = await engine.searchSessions({ query: "InMemoryArtifactToken99" });
+    expect(allHits.total).toBe(1);
+    expect(allHits.items[0]?.sessionId).toBe(s1.id);
+    expect(allHits.items[0]?.hitKind).toBe("artifact");
+
+    const msgHits = await engine.searchSessions({
+      query: "InMemoryArtifactToken99",
+      scope: "messages"
+    });
+    expect(msgHits.total).toBe(1);
+    expect(msgHits.items[0]?.hitKind).toBe("user_message");
+  });
 });

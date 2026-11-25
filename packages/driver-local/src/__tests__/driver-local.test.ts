@@ -515,4 +515,227 @@ describe("driver-local", () => {
       await fs.rm(outsideDir, { recursive: true, force: true });
     }
   });
+
+  it("#99 SQLite FTS5 全文检索支持消息/工具/Artifact、中文分词、范围过滤、分页、删除同步及存量库自动回填", async () => {
+    const wsA = await makeTempWorkspace();
+    const wsB = await makeTempWorkspace();
+    const dbPath = path.join(wsA, ".tracking-harness", "search-99.db");
+
+    // 1. 先模拟无 search_docs/search_docs_fts 的旧版 SQLite 数据库，验证启动自动回填存量数据
+    const Database = (await import("better-sqlite3")).default;
+    await fs.mkdir(path.dirname(dbPath), { recursive: true });
+    const legacyDb = new Database(dbPath);
+    legacyDb.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL,
+        workbench_mode TEXT NOT NULL,
+        permission_mode TEXT NOT NULL,
+        workspace_root TEXT NOT NULL,
+        model_id TEXT,
+        last_seq INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE event_log (
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        run_id TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        event_json TEXT NOT NULL,
+        PRIMARY KEY (session_id, seq)
+      );
+    `);
+    legacyDb
+      .prepare(
+        "INSERT INTO sessions VALUES ('s-legacy', '历史归档会话', 'idle', 'cowork', 'auto', ?, NULL, 2, '2026-11-20T00:00:00.000Z', '2026-11-20T00:00:00.000Z')"
+      )
+      .run(wsA);
+    legacyDb
+      .prepare(
+        "INSERT INTO event_log VALUES ('s-legacy', 1, 'r1', '2026-11-20T00:00:01.000Z', ?)"
+      )
+      .run(
+        JSON.stringify({
+          type: "message.user",
+          messageId: "m-leg-u",
+          content: "请检索存量数据库中的量子缓存密钥",
+          attachments: []
+        })
+      );
+    legacyDb
+      .prepare(
+        "INSERT INTO event_log VALUES ('s-legacy', 2, 'r1', '2026-11-20T00:00:02.000Z', ?)"
+      )
+      .run(
+        JSON.stringify({
+          type: "artifact.emitted",
+          artifact: {
+            artifactId: "art-leg-1",
+            title: "Legacy Quantum Spec",
+            kind: "markdown",
+            content: "包含存量归档方案与 QuantumBackfillProbe 细节。",
+            version: 1,
+            createdAt: "2026-11-20T00:00:02.000Z"
+          }
+        })
+      );
+    legacyDb.close();
+
+    const driver = createLocalDriver({
+      workspaceRoot: wsA,
+      dbPath,
+      enableBrowser: false
+    });
+
+    try {
+      // 验证存量数据自动回填后立即可搜（支持 2 字中文、多字中文及驼峰子串）
+      const legZh = await driver.persistence.searchSessions!({ query: "量子" });
+      expect(legZh.total).toBe(1);
+      expect(legZh.items[0]?.sessionId).toBe("s-legacy");
+      expect(legZh.items[0]?.matchRanges.length).toBeGreaterThan(0);
+
+      const legCamel = await driver.persistence.searchSessions!({
+        query: "BackfillProbe",
+        scope: "artifacts"
+      });
+      expect(legCamel.total).toBe(1);
+      expect(legCamel.items[0]?.artifactId).toBe("art-leg-1");
+
+      // 2. 创建新会话并实时写入用户消息、助手回复、工具输出、Artifact 及不同 workspaceRoot/归档态
+      const t1 = "2026-11-25T01:00:00.000Z";
+      const t2 = "2026-11-25T02:00:00.000Z";
+      await driver.persistence.sessions.create({
+        id: "s-live-1",
+        title: "SearchModal 改造",
+        status: "idle",
+        workbenchMode: "code",
+        permissionMode: "auto",
+        workspaceRoot: wsA,
+        groupId: "grp-search",
+        lastSeq: 0,
+        createdAt: t1,
+        updatedAt: t1
+      });
+      await driver.persistence.events.append("s-live-1", "r-live-1", {
+        type: "message.user",
+        messageId: "mu-1",
+        content: "实现 SearchModal 防抖检索和 100% 高亮精度",
+        attachments: []
+      });
+      await driver.persistence.events.append("s-live-1", "r-live-1", {
+        type: "tool.started",
+        toolCallId: "tc-grep-1",
+        toolName: "grep",
+        args: { pattern: "FTS5_TOKENIZER" },
+        category: "filesystem"
+      });
+      await driver.persistence.events.append("s-live-1", "r-live-1", {
+        type: "tool.completed",
+        toolCallId: "tc-grep-1",
+        toolName: "grep",
+        result: "Matched sqlite-persistence.ts line 42: unicode61",
+        durationMs: 12,
+        isError: false
+      });
+      await driver.persistence.events.append("s-live-1", "r-live-1", {
+        type: "message.completed",
+        messageId: "ma-1",
+        content: "已完成 FTS5 索引构建与 SearchModal 片段高亮。",
+        reasoning: "Analyzed SearchModal performance."
+      });
+      await driver.persistence.events.append("s-live-1", "r-live-1", {
+        type: "artifact.emitted",
+        artifact: {
+          artifactId: "art-live-1",
+          title: "Search Architecture",
+          kind: "markdown",
+          content: "详情见 /data/harness.db 的 search_docs_fts 表。",
+          version: 1,
+          createdAt: t1
+        }
+      });
+
+      await driver.persistence.sessions.create({
+        id: "s-archived-other",
+        title: "归档其他目录",
+        status: "idle",
+        workbenchMode: "cowork",
+        permissionMode: "auto",
+        workspaceRoot: wsB,
+        isArchived: true,
+        lastSeq: 0,
+        createdAt: t2,
+        updatedAt: t2
+      });
+      await driver.persistence.events.append("s-archived-other", "r-arch-1", {
+        type: "message.completed",
+        messageId: "ma-arch",
+        content: "同样提到 SearchModal 但位于归档和 wsB 工作区"
+      });
+
+      // 中缀子串与百分号字面检索
+      const infixRes = await driver.persistence.searchSessions!({ query: "earchMod" });
+      expect(infixRes.items.map((i) => i.sessionId)).toContain("s-live-1");
+
+      const pctRes = await driver.persistence.searchSessions!({ query: "100%" });
+      expect(pctRes.items[0]?.sessionId).toBe("s-live-1");
+      expect(pctRes.items[0]?.hitKind).toBe("user_message");
+
+      // 工具输出 scope 过滤
+      const toolRes = await driver.persistence.searchSessions!({
+        query: "unicode61",
+        scope: "tools"
+      });
+      expect(toolRes.total).toBe(1);
+      expect(toolRes.items[0]?.toolCallId).toBe("tc-grep-1");
+      expect(toolRes.items[0]?.toolName).toBe("grep");
+
+      // workspaceRoot 与 includeArchived 过滤
+      const wsARes = await driver.persistence.searchSessions!({
+        query: "SearchModal",
+        workspaceRoot: wsA
+      });
+      expect(wsARes.items.map((i) => i.sessionId)).toEqual(["s-live-1"]);
+
+      const nonArchived = await driver.persistence.searchSessions!({
+        query: "SearchModal",
+        includeArchived: false
+      });
+      expect(nonArchived.items.map((i) => i.sessionId)).toEqual(["s-live-1"]);
+
+      // 分页（limit=1）
+      const page1 = await driver.persistence.searchSessions!({
+        query: "SearchModal",
+        limit: 1,
+        offset: 0
+      });
+      expect(page1.total).toBe(2);
+      expect(page1.items).toHaveLength(1);
+      expect(page1.hasMore).toBe(true);
+      const page2 = await driver.persistence.searchSessions!({
+        query: "SearchModal",
+        limit: 1,
+        offset: 1
+      });
+      expect(page2.items).toHaveLength(1);
+      expect(page2.hasMore).toBe(false);
+      expect(page2.items[0]?.sessionId).not.toBe(page1.items[0]?.sessionId);
+
+      // 重命名更新标题索引 & 删除会话同步清理索引
+      await driver.persistence.sessions.update("s-live-1", { title: "RenamedSearchHeading" });
+      const renamedRes = await driver.persistence.searchSessions!({
+        query: "RenamedSearchHeading",
+        scope: "title"
+      });
+      expect(renamedRes.total).toBe(1);
+
+      expect(await driver.persistence.sessions.delete("s-live-1")).toBe(true);
+      const afterDelete = await driver.persistence.searchSessions!({ query: "unicode61" });
+      expect(afterDelete.total).toBe(0);
+    } finally {
+      await driver.close();
+    }
+  });
 });

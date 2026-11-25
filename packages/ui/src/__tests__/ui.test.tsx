@@ -12,6 +12,7 @@ import type {
   PermissionMode,
   RoutineDefinition,
   SessionGroup,
+  SessionSearchParams,
   SessionSummary,
   SkillSummary
 } from "@tracking-harness/protocol";
@@ -3952,7 +3953,9 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
         dialogName: "Search Conversations",
         checkInitialFocus: (dialog) => {
           expect(document.activeElement).toBe(
-            within(dialog).getByPlaceholderText("Search by session title...")
+            within(dialog).getByPlaceholderText(
+              "Search conversations, messages, tools, or artifacts..."
+            )
           );
         }
       },
@@ -11477,6 +11480,330 @@ describe("Customize Skills & Memory (#98)", () => {
         enabled: false
       });
       expect(memRow.textContent).toContain("50");
+    });
+  });
+
+  it("#99 SearchModal 支持 Ctrl+K 呼出、防抖全文检索、范围过滤、分页加载、安全高亮与点击直达定位", async () => {
+    const now = "2026-11-25T03:00:00.000Z";
+    const sessions: SessionSummary[] = [
+      {
+        id: "sess-search-1",
+        title: "全文搜索会话 Alpha",
+        status: "idle",
+        workbenchMode: "cowork",
+        permissionMode: "auto",
+        workspaceRoot: "/repo",
+        lastSeq: 3,
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: "sess-search-2",
+        title: "常规会话 Beta",
+        status: "idle",
+        workbenchMode: "code",
+        permissionMode: "auto",
+        workspaceRoot: "/repo",
+        lastSeq: 1,
+        createdAt: now,
+        updatedAt: now
+      }
+    ];
+
+    const art1: ArtifactRecord = {
+      artifactId: "art-search-1",
+      title: "FTS5 Design Spec",
+      kind: "markdown",
+      content: "SQLite FTS5 supports 检索高亮 and snippet matching.",
+      version: 1,
+      createdAt: now
+    };
+    const art2: ArtifactRecord = {
+      artifactId: "art-search-2",
+      title: "Latest Report",
+      kind: "markdown",
+      content: "Unrelated latest artifact v2",
+      version: 1,
+      createdAt: now
+    };
+
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "session.list") return sessions;
+      if (method === "session.search") {
+        const p = params as SessionSearchParams;
+        const offset = p.offset ?? 0;
+        if (p.scope === "messages") {
+          return {
+            query: p.query,
+            items: [
+              {
+                sessionId: "sess-search-1",
+                sessionTitle: "全文搜索会话 Alpha",
+                sessionStatus: "idle",
+                workbenchMode: "cowork",
+                isPinned: false,
+                isArchived: false,
+                updatedAt: now,
+                hitKind: "user_message",
+                seq: 1,
+                messageId: "mu-search-1",
+                snippet: "请帮忙设计 <script>alert(1)</script> 检索高亮 方案",
+                matchRanges: [[32, 36]],
+                matchedAt: now,
+                matchCount: 1
+              }
+            ],
+            total: 1,
+            limit: p.limit ?? 20,
+            offset,
+            hasMore: false
+          };
+        }
+        if (offset === 0) {
+          return {
+            query: p.query,
+            items: [
+              {
+                sessionId: "sess-search-1",
+                sessionTitle: "全文搜索会话 Alpha",
+                sessionStatus: "idle",
+                workbenchMode: "cowork",
+                isPinned: false,
+                isArchived: false,
+                updatedAt: now,
+                hitKind: "artifact",
+                seq: 3,
+                artifactId: "art-search-1",
+                artifactTitle: "FTS5 Design Spec",
+                snippet: "SQLite FTS5 supports 检索高亮 and snippet matching.",
+                matchRanges: [[21, 25]],
+                matchedAt: now,
+                matchCount: 2,
+                hits: [
+                  {
+                    hitKind: "artifact",
+                    seq: 3,
+                    artifactId: "art-search-1",
+                    artifactTitle: "FTS5 Design Spec",
+                    snippet: "SQLite FTS5 supports 检索高亮 and snippet matching.",
+                    matchRanges: [[21, 25]],
+                    matchedAt: now
+                  },
+                  {
+                    hitKind: "user_message",
+                    seq: 1,
+                    messageId: "mu-search-1",
+                    snippet: "请帮忙设计 检索高亮 方案",
+                    matchRanges: [[6, 10]],
+                    matchedAt: now
+                  }
+                ]
+              }
+            ],
+            total: 2,
+            limit: p.limit ?? 20,
+            offset: 0,
+            hasMore: true
+          };
+        }
+        return {
+          query: p.query,
+          items: [
+            {
+              sessionId: "sess-search-2",
+              sessionTitle: "常规会话 Beta",
+              sessionStatus: "idle",
+              workbenchMode: "code",
+              isPinned: false,
+              isArchived: false,
+              updatedAt: now,
+              hitKind: "assistant_message",
+              seq: 1,
+              messageId: "ma-search-2",
+              snippet: "这里也提到了 检索高亮",
+              matchRanges: [[7, 11]],
+              matchedAt: now,
+              matchCount: 1
+            }
+          ],
+          total: 2,
+          limit: p.limit ?? 20,
+          offset: 1,
+          hasMore: false
+        };
+      }
+      if (method === "session.get") {
+        const p = params as { sessionId: string };
+        if (p.sessionId === "sess-search-1") {
+          return {
+            session: sessions[0],
+            events: [
+              {
+                seq: 1,
+                sessionId: "sess-search-1",
+                runId: "run-1",
+                timestamp: now,
+                event: {
+                  type: "message.user",
+                  messageId: "mu-search-1",
+                  content: "请帮忙设计 检索高亮 方案",
+                  attachments: []
+                }
+              },
+              {
+                seq: 2,
+                sessionId: "sess-search-1",
+                runId: "run-1",
+                timestamp: now,
+                event: {
+                  type: "message.completed",
+                  messageId: "ma-search-1",
+                  content: "这是基于 FTS5 的方案。"
+                }
+              },
+              {
+                seq: 3,
+                sessionId: "sess-search-1",
+                runId: "run-1",
+                timestamp: now,
+                event: { type: "artifact.emitted", artifact: art1 }
+              },
+              {
+                seq: 4,
+                sessionId: "sess-search-1",
+                runId: "run-2",
+                timestamp: now,
+                event: { type: "artifact.emitted", artifact: art2 }
+              }
+            ],
+            todos: [],
+            diffs: [],
+            artifacts: [art1, art2]
+          };
+        }
+        return {
+          session: sessions[1],
+          events: [
+            {
+              seq: 1,
+              sessionId: "sess-search-2",
+              runId: "run-2",
+              timestamp: now,
+              event: {
+                type: "message.completed",
+                messageId: "ma-search-2",
+                content: "常规会话 Beta 内容"
+              }
+            }
+          ],
+          todos: [],
+          diffs: [],
+          artifacts: []
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      connected: true,
+      client: { call, subscribe: () => () => {} } as never,
+      sessions,
+      activeSessionId: "sess-search-2",
+      messages: [
+        {
+          id: "ma-search-2",
+          role: "assistant",
+          text: "常规会话 Beta 内容",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: now
+        }
+      ],
+      artifacts: [],
+      activeArtifactId: null,
+      searchModalOpen: false,
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. Ctrl+K 打开 SearchModal，空关键词不请求 session.search
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialog = screen.getByRole("dialog", { name: "Search Conversations" });
+    expect(dialog).toBeTruthy();
+    expect(call).not.toHaveBeenCalledWith("session.search", expect.anything());
+
+    // 2. 输入关键词触发防抖检索，展示命中标题、片段高亮与 Load more 分页
+    const input = within(dialog).getByTestId("search-modal-input");
+    fireEvent.change(input, { target: { value: "检索高亮" } });
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.search", {
+        query: "检索高亮",
+        scope: "all",
+        includeArchived: true,
+        limit: 20,
+        offset: 0
+      });
+    });
+
+    const hitRow1 = await within(dialog).findByTestId("search-result-sess-search-1");
+    expect(hitRow1.textContent).toContain("FTS5 Design Spec");
+    expect(hitRow1.querySelector("mark")?.textContent).toBe("检索高亮");
+
+    // 点击 Load more 拉取下一页结果
+    const loadMoreBtn = within(dialog).getByTestId("search-load-more");
+    fireEvent.click(loadMoreBtn);
+    await waitFor(() => {
+      expect(within(dialog).getByTestId("search-result-sess-search-2")).toBeTruthy();
+    });
+
+    // 3. 切换 scope=messages 过滤，并确保 XSS 字符串按纯文本安全转义渲染
+    fireEvent.click(within(dialog).getByRole("button", { name: "Messages" }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "session.search",
+        expect.objectContaining({ query: "检索高亮", scope: "messages" })
+      );
+    });
+    await waitFor(() => {
+      const msgHit = within(dialog).getByTestId("search-result-sess-search-1");
+      expect(msgHit.textContent).toContain("<script>alert(1)</script>");
+      expect(msgHit.querySelector("script")).toBeNull();
+    });
+
+    // 4. 切回 All，等待 Artifact 命中卡片更新后点击，应关闭弹窗、打开命中的 v1 Artifact 并高亮宿主消息
+    fireEvent.click(within(dialog).getByRole("button", { name: "All" }));
+    await within(dialog).findByText("FTS5 Design Spec");
+    const artResultCard = within(dialog).getByTestId("search-result-sess-search-1");
+    fireEvent.click(artResultCard.querySelector("button")!);
+
+    await waitFor(() => {
+      expect(useHarnessStore.getState().searchModalOpen).toBe(false);
+      expect(useHarnessStore.getState().activeSessionId).toBe("sess-search-1");
+      expect(useHarnessStore.getState().activeArtifactId).toBe("art-search-1");
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("artifact-header-title").textContent).toBe("FTS5 Design Spec");
+      expect(document.querySelector('[data-search-highlighted="true"]')).toBeTruthy();
     });
   });
 });

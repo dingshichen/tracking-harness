@@ -95,6 +95,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       if (mod && e.key.toLowerCase() === "o") {
         e.preventDefault();
         cycleViewDensity();
+      } else if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setModalOpen("search", true);
       } else if (mod && e.key === ";") {
         e.preventDefault();
         setModalOpen("sideChat", !sideChatOpen);

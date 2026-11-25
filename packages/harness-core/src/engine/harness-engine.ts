@@ -18,7 +18,9 @@ import {
 } from "langchain";
 import { z } from "zod";
 import {
+  aggregateSessionSearchHits,
   assertValidSessionTransition,
+  extractSearchDocsFromSessionEvents,
   getEnabledModels,
   normalizeHarnessSettings,
   resolveEffectiveModelConfig,
@@ -44,8 +46,11 @@ import {
   type PermissionMode,
   type ProviderConfig,
   type RoutineDefinition,
+  type SearchableSessionDoc,
   type SessionDetail,
   type SessionGroup,
+  type SessionSearchParams,
+  type SessionSearchResponse,
   type SessionStatus,
   type SessionSummary,
   type SkillSummary,
@@ -729,6 +734,31 @@ export class HarnessEngine {
 
   async listSessions(): Promise<SessionSummary[]> {
     return this.driver.persistence.sessions.list();
+  }
+
+  /**
+   * 全文检索当前工作区/持久化实例内的历史会话标题、消息正文、工具输出与 Artifact 内容。
+   * 优先走驱动层 SQLite FTS5 原生检索，未实现的内存驱动自动回退至事件流检索。
+   * @author ding.shichen
+   */
+  async searchSessions(params: SessionSearchParams): Promise<SessionSearchResponse> {
+    if (this.driver.persistence.searchSessions) {
+      return this.driver.persistence.searchSessions(params);
+    }
+
+    const sessions = await this.driver.persistence.sessions.list();
+    const docs: SearchableSessionDoc[] = [];
+    for (const session of sessions) {
+      if (params.includeArchived === false && session.isArchived) continue;
+      if (params.workbenchMode && session.workbenchMode !== params.workbenchMode) continue;
+      if (params.groupId !== undefined && session.groupId !== params.groupId) continue;
+      if (params.workspaceRoot && session.workspaceRoot !== params.workspaceRoot) continue;
+      const events = await this.driver.persistence.events.readAfter(session.id, 0);
+      for (const rec of extractSearchDocsFromSessionEvents(session, events)) {
+        docs.push({ ...rec, session });
+      }
+    }
+    return aggregateSessionSearchHits(docs, params);
   }
 
   /**

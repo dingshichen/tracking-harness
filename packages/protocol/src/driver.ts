@@ -9,6 +9,7 @@ import type {
 } from "./models.js";
 import type { HarnessEventEnvelope } from "./events.js";
 import type { WorkspaceTreeNode } from "./rpc.js";
+import type { SessionSearchParams, SessionSearchResponse } from "./session-search.js";
 import type { SessionGroup, SessionStatus, SessionSummary } from "./state-machine.js";
 
 /**
@@ -388,6 +389,8 @@ export interface IPersistenceDriver {
   readonly routines: IRoutineRepository;
   /** 全局设置与预设仓储 */
   readonly settings: ISettingsRepository;
+  /** 可选原生全文检索入口（SQLite FTS5 实现）；未提供时引擎回退至事件流检索 */
+  searchSessions?(params: SessionSearchParams): Promise<SessionSearchResponse>;
   /** 关闭持久化连接并释放资源 */
   close(): Promise<void>;
 }
