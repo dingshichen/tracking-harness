@@ -1,5 +1,5 @@
 import http from "node:http";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MemorySaver } from "@langchain/langgraph";
 import type {
   EditFileResult,
@@ -33,8 +33,14 @@ import type {
 } from "@tracking-harness/protocol";
 import {
   buildContextSnapshot,
+  BUILTIN_MODEL_CATALOG,
+  createChatModel,
   createHarnessCompositeBackend,
+  DeterministicMockChatModel,
+  fetchExternalModelCatalog,
   HarnessEngine,
+  matchCatalogModels,
+  resolveEffectiveReasoningEffort,
   SkillVirtualBackend
 } from "../index.js";
 
@@ -57,6 +63,7 @@ async function enableMockProviderAndModel(engine: HarnessEngine) {
         model: "mock-echo-agent",
         label: "Mock Agent",
         enabled: true,
+        supportsVision: true,
         reasoningEffort: "xhigh",
         contextWindowTokens: 1_000_000,
         maxOutputTokens: 16_384,
@@ -418,7 +425,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     expect(openaiFetched.models.map((m) => m.model)).toEqual(["gpt-4o", "gpt-4o-mini"]);
     expect(fetchCalls[0]?.url).toBe("https://relay.example.com/v1/models");
 
-    // 获取 Anthropic 模型
+    // 获取 Anthropic 模型（并自动从知名模型目录补齐读图、上下文与推理能力）
     const anthropicFetched = await engine.fetchProviderModels({
       type: "anthropic",
       apiKey: "sk-ant-test"
@@ -427,8 +434,15 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
       {
         model: "claude-sonnet-4-5",
         label: "Claude Sonnet 4.5",
-        contextWindowTokens: undefined,
-        maxOutputTokens: undefined,
+        catalogModelId: "anthropic/claude-sonnet-4-5",
+        contextWindowTokens: 200_000,
+        maxOutputTokens: 64_000,
+        supportsVision: true,
+        supportsReasoning: true,
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+        defaultReasoningEffort: "high",
+        inputPricePerMtok: 3,
+        outputPricePerMtok: 15,
         ownedBy: undefined
       }
     ]);
@@ -1307,5 +1321,242 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     );
     expect(validRes.sessionId).toMatch(/^sess_/);
     await waitForStatus(engine, validRes.sessionId, "idle");
+  });
+
+  it("syncs external model catalogs (models.dev + OpenRouter), degrades cleanly, and fuzzy-matches aliases", async () => {
+    expect(BUILTIN_MODEL_CATALOG.length).toBeGreaterThanOrEqual(45);
+
+    const mockDualFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("models.dev")) {
+        return new Response(
+          JSON.stringify({
+            openai: {
+              id: "openai",
+              name: "OpenAI",
+              models: {
+                "gpt-5.1-codex": {
+                  id: "gpt-5.1-codex",
+                  name: "GPT-5.1 Codex",
+                  reasoning: true,
+                  modalities: { input: ["text", "image"], output: ["text"] },
+                  limit: { context: 400_000, output: 128_000 },
+                  cost: { input: 1.5, output: 12 }
+                }
+              }
+            }
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "openai/gpt-5.1-codex",
+              name: "OpenAI: GPT-5.1 Codex",
+              context_length: 400_000,
+              architecture: { input_modalities: ["text", "image"] },
+              top_provider: { max_completion_tokens: 128_000 },
+              supported_parameters: ["reasoning", "tools"],
+              reasoning: { supported_efforts: ["minimal", "medium", "high", "xhigh"], default_effort: "high" },
+              pricing: { prompt: "0.0000015", completion: "0.000012" }
+            }
+          ]
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    };
+
+    const synced = await fetchExternalModelCatalog({ fetchImpl: mockDualFetch });
+    expect(synced.syncStatus.status).toBe("ok");
+    const codex = synced.entries.find((e) => e.id === "openai/gpt-5.1-codex");
+    expect(codex).toBeDefined();
+    expect(codex?.supportsVision).toBe(true);
+    expect(codex?.supportsReasoning).toBe(true);
+    expect(codex?.supportedReasoningEfforts).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(codex?.contextWindowTokens).toBe(400_000);
+
+    // 双源不可达时自动降级到内置快照，保证条目不为空且状态准确
+    const fallbackRes = await fetchExternalModelCatalog({
+      fetchImpl: async () => {
+        throw new Error("offline");
+      }
+    });
+    expect(fallbackRes.syncStatus.status).toBe("error");
+    expect(fallbackRes.entries.length).toBe(BUILTIN_MODEL_CATALOG.length);
+
+    // 剥离代理前缀与日期后缀的模糊匹配
+    const matches = matchCatalogModels(
+      synced.entries,
+      "my-relay/claude-sonnet-4-5-20250929:thinking",
+      "anthropic"
+    );
+    expect(matches[0]?.entry.id).toBe("anthropic/claude-sonnet-4-5");
+    expect(matches[0]?.score).toBeGreaterThanOrEqual(85);
+  });
+
+  it("gates reasoning/thinking params via supportsReasoning and validates/encodes vision images", async () => {
+    expect(
+      resolveEffectiveReasoningEffort({
+        id: "m1",
+        provider: "openai",
+        model: "gpt-5",
+        label: "GPT-5 Non-Reasoning Override",
+        enabled: true,
+        supportsReasoning: false,
+        supportedReasoningEfforts: [],
+        reasoningEffort: "high",
+        contextWindowTokens: 400_000,
+        maxOutputTokens: 16_384,
+        temperature: 0.2,
+        fallbackModels: []
+      })
+    ).toBeNull();
+
+    const nonReasoningOpenAi = createChatModel({
+      id: "m1",
+      provider: "openai",
+      model: "gpt-5",
+      label: "GPT-5",
+      enabled: true,
+      supportsReasoning: false,
+      supportedReasoningEfforts: [],
+      reasoningEffort: "high",
+      contextWindowTokens: 400_000,
+      maxOutputTokens: 16_384,
+      temperature: 0.3,
+      fallbackModels: [],
+      apiKey: "sk-test"
+    }) as unknown as { reasoning?: unknown; temperature?: number };
+    expect(nonReasoningOpenAi.reasoning).toBeUndefined();
+    expect(nonReasoningOpenAi.temperature).toBe(0.3);
+
+    const reasoningAnthropic = createChatModel({
+      id: "m2",
+      provider: "anthropic",
+      model: "custom-claude-alias",
+      label: "Custom Claude",
+      enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium"],
+      reasoningEffort: "xhigh",
+      contextWindowTokens: 200_000,
+      maxOutputTokens: 16_384,
+      temperature: 0.2,
+      fallbackModels: [],
+      apiKey: "sk-ant"
+    }) as unknown as { thinking?: { type?: string; budget_tokens?: number } };
+    // xhigh 被钳制并对齐到模型支持的最高合法档位 medium (4096)
+    expect(reasoningAnthropic.thinking).toEqual({ type: "enabled", budget_tokens: 4096 });
+
+    // 验证 sendMessage 对 supportsVision 的拦截与多模态 image_url 构造
+    const driver = createInMemoryDriver();
+    const tinyPngB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    driver.files.set(
+      "/.tracking-harness/uploads/test-img.png",
+      `[base64:image/png]\n${tinyPngB64}`
+    );
+
+    const capturedMessages: unknown[] = [];
+    const origStream = DeterministicMockChatModel.prototype._streamResponseChunks;
+    const streamSpy = vi
+      .spyOn(DeterministicMockChatModel.prototype, "_streamResponseChunks")
+      .mockImplementation(async function* (
+        this: DeterministicMockChatModel,
+        messages,
+        options,
+        runManager
+      ) {
+        capturedMessages.push(messages);
+        yield* origStream.call(this, messages, options, runManager);
+      });
+
+    const engine = new HarnessEngine({ driver });
+
+    await engine.updateSettings({
+      activeModelId: "prov-m::text-only",
+      providers: [{ id: "prov-m", name: "Mock", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-m::text-only",
+          providerId: "prov-m",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Text Only Model",
+          enabled: true,
+          supportsVision: false,
+          supportsReasoning: false,
+          supportedReasoningEfforts: [],
+          reasoningEffort: "low",
+          contextWindowTokens: 32_000,
+          maxOutputTokens: 4096,
+          temperature: 0.2,
+          fallbackModels: []
+        },
+        {
+          id: "prov-m::vision-ok",
+          providerId: "prov-m",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Vision Model",
+          enabled: true,
+          supportsVision: true,
+          supportsReasoning: false,
+          supportedReasoningEfforts: [],
+          reasoningEffort: "low",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 4096,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ]
+    });
+
+    const sess = await engine.createSession({ title: "Vision Test" });
+    const imgAtt = {
+      id: "att-img-1",
+      kind: "image" as const,
+      name: "test-img.png",
+      path: "/.tracking-harness/uploads/test-img.png",
+      mimeType: "image/png",
+      sizeBytes: 68
+    };
+
+    // 1) 不支持读图的模型直接拒绝，且会话不会卡在 running
+    await expect(
+      engine.sendMessage({ sessionId: sess.id, content: "Describe this", attachments: [imgAtt] })
+    ).rejects.toThrow(/does not support image reading/i);
+    const afterRejected = await engine.getSessionDetail(sess.id);
+    expect(afterRejected.session.status).toBe("idle");
+    expect(afterRejected.events.filter((e) => e.event.type === "message.user")).toHaveLength(0);
+
+    // 2) 支持读图的模型自动编码 base64 image_url 并发送
+    await engine.updateSettings({ activeModelId: "prov-m::vision-ok" });
+    await engine.sendMessage({
+      sessionId: sess.id,
+      modelId: "prov-m::vision-ok",
+      content: "Describe this",
+      attachments: [imgAtt]
+    });
+    await waitForStatus(engine, sess.id, "idle");
+
+    const detailOk = await engine.getSessionDetail(sess.id);
+    expect(detailOk.events.some((e) => e.event.type === "message.completed")).toBe(true);
+    expect(capturedMessages.length).toBeGreaterThan(0);
+    const firstTurnMsgs = capturedMessages[0] as Array<{
+      content: unknown;
+      getType?: () => string;
+      _getType?: () => string;
+    }>;
+    const humanMsg = firstTurnMsgs.find(
+      (m) =>
+        (m.getType?.() === "human" || m._getType?.() === "human") &&
+        Array.isArray(m.content)
+    );
+    expect(humanMsg).toBeDefined();
+    expect(JSON.stringify(humanMsg?.content)).toContain(`data:image/png;base64,${tinyPngB64}`);
+    streamSpy.mockRestore();
   });
 });

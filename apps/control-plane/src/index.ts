@@ -11,6 +11,7 @@ export * from "./services/audit-service.js";
 export * from "./services/org-user-service.js";
 export * from "./services/workspace-service.js";
 export * from "./services/provider-model-service.js";
+export * from "./services/model-catalog-service.js";
 export * from "./services/quota-usage-service.js";
 export * from "./services/runtime-data-service.js";
 export * from "./llm-gateway/usage-extractor.js";

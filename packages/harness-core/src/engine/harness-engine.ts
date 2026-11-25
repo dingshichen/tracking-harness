@@ -30,6 +30,11 @@ import {
   type InlineDiffComment,
   type LlmProviderId,
   type ManagedRuntimeContext,
+  type ModelCatalogEntry,
+  type ModelCatalogListQuery,
+  type ModelCatalogMatchResult,
+  type ModelCatalogResponse,
+  type ModelCatalogSyncStatus,
   type ModelConfig,
   type PermissionMode,
   type ProviderConfig,
@@ -71,6 +76,13 @@ import {
   fetchProviderModels,
   type ModelFactoryOptions
 } from "../models/provider-factory.js";
+import { BUILTIN_MODEL_CATALOG } from "../models/builtin-model-catalog.js";
+import {
+  enrichDiscoveredModels,
+  fetchExternalModelCatalog,
+  matchCatalogModels,
+  queryModelCatalog
+} from "../models/model-catalog-sync.js";
 import { createId, nowIso } from "../utils/id.js";
 import { extractTextContent } from "../utils/tokens.js";
 
@@ -215,6 +227,10 @@ export class HarnessEngine {
         model: item.modelKey,
         label: item.label,
         enabled: item.enabled,
+        catalogModelId: item.catalogModelId ?? null,
+        supportsVision: item.supportsVision ?? false,
+        supportsReasoning: item.supportsReasoning ?? false,
+        supportedReasoningEfforts: item.supportedReasoningEfforts ?? [],
         reasoningEffort: item.reasoningEffort,
         contextWindowTokens: item.contextWindowTokens,
         maxOutputTokens: item.maxOutputTokens,
@@ -396,7 +412,65 @@ export class HarnessEngine {
       },
       this.modelFactoryOptions
     );
-    return { models };
+    const catalog = await this.loadLocalModelCatalog();
+    return { models: enrichDiscoveredModels(models, catalog.entries, type) };
+  }
+
+  private async loadLocalModelCatalog(): Promise<{
+    entries: ModelCatalogEntry[];
+    syncStatus: ModelCatalogSyncStatus;
+  }> {
+    const cached = await this.driver.persistence.kvStore
+      .get(["system", "model_catalog"], "cache")
+      .catch(() => null);
+    if (cached?.value && Array.isArray(cached.value.entries)) {
+      const entries = cached.value.entries as ModelCatalogEntry[];
+      const syncStatus = (cached.value.syncStatus as ModelCatalogSyncStatus | undefined) ?? {
+        lastSyncedAt: cached.updatedAt ?? null,
+        status: "ok",
+        totalModels: entries.length,
+        sources: []
+      };
+      if (entries.length > 0) {
+        return { entries, syncStatus };
+      }
+    }
+    return {
+      entries: BUILTIN_MODEL_CATALOG,
+      syncStatus: {
+        lastSyncedAt: null,
+        status: "idle",
+        totalModels: BUILTIN_MODEL_CATALOG.length,
+        sources: []
+      }
+    };
+  }
+
+  async listModelCatalog(query?: ModelCatalogListQuery): Promise<ModelCatalogResponse> {
+    const { entries, syncStatus } = await this.loadLocalModelCatalog();
+    return queryModelCatalog(entries, query, syncStatus);
+  }
+
+  async syncModelCatalog(): Promise<{ syncStatus: ModelCatalogSyncStatus; total: number }> {
+    const { entries, syncStatus } = await fetchExternalModelCatalog({
+      fetchImpl: this.modelFactoryOptions.fetchImpl
+    });
+    await this.driver.persistence.kvStore.put(["system", "model_catalog"], "cache", {
+      entries,
+      syncStatus
+    });
+    return { syncStatus, total: entries.length };
+  }
+
+  async matchModelCatalog(input: {
+    modelKey: string;
+    providerType?: LlmProviderId;
+    limit?: number;
+  }): Promise<{ matches: ModelCatalogMatchResult[] }> {
+    const { entries } = await this.loadLocalModelCatalog();
+    return {
+      matches: matchCatalogModels(entries, input.modelKey, input.providerType, input.limit ?? 5)
+    };
   }
 
   async createSession(input: {
@@ -631,11 +705,42 @@ export class HarnessEngine {
     this.startingRuns.add(input.sessionId);
     try {
       const settings = await this.getSettings();
-      this.resolveModelConfig(
+      const modelConfig = this.resolveModelConfig(
         settings,
         input.modelId || session.modelId,
         Boolean(input.modelId)
       );
+      const attachments = input.attachments ?? [];
+      const imageAttachments = attachments.filter((a) => a.kind === "image");
+
+      if (imageAttachments.length > 0 && !modelConfig.supportsVision) {
+        throw new Error(
+          `Model "${modelConfig.label}" does not support image reading (vision). Switch to a vision-capable model or enable vision support in Settings.`
+        );
+      }
+
+      const imageParts: Array<{ type: "image_url"; image_url: { url: string } }> = [];
+      if (imageAttachments.length > 0 && modelConfig.supportsVision) {
+        const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+        for (const att of imageAttachments) {
+          const raw = await this.driver.fs.readRaw(att.path).catch(() => null);
+          if (!raw) continue;
+          const joined = raw.content.join("\n");
+          const matched = joined.match(/^\[base64:([^\]]+)\]\r?\n([\s\S]+)$/);
+          if (!matched) continue;
+          const mimeType = matched[1]?.trim() || att.mimeType || "image/png";
+          const b64 = (matched[2] ?? "").replace(/\s+/g, "");
+          if (!b64) continue;
+          const approxBytes = Math.floor((b64.length * 3) / 4);
+          if (approxBytes > MAX_IMAGE_BYTES) {
+            throw new Error(`Image attachment "${att.name}" exceeds the 10MB vision limit.`);
+          }
+          imageParts.push({
+            type: "image_url",
+            image_url: { url: `data:${mimeType};base64,${b64}` }
+          });
+        }
+      }
 
       if (input.modelId || input.permissionMode) {
         await this.updateSessionMode({
@@ -647,7 +752,6 @@ export class HarnessEngine {
 
       const runId = createId("run");
       const messageId = createId("msg_user");
-      const attachments = input.attachments ?? [];
 
       if (session.title === "New conversation") {
         const compactTitle = (
@@ -676,7 +780,13 @@ export class HarnessEngine {
               .join("\n")}`
           : "";
 
-      const humanMessage = new HumanMessage(`${input.content}${attachmentContext}`);
+      const fullPromptText = `${input.content}${attachmentContext}`;
+      const humanMessage =
+        imageParts.length > 0
+          ? new HumanMessage({
+              content: [{ type: "text", text: fullPromptText }, ...imageParts]
+            })
+          : new HumanMessage(fullPromptText);
 
       // 返回前先切换到 running，避免调用方或监听方观察到过时的 idle 状态
       await this.transitionStatus(input.sessionId, runId, "running");

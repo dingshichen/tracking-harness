@@ -1,11 +1,14 @@
 import type { FastifyInstance } from "fastify";
 import {
   CreateWorkspaceInputSchema,
+  LlmProviderIdSchema,
+  ModelCatalogListQuerySchema,
   type ManagedRuntimeContext
 } from "@tracking-harness/protocol";
 import { requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError } from "../errors.js";
+import type { ModelCatalogService } from "../services/model-catalog-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
@@ -14,6 +17,7 @@ export interface MeRoutesDeps {
   authService: AuthService;
   workspaceService: WorkspaceService;
   providerModelService: ProviderModelService;
+  modelCatalogService: ModelCatalogService;
   quotaUsageService: QuotaUsageService;
   resolvePublicLlmGatewayUrl: (reqHost?: string, proto?: string) => string;
 }
@@ -105,6 +109,43 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
   app.get("/api/me/catalog", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     return deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id);
+  });
+
+  app.get("/api/model-catalog", async (req) => {
+    await requireAuth(req, deps.authService);
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const parsed = ModelCatalogListQuerySchema.safeParse({
+      query: q.query,
+      vendor: q.vendor,
+      providerType: q.providerType,
+      visionOnly: q.visionOnly === "true" ? true : undefined,
+      reasoningOnly: q.reasoningOnly === "true" ? true : undefined,
+      limit: q.limit ? Number(q.limit) : undefined
+    });
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid model-catalog query.", parsed.error.flatten());
+    }
+    return deps.modelCatalogService.listCatalog(parsed.data);
+  });
+
+  app.get("/api/model-catalog/match", async (req) => {
+    await requireAuth(req, deps.authService);
+    const q = (req.query ?? {}) as { modelKey?: string; providerType?: string; limit?: string };
+    const modelKey = q.modelKey?.trim();
+    if (!modelKey) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Query parameter modelKey is required.");
+    }
+    const providerTypeParsed = q.providerType ? LlmProviderIdSchema.safeParse(q.providerType) : undefined;
+    if (providerTypeParsed && !providerTypeParsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid providerType.");
+    }
+    const limit = q.limit ? Math.min(20, Math.max(1, Number(q.limit) || 5)) : 5;
+    const matches = await deps.modelCatalogService.matchCatalog(
+      modelKey,
+      providerTypeParsed?.success ? providerTypeParsed.data : undefined,
+      limit
+    );
+    return { matches };
   });
 
   /**

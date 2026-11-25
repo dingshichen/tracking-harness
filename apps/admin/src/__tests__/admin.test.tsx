@@ -8,6 +8,8 @@ import type {
   AuthTokensResponse,
   ControlModelSummary,
   ControlProviderSummary,
+  ModelCatalogEntry,
+  ModelCatalogResponse,
   OrganizationSummary,
   OrgMemberSummary,
   QuotaRule,
@@ -310,6 +312,41 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
     }
   ];
 
+  const catalogEntries: ModelCatalogEntry[] = [
+    {
+      id: "anthropic/claude-sonnet-4-5",
+      vendor: "anthropic",
+      vendorName: "Anthropic",
+      modelKey: "claude-sonnet-4-5",
+      name: "Claude Sonnet 4.5",
+      aliases: [],
+      suggestedProviderTypes: ["anthropic", "openai"],
+      supportsVision: true,
+      inputModalities: ["text", "image"],
+      contextWindowTokens: 200_000,
+      maxOutputTokens: 64_000,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+      defaultReasoningEffort: "high",
+      inputPricePerMtok: 3,
+      outputPricePerMtok: 15,
+      source: "builtin",
+      updatedAt: now
+    }
+  ];
+
+  const catalogResponse: ModelCatalogResponse = {
+    items: catalogEntries,
+    total: catalogEntries.length,
+    vendors: [{ id: "anthropic", name: "Anthropic", count: 1 }],
+    syncStatus: {
+      lastSyncedAt: null,
+      status: "idle",
+      totalModels: 1,
+      sources: []
+    }
+  };
+
   Object.assign(client, {
     getAuthStatus: vi.fn(async () => ({
       initialized: true,
@@ -322,6 +359,16 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
     listWorkspaces: vi.fn(async () => workspaces),
     listProviders: vi.fn(async () => providers),
     listModels: vi.fn(async () => models),
+    listModelCatalog: vi.fn(async () => catalogResponse),
+    syncModelCatalog: vi.fn(async () => ({
+      syncStatus: {
+        lastSyncedAt: now,
+        status: "ok" as const,
+        totalModels: 1,
+        sources: []
+      },
+      total: 1
+    })),
     createProvider: vi.fn(async (input) => ({
       id: "prov-org-new",
       orgId: "org-1",
@@ -672,5 +719,94 @@ describe("apps/admin Control Center Console", () => {
     await waitFor(() => {
       expect(sessionActionSpy).toHaveBeenCalledWith("ws-local-1", "sess-active-1", "delete");
     });
+  });
+
+  it("syncs model catalog, auto-fills capabilities by linking known model, and allows manual overrides", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-catalog"
+    });
+    const upsertModelSpy = vi.fn(async (input) => ({
+      id: "mdl-new-1",
+      orgId: "org-1",
+      ownerUserId: null,
+      scope: "org" as const,
+      providerType: "openai" as const,
+      providerName: "Enterprise OpenAI",
+      createdAt: now,
+      updatedAt: now,
+      ...input,
+      enabled: input.enabled ?? true,
+      visibility: input.visibility ?? ("org_all" as const),
+      fallbackModelIds: input.fallbackModelIds ?? [],
+      inputPricePerMtok: input.inputPricePerMtok ?? 0,
+      outputPricePerMtok: input.outputPricePerMtok ?? 0,
+      currency: input.currency ?? "USD"
+    }));
+    const syncSpy = vi.fn(async () => ({
+      syncStatus: {
+        lastSyncedAt: now,
+        status: "ok" as const,
+        totalModels: 52,
+        sources: []
+      },
+      total: 52
+    }));
+
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      upsertModel: upsertModelSpy,
+      syncModelCatalog: syncSpy
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const nav = screen.getByLabelText("Control Center Sections");
+    fireEvent.click(within(nav).getByText("供应商与模型"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-providers-view")).toBeTruthy();
+    });
+
+    // 1. 触发同步知名模型库
+    fireEvent.click(screen.getByRole("button", { name: "同步模型库" }));
+    await waitFor(() => {
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // 2. 输入自定义模型 ID 并选择关联知名模型，自动带出读图、上下文与推理参数
+    const addForm = screen.getByTestId("admin-add-model-form-prov-org-1");
+    fireEvent.change(within(addForm).getByLabelText("Model ID for prov-org-1"), {
+      target: { value: "my-proxy/claude-custom" }
+    });
+    fireEvent.change(within(addForm).getByLabelText("选择关联知名模型"), {
+      target: { value: "anthropic/claude-sonnet-4-5" }
+    });
+
+    const visionCheckbox = within(addForm).getByLabelText("支持读图 (Vision)") as HTMLInputElement;
+    const ctxInput = within(addForm).getByLabelText("最大上下文长度") as HTMLInputElement;
+    expect(visionCheckbox.checked).toBe(true);
+    expect(ctxInput.value).toBe("200000");
+
+    // 3. 手动覆写最大上下文长度为 300000 后提交
+    fireEvent.change(ctxInput, { target: { value: "300000" } });
+    fireEvent.click(within(addForm).getByRole("button", { name: "添加模型" }));
+
+    await waitFor(() => {
+      expect(upsertModelSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(upsertModelSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "prov-org-1",
+        modelKey: "my-proxy/claude-custom",
+        catalogModelId: "anthropic/claude-sonnet-4-5",
+        supportsVision: true,
+        supportsReasoning: true,
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+        contextWindowTokens: 300_000
+      })
+    );
   });
 });

@@ -1,16 +1,20 @@
 import React, { useEffect, useState } from "react";
-import { Check, ChevronDown, ChevronRight, KeyRound, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Database, KeyRound, Pencil, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
 import type {
   ControlModelSummary,
+  ControlModelUpsertInput,
   ControlProviderSummary,
   DiscoveredModel,
   LlmProviderId,
+  ModelCatalogEntry,
+  ModelCatalogSyncStatus,
   ModelVisibility,
   OrgMemberSummary,
   ProviderCheckResult
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
+import { ModelMetadataEditor } from "./ModelMetadataEditor.js";
 
 const PROVIDER_TYPES: Array<{ id: LlmProviderId; label: string; placeholderUrl: string }> = [
   { id: "openai", label: "OpenAI / Compatible", placeholderUrl: "https://api.openai.com/v1" },
@@ -46,23 +50,29 @@ export const ProvidersModelsView: React.FC<{
   const [checkResults, setCheckResults] = useState<Record<string, ProviderCheckResult>>({});
   const [discoveredByProvider, setDiscoveredByProvider] = useState<Record<string, DiscoveredModel[]>>({});
 
-  const [manualKeyByProvider, setManualKeyByProvider] = useState<Record<string, string>>({});
-  const [manualLabelByProvider, setManualLabelByProvider] = useState<Record<string, string>>({});
-  const [manualInPriceByProvider, setManualInPriceByProvider] = useState<Record<string, string>>({});
-  const [manualOutPriceByProvider, setManualOutPriceByProvider] = useState<Record<string, string>>({});
+  const [catalogEntries, setCatalogEntries] = useState<ModelCatalogEntry[]>([]);
+  const [catalogSyncStatus, setCatalogSyncStatus] = useState<ModelCatalogSyncStatus | null>(null);
+  const [syncingCatalog, setSyncingCatalog] = useState(false);
+  const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
+  const [editingModelId, setEditingModelId] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
     setError(null);
     try {
-      const [provs, mods, mems] = await Promise.all([
+      const [provs, mods, mems, catalogRes] = await Promise.all([
         client.listProviders(),
         client.listModels(),
-        client.listUsers()
+        client.listUsers(),
+        client.listModelCatalog({ limit: 500 }).catch(() => null)
       ]);
       setProviders(provs);
       setModels(mods);
       setMembers(mems);
+      if (catalogRes) {
+        setCatalogEntries(catalogRes.items);
+        setCatalogSyncStatus(catalogRes.syncStatus);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -124,31 +134,61 @@ export const ProvidersModelsView: React.FC<{
     }
   };
 
-  const handlePublishModel = async (
-    providerId: string,
-    modelKey: string,
-    label: string,
-    inputPricePerMtok = 0,
-    outputPricePerMtok = 0
-  ) => {
+  const handleSyncCatalog = async () => {
+    if (!canWrite) return;
+    setSyncingCatalog(true);
+    setError(null);
+    setCatalogNotice(null);
+    try {
+      const res = await client.syncModelCatalog();
+      setCatalogSyncStatus(res.syncStatus);
+      const catalogRes = await client.listModelCatalog({ limit: 500 });
+      setCatalogEntries(catalogRes.items);
+      setCatalogNotice(`已同步 ${res.total} 个知名大模型元数据（状态: ${res.syncStatus.status}）`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingCatalog(false);
+    }
+  };
+
+  const handlePublishDiscoveredModel = async (providerId: string, dm: DiscoveredModel) => {
     if (!canWrite) return;
     setError(null);
     try {
+      const supportsReasoning = dm.supportsReasoning ?? false;
+      const supportedEfforts = supportsReasoning ? (dm.supportedReasoningEfforts ?? []) : [];
       await client.upsertModel({
         providerId,
-        modelKey,
-        label,
+        modelKey: dm.model,
+        label: dm.label || dm.model,
         enabled: true,
-        reasoningEffort: "high",
-        contextWindowTokens: 128_000,
-        maxOutputTokens: 16_384,
+        catalogModelId: dm.catalogModelId ?? null,
+        supportsVision: dm.supportsVision ?? false,
+        supportsReasoning,
+        supportedReasoningEfforts: supportedEfforts,
+        reasoningEffort: dm.defaultReasoningEffort ?? supportedEfforts[supportedEfforts.length - 1] ?? "high",
+        contextWindowTokens: dm.contextWindowTokens ?? 128_000,
+        maxOutputTokens: dm.maxOutputTokens ?? 16_384,
         temperature: 0.2,
         fallbackModelIds: [],
-        inputPricePerMtok,
-        outputPricePerMtok,
+        inputPricePerMtok: dm.inputPricePerMtok ?? 0,
+        outputPricePerMtok: dm.outputPricePerMtok ?? 0,
         currency: "USD",
         visibility: "org_all"
       });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveModelMetadata = async (input: ControlModelUpsertInput) => {
+    if (!canWrite) return;
+    setError(null);
+    try {
+      await client.upsertModel(input);
+      setEditingModelId(null);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -168,6 +208,10 @@ export const ProvidersModelsView: React.FC<{
         modelKey: m.modelKey,
         label: m.label,
         enabled: m.enabled,
+        catalogModelId: m.catalogModelId ?? null,
+        supportsVision: m.supportsVision,
+        supportsReasoning: m.supportsReasoning,
+        supportedReasoningEfforts: m.supportedReasoningEfforts,
         reasoningEffort: m.reasoningEffort,
         contextWindowTokens: m.contextWindowTokens,
         maxOutputTokens: m.maxOutputTokens,
@@ -194,6 +238,10 @@ export const ProvidersModelsView: React.FC<{
         modelKey: m.modelKey,
         label: m.label,
         enabled: !m.enabled,
+        catalogModelId: m.catalogModelId ?? null,
+        supportsVision: m.supportsVision,
+        supportsReasoning: m.supportsReasoning,
+        supportedReasoningEfforts: m.supportedReasoningEfforts,
         reasoningEffort: m.reasoningEffort,
         contextWindowTokens: m.contextWindowTokens,
         maxOutputTokens: m.maxOutputTokens,
@@ -220,7 +268,31 @@ export const ProvidersModelsView: React.FC<{
             组织 API 密钥采用 AES-256-GCM 加密托管在中控 PostgreSQL，永不回传明文，亦不进入任何沙箱容器环境变量。
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px]"
+            style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
+          >
+            <Database className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <span>
+              知名模型库: {catalogSyncStatus?.totalModels ?? catalogEntries.length} 个
+              {catalogSyncStatus?.lastSyncedAt
+                ? ` · 同步于 ${new Date(catalogSyncStatus.lastSyncedAt).toLocaleString()}`
+                : " · 内置快照"}
+            </span>
+          </div>
+          {canWrite && (
+            <button
+              type="button"
+              disabled={syncingCatalog}
+              onClick={() => void handleSyncCatalog()}
+              className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingCatalog ? "animate-spin" : ""}`} />
+              <span>{syncingCatalog ? "同步中..." : "同步模型库"}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void load()}
@@ -243,6 +315,15 @@ export const ProvidersModelsView: React.FC<{
           )}
         </div>
       </div>
+
+      {catalogNotice && (
+        <div
+          className="rounded-xl px-3 py-2 text-xs"
+          style={{ backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }}
+        >
+          {catalogNotice}
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
@@ -438,12 +519,19 @@ export const ProvidersModelsView: React.FC<{
                               key={dm.model}
                               type="button"
                               disabled={exists}
-                              onClick={() => void handlePublishModel(prov.id, dm.model, dm.label)}
+                              onClick={() => void handlePublishDiscoveredModel(prov.id, dm)}
                               className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] disabled:opacity-50"
                               style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
                             >
                               {exists ? <Check className="h-3 w-3 text-green-600" /> : <Plus className="h-3 w-3" />}
                               <span>{dm.label || dm.model}</span>
+                              {dm.contextWindowTokens && (
+                                <span className="font-code opacity-70">
+                                  {Math.round(dm.contextWindowTokens / 1000)}K
+                                </span>
+                              )}
+                              {dm.supportsVision && <span className="opacity-70">· 读图</span>}
+                              {dm.supportsReasoning && <span className="opacity-70">· 推理</span>}
                             </button>
                           );
                         })}
@@ -453,157 +541,166 @@ export const ProvidersModelsView: React.FC<{
 
                   {provModels.length > 0 && (
                     <div className="space-y-2">
-                      {provModels.map((m) => (
-                        <div
-                          key={m.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                          style={{ backgroundColor: "var(--bg-sidebar)" }}
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 font-medium">
-                              <span>{m.label}</span>
-                              <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
-                                {m.modelKey}
-                              </span>
-                              <StatusBadge
-                                tone={m.enabled ? "success" : "neutral"}
-                                label={m.enabled ? "已启用" : "已停用"}
-                              />
-                            </div>
-                            <div className="font-code text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                              定价 ${m.inputPricePerMtok}/Mtok (in) · ${m.outputPricePerMtok}/Mtok (out) · 可见性:{" "}
-                              {m.visibility}
-                            </div>
-                          </div>
+                      {provModels.map((m) => {
+                        const isEditing = editingModelId === m.id;
+                        return (
+                          <div
+                            key={m.id}
+                            className="space-y-2 rounded-xl px-3 py-2 text-xs"
+                            style={{ backgroundColor: "var(--bg-sidebar)" }}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2 font-medium">
+                                  <span>{m.label}</span>
+                                  <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                    {m.modelKey}
+                                  </span>
+                                  <StatusBadge
+                                    tone={m.enabled ? "success" : "neutral"}
+                                    label={m.enabled ? "已启用" : "已停用"}
+                                  />
+                                  <StatusBadge
+                                    tone={m.supportsVision ? "accent" : "neutral"}
+                                    label={m.supportsVision ? "支持读图" : "纯文本"}
+                                  />
+                                  <StatusBadge
+                                    tone="neutral"
+                                    label={`上下文 ${Math.round(m.contextWindowTokens / 1000)}K`}
+                                  />
+                                  {m.supportsReasoning && (
+                                    <StatusBadge
+                                      tone="accent"
+                                      label={`推理: ${m.reasoningEffort} (${
+                                        (m.supportedReasoningEfforts ?? []).length > 0
+                                          ? (m.supportedReasoningEfforts ?? []).join("/")
+                                          : "默认"
+                                      })`}
+                                    />
+                                  )}
+                                </div>
+                                <div className="font-code text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                                  定价 ${m.inputPricePerMtok}/Mtok (in) · ${m.outputPricePerMtok}/Mtok (out) · 输出上限{" "}
+                                  {Math.round(m.maxOutputTokens / 1000)}K · 可见性: {m.visibility}
+                                  {m.catalogModelId ? ` · 关联: ${m.catalogModelId}` : ""}
+                                </div>
+                              </div>
 
-                          <div className="flex flex-wrap items-center gap-2">
-                            {canWrite && (
-                              <>
-                                <select
-                                  aria-label={`Visibility for ${m.modelKey}`}
-                                  value={m.visibility}
-                                  onChange={(e) =>
-                                    void handleUpdateModelVisibility(m, e.target.value as ModelVisibility)
-                                  }
-                                  className="rounded-lg px-2 py-1 text-[11px] outline-none"
-                                  style={{ backgroundColor: "var(--bg-elevated)" }}
-                                >
-                                  <option value="org_all">全员可用</option>
-                                  <option value="selected_users">指定成员授权</option>
-                                </select>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {canWrite && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingModelId(isEditing ? null : m.id)}
+                                      className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                                      style={{ backgroundColor: "var(--bg-elevated)" }}
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                      <span>{isEditing ? "收起编辑" : "编辑参数"}</span>
+                                    </button>
+                                    <select
+                                      aria-label={`Visibility for ${m.modelKey}`}
+                                      value={m.visibility}
+                                      onChange={(e) =>
+                                        void handleUpdateModelVisibility(m, e.target.value as ModelVisibility)
+                                      }
+                                      className="rounded-lg px-2 py-1 text-[11px] outline-none"
+                                      style={{ backgroundColor: "var(--bg-elevated)" }}
+                                    >
+                                      <option value="org_all">全员可用</option>
+                                      <option value="selected_users">指定成员授权</option>
+                                    </select>
 
-                                {m.visibility === "selected_users" && (
-                                  <select
-                                    multiple
-                                    aria-label={`Granted users for ${m.modelKey}`}
-                                    value={m.grantedUserIds ?? []}
-                                    onChange={(e) => {
-                                      const selected = Array.from(e.target.selectedOptions).map(
-                                        (opt) => opt.value
-                                      );
-                                      void handleUpdateModelVisibility(m, "selected_users", selected);
-                                    }}
-                                    className="h-14 rounded-lg px-2 py-1 text-[11px] outline-none"
-                                    style={{ backgroundColor: "var(--bg-elevated)" }}
-                                  >
-                                    {members.map((mem) => (
-                                      <option key={mem.userId} value={mem.userId}>
-                                        {mem.email}
-                                      </option>
-                                    ))}
-                                  </select>
+                                    {m.visibility === "selected_users" && (
+                                      <select
+                                        multiple
+                                        aria-label={`Granted users for ${m.modelKey}`}
+                                        value={m.grantedUserIds ?? []}
+                                        onChange={(e) => {
+                                          const selected = Array.from(e.target.selectedOptions).map(
+                                            (opt) => opt.value
+                                          );
+                                          void handleUpdateModelVisibility(m, "selected_users", selected);
+                                        }}
+                                        className="h-14 rounded-lg px-2 py-1 text-[11px] outline-none"
+                                        style={{ backgroundColor: "var(--bg-elevated)" }}
+                                      >
+                                        {members.map((mem) => (
+                                          <option key={mem.userId} value={mem.userId}>
+                                            {mem.email}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    )}
+
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleToggleModelEnabled(m)}
+                                      className="rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                                      style={{ backgroundColor: "var(--bg-elevated)" }}
+                                    >
+                                      {m.enabled ? "停用" : "启用"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await client.deleteModel(m.id);
+                                        await load();
+                                      }}
+                                      className="rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500"
+                                    >
+                                      移除
+                                    </button>
+                                  </>
                                 )}
+                              </div>
+                            </div>
 
-                                <button
-                                  type="button"
-                                  onClick={() => void handleToggleModelEnabled(m)}
-                                  className="rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                                  style={{ backgroundColor: "var(--bg-elevated)" }}
-                                >
-                                  {m.enabled ? "停用" : "启用"}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await client.deleteModel(m.id);
-                                    await load();
-                                  }}
-                                  className="rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500"
-                                >
-                                  移除
-                                </button>
-                              </>
+                            {isEditing && canWrite && (
+                              <ModelMetadataEditor
+                                mode="edit"
+                                providerId={prov.id}
+                                providerType={prov.type}
+                                catalog={catalogEntries}
+                                initialValue={{
+                                  id: m.id,
+                                  providerId: m.providerId,
+                                  modelKey: m.modelKey,
+                                  label: m.label,
+                                  enabled: m.enabled,
+                                  catalogModelId: m.catalogModelId ?? null,
+                                  supportsVision: m.supportsVision,
+                                  supportsReasoning: m.supportsReasoning,
+                                  supportedReasoningEfforts: m.supportedReasoningEfforts,
+                                  reasoningEffort: m.reasoningEffort,
+                                  contextWindowTokens: m.contextWindowTokens,
+                                  maxOutputTokens: m.maxOutputTokens,
+                                  temperature: m.temperature,
+                                  fallbackModelIds: m.fallbackModelIds,
+                                  inputPricePerMtok: m.inputPricePerMtok,
+                                  outputPricePerMtok: m.outputPricePerMtok,
+                                  currency: m.currency,
+                                  visibility: m.visibility,
+                                  grantedUserIds: m.grantedUserIds
+                                }}
+                                onSubmit={handleSaveModelMetadata}
+                                onCancel={() => setEditingModelId(null)}
+                              />
                             )}
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 
                   {canWrite && (
-                    <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-                      <input
-                        type="text"
-                        placeholder="手动添加模型 ID (如 gpt-4o / mock-model)"
-                        value={manualKeyByProvider[prov.id] ?? ""}
-                        onChange={(e) =>
-                          setManualKeyByProvider((p) => ({ ...p, [prov.id]: e.target.value }))
-                        }
-                        className="font-code flex-1 rounded-lg px-2.5 py-1.5 outline-none"
-                        style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
-                      />
-                      <input
-                        type="text"
-                        placeholder="显示名称"
-                        value={manualLabelByProvider[prov.id] ?? ""}
-                        onChange={(e) =>
-                          setManualLabelByProvider((p) => ({ ...p, [prov.id]: e.target.value }))
-                        }
-                        className="w-36 rounded-lg px-2.5 py-1.5 outline-none"
-                        style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
-                      />
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        placeholder="输入$/Mtok"
-                        value={manualInPriceByProvider[prov.id] ?? ""}
-                        onChange={(e) =>
-                          setManualInPriceByProvider((p) => ({ ...p, [prov.id]: e.target.value }))
-                        }
-                        className="font-code w-24 rounded-lg px-2 py-1.5 outline-none"
-                        style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
-                      />
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        placeholder="输出$/Mtok"
-                        value={manualOutPriceByProvider[prov.id] ?? ""}
-                        onChange={(e) =>
-                          setManualOutPriceByProvider((p) => ({ ...p, [prov.id]: e.target.value }))
-                        }
-                        className="font-code w-24 rounded-lg px-2 py-1.5 outline-none"
-                        style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const key = (manualKeyByProvider[prov.id] ?? "").trim();
-                          if (!key) return;
-                          const label = (manualLabelByProvider[prov.id] ?? "").trim() || key;
-                          const inP = Number(manualInPriceByProvider[prov.id] || 0);
-                          const outP = Number(manualOutPriceByProvider[prov.id] || 0);
-                          setManualKeyByProvider((p) => ({ ...p, [prov.id]: "" }));
-                          setManualLabelByProvider((p) => ({ ...p, [prov.id]: "" }));
-                          void handlePublishModel(prov.id, key, label, inP, outP);
-                        }}
-                        className="rounded-lg px-3 py-1.5 font-medium text-white"
-                        style={{ backgroundColor: "var(--accent)" }}
-                      >
-                        添加模型
-                      </button>
-                    </div>
+                    <ModelMetadataEditor
+                      mode="create"
+                      providerId={prov.id}
+                      providerType={prov.type}
+                      catalog={catalogEntries}
+                      onSubmit={handleSaveModelMetadata}
+                    />
                   )}
                 </div>
               )}

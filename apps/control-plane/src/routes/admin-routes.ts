@@ -13,6 +13,7 @@ import { assertOrgRole, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError } from "../errors.js";
 import type { AuditService } from "../services/audit-service.js";
+import type { ModelCatalogService } from "../services/model-catalog-service.js";
 import type { OrgUserService } from "../services/org-user-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
@@ -24,6 +25,7 @@ export interface AdminRoutesDeps {
   orgUserService: OrgUserService;
   workspaceService: WorkspaceService;
   providerModelService: ProviderModelService;
+  modelCatalogService: ModelCatalogService;
   quotaUsageService: QuotaUsageService;
   runtimeDataService: RuntimeDataService;
   auditService: AuditService;
@@ -311,6 +313,17 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       parsed.data
     );
     return { models };
+  });
+
+  app.post("/api/admin/model-catalog/sync", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    return deps.modelCatalogService.syncCatalog({
+      orgId: ctx.activeOrg.id,
+      actorUserId: ctx.user.id,
+      actorEmail: ctx.user.email,
+      sourceIp: ctx.sourceIp
+    });
   });
 
   app.get("/api/admin/models", async (req) => {

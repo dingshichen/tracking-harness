@@ -24,6 +24,7 @@ import {
 } from "./sandbox-manager.js";
 import { RoutineScheduler } from "./scheduler.js";
 import { AuditService } from "./services/audit-service.js";
+import { ModelCatalogService } from "./services/model-catalog-service.js";
 import { OrgUserService } from "./services/org-user-service.js";
 import { ProviderModelService } from "./services/provider-model-service.js";
 import { QuotaUsageService } from "./services/quota-usage-service.js";
@@ -39,6 +40,7 @@ export interface ControlPlaneOptions {
   encryptionKey?: string;
   envLookup?: (key: string) => string | undefined;
   fetchImpl?: typeof fetch;
+  autoSyncModelCatalog?: boolean;
 }
 
 export interface ControlPlaneInstance {
@@ -50,6 +52,7 @@ export interface ControlPlaneInstance {
   orgUserService: OrgUserService;
   workspaceService: WorkspaceService;
   providerModelService: ProviderModelService;
+  modelCatalogService: ModelCatalogService;
   quotaUsageService: QuotaUsageService;
   auditService: AuditService;
   runtimeDataService: RuntimeDataService;
@@ -94,10 +97,14 @@ export async function createControlPlaneServer(
     auditService,
     options.encryptionKey
   );
+  const modelCatalogService = new ModelCatalogService(db, auditService, {
+    fetchImpl: options.fetchImpl
+  });
   const providerModelService = new ProviderModelService(db, auditService, orgUserService, {
     encryptionKey: options.encryptionKey,
     envLookup: options.envLookup,
-    fetchImpl: options.fetchImpl
+    fetchImpl: options.fetchImpl,
+    modelCatalogService
   });
   const quotaUsageService = new QuotaUsageService(db, auditService);
   const runtimeDataService = new RuntimeDataService(db, workspaceService, auditService);
@@ -158,7 +165,17 @@ export async function createControlPlaneServer(
   });
 
   await authService.ensureBootstrapFromEnv();
+  await modelCatalogService.ensureSeeded();
   await scheduler.bootstrapFromDb();
+
+  const shouldAutoSyncCatalog =
+    options.autoSyncModelCatalog === true ||
+    (options.autoSyncModelCatalog !== false &&
+      process.env.MODEL_CATALOG_AUTO_SYNC === "true" &&
+      !process.env.VITEST);
+  if (shouldAutoSyncCatalog) {
+    modelCatalogService.startPeriodicSync();
+  }
 
   const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 });
   await app.register(cors, { origin: true });
@@ -193,6 +210,7 @@ export async function createControlPlaneServer(
     authService,
     workspaceService,
     providerModelService,
+    modelCatalogService,
     quotaUsageService,
     resolvePublicLlmGatewayUrl
   });
@@ -201,6 +219,7 @@ export async function createControlPlaneServer(
     orgUserService,
     workspaceService,
     providerModelService,
+    modelCatalogService,
     quotaUsageService,
     runtimeDataService,
     auditService
@@ -231,6 +250,7 @@ export async function createControlPlaneServer(
     orgUserService,
     workspaceService,
     providerModelService,
+    modelCatalogService,
     quotaUsageService,
     auditService,
     runtimeDataService,
@@ -240,6 +260,7 @@ export async function createControlPlaneServer(
       return addr;
     },
     close: async () => {
+      modelCatalogService.stopPeriodicSync();
       scheduler.stopAll();
       connections.closeAll();
       await app.close();

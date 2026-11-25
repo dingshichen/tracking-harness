@@ -112,6 +112,7 @@ vi.mock("@xterm/addon-fit", () => ({
 
 const REAL_INIT = useHarnessStore.getState().init;
 const REAL_SHOW_TOAST = useHarnessStore.getState().showToast;
+const REAL_SET_ACTIVE_MODEL = useHarnessStore.getState().setActiveModel;
 
 afterEach(() => {
   cleanup();
@@ -124,7 +125,9 @@ afterEach(() => {
     sideChatOpen: false,
     sideChatMessages: [],
     sideChatLoading: false,
-    sideChatModelWarning: false
+    sideChatModelWarning: false,
+    modelCatalog: [],
+    setActiveModel: REAL_SET_ACTIVE_MODEL
   });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
@@ -6697,6 +6700,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
         model: "mock-echo-agent",
         label: "Mock Agent",
         enabled: true,
+        supportsVision: true,
         reasoningEffort: "medium",
         contextWindowTokens: 128_000,
         maxOutputTokens: 8192,
@@ -9924,5 +9928,226 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
       expect(useHarnessStore.getState().activeSessionId).toBe(daemonSession.id);
     });
     expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
+  });
+});
+
+describe("模型目录关联填充、动态推理强度与读图拦截", () => {
+  const realClient = useHarnessStore.getState().client;
+
+  afterEach(() => {
+    useHarnessStore.setState({
+      client: realClient,
+      init: REAL_INIT,
+      setActiveModel: REAL_SET_ACTIVE_MODEL,
+      connected: false,
+      authStatus: "unauthenticated",
+      sessions: [],
+      activeSessionId: null,
+      settings: null,
+      pendingAttachments: [],
+      modelCatalog: [],
+      settingsModalOpen: false
+    });
+  });
+
+  it("支持关联知名模型自动填充、动态推理强度下拉、以及纯文本模型图片附件拦截与一键切换", async () => {
+    const sess: SessionSummary = {
+      id: "sess-vision-guard",
+      title: "Vision Guard Session",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 0,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    const knownCatalog = [
+      {
+        id: "anthropic/claude-sonnet-4-5",
+        vendor: "anthropic",
+        vendorName: "Anthropic",
+        modelKey: "claude-sonnet-4-5",
+        name: "Claude Sonnet 4.5",
+        aliases: [],
+        suggestedProviderTypes: ["anthropic" as const, "openai" as const],
+        supportsVision: true,
+        inputModalities: ["text", "image"],
+        contextWindowTokens: 200_000,
+        maxOutputTokens: 64_000,
+        supportsReasoning: true,
+        supportedReasoningEfforts: ["low" as const, "high" as const],
+        defaultReasoningEffort: "high" as const,
+        inputPricePerMtok: 3,
+        outputPricePerMtok: 15,
+        source: "builtin" as const,
+        updatedAt: new Date().toISOString()
+      }
+    ];
+
+    const initialSettings: HarnessSettings = {
+      activeModelId: "prov-local::text-only",
+      providers: [
+        {
+          id: "prov-local",
+          name: "My Proxy",
+          type: "openai",
+          baseUrl: "https://relay.example.com/v1",
+          enabled: true
+        }
+      ],
+      models: [
+        {
+          id: "prov-local::text-only",
+          providerId: "prov-local",
+          provider: "openai",
+          model: "deepseek-chat",
+          label: "Text Only DeepSeek",
+          enabled: true,
+          supportsVision: false,
+          supportsReasoning: false,
+          supportedReasoningEfforts: [],
+          reasoningEffort: "low",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 8_192,
+          temperature: 0.2,
+          fallbackModels: []
+        },
+        {
+          id: "prov-local::vision-pro",
+          providerId: "prov-local",
+          provider: "openai",
+          model: "gpt-4o",
+          label: "GPT-4o Vision",
+          enabled: true,
+          supportsVision: true,
+          supportsReasoning: true,
+          supportedReasoningEfforts: ["low", "high"],
+          reasoningEffort: "high",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 16_384,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    let currentSettings = structuredClone(initialSettings);
+    const callMock = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "settings.update") {
+        currentSettings = {
+          ...currentSettings,
+          ...(params as Partial<HarnessSettings>)
+        };
+        return currentSettings;
+      }
+      if (method === "session.updateMode") {
+        return {
+          ...sess,
+          modelId: (params as { modelId?: string })?.modelId
+        };
+      }
+      if (method === "modelCatalog.list") {
+        return {
+          items: knownCatalog,
+          total: knownCatalog.length,
+          vendors: [{ id: "anthropic", name: "Anthropic", count: 1 }],
+          syncStatus: {
+            lastSyncedAt: null,
+            status: "idle" as const,
+            totalModels: 1,
+            sources: []
+          }
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call: callMock,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      setActiveModel: REAL_SET_ACTIVE_MODEL,
+      connected: true,
+      authStatus: "unauthenticated",
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      settings: currentSettings,
+      modelCatalog: knownCatalog,
+      pendingAttachments: [
+        {
+          id: "att-img-ui-1",
+          kind: "image",
+          name: "screenshot.png",
+          path: "/.tracking-harness/uploads/screenshot.png",
+          mimeType: "image/png",
+          sizeBytes: 1024
+        }
+      ],
+      settingsModalOpen: false
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 当前模型不支持读图但待发送附件有图片 -> 展示拦截提示并禁用发送按钮
+    const warning = screen.getByTestId("vision-unsupported-warning");
+    expect(warning.textContent).toContain("Text Only DeepSeek");
+    const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+    expect(sendBtn.disabled).toBe(true);
+
+    // 2. 点击「切换为 GPT-4o Vision」后警告消失且恢复可发送
+    fireEvent.click(within(warning).getByRole("button", { name: /切换为 GPT-4o Vision/ }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("vision-unsupported-warning")).toBeNull();
+    });
+    expect(sendBtn.disabled).toBe(false);
+
+    // 3. 打开设置验证非推理模型不显示推理强度下拉，支持推理模型仅显示支持的档位
+    act(() => {
+      useHarnessStore.getState().setModalOpen("settings", true);
+    });
+    expect(screen.queryByLabelText("Reasoning effort for deepseek-chat")).toBeNull();
+    const gpt4oEffortSelect = screen.getByLabelText("Reasoning effort for gpt-4o") as HTMLSelectElement;
+    const effortOptionValues = Array.from(gpt4oEffortSelect.options).map((o) => o.value);
+    expect(effortOptionValues).toEqual(["low", "high"]);
+
+    // 4. 在新增自定义模型处输入模型 ID 并关联知名模型 + 手动修改上下文后保存
+    fireEvent.click(screen.getByRole("button", { name: "Link & Params" }));
+    fireEvent.change(screen.getByLabelText("Add custom model for My Proxy"), {
+      target: { value: "relay/sonnet-custom" }
+    });
+    fireEvent.change(screen.getByLabelText("Link known model for My Proxy"), {
+      target: { value: "anthropic/claude-sonnet-4-5" }
+    });
+    const ctxInput = screen.getByLabelText("Max context window tokens") as HTMLInputElement;
+    expect(ctxInput.value).toBe("200000");
+    fireEvent.change(ctxInput, { target: { value: "256000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    await waitFor(() => {
+      const saved = useHarnessStore
+        .getState()
+        .settings?.models.find((m) => m.model === "relay/sonnet-custom");
+      expect(saved).toBeDefined();
+      expect(saved?.catalogModelId).toBe("anthropic/claude-sonnet-4-5");
+      expect(saved?.supportsVision).toBe(true);
+      expect(saved?.supportsReasoning).toBe(true);
+      expect(saved?.supportedReasoningEfforts).toEqual(["low", "high"]);
+      expect(saved?.contextWindowTokens).toBe(256_000);
+    });
   });
 });

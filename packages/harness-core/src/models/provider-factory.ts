@@ -44,6 +44,47 @@ function mapReasoningBudgetAnthropic(effort: ReasoningEffort): number {
   }
 }
 
+function mapReasoningBudgetGemini(effort: ReasoningEffort): number {
+  switch (effort) {
+    case "low":
+      return 1024;
+    case "medium":
+      return 8192;
+    case "high":
+      return 16_384;
+    case "xhigh":
+      return 24_576;
+  }
+}
+
+const EFFORT_RANK: Record<ReasoningEffort, number> = {
+  low: 0,
+  medium: 1,
+  high: 2,
+  xhigh: 3
+};
+
+/**
+ * 根据模型的显式能力字段解析实际生效的推理强度；不支持推理时返回 null。
+ * @author ding.shichen
+ */
+export function resolveEffectiveReasoningEffort(config: ModelConfig): ReasoningEffort | null {
+  if (!config.supportsReasoning) {
+    return null;
+  }
+  const supported = config.supportedReasoningEfforts ?? [];
+  if (supported.length === 0) {
+    return config.reasoningEffort;
+  }
+  if (supported.includes(config.reasoningEffort)) {
+    return config.reasoningEffort;
+  }
+  const targetRank = EFFORT_RANK[config.reasoningEffort];
+  return [...supported].sort(
+    (a, b) => Math.abs(EFFORT_RANK[a] - targetRank) - Math.abs(EFFORT_RANK[b] - targetRank)
+  )[0]!;
+}
+
 function normalizeBaseUrl(baseUrl?: string): string | undefined {
   const trimmed = baseUrl?.trim().replace(/\/+$/, "");
   return trimmed || undefined;
@@ -64,6 +105,7 @@ export function createChatModel(
   const apiKey = resolveApiKey(config, options);
   const baseUrl = normalizeBaseUrl(config.baseUrl);
   const extraHeaders = options.extraHeaders;
+  const effectiveEffort = resolveEffectiveReasoningEffort(config);
 
   switch (config.provider) {
     case "mock":
@@ -82,7 +124,11 @@ export function createChatModel(
               ...(extraHeaders ? { defaultHeaders: extraHeaders } : {})
             }
           : undefined;
-      const thinkingEnabled = config.reasoningEffort !== "low";
+      const thinkingEnabled = effectiveEffort !== null && config.maxOutputTokens > 1024;
+      const thinkingBudget =
+        thinkingEnabled && effectiveEffort
+          ? Math.max(1024, Math.min(mapReasoningBudgetAnthropic(effectiveEffort), config.maxOutputTokens - 1024))
+          : undefined;
       return new ChatAnthropic({
         model: config.model,
         apiKey,
@@ -90,12 +136,13 @@ export function createChatModel(
         // Anthropic 与 @langchain/anthropic 要求开启 extended thinking 时不得传入非 1 的 temperature
         ...(thinkingEnabled ? {} : { temperature: config.temperature }),
         clientOptions,
-        thinking: thinkingEnabled
-          ? {
-              type: "enabled",
-              budget_tokens: mapReasoningBudgetAnthropic(config.reasoningEffort)
-            }
-          : undefined
+        thinking:
+          thinkingEnabled && thinkingBudget !== undefined
+            ? {
+                type: "enabled",
+                budget_tokens: thinkingBudget
+              }
+            : undefined
       }) as unknown as BaseChatModel;
     }
 
@@ -103,7 +150,7 @@ export function createChatModel(
       if (!apiKey && !baseUrl) {
         throw new Error(`Missing API key for OpenAI model ${config.model}`);
       }
-      const isReasoningModel = /^(o1|o3|o4|gpt-5)/i.test(config.model);
+      const reasoningEnabled = effectiveEffort !== null;
       const configuration =
         baseUrl || extraHeaders
           ? {
@@ -114,11 +161,12 @@ export function createChatModel(
       return new ChatOpenAI({
         model: config.model,
         apiKey: apiKey || "EMPTY",
-        temperature: isReasoningModel ? undefined : config.temperature,
+        temperature: reasoningEnabled ? undefined : config.temperature,
         maxTokens: config.maxOutputTokens,
-        reasoning: isReasoningModel
-          ? { effort: mapReasoningToOpenAI(config.reasoningEffort) }
-          : undefined,
+        reasoning:
+          reasoningEnabled && effectiveEffort
+            ? { effort: mapReasoningToOpenAI(effectiveEffort) }
+            : undefined,
         configuration
       }) as unknown as BaseChatModel;
     }
@@ -133,6 +181,13 @@ export function createChatModel(
         maxOutputTokens: config.maxOutputTokens,
         temperature: config.temperature,
         baseUrl,
+        ...(effectiveEffort !== null
+          ? {
+              thinkingConfig: {
+                thinkingBudget: mapReasoningBudgetGemini(effectiveEffort)
+              }
+            }
+          : {}),
         ...(extraHeaders ? { customHeaders: extraHeaders } : {})
       }) as unknown as BaseChatModel;
     }
@@ -151,7 +206,7 @@ export function createChatModel(
       return new ChatDeepSeek({
         model: config.model,
         apiKey,
-        temperature: config.model.includes("reasoner") ? undefined : config.temperature,
+        temperature: effectiveEffort !== null ? undefined : config.temperature,
         maxTokens: config.maxOutputTokens,
         configuration
       }) as unknown as BaseChatModel;

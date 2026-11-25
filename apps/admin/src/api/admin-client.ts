@@ -15,6 +15,10 @@ import type {
   CreateOrgUserInput,
   DiscoveredModel,
   LlmProviderId,
+  ModelCatalogListQuery,
+  ModelCatalogMatchResult,
+  ModelCatalogResponse,
+  ModelCatalogSyncStatus,
   OrganizationSummary,
   OrgMemberSummary,
   PermissionMode,
@@ -420,6 +424,40 @@ export class AdminControlCenterClient {
     return this.rawRequest<{ deleted: boolean }>(
       `/api/admin/models/${encodeURIComponent(modelId)}`,
       { method: "DELETE" }
+    );
+  }
+
+  // --- 知名大模型元数据目录 ---
+  listModelCatalog(params?: ModelCatalogListQuery): Promise<ModelCatalogResponse> {
+    const qs = new URLSearchParams();
+    if (params?.query) qs.set("query", params.query);
+    if (params?.vendor) qs.set("vendor", params.vendor);
+    if (params?.providerType) qs.set("providerType", params.providerType);
+    if (params?.visionOnly) qs.set("visionOnly", "true");
+    if (params?.reasoningOnly) qs.set("reasoningOnly", "true");
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.rawRequest<ModelCatalogResponse>(`/api/model-catalog${suffix}`, { method: "GET" });
+  }
+
+  matchModelCatalog(params: {
+    modelKey: string;
+    providerType?: LlmProviderId;
+    limit?: number;
+  }): Promise<{ matches: ModelCatalogMatchResult[] }> {
+    const qs = new URLSearchParams({ modelKey: params.modelKey });
+    if (params.providerType) qs.set("providerType", params.providerType);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    return this.rawRequest<{ matches: ModelCatalogMatchResult[] }>(
+      `/api/model-catalog/match?${qs.toString()}`,
+      { method: "GET" }
+    );
+  }
+
+  syncModelCatalog(): Promise<{ syncStatus: ModelCatalogSyncStatus; total: number }> {
+    return this.rawRequest<{ syncStatus: ModelCatalogSyncStatus; total: number }>(
+      "/api/admin/model-catalog/sync",
+      { method: "POST" }
     );
   }
 
