@@ -1559,4 +1559,113 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     expect(JSON.stringify(humanMsg?.content)).toContain(`data:image/png;base64,${tinyPngB64}`);
     streamSpy.mockRestore();
   });
+
+  it("triggers auto-compaction at autocompactThresholdRatio and executes manual session.compact (#95)", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await engine.updateSettings({
+      activeModelId: "prov-mock::mock-compact",
+      providers: [{ id: "prov-mock", name: "Mock Offline", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-mock::mock-compact",
+          providerId: "prov-mock",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock Compact Window",
+          enabled: true,
+          supportsVision: true,
+          reasoningEffort: "low",
+          contextWindowTokens: 1_800,
+          maxOutputTokens: 256,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ],
+      autocompactThresholdRatio: 0.45,
+      autocompactBufferRatio: 0.15
+    });
+
+    // 1. 新空会话调用 compactSession 应返回 compacted: false
+    const sess = await engine.createSession({ title: "Compaction Lifecycle #95" });
+    const emptyCompact = await engine.compactSession({ sessionId: sess.id });
+    expect(emptyCompact.compacted).toBe(false);
+    expect(emptyCompact.summarizedMessages).toBe(0);
+
+    // 2. 连续多轮大负载对话越过 autocompactThresholdRatio，应触发自动压缩事件
+    const padA = "AlphaArchitectureDecision ".repeat(48);
+    await engine.sendMessage({ sessionId: sess.id, content: `Turn 1: ${padA}` });
+    await waitForStatus(engine, sess.id, "idle", 10_000);
+
+    const padB = "BetaDatabaseMigrationContract ".repeat(48);
+    await engine.sendMessage({ sessionId: sess.id, content: `Turn 2: ${padB}` });
+    await waitForStatus(engine, sess.id, "idle", 10_000);
+
+    const padC = "GammaVerificationFollowUp ".repeat(48);
+    await engine.sendMessage({ sessionId: sess.id, content: `Turn 3: ${padC}` });
+    await waitForStatus(engine, sess.id, "idle", 10_000);
+
+    const detailAfterAuto = await engine.getSessionDetail(sess.id);
+    const autoCompacted = detailAfterAuto.events.find(
+      (e) => e.event.type === "context.compacted" && e.event.trigger === "auto"
+    );
+    expect(autoCompacted).toBeDefined();
+    if (autoCompacted?.event.type === "context.compacted") {
+      expect(autoCompacted.event.afterTokens).toBeLessThan(autoCompacted.event.beforeTokens);
+      expect(autoCompacted.event.summarizedCount).toBeGreaterThanOrEqual(1);
+    }
+    expect(detailAfterAuto.context?.autocompactThresholdRatio).toBe(0.45);
+    expect(detailAfterAuto.context?.thresholdTokens).toBe(810);
+
+    // 3. 手动触发 compactSession({ focus }) 应替换为单一摘要并保留焦点、且后序回合可继续对话
+    const manualRes = await engine.compactSession({
+      sessionId: sess.id,
+      focus: "Keep GammaVerificationContract"
+    });
+    expect(manualRes.compacted).toBe(true);
+    expect(manualRes.afterTokens).toBeLessThan(manualRes.beforeTokens);
+    expect(manualRes.summarizedMessages).toBeGreaterThanOrEqual(2);
+    expect(manualRes.snapshot.autocompactThresholdRatio).toBe(0.45);
+
+    const detailAfterManual = await engine.getSessionDetail(sess.id);
+    const manualEvt = [...detailAfterManual.events]
+      .reverse()
+      .find((e) => e.event.type === "context.compacted" && e.event.trigger === "manual");
+    expect(manualEvt).toBeDefined();
+    if (manualEvt?.event.type === "context.compacted") {
+      expect(manualEvt.event.focus).toBe("Keep GammaVerificationContract");
+      expect(manualEvt.event.summaryPreview).toContain("Keep GammaVerificationContract");
+    }
+
+    // 压缩后仍可继续多轮对话
+    await engine.sendMessage({
+      sessionId: sess.id,
+      content: "Turn 4 after compaction: confirm focus retained."
+    });
+    await waitForStatus(engine, sess.id, "idle", 10_000);
+    const finalDetail = await engine.getSessionDetail(sess.id);
+    const completedMsgs = finalDetail.events.filter((e) => e.event.type === "message.completed");
+    expect(completedMsgs).toHaveLength(4);
+
+    // 4. 修改 autocompactThresholdRatio / autocompactBufferRatio 后应立即同步活跃会话 context
+    await engine.updateSettings({
+      autocompactThresholdRatio: 0.7,
+      autocompactBufferRatio: 0.25
+    });
+    const detailAfterSettingsUpdate = await engine.getSessionDetail(sess.id);
+    expect(detailAfterSettingsUpdate.context?.autocompactThresholdRatio).toBe(0.7);
+    expect(detailAfterSettingsUpdate.context?.thresholdTokens).toBe(1_260);
+    const bufCat = detailAfterSettingsUpdate.context?.categories.find(
+      (c) => c.key === "autocompact_buffer"
+    );
+    expect(bufCat?.percent).toBeCloseTo(25, 0);
+
+    // 5. 等待用户澄清中断期间拒绝手动压缩
+    const clarifySess = await engine.createSession({ title: "Compaction Mutex Session" });
+    await engine.sendMessage({ sessionId: clarifySess.id, content: "[clarify] check compact guard" });
+    await waitForStatus(engine, clarifySess.id, "awaiting_clarification", 8_000);
+    await expect(engine.compactSession({ sessionId: clarifySess.id })).rejects.toThrow(
+      /awaiting user clarification/i
+    );
+  }, 20_000);
 });

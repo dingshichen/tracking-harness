@@ -4,6 +4,8 @@ import {
   ChevronRight,
   Folder,
   Globe,
+  Loader2,
+  Minimize2,
   MoreHorizontal,
   PanelRightClose,
   Plus,
@@ -14,7 +16,11 @@ import {
 } from "lucide-react";
 import type { ContextAssetItem, EnvironmentPreset } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
-import { resolveRightPaneVisibility, useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  isAwaitingInterruptStatus,
+  resolveRightPaneVisibility,
+  useHarnessStore
+} from "../store/useHarnessStore.js";
 import {
   deriveContextMetrics,
   formatCompactTokens,
@@ -125,9 +131,15 @@ export const RightInspector: React.FC<{
     togglePanel,
     environment,
     contextSnapshot,
+    compactions,
+    compactingSessionId,
+    activeSessionStatus,
+    pendingInterrupt,
+    messages,
     settings,
     sessions,
     activeSessionId,
+    compactSession,
     presets,
     activePresetId,
     savePreset,
@@ -253,6 +265,23 @@ export const RightInspector: React.FC<{
 
   const categories = contextSnapshot?.categories ?? [];
   const metrics = deriveContextMetrics(contextSnapshot);
+  const messageCategoryTokens =
+    categories.find((c) => c.key === "messages")?.tokens ?? 0;
+  const hasCompactableHistory = messages.length > 0 || messageCategoryTokens > 0;
+  const isCompacting = Boolean(activeSessionId && compactingSessionId === activeSessionId);
+  const isRunningOrAwaiting =
+    activeSessionStatus === "running" ||
+    Boolean(pendingInterrupt) ||
+    isAwaitingInterruptStatus(activeSessionStatus);
+  const compactDisabled =
+    !activeSessionId || isCompacting || isRunningOrAwaiting || !hasCompactableHistory;
+  const thresholdRatio =
+    contextSnapshot?.autocompactThresholdRatio ??
+    settings?.autocompactThresholdRatio ??
+    0.82;
+  const thresholdPct = Math.round(thresholdRatio * 100);
+  const lastCompaction =
+    compactions.length > 0 ? compactions[compactions.length - 1] : null;
   const activeCategories = categories.filter(
     (c) => c.key !== "free_space" && c.key !== "autocompact_buffer" && c.tokens > 0
   );
@@ -667,9 +696,65 @@ export const RightInspector: React.FC<{
             </span>
           </div>
 
+          <div className="mb-2 flex items-center justify-between gap-2 text-[10.5px]">
+            <button
+              type="button"
+              data-testid="context-threshold-link"
+              onClick={() => openSettings("compaction")}
+              title="在设置中调节自动压缩阈值与预留缓冲区"
+              className="font-code inline-flex min-w-0 items-center gap-1 truncate rounded px-1 py-0.5 transition hover:bg-[var(--bg-hover)]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <span className="truncate">Auto-compact @ {thresholdPct}%</span>
+            </button>
+            <button
+              type="button"
+              data-testid="compact-context-btn"
+              aria-label="立即压缩上下文"
+              title={
+                !hasCompactableHistory
+                  ? "暂无可压缩的历史消息"
+                  : isRunningOrAwaiting
+                    ? "请先等待当前回合结束或处理待决交互"
+                    : "立即将历史对话压缩为摘要（或输入 /compact [保留焦点]）"
+              }
+              disabled={compactDisabled}
+              onClick={() => void compactSession()}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px solid var(--border-subtle)",
+                color: "var(--text-primary)"
+              }}
+            >
+              {isCompacting ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <Minimize2 className="h-3 w-3" aria-hidden="true" />
+              )}
+              <span>{isCompacting ? "压缩中..." : "立即压缩"}</span>
+            </button>
+          </div>
+
+          {lastCompaction && (
+            <div
+              data-testid="right-inspector-compaction-receipt"
+              className="font-code mb-2 truncate rounded-md px-2 py-1 text-[10px]"
+              style={{
+                backgroundColor: "var(--accent-soft)",
+                color: "var(--accent)"
+              }}
+              title={lastCompaction.focus ? `Focus: ${lastCompaction.focus}` : undefined}
+            >
+              最近压缩 ({lastCompaction.trigger === "auto" ? "自动" : "手动"}):{" "}
+              {formatCompactTokens(lastCompaction.beforeTokens)} →{" "}
+              {formatCompactTokens(lastCompaction.afterTokens)}
+            </div>
+          )}
+
           {/* Multi-color horizontal stacked progress bar (solid active + hatched reserved buffer) */}
           <div
-            className="mb-3 flex h-2 w-full overflow-hidden rounded-full"
+            className="relative mb-3 flex h-2 w-full overflow-hidden rounded-full"
             style={{ backgroundColor: "var(--bg-hover)" }}
           >
             {allocatedWidthPct > 0 && (

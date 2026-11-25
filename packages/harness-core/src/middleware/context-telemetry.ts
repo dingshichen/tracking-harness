@@ -11,6 +11,7 @@ import { estimateMessagesTokens, estimateTextTokens } from "../utils/tokens.js";
 
 export interface ContextTelemetryOptions {
   totalTokens: number;
+  autocompactThresholdRatio?: number;
   autocompactBufferRatio: number;
   systemPromptText: string;
   mcpAssets: ContextAssetItem[];
@@ -20,11 +21,31 @@ export interface ContextTelemetryOptions {
   emit: (event: HarnessEvent) => void;
 }
 
+/**
+ * 计算系统提示词、内置工具、MCP、Skills 与 Memory 文件的静态基线上下文占用。
+ * @author ding.shichen
+ */
+export function computeStaticContextTokens(
+  options: Pick<
+    ContextTelemetryOptions,
+    "systemPromptText" | "mcpAssets" | "skills" | "memoryFiles" | "systemToolDefsText"
+  >
+): number {
+  const systemPromptTokens = estimateTextTokens(options.systemPromptText);
+  const systemToolsTokens = estimateTextTokens(options.systemToolDefsText);
+  const mcpTokens = options.mcpAssets.reduce((acc, item) => acc + item.tokens, 0);
+  const skillsTokens = options.skills.reduce((acc, s) => acc + s.tokensEstimate, 0);
+  const memoryTokens = options.memoryFiles.reduce((acc, m) => acc + m.tokensEstimate, 0);
+  return systemPromptTokens + systemToolsTokens + mcpTokens + skillsTokens + memoryTokens;
+}
+
 export function buildContextSnapshot(
   messagesTokens: number,
   options: Omit<ContextTelemetryOptions, "emit">
 ): ContextSnapshot {
   const total = Math.max(1024, options.totalTokens);
+  const thresholdRatio = Math.min(0.95, Math.max(0.4, options.autocompactThresholdRatio ?? 0.82));
+  const thresholdTokens = Math.floor(total * thresholdRatio);
   const systemPromptTokens = estimateTextTokens(options.systemPromptText);
   const systemToolsTokens = estimateTextTokens(options.systemToolDefsText);
   const mcpTokens = options.mcpAssets.reduce((acc, item) => acc + item.tokens, 0);
@@ -134,6 +155,8 @@ export function buildContextSnapshot(
     allocatedPercent,
     freeTokens,
     freePercent,
+    autocompactThresholdRatio: thresholdRatio,
+    thresholdTokens,
     categories,
     mcpToolsList: options.mcpAssets,
     memoryFilesList: options.memoryFiles.map((m) => ({

@@ -14,6 +14,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Trash2,
   X
 } from "lucide-react";
@@ -1248,7 +1249,8 @@ export const SettingsModal: React.FC = () => {
     deleteModel,
     upsertMcpServer,
     deleteMcpServer,
-    toggleMcpServer
+    toggleMcpServer,
+    updateSettings
   } = useHarnessStore();
   const isControlCenterMode = authStatus === "authenticated" && Boolean(currentUser);
 
@@ -1288,11 +1290,21 @@ export const SettingsModal: React.FC = () => {
   const [mcpFeedback, setMcpFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const mcpSectionRef = useRef<HTMLElement>(null);
+  const compactionSectionRef = useRef<HTMLElement>(null);
+  const thresholdSliderRef = useRef<HTMLInputElement>(null);
   const addMcpButtonRef = useRef<HTMLButtonElement>(null);
   const mcpNameInputRef = useRef<HTMLInputElement>(null);
   const pendingFocusMcpNameRef = useRef(false);
   // 表单世代计数：防止上一次保存收尾在用户已切入新增/编辑表单后误重置当前表单 (@author ding.shichen)
   const mcpFormEpochRef = useRef(0);
+
+  const [thresholdPctDraft, setThresholdPctDraft] = useState(82);
+  const [bufferPctDraft, setBufferPctDraft] = useState(15);
+  const [compactionBusy, setCompactionBusy] = useState(false);
+  const [compactionFeedback, setCompactionFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   const resetMcpForm = () => {
     mcpFormEpochRef.current += 1;
@@ -1347,6 +1359,7 @@ export const SettingsModal: React.FC = () => {
     if (!settingsModalOpen) {
       resetMcpForm();
       setMcpFeedback(null);
+      setCompactionFeedback(null);
       return;
     }
     if (settingsFocusSection === "mcp") {
@@ -1357,8 +1370,22 @@ export const SettingsModal: React.FC = () => {
       } else {
         addMcpButtonRef.current?.focus();
       }
+    } else if (settingsFocusSection === "compaction") {
+      clearSettingsFocusSection();
+      compactionSectionRef.current?.scrollIntoView?.({ block: "nearest" });
+      thresholdSliderRef.current?.focus();
     }
   }, [settingsModalOpen, settingsFocusSection, settings?.mcpServers?.length, clearSettingsFocusSection]);
+
+  useEffect(() => {
+    if (!settings) return;
+    setThresholdPctDraft(Math.round((settings.autocompactThresholdRatio ?? 0.82) * 100));
+    setBufferPctDraft(Math.round((settings.autocompactBufferRatio ?? 0.15) * 100));
+  }, [
+    settingsModalOpen,
+    settings?.autocompactThresholdRatio,
+    settings?.autocompactBufferRatio
+  ]);
 
   useEffect(() => {
     if (mcpFormOpen && pendingFocusMcpNameRef.current) {
@@ -2533,6 +2560,276 @@ export const SettingsModal: React.FC = () => {
           )}
         </section>
         )}
+
+        {/* 2b. Context Compaction Settings Section */}
+        {settings && (() => {
+          const savedThresholdPct = Math.round((settings.autocompactThresholdRatio ?? 0.82) * 100);
+          const savedBufferPct = Math.round((settings.autocompactBufferRatio ?? 0.15) * 100);
+          const clampedThresholdPct = Number.isFinite(thresholdPctDraft)
+            ? Math.min(95, Math.max(40, Math.round(thresholdPctDraft)))
+            : savedThresholdPct;
+          const clampedBufferPct = Number.isFinite(bufferPctDraft)
+            ? Math.min(30, Math.max(5, Math.round(bufferPctDraft)))
+            : savedBufferPct;
+          const hasCompactionChanges =
+            clampedThresholdPct !== savedThresholdPct ||
+            clampedBufferPct !== savedBufferPct;
+          const isDefaultCompaction =
+            clampedThresholdPct === 82 && clampedBufferPct === 15;
+
+          const handleSaveCompactionSettings = async () => {
+            setCompactionBusy(true);
+            setCompactionFeedback(null);
+            try {
+              const nextThresholdRatio = Number((clampedThresholdPct / 100).toFixed(2));
+              const nextBufferRatio = Number((clampedBufferPct / 100).toFixed(2));
+              setThresholdPctDraft(clampedThresholdPct);
+              setBufferPctDraft(clampedBufferPct);
+              await updateSettings({
+                autocompactThresholdRatio: nextThresholdRatio,
+                autocompactBufferRatio: nextBufferRatio
+              });
+              setCompactionFeedback({
+                ok: true,
+                text: `Compaction policy updated: auto-compact at ${clampedThresholdPct}%, buffer ${clampedBufferPct}%.`
+              });
+            } catch (err) {
+              setCompactionFeedback({
+                ok: false,
+                text: err instanceof Error ? err.message : String(err)
+              });
+            } finally {
+              setCompactionBusy(false);
+            }
+          };
+
+          const handleResetCompactionDefaults = async () => {
+            setThresholdPctDraft(82);
+            setBufferPctDraft(15);
+            if (savedThresholdPct === 82 && savedBufferPct === 15) {
+              setCompactionFeedback({ ok: true, text: "Already using default thresholds (82% / 15%)." });
+              return;
+            }
+            setCompactionBusy(true);
+            setCompactionFeedback(null);
+            try {
+              await updateSettings({
+                autocompactThresholdRatio: 0.82,
+                autocompactBufferRatio: 0.15
+              });
+              setCompactionFeedback({
+                ok: true,
+                text: "Restored default compaction policy (82% threshold / 15% buffer)."
+              });
+            } catch (err) {
+              setCompactionFeedback({
+                ok: false,
+                text: err instanceof Error ? err.message : String(err)
+              });
+            } finally {
+              setCompactionBusy(false);
+            }
+          };
+
+          return (
+            <section
+              ref={compactionSectionRef}
+              tabIndex={-1}
+              data-testid="settings-compaction-section"
+              className="space-y-3 pt-4 outline-none"
+              style={{ borderTop: "1px solid var(--border-subtle)" }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                    <SlidersHorizontal className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                    <span>Context Compaction</span>
+                  </h3>
+                  <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    Configure automatic summarization threshold and reserved buffer ratio for the context window.
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={compactionBusy || isDefaultCompaction}
+                    onClick={() => void handleResetCompactionDefaults()}
+                    className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      border: "1px solid var(--border-subtle)",
+                      color: "var(--text-secondary)"
+                    }}
+                  >
+                    Reset Defaults
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="save-compaction-settings-btn"
+                    disabled={compactionBusy || !hasCompactionChanges}
+                    onClick={() => void handleSaveCompactionSettings()}
+                    className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-45"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  >
+                    {compactionBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+                    <span>Save Compaction Settings</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div
+                  className="space-y-2 rounded-xl p-3"
+                  style={{
+                    backgroundColor: "var(--bg-sidebar)",
+                    border: "1px solid var(--border-subtle)"
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="compaction-threshold-input"
+                      className="text-xs font-medium"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      Autocompact Threshold
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <input
+                        id="compaction-threshold-input"
+                        type="number"
+                        aria-label="Autocompact Threshold Value (%)"
+                        min={40}
+                        max={95}
+                        step={1}
+                        value={thresholdPctDraft}
+                        onChange={(e) => {
+                          setThresholdPctDraft(Number(e.target.value));
+                          if (compactionFeedback) setCompactionFeedback(null);
+                        }}
+                        onBlur={() => setThresholdPctDraft(clampedThresholdPct)}
+                        className="font-code w-14 rounded-md px-1.5 py-0.5 text-right text-xs outline-none"
+                        style={{
+                          backgroundColor: "var(--bg-elevated)",
+                          border: "1px solid var(--border-subtle)",
+                          color: "var(--text-primary)"
+                        }}
+                      />
+                      <span className="font-code text-xs" style={{ color: "var(--text-muted)" }}>
+                        %
+                      </span>
+                    </div>
+                  </div>
+                  <input
+                    ref={thresholdSliderRef}
+                    type="range"
+                    aria-label="Autocompact Threshold (%)"
+                    min={40}
+                    max={95}
+                    step={1}
+                    value={clampedThresholdPct}
+                    onChange={(e) => {
+                      setThresholdPctDraft(Number(e.target.value));
+                      if (compactionFeedback) setCompactionFeedback(null);
+                    }}
+                    className="w-full accent-[var(--accent)]"
+                  />
+                  <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
+                    Triggers automatic summary compaction when active context usage reaches {clampedThresholdPct}% (range 40%–95%).
+                  </p>
+                </div>
+
+                <div
+                  className="space-y-2 rounded-xl p-3"
+                  style={{
+                    backgroundColor: "var(--bg-sidebar)",
+                    border: "1px solid var(--border-subtle)"
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="compaction-buffer-input"
+                      className="text-xs font-medium"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      Autocompact Buffer
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <input
+                        id="compaction-buffer-input"
+                        type="number"
+                        aria-label="Autocompact Buffer Value (%)"
+                        min={5}
+                        max={30}
+                        step={1}
+                        value={bufferPctDraft}
+                        onChange={(e) => {
+                          setBufferPctDraft(Number(e.target.value));
+                          if (compactionFeedback) setCompactionFeedback(null);
+                        }}
+                        onBlur={() => setBufferPctDraft(clampedBufferPct)}
+                        className="font-code w-14 rounded-md px-1.5 py-0.5 text-right text-xs outline-none"
+                        style={{
+                          backgroundColor: "var(--bg-elevated)",
+                          border: "1px solid var(--border-subtle)",
+                          color: "var(--text-primary)"
+                        }}
+                      />
+                      <span className="font-code text-xs" style={{ color: "var(--text-muted)" }}>
+                        %
+                      </span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Autocompact Buffer (%)"
+                    min={5}
+                    max={30}
+                    step={1}
+                    value={clampedBufferPct}
+                    onChange={(e) => {
+                      setBufferPctDraft(Number(e.target.value));
+                      if (compactionFeedback) setCompactionFeedback(null);
+                    }}
+                    className="w-full accent-[var(--accent)]"
+                  />
+                  <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
+                    Reserves {clampedBufferPct}% headroom in Context Monitor for summarization &amp; reply generation (range 5%–30%).
+                  </p>
+                </div>
+              </div>
+
+              {clampedThresholdPct + clampedBufferPct > 100 && (
+                <div
+                  className="rounded-lg px-2.5 py-1.5 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--bg-sidebar)",
+                    border: "1px solid var(--border-strong)",
+                    color: "var(--text-secondary)"
+                  }}
+                >
+                  Tip: Threshold ({clampedThresholdPct}%) + Buffer ({clampedBufferPct}%) exceeds 100%. Consider lowering threshold below {100 - clampedBufferPct}% so auto-compaction fires before entering the reserved buffer.
+                </div>
+              )}
+
+              {compactionFeedback && (
+                <div
+                  role="status"
+                  data-testid="compaction-settings-feedback"
+                  className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+                    compactionFeedback.ok ? "" : "bg-red-500/10"
+                  }`}
+                  style={
+                    compactionFeedback.ok
+                      ? { backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }
+                      : { color: "var(--diff-del-fg)" }
+                  }
+                >
+                  {compactionFeedback.text}
+                </div>
+              )}
+            </section>
+          );
+        })()}
 
         {/* 3. Remote Gateway / Control Center Connection Section */}
         {isControlCenterMode ? (

@@ -291,6 +291,20 @@ export const RpcMethodSchemas = {
     }),
     result: SessionSummarySchema
   },
+  "session.compact": {
+    params: z.object({
+      sessionId: z.string(),
+      focus: z.string().optional()
+    }),
+    result: z.object({
+      compacted: z.boolean(),
+      beforeTokens: z.number().int().nonnegative(),
+      afterTokens: z.number().int().nonnegative(),
+      summarizedMessages: z.number().int().nonnegative(),
+      preservedMessages: z.number().int().nonnegative(),
+      snapshot: ContextSnapshotSchema
+    })
+  },
   "workspace.mount": {
     params: z.object({
       sessionId: z.string(),

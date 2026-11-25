@@ -7,6 +7,7 @@ export * from "./models/model-catalog-sync.js";
 export * from "./models/mock-model.js";
 export * from "./mcp/mcp-manager.js";
 export * from "./middleware/context-telemetry.js";
+export * from "./middleware/context-compaction.js";
 export * from "./middleware/clarifying-cards.js";
 export * from "./middleware/steering.js";
 export * from "./middleware/diff-tracker.js";

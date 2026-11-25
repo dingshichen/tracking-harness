@@ -139,6 +139,8 @@ async function executeRpcMethod(
     }
     case "session.updateMode":
       return engine.updateSessionMode(params as Parameters<HarnessEngine["updateSessionMode"]>[0]);
+    case "session.compact":
+      return engine.compactSession(params as Parameters<HarnessEngine["compactSession"]>[0]);
 
     case "workspace.mount": {
       const p = params as { sessionId: string; rootPath: string };

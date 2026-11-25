@@ -148,6 +148,8 @@ export const ContextSnapshotSchema = z.object({
   allocatedPercent: z.number().nonnegative().optional(),
   freeTokens: z.number().int().nonnegative().optional(),
   freePercent: z.number().nonnegative().optional(),
+  autocompactThresholdRatio: z.number().min(0.4).max(0.95).optional(),
+  thresholdTokens: z.number().int().nonnegative().optional(),
   categories: z.array(ContextCategoryUsageSchema),
   mcpToolsList: z.array(ContextAssetItemSchema).default([]),
   memoryFilesList: z.array(ContextAssetItemSchema).default([]),
@@ -277,6 +279,16 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("context.snapshot"),
     snapshot: ContextSnapshotSchema
+  }),
+  z.object({
+    type: z.literal("context.compacted"),
+    trigger: z.enum(["auto", "manual"]),
+    focus: z.string().optional(),
+    beforeTokens: z.number().int().nonnegative(),
+    afterTokens: z.number().int().nonnegative(),
+    summarizedCount: z.number().int().nonnegative(),
+    preservedCount: z.number().int().nonnegative().default(0),
+    summaryPreview: z.string().optional()
   }),
   z.object({
     type: z.literal("steer.accepted"),

@@ -451,4 +451,130 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     expect(matched.matches[0]?.entry.id).toBe("openai/gpt-5-pro");
     expect(matched.matches[0]?.entry.supportsVision).toBe(true);
   });
+
+  it("handles session.compact JSON-RPC, WS context.compacted events, and settings threshold updates", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-compact-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const rpc = async (method: string, params?: unknown) => {
+      const res = (await (
+        await fetch(`${baseUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params })
+        })
+      ).json()) as JsonRpcResponse;
+      expect(res.error).toBeUndefined();
+      return res.result;
+    };
+
+    await rpc("settings.update", {
+      activeModelId: "prov-mock::mock-echo-agent",
+      providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-mock::mock-echo-agent",
+          providerId: "prov-mock",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock Echo",
+          enabled: true,
+          contextWindowTokens: 100_000,
+          maxOutputTokens: 8_192,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ],
+      autocompactThresholdRatio: 0.72,
+      autocompactBufferRatio: 0.2
+    });
+
+    const session = (await rpc("session.create", { title: "Compact RPC E2E" })) as { id: string };
+    const ws = new WebSocket(`${baseUrl.replace("http://", "ws://")}/ws`);
+    const receivedEvents: HarnessEventEnvelope[] = [];
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => {
+        ws.send(JSON.stringify({ type: "subscribe", sessionId: session.id, afterSeq: 0 }));
+      });
+      ws.on("message", (buf) => {
+        const msg = JSON.parse(buf.toString()) as {
+          type?: string;
+          envelope?: HarnessEventEnvelope;
+        };
+        if (msg.type === "subscribed") resolve();
+        if (msg.type === "event" && msg.envelope) {
+          receivedEvents.push(msg.envelope);
+        }
+      });
+      ws.once("error", reject);
+    });
+
+    await rpc("session.send", {
+      sessionId: session.id,
+      content: "请分析当前仓库架构设计并保留关键路径说明：packages/harness-core/src/engine/harness-engine.ts 与 packages/ui/src/store/useHarnessStore.ts。"
+    });
+
+    const deadline = Date.now() + 8000;
+    while (
+      Date.now() < deadline &&
+      !receivedEvents.some((e) => e.event.type === "message.completed")
+    ) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    expect(receivedEvents.some((e) => e.event.type === "message.completed")).toBe(true);
+
+    const compactResult = (await rpc("session.compact", {
+      sessionId: session.id,
+      focus: "保留架构约定"
+    })) as {
+      compacted: boolean;
+      beforeTokens: number;
+      afterTokens: number;
+      summarizedMessages: number;
+      preservedMessages: number;
+      snapshot: { autocompactThresholdRatio?: number; thresholdTokens?: number };
+    };
+    expect(compactResult.compacted).toBe(true);
+    expect(compactResult.summarizedMessages).toBeGreaterThanOrEqual(2);
+    expect(compactResult.preservedMessages).toBe(0);
+    expect(compactResult.afterTokens).toBeLessThanOrEqual(compactResult.beforeTokens);
+    expect(compactResult.snapshot.autocompactThresholdRatio).toBe(0.72);
+    expect(compactResult.snapshot.thresholdTokens).toBe(72_000);
+
+    await new Promise((r) => setTimeout(r, 80));
+    const compactedWs = receivedEvents.find((e) => e.event.type === "context.compacted");
+    expect(compactedWs).toBeDefined();
+    if (compactedWs?.event.type === "context.compacted") {
+      expect(compactedWs.event.trigger).toBe("manual");
+      expect(compactedWs.event.focus).toBe("保留架构约定");
+    }
+
+    // 修改压缩阈值后，实时同步给活跃会话并推送新的 context.snapshot
+    await rpc("settings.update", {
+      autocompactThresholdRatio: 0.65,
+      autocompactBufferRatio: 0.1
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    const latestSnapshot = [...receivedEvents]
+      .reverse()
+      .find((e) => e.event.type === "context.snapshot");
+    expect(latestSnapshot).toBeDefined();
+    if (latestSnapshot?.event.type === "context.snapshot") {
+      expect(latestSnapshot.event.snapshot.autocompactThresholdRatio).toBe(0.65);
+      expect(latestSnapshot.event.snapshot.thresholdTokens).toBe(65_000);
+    }
+
+    ws.close();
+  });
 });

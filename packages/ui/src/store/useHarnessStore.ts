@@ -58,6 +58,7 @@ import {
   resolveControlCenterPortalUrl,
   savePendingBrowserSso
 } from "../utils/sso-pkce.js";
+import { formatCompactTokens } from "../utils/context-metrics.js";
 
 export interface UiToolCallRecord {
   toolCallId: string;
@@ -167,7 +168,17 @@ export function resolveRightPaneVisibility(
   };
 }
 
-export type SettingsSection = "providers" | "mcp" | "gateway";
+export type SettingsSection = "providers" | "mcp" | "compaction" | "gateway";
+
+export interface UiCompactionRecord {
+  id: string;
+  trigger: "auto" | "manual";
+  beforeTokens: number;
+  afterTokens: number;
+  summarizedCount: number;
+  focus?: string;
+  timestamp: string;
+}
 
 export type SsoFlowState = "idle" | "waiting_browser" | "exchanging" | "popup_callback_done";
 
@@ -251,6 +262,8 @@ export interface HarnessUiState {
   diffs: FileDiffRecord[];
   artifacts: ArtifactRecord[];
   contextSnapshot: ContextSnapshot | null;
+  compactions: UiCompactionRecord[];
+  compactingSessionId: string | null;
   environment: EnvironmentInfo | null;
   settings: HarnessSettings | null;
   modelCatalog: ModelCatalogEntry[];
@@ -331,6 +344,7 @@ export interface HarnessUiState {
   addPendingAttachment: (att: AttachmentRef, targetSessionId?: string | null) => void;
   removePendingAttachment: (id: string) => void;
   sendMessage: (content: string) => Promise<boolean>;
+  compactSession: (focus?: string) => Promise<boolean>;
   clearSessionError: () => void;
   steerRun: (content: string) => Promise<void>;
   abortRun: () => Promise<void>;
@@ -465,6 +479,8 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   diffs: [] as FileDiffRecord[],
   artifacts: [] as ArtifactRecord[],
   contextSnapshot: null as ContextSnapshot | null,
+  compactions: [] as UiCompactionRecord[],
+  compactingSessionId: null as string | null,
   pendingInterrupt: null as PendingInterruptState | null,
   interruptSubmitting: false,
   interruptError: null as string | null,
@@ -603,11 +619,13 @@ function buildMessagesFromEvents(
   fallbackStatus?: SessionStatus
 ): {
   messages: UiChatMessage[];
+  compactions: UiCompactionRecord[];
   pendingInterrupt: PendingInterruptState | null;
   sessionError: SessionErrorState | null;
   lastSeq: number;
 } {
   let messages: UiChatMessage[] = [];
+  const compactions: UiCompactionRecord[] = [];
   let pendingInterrupt: PendingInterruptState | null = null;
   let sessionError: SessionErrorState | null = null;
   let lastSeq = 0;
@@ -718,6 +736,18 @@ function buildMessagesFromEvents(
         msg.artifacts.push(ev.artifact);
         break;
       }
+      case "context.compacted": {
+        compactions.push({
+          id: `${env.sessionId}:${env.seq}`,
+          trigger: ev.trigger,
+          beforeTokens: ev.beforeTokens,
+          afterTokens: ev.afterTokens,
+          summarizedCount: ev.summarizedCount,
+          focus: ev.focus,
+          timestamp: env.timestamp
+        });
+        break;
+      }
       case "clarification.requested":
         pendingInterrupt = {
           kind: "clarification",
@@ -794,7 +824,7 @@ function buildMessagesFromEvents(
     messages = settleMessagesOnTerminate(messages, false);
   }
 
-  return { messages, pendingInterrupt, sessionError, lastSeq };
+  return { messages, compactions, pendingInterrupt, sessionError, lastSeq };
 }
 
 function pickNextActiveModelId(
@@ -888,28 +918,24 @@ async function submitInterruptAction<K extends PendingInterruptState["kind"]>(
 }
 
 /**
- * 当会话尚无消息回合时，同步刷新右侧白盒上下文基线快照。
+ * 同步刷新当前活跃会话的右侧白盒上下文快照（无论是否已产生对话消息）。
  * @author ding.shichen
  */
 async function refreshBaselineContext(
   get: () => HarnessUiState,
   set: (partial: Partial<HarnessUiState>) => void
 ): Promise<void> {
-  const { client, activeSessionId, messages } = get();
-  if (!client || typeof client.call !== "function" || !activeSessionId || messages.length > 0) {
+  const { client, activeSessionId } = get();
+  if (!client || typeof client.call !== "function" || !activeSessionId) {
     return;
   }
   try {
     const detail = await client.call("session.get", { sessionId: activeSessionId });
-    if (
-      detail?.context &&
-      get().activeSessionId === activeSessionId &&
-      get().messages.length === 0
-    ) {
+    if (detail?.context && get().activeSessionId === activeSessionId) {
       set({ contextSnapshot: detail.context });
     }
   } catch {
-    // 忽略离线或测试 mock 环境下的基线刷新异常
+    // 忽略离线或测试 mock 环境下的上下文快照刷新异常
   }
 }
 
@@ -1134,6 +1160,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   diffs: [],
   artifacts: [],
   contextSnapshot: null,
+  compactions: [],
+  compactingSessionId: null,
   environment: null,
   settings: null,
   modelCatalog: [],
@@ -2199,6 +2227,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         diffs: detail.diffs,
         artifacts: detail.artifacts,
         contextSnapshot: detail.context ?? null,
+        compactions: built.compactions,
         environment: detail.environment ?? s.environment,
         pendingInterrupt: built.pendingInterrupt,
         interruptSubmitting: false,
@@ -2634,6 +2663,65 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         });
       }
       get().showToast(`Failed to send message: ${message}`);
+      return false;
+    }
+  },
+
+  compactSession: async (focus?: string) => {
+    const preState = get();
+    const targetSessionId = preState.activeSessionId;
+    if (!targetSessionId) {
+      preState.showToast("当前暂无可压缩的会话历史。");
+      return false;
+    }
+    if (
+      preState.activeSessionStatus === "running" ||
+      isAwaitingInterruptStatus(preState.activeSessionStatus) ||
+      preState.pendingInterrupt !== null
+    ) {
+      preState.showToast(
+        preState.activeSessionStatus === "running"
+          ? "A turn is already in progress. Wait for it to finish before compacting."
+          : "Resolve the pending prompt above before compacting."
+      );
+      return false;
+    }
+    if (preState.compactingSessionId === targetSessionId) {
+      return false;
+    }
+
+    set({ compactingSessionId: targetSessionId });
+    try {
+      if (needsLocalDaemonRuntimeContextRefresh(get())) {
+        await get().syncLocalDaemonRuntimeContext();
+      }
+      const trimmedFocus = focus?.trim();
+      const res = await get().client.call("session.compact", {
+        sessionId: targetSessionId,
+        ...(trimmedFocus ? { focus: trimmedFocus } : {})
+      });
+      if (get().activeSessionId === targetSessionId) {
+        set((s) => ({
+          contextSnapshot: res.snapshot ?? s.contextSnapshot,
+          compactingSessionId: null
+        }));
+      } else if (get().compactingSessionId === targetSessionId) {
+        set({ compactingSessionId: null });
+      }
+      if (res.compacted) {
+        get().showToast(
+          `上下文已压缩：${formatCompactTokens(res.beforeTokens)} → ${formatCompactTokens(res.afterTokens)} tokens`
+        );
+      } else {
+        get().showToast("当前会话暂无可压缩的历史消息。");
+      }
+      return res.compacted;
+    } catch (err) {
+      if (get().compactingSessionId === targetSessionId) {
+        set({ compactingSessionId: null });
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(`压缩上下文失败：${msg}`);
       return false;
     }
   },
@@ -3390,6 +3478,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     if (ev.type === "context.snapshot") {
       set({ lastSeenSeq: env.seq, contextSnapshot: ev.snapshot });
+      return;
+    }
+
+    if (ev.type === "context.compacted") {
+      const record: UiCompactionRecord = {
+        id: `${env.sessionId}:${env.seq}`,
+        trigger: ev.trigger,
+        beforeTokens: ev.beforeTokens,
+        afterTokens: ev.afterTokens,
+        summarizedCount: ev.summarizedCount,
+        focus: ev.focus,
+        timestamp: env.timestamp
+      };
+      set((s) => ({
+        lastSeenSeq: env.seq,
+        compactions: s.compactions.some((item) => item.id === record.id)
+          ? s.compactions
+          : [...s.compactions, record]
+      }));
+      if (ev.trigger === "auto") {
+        get().showToast(
+          `上下文已自动压缩：${formatCompactTokens(ev.beforeTokens)} → ${formatCompactTokens(ev.afterTokens)} tokens`
+        );
+      }
       return;
     }
 

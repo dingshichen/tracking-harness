@@ -10312,3 +10312,348 @@ describe("模型目录关联填充、动态推理强度与读图拦截", () => {
     });
   });
 });
+
+describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/compact、Settings 阈值）(#95)", () => {
+  const realClient = useHarnessStore.getState().client;
+  const realUpdateSettings = useHarnessStore.getState().updateSettings;
+  const realCompactSession = useHarnessStore.getState().compactSession;
+  const realSendMessage = useHarnessStore.getState().sendMessage;
+
+  afterEach(() => {
+    useHarnessStore.setState({
+      client: realClient,
+      init: REAL_INIT,
+      updateSettings: realUpdateSettings,
+      compactSession: realCompactSession,
+      sendMessage: realSendMessage,
+      setActiveModel: REAL_SET_ACTIVE_MODEL,
+      connected: false,
+      authStatus: "unauthenticated",
+      sessions: [],
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      messages: [],
+      compactions: [],
+      compactingSessionId: null,
+      contextSnapshot: null,
+      settings: null,
+      settingsModalOpen: false,
+      settingsFocusSection: null
+    });
+  });
+
+  it("支持 RightInspector 立即压缩、Composer /compact 聚焦压缩及 Settings 阈值与缓冲区配置实时联动", async () => {
+    const sess: SessionSummary = {
+      id: "sess-ui-compact",
+      title: "UI Compaction Session",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      modelId: "prov-mock::mock-echo-agent",
+      lastSeq: 2,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+
+    let currentSettings: HarnessSettings = {
+      activeModelId: "prov-mock::mock-echo-agent",
+      providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-mock::mock-echo-agent",
+          providerId: "prov-mock",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock Agent",
+          enabled: true,
+          supportsVision: true,
+          supportsReasoning: false,
+          reasoningEffort: "low",
+          contextWindowTokens: 100_000,
+          maxOutputTokens: 8_192,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    const initialSnapshot = {
+      usedTokens: 64_000,
+      totalTokens: 100_000,
+      usedPercent: 64,
+      autocompactThresholdRatio: 0.82,
+      thresholdTokens: 82_000,
+      categories: [
+        { key: "messages" as const, label: "Messages", tokens: 60_000, percent: 60, color: "#C96442" },
+        { key: "system_prompt" as const, label: "System prompt", tokens: 4_000, percent: 4, color: "#7B6AA8" },
+        { key: "autocompact_buffer" as const, label: "Autocompact buffer", tokens: 15_000, percent: 15, color: "#A8A49B" },
+        { key: "free_space" as const, label: "Free space", tokens: 21_000, percent: 21, color: "#E6E4DD" }
+      ],
+      mcpToolsList: [],
+      memoryFilesList: [],
+      skillsList: []
+    };
+
+    const subscribers = new Set<(env: HarnessEventEnvelope) => void>();
+    const compactMock = vi.fn(async (params: { sessionId: string; focus?: string }) => {
+      const nextRatio = currentSettings.autocompactThresholdRatio;
+      const nextBufRatio = currentSettings.autocompactBufferRatio;
+      const nextAfterTokens = params.focus ? 14_000 : 18_000;
+      const nextSnapshot = {
+        usedTokens: nextAfterTokens,
+        totalTokens: 100_000,
+        usedPercent: Math.round((nextAfterTokens / 100_000) * 100),
+        autocompactThresholdRatio: nextRatio,
+        thresholdTokens: Math.round(100_000 * nextRatio),
+        categories: [
+          {
+            key: "messages",
+            label: "Messages",
+            tokens: nextAfterTokens - 4_000,
+            percent: (nextAfterTokens - 4_000) / 1000,
+            color: "#C96442"
+          },
+          { key: "system_prompt", label: "System prompt", tokens: 4_000, percent: 4, color: "#7B6AA8" },
+          {
+            key: "autocompact_buffer",
+            label: "Autocompact buffer",
+            tokens: Math.round(100_000 * nextBufRatio),
+            percent: Math.round(nextBufRatio * 100),
+            color: "#A8A49B"
+          },
+          {
+            key: "free_space",
+            label: "Free space",
+            tokens: 100_000 - nextAfterTokens - Math.round(100_000 * nextBufRatio),
+            percent: 100 - Math.round((nextAfterTokens / 100_000) * 100) - Math.round(nextBufRatio * 100),
+            color: "#E6E4DD"
+          }
+        ],
+        mcpToolsList: [],
+        memoryFilesList: [],
+        skillsList: []
+      };
+      const evt: HarnessEventEnvelope = {
+        seq: 10 + compactMock.mock.calls.length,
+        sessionId: params.sessionId,
+        runId: "compact-ui-1",
+        timestamp: new Date().toISOString(),
+        event: {
+          type: "context.compacted",
+          trigger: "manual",
+          ...(params.focus ? { focus: params.focus } : {}),
+          beforeTokens: 64_000,
+          afterTokens: nextAfterTokens,
+          summarizedCount: 6,
+          preservedCount: 0,
+          summaryPreview: "Compacted conversation brief"
+        }
+      };
+      subscribers.forEach((cb) => cb(evt));
+      return {
+        compacted: true,
+        beforeTokens: 64_000,
+        afterTokens: nextAfterTokens,
+        summarizedMessages: 6,
+        preservedMessages: 0,
+        snapshot: nextSnapshot
+      };
+    });
+
+    const callMock = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.compact") {
+        return compactMock(params as { sessionId: string; focus?: string });
+      }
+      if (method === "settings.update") {
+        currentSettings = {
+          ...currentSettings,
+          ...(params as Partial<HarnessSettings>)
+        };
+        return currentSettings;
+      }
+      if (method === "session.get") {
+        const bufTokens = Math.round(100_000 * currentSettings.autocompactBufferRatio);
+        return {
+          session: sess,
+          events: [],
+          context: {
+            ...initialSnapshot,
+            autocompactThresholdRatio: currentSettings.autocompactThresholdRatio,
+            thresholdTokens: Math.round(100_000 * currentSettings.autocompactThresholdRatio),
+            categories: [
+              { key: "messages", label: "Messages", tokens: 60_000, percent: 60, color: "#C96442" },
+              { key: "system_prompt", label: "System prompt", tokens: 4_000, percent: 4, color: "#7B6AA8" },
+              {
+                key: "autocompact_buffer",
+                label: "Autocompact buffer",
+                tokens: bufTokens,
+                percent: Math.round(currentSettings.autocompactBufferRatio * 100),
+                color: "#A8A49B"
+              },
+              {
+                key: "free_space",
+                label: "Free space",
+                tokens: 100_000 - 64_000 - bufTokens,
+                percent: 36 - Math.round(currentSettings.autocompactBufferRatio * 100),
+                color: "#E6E4DD"
+              }
+            ]
+          },
+          pendingInterrupt: null
+        };
+      }
+      return {};
+    });
+
+    const sendSpy = vi.fn(async () => true);
+    useHarnessStore.setState({
+      client: {
+        call: callMock,
+        subscribe: vi.fn((_sid: string, cb: (env: HarnessEventEnvelope) => void) => {
+          subscribers.add(cb);
+          return () => subscribers.delete(cb);
+        }),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      compactSession: realCompactSession,
+      updateSettings: realUpdateSettings,
+      sendMessage: sendSpy,
+      connected: true,
+      authStatus: "unauthenticated",
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      messages: [
+        {
+          id: "u1",
+          role: "user",
+          text: "Long conversation round 1",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: new Date().toISOString()
+        },
+        {
+          id: "a1",
+          role: "assistant",
+          text: "Detailed architecture analysis",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: new Date().toISOString()
+        }
+      ],
+      compactions: [],
+      contextSnapshot: initialSnapshot,
+      settings: currentSettings,
+      modelCatalog: [],
+      settingsModalOpen: false,
+      rightInspectorOpen: true
+    });
+
+    // 手动接入事件处理器以模拟 WS context.compacted 推送
+    subscribers.add((env) => {
+      const ev = env.event;
+      if (ev.type === "context.compacted") {
+        useHarnessStore.setState((s) => ({
+          compactions: [
+            ...s.compactions,
+            {
+              id: `${env.runId}-${env.seq}`,
+              trigger: ev.trigger,
+              focus: ev.focus,
+              beforeTokens: ev.beforeTokens,
+              afterTokens: ev.afterTokens,
+              summarizedCount: ev.summarizedCount,
+              timestamp: env.timestamp
+            }
+          ]
+        }));
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. RightInspector 显示 Auto-compact @ 82% 与 立即压缩按钮
+    expect(screen.getByTestId("context-threshold-link").textContent).toContain("Auto-compact @ 82%");
+    const compactBtn = screen.getByTestId("compact-context-btn") as HTMLButtonElement;
+    expect(compactBtn.disabled).toBe(false);
+
+    // 2. 点击「立即压缩」，上下文占用率明显下降并展示压缩回执与聊天横幅
+    fireEvent.click(compactBtn);
+    await waitFor(() => {
+      expect(compactMock).toHaveBeenCalledWith({ sessionId: sess.id });
+      expect(screen.getByTestId("right-inspector-compaction-receipt").textContent).toContain("64k → 18k");
+    });
+    expect(screen.getByTestId("chat-compaction-banner").textContent).toContain("上下文已手动压缩");
+
+    // 3. 在 Composer 输入 /compact <focus> 应执行 session.compact 而非发送普通消息
+    const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+    fireEvent.change(composerInput, { target: { value: "/" } });
+    expect(screen.getByRole("button", { name: /\/compact/i })).toBeTruthy();
+
+    fireEvent.change(composerInput, { target: { value: "/compact Keep TS contracts" } });
+    fireEvent.keyDown(composerInput, { key: "Enter", code: "Enter" });
+    await waitFor(() => {
+      expect(compactMock).toHaveBeenCalledWith({
+        sessionId: sess.id,
+        focus: "Keep TS contracts"
+      });
+    });
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(composerInput.value).toBe("");
+    expect(screen.getByTestId("chat-compaction-banner").textContent).toContain("focus: Keep TS contracts");
+
+    // 4. 点击 Auto-compact @ 82% 快捷入口打开 Settings 并聚焦 Context Compaction 区域
+    fireEvent.click(screen.getByTestId("context-threshold-link"));
+    const compactionSection = await screen.findByTestId("settings-compaction-section");
+    expect(compactionSection).toBeTruthy();
+
+    // 5. 验证输入框越界自动钳位（threshold < 40 -> 40, buffer > 30 -> 30），随后保存合理值并实时回传 RightInspector
+    const thresholdNumberInput = screen.getByLabelText(
+      "Autocompact Threshold Value (%)"
+    ) as HTMLInputElement;
+    const bufferNumberInput = screen.getByLabelText(
+      "Autocompact Buffer Value (%)"
+    ) as HTMLInputElement;
+
+    fireEvent.change(thresholdNumberInput, { target: { value: "20" } });
+    fireEvent.blur(thresholdNumberInput);
+    expect(thresholdNumberInput.value).toBe("40");
+
+    fireEvent.change(bufferNumberInput, { target: { value: "45" } });
+    fireEvent.blur(bufferNumberInput);
+    expect(bufferNumberInput.value).toBe("30");
+
+    fireEvent.change(thresholdNumberInput, { target: { value: "65" } });
+    fireEvent.change(bufferNumberInput, { target: { value: "22" } });
+    fireEvent.click(screen.getByTestId("save-compaction-settings-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("compaction-settings-feedback").textContent).toContain(
+        "auto-compact at 65%, buffer 22%"
+      );
+    });
+    expect(screen.getByTestId("context-threshold-link").textContent).toContain("Auto-compact @ 65%");
+    expect(screen.getByTestId("context-sub-summary").textContent).toContain("Buffer 22k (22%)");
+
+    // 6. 点击 Reset Defaults 恢复 82% / 15%
+    fireEvent.click(screen.getByRole("button", { name: "Reset Defaults" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("context-threshold-link").textContent).toContain("Auto-compact @ 82%");
+      expect(screen.getByTestId("context-sub-summary").textContent).toContain("Buffer 15k (15%)");
+    });
+  });
+});

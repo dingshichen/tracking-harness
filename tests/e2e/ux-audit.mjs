@@ -638,6 +638,7 @@ async function main() {
           modelKey: "mock-echo-agent",
           label: "Mock Agent (Org Managed)",
           enabled: true,
+          supportsVision: true,
           reasoningEffort: "xhigh",
           contextWindowTokens: 1000000,
           maxOutputTokens: 16384,
@@ -1321,6 +1322,240 @@ async function main() {
         return { screenshot, darkScreenshot, telemetry: lightTelemetry, darkCompactTelemetry };
       } finally {
         await restoreDesktopWorkspace();
+      }
+    });
+
+    // 4f. 上下文自动/手动压缩闭环（Settings 阈值联动、/compact 聚焦压缩、RightInspector 立即压缩与续聊 #95）
+    await runScenario(scenarios, "04f-context-compaction-loop", async () => {
+      const rpcCall = async (method, params, id) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        return res.json();
+      };
+
+      const sidebar = page.locator('aside[aria-label="Left Sidebar"]');
+      const beforeSessionIds = await page.evaluate(() =>
+        Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]')).map((el) =>
+          el.getAttribute("data-session-id")
+        )
+      );
+      let tempSessionId = "";
+
+      try {
+        await sidebar.getByRole("button", { name: "New", exact: true }).click();
+        await page.waitForFunction(
+          (prevIds) => {
+            const cur = Array.from(
+              document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]')
+            ).map((el) => el.getAttribute("data-session-id"));
+            const btn = document.querySelector('[data-testid="compact-context-btn"]');
+            return (
+              cur.some((id) => id && !prevIds.includes(id)) &&
+              document.querySelectorAll('[data-message-role="user"]').length === 0 &&
+              btn instanceof HTMLButtonElement &&
+              btn.disabled
+            );
+          },
+          beforeSessionIds,
+          { timeout: 10_000 }
+        );
+        tempSessionId = await page.evaluate((prevIds) => {
+          const cur = Array.from(
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]')
+          ).map((el) => el.getAttribute("data-session-id"));
+          return cur.find((id) => id && !prevIds.includes(id)) || "";
+        }, beforeSessionIds);
+        if (!tempSessionId) {
+          throw new Error("无法创建用于上下文压缩验证的隔离会话");
+        }
+
+        const thresholdLink = page.getByTestId("context-threshold-link");
+        const compactBtn = page.getByTestId("compact-context-btn");
+        await thresholdLink.waitFor({ state: "visible", timeout: 8_000 });
+        if (!(await thresholdLink.textContent())?.includes("82%")) {
+          throw new Error(`初始压缩阈值文本异常: ${await thresholdLink.textContent()}`);
+        }
+        if (!(await compactBtn.isDisabled())) {
+          throw new Error("空历史会话时 立即压缩 按钮应处于禁用状态");
+        }
+
+        // 1) 从 RightInspector 快捷入口打开 Settings -> Context Compaction 并修改阈值/缓冲区
+        await thresholdLink.click();
+        const compactionSection = page.getByTestId("settings-compaction-section");
+        await compactionSection.waitFor({ state: "visible", timeout: 5_000 });
+
+        const thresholdInput = page.locator('input[aria-label="Autocompact Threshold Value (%)"]');
+        const bufferInput = page.locator('input[aria-label="Autocompact Buffer Value (%)"]');
+        await thresholdInput.fill("68");
+        await thresholdInput.blur();
+        await bufferInput.fill("20");
+        await bufferInput.blur();
+        await page.getByTestId("save-compaction-settings-btn").click();
+        await page.getByTestId("compaction-settings-feedback").waitFor({ state: "visible", timeout: 5_000 });
+        const feedbackText = (await page.getByTestId("compaction-settings-feedback").textContent()) || "";
+        if (!feedbackText.includes("68%") || !feedbackText.includes("20%")) {
+          throw new Error(`Settings 保存压缩策略反馈文本异常: ${feedbackText}`);
+        }
+        const settingsScreenshot = await snap(page, "04f-settings-compaction-policy.png");
+        await closeAnyModal(page);
+        await page
+          .locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]')
+          .waitFor({ state: "hidden", timeout: 3_000 });
+
+        // 验证 RightInspector 与后端会话白盒 snapshot 立即同步
+        await page.waitForFunction(
+          () => {
+            const link = document.querySelector('[data-testid="context-threshold-link"]')?.textContent || "";
+            const sub = document.querySelector('[data-testid="context-sub-summary"]')?.textContent || "";
+            return link.includes("68%") && sub.includes("(20%)");
+          },
+          undefined,
+          { timeout: 6_000 }
+        );
+        const detailAfterSettings = await rpcCall("session.get", { sessionId: tempSessionId }, "compact-e2e-detail-settings");
+        if (detailAfterSettings?.result?.context?.autocompactThresholdRatio !== 0.68) {
+          throw new Error(
+            `修改设置后后端 session.get snapshot 阈值未同步: ${JSON.stringify(detailAfterSettings?.result?.context)}`
+          );
+        }
+
+        // 2) 发送一轮高负载历史对话，确保压缩前后 Tokens 明显下降
+        const heavyPayload = `Compaction E2E Baseline: ${"ArchitectureBoundaryRule ".repeat(90)}`;
+        await sendPrompt(page, heavyPayload);
+        await page.locator("text=Deterministic Mock Agent").first().waitFor({ state: "visible", timeout: 15_000 });
+        await page.waitForFunction(
+          () => {
+            const btn = document.querySelector('[data-testid="compact-context-btn"]');
+            return btn instanceof HTMLButtonElement && !btn.disabled;
+          },
+          undefined,
+          { timeout: 8_000 }
+        );
+
+        const beforeDetail = await rpcCall("session.get", { sessionId: tempSessionId }, "compact-e2e-before");
+        const beforeUsed = Number(beforeDetail?.result?.context?.usedTokens ?? 0);
+        const beforeMsgTokens = Number(
+          beforeDetail?.result?.context?.categories?.find((c) => c.key === "messages")?.tokens ?? 0
+        );
+
+        // 3) 验证 Composer 输入 / 弹出 /compact 命令提示并执行 /compact <focus>
+        const composerInput = page.getByTestId("composer-input");
+        await composerInput.click();
+        await composerInput.fill("/");
+        await page.locator('button:has-text("/compact")').first().waitFor({ state: "visible", timeout: 3_000 });
+        await composerInput.fill("/compact Preserve ArchitectureBoundaryRule");
+        await composerInput.press("Enter");
+
+        const banner = page.getByTestId("chat-compaction-banner");
+        const receipt = page.getByTestId("right-inspector-compaction-receipt");
+        await banner.waitFor({ state: "visible", timeout: 12_000 });
+        await receipt.waitFor({ state: "visible", timeout: 8_000 });
+        const bannerText = (await banner.textContent()) || "";
+        const receiptText = (await receipt.textContent()) || "";
+        if (!bannerText.includes("上下文已手动压缩") || !bannerText.includes("Preserve ArchitectureBoundaryRule")) {
+          throw new Error(`聊天压缩横幅内容异常: ${bannerText}`);
+        }
+        if (!receiptText.includes("最近压缩 (手动)")) {
+          throw new Error(`RightInspector 压缩回执内容异常: ${receiptText}`);
+        }
+
+        const afterDetail = await rpcCall("session.get", { sessionId: tempSessionId }, "compact-e2e-after");
+        const afterUsed = Number(afterDetail?.result?.context?.usedTokens ?? 0);
+        const afterMsgTokens = Number(
+          afterDetail?.result?.context?.categories?.find((c) => c.key === "messages")?.tokens ?? 0
+        );
+        if (!(afterMsgTokens < beforeMsgTokens && afterUsed < beforeUsed)) {
+          throw new Error(
+            `压缩后 Context Monitor 用量未明显下降: beforeUsed=${beforeUsed}, afterUsed=${afterUsed}, beforeMsg=${beforeMsgTokens}, afterMsg=${afterMsgTokens}`
+          );
+        }
+
+        // 4) 验证压缩后继续发送新消息可正常完成多轮对话，并再次通过「立即压缩」按钮验证按钮可用性
+        await sendPrompt(page, "Post-compaction continuation check");
+        await page.waitForFunction(
+          () => document.querySelectorAll('[data-message-role="assistant"]').length >= 2,
+          undefined,
+          { timeout: 15_000 }
+        );
+        await page.locator('[data-message-role="assistant"]').nth(1).locator("text=Deterministic Mock Agent").waitFor({
+          state: "visible",
+          timeout: 15_000
+        });
+        await page.waitForFunction(
+          () => {
+            const btn = document.querySelector('[data-testid="compact-context-btn"]');
+            return btn instanceof HTMLButtonElement && !btn.disabled;
+          },
+          undefined,
+          { timeout: 8_000 }
+        );
+
+        const [compactRpcRes] = await Promise.all([
+          page.waitForResponse(
+            (res) =>
+              res.url().endsWith("/rpc") &&
+              Boolean(res.request().postData()?.includes('"session.compact"')),
+            { timeout: 15_000 }
+          ),
+          compactBtn.click()
+        ]);
+        if (!compactRpcRes.ok()) {
+          throw new Error(`点击 立即压缩 按钮 RPC 响应异常: HTTP ${compactRpcRes.status()}`);
+        }
+        await page.waitForFunction(
+          () => {
+            const btn = document.querySelector('[data-testid="compact-context-btn"]');
+            const rec = document.querySelector('[data-testid="right-inspector-compaction-receipt"]');
+            return (
+              btn instanceof HTMLButtonElement &&
+              !btn.disabled &&
+              Boolean(rec?.textContent?.includes("最近压缩 (手动)"))
+            );
+          },
+          undefined,
+          { timeout: 12_000 }
+        );
+
+        const telemetry = await collectDomTelemetry(page);
+        if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`上下文压缩后主界面出现横向溢出或无标签按钮: ${JSON.stringify(telemetry)}`);
+        }
+        const screenshot = await snap(page, "04g-context-compaction-after.png");
+        return {
+          screenshot,
+          settingsScreenshot,
+          beforeUsed,
+          afterUsed,
+          beforeMsgTokens,
+          afterMsgTokens,
+          telemetry
+        };
+      } finally {
+        await closeAnyModal(page).catch(() => {});
+        await rpcCall(
+          "settings.update",
+          { autocompactThresholdRatio: 0.82, autocompactBufferRatio: 0.15 },
+          "compact-e2e-restore"
+        ).catch(() => {});
+        if (tempSessionId) {
+          await rpcCall("session.delete", { sessionId: tempSessionId }, "compact-e2e-delete").catch(() => {});
+        }
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+        await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
+          state: "visible",
+          timeout: 10_000
+        }).catch(() => {});
+        await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({
+          state: "visible",
+          timeout: 10_000
+        }).catch(() => {});
       }
     });
 
