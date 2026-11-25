@@ -132,8 +132,14 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = "", compa
       </div>
       <pre
         // 长行不折行但保留可见横滑（.slim-scroll），静止时能看到滚动条且可滚到行尾（Issue #21）
-        className={`font-code slim-scroll overflow-x-auto leading-relaxed ${compact ? "p-2.5 text-[11.5px]" : "p-3 text-[12.5px]"}`}
-        style={{ color: "var(--text-primary)" }}
+        className="font-code slim-scroll overflow-x-auto leading-relaxed"
+        style={{
+          color: "var(--text-primary)",
+          padding: compact ? "0.625rem" : "0.75rem",
+          fontSize: compact
+            ? "calc(11.5px * var(--prose-font-scale, 1))"
+            : "calc(12.5px * var(--prose-font-scale, 1))"
+        }}
       >
         <code>{code}</code>
       </pre>
@@ -835,7 +841,10 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
             className="overflow-x-auto rounded-xl"
             style={{ border: "1px solid var(--border-subtle)" }}
           >
-            <table className="font-ui w-full border-collapse text-left text-[13px]">
+            <table
+              className="font-ui w-full border-collapse text-left"
+              style={{ fontSize: "calc(13px * var(--prose-font-scale, 1))" }}
+            >
               <thead>
                 <tr style={{ backgroundColor: "var(--bg-sidebar)" }}>
                   {block.headers.map((h, hIdx) => (

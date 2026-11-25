@@ -28,6 +28,12 @@ export interface SsoLoopbackCallbackPayload {
   errorDescription?: string;
 }
 
+export interface PlatformNotificationPayload {
+  title: string;
+  body: string;
+  tag?: string;
+}
+
 export interface IPlatformBridge {
   readonly platform: PlatformKind;
   readonly isDesktop: boolean;
@@ -43,6 +49,8 @@ export interface IPlatformBridge {
   pickFolder?: () => Promise<string | null>;
   pickFiles?: () => Promise<PickedLocalFile[]>;
   openExternalUrl?: (url: string) => Promise<void>;
+  sendNotification?: (payload: PlatformNotificationPayload) => Promise<void>;
+  setPreventSleep?: (active: boolean, reason?: string) => Promise<void>;
   startSsoLoopback?: () => Promise<SsoLoopbackStartResult>;
   awaitSsoLoopback?: (expectedState: string, timeoutMs?: number) => Promise<SsoLoopbackCallbackPayload>;
   cancelSsoLoopback?: () => Promise<void>;
@@ -88,6 +96,19 @@ export function createBrowserPlatformBridge(
       if (typeof window !== "undefined") {
         window.open(url, "_blank", "noopener,noreferrer");
       }
+    },
+    sendNotification: async ({ title, body, tag }) => {
+      if (typeof window === "undefined" || typeof Notification === "undefined") return;
+      if (Notification.permission !== "granted") return;
+      const notification = new Notification(title, { body, tag });
+      notification.onclick = () => {
+        try {
+          window.focus();
+        } catch {
+          // 忽略受限环境聚焦异常
+        }
+        notification.close();
+      };
     },
     saveAuthSession: async (session) => {
       if (typeof window === "undefined") return;

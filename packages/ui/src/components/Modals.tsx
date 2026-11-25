@@ -33,6 +33,7 @@ import {
   useOptionalContextMenu
 } from "./ContextMenu.js";
 import { ControlCenterProvidersSection } from "./ControlCenterSettingsSection.js";
+import { AppearancePreferencesSection } from "./AppearancePreferencesSection.js";
 import {
   CustomModelEditorForm,
   ModelCapabilityBadges,
@@ -1291,6 +1292,7 @@ export const SettingsModal: React.FC = () => {
 
   const mcpSectionRef = useRef<HTMLElement>(null);
   const compactionSectionRef = useRef<HTMLElement>(null);
+  const appearanceSectionRef = useRef<HTMLElement>(null);
   const thresholdSliderRef = useRef<HTMLInputElement>(null);
   const addMcpButtonRef = useRef<HTMLButtonElement>(null);
   const mcpNameInputRef = useRef<HTMLInputElement>(null);
@@ -1374,6 +1376,10 @@ export const SettingsModal: React.FC = () => {
       clearSettingsFocusSection();
       compactionSectionRef.current?.scrollIntoView?.({ block: "nearest" });
       thresholdSliderRef.current?.focus();
+    } else if (settingsFocusSection === "appearance") {
+      clearSettingsFocusSection();
+      appearanceSectionRef.current?.scrollIntoView?.({ block: "nearest" });
+      appearanceSectionRef.current?.focus();
     }
   }, [settingsModalOpen, settingsFocusSection, settings?.mcpServers?.length, clearSettingsFocusSection]);
 
@@ -2830,6 +2836,9 @@ export const SettingsModal: React.FC = () => {
             </section>
           );
         })()}
+
+        {/* 2c. Appearance & Preferences Section */}
+        <AppearancePreferencesSection sectionRef={appearanceSectionRef} />
 
         {/* 3. Remote Gateway / Control Center Connection Section */}
         {isControlCenterMode ? (

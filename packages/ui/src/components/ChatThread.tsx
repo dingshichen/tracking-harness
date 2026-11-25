@@ -44,7 +44,14 @@ import { formatCompactTokens } from "../utils/context-metrics.js";
 const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
   if (!text.trim()) return null;
   return (
-    <div className="text-[16px] leading-[1.72]" style={{ color: "var(--text-primary)" }}>
+    <div
+      data-testid="editorial-prose-block"
+      className="leading-[1.72]"
+      style={{
+        color: "var(--text-primary)",
+        fontSize: "var(--prose-font-size, 16px)"
+      }}
+    >
       <MarkdownContent content={text} />
     </div>
   );
@@ -348,11 +355,12 @@ const UserMessageRow: React.FC = () => {
       }}
     >
       <div
-        className="flex max-w-[82%] min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 text-[14.5px] leading-relaxed"
+        className="flex max-w-[82%] min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 leading-relaxed"
         style={{
           backgroundColor: "var(--bg-composer)",
           border: "1px solid var(--border-subtle)",
-          color: "var(--text-primary)"
+          color: "var(--text-primary)",
+          fontSize: "var(--chat-user-font-size, 14.5px)"
         }}
       >
         <MessagePrimitive.Parts />

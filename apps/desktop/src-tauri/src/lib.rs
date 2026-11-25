@@ -11,6 +11,211 @@ use tauri::Manager;
 
 struct DaemonState(Mutex<Option<Child>>);
 
+struct PreventSleepState {
+    #[cfg(target_os = "windows")]
+    tx: Mutex<std::sync::mpsc::Sender<bool>>,
+    #[cfg(not(target_os = "windows"))]
+    child: Mutex<Option<Child>>,
+}
+
+#[cfg(target_os = "windows")]
+mod win_sleep {
+    const ES_CONTINUOUS: u32 = 0x8000_0000;
+    const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetThreadExecutionState(es_flags: u32) -> u32;
+    }
+
+    pub fn spawn_worker() -> std::sync::mpsc::Sender<bool> {
+        let (tx, rx) = std::sync::mpsc::channel::<bool>();
+        std::thread::spawn(move || {
+            let mut active = false;
+            while let Ok(next) = rx.recv() {
+                if next == active {
+                    continue;
+                }
+                active = next;
+                let flags = if active {
+                    ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+                } else {
+                    ES_CONTINUOUS
+                };
+                unsafe {
+                    SetThreadExecutionState(flags);
+                }
+            }
+            if active {
+                unsafe {
+                    SetThreadExecutionState(ES_CONTINUOUS);
+                }
+            }
+        });
+        tx
+    }
+}
+
+impl PreventSleepState {
+    fn new() -> Self {
+        #[cfg(target_os = "windows")]
+        {
+            Self {
+                tx: Mutex::new(win_sleep::spawn_worker()),
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Self {
+                child: Mutex::new(None),
+            }
+        }
+    }
+
+    fn set_active(&self, active: bool, reason: Option<&str>) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = reason;
+            let guard = self
+                .tx
+                .lock()
+                .map_err(|_| "PreventSleepState lock poisoned".to_string())?;
+            let _ = guard.send(active);
+            Ok(())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = reason;
+            let mut guard = self
+                .child
+                .lock()
+                .map_err(|_| "PreventSleepState lock poisoned".to_string())?;
+            if active {
+                if let Some(ref mut proc) = *guard {
+                    if proc.try_wait().ok().flatten().is_none() {
+                        return Ok(());
+                    }
+                }
+                let child = Command::new("caffeinate")
+                    .args(["-i", "-w", &std::process::id().to_string()])
+                    .spawn()
+                    .map_err(|e| format!("Failed to start caffeinate: {e}"))?;
+                *guard = Some(child);
+            } else if let Some(mut proc) = guard.take() {
+                let _ = proc.kill();
+                let _ = proc.wait();
+            }
+            Ok(())
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let mut guard = self
+                .child
+                .lock()
+                .map_err(|_| "PreventSleepState lock poisoned".to_string())?;
+            if active {
+                if let Some(ref mut proc) = *guard {
+                    if proc.try_wait().ok().flatten().is_none() {
+                        return Ok(());
+                    }
+                }
+                let why = reason.unwrap_or("Tracking Harness agent task running");
+                if let Ok(child) = Command::new("systemd-inhibit")
+                    .args([
+                        "--what=idle",
+                        "--who=Tracking Harness",
+                        "--why",
+                        why,
+                        "--mode=block",
+                        "sh",
+                        "-c",
+                        "while sleep 3600; do :; done",
+                    ])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    *guard = Some(child);
+                }
+            } else if let Some(mut proc) = guard.take() {
+                let _ = proc.kill();
+                let _ = proc.wait();
+            }
+            Ok(())
+        }
+    }
+}
+
+impl Drop for PreventSleepState {
+    fn drop(&mut self) {
+        let _ = self.set_active(false, None);
+    }
+}
+
+#[tauri::command]
+fn set_prevent_sleep(
+    state: tauri::State<'_, PreventSleepState>,
+    active: bool,
+    reason: Option<String>,
+) -> Result<(), String> {
+    state.set_active(active, reason.as_deref())
+}
+
+#[tauri::command]
+fn send_notification(title: String, body: String) -> Result<(), String> {
+    let clean_title: String = title.trim().chars().take(120).collect();
+    let clean_body: String = body.trim().chars().take(400).collect();
+    std::thread::spawn(move || {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let script = concat!(
+                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null;",
+                "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null;",
+                "$t = [System.Security.SecurityElement]::Escape($env:TH_NOTIF_TITLE);",
+                "$b = [System.Security.SecurityElement]::Escape($env:TH_NOTIF_BODY);",
+                "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument;",
+                "$xml.LoadXml(\"<toast><visual><binding template='ToastText02'><text id='1'>$t</text><text id='2'>$b</text></binding></visual></toast>\");",
+                "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml);",
+                "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast)"
+            );
+            let _ = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+                .env("TH_NOTIF_TITLE", &clean_title)
+                .env("TH_NOTIF_BODY", &clean_body)
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = Command::new("osascript")
+                .args([
+                    "-e",
+                    "set t to system attribute \"TH_NOTIF_TITLE\"",
+                    "-e",
+                    "set b to system attribute \"TH_NOTIF_BODY\"",
+                    "-e",
+                    "display notification b with title t",
+                ])
+                .env("TH_NOTIF_TITLE", &clean_title)
+                .env("TH_NOTIF_BODY", &clean_body)
+                .spawn();
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let _ = Command::new("notify-send")
+                .args(["--app-name=Tracking Harness", &clean_title, &clean_body])
+                .spawn();
+        }
+    });
+    Ok(())
+}
+
 struct SsoLoopbackHandle {
     listener: Option<TcpListener>,
     cancelled: Arc<AtomicBool>,
@@ -506,11 +711,14 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(DaemonState(Mutex::new(child)))
         .manage(SsoLoopbackState(Mutex::new(None)))
+        .manage(PreventSleepState::new())
         .invoke_handler(tauri::generate_handler![
             get_daemon_url,
             get_control_center_url,
             get_control_center_portal_url,
             open_external_url,
+            send_notification,
+            set_prevent_sleep,
             start_sso_loopback,
             await_sso_loopback,
             cancel_sso_loopback,
@@ -520,6 +728,8 @@ pub fn run() {
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
+                let sleep_state = window.app_handle().state::<PreventSleepState>();
+                let _ = sleep_state.set_active(false, None);
                 let state = window.app_handle().state::<DaemonState>();
                 if let Ok(mut guard) = state.0.lock() {
                     if let Some(mut proc) = guard.take() {

@@ -55,6 +55,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     client,
     theme,
     toggleTheme,
+    setPlatformBridge,
     createNewSession,
     insertIntoComposer,
     sendSideChat,
@@ -66,6 +67,18 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const requiresCcAuth = Boolean(
     platformBridge.requireControlCenterAuth || platformBridge.defaultControlCenterUrl
   );
+
+  useEffect(() => {
+    setPlatformBridge(platformBridge);
+  }, [platformBridge, setPlatformBridge]);
+
+  useEffect(() => {
+    return () => {
+      if (platformBridge.isDesktop) {
+        void platformBridge.setPreventSleep?.(false).catch(() => {});
+      }
+    };
+  }, [platformBridge]);
 
   useEffect(() => {
     if (requiresCcAuth) {

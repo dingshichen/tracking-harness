@@ -280,11 +280,14 @@ export const SideChatDrawer: React.FC<{
                 ]);
               }}
               className={`rounded-xl px-3 py-2 leading-relaxed ${
-                m.role === "user" ? "ml-6" : "mr-4 font-editorial text-[13.5px]"
+                m.role === "user" ? "ml-6" : "mr-4 font-editorial"
               }`}
               style={{
                 backgroundColor:
-                  m.role === "user" ? "var(--bg-composer)" : "var(--bg-sidebar)"
+                  m.role === "user" ? "var(--bg-composer)" : "var(--bg-sidebar)",
+                ...(m.role === "assistant"
+                  ? { fontSize: "var(--sidechat-prose-font-size, 13.5px)" }
+                  : {})
               }}
             >
               {m.role === "assistant" && m.text ? (

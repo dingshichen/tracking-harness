@@ -11,6 +11,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getControlCenterUrl: () => ipcRenderer.invoke("controlCenter:url"),
   getControlCenterPortalUrl: () => ipcRenderer.invoke("controlCenter:portalUrl"),
   openExternalUrl: (url: string) => ipcRenderer.invoke("shell:openExternal", url),
+  sendNotification: (payload: { title: string; body: string; tag?: string }) =>
+    ipcRenderer.invoke("app:sendNotification", payload),
+  setPreventSleep: (active: boolean, reason?: string) =>
+    ipcRenderer.invoke("power:setPreventSleep", active, reason),
   startSsoLoopback: () => ipcRenderer.invoke("auth:startSsoLoopback"),
   awaitSsoLoopback: (expectedState: string, timeoutMs?: number) =>
     ipcRenderer.invoke("auth:awaitSsoLoopback", expectedState, timeoutMs),

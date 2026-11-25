@@ -933,6 +933,40 @@ async function main() {
       }
     });
 
+    // 3c. Web 端 Settings 外观与偏好分区（主题三态 / 字号 / 发送键 / 通知开关，且隐藏 Desktop 防休眠）
+    await runScenario(scenarios, "03e-web-settings-appearance", async () => {
+      await page.locator('button[title="Settings"]').click();
+      const dialog = page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+      await dialog.waitFor({ state: "visible", timeout: 5_000 });
+      const appearance = dialog.locator('[data-testid="settings-appearance-section"]');
+      await appearance.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await appearance.waitFor({ state: "visible", timeout: 5_000 });
+
+      // Web 云端模式必须隐藏 Desktop 防休眠选项
+      const sleepRowCount = await appearance.locator('[data-testid="desktop-prevent-sleep-row"]').count();
+      if (sleepRowCount !== 0) {
+        throw new Error(`Web 端不应渲染 Desktop 防休眠开关，实际数量=${sleepRowCount}`);
+      }
+      for (const id of [
+        "theme-option-light",
+        "theme-option-dark",
+        "theme-option-system",
+        "font-size-option-sm",
+        "font-size-option-md",
+        "font-size-option-lg",
+        "font-size-option-xl",
+        "send-shortcut-option-enter",
+        "send-shortcut-option-ctrl_enter",
+        "setting-notifications-toggle"
+      ]) {
+        await appearance.getByTestId(id).waitFor({ state: "visible", timeout: 3_000 });
+      }
+      const screenshot = await snap(page, "03e-web-settings-appearance.png");
+      await closeAnyModal(page);
+      await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+      return { screenshot };
+    });
+
     // 4. 流式对话 + Composer 扩展浮层
     await runScenario(scenarios, "04-chat-streaming-composer", async () => {
       await sendPrompt(page, "Hello Tracking Harness, summarize current workspace design.");
@@ -4399,6 +4433,8 @@ async function main() {
     await desktopCtx.addInitScript((daemonUrl) => {
       const storageKey = "desktop-e2e-cc-auth";
       window.__desktopControlCalls = { minimize: 0, maximize: 0, close: 0 };
+      window.__desktopNotifications = [];
+      window.__desktopPreventSleepCalls = [];
       window.electronAPI = {
         platform: "win32",
         minimizeWindow: async () => {
@@ -4414,6 +4450,12 @@ async function main() {
         pickFiles: async () => [],
         getDaemonUrl: async () => daemonUrl,
         openExternalUrl: async () => {},
+        sendNotification: async (payload) => {
+          window.__desktopNotifications.push(payload);
+        },
+        setPreventSleep: async (active, reason) => {
+          window.__desktopPreventSleepCalls.push({ active: Boolean(active), reason: reason || null });
+        },
         loadAuthSession: async () => {
           try {
             const raw = window.localStorage.getItem(storageKey);
@@ -5883,6 +5925,179 @@ async function main() {
         return { screenshot, telemetry, discoveredCount: listed.length };
       } finally {
         await fs.promises.rm(agentsRoot, { recursive: true, force: true }).catch(() => {});
+      }
+    });
+
+    // 15f. Desktop 外观与交互偏好（字号/主题三态/Ctrl+Enter/IME）、异步通知与防休眠闭环（Issue #97）
+    await runScenario(scenarios, "15f-desktop-appearance-notifications-sleep", async () => {
+      try {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await desktopPage.waitForTimeout(200);
+        const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click();
+          await desktopPage.waitForTimeout(150);
+        }
+
+        // 先发起一轮普通对话，确保页面上存在助手正文字体节点用于字号实测
+        await sendPrompt(desktopPage, "Verify typography scaling and ctrl-enter shortcut");
+        await desktopPage.locator("text=Deterministic Mock Agent").first().waitFor({ state: "visible", timeout: 15_000 });
+
+        const beforeFontPx = await desktopPage.evaluate(() => {
+          const el = document.querySelector('[data-testid="editorial-prose-block"]');
+          return el ? parseFloat(getComputedStyle(el).fontSize) : 0;
+        });
+
+        await desktopPage.locator('button[title="Settings"]').click();
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        const appearance = dialog.locator('[data-testid="settings-appearance-section"]');
+        await appearance.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await appearance.waitFor({ state: "visible", timeout: 5_000 });
+
+        // Desktop 端必须渲染防休眠开关
+        await appearance.getByTestId("desktop-prevent-sleep-row").waitFor({ state: "visible", timeout: 5_000 });
+
+        // 切换字号为 Large (18px)，发送键为 Ctrl+Enter，并校验主题随系统三态按钮
+        await appearance.getByTestId("font-size-option-lg").click();
+        await appearance.getByTestId("send-shortcut-option-ctrl_enter").click();
+        await desktopPage.waitForTimeout(150);
+
+        const afterFontPx = await desktopPage.evaluate(() => {
+          const el = document.querySelector('[data-testid="editorial-prose-block"]');
+          return {
+            fontSize: el ? parseFloat(getComputedStyle(el).fontSize) : 0,
+            cssScale: document.documentElement.style.getPropertyValue("--prose-font-scale")
+          };
+        });
+        if (afterFontPx.cssScale !== "1.125" || !(afterFontPx.fontSize > beforeFontPx)) {
+          throw new Error(`正文字号缩放未生效: before=${beforeFontPx}, after=${JSON.stringify(afterFontPx)}`);
+        }
+
+        const lightShot = await snap(desktopPage, "15f-desktop-appearance-light.png");
+
+        // 切深色主题校验 Appearance 区域双主题对比度
+        await appearance.getByTestId("theme-option-dark").click();
+        await desktopPage.waitForTimeout(200);
+        const darkShot = await snap(desktopPage, "15g-desktop-appearance-dark.png");
+        await appearance.getByTestId("theme-option-light").click();
+        await closeAnyModal(desktopPage);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+
+        // 重载页面验证 fontSizePreset=lg 与 sendShortcut=ctrl_enter 持久化生效
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+        await desktopPage.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="context-ring-gauge"]')
+              ?.getAttribute("aria-label")
+              ?.startsWith("Context:"),
+          undefined,
+          { timeout: 15_000 }
+        );
+        const hintAfterReload = (await desktopPage.getByTestId("composer-send-shortcut-hint").textContent()) || "";
+        const persistedScale = await desktopPage.evaluate(() => ({
+          scale: document.documentElement.style.getPropertyValue("--prose-font-scale"),
+          shortcut: document.querySelector('[data-testid="composer-input"]')?.getAttribute("data-send-shortcut")
+        }));
+        if (!hintAfterReload.includes("Ctrl+Enter") || persistedScale.scale !== "1.125" || persistedScale.shortcut !== "ctrl_enter") {
+          throw new Error(`刷新后外观/快捷键偏好未持久化: ${JSON.stringify({ hintAfterReload, persistedScale })}`);
+        }
+
+        // 在 Ctrl+Enter 模式下：普通 Enter 换行不发送；IME 组合态回车不发送；Ctrl+Enter 正常发送
+        const textarea = desktopPage.getByTestId("composer-input");
+        const beforeMsgCount = await desktopPage.locator('[data-message-role="user"]').count();
+        await textarea.click();
+        await textarea.fill("Line one");
+        await textarea.press("Enter");
+        await desktopPage.waitForTimeout(250);
+        const afterPlainEnterCount = await desktopPage.locator('[data-message-role="user"]').count();
+        const valueAfterPlainEnter = await textarea.inputValue();
+        if (afterPlainEnterCount !== beforeMsgCount || !valueAfterPlainEnter.includes("Line one")) {
+          throw new Error(`Ctrl+Enter 模式下普通 Enter 不应发送消息: ${JSON.stringify({ beforeMsgCount, afterPlainEnterCount, valueAfterPlainEnter })}`);
+        }
+
+        // 模拟中文 IME 组合态回车（isComposing / compositionstart），确保不误发
+        await desktopPage.evaluate(() => {
+          const el = document.querySelector('[data-testid="composer-input"]');
+          if (!el) return;
+          el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "zhongwen" }));
+          el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, isComposing: true, bubbles: true, cancelable: true }));
+          el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "中文" }));
+        });
+        await desktopPage.waitForTimeout(150);
+        const afterImeCount = await desktopPage.locator('[data-message-role="user"]').count();
+        if (afterImeCount !== beforeMsgCount) {
+          throw new Error(`IME 组合态回车不应触发发送: before=${beforeMsgCount}, afterIme=${afterImeCount}`);
+        }
+
+        // 模拟窗口失焦并发送带 [clarify] 的消息，验证原生通知与防休眠激活/释放闭环
+        await desktopPage.evaluate(() => {
+          window.__desktopNotifications = [];
+          window.__desktopPreventSleepCalls = [];
+          Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+        });
+        await textarea.fill("[clarify] Verify desktop notification and prevent-sleep lifecycle");
+        await textarea.press("Control+Enter");
+
+        await desktopPage.locator("text=Clarify task scope").waitFor({ state: "visible", timeout: 15_000 });
+        await desktopPage.waitForFunction(
+          () =>
+            Array.isArray(window.__desktopNotifications) &&
+            window.__desktopNotifications.some((n) => String(n?.title || "").includes("Clarification Needed")),
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        // 选择澄清项并继续执行直至回合结束，验证任务完成后再次激活/释放防休眠与完成通知
+        await desktopPage.locator('button[role="radio"]:has-text("Markdown Report")').click();
+        await desktopPage.locator('button:has-text("Continue")').click();
+        await desktopPage.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
+        await desktopPage
+          .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
+          .last()
+          .waitFor({ state: "attached", timeout: 15_000 });
+
+        await desktopPage.waitForFunction(
+          () => {
+            const sleeps = window.__desktopPreventSleepCalls || [];
+            const notifs = window.__desktopNotifications || [];
+            const hadActivated = sleeps.some((c) => c && c.active === true);
+            const lastSleep = sleeps[sleeps.length - 1];
+            const hasCompleted = notifs.some((n) => String(n?.title || "").includes("Task Completed"));
+            return hadActivated && Boolean(lastSleep && lastSleep.active === false) && hasCompleted;
+          },
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        const bridgeLogs = await desktopPage.evaluate(() => ({
+          notifications: window.__desktopNotifications,
+          preventSleepCalls: window.__desktopPreventSleepCalls
+        }));
+
+        const telemetry = await collectDomTelemetry(desktopPage);
+        if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15f 遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+
+        return {
+          screenshot: lightShot,
+          darkScreenshot: darkShot,
+          telemetry,
+          beforeFontPx,
+          afterFontPx,
+          bridgeLogs
+        };
+      } finally {
+        await desktopPage.evaluate(() => {
+          try {
+            delete document.hidden;
+          } catch {}
+          localStorage.removeItem("tracking-harness:ui-prefs");
+        }).catch(() => {});
+        await closeAnyModal(desktopPage).catch(() => {});
       }
     });
 

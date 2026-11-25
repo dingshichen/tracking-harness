@@ -22,3 +22,4 @@ export * from "./components/Modals.js";
 export * from "./utils/unified-diff.js";
 export * from "./utils/file-encoding.js";
 export * from "./utils/sso-pkce.js";
+export * from "./utils/preferences.js";
