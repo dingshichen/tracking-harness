@@ -286,6 +286,24 @@ export class DeterministicMockChatModel extends BaseChatModel {
       };
     }
 
+    if (lower.includes("[code-artifact]") && this.boundToolNames.includes("emit_artifact")) {
+      return {
+        reasoning: "Generating Python code artifact for export and workspace save verification.",
+        content: "",
+        toolCalls: [
+          {
+            name: "emit_artifact",
+            args: {
+              title: "Helper Script",
+              kind: "code",
+              language: "python",
+              content: 'def greet(name: str) -> str:\n    return f"Hello, {name}!"\n'
+            }
+          }
+        ]
+      };
+    }
+
     if (lower.includes("[artifact]") && this.boundToolNames.includes("emit_artifact")) {
       return {
         reasoning: "Generating rich interactive artifact preview.",

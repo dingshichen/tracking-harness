@@ -279,7 +279,13 @@ async function main() {
           "--db",
           tempDb
         ],
-        { cwd: targetRoot, env }
+        {
+          cwd: targetRoot,
+          env: {
+            ...env,
+            TH_E2E_LOCAL_API_KEY: "sk-e2e-local-env-104"
+          }
+        }
       );
 
       // 拉起隔离端口 Control Plane 网关（PGlite 内存/临时目录库 + local-process 沙箱）

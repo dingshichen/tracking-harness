@@ -1920,6 +1920,134 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     expect(msgHits.total).toBe(1);
     expect(msgHits.items[0]?.hitKind).toBe("user_message");
   });
+
+  it("supports apiKeyEnv for local provider model discovery and chat without storing plaintext apiKey (#104)", async () => {
+    const seenAuthHeaders: string[] = [];
+    const server = http.createServer((req, res) => {
+      const auth = String(req.headers.authorization ?? "");
+      seenAuthHeaders.push(auth);
+      let raw = "";
+      req.on("data", (chunk) => {
+        raw += chunk;
+      });
+      req.on("end", () => {
+        if (req.method === "GET" && req.url?.includes("/models")) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ data: [{ id: "env-gpt-test" }] }));
+          return;
+        }
+        const parsed = JSON.parse(raw || "{}") as { stream?: boolean };
+        if (parsed.stream) {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.write(
+            `data: ${JSON.stringify({
+              id: "chatcmpl-env-1",
+              object: "chat.completion.chunk",
+              created: Math.floor(Date.now() / 1000),
+              model: "env-gpt-test",
+              choices: [{ index: 0, delta: { role: "assistant", content: "Env key ok" }, finish_reason: null }]
+            })}\n\n`
+          );
+          res.write(
+            `data: ${JSON.stringify({
+              id: "chatcmpl-env-1",
+              object: "chat.completion.chunk",
+              created: Math.floor(Date.now() / 1000),
+              model: "env-gpt-test",
+              choices: [{ index: 0, delta: {}, finish_reason: "stop" }]
+            })}\n\n`
+          );
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "chatcmpl-env-1",
+            object: "chat.completion",
+            created: Math.floor(Date.now() / 1000),
+            model: "env-gpt-test",
+            choices: [
+              { index: 0, message: { role: "assistant", content: "Env key ok" }, finish_reason: "stop" }
+            ],
+            usage: { prompt_tokens: 3, completion_tokens: 3, total_tokens: 6 }
+          })
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}/v1`;
+
+    try {
+      const driver = createInMemoryDriver();
+      const engine = new HarnessEngine({
+        driver,
+        modelFactoryOptions: {
+          envLookup: (key) => (key === "TH_TEST_ENV_KEY" ? "sk-env-secret-104" : undefined)
+        }
+      });
+
+      await engine.updateSettings({
+        providers: [
+          {
+            id: "prov-env-local",
+            name: "Local Env Provider",
+            type: "openai",
+            baseUrl,
+            apiKeyEnv: "TH_TEST_ENV_KEY",
+            enabled: true,
+            scope: "local",
+            managed: false
+          }
+        ],
+        models: [
+          {
+            id: "prov-env-local::env-gpt-test",
+            providerId: "prov-env-local",
+            provider: "openai",
+            model: "env-gpt-test",
+            label: "Env GPT Test",
+            enabled: true,
+            reasoningEffort: "low",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 4_096,
+            temperature: 0.2,
+            fallbackModels: [],
+            scope: "local",
+            managed: false
+          }
+        ],
+        activeModelId: "prov-env-local::env-gpt-test"
+      });
+
+      const persisted = await driver.persistence.settings.get();
+      expect(persisted?.providers[0]?.apiKey).toBeUndefined();
+      expect(persisted?.providers[0]?.apiKeyEnv).toBe("TH_TEST_ENV_KEY");
+      expect(JSON.stringify(persisted)).not.toContain("sk-env-secret-104");
+
+      const discovered = await engine.fetchProviderModels({ providerId: "prov-env-local" });
+      expect(discovered.models.map((m) => m.model)).toEqual(["env-gpt-test"]);
+      expect(seenAuthHeaders[0]).toBe("Bearer sk-env-secret-104");
+
+      const session = await engine.createSession({ title: "Env Key Session" });
+      await engine.sendMessage({ sessionId: session.id, content: "Hello via env key" });
+      await waitForStatus(engine, session.id, "idle");
+
+      const detail = await engine.getSessionDetail(session.id);
+      const completed = detail.events.find((e) => e.event.type === "message.completed");
+      expect(completed?.event.type === "message.completed" && completed.event.content).toContain("Env key ok");
+      expect(seenAuthHeaders.some((h) => h === "Bearer sk-env-secret-104")).toBe(true);
+
+      await expect(
+        engine.fetchProviderModels({ type: "openai", baseUrl, apiKeyEnv: "TH_UNSET_ENV_VAR" })
+      ).rejects.toThrow(/TH_UNSET_ENV_VAR/);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 15_000);
 });
 
 async function startLocalStreamableMcpStub(requiredAuthHeader?: string) {

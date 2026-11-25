@@ -1158,4 +1158,100 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     const afterPluginDisable = (await rpc("mcp.list", {})).result as Array<{ id: string; enabled: boolean }>;
     expect(afterPluginDisable[0]?.enabled).toBe(false);
   }, 15_000);
+
+  it("handles workspace.writeFile RPC with traversal guard and local apiKeyEnv without plaintext persistence (#104)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-issue104-"));
+    const dbPath = path.join(tmpDir, "harness.db");
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath,
+      enableBrowser: false
+    });
+
+    const seenAuth: string[] = [];
+    const stubServer = await new Promise<{ port: number; close: () => Promise<void> }>((resolve) => {
+      const srv = http.createServer((req, res) => {
+        seenAuth.push(String(req.headers.authorization ?? ""));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "stub-env-model" }] }));
+      });
+      srv.listen(0, "127.0.0.1", () => {
+        const addr = srv.address();
+        const port = typeof addr === "object" && addr ? addr.port : 0;
+        resolve({
+          port,
+          close: () => new Promise<void>((resClose) => srv.close(() => resClose()))
+        });
+      });
+    });
+
+    const server = await createHarnessServer({
+      driver,
+      envLookup: (key) => (key === "TH_SRV_LOCAL_KEY" ? "sk-srv-secret-104" : undefined)
+    });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await stubServer.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const rpc = async (method: string, params: unknown) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    // 1. workspace.writeFile 写入并读取，且拦截路径穿越
+    const writeRes = await rpc("workspace.writeFile", {
+      path: "artifacts/demo.py",
+      content: "print('saved from artifact')\n"
+    });
+    expect(writeRes.error).toBeUndefined();
+    expect(writeRes.result).toEqual({ path: "/artifacts/demo.py" });
+
+    const readRes = await rpc("workspace.readFile", { path: "artifacts/demo.py" });
+    expect(readRes.error).toBeUndefined();
+    expect((readRes.result as { content: string }).content).toContain("print('saved from artifact')");
+
+    const traversalRes = await rpc("workspace.writeFile", {
+      path: "../outside-escape.txt",
+      content: "blocked"
+    });
+    expect(traversalRes.error?.code).toBe(-32000);
+    expect(traversalRes.error?.message).toContain("Path traversal denied");
+
+    // 2. apiKeyEnv 落盘至 SQLite 不含明文密钥且可正常发现模型
+    const updatedRes = await rpc("settings.update", {
+      providers: [
+        {
+          id: "prov-srv-env",
+          name: "Local Env Stub",
+          type: "openai",
+          baseUrl: `http://127.0.0.1:${stubServer.port}/v1`,
+          apiKeyEnv: "TH_SRV_LOCAL_KEY",
+          enabled: true,
+          scope: "local",
+          managed: false
+        }
+      ]
+    });
+    expect(updatedRes.error).toBeUndefined();
+
+    const persistedSettings = await driver.persistence.settings.get();
+    expect(persistedSettings?.providers[0]?.apiKey).toBeUndefined();
+    expect(persistedSettings?.providers[0]?.apiKeyEnv).toBe("TH_SRV_LOCAL_KEY");
+    expect(JSON.stringify(persistedSettings)).not.toContain("sk-srv-secret-104");
+
+    const fetchRes = await rpc("provider.fetchModels", { providerId: "prov-srv-env" });
+    expect(fetchRes.error).toBeUndefined();
+    expect((fetchRes.result as { models: Array<{ model: string }> }).models.map((m) => m.model)).toEqual([
+      "stub-env-model"
+    ]);
+    expect(seenAuth[0]).toBe("Bearer sk-srv-secret-104");
+  }, 15_000);
 });

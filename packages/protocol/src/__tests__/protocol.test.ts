@@ -21,6 +21,7 @@ import {
   MyQuotaStatusItemSchema,
   normalizeHarnessSettings,
   OrgMcpCatalogUpsertInputSchema,
+  ProviderConfigSchema,
   ReasoningEffortSchema,
   redactMcpServerConfig,
   resolveEffectiveModelConfig,
@@ -683,6 +684,31 @@ describe("protocol state machine & schemas", () => {
     expect(agg.items[0]?.hitKind).toBe("artifact");
     expect(agg.items[0]?.matchCount).toBe(2);
     expect(agg.items[0]?.hits).toHaveLength(2);
+  });
+
+  it("validates workspace.writeFile RPC params and ProviderConfig apiKeyEnv without plaintext apiKey", () => {
+    const parsedWrite = RpcMethodSchemas["workspace.writeFile"].params.parse({
+      path: "scripts/hello.py",
+      content: "print('hello')"
+    });
+    expect(parsedWrite).toEqual({
+      path: "scripts/hello.py",
+      content: "print('hello')"
+    });
+    expect(() =>
+      RpcMethodSchemas["workspace.writeFile"].params.parse({ path: "   ", content: "x" })
+    ).toThrow();
+
+    const envProvider = ProviderConfigSchema.parse({
+      id: "prov-env-1",
+      name: "Local Env OpenAI",
+      type: "openai",
+      apiKeyEnv: "OPENAI_API_KEY",
+      scope: "local",
+      managed: false
+    });
+    expect(envProvider.apiKey).toBeUndefined();
+    expect(envProvider.apiKeyEnv).toBe("OPENAI_API_KEY");
   });
 });
 

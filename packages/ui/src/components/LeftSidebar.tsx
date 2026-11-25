@@ -168,7 +168,9 @@ export const LeftSidebar: React.FC = () => {
     executionMode,
     platformBridge,
     openControlCenterPortal,
-    logoutFromControlCenter
+    logoutFromControlCenter,
+    presets,
+    showToast
   } = useHarnessStore();
 
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
@@ -178,6 +180,7 @@ export const LeftSidebar: React.FC = () => {
     __archived__: true
   });
   const [gatewayOpen, setGatewayOpen] = useState(false);
+  const [newPresetMenuOpen, setNewPresetMenuOpen] = useState(false);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [deletingSession, setDeletingSession] = useState(false);
@@ -185,15 +188,24 @@ export const LeftSidebar: React.FC = () => {
   const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
   const [groupNameInput, setGroupNameInput] = useState("");
   const gatewayRef = useRef<HTMLDivElement>(null);
+  const newPresetRef = useRef<HTMLDivElement>(null);
 
-  // Switch Gateway 菜单：外部点击或 Esc 收起
+  // Switch Gateway 与新建预设菜单：外部点击或 Esc 收起
   useEffect(() => {
-    if (!gatewayOpen) return;
+    if (!gatewayOpen && !newPresetMenuOpen) return;
     const onMouseDown = (e: MouseEvent) => {
-      if (!gatewayRef.current?.contains(e.target as Node)) setGatewayOpen(false);
+      if (gatewayOpen && !gatewayRef.current?.contains(e.target as Node)) {
+        setGatewayOpen(false);
+      }
+      if (newPresetMenuOpen && !newPresetRef.current?.contains(e.target as Node)) {
+        setNewPresetMenuOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setGatewayOpen(false);
+      if (e.key === "Escape") {
+        setGatewayOpen(false);
+        setNewPresetMenuOpen(false);
+      }
     };
     document.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown);
@@ -201,7 +213,7 @@ export const LeftSidebar: React.FC = () => {
       document.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [gatewayOpen]);
+  }, [gatewayOpen, newPresetMenuOpen]);
 
   const validGroupIds = useMemo(
     () => new Set(sessionGroups.map((g) => g.id)),
@@ -446,6 +458,12 @@ export const LeftSidebar: React.FC = () => {
     );
   };
 
+  const startSessionWithPreset = (presetId: string, groupId?: string) => {
+    void createNewSession({ presetId, groupId }).catch((err) => {
+      showToast(`按预设新建对话失败：${err instanceof Error ? err.message : String(err)}`);
+    });
+  };
+
   const handleSidebarBackgroundContextMenu = (e: React.MouseEvent) => {
     openContextMenu(e, [
       {
@@ -455,6 +473,19 @@ export const LeftSidebar: React.FC = () => {
           void createNewSession();
         }
       },
+      ...(presets.length > 0
+        ? [
+            {
+              id: "sb-new-chat-preset",
+              label: "使用环境预设新建对话",
+              children: presets.map((preset) => ({
+                id: `sb-new-preset-${preset.id}`,
+                label: preset.name,
+                onSelect: () => startSessionWithPreset(preset.id)
+              }))
+            }
+          ]
+        : []),
       {
         id: "sb-new-group",
         label: "新建分组",
@@ -583,15 +614,75 @@ export const LeftSidebar: React.FC = () => {
 
       {/* 2. Primary Actions */}
       <nav className="mt-2 space-y-0.5 px-2.5">
-        <button
-          type="button"
-          onClick={() => void createNewSession()}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition hover:bg-[var(--bg-hover)]"
-          style={{ color: "var(--text-primary)" }}
-        >
-          <Plus className="h-4 w-4" style={{ color: "var(--accent)" }} />
-          <span>New</span>
-        </button>
+        <div ref={newPresetRef} className="relative flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setNewPresetMenuOpen(false);
+              void createNewSession();
+            }}
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition hover:bg-[var(--bg-hover)]"
+            style={{ color: "var(--text-primary)" }}
+          >
+            <Plus className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+            <span className="truncate">New</span>
+          </button>
+          {presets.length > 0 && (
+            <button
+              type="button"
+              aria-label="New session from preset"
+              aria-expanded={newPresetMenuOpen}
+              aria-haspopup="menu"
+              title="New session from environment preset"
+              onClick={() => setNewPresetMenuOpen((v) => !v)}
+              className="shrink-0 rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {newPresetMenuOpen && presets.length > 0 && (
+            <div
+              role="menu"
+              aria-label="New session presets"
+              className="absolute top-full left-0 right-0 z-30 mt-1 rounded-xl p-1.5"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px solid var(--border-strong)",
+                boxShadow: "var(--shadow-popover)"
+              }}
+            >
+              <div
+                className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider"
+                style={{ color: "var(--text-muted)" }}
+              >
+                Start with preset
+              </div>
+              <div className="slim-scroll max-h-52 space-y-0.5 overflow-y-auto">
+                {presets.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    role="menuitem"
+                    aria-label={`New session with preset ${preset.name}`}
+                    onClick={() => {
+                      setNewPresetMenuOpen(false);
+                      startSessionWithPreset(preset.id);
+                    }}
+                    className="flex w-full flex-col rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[var(--bg-hover)]"
+                  >
+                    <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
+                      {preset.name}
+                    </span>
+                    <span className="font-code truncate text-[10px]" style={{ color: "var(--text-muted)" }}>
+                      {preset.permissionMode} · {preset.connectorIds.length} MCP
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
         <button
           type="button"
           title="Search conversations (Ctrl+K)"
@@ -682,6 +773,19 @@ export const LeftSidebar: React.FC = () => {
                         void createNewSession({ groupId: grp.id });
                       }
                     },
+                    ...(presets.length > 0
+                      ? [
+                          {
+                            id: "grp-new-chat-preset",
+                            label: "使用环境预设在此分组新建",
+                            children: presets.map((preset) => ({
+                              id: `grp-new-preset-${preset.id}`,
+                              label: preset.name,
+                              onSelect: () => startSessionWithPreset(preset.id, grp.id)
+                            }))
+                          }
+                        ]
+                      : []),
                     {
                       id: "grp-rename",
                       label: "重命名分组",

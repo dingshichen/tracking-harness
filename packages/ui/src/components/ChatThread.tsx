@@ -1371,10 +1371,26 @@ const EmptySessionWelcome: React.FC = () => {
   const executionMode = useHarnessStore((s) => s.executionMode);
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
   const setModalOpen = useHarnessStore((s) => s.setModalOpen);
+  const presets = useHarnessStore((s) => s.presets);
+  const activePresetId = useHarnessStore((s) => s.activePresetId);
+  const applyPreset = useHarnessStore((s) => s.applyPreset);
+  const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
 
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
   const showModelSetup = (settings !== null || connected) && enabledModels.length === 0;
   const isCloudManagedOnly = authStatus === "authenticated" && executionMode === "cloud";
+
+  const handleUsePreset = async (presetId: string) => {
+    if (busyPresetId !== null) return;
+    setBusyPresetId(presetId);
+    try {
+      await applyPreset(presetId);
+    } catch {
+      // 错误提示已由 applyPreset 统一弹出 Toast
+    } finally {
+      setBusyPresetId(null);
+    }
+  };
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-[640px] flex-col items-center justify-center py-4 text-center">
@@ -1438,6 +1454,46 @@ const EmptySessionWelcome: React.FC = () => {
           >
             Set up model
           </button>
+        </div>
+      )}
+
+      {presets.length > 0 && (
+        <div
+          role="region"
+          aria-label="Environment presets for new session"
+          className="mt-4 flex w-full flex-wrap items-center justify-center gap-1.5"
+        >
+          <span className="text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
+            Preset:
+          </span>
+          {presets.map((preset) => {
+            const isActive = activePresetId === preset.id;
+            const isBusy = busyPresetId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                aria-label={`Use preset ${preset.name}`}
+                aria-pressed={isActive}
+                disabled={busyPresetId !== null}
+                onClick={() => void handleUsePreset(preset.id)}
+                className="inline-flex max-w-[200px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-[var(--bg-hover)] disabled:opacity-60"
+                style={{
+                  backgroundColor: isActive ? "var(--accent-soft)" : "var(--bg-sidebar)",
+                  border: isActive
+                    ? "1px solid var(--accent)"
+                    : "1px solid var(--border-subtle)",
+                  color: isActive ? "var(--accent)" : "var(--text-secondary)"
+                }}
+                title={`${preset.name} · ${preset.permissionMode} · ${preset.connectorIds.length} MCP`}
+              >
+                <span className="truncate font-medium">{preset.name}</span>
+                <span className="font-code shrink-0 text-[10px] opacity-75">
+                  {isBusy ? "..." : preset.permissionMode}
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
 

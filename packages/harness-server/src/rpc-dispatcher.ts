@@ -162,6 +162,14 @@ async function executeRpcMethod(
       const content = await driver.fs.read(p.path, p.offset, p.limit);
       return { path: p.path, content };
     }
+    case "workspace.writeFile": {
+      const p = params as { path: string; content: string };
+      const result = await driver.fs.write(p.path, p.content);
+      if (result.error || !result.path) {
+        throw new Error(result.error ?? `Failed to write workspace file: ${p.path}`);
+      }
+      return { path: result.path };
+    }
     case "workspace.env": {
       const p = (params as { sessionId?: string } | undefined) ?? {};
       if (p.sessionId) {
