@@ -71,6 +71,7 @@ vi.mock("@xterm/xterm", () => ({
     open = vi.fn();
     loadAddon = vi.fn((addon: { activate: (terminal: unknown) => void }) => addon.activate(this));
     dispose = vi.fn();
+    focus = vi.fn();
     write = vi.fn();
     writeln = vi.fn();
     onResizeCallback?: (size: { cols: number; rows: number }) => void;
@@ -146,6 +147,7 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
   const realRequestAnimationFrame = globalThis.requestAnimationFrame;
   const realCancelAnimationFrame = globalThis.cancelAnimationFrame;
   let sockets: Array<{
+    url: string;
     readyState: number;
     send: ReturnType<typeof vi.fn>;
     close: ReturnType<typeof vi.fn>;
@@ -167,7 +169,10 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
       activeSessionId: null,
       client: realClient,
       theme: "light",
-      togglePanel: realTogglePanel
+      togglePanel: realTogglePanel,
+      terminalTabsBySession: {},
+      activeTerminalIdBySession: {},
+      openPanels: []
     });
     document.body.style.cursor = "";
     document.body.style.userSelect = "";
@@ -179,6 +184,7 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
     resizeCallback = null;
     class MockWebSocket {
       static OPEN = 1;
+      url: string;
       readyState = 0;
       send = vi.fn();
       close = vi.fn();
@@ -187,7 +193,8 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
       onerror: (() => void) | null = null;
       onmessage: ((event: { data: string }) => void) | null = null;
 
-      constructor() {
+      constructor(url: string) {
+        this.url = url;
         sockets.push(this);
       }
     }
@@ -269,6 +276,7 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
     sockets = [];
     class MockWebSocket {
       static OPEN = 1;
+      url: string;
       readyState = 0;
       send = vi.fn();
       close = vi.fn();
@@ -276,7 +284,8 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
       onclose: (() => void) | null = null;
       onerror: (() => void) | null = null;
       onmessage: ((event: { data: string }) => void) | null = null;
-      constructor() {
+      constructor(url: string) {
+        this.url = url;
         sockets.push(this);
       }
     }
@@ -369,6 +378,127 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
     fireEvent.click(clearMenuItem);
     expect(termMock.clear).toHaveBeenCalledTimes(2);
     expect(termMock.write).toHaveBeenCalledTimes(2);
+  });
+
+  it("支持同一会话内多终端标签新建、切换保留输出缓冲、独立状态指示、重命名与关闭销毁 (#100)", async () => {
+    sockets = [];
+    class MockWebSocket {
+      static OPEN = 1;
+      url: string;
+      readyState = 0;
+      send = vi.fn();
+      close = vi.fn();
+      onopen: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      constructor(url: string) {
+        this.url = url;
+        sockets.push(this);
+      }
+    }
+    class MockResizeObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    globalThis.requestAnimationFrame = (callback: FrameRequestCallback) => {
+      callback(0);
+      return 1;
+    };
+    globalThis.cancelAnimationFrame = vi.fn();
+
+    const rpcCalls: Array<{ method: string; params: unknown }> = [];
+    const clientMock = {
+      getTerminalWsUrl: (sessionId: string, terminalId?: string) =>
+        terminalId
+          ? `ws://127.0.0.1:14310/ws/terminal/${sessionId}/${terminalId}`
+          : `ws://127.0.0.1:14310/ws/terminal/${sessionId}`,
+      call: vi.fn(async (method: string, params: unknown) => {
+        rpcCalls.push({ method, params });
+        if (method === "terminal.list") return [];
+        if (method === "terminal.close") return { closed: true };
+        return { ...(params as Record<string, unknown>), alive: true };
+      })
+    };
+
+    useHarnessStore.setState({
+      activeSessionId: "sess-multi-term",
+      openPanels: ["terminal"],
+      client: clientMock as never
+    });
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(220);
+
+    render(
+      <ContextMenuProvider>
+        <TerminalPane />
+      </ContextMenuProvider>
+    );
+
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    expect(sockets[0]!.url).toMatch(/\/ws\/terminal\/sess-multi-term\/term_/);
+    act(() => {
+      sockets[0]!.readyState = MockWebSocket.OPEN;
+      sockets[0]!.onopen?.();
+    });
+    expect(screen.getByRole("tab", { name: /Terminal 1/ })).toBeTruthy();
+
+    // 新建第二个终端标签
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    await waitFor(() => expect(sockets).toHaveLength(2));
+    expect(sockets[1]!.url).not.toBe(sockets[0]!.url);
+    expect(screen.getByRole("tab", { name: /Terminal 2/ }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("status", { name: "Terminal connection: Connecting" })).toBeTruthy();
+
+    act(() => {
+      sockets[1]!.readyState = MockWebSocket.OPEN;
+      sockets[1]!.onopen?.();
+    });
+    expect(screen.getByRole("status", { name: "Terminal connection: Connected" })).toBeTruthy();
+
+    // 各标签独立写入输出且互不丢失，让 Terminal 1 断开后状态独立呈现
+    act(() => {
+      sockets[0]!.onmessage?.({ data: "alpha-buffer-line\r\n" });
+      sockets[1]!.onmessage?.({ data: "beta-buffer-line\r\n" });
+      sockets[0]!.readyState = 3;
+      sockets[0]!.onclose?.();
+    });
+    expect(terminalMocks.terminals[0]!.write).toHaveBeenCalledWith("alpha-buffer-line\r\n");
+    expect(terminalMocks.terminals[1]!.write).toHaveBeenCalledWith("beta-buffer-line\r\n");
+    // 当前激活为 Terminal 2，仍为 Connected，而 Terminal 1 独立显示 Disconnected
+    expect(screen.getByRole("status", { name: "Terminal connection: Connected" })).toBeTruthy();
+    expect(screen.getByLabelText("Terminal 1: Disconnected")).toBeTruthy();
+
+    // 切换回 Terminal 1：不销毁 Terminal 2 的 WebSocket 与缓冲，且状态切换为 Disconnected
+    fireEvent.click(screen.getByRole("tab", { name: /Terminal 1/ }));
+    expect(screen.getByRole("status", { name: "Terminal connection: Disconnected" })).toBeTruthy();
+    expect(sockets[1]!.close).not.toHaveBeenCalled();
+
+    // 双击 Terminal 2 重命名（含 IME isComposing 保护）
+    fireEvent.doubleClick(screen.getByRole("tab", { name: /Terminal 2/ }));
+    const renameInput = screen.getByRole("textbox", { name: "Rename Terminal 2" });
+    fireEvent.change(renameInput, { target: { value: "Dev Server" } });
+    fireEvent.keyDown(renameInput, { key: "Enter", keyCode: 229, isComposing: true });
+    expect(screen.queryByRole("textbox", { name: "Rename Terminal 2" })).toBeTruthy();
+    fireEvent.keyDown(renameInput, { key: "Enter", isComposing: false });
+    await waitFor(() => expect(screen.getByRole("tab", { name: /Dev Server/ })).toBeTruthy());
+    expect(
+      rpcCalls.some(
+        (c) =>
+          c.method === "terminal.rename" &&
+          (c.params as { title?: string }).title === "Dev Server"
+      )
+    ).toBe(true);
+
+    // 关闭重命名后的终端标签 -> 触发 terminal.close 销毁后端 PTY
+    fireEvent.click(screen.getByRole("button", { name: "Close Dev Server" }));
+    await waitFor(() =>
+      expect(rpcCalls.some((c) => c.method === "terminal.close")).toBe(true)
+    );
+    expect(screen.queryByRole("tab", { name: /Dev Server/ })).toBeNull();
+    expect(screen.getByRole("tab", { name: /Terminal 1/ })).toBeTruthy();
   });
 });
 

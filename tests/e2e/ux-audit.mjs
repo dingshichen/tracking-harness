@@ -2732,6 +2732,113 @@ async function main() {
       await page.waitForTimeout(200);
       const terminalLightScreenshot = await snap(page, "08c-terminal-light-resized.png");
 
+      // 8c. Issue #100：Code 模式多终端标签并发创建、隔离输出缓冲、重命名与关闭销毁 PTY
+      const readActiveTerminalText = () =>
+        terminal.evaluate((pane) =>
+          Array.from(pane.querySelectorAll('[data-terminal-active="true"] .xterm-accessibility-tree [role="listitem"]'))
+            .map((el) => el.textContent ?? "")
+            .filter((line) => line !== "\u00a0")
+            .join("\n")
+        );
+
+      await terminal.locator('[data-terminal-active="true"]').click();
+      await page.keyboard.type(`node -p "'TH_TERM_'+'ONE_100'"`);
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(
+        () => {
+          const items = Array.from(
+            document.querySelectorAll(
+              'section[aria-label="Terminal"] [data-terminal-active="true"] .xterm-accessibility-tree [role="listitem"]'
+            )
+          );
+          return items.some((el) => (el.textContent ?? "").includes("TH_TERM_ONE_100"));
+        },
+        undefined,
+        { timeout: 8_000 }
+      );
+
+      await terminal.locator('button[aria-label="New terminal"]').click();
+      await page.waitForFunction(
+        () =>
+          document.querySelectorAll('section[aria-label="Terminal"] [role="tab"]').length === 2,
+        undefined,
+        { timeout: 5_000 }
+      );
+      await terminal.locator('span[role="status"][aria-label="Terminal connection: Connected"]').waitFor({
+        state: "visible",
+        timeout: 8_000
+      });
+      await page.waitForFunction(
+        () => {
+          const activePane = document.querySelector(
+            'section[aria-label="Terminal"] [data-terminal-active="true"]'
+          );
+          if (!activePane) return false;
+          const items = Array.from(
+            activePane.querySelectorAll('.xterm-accessibility-tree [role="listitem"]')
+          );
+          const text = items
+            .map((el) => el.textContent ?? "")
+            .filter((line) => line !== "\u00a0")
+            .join("");
+          return /PS\s+[A-Za-z]:\\.*>|[$#>]\s*$/.test(text);
+        },
+        undefined,
+        { timeout: 8_000 }
+      );
+
+      await terminal.locator('[data-terminal-active="true"]').click();
+      await page.keyboard.type(`node -p "'TH_TERM_'+'TWO_100'"`);
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(
+        () => {
+          const items = Array.from(
+            document.querySelectorAll(
+              'section[aria-label="Terminal"] [data-terminal-active="true"] .xterm-accessibility-tree [role="listitem"]'
+            )
+          );
+          return items.some((el) => (el.textContent ?? "").includes("TH_TERM_TWO_100"));
+        },
+        undefined,
+        { timeout: 8_000 }
+      );
+      const tab2Text = await readActiveTerminalText();
+      if (tab2Text.includes("TH_TERM_ONE_100")) {
+        throw new Error(`新建第二个终端标签时错误串入了第一个终端的输出: ${tab2Text}`);
+      }
+
+      const secondTab = terminal.locator('[role="tab"]', { hasText: "Terminal 2" });
+      await secondTab.dblclick();
+      const renameInput = terminal.locator('input[aria-label="Rename Terminal 2"]');
+      await renameInput.waitFor({ state: "visible", timeout: 3_000 });
+      await renameInput.fill("Dev Server");
+      await renameInput.press("Enter");
+      await terminal.locator('[role="tab"]', { hasText: "Dev Server" }).waitFor({
+        state: "visible",
+        timeout: 3_000
+      });
+
+      const multiTerminalLightScreenshot = await snap(page, "08g-terminal-multitabs-light.png");
+
+      await terminal.locator('[role="tab"]', { hasText: "Terminal 1" }).click();
+      await page.waitForTimeout(200);
+      const tab1RestoredText = await readActiveTerminalText();
+      if (!tab1RestoredText.includes("TH_TERM_ONE_100") || tab1RestoredText.includes("TH_TERM_TWO_100")) {
+        throw new Error(`切回 Terminal 1 后未能独立保留其输出缓冲: ${tab1RestoredText}`);
+      }
+
+      await terminal.locator('button[aria-label="Close Dev Server"]').click();
+      await page.waitForFunction(
+        () =>
+          document.querySelectorAll('section[aria-label="Terminal"] [role="tab"]').length === 1,
+        undefined,
+        { timeout: 5_000 }
+      );
+      await terminal.locator('span[role="status"][aria-label="Terminal connection: Connected"]').waitFor({
+        state: "visible",
+        timeout: 3_000
+      });
+
       await sendPrompt(page, "/side Verify composer reset on slash side");
       const sideDrawer = page.locator('aside[aria-label="Side Chat Drawer"]');
       await sideDrawer.getByText("Verify composer reset on slash side", { exact: true }).waitFor({
@@ -2868,7 +2975,8 @@ async function main() {
         terminalDark,
         terminalDragged,
         darkScreenshot,
-        terminalLightScreenshot
+        terminalLightScreenshot,
+        multiTerminalLightScreenshot
       };
     });
 

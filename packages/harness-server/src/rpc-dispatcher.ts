@@ -7,10 +7,12 @@ import {
   type RpcMethodName
 } from "@tracking-harness/protocol";
 import type { HarnessEngine } from "@tracking-harness/harness-core";
+import type { PtyManager } from "./pty-manager.js";
 
 export interface RpcDispatcherDeps {
   engine: HarnessEngine;
   driver: IHarnessDriver;
+  ptyManager?: PtyManager;
   onRoutineChanged?: () => Promise<void> | void;
 }
 
@@ -94,6 +96,7 @@ async function executeRpcMethod(
       return engine.updateSession(params as Parameters<HarnessEngine["updateSession"]>[0]);
     case "session.delete": {
       const p = params as { sessionId: string };
+      deps.ptyManager?.closeSession(p.sessionId);
       return engine.deleteSession(p.sessionId);
     }
     case "sessionGroup.list":
@@ -277,6 +280,37 @@ async function executeRpcMethod(
       const p = params as { id: string };
       const deleted = await driver.persistence.settings.deletePreset(p.id);
       return { deleted };
+    }
+
+    case "terminal.list": {
+      const p = params as { sessionId: string };
+      return deps.ptyManager?.list(p.sessionId) ?? [];
+    }
+    case "terminal.create": {
+      if (!deps.ptyManager) {
+        throw new Error("Terminal PTY manager is unavailable");
+      }
+      const p = params as {
+        sessionId: string;
+        terminalId?: string;
+        title?: string;
+        cwd?: string;
+        cols?: number;
+        rows?: number;
+      };
+      return deps.ptyManager.createOrReuse(p);
+    }
+    case "terminal.rename": {
+      if (!deps.ptyManager) {
+        throw new Error("Terminal PTY manager is unavailable");
+      }
+      const p = params as { sessionId: string; terminalId: string; title: string };
+      return deps.ptyManager.rename(p.sessionId, p.terminalId, p.title);
+    }
+    case "terminal.close": {
+      const p = params as { sessionId: string; terminalId: string };
+      const closed = deps.ptyManager ? deps.ptyManager.close(p.sessionId, p.terminalId) : false;
+      return { closed };
     }
   }
 }

@@ -1582,6 +1582,153 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(downgradeHttpRes.status).toBe(400);
   }, 15_000);
 
+  it("enforces sessionId/terminalId WS ticket binding and proxies concurrent multi-terminal PTYs (#100)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-term-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+    const wsBase = baseUrl.replace("http://", "ws://");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Term Lab",
+          email: "term-owner@lab.test",
+          displayName: "Term Owner",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const wsRecord = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({ name: "Term Workspace" })
+      })
+    ).json()) as { id: string };
+
+    const callRpc = async (method: string, params: unknown = {}) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`,
+          "X-Workspace-Id": wsRecord.id
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params })
+      });
+      return (await res.json()) as { result?: unknown; error?: { message: string } };
+    };
+
+    const sess = (await callRpc("session.create", { title: "Multi Term Proxy" })).result as { id: string };
+    const issueTicket = async (sessionId?: string, terminalId?: string) => {
+      const res = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          purpose: "terminal",
+          workspaceId: wsRecord.id,
+          sessionId,
+          terminalId
+        })
+      });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { ticket: string }).ticket;
+    };
+
+    // 1. 绑定了 terminalId 的 ticket 不可跨 terminalId 或跨 session 使用
+    const boundTicket = await issueTicket(sess.id, "term_alpha");
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const wsBadTerm = new WebSocket(
+          `${wsBase}/ws/terminal/${sess.id}/term_beta?ticket=${encodeURIComponent(boundTicket)}`
+        );
+        wsBadTerm.once("open", () => {
+          wsBadTerm.close();
+          resolve();
+        });
+        wsBadTerm.once("error", reject);
+      })
+    ).rejects.toThrow();
+
+    // 2. 同会话并发代理开启两个独立 PTY，并支持 RPC 列出/重命名/关闭
+    const tAlpha = await issueTicket(sess.id, "term_alpha");
+    const tBeta = await issueTicket(sess.id, "term_beta");
+    const wsAlpha = new WebSocket(
+      `${wsBase}/ws/terminal/${sess.id}/term_alpha?ticket=${encodeURIComponent(tAlpha)}`
+    );
+    const wsBeta = new WebSocket(
+      `${wsBase}/ws/terminal/${sess.id}/term_beta?ticket=${encodeURIComponent(tBeta)}`
+    );
+    let outAlpha = "";
+    let outBeta = "";
+    wsAlpha.on("message", (d) => {
+      outAlpha += d.toString();
+    });
+    wsBeta.on("message", (d) => {
+      outBeta += d.toString();
+    });
+
+    await Promise.all([
+      new Promise<void>((resolve, reject) => {
+        wsAlpha.once("open", () => resolve());
+        wsAlpha.once("error", reject);
+      }),
+      new Promise<void>((resolve, reject) => {
+        wsBeta.once("open", () => resolve());
+        wsBeta.once("error", reject);
+      })
+    ]);
+
+    wsAlpha.send(JSON.stringify({ type: "input", data: "echo CP_ALPHA_100\n" }));
+    wsBeta.send(JSON.stringify({ type: "input", data: "echo CP_BETA_100\n" }));
+
+    const deadline = Date.now() + 8_000;
+    while (
+      Date.now() < deadline &&
+      (!outAlpha.includes("CP_ALPHA_100") || !outBeta.includes("CP_BETA_100"))
+    ) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    expect(outAlpha).toContain("CP_ALPHA_100");
+    expect(outAlpha).not.toContain("CP_BETA_100");
+    expect(outBeta).toContain("CP_BETA_100");
+    expect(outBeta).not.toContain("CP_ALPHA_100");
+
+    const listed = (await callRpc("terminal.list", { sessionId: sess.id })).result as Array<{
+      terminalId: string;
+    }>;
+    expect(listed.map((t) => t.terminalId)).toEqual(["term_alpha", "term_beta"]);
+
+    const closeAlpha = (
+      await callRpc("terminal.close", { sessionId: sess.id, terminalId: "term_alpha" })
+    ).result as { closed: boolean };
+    expect(closeAlpha.closed).toBe(true);
+
+    const listedAfter = (await callRpc("terminal.list", { sessionId: sess.id })).result as Array<{
+      terminalId: string;
+    }>;
+    expect(listedAfter.map((t) => t.terminalId)).toEqual(["term_beta"]);
+
+    await callRpc("terminal.close", { sessionId: sess.id, terminalId: "term_beta" });
+    wsAlpha.close();
+    wsBeta.close();
+  }, 20_000);
+
   it("#99 云端工作区网关代理 session.search 支持全文检索并严格隔离跨工作区与跨用户数据", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-search-"));
     const sandboxManager = new LocalProcessSandboxLifecycleManager(path.join(tmpDir, "sandboxes"));

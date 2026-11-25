@@ -234,11 +234,12 @@ export class ControlCenterClient {
   async createWsTicket(
     purpose: WsTicketPurpose,
     workspaceId: string,
-    sessionId?: string
+    sessionId?: string,
+    terminalId?: string
   ): Promise<WsTicketResponse> {
     return this.request<WsTicketResponse>("/api/auth/ws-ticket", {
       method: "POST",
-      body: JSON.stringify({ purpose, workspaceId, sessionId })
+      body: JSON.stringify({ purpose, workspaceId, sessionId, terminalId })
     });
   }
 

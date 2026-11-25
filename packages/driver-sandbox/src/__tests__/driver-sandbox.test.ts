@@ -171,6 +171,75 @@ describe("driver-sandbox", () => {
     }
   });
 
+  it("supports concurrent isolated PTY sessions and terminates processes on kill (#100)", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "th-sbx-pty-"));
+    tmpDirs.push(dir);
+    const shell = new SandboxShellDriver(dir);
+
+    const ptyA = await shell.spawnPty({ cwd: dir, cols: 100, rows: 30 });
+    const ptyB = await shell.spawnPty({ cwd: dir, cols: 100, rows: 30 });
+    expect(ptyA.id).not.toBe(ptyB.id);
+
+    let outA = "";
+    let outB = "";
+    let exitedA = false;
+    let exitedB = false;
+
+    const exitPromiseA = new Promise<void>((resolve) => {
+      ptyA.onExit(() => {
+        exitedA = true;
+        resolve();
+      });
+    });
+    const exitPromiseB = new Promise<void>((resolve) => {
+      ptyB.onExit(() => {
+        exitedB = true;
+        resolve();
+      });
+    });
+    cleanups.push(async () => {
+      ptyA.kill();
+      ptyB.kill();
+    });
+
+    ptyA.onData((chunk) => {
+      outA += chunk;
+    });
+    ptyB.onData((chunk) => {
+      outB += chunk;
+    });
+
+    ptyA.write("echo SBX_PTY_ALPHA_100\n");
+    ptyB.write("echo SBX_PTY_BETA_100\n");
+
+    const deadline = Date.now() + 8_000;
+    while (
+      Date.now() < deadline &&
+      (!outA.includes("SBX_PTY_ALPHA_100") || !outB.includes("SBX_PTY_BETA_100"))
+    ) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    expect(outA).toContain("SBX_PTY_ALPHA_100");
+    expect(outA).not.toContain("SBX_PTY_BETA_100");
+    expect(outB).toContain("SBX_PTY_BETA_100");
+    expect(outB).not.toContain("SBX_PTY_ALPHA_100");
+
+    ptyA.kill();
+    await Promise.race([
+      exitPromiseA,
+      new Promise<void>((_, reject) => setTimeout(() => reject(new Error("ptyA exit timeout")), 5_000))
+    ]);
+    expect(exitedA).toBe(true);
+    expect(exitedB).toBe(false);
+
+    ptyB.kill();
+    await Promise.race([
+      exitPromiseB,
+      new Promise<void>((_, reject) => setTimeout(() => reject(new Error("ptyB exit timeout")), 5_000))
+    ]);
+    expect(exitedB).toBe(true);
+  }, 15_000);
+
   it("#99 云端沙箱 SQLite (/data/harness.db) 支持按沙箱实例隔离的全文检索", async () => {
     const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-sbx-search-"));
     tmpDirs.push(base);

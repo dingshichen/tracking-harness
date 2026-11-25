@@ -1,5 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { ManagedRuntimeContext, RoutineDefinition } from "@tracking-harness/protocol";
+import {
+  TerminalIdSchema,
+  type ManagedRuntimeContext,
+  type RoutineDefinition
+} from "@tracking-harness/protocol";
 import WebSocket from "ws";
 import { extractBearerToken, extractClientIp, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
@@ -402,63 +406,112 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     }
   );
 
-  // WebSocket Terminal PTY 代理（在握手阶段 preValidation 强制校验一次性 ticket）
-  app.get(
-    "/ws/terminal/:sessionId",
-    {
-      websocket: true,
-      preValidation: async (req) => {
-        const query = (req.query ?? {}) as { ticket?: string };
-        if (!query.ticket) {
-          throw new HttpError(401, "MISSING_WS_TICKET", "Missing one-time terminal ticket.");
+  // WebSocket Terminal PTY 代理（支持 /ws/terminal/:sessionId 与 /ws/terminal/:sessionId/:terminalId，强制一次性 ticket 校验）
+  const registerTerminalProxyRoute = (routePath: string) => {
+    app.get(
+      routePath,
+      {
+        websocket: true,
+        preValidation: async (req) => {
+          const params = req.params as { sessionId?: string; terminalId?: string };
+          const query = (req.query ?? {}) as { ticket?: string; terminalId?: string };
+          const sessionId = params.sessionId?.trim();
+          if (
+            !sessionId ||
+            sessionId === "." ||
+            sessionId === ".." ||
+            !/^[a-zA-Z0-9._-]+$/.test(sessionId)
+          ) {
+            throw new HttpError(400, "INVALID_SESSION_ID", "Invalid sessionId.");
+          }
+          const rawTerminalId = params.terminalId ?? query.terminalId;
+          let terminalId: string | undefined;
+          if (rawTerminalId !== undefined && rawTerminalId !== "") {
+            const parsedId = TerminalIdSchema.safeParse(rawTerminalId);
+            if (!parsedId.success) {
+              throw new HttpError(400, "INVALID_TERMINAL_ID", "Invalid terminalId.");
+            }
+            terminalId = parsedId.data;
+          }
+          if (!query.ticket) {
+            throw new HttpError(401, "MISSING_WS_TICKET", "Missing one-time terminal ticket.");
+          }
+          const consumed = await deps.authService.consumeWsTicket(query.ticket, "terminal", undefined, {
+            sessionId,
+            terminalId
+          });
+          (req as FastifyRequest & {
+            consumedTerminal?: {
+              consumed: typeof consumed;
+              sessionId: string;
+              terminalId?: string;
+            };
+          }).consumedTerminal = { consumed, sessionId, terminalId };
         }
-        const consumed = await deps.authService.consumeWsTicket(query.ticket, "terminal");
-        (req as FastifyRequest & { consumedTicket?: typeof consumed }).consumedTicket = consumed;
-      }
-    },
-    async (clientSocket, req) => {
-      const { sessionId } = req.params as { sessionId: string };
-      const consumed = (
-        req as FastifyRequest & {
-          consumedTicket?: { userId: string; orgId: string; workspaceId: string };
+      },
+      async (clientSocket, req) => {
+        const terminalMeta = (
+          req as FastifyRequest & {
+            consumedTerminal?: {
+              consumed: { userId: string; orgId: string; workspaceId: string };
+              sessionId: string;
+              terminalId?: string;
+            };
+          }
+        ).consumedTerminal;
+        if (!terminalMeta) {
+          clientSocket.close(4401, "Unauthorized");
+          return;
         }
-      ).consumedTicket;
-      if (!consumed) {
-        clientSocket.close(4401, "Unauthorized");
-        return;
-      }
+        const { consumed, sessionId, terminalId } = terminalMeta;
 
-      const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(consumed.workspaceId);
-      const wsHeaders: Record<string, string> = {};
-      if (endpoint.internalToken) {
-        wsHeaders["x-harness-internal-token"] = endpoint.internalToken;
-      }
-
-      const upstreamWs = new WebSocket(
-        `${endpoint.serverUrl.replace(/^http/, "ws")}/ws/terminal/${sessionId}`,
-        { headers: wsHeaders }
-      );
-
-      const cleanup = () => {
-        untrack();
-        if (upstreamWs.readyState === WebSocket.OPEN || upstreamWs.readyState === WebSocket.CONNECTING) {
-          upstreamWs.close();
+        const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(consumed.workspaceId);
+        const wsHeaders: Record<string, string> = {};
+        if (endpoint.internalToken) {
+          wsHeaders["x-harness-internal-token"] = endpoint.internalToken;
         }
-        if (clientSocket.readyState === 1) clientSocket.close();
-      };
-      const untrack = deps.connections.track(consumed.userId, cleanup);
 
-      upstreamWs.on("message", (d) => {
-        if (clientSocket.readyState === 1) clientSocket.send(d.toString());
-      });
-      clientSocket.on("message", (d) => {
-        if (upstreamWs.readyState === WebSocket.OPEN) upstreamWs.send(d.toString());
-      });
-      clientSocket.on("close", cleanup);
-      upstreamWs.on("close", cleanup);
-      upstreamWs.on("error", cleanup);
-    }
-  );
+        const baseWs = endpoint.serverUrl.replace(/^http/, "ws");
+        const targetPath = terminalId
+          ? `/ws/terminal/${encodeURIComponent(sessionId)}/${encodeURIComponent(terminalId)}`
+          : `/ws/terminal/${encodeURIComponent(sessionId)}`;
+        const upstreamWs = new WebSocket(`${baseWs}${targetPath}`, { headers: wsHeaders });
+        const pendingMsgs: string[] = [];
+
+        const cleanup = () => {
+          untrack();
+          if (upstreamWs.readyState === WebSocket.OPEN || upstreamWs.readyState === WebSocket.CONNECTING) {
+            upstreamWs.close();
+          }
+          if (clientSocket.readyState === 1) clientSocket.close();
+        };
+        const untrack = deps.connections.track(consumed.userId, cleanup);
+
+        upstreamWs.on("open", () => {
+          while (pendingMsgs.length > 0) {
+            upstreamWs.send(pendingMsgs.shift()!);
+          }
+        });
+        upstreamWs.on("message", (d) => {
+          if (clientSocket.readyState === 1) clientSocket.send(d.toString());
+        });
+        clientSocket.on("message", (d) => {
+          const msg = d.toString();
+          if (upstreamWs.readyState === WebSocket.OPEN) {
+            upstreamWs.send(msg);
+          } else {
+            pendingMsgs.push(msg);
+          }
+        });
+        clientSocket.on("close", cleanup);
+        upstreamWs.on("close", cleanup);
+        upstreamWs.on("error", cleanup);
+      }
+    );
+  };
+
+  registerTerminalProxyRoute("/ws/terminal/:sessionId");
+  registerTerminalProxyRoute("/ws/terminal/:sessionId/:terminalId");
 
   // WebSocket noVNC 远程接管代理（在握手阶段 preValidation 强制校验一次性 ticket 并写审计日志）
   app.get(

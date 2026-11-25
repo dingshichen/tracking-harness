@@ -2,13 +2,14 @@ import crypto from "node:crypto";
 import path from "node:path";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import {
   ManagedRuntimeContextSchema,
   type AttachmentRef,
   type IHarnessDriver
 } from "@tracking-harness/protocol";
 import { createId, HarnessEngine } from "@tracking-harness/harness-core";
+import { parseSafeTerminalId, PtyManager, type TerminalSocketLike } from "./pty-manager.js";
 import { dispatchJsonRpc } from "./rpc-dispatcher.js";
 
 export interface HarnessServerOptions {
@@ -49,6 +50,8 @@ export async function createHarnessServer(
         envLookup: options.envLookup ?? ((k) => process.env[k])
       }
     });
+
+  const ptyManager = new PtyManager({ driver });
 
   const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 });
   await app.register(cors, { origin: true });
@@ -97,7 +100,7 @@ export async function createHarnessServer(
         // 忽略格式错误的运行时上下文头
       }
     }
-    return dispatchJsonRpc(request.body, { engine, driver });
+    return dispatchJsonRpc(request.body, { engine, driver, ptyManager });
   });
 
   app.post("/upload", async (request, reply) => {
@@ -212,7 +215,7 @@ export async function createHarnessServer(
         }
 
         // 否则将其视为 JSON-RPC 2.0 帧
-        const rpcRes = await dispatchJsonRpc(msg, { engine, driver });
+        const rpcRes = await dispatchJsonRpc(msg, { engine, driver, ptyManager });
         socket.send(JSON.stringify(rpcRes));
       } catch (err) {
         socket.send(
@@ -232,51 +235,37 @@ export async function createHarnessServer(
     });
   });
 
-  app.get("/ws/terminal/:sessionId", { websocket: true }, async (socket, req) => {
-    const { sessionId } = req.params as { sessionId: string };
-    const session = await driver.persistence.sessions.get(sessionId).catch(() => null);
-    const cwd = session?.workspaceRoot ?? driver.fs.getRootPath();
-
-    if (!driver.shell.spawnPty) {
-      socket.send("Interactive PTY not supported by current shell driver.\r\n");
-      socket.close();
+  const handleTerminalWs = async (socket: TerminalSocketLike, req: FastifyRequest) => {
+    const params = req.params as { sessionId: string; terminalId?: string };
+    const query = (req.query ?? {}) as {
+      terminalId?: string;
+      title?: string;
+      cols?: string;
+      rows?: string;
+    };
+    const rawTerminalId = params.terminalId ?? query.terminalId;
+    if (rawTerminalId !== undefined && rawTerminalId !== "") {
+      const safeTerminalId = parseSafeTerminalId(rawTerminalId);
+      if (!safeTerminalId) {
+        socket.send("Invalid terminalId.\r\n");
+        socket.close(4400, "Invalid terminalId");
+        return;
+      }
+      const cols = Number(query.cols);
+      const rows = Number(query.rows);
+      await ptyManager.attachSocket(params.sessionId, safeTerminalId, socket, {
+        title: query.title,
+        cols: Number.isInteger(cols) && cols > 0 ? cols : undefined,
+        rows: Number.isInteger(rows) && rows > 0 ? rows : undefined
+      });
       return;
     }
 
-    const pty = await driver.shell.spawnPty({ cwd });
-    const unsubData = pty.onData((chunk) => {
-      if (socket.readyState === 1) {
-        socket.send(chunk);
-      }
-    });
-    const unsubExit = pty.onExit(() => {
-      if (socket.readyState === 1) socket.close();
-    });
+    await ptyManager.attachEphemeral(params.sessionId, socket);
+  };
 
-    socket.on("message", (raw) => {
-      const text = raw.toString();
-      try {
-        const parsed = JSON.parse(text) as { type?: string; data?: string; cols?: number; rows?: number };
-        if (parsed.type === "resize" && parsed.cols && parsed.rows) {
-          pty.resize(parsed.cols, parsed.rows);
-          return;
-        }
-        if (parsed.type === "input" && typeof parsed.data === "string") {
-          pty.write(parsed.data);
-          return;
-        }
-      } catch {
-        // 普通终端输入
-      }
-      pty.write(text);
-    });
-
-    socket.on("close", () => {
-      unsubData();
-      unsubExit();
-      pty.kill();
-    });
-  });
+  app.get("/ws/terminal/:sessionId", { websocket: true }, handleTerminalWs);
+  app.get("/ws/terminal/:sessionId/:terminalId", { websocket: true }, handleTerminalWs);
 
   return {
     app,
@@ -286,6 +275,7 @@ export async function createHarnessServer(
       return app.listen({ port, host });
     },
     close: async () => {
+      ptyManager.closeAll();
       await app.close();
       await driver.close();
     }
