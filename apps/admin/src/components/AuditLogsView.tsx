@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import type { AuditLogRecord } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
@@ -12,8 +12,13 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
   const [logs, setLogs] = useState<AuditLogRecord[]>([]);
   const [actionFilter, setActionFilter] = useState("");
   const [resultFilter, setResultFilter] = useState<"" | "success" | "denied" | "failed">("");
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const toggleExpanded = (id: string) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const load = async (nextAction = actionFilter, nextResult = resultFilter) => {
     setLoading(true);
@@ -46,7 +51,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
             记录所有敏感认证、角色变更、密钥轮换、沙箱启停及跨租户拒绝行为，只读追加不可篡改。
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             type="text"
             aria-label="Filter Audit Action"
@@ -96,43 +101,132 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
             无匹配的审计记录
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="slim-scroll overflow-x-auto" data-testid="audit-logs-table-container">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
-                  <th className="py-2 pr-3 font-medium">时间</th>
-                  <th className="py-2 pr-3 font-medium">操作者</th>
-                  <th className="py-2 pr-3 font-medium">动作</th>
-                  <th className="py-2 pr-3 font-medium">目标对象</th>
-                  <th className="py-2 pr-3 font-medium">结果</th>
-                  <th className="py-2 font-medium">摘要详情</th>
+                  <th className="whitespace-nowrap py-2 pr-2 font-medium xl:pr-3">时间</th>
+                  <th className="whitespace-nowrap py-2 pr-2 font-medium xl:pr-3">操作者</th>
+                  <th className="whitespace-nowrap py-2 pr-2 font-medium xl:pr-3">动作</th>
+                  <th className="whitespace-nowrap py-2 pr-2 font-medium xl:pr-3">目标对象</th>
+                  <th className="whitespace-nowrap py-2 pr-2 font-medium xl:pr-3">结果</th>
+                  <th className="whitespace-nowrap py-2 font-medium">摘要详情</th>
                 </tr>
               </thead>
               <tbody>
-                {logs.map((row) => (
-                  <tr key={row.id} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                    <td className="py-2 pr-3 text-[11px]">{formatDateTime(row.createdAt)}</td>
-                    <td className="font-code py-2 pr-3 text-[11px]">
-                      {row.actorEmail || row.actorUserId || "system"}
-                    </td>
-                    <td className="font-code py-2 pr-3 text-[11px] font-medium">{row.action}</td>
-                    <td className="font-code py-2 pr-3 text-[11px]">
-                      {row.targetType}
-                      {row.targetId ? `:${row.targetId.slice(0, 12)}` : ""}
-                    </td>
-                    <td className="py-2 pr-3">
-                      <StatusBadge
-                        tone={row.result === "success" ? "success" : row.result === "denied" ? "warn" : "danger"}
-                        label={row.result}
-                      />
-                    </td>
-                    <td className="font-code py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      {Object.keys(row.detailJson ?? {}).length > 0
-                        ? JSON.stringify(row.detailJson)
-                        : "—"}
-                    </td>
-                  </tr>
-                ))}
+                {logs.map((row) => {
+                  const actorText = row.actorEmail || row.actorUserId || "system";
+                  const fullTargetText = row.targetId ? `${row.targetType}:${row.targetId}` : row.targetType;
+                  const shortTargetText = row.targetId
+                    ? `${row.targetType}:${row.targetId.slice(0, 10)}`
+                    : row.targetType;
+                  const detailKeys = Object.keys(row.detailJson ?? {});
+                  const hasDetail = detailKeys.length > 0;
+                  const rawJson = hasDetail ? JSON.stringify(row.detailJson) : "";
+                  const prettyJson = hasDetail ? JSON.stringify(row.detailJson, null, 2) : "";
+                  const isExpanded = Boolean(expandedIds[row.id]);
+
+                  return (
+                    <React.Fragment key={row.id}>
+                      <tr style={{ borderBottom: isExpanded ? "none" : "1px solid var(--border-subtle)" }}>
+                        <td className="whitespace-nowrap py-2 pr-2 text-[11px] xl:pr-3">
+                          {formatDateTime(row.createdAt)}
+                        </td>
+                        <td className="py-2 pr-2 xl:pr-3">
+                          <div
+                            className="font-code max-w-[115px] truncate text-[11px] xl:max-w-[200px]"
+                            title={actorText}
+                          >
+                            {actorText}
+                          </div>
+                        </td>
+                        <td className="py-2 pr-2 xl:pr-3">
+                          <div
+                            className="font-code max-w-[140px] truncate text-[11px] font-medium xl:max-w-none"
+                            title={row.action}
+                          >
+                            {row.action}
+                          </div>
+                        </td>
+                        <td className="py-2 pr-2 xl:pr-3">
+                          <div
+                            className="font-code max-w-[110px] truncate text-[11px] xl:max-w-[165px]"
+                            title={fullTargetText}
+                          >
+                            {shortTargetText}
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap py-2 pr-2 xl:pr-3">
+                          <StatusBadge
+                            tone={row.result === "success" ? "success" : row.result === "denied" ? "warn" : "danger"}
+                            label={row.result}
+                          />
+                        </td>
+                        <td className="py-2">
+                          {hasDetail ? (
+                            <button
+                              type="button"
+                              data-testid={`audit-detail-toggle-${row.id}`}
+                              aria-expanded={isExpanded}
+                              aria-label={`查看审计详情 ${row.action} ${row.id.slice(0, 8)}`}
+                              title={rawJson}
+                              onClick={() => toggleExpanded(row.id)}
+                              className="flex max-w-[140px] items-center gap-1 rounded-lg px-2 py-1 text-left transition hover:bg-[var(--bg-hover)] xl:max-w-[250px]"
+                              style={{
+                                backgroundColor: isExpanded ? "var(--bg-active)" : "var(--bg-sidebar)",
+                                color: "var(--text-secondary)"
+                              }}
+                            >
+                              <span className="font-code min-w-0 flex-1 truncate text-[11px]">{rawJson}</span>
+                              {isExpanded ? (
+                                <ChevronDown className="h-3 w-3 shrink-0" />
+                              ) : (
+                                <ChevronRight className="h-3 w-3 shrink-0" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              —
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                      {isExpanded && hasDetail && (
+                        <tr
+                          data-testid={`audit-detail-row-${row.id}`}
+                          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                        >
+                          <td colSpan={6} className="pb-3 pt-1">
+                            <div
+                              className="rounded-xl p-3"
+                              style={{
+                                backgroundColor: "var(--bg-sidebar)",
+                                border: "1px solid var(--border-subtle)"
+                              }}
+                            >
+                              <div
+                                className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                <span>完整审计详情 · {row.action}</span>
+                                <span className="font-code">
+                                  对象: {fullTargetText}
+                                  {row.sourceIp ? ` · IP: ${row.sourceIp}` : ""}
+                                </span>
+                              </div>
+                              <pre
+                                className="slim-scroll font-code max-h-60 overflow-auto whitespace-pre-wrap break-all text-[11px] leading-relaxed"
+                                style={{ color: "var(--text-primary)" }}
+                              >
+                                {prettyJson}
+                              </pre>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>

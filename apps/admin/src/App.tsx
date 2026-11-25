@@ -86,6 +86,26 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
 
 const ALL_NAV_ITEMS: NavItem[] = [...PERSONAL_NAV_ITEMS, ...ADMIN_NAV_ITEMS];
 
+const ADMIN_THEME_STORAGE_KEY = "tracking-harness:admin-theme";
+
+function loadPersistedAdminTheme(): "light" | "dark" {
+  if (typeof window === "undefined") return "light";
+  try {
+    return window.localStorage.getItem(ADMIN_THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+function savePersistedAdminTheme(theme: "light" | "dark"): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(ADMIN_THEME_STORAGE_KEY, theme);
+  } catch {
+    // 忽略受限存储异常
+  }
+}
+
 function readInitialTabFromLocation(): AdminTabId | null {
   if (typeof window === "undefined") return null;
   const tab = new URLSearchParams(window.location.search).get("tab") as AdminTabId | null;
@@ -109,7 +129,7 @@ export const App: React.FC<{
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AdminTabId | null>(() => readInitialTabFromLocation());
   const [inspectWorkspaceId, setInspectWorkspaceId] = useState<string | null>(null);
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [theme, setTheme] = useState<"light" | "dark">(() => loadPersistedAdminTheme());
   const [authError, setAuthError] = useState<string | null>(null);
   const [ssoAuthorizing, setSsoAuthorizing] = useState(false);
   const [ssoCompleted, setSsoCompleted] = useState(false);
@@ -158,6 +178,7 @@ export const App: React.FC<{
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
+    savePersistedAdminTheme(theme);
   }, [theme]);
 
   const applyTokens = (tokens: AuthTokensResponse, baseUrl?: string) => {
@@ -436,7 +457,7 @@ export const App: React.FC<{
     >
       <aside
         aria-label="Admin Navigation Sidebar"
-        className="flex w-64 shrink-0 flex-col justify-between p-3"
+        className="flex w-48 shrink-0 flex-col justify-between p-2.5 xl:w-64 xl:p-3"
         style={{ backgroundColor: "var(--bg-sidebar)", borderRight: "1px solid var(--border-subtle)" }}
       >
         <div className="space-y-4 overflow-y-auto slim-scroll pr-0.5">
@@ -483,7 +504,7 @@ export const App: React.FC<{
         <div className="space-y-2 pt-3" style={{ borderTop: "1px solid var(--border-subtle)" }}>
           <div className="px-2">
             <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="truncate font-medium">{user?.displayName}</span>
+              <span className="min-w-0 truncate font-medium">{user?.displayName}</span>
               <StatusBadge
                 tone={canWrite ? "accent" : "neutral"}
                 label={
@@ -522,7 +543,7 @@ export const App: React.FC<{
         </div>
       </aside>
 
-      <main className="slim-scroll min-w-0 flex-1 overflow-y-auto p-6">
+      <main className="slim-scroll min-w-0 flex-1 overflow-y-auto p-4 xl:p-6">
         <div className="mx-auto max-w-6xl">
           {currentTab === "my-usage" && <MyUsageView client={client} />}
           {currentTab === "profile" && user && activeOrg && (
@@ -560,6 +581,7 @@ export const App: React.FC<{
               client={client}
               canWrite={canWrite}
               orgId={activeOrg?.id ?? ""}
+              orgName={activeOrg?.name}
             />
           )}
           {canWrite && currentTab === "policy" && (

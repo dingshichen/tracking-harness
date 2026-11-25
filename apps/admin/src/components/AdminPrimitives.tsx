@@ -43,10 +43,10 @@ export const StatCard: React.FC<{
 }> = ({ label, value, hint, tone = "default" }) => {
   const colorMap: Record<NonNullable<typeof tone>, string> = {
     default: "var(--text-primary)",
-    accent: "var(--accent)",
-    success: "#15803d",
-    warn: "#b45309",
-    danger: "#b91c1c"
+    accent: "var(--status-accent-fg)",
+    success: "var(--status-success-fg)",
+    warn: "var(--status-warn-fg)",
+    danger: "var(--status-danger-fg)"
   };
 
   return (
@@ -80,15 +80,16 @@ export const StatusBadge: React.FC<{
   label: string;
 }> = ({ tone, label }) => {
   const styles: Record<typeof tone, { bg: string; fg: string }> = {
-    neutral: { bg: "var(--bg-sidebar)", fg: "var(--text-secondary)" },
-    success: { bg: "rgba(22, 163, 74, 0.14)", fg: "#15803d" },
-    warn: { bg: "rgba(217, 119, 6, 0.14)", fg: "#b45309" },
-    danger: { bg: "rgba(220, 38, 38, 0.14)", fg: "#dc2626" },
-    accent: { bg: "var(--accent-soft)", fg: "var(--accent)" }
+    neutral: { bg: "var(--status-neutral-bg)", fg: "var(--status-neutral-fg)" },
+    success: { bg: "var(--status-success-bg)", fg: "var(--status-success-fg)" },
+    warn: { bg: "var(--status-warn-bg)", fg: "var(--status-warn-fg)" },
+    danger: { bg: "var(--status-danger-bg)", fg: "var(--status-danger-fg)" },
+    accent: { bg: "var(--status-accent-bg)", fg: "var(--status-accent-fg)" }
   };
   return (
     <span
-      className="font-code inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium"
+      data-status-tone={tone}
+      className="font-code inline-flex items-center whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium"
       style={{ backgroundColor: styles[tone].bg, color: styles[tone].fg }}
     >
       {label}
