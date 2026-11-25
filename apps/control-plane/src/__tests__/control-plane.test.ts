@@ -1581,4 +1581,188 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     });
     expect(downgradeHttpRes.status).toBe(400);
   }, 15_000);
+
+  it("#99 云端工作区网关代理 session.search 支持全文检索并严格隔离跨工作区与跨用户数据", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-search-"));
+    const sandboxManager = new LocalProcessSandboxLifecycleManager(path.join(tmpDir, "sandboxes"));
+
+    const cp = await createControlPlaneServer({
+      sandboxManager,
+      jwtSecret: "test-jwt-secret-must-be-at-least-32-chars",
+      encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Search Isolation Org",
+        email: "admin@search.test",
+        displayName: "Admin",
+        password: "AdminPassword123!"
+      })
+    });
+    expect(boot.status).toBe(201);
+    const adminAuth = (await boot.json()) as AuthTokensResponse;
+
+    const provRes = await fetch(`${baseUrl}/api/admin/providers`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ name: "Mock Prov", type: "mock", enabled: true })
+    });
+    const prov = (await provRes.json()) as ControlProviderSummary;
+    await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: prov.id,
+        modelKey: "mock-echo-agent",
+        label: "Mock Echo",
+        enabled: true
+      })
+    });
+
+    await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "alice@search.test",
+        displayName: "Alice",
+        password: "UserPass123!",
+        orgRole: "member"
+      })
+    });
+    await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "bob@search.test",
+        displayName: "Bob",
+        password: "UserPass123!",
+        orgRole: "member"
+      })
+    });
+
+    const login = async (email: string) => {
+      const r = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password: "UserPass123!" })
+      });
+      return (await r.json()) as AuthTokensResponse;
+    };
+    const alice = await login("alice@search.test");
+    const bob = await login("bob@search.test");
+
+    const aliceWsList = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${alice.accessToken}` }
+      })
+    ).json()) as WorkspaceSummary[];
+    const aliceWs1 = aliceWsList[0]!.id;
+
+    // Alice 再创建一个独立工作区 ws2
+    const ws2Res = await fetch(`${baseUrl}/api/me/workspaces`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({ name: "Alice Secondary Workspace" })
+    });
+    expect(ws2Res.status).toBe(201);
+    const aliceWs2 = ((await ws2Res.json()) as WorkspaceSummary).id;
+
+    const bobWsList = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${bob.accessToken}` }
+      })
+    ).json()) as WorkspaceSummary[];
+    const bobWs1 = bobWsList[0]!.id;
+
+    const rpcWs = async (token: string, workspaceId: string, method: string, params: unknown) => {
+      return fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "X-Workspace-Id": workspaceId
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: `srch_${Date.now()}`, method, params })
+      });
+    };
+
+    // Alice 在 ws1 写入包含消息与 Artifact 的会话
+    const created = (await (
+      await rpcWs(alice.accessToken, aliceWs1, "session.create", { title: "Alice WS1 Secret" })
+    ).json()) as JsonRpcResponse;
+    const sessId = (created.result as { id: string }).id;
+
+    await rpcWs(alice.accessToken, aliceWs1, "session.send", {
+      sessionId: sessId,
+      content: "[artifact] 云端工作区隔离探针 CloudIsolationMarker99"
+    });
+
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const det = (await (
+        await rpcWs(alice.accessToken, aliceWs1, "session.get", { sessionId: sessId })
+      ).json()) as JsonRpcResponse;
+      if ((det.result as { session: { status: string } }).session.status === "idle") break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    // 1. Alice 在 ws1 中可检索到消息与 Artifact
+    const ws1Search = (await (
+      await rpcWs(alice.accessToken, aliceWs1, "session.search", {
+        query: "CloudIsolationMarker99"
+      })
+    ).json()) as JsonRpcResponse;
+    const ws1Data = ws1Search.result as {
+      total: number;
+      items: Array<{ sessionId: string; hitKind: string; artifactId?: string }>;
+    };
+    expect(ws1Data.total).toBe(1);
+    expect(ws1Data.items[0]?.sessionId).toBe(sessId);
+    expect(ws1Data.items[0]?.hitKind).toBe("artifact");
+
+    // 2. Alice 在 ws2 中搜索同一关键词必须为 0 条（严格工作区隔离）
+    const ws2Search = (await (
+      await rpcWs(alice.accessToken, aliceWs2, "session.search", {
+        query: "CloudIsolationMarker99"
+      })
+    ).json()) as JsonRpcResponse;
+    expect((ws2Search.result as { total: number }).total).toBe(0);
+
+    // 3. Bob 在自己的工作区搜不到 Alice 数据；越权指定 aliceWs1 必须返回 403
+    const bobOwnSearch = (await (
+      await rpcWs(bob.accessToken, bobWs1, "session.search", {
+        query: "CloudIsolationMarker99"
+      })
+    ).json()) as JsonRpcResponse;
+    expect((bobOwnSearch.result as { total: number }).total).toBe(0);
+
+    const bobCrossWs = await rpcWs(bob.accessToken, aliceWs1, "session.search", {
+      query: "CloudIsolationMarker99"
+    });
+    expect(bobCrossWs.status).toBe(403);
+  }, 20_000);
 });

@@ -696,4 +696,108 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     });
     expect(badWrite.error?.message).toMatch(/denied/i);
   });
+
+  it("#99 提供 session.search JSON-RPC 全文检索消息正文与 Artifact 并支持分页和校验", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-search-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: path.join(tmpDir, ".tracking-harness", "harness.db"),
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    let rpcSeq = 1;
+    const rpc = async (method: string, params: unknown) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    // 空关键词必须被 Zod 校验拦截并返回 -32602
+    const invalidRes = await rpc("session.search", { query: "   " });
+    expect(invalidRes.error?.code).toBe(-32602);
+
+    await rpc("settings.update", {
+      providers: [{ id: "prov-m", name: "Mock", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-m::mock-echo-agent",
+          providerId: "prov-m",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock",
+          enabled: true
+        }
+      ],
+      activeModelId: "prov-m::mock-echo-agent"
+    });
+
+    const s1 = (await rpc("session.create", { title: "Server Search Session A" })).result as {
+      id: string;
+    };
+    const s2 = (await rpc("session.create", { title: "Server Search Session B" })).result as {
+      id: string;
+    };
+
+    await rpc("session.send", {
+      sessionId: s1.id,
+      content: "[artifact] 验证服务端全文搜索 RpcArtifactMarker99"
+    });
+    await rpc("session.send", {
+      sessionId: s2.id,
+      content: "普通会话同时提及 RpcArtifactMarker99"
+    });
+
+    const waitIdle = async (sessionId: string) => {
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline) {
+        const detail = (await rpc("session.get", { sessionId })).result as {
+          session: { status: string };
+        };
+        if (detail.session.status === "idle") return;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      throw new Error(`Timed out waiting for ${sessionId}`);
+    };
+    await Promise.all([waitIdle(s1.id), waitIdle(s2.id)]);
+
+    const allRes = (await rpc("session.search", {
+      query: "RpcArtifactMarker99",
+      limit: 1,
+      offset: 0
+    })).result as {
+      total: number;
+      hasMore: boolean;
+      items: Array<{ sessionId: string; hitKind: string; snippet: string; matchRanges: number[][] }>;
+    };
+    expect(allRes.total).toBe(2);
+    expect(allRes.hasMore).toBe(true);
+    expect(allRes.items[0]?.sessionId).toBe(s1.id);
+    expect(allRes.items[0]?.hitKind).toBe("artifact");
+    expect(allRes.items[0]?.matchRanges.length).toBeGreaterThan(0);
+
+    const artOnly = (await rpc("session.search", {
+      query: "RpcArtifactMarker99",
+      scope: "artifacts"
+    })).result as { total: number; items: Array<{ sessionId: string; artifactId?: string }> };
+    expect(artOnly.total).toBe(1);
+    expect(artOnly.items[0]?.sessionId).toBe(s1.id);
+    expect(artOnly.items[0]?.artifactId).toBeTruthy();
+
+    const zhSearch = (await rpc("session.search", { query: "服务端全文" })).result as {
+      total: number;
+      items: Array<{ sessionId: string }>;
+    };
+    expect(zhSearch.total).toBe(1);
+    expect(zhSearch.items[0]?.sessionId).toBe(s1.id);
+  }, 15_000);
 });

@@ -93,6 +93,7 @@ const ReasoningPart: React.FC<{ text: string }> = ({ text }) => {
 };
 
 const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
+  toolCallId,
   toolName,
   args,
   result,
@@ -122,6 +123,7 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
 
   return (
     <div
+      data-tool-call-id={toolCallId}
       data-tool-name={toolName}
       data-tool-status={toolStatusAttr}
       className="my-1.5 rounded-xl px-3 py-2 text-xs"
@@ -292,6 +294,7 @@ const UserMessageRow: React.FC = () => {
   const attachments = useHarnessStore(
     useShallow((s) => s.messages.find((m) => m.id === message.id)?.attachments ?? EMPTY_ATTACHMENTS)
   );
+  const highlighted = useHarnessStore((s) => s.highlightedMessageId === message.id);
   const ctxMenu = useOptionalContextMenu();
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
   const showToast = useHarnessStore((s) => s.showToast);
@@ -301,6 +304,7 @@ const UserMessageRow: React.FC = () => {
       className="flex justify-end py-2"
       data-message-role="user"
       data-user-message-id={message.id}
+      data-search-highlighted={highlighted ? "true" : undefined}
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         const selected = window.getSelection()?.toString().trim() ?? "";
@@ -355,10 +359,11 @@ const UserMessageRow: React.FC = () => {
       }}
     >
       <div
-        className="flex max-w-[82%] min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 leading-relaxed"
+        className="flex max-w-[82%] min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 leading-relaxed transition-shadow duration-300"
         style={{
           backgroundColor: "var(--bg-composer)",
-          border: "1px solid var(--border-subtle)",
+          border: highlighted ? "1px solid var(--accent)" : "1px solid var(--border-subtle)",
+          boxShadow: highlighted ? "0 0 0 2px var(--accent-soft)" : undefined,
           color: "var(--text-primary)",
           fontSize: "var(--chat-user-font-size, 14.5px)"
         }}
@@ -412,6 +417,7 @@ const AssistantMessageRow: React.FC = () => {
   const artifacts = useHarnessStore(
     useShallow((s) => s.messages.find((m) => m.id === message.id)?.artifacts ?? [])
   );
+  const highlighted = useHarnessStore((s) => s.highlightedMessageId === message.id);
   const openDiff = useHarnessStore((s) => s.openDiff);
   const openArtifact = useHarnessStore((s) => s.openArtifact);
   const viewDensity = useHarnessStore((s) => s.viewDensity);
@@ -424,9 +430,20 @@ const AssistantMessageRow: React.FC = () => {
 
   return (
     <div
-      className="py-3"
+      className="rounded-2xl py-3 transition-colors duration-300"
       data-message-id={message.id}
       data-message-role="assistant"
+      data-search-highlighted={highlighted ? "true" : undefined}
+      style={
+        highlighted
+          ? {
+              backgroundColor: "var(--accent-soft)",
+              boxShadow: "0 0 0 1px var(--accent)",
+              paddingLeft: "12px",
+              paddingRight: "12px"
+            }
+          : undefined
+      }
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         const selected = window.getSelection()?.toString().trim() ?? "";
@@ -1475,6 +1492,10 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   platformBridge
 }) => {
   const messages = useHarnessStore((s) => s.messages);
+  const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const pendingSearchTarget = useHarnessStore((s) => s.pendingSearchTarget);
+  const clearPendingSearchTarget = useHarnessStore((s) => s.clearPendingSearchTarget);
+  const highlightMessageTemporarily = useHarnessStore((s) => s.highlightMessageTemporarily);
   const compactions = useHarnessStore((s) => s.compactions);
   const createNewSession = useHarnessStore((s) => s.createNewSession);
   const setModalOpen = useHarnessStore((s) => s.setModalOpen);
@@ -1482,8 +1503,88 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const cycleViewDensity = useHarnessStore((s) => s.cycleViewDensity);
   const togglePanel = useHarnessStore((s) => s.togglePanel);
   const ctxMenu = useOptionalContextMenu();
+  const threadRootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!pendingSearchTarget || pendingSearchTarget.sessionId !== activeSessionId) {
+      return;
+    }
+
+    let targetMsgId = pendingSearchTarget.messageId;
+    if (!targetMsgId && pendingSearchTarget.toolCallId) {
+      targetMsgId = messages.find((m) =>
+        m.toolCalls.some((tc) => tc.toolCallId === pendingSearchTarget.toolCallId)
+      )?.id;
+    }
+    if (!targetMsgId && pendingSearchTarget.artifactId) {
+      targetMsgId = messages.find((m) =>
+        m.artifacts.some((art) => art.artifactId === pendingSearchTarget.artifactId)
+      )?.id;
+    }
+
+    if (!targetMsgId && !pendingSearchTarget.toolCallId) {
+      clearPendingSearchTarget();
+      return;
+    }
+
+    if (targetMsgId) {
+      highlightMessageTemporarily(targetMsgId);
+    }
+    clearPendingSearchTarget();
+
+    const container = threadRootRef.current ?? document;
+    const locateElement = (): Element | null => {
+      if (pendingSearchTarget.toolCallId) {
+        const tcEl = Array.from(container.querySelectorAll("[data-tool-call-id]")).find(
+          (node) => node.getAttribute("data-tool-call-id") === pendingSearchTarget.toolCallId
+        );
+        if (tcEl) return tcEl;
+      }
+      if (targetMsgId) {
+        return (
+          Array.from(
+            container.querySelectorAll("[data-message-id], [data-user-message-id]")
+          ).find(
+            (node) =>
+              node.getAttribute("data-message-id") === targetMsgId ||
+              node.getAttribute("data-user-message-id") === targetMsgId
+          ) ?? null
+        );
+      }
+      return null;
+    };
+
+    const immediateEl = locateElement();
+    if (immediateEl instanceof HTMLElement) {
+      immediateEl.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      return;
+    }
+
+    const rafId =
+      typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(() => {
+            const el = locateElement();
+            if (el instanceof HTMLElement) {
+              el.scrollIntoView?.({ behavior: "smooth", block: "center" });
+            }
+          })
+        : null;
+
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+    };
+  }, [
+    activeSessionId,
+    clearPendingSearchTarget,
+    highlightMessageTemporarily,
+    messages,
+    pendingSearchTarget
+  ]);
 
   return (
+    <div ref={threadRootRef} className="h-full min-h-0">
     <ThreadPrimitive.Root
       onContextMenu={(e) => {
         if (!ctxMenu) return;
@@ -1587,5 +1688,6 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
       </ThreadPrimitive.Viewport>
       <LiveTodoStrip />
     </ThreadPrimitive.Root>
+    </div>
   );
 };

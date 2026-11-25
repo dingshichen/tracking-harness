@@ -594,6 +594,7 @@ export const LeftSidebar: React.FC = () => {
         </button>
         <button
           type="button"
+          title="Search conversations (Ctrl+K)"
           onClick={() => setModalOpen("search", true)}
           className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition hover:bg-[var(--bg-hover)]"
           style={{ color: "var(--text-secondary)" }}

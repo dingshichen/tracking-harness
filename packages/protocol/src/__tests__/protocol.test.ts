@@ -20,12 +20,19 @@ import {
   RoutineDefinitionSchema,
   RpcMethodSchemas,
   SessionGroupSchema,
+  SessionSearchParamsSchema,
+  SessionSearchResponseSchema,
   SessionSummarySchema,
   SkillSummarySchema,
   SsoAuthorizeRequestSchema,
   SsoAuthorizeResponseSchema,
   SsoExchangeRequestSchema,
   UpdateMyProfileInputSchema,
+  aggregateSessionSearchHits,
+  buildFtsMatchExpression,
+  buildSearchSnippet,
+  findHighlightRanges,
+  prepareFtsIndexText,
   validateCronExpression
 } from "../index.js";
 
@@ -526,5 +533,86 @@ describe("protocol state machine & schemas", () => {
         enabled: false
       }).success
     ).toBe(true);
+  });
+
+  it("validates session.search RPC schema, FTS5 expression compiler, snippets, and aggregation (#99)", () => {
+    expect(SessionSearchParamsSchema.safeParse({ query: "   " }).success).toBe(false);
+    expect(SessionSearchParamsSchema.safeParse({ query: "FTS5", limit: 100 }).success).toBe(false);
+
+    const parsedParams = RpcMethodSchemas["session.search"].params.parse({
+      query: "全文搜索",
+      scope: "artifacts",
+      limit: 10,
+      offset: 0
+    });
+    expect(parsedParams.query).toBe("全文搜索");
+    expect(parsedParams.scope).toBe("artifacts");
+
+    expect(prepareFtsIndexText("SearchModal 修复了全文搜索")).toContain("Search Modal");
+    expect(prepareFtsIndexText("SearchModal 修复了全文搜索")).toContain("全 文 搜 索");
+
+    // 引号与操作符必须安全转义，不触发 FTS5 语法错误
+    expect(buildFtsMatchExpression('foo "bar" OR baz')).toContain('"OR"*');
+    expect(buildFtsMatchExpression("中文检索 SQLite")).toBe('"中 文 检 索" AND "SQLite"*');
+    expect(buildFtsMatchExpression(":::")).toBeNull();
+
+    const { snippet, matchRanges } = buildSearchSnippet(
+      "Prefix filler words ".repeat(6) + "TargetKeywordInsideLongContent" + " trailing text".repeat(4),
+      "TargetKeywordInsideLongContent",
+      80
+    );
+    expect(snippet).toContain("TargetKeywordInsideLongContent");
+    expect(matchRanges.length).toBeGreaterThan(0);
+    const [s0, e0] = matchRanges[0]!;
+    expect(snippet.slice(s0, e0)).toBe("TargetKeywordInsideLongContent");
+
+    expect(findHighlightRanges("Use SearchModal and modal", "modal")).toEqual([
+      [10, 15],
+      [20, 25]
+    ]);
+
+    const now = "2026-11-25T00:00:00.000Z";
+    const session = SessionSummarySchema.parse({
+      id: "sess_agg_1",
+      title: "FTS5 架构讨论",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 3,
+      createdAt: now,
+      updatedAt: now
+    });
+    const agg = aggregateSessionSearchHits(
+      [
+        {
+          session,
+          sessionId: session.id,
+          docKey: "title",
+          hitKind: "title",
+          seq: 0,
+          titleText: session.title,
+          bodyText: "",
+          matchedAt: now
+        },
+        {
+          session,
+          sessionId: session.id,
+          docKey: "artifact:art_1",
+          hitKind: "artifact",
+          seq: 3,
+          artifactId: "art_1",
+          artifactTitle: "FTS5 Spec",
+          titleText: "FTS5 Spec",
+          bodyText: "SQLite FTS5 provides fast indexed search.",
+          matchedAt: now
+        }
+      ],
+      { query: "FTS5", scope: "all", limit: 10, offset: 0 }
+    );
+    expect(SessionSearchResponseSchema.parse(agg).total).toBe(1);
+    expect(agg.items[0]?.hitKind).toBe("artifact");
+    expect(agg.items[0]?.matchCount).toBe(2);
+    expect(agg.items[0]?.hits).toHaveLength(2);
   });
 });
