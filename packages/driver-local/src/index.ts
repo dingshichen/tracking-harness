@@ -12,6 +12,7 @@ export * from "./shell-driver.js";
 export * from "./sqlite-persistence.js";
 export * from "./browser-driver.js";
 export * from "./env-driver.js";
+export * from "./memory-loader.js";
 export * from "./skills-loader.js";
 export * from "./storage-stats.js";
 

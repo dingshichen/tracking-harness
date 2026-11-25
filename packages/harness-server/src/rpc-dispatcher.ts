@@ -200,9 +200,27 @@ async function executeRpcMethod(
     }
 
     case "skills.list":
-      return driver.env.listSkills(driver.fs.getRootPath());
+      return engine.listSkills();
+    case "skills.read":
+      return engine.readSkillFile(params as { id?: string; path?: string });
+    case "skills.toggle": {
+      const p = params as { id: string; enabled: boolean };
+      return engine.toggleSkill(p.id, p.enabled);
+    }
     case "memories.list":
-      return driver.env.listMemoryFiles(driver.fs.getRootPath());
+      return engine.listMemoryFiles();
+    case "memories.read": {
+      const p = params as { path: string };
+      return engine.readMemoryFile(p.path);
+    }
+    case "memories.write": {
+      const p = params as { path: string; content: string };
+      return engine.writeMemoryFile(p.path, p.content);
+    }
+    case "memories.toggle": {
+      const p = params as { path: string; enabled: boolean };
+      return engine.toggleMemoryFile(p.path, p.enabled);
+    }
 
     case "routine.list":
       return driver.persistence.routines.list();

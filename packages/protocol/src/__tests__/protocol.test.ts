@@ -7,17 +7,21 @@ import {
   ChangeMyPasswordInputSchema,
   getEnabledModels,
   HarnessEventEnvelopeSchema,
+  HarnessSettingsPatchSchema,
   HarnessSettingsSchema,
   isValidCronExpression,
+  MemoryFileSummarySchema,
   ModelCatalogEntrySchema,
   ModelConfigSchema,
   MyQuotaStatusItemSchema,
+  normalizeHarnessSettings,
   ReasoningEffortSchema,
   resolveEffectiveModelConfig,
   RoutineDefinitionSchema,
   RpcMethodSchemas,
   SessionGroupSchema,
   SessionSummarySchema,
+  SkillSummarySchema,
   SsoAuthorizeRequestSchema,
   SsoAuthorizeResponseSchema,
   SsoExchangeRequestSchema,
@@ -471,5 +475,56 @@ describe("protocol state machine & schemas", () => {
     expect(
       HarnessSettingsSchema.safeParse({ autocompactBufferRatio: 0.31 }).success
     ).toBe(false);
+  });
+
+  it("validates scoped SkillSummary, MemoryFileSummary, disabled settings, and #98 RPC schemas", () => {
+    const skill = SkillSummarySchema.parse({
+      id: "demo",
+      name: "demo",
+      description: "Demo skill",
+      path: "/skills/demo/SKILL.md",
+      scope: "global"
+    });
+    expect(skill.scope).toBe("global");
+    expect(skill.enabled).toBe(true);
+
+    const mem = MemoryFileSummarySchema.parse({
+      path: "/memories/AGENTS.md",
+      title: "Project AGENTS.md",
+      tokensEstimate: 42
+    });
+    expect(mem.scope).toBe("project");
+    expect(mem.enabled).toBe(true);
+
+    const settings = normalizeHarnessSettings({
+      disabledSkillIds: ["s1", "s1"],
+      disabledMemoryPaths: ["/memories/AGENTS.md", "/memories/AGENTS.md"]
+    });
+    expect(settings.disabledSkillIds).toEqual(["s1"]);
+    expect(settings.disabledMemoryPaths).toEqual(["/memories/AGENTS.md"]);
+
+    const patch = HarnessSettingsPatchSchema.parse({
+      disabledSkillIds: ["s2"]
+    });
+    expect(patch.disabledSkillIds).toEqual(["s2"]);
+    expect(patch.disabledMemoryPaths).toBeUndefined();
+
+    expect(RpcMethodSchemas["skills.read"].params.safeParse({}).success).toBe(false);
+    expect(RpcMethodSchemas["skills.read"].params.safeParse({ id: "demo" }).success).toBe(true);
+    expect(
+      RpcMethodSchemas["skills.toggle"].params.safeParse({ id: "demo", enabled: false }).success
+    ).toBe(true);
+    expect(
+      RpcMethodSchemas["memories.write"].params.safeParse({
+        path: "/memories/AGENTS.md",
+        content: "# Updated"
+      }).success
+    ).toBe(true);
+    expect(
+      RpcMethodSchemas["memories.toggle"].params.safeParse({
+        path: "/memories/AGENTS.md",
+        enabled: false
+      }).success
+    ).toBe(true);
   });
 });

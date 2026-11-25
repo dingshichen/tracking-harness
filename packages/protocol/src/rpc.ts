@@ -355,9 +355,59 @@ export const RpcMethodSchemas = {
     params: z.object({}).optional(),
     result: z.array(SkillSummarySchema)
   },
+  "skills.read": {
+    params: z
+      .object({
+        id: z.string().min(1).optional(),
+        path: z.string().min(1).optional()
+      })
+      .refine((val) => Boolean(val.id || val.path), {
+        message: "Either id or path must be provided"
+      }),
+    result: z.object({
+      id: z.string(),
+      path: z.string(),
+      content: z.string()
+    })
+  },
+  "skills.toggle": {
+    params: z.object({
+      id: z.string().min(1),
+      enabled: z.boolean()
+    }),
+    result: SkillSummarySchema
+  },
   "memories.list": {
     params: z.object({}).optional(),
     result: z.array(MemoryFileSummarySchema)
+  },
+  "memories.read": {
+    params: z.object({
+      path: z.string().min(1)
+    }),
+    result: z.object({
+      path: z.string(),
+      title: z.string(),
+      scope: z.enum(["project", "global"]).default("project"),
+      enabled: z.boolean().default(true),
+      content: z.string(),
+      tokensEstimate: z.number().int().nonnegative(),
+      updatedAt: z.string().optional()
+    })
+  },
+  "memories.write": {
+    params: z.object({
+      path: z.string().min(1),
+      content: z.string()
+    }),
+    result: MemoryFileSummarySchema
+  },
+  "memories.toggle": {
+    params: z.object({
+      path: z.string().min(1),
+      enabled: z.boolean()
+    }),
+    result: MemoryFileSummarySchema
   },
   "routine.list": {
     params: z.object({}).optional(),

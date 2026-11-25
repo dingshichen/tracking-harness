@@ -577,4 +577,123 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
 
     ws.close();
   });
+
+  it("handles skills.read/toggle and memories.read/write/toggle RPCs with path safety and live context sync (#98)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-98-"));
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-home-98-"));
+    await fs.mkdir(path.join(tmpDir, ".agents", "skills", "srv-proj-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpDir, ".agents", "skills", "srv-proj-skill", "SKILL.md"),
+      "---\nname: srv-proj-skill\ndescription: Server project skill\n---\n# Server Skill Body\n",
+      "utf8"
+    );
+    await fs.mkdir(path.join(homeDir, ".agents", "skills", "srv-global-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(homeDir, ".agents", "skills", "srv-global-skill", "SKILL.md"),
+      "---\nname: srv-global-skill\ndescription: Server global skill\n---\n# Global Skill Body\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(tmpDir, "AGENTS.md"),
+      "# Repo Rules\nInitial project instructions.\n",
+      "utf8"
+    );
+
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      homeDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+      await fs.rm(homeDir, { recursive: true, force: true });
+    });
+
+    let rpcSeq = 1;
+    const rpc = async (method: string, params: unknown = {}) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    const sessRes = await rpc("session.create", { title: "Skills/Memory RPC" });
+    const sessionId = (sessRes.result as { id: string }).id;
+
+    const skillsListRes = await rpc("skills.list");
+    const skills = skillsListRes.result as Array<{ id: string; scope: string; enabled: boolean }>;
+    expect(skills.find((s) => s.id === "srv-proj-skill")).toMatchObject({
+      scope: "project",
+      enabled: true
+    });
+    expect(skills.find((s) => s.id === "srv-global-skill")).toMatchObject({
+      scope: "global",
+      enabled: true
+    });
+
+    const readSkillRes = await rpc("skills.read", { id: "srv-proj-skill" });
+    expect((readSkillRes.result as { content: string }).content).toContain("# Server Skill Body");
+
+    const beforeDetail = (await rpc("session.get", { sessionId })).result as {
+      context?: { categories: Array<{ key: string; tokens: number }> };
+    };
+    const beforeSkillsTok =
+      beforeDetail.context?.categories.find((c) => c.key === "skills")?.tokens ?? 0;
+    const beforeMemTok =
+      beforeDetail.context?.categories.find((c) => c.key === "memory_files")?.tokens ?? 0;
+    expect(beforeSkillsTok).toBeGreaterThan(0);
+    expect(beforeMemTok).toBeGreaterThan(0);
+
+    await rpc("skills.toggle", { id: "srv-proj-skill", enabled: false });
+    const afterToggleDetail = (await rpc("session.get", { sessionId })).result as {
+      context?: { categories: Array<{ key: string; tokens: number }> };
+    };
+    const afterSkillsTok =
+      afterToggleDetail.context?.categories.find((c) => c.key === "skills")?.tokens ?? 0;
+    expect(afterSkillsTok).toBeLessThan(beforeSkillsTok);
+
+    const readMemRes = await rpc("memories.read", { path: "/memories/AGENTS.md" });
+    expect((readMemRes.result as { content: string }).content).toContain("Initial project instructions.");
+
+    const updatedMemory =
+      "# Repo Rules\n" + "Expanded memory directive for token delta verification. ".repeat(6);
+    const writeMemRes = await rpc("memories.write", {
+      path: "/memories/AGENTS.md",
+      content: updatedMemory
+    });
+    expect((writeMemRes.result as { tokensEstimate: number }).tokensEstimate).toBe(
+      Math.ceil(updatedMemory.length / 4)
+    );
+    expect(await fs.readFile(path.join(tmpDir, "AGENTS.md"), "utf8")).toBe(updatedMemory);
+
+    const afterWriteDetail = (await rpc("session.get", { sessionId })).result as {
+      context?: { categories: Array<{ key: string; tokens: number }> };
+    };
+    const afterWriteMemTok =
+      afterWriteDetail.context?.categories.find((c) => c.key === "memory_files")?.tokens ?? 0;
+    expect(afterWriteMemTok).toBeGreaterThan(beforeMemTok);
+
+    await rpc("memories.toggle", { path: "/memories/AGENTS.md", enabled: false });
+    const afterMemOffDetail = (await rpc("session.get", { sessionId })).result as {
+      context?: { categories: Array<{ key: string; tokens: number }> };
+    };
+    expect(
+      afterMemOffDetail.context?.categories.find((c) => c.key === "memory_files")?.tokens
+    ).toBe(0);
+
+    const badRead = await rpc("memories.read", { path: "/memories/../secret.txt" });
+    expect(badRead.error?.message).toMatch(/access denied|not found/i);
+    const badWrite = await rpc("memories.write", {
+      path: "/memories/../../pwn.txt",
+      content: "nope"
+    });
+    expect(badWrite.error?.message).toMatch(/denied/i);
+  });
 });

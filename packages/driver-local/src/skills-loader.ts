@@ -6,7 +6,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { SkillSummary } from "@tracking-harness/protocol";
+import type { AssetScope, SkillSummary } from "@tracking-harness/protocol";
 
 export interface ParsedSkillFrontmatter {
   name?: string;
@@ -17,6 +17,12 @@ export interface ResolveSkillDirsOptions {
   workspaceRoot: string;
   homeDir?: string;
   extraDirs?: string[];
+  extraDirsScope?: AssetScope;
+}
+
+export interface ScopedSkillDirectory {
+  dir: string;
+  scope: AssetScope;
 }
 
 function unquoteYamlScalar(value: string): string {
@@ -134,29 +140,39 @@ export function parseSkillFrontmatter(content: string): ParsedSkillFrontmatter {
 }
 
 /**
+ * 按优先级生成带作用域标记的技能搜索目录列表：工作区项目目录优先于用户全局目录，`.tracking-harness/skills` 优先于 `.agents/skills`。
+ *
+ * @author ding.shichen
+ */
+export function resolveScopedSkillDirectories(options: ResolveSkillDirsOptions): ScopedSkillDirectory[] {
+  const homeDir = options.homeDir ?? os.homedir();
+  const extraScope: AssetScope = options.extraDirsScope ?? "global";
+  const candidates: ScopedSkillDirectory[] = [
+    { dir: path.join(options.workspaceRoot, ".tracking-harness", "skills"), scope: "project" },
+    { dir: path.join(options.workspaceRoot, ".agents", "skills"), scope: "project" },
+    ...(options.extraDirs ?? []).map((dir) => ({ dir, scope: extraScope })),
+    { dir: path.join(homeDir, ".tracking-harness", "skills"), scope: "global" },
+    { dir: path.join(homeDir, ".agents", "skills"), scope: "global" }
+  ];
+
+  const seen = new Set<string>();
+  const resolved: ScopedSkillDirectory[] = [];
+  for (const item of candidates) {
+    const abs = path.resolve(item.dir);
+    if (seen.has(abs)) continue;
+    seen.add(abs);
+    resolved.push({ dir: abs, scope: item.scope });
+  }
+  return resolved;
+}
+
+/**
  * 按优先级生成技能搜索目录列表：工作区目录优先于全局/用户目录，`.tracking-harness/skills` 优先于 `.agents/skills`。
  *
  * @author ding.shichen
  */
 export function resolveSkillDirectories(options: ResolveSkillDirsOptions): string[] {
-  const homeDir = options.homeDir ?? os.homedir();
-  const candidates = [
-    path.join(options.workspaceRoot, ".tracking-harness", "skills"),
-    path.join(options.workspaceRoot, ".agents", "skills"),
-    ...(options.extraDirs ?? []),
-    path.join(homeDir, ".tracking-harness", "skills"),
-    path.join(homeDir, ".agents", "skills")
-  ];
-
-  const seen = new Set<string>();
-  const resolved: string[] = [];
-  for (const dir of candidates) {
-    const abs = path.resolve(dir);
-    if (seen.has(abs)) continue;
-    seen.add(abs);
-    resolved.push(abs);
-  }
-  return resolved;
+  return resolveScopedSkillDirectories(options).map((item) => item.dir);
 }
 
 async function isSkillDirectoryEntry(baseDir: string, entryName: string, isDir: boolean, isSymlink: boolean): Promise<boolean> {
@@ -166,19 +182,25 @@ async function isSkillDirectoryEntry(baseDir: string, entryName: string, isDir: 
   return stat?.isDirectory() ?? false;
 }
 
+function normalizeScopedDirs(dirs: ReadonlyArray<string | ScopedSkillDirectory>): ScopedSkillDirectory[] {
+  return dirs.map((entry) =>
+    typeof entry === "string" ? { dir: entry, scope: "project" } : entry
+  );
+}
+
 /**
- * 从按优先级排列的目录中收集可用技能（按技能目录名去重，保留首个命中目录）。
+ * 从按优先级排列的目录中收集可用技能（按技能目录名去重，保留首个命中目录及对应作用域）。
  *
  * @author ding.shichen
  */
 export async function collectSkillsFromDirectories(
-  dirs: string[],
+  dirs: ReadonlyArray<string | ScopedSkillDirectory>,
   defaultDescription = "Local workspace skill"
 ): Promise<SkillSummary[]> {
   const skills: SkillSummary[] = [];
   const seenIds = new Set<string>();
 
-  for (const baseDir of dirs) {
+  for (const { dir: baseDir, scope } of normalizeScopedDirs(dirs)) {
     const entries = await fs.readdir(baseDir, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       if (seenIds.has(entry.name)) continue;
@@ -201,6 +223,7 @@ export async function collectSkillsFromDirectories(
         name: entry.name,
         description: meta.description || defaultDescription,
         path: `/skills/${entry.name}/SKILL.md`,
+        scope,
         enabled: true,
         tokensEstimate: Math.ceil(content.length / 4)
       });
@@ -221,7 +244,7 @@ function isPathInsideRoot(rootPath: string, candidatePath: string): boolean {
  * @author ding.shichen
  */
 export async function readSkillFileFromDirectories(
-  dirs: string[],
+  dirs: ReadonlyArray<string | ScopedSkillDirectory>,
   relativePath: string
 ): Promise<string | null> {
   if (!relativePath || relativePath.includes("\0") || relativePath.includes("\\")) {
@@ -243,7 +266,7 @@ export async function readSkillFileFromDirectories(
     return null;
   }
 
-  for (const baseDir of dirs) {
+  for (const { dir: baseDir } of normalizeScopedDirs(dirs)) {
     const skillRoot = path.join(baseDir, skillId);
     const hasSkillMd = await fs.stat(path.join(skillRoot, "SKILL.md")).catch(() => null);
     if (!hasSkillMd?.isFile()) {

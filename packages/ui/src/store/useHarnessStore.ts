@@ -390,6 +390,24 @@ export interface HarnessUiState {
   submitInlineComments: () => Promise<void>;
 
   mountFolder: (rootPath: string) => Promise<void>;
+  refreshCustomizeAssets: () => Promise<void>;
+  toggleSkill: (id: string, enabled: boolean) => Promise<SkillSummary>;
+  readSkillContent: (input: { id?: string; path?: string }) => Promise<{
+    id: string;
+    path: string;
+    content: string;
+  }>;
+  toggleMemoryFile: (path: string, enabled: boolean) => Promise<MemoryFileSummary>;
+  readMemoryFile: (path: string) => Promise<{
+    path: string;
+    title: string;
+    scope: "project" | "global";
+    enabled: boolean;
+    content: string;
+    tokensEstimate: number;
+    updatedAt?: string;
+  }>;
+  writeMemoryFile: (path: string, content: string) => Promise<MemoryFileSummary>;
   toggleMcpServer: (id: string, enabled: boolean) => Promise<void>;
   togglePlugin: (id: string, enabled: boolean) => Promise<void>;
   upsertMcpServer: (server: McpServerConfig) => Promise<void>;
@@ -2994,6 +3012,85 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     ]);
     set({ environment: env, workspaceTree: tree, skills, memories, activePresetId: null });
     await refreshBaselineContext(get, set);
+  },
+
+  refreshCustomizeAssets: async () => {
+    const { client } = get();
+    if (!client || typeof client.call !== "function") return;
+    try {
+      const [skillsRes, memoriesRes] = await Promise.all([
+        client.call("skills.list"),
+        client.call("memories.list")
+      ]);
+      set((state) => ({
+        skills: Array.isArray(skillsRes) ? skillsRes : state.skills,
+        memories: Array.isArray(memoriesRes) ? memoriesRes : state.memories
+      }));
+    } catch {
+      // 忽略离线或测试简化 mock 场景下的静默刷新失败
+    }
+  },
+
+  toggleSkill: async (id: string, enabled: boolean) => {
+    const { client } = get();
+    const updated = await client.call("skills.toggle", { id, enabled });
+    set((state) => {
+      const nextDisabled = new Set(state.settings?.disabledSkillIds ?? []);
+      if (enabled) nextDisabled.delete(id);
+      else nextDisabled.add(id);
+      return {
+        skills: state.skills.map((item) =>
+          item.id === id ? { ...item, ...updated, enabled } : item
+        ),
+        settings: state.settings
+          ? { ...state.settings, disabledSkillIds: Array.from(nextDisabled) }
+          : state.settings
+      };
+    });
+    await refreshBaselineContext(get, set);
+    return updated;
+  },
+
+  readSkillContent: async (input: { id?: string; path?: string }) => {
+    return get().client.call("skills.read", input);
+  },
+
+  toggleMemoryFile: async (path: string, enabled: boolean) => {
+    const { client } = get();
+    const updated = await client.call("memories.toggle", { path, enabled });
+    set((state) => {
+      const nextDisabled = new Set(state.settings?.disabledMemoryPaths ?? []);
+      if (enabled) nextDisabled.delete(path);
+      else nextDisabled.add(path);
+      return {
+        memories: state.memories.map((item) =>
+          item.path === path ? { ...item, ...updated, enabled } : item
+        ),
+        settings: state.settings
+          ? { ...state.settings, disabledMemoryPaths: Array.from(nextDisabled) }
+          : state.settings
+      };
+    });
+    await refreshBaselineContext(get, set);
+    return updated;
+  },
+
+  readMemoryFile: async (path: string) => {
+    return get().client.call("memories.read", { path });
+  },
+
+  writeMemoryFile: async (path: string, content: string) => {
+    const { client } = get();
+    const saved = await client.call("memories.write", { path, content });
+    set((state) => {
+      const exists = state.memories.some((item) => item.path === saved.path);
+      const memories = exists
+        ? state.memories.map((item) => (item.path === saved.path ? saved : item))
+        : [...state.memories, saved];
+      return { memories };
+    });
+    await refreshBaselineContext(get, set);
+    return saved;
   },
 
   toggleMcpServer: async (id: string, enabled: boolean) => {

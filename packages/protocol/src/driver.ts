@@ -405,6 +405,14 @@ export interface IEnvMetadataDriver {
   readSkillFile?(workspaceRoot: string, relativePath: string): Promise<string | null>;
   /** 扫描并列出工作区内的记忆文件 */
   listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]>;
+  /** 安全读取指定虚拟记忆文件（如 `/memories/AGENTS.md`）的内容 */
+  readMemoryFile?(workspaceRoot: string, memoryPath: string): Promise<string | null>;
+  /** 安全写入指定虚拟记忆文件并刷新其摘要元数据 */
+  writeMemoryFile?(
+    workspaceRoot: string,
+    memoryPath: string,
+    content: string
+  ): Promise<MemoryFileSummary>;
   /** 获取工作区磁盘存储占用统计（可选能力） */
   getStorageStats?(workspaceRoot: string): Promise<WorkspaceStorageStats>;
 }
