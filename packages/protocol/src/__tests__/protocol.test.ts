@@ -392,4 +392,84 @@ describe("protocol state machine & schemas", () => {
 
     expect(AuthMeResponseSchema.shape.currentSessionId).toBeDefined();
   });
+
+  it("validates session.compact RPC, context.compacted event, and compaction threshold schemas", () => {
+    const compactParams = RpcMethodSchemas["session.compact"].params.parse({
+      sessionId: "sess-compact-1",
+      focus: "保留接口定义与未完成步骤"
+    });
+    expect(compactParams).toEqual({
+      sessionId: "sess-compact-1",
+      focus: "保留接口定义与未完成步骤"
+    });
+
+    const compactResult = RpcMethodSchemas["session.compact"].result.parse({
+      compacted: true,
+      beforeTokens: 90_000,
+      afterTokens: 18_500,
+      summarizedMessages: 8,
+      preservedMessages: 1,
+      snapshot: {
+        usedTokens: 18_500,
+        totalTokens: 100_000,
+        usedPercent: 19,
+        autocompactThresholdRatio: 0.72,
+        thresholdTokens: 72_000,
+        categories: [
+          { key: "messages", label: "Messages", tokens: 12_000, percent: 12, color: "#C96442" }
+        ],
+        mcpToolsList: [],
+        memoryFilesList: [],
+        skillsList: []
+      }
+    });
+    expect(compactResult.snapshot.autocompactThresholdRatio).toBe(0.72);
+    expect(compactResult.snapshot.thresholdTokens).toBe(72_000);
+
+    const compactedEvent = HarnessEventEnvelopeSchema.parse({
+      seq: 88,
+      sessionId: "sess-compact-1",
+      runId: "run-compact-1",
+      timestamp: "2026-11-25T08:00:00.000Z",
+      event: {
+        type: "context.compacted",
+        trigger: "manual",
+        focus: "保留接口定义与未完成步骤",
+        beforeTokens: 90_000,
+        afterTokens: 18_500,
+        summarizedCount: 8,
+        preservedCount: 1,
+        summaryPreview: "Compact summary preview"
+      }
+    });
+    expect(compactedEvent.event.type).toBe("context.compacted");
+
+    const defaultSettings = HarnessSettingsSchema.parse({});
+    expect(defaultSettings.autocompactThresholdRatio).toBe(0.82);
+    expect(defaultSettings.autocompactBufferRatio).toBe(0.15);
+    expect(
+      HarnessSettingsSchema.parse({
+        autocompactThresholdRatio: 0.4,
+        autocompactBufferRatio: 0.05
+      }).autocompactThresholdRatio
+    ).toBe(0.4);
+    expect(
+      HarnessSettingsSchema.parse({
+        autocompactThresholdRatio: 0.95,
+        autocompactBufferRatio: 0.3
+      }).autocompactBufferRatio
+    ).toBe(0.3);
+    expect(
+      HarnessSettingsSchema.safeParse({ autocompactThresholdRatio: 0.39 }).success
+    ).toBe(false);
+    expect(
+      HarnessSettingsSchema.safeParse({ autocompactThresholdRatio: 0.96 }).success
+    ).toBe(false);
+    expect(
+      HarnessSettingsSchema.safeParse({ autocompactBufferRatio: 0.04 }).success
+    ).toBe(false);
+    expect(
+      HarnessSettingsSchema.safeParse({ autocompactBufferRatio: 0.31 }).success
+    ).toBe(false);
+  });
 });

@@ -58,6 +58,7 @@ function flattenTreePaths(nodes: WorkspaceTreeNode[]): string[] {
 
 const SLASH_COMMANDS = [
   { cmd: "/new", desc: "Start a fresh conversation" },
+  { cmd: "/compact", desc: "Compact history into summary (/compact [focus])" },
   { cmd: "/side ", desc: "Ask a zero-pollution Side Chat question (Ctrl+;)" },
   { cmd: "/mode ask", desc: "Switch execution permission to Ask" },
   { cmd: "/mode plan", desc: "Switch execution permission to Plan" },
@@ -326,6 +327,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     setPermissionMode,
     setActiveModel,
     sendMessage,
+    compactSession,
     steerRun,
     abortRun,
     createNewSession,
@@ -860,6 +862,13 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     if (trimmed === "/new") {
       setComposerText("");
       void createNewSession();
+      focusComposerInput();
+      return true;
+    }
+    if (trimmed === "/compact" || trimmed.startsWith("/compact ")) {
+      const focus = trimmed.slice(8).trim() || undefined;
+      setComposerText("");
+      void compactSession(focus);
       focusComposerInput();
       return true;
     }
@@ -1466,6 +1475,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           />
           <button
             type="button"
+            aria-label="Send steering update"
+            title="Send steering update"
             disabled={!steerInput.trim()}
             onClick={() => {
               void steerRun(steerInput);
@@ -1474,7 +1485,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             className="rounded-lg p-1 disabled:opacity-30"
             style={{ color: "var(--accent)" }}
           >
-            <Send className="h-3.5 w-3.5" />
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       )}

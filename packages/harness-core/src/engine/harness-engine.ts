@@ -1,6 +1,6 @@
-import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
+import { AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
-import { Command, MemorySaver, isInterrupted, type CompiledStateGraph } from "@langchain/langgraph";
+import { Command, MemorySaver, REMOVE_ALL_MESSAGES, isInterrupted, type CompiledStateGraph } from "@langchain/langgraph";
 import {
   createDeepAgent,
   type DeepAgent,
@@ -66,7 +66,12 @@ import {
   type ClarificationInterruptPayload
 } from "../middleware/clarifying-cards.js";
 import {
+  compactConversationMessages,
+  createAutoCompactionMiddleware
+} from "../middleware/context-compaction.js";
+import {
   buildContextSnapshot,
+  computeStaticContextTokens,
   createContextTelemetryMiddleware
 } from "../middleware/context-telemetry.js";
 import { createDiffTrackerMiddleware } from "../middleware/diff-tracker.js";
@@ -84,7 +89,7 @@ import {
   queryModelCatalog
 } from "../models/model-catalog-sync.js";
 import { createId, nowIso } from "../utils/id.js";
-import { extractTextContent } from "../utils/tokens.js";
+import { estimateMessagesTokens, extractTextContent } from "../utils/tokens.js";
 
 export interface HarnessEngineOptions {
   driver: IHarnessDriver;
@@ -364,15 +369,28 @@ export class HarnessEngine {
       },
       this.defaultSettings
     );
-    if (
+    const compactionConfigChanged =
+      (sanitizedPatch.autocompactThresholdRatio !== undefined &&
+        merged.autocompactThresholdRatio !== current.autocompactThresholdRatio) ||
+      (sanitizedPatch.autocompactBufferRatio !== undefined &&
+        merged.autocompactBufferRatio !== current.autocompactBufferRatio);
+    const contextAffectingChanged =
+      compactionConfigChanged ||
       sanitizedPatch.providers !== undefined ||
       sanitizedPatch.models !== undefined ||
-      sanitizedPatch.activeModelId !== undefined
-    ) {
+      sanitizedPatch.activeModelId !== undefined ||
+      sanitizedPatch.systemInstructions !== undefined ||
+      sanitizedPatch.mcpServers !== undefined;
+
+    if (contextAffectingChanged) {
       this.activeAgents.clear();
     }
     const persisted = await this.driver.persistence.settings.save(merged);
-    return this.buildManagedCatalogSettings(persisted);
+    const effective = this.buildManagedCatalogSettings(persisted);
+    if (contextAffectingChanged) {
+      await this.refreshSessionContextSnapshots(effective);
+    }
+    return effective;
   }
 
   async fetchProviderModels(input: {
@@ -622,8 +640,17 @@ export class HarnessEngine {
     const events = await this.driver.persistence.events.readAfter(sessionId, afterSeq);
     const environment = await this.driver.env.getEnvironmentInfo(session.workspaceRoot);
     const detail = reconstructSessionDetail(session, events, environment);
-    if (!detail.context && afterSeq === 0) {
-      detail.context = await this.buildBaselineContextSnapshot(session);
+    if (afterSeq === 0) {
+      if (!detail.context) {
+        detail.context = await this.buildBaselineContextSnapshot(session);
+      } else {
+        const settings = await this.getSettings();
+        detail.context = await this.recomputeContextSnapshotIfNeeded(
+          session,
+          settings,
+          detail.context
+        );
+      }
     }
     return detail;
   }
@@ -929,24 +956,10 @@ export class HarnessEngine {
     const contextMessages: BaseMessage[] = [
       new SystemMessage(
         "You are answering a temporary Side Chat question. Use the main conversation context to explain or verify concepts concisely. Do not mutate files or claim edits."
-      )
+      ),
+      ...reconstructChatHistoryMessages(existingEvents.slice(-30)),
+      new HumanMessage(input.prompt)
     ];
-
-    for (const env of existingEvents.slice(-30)) {
-      if (env.event.type === "message.user") {
-        const attachmentNames = env.event.attachments?.map((a) => a.name).join(", ");
-        const content = [
-          env.event.content,
-          attachmentNames ? `[Attachments: ${attachmentNames}]` : ""
-        ]
-          .filter(Boolean)
-          .join("\n");
-        contextMessages.push(new HumanMessage(content));
-      } else if (env.event.type === "message.completed") {
-        contextMessages.push(new AIMessage(env.event.content));
-      }
-    }
-    contextMessages.push(new HumanMessage(input.prompt));
 
     let fullAnswer = "";
     const runId = createId("side");
@@ -971,6 +984,139 @@ export class HarnessEngine {
     });
 
     return { sideChatId: input.sideChatId, answer: fullAnswer };
+  }
+
+  /**
+   * 手动将指定会话的 LangGraph 检查点历史压缩为摘要，同步更新上下文遥测快照。
+   * @author ding.shichen
+   */
+  async compactSession(input: {
+    sessionId: string;
+    focus?: string;
+  }): Promise<{
+    compacted: boolean;
+    beforeTokens: number;
+    afterTokens: number;
+    summarizedMessages: number;
+    preservedMessages: number;
+    snapshot: ContextSnapshot;
+  }> {
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+    if (
+      this.startingRuns.has(input.sessionId) ||
+      this.activeAbortControllers.has(input.sessionId) ||
+      session.status === "running"
+    ) {
+      throw new Error(
+        "Cannot compact session while a turn is in progress. Wait for it to finish or stop it first."
+      );
+    }
+    const pendingInterrupt = this.pendingInterrupts.get(input.sessionId);
+    if (
+      pendingInterrupt ||
+      session.status === "awaiting_clarification" ||
+      session.status === "awaiting_approval" ||
+      session.status === "awaiting_takeover"
+    ) {
+      const kind =
+        pendingInterrupt?.kind ??
+        (session.status === "awaiting_approval"
+          ? "approval"
+          : session.status === "awaiting_takeover"
+            ? "takeover"
+            : "clarification");
+      throw new Error(
+        `Cannot compact session while awaiting user ${kind}. Please resolve the pending prompt first.`
+      );
+    }
+
+    const settings = await this.getSettings();
+    const modelTarget = this.resolveModelExecutionTarget(settings, session.modelId);
+    const {
+      agent,
+      model,
+      modelConfig,
+      telemetryBaseOptions,
+      existingEvents,
+      cleanupMcp
+    } = await this.buildAgentForSession(session, settings, modelTarget);
+
+    try {
+      const stateSnapshot = await agent.graph
+        .getState({ configurable: { thread_id: session.id } })
+        .catch(() => null);
+      const checkpointMessages = (
+        stateSnapshot?.values as { messages?: BaseMessage[] } | undefined
+      )?.messages;
+      const hasCheckpointMessages =
+        Array.isArray(checkpointMessages) && checkpointMessages.length > 0;
+      const currentMessages: BaseMessage[] = hasCheckpointMessages
+        ? checkpointMessages
+        : reconstructChatHistoryMessages(existingEvents);
+
+      const beforeMessageTokens = estimateMessagesTokens(currentMessages);
+      const beforeSnapshot = buildContextSnapshot(beforeMessageTokens, telemetryBaseOptions);
+
+      const compaction = await compactConversationMessages({
+        messages: currentMessages,
+        model,
+        focus: input.focus,
+        trimTokensToSummarize: Math.max(4000, Math.floor(modelConfig.contextWindowTokens * 0.5))
+      });
+
+      if (!compaction.compacted) {
+        return {
+          compacted: false,
+          beforeTokens: beforeSnapshot.usedTokens,
+          afterTokens: beforeSnapshot.usedTokens,
+          summarizedMessages: 0,
+          preservedMessages: compaction.preservedMessages,
+          snapshot: beforeSnapshot
+        };
+      }
+
+      const stateUpdateMessages = hasCheckpointMessages
+        ? [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...compaction.messages]
+        : compaction.messages;
+      await agent.graph.updateState(
+        { configurable: { thread_id: session.id } },
+        { messages: stateUpdateMessages }
+      );
+
+      const afterMessageTokens = estimateMessagesTokens(compaction.messages);
+      const afterSnapshot = buildContextSnapshot(afterMessageTokens, telemetryBaseOptions);
+      const runId = createId("compact");
+
+      await this.emitEvent(session.id, runId, {
+        type: "context.compacted",
+        trigger: "manual",
+        focus: input.focus?.trim() || undefined,
+        beforeTokens: beforeSnapshot.usedTokens,
+        afterTokens: afterSnapshot.usedTokens,
+        summarizedCount: compaction.summarizedMessages,
+        preservedCount: compaction.preservedMessages,
+        summaryPreview: compaction.summaryPreview
+      });
+      await this.emitEvent(session.id, runId, {
+        type: "context.snapshot",
+        snapshot: afterSnapshot
+      });
+      await this.flushEmits(session.id);
+
+      return {
+        compacted: true,
+        beforeTokens: beforeSnapshot.usedTokens,
+        afterTokens: afterSnapshot.usedTokens,
+        summarizedMessages: compaction.summarizedMessages,
+        preservedMessages: compaction.preservedMessages,
+        snapshot: afterSnapshot
+      };
+    } finally {
+      await cleanupMcp();
+    }
   }
 
   async submitDiffComments(
@@ -1313,7 +1459,14 @@ export class HarnessEngine {
     session: SessionSummary,
     settings: HarnessSettings,
     primaryTarget: ResolvedModelExecutionTarget
-  ): Promise<{ agent: DeepAgent; cleanupMcp: () => Promise<void> }> {
+  ): Promise<{
+    agent: DeepAgent;
+    model: ReturnType<typeof createChatModel>;
+    modelConfig: ModelConfig;
+    telemetryBaseOptions: Omit<Parameters<typeof buildContextSnapshot>[1], never>;
+    existingEvents: HarnessEventEnvelope[];
+    cleanupMcp: () => Promise<void>;
+  }> {
     const callSource = this.routineRunIds.has(session.id) ? "routine" : "interactive";
     const modelConfig = primaryTarget.config;
     const model = createChatModel(
@@ -1377,23 +1530,36 @@ export class HarnessEngine {
       void this.emitEvent(session.id, "telemetry", event);
     };
 
+    const telemetryBaseOptions = {
+      totalTokens: modelConfig.contextWindowTokens,
+      autocompactThresholdRatio: settings.autocompactThresholdRatio,
+      autocompactBufferRatio: settings.autocompactBufferRatio,
+      systemPromptText: systemPrompt,
+      mcpAssets: mcpToolset.assets,
+      skills,
+      memoryFiles,
+      systemToolDefsText: DEFAULT_SYSTEM_TOOL_DEFS_TEXT
+    };
+    const staticOverheadTokens = computeStaticContextTokens(telemetryBaseOptions);
+
     const customMiddlewares = [
       todoListMiddleware(),
       toolCallLimitMiddleware({ threadLimit: 200, runLimit: 40, exitBehavior: "continue" }),
       ...(fallbackModels.length > 0 ? [modelFallbackMiddleware(...fallbackModels)] : []),
+      createAutoCompactionMiddleware({
+        model,
+        totalTokens: modelConfig.contextWindowTokens,
+        autocompactThresholdRatio: settings.autocompactThresholdRatio,
+        staticOverheadTokens,
+        emit: emitForRun
+      }),
       createClarifyingCardMiddleware(),
       createSteeringMiddleware(session.id, this.steeringMailbox, emitForRun),
       createDiffTrackerMiddleware(this.driver.fs, emitForRun),
       createBrowserTakeoverMiddleware(this.driver.browser),
       createArtifactEmitterMiddleware(emitForRun, initialArtifactVersions),
       createContextTelemetryMiddleware({
-        totalTokens: modelConfig.contextWindowTokens,
-        autocompactBufferRatio: settings.autocompactBufferRatio,
-        systemPromptText: systemPrompt,
-        mcpAssets: mcpToolset.assets,
-        skills,
-        memoryFiles,
-        systemToolDefsText: DEFAULT_SYSTEM_TOOL_DEFS_TEXT,
+        ...telemetryBaseOptions,
         emit: emitForRun
       })
     ];
@@ -1441,6 +1607,10 @@ export class HarnessEngine {
     this.activeAgents.set(session.id, agent as unknown as DeepAgent);
     return {
       agent: agent as unknown as DeepAgent,
+      model,
+      modelConfig,
+      telemetryBaseOptions,
+      existingEvents,
       cleanupMcp: mcpToolset.close
     };
   }
@@ -1470,6 +1640,7 @@ export class HarnessEngine {
 
     return buildContextSnapshot(0, {
       totalTokens: resolvedModel?.contextWindowTokens ?? 1_000_000,
+      autocompactThresholdRatio: settings.autocompactThresholdRatio,
       autocompactBufferRatio: settings.autocompactBufferRatio,
       systemPromptText: this.buildSystemPrompt(settings),
       mcpAssets: [],
@@ -1477,6 +1648,81 @@ export class HarnessEngine {
       memoryFiles,
       systemToolDefsText: DEFAULT_SYSTEM_TOOL_DEFS_TEXT
     });
+  }
+
+  /**
+   * 当全局设置（如压缩阈值、Buffer 比例、系统提示词或模型）变化后，
+   * 根据会话已有的最新快照重算白盒上下文指标并保证遥测同步。
+   * @author ding.shichen
+   */
+  private async recomputeContextSnapshot(
+    session: SessionSummary,
+    settings: HarnessSettings,
+    previous: ContextSnapshot
+  ): Promise<ContextSnapshot> {
+    const resolvedModel = resolveEffectiveModelConfig(settings, session.modelId || undefined);
+    const [skills, memoryFiles] = await Promise.all([
+      this.driver.env.listSkills(session.workspaceRoot),
+      this.driver.env.listMemoryFiles(session.workspaceRoot)
+    ]);
+    const messagesTokens =
+      previous.categories.find((c) => c.key === "messages")?.tokens ?? 0;
+
+    return buildContextSnapshot(messagesTokens, {
+      totalTokens: resolvedModel?.contextWindowTokens ?? previous.totalTokens,
+      autocompactThresholdRatio: settings.autocompactThresholdRatio,
+      autocompactBufferRatio: settings.autocompactBufferRatio,
+      systemPromptText: this.buildSystemPrompt(settings),
+      mcpAssets: previous.mcpToolsList ?? [],
+      skills,
+      memoryFiles,
+      systemToolDefsText: DEFAULT_SYSTEM_TOOL_DEFS_TEXT
+    });
+  }
+
+  private async recomputeContextSnapshotIfNeeded(
+    session: SessionSummary,
+    settings: HarnessSettings,
+    previous: ContextSnapshot
+  ): Promise<ContextSnapshot> {
+    const next = await this.recomputeContextSnapshot(session, settings, previous);
+    const changed =
+      previous.autocompactThresholdRatio !== next.autocompactThresholdRatio ||
+      previous.thresholdTokens !== next.thresholdTokens ||
+      previous.reservedTokens !== next.reservedTokens ||
+      previous.reservedPercent !== next.reservedPercent ||
+      previous.totalTokens !== next.totalTokens ||
+      previous.usedTokens !== next.usedTokens;
+    return changed ? next : previous;
+  }
+
+  private async refreshSessionContextSnapshots(settings: HarnessSettings): Promise<void> {
+    const sessions = await this.driver.persistence.sessions.list();
+    for (const session of sessions) {
+      if (session.isArchived || session.status === "running" || session.lastSeq <= 0) {
+        continue;
+      }
+      const events = await this.driver.persistence.events.readAfter(session.id, 0);
+      let latestSnapshot: ContextSnapshot | undefined;
+      for (const env of events) {
+        if (env.event.type === "context.snapshot") {
+          latestSnapshot = env.event.snapshot;
+        }
+      }
+      if (!latestSnapshot) continue;
+      const next = await this.recomputeContextSnapshotIfNeeded(
+        session,
+        settings,
+        latestSnapshot
+      );
+      if (next !== latestSnapshot) {
+        await this.emitEvent(session.id, "telemetry", {
+          type: "context.snapshot",
+          snapshot: next
+        });
+        await this.flushEmits(session.id);
+      }
+    }
   }
 
   private resolveModelConfig(
@@ -1601,6 +1847,25 @@ export class HarnessEngine {
   private async flushEmits(sessionId: string): Promise<void> {
     await (this.emitQueues.get(sessionId) ?? Promise.resolve());
   }
+}
+
+function reconstructChatHistoryMessages(events: readonly HarnessEventEnvelope[]): BaseMessage[] {
+  const out: BaseMessage[] = [];
+  for (const env of events) {
+    if (env.event.type === "message.user") {
+      const attachmentNames = env.event.attachments?.map((a) => a.name).join(", ");
+      const content = [
+        env.event.content,
+        attachmentNames ? `[Attachments: ${attachmentNames}]` : ""
+      ]
+        .filter(Boolean)
+        .join("\n");
+      out.push(new HumanMessage({ id: env.event.messageId, content }));
+    } else if (env.event.type === "message.completed") {
+      out.push(new AIMessage({ id: env.event.messageId, content: env.event.content }));
+    }
+  }
+  return out;
 }
 
 function classifyToolCategory(toolName: string): ToolCategory {

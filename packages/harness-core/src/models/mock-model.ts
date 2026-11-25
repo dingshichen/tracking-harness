@@ -177,6 +177,34 @@ export class DeterministicMockChatModel extends BaseChatModel {
     const prompt = lastUserText ? extractTextContent(lastUserText.content) : "";
     const lower = prompt.toLowerCase();
 
+    if (
+      prompt.includes("[Tracking Harness Manual Compaction]") ||
+      (prompt.includes("Context Extraction Assistant") && prompt.includes("Messages to summarize:"))
+    ) {
+      const focusMatch = prompt.match(/<compaction_focus>[\s\S]*?related to:\s*([^\n<]+)/i);
+      const focusText = focusMatch?.[1]?.trim();
+      const messagesBlockMatch = prompt.match(/<messages>([\s\S]*?)<\/messages>/i);
+      const rawHistory = (messagesBlockMatch?.[1] ?? prompt)
+        .replace(/^Messages to summarize:\s*/i, "")
+        .trim();
+      const turns = rawHistory
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^(Human|AI|System|Tool):/i.test(line));
+      const firstTopic = (turns[0] ?? rawHistory).slice(0, 56).replace(/\s+/g, " ");
+      const latestTopic =
+        turns.length > 1 ? turns[turns.length - 1]!.slice(0, 56).replace(/\s+/g, " ") : "";
+      const summaryParts = [
+        `Compacted summary of ${Math.max(1, turns.length)} messages.`,
+        focusText ? `Focus: ${focusText}.` : "",
+        firstTopic ? `Start: ${firstTopic}` : "",
+        latestTopic ? `Latest: ${latestTopic}` : ""
+      ].filter(Boolean);
+      return {
+        content: summaryParts.join(" ")
+      };
+    }
+
     if (lower.includes("[clarify]") && this.boundToolNames.includes("request_clarification")) {
       return {
         reasoning: "User request is underspecified; issuing structured clarifying card.",

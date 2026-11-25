@@ -39,6 +39,7 @@ import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
+import { formatCompactTokens } from "../utils/context-metrics.js";
 
 const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
   if (!text.trim()) return null;
@@ -1466,6 +1467,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   platformBridge
 }) => {
   const messages = useHarnessStore((s) => s.messages);
+  const compactions = useHarnessStore((s) => s.compactions);
   const createNewSession = useHarnessStore((s) => s.createNewSession);
   const setModalOpen = useHarnessStore((s) => s.setModalOpen);
   const sideChatOpen = useHarnessStore((s) => s.sideChatOpen);
@@ -1546,6 +1548,30 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 AssistantMessage: AssistantMessageRow
               }}
             />
+            {compactions.length > 0 && (
+              <div
+                data-testid="chat-compaction-banner"
+                className="my-3 flex items-center justify-center"
+              >
+                <span
+                  className="font-code inline-flex max-w-full items-center gap-1.5 truncate rounded-full px-3 py-1 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--bg-sidebar)",
+                    border: "1px solid var(--border-subtle)",
+                    color: "var(--text-secondary)"
+                  }}
+                >
+                  <span>
+                    上下文已{compactions[compactions.length - 1]!.trigger === "auto" ? "自动" : "手动"}压缩 ·{" "}
+                    {formatCompactTokens(compactions[compactions.length - 1]!.beforeTokens)} →{" "}
+                    {formatCompactTokens(compactions[compactions.length - 1]!.afterTokens)} tokens
+                    {compactions[compactions.length - 1]!.focus
+                      ? ` · focus: ${compactions[compactions.length - 1]!.focus}`
+                      : ""}
+                  </span>
+                </span>
+              </div>
+            )}
             <PendingInterruptCard platformBridge={platformBridge} />
             <SessionErrorCard />
           </div>
