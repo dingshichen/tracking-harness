@@ -94,7 +94,14 @@ export const DiscoveredModelSchema = z.object({
   label: z.string(),
   contextWindowTokens: z.number().int().positive().optional(),
   maxOutputTokens: z.number().int().positive().optional(),
-  ownedBy: z.string().optional()
+  ownedBy: z.string().optional(),
+  catalogModelId: z.string().optional(),
+  supportsVision: z.boolean().optional(),
+  supportsReasoning: z.boolean().optional(),
+  supportedReasoningEfforts: z.array(ReasoningEffortSchema).optional(),
+  defaultReasoningEffort: ReasoningEffortSchema.optional(),
+  inputPricePerMtok: z.number().nonnegative().optional(),
+  outputPricePerMtok: z.number().nonnegative().optional()
 });
 /**
  * 从供应商接口自动发现的模型信息类型。
@@ -116,6 +123,10 @@ export const ModelConfigSchema = z.object({
   baseUrl: z.string().optional(),
   apiKey: z.string().optional(),
   apiKeyEnv: z.string().optional(),
+  catalogModelId: z.string().nullable().optional(),
+  supportsVision: z.boolean().optional(),
+  supportsReasoning: z.boolean().optional(),
+  supportedReasoningEfforts: z.array(ReasoningEffortSchema).optional(),
   reasoningEffort: ReasoningEffortSchema.default("xhigh"),
   contextWindowTokens: z.number().int().positive().default(1_000_000),
   maxOutputTokens: z.number().int().positive().default(16_384),

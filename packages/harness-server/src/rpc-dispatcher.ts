@@ -232,6 +232,16 @@ async function executeRpcMethod(
       return engine.fetchProviderModels(
         params as Parameters<HarnessEngine["fetchProviderModels"]>[0]
       );
+    case "modelCatalog.list":
+      return engine.listModelCatalog(
+        params as Parameters<HarnessEngine["listModelCatalog"]>[0]
+      );
+    case "modelCatalog.sync":
+      return engine.syncModelCatalog();
+    case "modelCatalog.match":
+      return engine.matchModelCatalog(
+        params as Parameters<HarnessEngine["matchModelCatalog"]>[0]
+      );
 
     case "preset.list":
       return driver.persistence.settings.listPresets();

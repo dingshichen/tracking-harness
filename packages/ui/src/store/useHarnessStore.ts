@@ -21,6 +21,10 @@ import {
   type LlmProviderId,
   type McpServerConfig,
   type MemoryFileSummary,
+  type ModelCatalogEntry,
+  type ModelCatalogMatchResult,
+  type ModelCatalogSyncStatus,
+  type ModelCatalogVendorSummary,
   type ModelConfig,
   type OrganizationSummary,
   type OrgRole,
@@ -249,6 +253,11 @@ export interface HarnessUiState {
   contextSnapshot: ContextSnapshot | null;
   environment: EnvironmentInfo | null;
   settings: HarnessSettings | null;
+  modelCatalog: ModelCatalogEntry[];
+  modelCatalogVendors: ModelCatalogVendorSummary[];
+  modelCatalogSyncStatus: ModelCatalogSyncStatus | null;
+  modelCatalogLoading: boolean;
+  modelCatalogSyncing: boolean;
   skills: SkillSummary[];
   memories: MemoryFileSummary[];
   presets: EnvironmentPreset[];
@@ -359,11 +368,20 @@ export interface HarnessUiState {
     apiKeyEnv?: string;
   }) => Promise<DiscoveredModel[]>;
   fetchAndSyncProviderModels: (providerId: string) => Promise<number>;
+  loadModelCatalog: () => Promise<void>;
+  syncModelCatalog: () => Promise<number>;
+  matchModelCatalog: (modelKey: string, providerType?: LlmProviderId) => Promise<ModelCatalogMatchResult[]>;
   addCustomModel: (
     providerId: string,
     input: {
       model: string;
       label?: string;
+      catalogModelId?: string | null;
+      supportsVision?: boolean;
+      contextWindowTokens?: number;
+      maxOutputTokens?: number;
+      supportsReasoning?: boolean;
+      supportedReasoningEfforts?: ReasoningEffort[];
       reasoningEffort?: ReasoningEffort;
       enabled?: boolean;
     }
@@ -371,7 +389,20 @@ export interface HarnessUiState {
   toggleModelEnabled: (modelId: string, enabled: boolean) => Promise<void>;
   updateModelConfig: (
     modelId: string,
-    patch: Partial<Pick<ModelConfig, "label" | "reasoningEffort" | "contextWindowTokens" | "maxOutputTokens" | "temperature">>
+    patch: Partial<
+      Pick<
+        ModelConfig,
+        | "label"
+        | "catalogModelId"
+        | "supportsVision"
+        | "supportsReasoning"
+        | "supportedReasoningEfforts"
+        | "reasoningEffort"
+        | "contextWindowTokens"
+        | "maxOutputTokens"
+        | "temperature"
+      >
+    >
   ) => Promise<void>;
   deleteModel: (modelId: string) => Promise<void>;
   refreshWorkspaceTree: () => Promise<void>;
@@ -1105,6 +1136,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   contextSnapshot: null,
   environment: null,
   settings: null,
+  modelCatalog: [],
+  modelCatalogVendors: [],
+  modelCatalogSyncStatus: null,
+  modelCatalogLoading: false,
+  modelCatalogSyncing: false,
   skills: [],
   memories: [],
   presets: [],
@@ -3073,10 +3109,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           provider: provider.type,
           scope: "local",
           managed: false,
+          catalogModelId: prev.catalogModelId ?? d.catalogModelId ?? null,
+          supportsVision: prev.supportsVision ?? d.supportsVision,
+          supportsReasoning: prev.supportsReasoning ?? d.supportsReasoning,
+          supportedReasoningEfforts:
+            prev.supportedReasoningEfforts && prev.supportedReasoningEfforts.length > 0
+              ? prev.supportedReasoningEfforts
+              : d.supportedReasoningEfforts,
           contextWindowTokens: prev.contextWindowTokens || d.contextWindowTokens || 128_000,
           maxOutputTokens: prev.maxOutputTokens || d.maxOutputTokens || 16_384
         };
       }
+      const supportsReasoning = d.supportsReasoning;
+      const supportedEfforts =
+        supportsReasoning === true ? (d.supportedReasoningEfforts ?? []) : undefined;
       return {
         id: `${providerId}::${d.model}`,
         providerId,
@@ -3085,7 +3131,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         model: d.model,
         label: d.label || d.model,
         enabled: false,
-        reasoningEffort: "xhigh",
+        catalogModelId: d.catalogModelId ?? null,
+        supportsVision: d.supportsVision,
+        supportsReasoning,
+        supportedReasoningEfforts: supportedEfforts,
+        reasoningEffort:
+          d.defaultReasoningEffort ??
+          (supportedEfforts && supportedEfforts.length > 0
+            ? supportedEfforts[supportedEfforts.length - 1]
+            : undefined) ??
+          "xhigh",
         contextWindowTokens: d.contextWindowTokens ?? 128_000,
         maxOutputTokens: d.maxOutputTokens ?? 16_384,
         temperature: 0.2,
@@ -3100,6 +3155,64 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       models: [...otherLocalModels, ...syncedModels, ...manualModels]
     });
     return res.models.length;
+  },
+
+  loadModelCatalog: async () => {
+    const { client, controlCenterClient, authStatus, executionMode } = get();
+    set({ modelCatalogLoading: true });
+    try {
+      let res;
+      if (authStatus === "authenticated" && executionMode === "cloud" && controlCenterClient.getAccessToken()) {
+        res = await controlCenterClient.listModelCatalog({ limit: 500 });
+      } else {
+        try {
+          res = await client.call("modelCatalog.list", { limit: 500 });
+        } catch (err) {
+          if (authStatus === "authenticated" && controlCenterClient.getAccessToken()) {
+            res = await controlCenterClient.listModelCatalog({ limit: 500 });
+          } else {
+            throw err;
+          }
+        }
+      }
+      if (res && Array.isArray(res.items)) {
+        set({
+          modelCatalog: res.items,
+          modelCatalogVendors: Array.isArray(res.vendors) ? res.vendors : [],
+          modelCatalogSyncStatus: res.syncStatus ?? null
+        });
+      }
+    } catch {
+      // 忽略离线或未提供 modelCatalog RPC 的测试环境异常
+    } finally {
+      set({ modelCatalogLoading: false });
+    }
+  },
+
+  syncModelCatalog: async () => {
+    const { client, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Syncing local model catalog is disabled in Web Cloud Sandbox mode.");
+    }
+    set({ modelCatalogSyncing: true });
+    try {
+      const res = await client.call("modelCatalog.sync", { force: true });
+      await get().loadModelCatalog();
+      set({ modelCatalogSyncStatus: res.syncStatus });
+      return res.total;
+    } finally {
+      set({ modelCatalogSyncing: false });
+    }
+  },
+
+  matchModelCatalog: async (modelKey, providerType) => {
+    const { client, controlCenterClient, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud" && controlCenterClient.getAccessToken()) {
+      const res = await controlCenterClient.matchModelCatalog({ modelKey, providerType });
+      return res.matches;
+    }
+    const res = await client.call("modelCatalog.match", { modelKey, providerType });
+    return res.matches;
   },
 
   addCustomModel: async (providerId, input) => {
@@ -3118,6 +3231,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     );
     const targetId = match?.id ?? `${providerId}::${modelName}`;
     const enabled = input.enabled ?? true;
+    const supportsReasoning = input.supportsReasoning ?? match?.supportsReasoning ?? false;
+    const supportedEfforts = supportsReasoning
+      ? (input.supportedReasoningEfforts ?? match?.supportedReasoningEfforts ?? [])
+      : [];
 
     const nextLocalModels: ModelConfig[] = match
       ? existingLocalModels.map((m) =>
@@ -3126,7 +3243,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
                 ...m,
                 enabled,
                 label: input.label?.trim() || m.label,
+                catalogModelId:
+                  input.catalogModelId !== undefined ? input.catalogModelId : m.catalogModelId,
+                supportsVision:
+                  input.supportsVision !== undefined ? input.supportsVision : m.supportsVision,
+                supportsReasoning,
+                supportedReasoningEfforts: supportedEfforts,
                 reasoningEffort: input.reasoningEffort ?? m.reasoningEffort,
+                contextWindowTokens: input.contextWindowTokens ?? m.contextWindowTokens,
+                maxOutputTokens: input.maxOutputTokens ?? m.maxOutputTokens,
                 scope: "local",
                 managed: false
               }
@@ -3142,9 +3267,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             model: modelName,
             label: input.label?.trim() || modelName,
             enabled,
-            reasoningEffort: input.reasoningEffort ?? "xhigh",
-            contextWindowTokens: 128_000,
-            maxOutputTokens: 16_384,
+            catalogModelId: input.catalogModelId ?? null,
+            supportsVision: input.supportsVision ?? false,
+            supportsReasoning,
+            supportedReasoningEfforts: supportedEfforts,
+            reasoningEffort:
+              input.reasoningEffort ??
+              supportedEfforts[supportedEfforts.length - 1] ??
+              "xhigh",
+            contextWindowTokens: input.contextWindowTokens ?? 128_000,
+            maxOutputTokens: input.maxOutputTokens ?? 16_384,
             temperature: 0.2,
             fallbackModels: [],
             scope: "local",

@@ -5,7 +5,11 @@ import type {
   AuthStatusResponse,
   AuthTokensResponse,
   EffectiveCatalogResponse,
+  LlmProviderId,
   ManagedRuntimeContext,
+  ModelCatalogListQuery,
+  ModelCatalogMatchResult,
+  ModelCatalogResponse,
   SsoExchangeRequest,
   UsageDashboardStats,
   UsageLogRecord,
@@ -278,5 +282,30 @@ export class ControlCenterClient {
     range: "today" | "7d" | "30d" = "30d"
   ): Promise<{ dashboard: UsageDashboardStats; logs: UsageLogRecord[] }> {
     return this.request(`/api/me/usage?range=${range}`);
+  }
+
+  async listModelCatalog(params?: ModelCatalogListQuery): Promise<ModelCatalogResponse> {
+    const qs = new URLSearchParams();
+    if (params?.query) qs.set("query", params.query);
+    if (params?.vendor) qs.set("vendor", params.vendor);
+    if (params?.providerType) qs.set("providerType", params.providerType);
+    if (params?.visionOnly) qs.set("visionOnly", "true");
+    if (params?.reasoningOnly) qs.set("reasoningOnly", "true");
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<ModelCatalogResponse>(`/api/model-catalog${suffix}`);
+  }
+
+  async matchModelCatalog(params: {
+    modelKey: string;
+    providerType?: LlmProviderId;
+    limit?: number;
+  }): Promise<{ matches: ModelCatalogMatchResult[] }> {
+    const qs = new URLSearchParams({ modelKey: params.modelKey });
+    if (params.providerType) qs.set("providerType", params.providerType);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    return this.request<{ matches: ModelCatalogMatchResult[] }>(
+      `/api/model-catalog/match?${qs.toString()}`
+    );
   }
 }

@@ -369,11 +369,25 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     Boolean(pendingInterrupt) || isAwaitingInterruptStatus(activeSessionStatus);
   const hasText = inputValue.trim().length > 0;
   const hasPendingAttachments = pendingAttachments.length > 0;
+  const hasImageAttachment = pendingAttachments.some((a) => a.kind === "image");
   const canRunSlashWhileAwaiting = isAwaitingInterrupt && isLocalSlashCommand(inputValue);
+  const activeSession = sessions.find((s) => s.id === activeSessionId);
+  const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
+  const preferredModelId =
+    activeSession?.modelId && enabledModels.some((m) => m.id === activeSession.modelId)
+      ? activeSession.modelId
+      : settings?.activeModelId;
+  const activeModel =
+    enabledModels.find((m) => m.id === preferredModelId) ?? enabledModels[0];
+  const visionModels = useMemo(() => enabledModels.filter((m) => m.supportsVision), [enabledModels]);
+  const visionUnsupported = Boolean(
+    activeModel && hasImageAttachment && !activeModel.supportsVision
+  );
   const sendDisabled =
     isRunning ||
     isSendingAttachmentsOnly ||
     (isAwaitingInterrupt && !canRunSlashWhileAwaiting) ||
+    (visionUnsupported && !isLocalSlashCommand(inputValue)) ||
     (!hasText && !hasPendingAttachments);
   const awaitingKind =
     pendingInterrupt?.kind ??
@@ -451,15 +465,6 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   ]);
 
   const composerRef = useRef<HTMLDivElement>(null);
-
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
-  const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
-  const preferredModelId =
-    activeSession?.modelId && enabledModels.some((m) => m.id === activeSession.modelId)
-      ? activeSession.modelId
-      : settings?.activeModelId;
-  const activeModel =
-    enabledModels.find((m) => m.id === preferredModelId) ?? enabledModels[0];
 
   const modelGroups = useMemo(() => {
     const providers = settings?.providers ?? [];
@@ -954,6 +959,13 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     }
     if (executeSlashCommand(inputValue, false)) {
       e.preventDefault();
+      return "blocked";
+    }
+    if (visionUnsupported) {
+      e.preventDefault();
+      showToast(
+        `Model "${activeModel?.label ?? ""}" does not support image reading. Switch models or enable Vision in Settings.`
+      );
       return "blocked";
     }
     if (!hasText && !hasPendingAttachments) {
@@ -1652,6 +1664,46 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         </div>
       )}
 
+      {visionUnsupported && activeModel && (
+        <div
+          role="alert"
+          data-testid="vision-unsupported-warning"
+          className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+          style={{
+            backgroundColor: "var(--diff-del-bg)",
+            border: "1px solid var(--diff-del-fg)",
+            color: "var(--text-primary)"
+          }}
+        >
+          <span>
+            当前模型 <strong>{activeModel.label}</strong> 不支持读图 (Vision)，请切换支持读图的模型或在设置中开启读图能力。
+          </span>
+          <div className="flex items-center gap-1.5">
+            {visionModels[0] && (
+              <button
+                type="button"
+                onClick={() => void setActiveModel(visionModels[0]!.id)}
+                className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-white"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                切换为 {visionModels[0]!.label}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setModalOpen("settings", true)}
+              className="shrink-0 rounded-lg px-2.5 py-1 font-medium hover:bg-[var(--bg-hover)]"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px solid var(--border-subtle)"
+              }}
+            >
+              去设置开启读图
+            </button>
+          </div>
+        </div>
+      )}
+
       {showModelWarning && (
         <div
           className="mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
@@ -1864,14 +1916,16 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                   <optgroup key={group.label} label={group.label}>
                     {group.models.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.label} · {m.reasoningEffort}
+                        {m.label}
+                        {m.supportsReasoning !== false ? ` · ${m.reasoningEffort}` : ""}
                       </option>
                     ))}
                   </optgroup>
                 ))
               : enabledModels.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.label} · {m.reasoningEffort}
+                    {m.label}
+                    {m.supportsReasoning !== false ? ` · ${m.reasoningEffort}` : ""}
                   </option>
                 ))}
           </select>

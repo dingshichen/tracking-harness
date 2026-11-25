@@ -1,5 +1,11 @@
 import { z } from "zod";
 import {
+  ModelCatalogListQuerySchema,
+  ModelCatalogMatchResultSchema,
+  ModelCatalogResponseSchema,
+  ModelCatalogSyncStatusSchema
+} from "./model-catalog.js";
+import {
   AttachmentRefSchema,
   DiscoveredModelSchema,
   EnvironmentInfoSchema,
@@ -379,6 +385,29 @@ export const RpcMethodSchemas = {
     }),
     result: z.object({
       models: z.array(DiscoveredModelSchema)
+    })
+  },
+  "modelCatalog.list": {
+    params: ModelCatalogListQuerySchema.optional(),
+    result: ModelCatalogResponseSchema
+  },
+  "modelCatalog.sync": {
+    params: z.object({
+      force: z.boolean().optional()
+    }).optional(),
+    result: z.object({
+      syncStatus: ModelCatalogSyncStatusSchema,
+      total: z.number().int().nonnegative()
+    })
+  },
+  "modelCatalog.match": {
+    params: z.object({
+      modelKey: z.string().trim().min(1),
+      providerType: LlmProviderIdSchema.optional(),
+      limit: z.number().int().positive().max(20).optional()
+    }),
+    result: z.object({
+      matches: z.array(ModelCatalogMatchResultSchema)
     })
   },
   "preset.list": {

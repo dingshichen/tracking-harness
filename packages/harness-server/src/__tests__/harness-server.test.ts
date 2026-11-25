@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { createLocalDriver } from "@tracking-harness/driver-local";
+import { HarnessEngine } from "@tracking-harness/harness-core";
 import type { HarnessEventEnvelope, JsonRpcResponse } from "@tracking-harness/protocol";
 import { createHarnessServer } from "../index.js";
 
@@ -369,5 +370,85 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
         ws.once("error", reject);
       })
     ).resolves.toBeUndefined();
+  });
+
+  it("handles modelCatalog.list, modelCatalog.sync and modelCatalog.match JSON-RPC methods", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-cat-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("models.dev")) {
+        return new Response(
+          JSON.stringify({
+            openai: {
+              id: "openai",
+              name: "OpenAI",
+              models: {
+                "gpt-5-pro": {
+                  id: "gpt-5-pro",
+                  name: "GPT-5 Pro",
+                  reasoning: true,
+                  modalities: { input: ["text", "image"], output: ["text"] },
+                  limit: { context: 400_000, output: 128_000 }
+                }
+              }
+            }
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    };
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: { fetchImpl: fakeFetch }
+    });
+    const server = await createHarnessServer({ driver, engine });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const rpc = async (method: string, params?: unknown) => {
+      const res = (await (
+        await fetch(`${baseUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params })
+        })
+      ).json()) as JsonRpcResponse;
+      expect(res.error).toBeUndefined();
+      return res.result;
+    };
+
+    const initialList = (await rpc("modelCatalog.list", { query: "claude" })) as {
+      items: Array<{ id: string }>;
+      syncStatus: { status: string };
+    };
+    expect(initialList.items.some((i) => i.id === "anthropic/claude-sonnet-4-5")).toBe(true);
+    expect(initialList.syncStatus.status).toBe("idle");
+
+    const synced = (await rpc("modelCatalog.sync", { force: true })) as {
+      syncStatus: { status: string };
+      total: number;
+    };
+    expect(synced.syncStatus.status).toBe("ok");
+    expect(synced.total).toBeGreaterThan(45);
+
+    const matched = (await rpc("modelCatalog.match", {
+      modelKey: "proxy/gpt-5-pro",
+      providerType: "openai"
+    })) as { matches: Array<{ entry: { id: string; supportsVision: boolean } }> };
+    expect(matched.matches[0]?.entry.id).toBe("openai/gpt-5-pro");
+    expect(matched.matches[0]?.entry.supportsVision).toBe(true);
   });
 });

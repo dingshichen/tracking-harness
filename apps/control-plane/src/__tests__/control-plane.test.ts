@@ -20,8 +20,10 @@ import { createLocalDriver } from "@tracking-harness/driver-local";
 import { createHarnessServer } from "@tracking-harness/harness-server";
 import {
   createControlPlaneServer,
+  createPgliteDatabase,
   LocalProcessSandboxLifecycleManager,
-  RoutineScheduler
+  RoutineScheduler,
+  runControlPlaneMigrations
 } from "../index.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -1028,6 +1030,183 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(JSON.stringify(auditLogs.items)).not.toContain(rotated.webhookSecret);
     await new Promise((r) => setTimeout(r, 200));
   }, 15_000);
+
+  it("migrates cc_model_catalog, enforces RBAC on sync, matches aliases, and persists model capabilities", async () => {
+    const db = await createPgliteDatabase();
+    await runControlPlaneMigrations(db);
+    // 幂等执行检查
+    const secondRun = await runControlPlaneMigrations(db);
+    expect(secondRun).toEqual([]);
+
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("models.dev")) {
+        return new Response(
+          JSON.stringify({
+            anthropic: {
+              id: "anthropic",
+              name: "Anthropic",
+              models: {
+                "claude-sonnet-4-6": {
+                  id: "claude-sonnet-4-6",
+                  name: "Claude Sonnet 4.6",
+                  reasoning: true,
+                  modalities: { input: ["text", "image"], output: ["text"] },
+                  limit: { context: 1_000_000, output: 64_000 },
+                  cost: { input: 3, output: 15 }
+                }
+              }
+            }
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    };
+
+    const server = await createControlPlaneServer({
+      db,
+      jwtSecret: "test-jwt-secret-catalog",
+      encryptionKey: "test-encryption-key-32-bytes-cat",
+      fetchImpl: fakeFetch,
+      autoSyncModelCatalog: false
+    });
+    cleanups.push(async () => {
+      await server.close();
+    });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    const adminAuth = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Catalog Org",
+          email: "admin@catalog.dev",
+          displayName: "Catalog Admin",
+          password: "AdminPassword123!"
+        })
+      })
+    ).json()) as { accessToken: string };
+
+    await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "member@catalog.dev",
+        displayName: "Member",
+        password: "MemberPassword123!",
+        orgRole: "member"
+      })
+    });
+    const memberAuth = (await (
+      await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "member@catalog.dev",
+          password: "MemberPassword123!"
+        })
+      })
+    ).json()) as { accessToken: string };
+
+    // 1. 普通成员可查询目录与模糊匹配，但禁止触发全量同步 (403)
+    const listBefore = (await (
+      await fetch(`${baseUrl}/api/model-catalog?query=claude`, {
+        headers: { Authorization: `Bearer ${memberAuth.accessToken}` }
+      })
+    ).json()) as { items: Array<{ id: string }>; syncStatus: { status: string } };
+    expect(listBefore.items.some((i) => i.id === "anthropic/claude-sonnet-4-5")).toBe(true);
+    expect(listBefore.syncStatus.status).toBe("idle");
+
+    const deniedSync = await fetch(`${baseUrl}/api/admin/model-catalog/sync`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${memberAuth.accessToken}` }
+    });
+    expect(deniedSync.status).toBe(403);
+
+    // 2. 管理员触发同步 -> 写入 cc_model_catalog 并记录审计日志
+    const okSyncRes = await fetch(`${baseUrl}/api/admin/model-catalog/sync`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(okSyncRes.status).toBe(200);
+    const syncPayload = (await okSyncRes.json()) as {
+      syncStatus: { status: string };
+      total: number;
+    };
+    expect(syncPayload.syncStatus.status).toBe("ok");
+    expect(syncPayload.total).toBeGreaterThan(45);
+
+    const matchRes = (await (
+      await fetch(
+        `${baseUrl}/api/model-catalog/match?modelKey=${encodeURIComponent("relay/claude-sonnet-4-6")}&providerType=anthropic`,
+        { headers: { Authorization: `Bearer ${memberAuth.accessToken}` } }
+      )
+    ).json()) as { matches: Array<{ entry: { id: string; contextWindowTokens: number } }> };
+    expect(matchRes.matches[0]?.entry.id).toBe("anthropic/claude-sonnet-4-6");
+    expect(matchRes.matches[0]?.entry.contextWindowTokens).toBe(1_000_000);
+
+    // 3. 创建供应商并发布关联/自定义能力字段的模型 -> 透传至 /api/me/catalog
+    const prov = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({ name: "Relay Anthropic", type: "anthropic" })
+      })
+    ).json()) as { id: string };
+
+    const upserted = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: prov.id,
+          modelKey: "relay/claude-sonnet-4-6",
+          label: "Sonnet 4.6 Custom",
+          catalogModelId: "anthropic/claude-sonnet-4-6",
+          supportsVision: true,
+          supportsReasoning: true,
+          supportedReasoningEfforts: ["low", "medium", "high"],
+          reasoningEffort: "high",
+          contextWindowTokens: 512_000,
+          maxOutputTokens: 32_000
+        })
+      })
+    ).json()) as {
+      catalogModelId: string;
+      supportsVision: boolean;
+      supportsReasoning: boolean;
+      supportedReasoningEfforts: string[];
+      contextWindowTokens: number;
+    };
+    expect(upserted.catalogModelId).toBe("anthropic/claude-sonnet-4-6");
+    expect(upserted.supportsVision).toBe(true);
+    expect(upserted.supportsReasoning).toBe(true);
+    expect(upserted.supportedReasoningEfforts).toEqual(["low", "medium", "high"]);
+    expect(upserted.contextWindowTokens).toBe(512_000);
+
+    const meCatalog = (await (
+      await fetch(`${baseUrl}/api/me/catalog`, {
+        headers: { Authorization: `Bearer ${memberAuth.accessToken}` }
+      })
+    ).json()) as { models: Array<typeof upserted> };
+    expect(meCatalog.models[0]?.supportsVision).toBe(true);
+    expect(meCatalog.models[0]?.supportedReasoningEfforts).toEqual(["low", "medium", "high"]);
+    expect(meCatalog.models[0]?.contextWindowTokens).toBe(512_000);
+  });
 
   it("supports PKCE S256 browser SSO authorize/exchange, single-session logout isolation, and member self-service endpoints", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sso-"));

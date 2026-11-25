@@ -9,7 +9,10 @@ import {
   HarnessEventEnvelopeSchema,
   HarnessSettingsSchema,
   isValidCronExpression,
+  ModelCatalogEntrySchema,
+  ModelConfigSchema,
   MyQuotaStatusItemSchema,
+  ReasoningEffortSchema,
   resolveEffectiveModelConfig,
   RoutineDefinitionSchema,
   RpcMethodSchemas,
@@ -271,6 +274,49 @@ describe("protocol state machine & schemas", () => {
       });
       expect(parsed.success).toBe(false);
     }
+  });
+
+  it("validates model catalog schemas, keeps 4 reasoning levels, and preserves backward compatibility", () => {
+    expect(ReasoningEffortSchema.options).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(ReasoningEffortSchema.safeParse("minimal").success).toBe(false);
+
+    const legacyModel = ModelConfigSchema.parse({
+      id: "prov-1::legacy",
+      providerId: "prov-1",
+      provider: "openai",
+      model: "gpt-4o",
+      label: "Legacy GPT-4o"
+    });
+    expect(legacyModel.enabled).toBe(true);
+    expect(legacyModel.supportsVision).toBeUndefined();
+    expect(legacyModel.supportsReasoning).toBeUndefined();
+
+    const catalogEntry = ModelCatalogEntrySchema.parse({
+      id: "anthropic/claude-sonnet-4-5",
+      vendor: "anthropic",
+      vendorName: "Anthropic",
+      modelKey: "claude-sonnet-4-5",
+      name: "Claude Sonnet 4.5",
+      supportsVision: true,
+      contextWindowTokens: 200_000,
+      maxOutputTokens: 64_000,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+      defaultReasoningEffort: "high",
+      updatedAt: "2026-11-25T00:00:00.000Z"
+    });
+    expect(catalogEntry.supportsVision).toBe(true);
+    expect(catalogEntry.supportedReasoningEfforts).toHaveLength(4);
+
+    expect(
+      RpcMethodSchemas["modelCatalog.match"].params.parse({
+        modelKey: "my-proxy/claude-sonnet-4-5",
+        providerType: "anthropic"
+      }).limit
+    ).toBeUndefined();
+    expect(RpcMethodSchemas["modelCatalog.list"].params.parse({ visionOnly: true })).toEqual({
+      visionOnly: true
+    });
   });
 
   it("validates SSO PKCE and self-service profile/password/quota schemas", () => {

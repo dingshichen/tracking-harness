@@ -1,4 +1,4 @@
-import { fetchProviderModels } from "@tracking-harness/harness-core";
+import { enrichDiscoveredModels, fetchProviderModels } from "@tracking-harness/harness-core";
 import type {
   ControlModelSummary,
   ControlModelUpsertInput,
@@ -18,6 +18,7 @@ import type { ControlPlaneDatabase } from "../db/client.js";
 import { decryptSecret, encryptSecret, maskApiKey } from "../db/crypto.js";
 import { HttpError, newId, toIso, toNullableIso, toNum } from "../errors.js";
 import type { AuditService } from "./audit-service.js";
+import type { ModelCatalogService } from "./model-catalog-service.js";
 import type { OrgUserService } from "./org-user-service.js";
 
 interface ProviderRow extends Record<string, unknown> {
@@ -52,6 +53,10 @@ interface ModelRow extends Record<string, unknown> {
   model_key: string;
   label: string;
   enabled: boolean;
+  catalog_model_id: string | null;
+  supports_vision: boolean;
+  supports_reasoning: boolean;
+  supported_reasoning_efforts: unknown;
   reasoning_effort: ReasoningEffort;
   context_window_tokens: number;
   max_output_tokens: number;
@@ -106,6 +111,23 @@ function parseFallbackIds(val: unknown): string[] {
   return [];
 }
 
+function parseSupportedEfforts(val: unknown): ReasoningEffort[] {
+  const valid = new Set<ReasoningEffort>(["low", "medium", "high", "xhigh"]);
+  const raw = Array.isArray(val)
+    ? val
+    : typeof val === "string"
+      ? (() => {
+          try {
+            const parsed = JSON.parse(val);
+            return Array.isArray(parsed) ? parsed : [];
+          } catch {
+            return [];
+          }
+        })()
+      : [];
+  return raw.filter((item): item is ReasoningEffort => typeof item === "string" && valid.has(item as ReasoningEffort));
+}
+
 function mapModelRow(row: ModelRow, grantedUserIds?: string[]): ControlModelSummary {
   return {
     id: row.id,
@@ -118,6 +140,10 @@ function mapModelRow(row: ModelRow, grantedUserIds?: string[]): ControlModelSumm
     modelKey: row.model_key,
     label: row.label,
     enabled: Boolean(row.enabled),
+    catalogModelId: row.catalog_model_id ?? null,
+    supportsVision: Boolean(row.supports_vision),
+    supportsReasoning: Boolean(row.supports_reasoning),
+    supportedReasoningEfforts: parseSupportedEfforts(row.supported_reasoning_efforts),
     reasoningEffort: row.reasoning_effort,
     contextWindowTokens: Number(row.context_window_tokens),
     maxOutputTokens: Number(row.max_output_tokens),
@@ -146,6 +172,7 @@ export class ProviderModelService {
       encryptionKey?: string;
       envLookup?: (key: string) => string | undefined;
       fetchImpl?: typeof fetch;
+      modelCatalogService?: ModelCatalogService;
     } = {}
   ) {}
 
@@ -390,13 +417,18 @@ export class ProviderModelService {
     const apiKeyEnv =
       ctx.scope === "org" ? input.apiKeyEnv?.trim() || existing?.api_key_env || undefined : undefined;
 
-    return fetchProviderModels(
+    const discovered = await fetchProviderModels(
       { type, baseUrl, apiKey, apiKeyEnv },
       {
         envLookup: (k) => this.resolveEnv(k),
         fetchImpl: this.options.fetchImpl
       }
     );
+    if (!this.options.modelCatalogService) {
+      return discovered;
+    }
+    const { entries } = await this.options.modelCatalogService.getAllEntries();
+    return enrichDiscoveredModels(discovered, entries, type);
   }
 
   async checkProviderConnectivity(
@@ -500,13 +532,18 @@ export class ProviderModelService {
 
       await tx.query(
         `INSERT INTO cc_models
-         (id, provider_id, org_id, owner_user_id, scope, model_key, label, enabled, reasoning_effort,
-          context_window_tokens, max_output_tokens, temperature, fallback_model_ids,
+         (id, provider_id, org_id, owner_user_id, scope, model_key, label, enabled,
+          catalog_model_id, supports_vision, supports_reasoning, supported_reasoning_efforts,
+          reasoning_effort, context_window_tokens, max_output_tokens, temperature, fallback_model_ids,
           input_price_per_mtok, output_price_per_mtok, currency, visibility)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17::jsonb,$18,$19,$20,$21)
          ON CONFLICT (provider_id, model_key) DO UPDATE SET
            label = EXCLUDED.label,
            enabled = EXCLUDED.enabled,
+           catalog_model_id = EXCLUDED.catalog_model_id,
+           supports_vision = EXCLUDED.supports_vision,
+           supports_reasoning = EXCLUDED.supports_reasoning,
+           supported_reasoning_efforts = EXCLUDED.supported_reasoning_efforts,
            reasoning_effort = EXCLUDED.reasoning_effort,
            context_window_tokens = EXCLUDED.context_window_tokens,
            max_output_tokens = EXCLUDED.max_output_tokens,
@@ -526,6 +563,10 @@ export class ProviderModelService {
           input.modelKey.trim(),
           input.label.trim(),
           input.enabled ?? true,
+          input.catalogModelId?.trim() || null,
+          input.supportsVision ?? false,
+          input.supportsReasoning ?? false,
+          JSON.stringify(input.supportedReasoningEfforts ?? []),
           input.reasoningEffort ?? "xhigh",
           input.contextWindowTokens ?? 1_000_000,
           input.maxOutputTokens ?? 16_384,
@@ -656,6 +697,10 @@ export class ProviderModelService {
       modelKey: row.model_key,
       label: row.label,
       enabled: Boolean(row.enabled),
+      catalogModelId: row.catalog_model_id ?? null,
+      supportsVision: Boolean(row.supports_vision),
+      supportsReasoning: Boolean(row.supports_reasoning),
+      supportedReasoningEfforts: parseSupportedEfforts(row.supported_reasoning_efforts),
       reasoningEffort: row.reasoning_effort,
       contextWindowTokens: Number(row.context_window_tokens),
       maxOutputTokens: Number(row.max_output_tokens),

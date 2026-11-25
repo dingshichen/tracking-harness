@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -19,6 +19,11 @@ import type {
   ReasoningEffort
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  CustomModelEditorForm,
+  ModelCapabilityBadges,
+  ModelCatalogSyncBar
+} from "./ModelMetadataPanel.js";
 
 const PROVIDER_TYPE_META: Record<
   LlmProviderId,
@@ -63,6 +68,11 @@ export const ControlCenterProvidersSection: React.FC = () => {
     settings,
     effectiveCatalog,
     myUsageDashboard,
+    modelCatalog,
+    modelCatalogSyncStatus,
+    modelCatalogSyncing,
+    loadModelCatalog,
+    syncModelCatalog,
     setActiveModel,
     upsertProvider,
     deleteProvider,
@@ -73,6 +83,14 @@ export const ControlCenterProvidersSection: React.FC = () => {
     updateModelConfig,
     deleteModel
   } = useHarnessStore();
+
+  const safeModelCatalog = Array.isArray(modelCatalog) ? modelCatalog : [];
+
+  useEffect(() => {
+    if (safeModelCatalog.length === 0) {
+      void loadModelCatalog();
+    }
+  }, [safeModelCatalog.length, loadModelCatalog]);
 
   const isLocalDaemon = executionMode === "local-daemon";
 
@@ -93,7 +111,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
   >({});
   const [modelFilterByProvider, setModelFilterByProvider] = useState<Record<string, string>>({});
   const [onlyEnabledByProvider, setOnlyEnabledByProvider] = useState<Record<string, boolean>>({});
-  const [customModelByProvider, setCustomModelByProvider] = useState<Record<string, string>>({});
+  const [editingModelId, setEditingModelId] = useState<string | null>(null);
 
   const orgModels = (effectiveCatalog?.models ?? []).filter((m) => m.scope === "org");
   const localProviders = (settings?.providers ?? []).filter((p) => !p.managed && p.scope !== "org");
@@ -194,13 +212,6 @@ export const ControlCenterProvidersSection: React.FC = () => {
     }
   };
 
-  const handleAddManualModel = async (prov: ProviderConfig) => {
-    const raw = (customModelByProvider[prov.id] ?? "").trim();
-    if (!raw) return;
-    await addCustomModel(prov.id, { model: raw, enabled: true });
-    setCustomModelByProvider((p) => ({ ...p, [prov.id]: "" }));
-  };
-
   return (
     <div className="space-y-5" data-testid="control-center-providers-section">
       {/* 1. Organization Managed Models (Read-Only, Routed via Control Center Gateway) */}
@@ -263,7 +274,18 @@ export const ControlCenterProvidersSection: React.FC = () => {
                       </span>
                     </div>
                     <div className="font-code truncate text-[10px]" style={{ color: "var(--text-muted)" }}>
-                      {m.modelKey} · ctx {Math.round(m.contextWindowTokens / 1000)}k · {m.reasoningEffort}
+                      {m.modelKey}
+                      {m.supportsReasoning ? ` · ${m.reasoningEffort}` : ""}
+                    </div>
+                    <div className="mt-1">
+                      <ModelCapabilityBadges
+                        supportsVision={m.supportsVision}
+                        contextWindowTokens={m.contextWindowTokens}
+                        maxOutputTokens={m.maxOutputTokens}
+                        supportsReasoning={m.supportsReasoning}
+                        supportedReasoningEfforts={m.supportedReasoningEfforts}
+                        catalogModelId={m.catalogModelId}
+                      />
                     </div>
                   </div>
                   {isActive ? (
@@ -320,6 +342,17 @@ export const ControlCenterProvidersSection: React.FC = () => {
               </button>
             )}
           </div>
+
+          {isLocalDaemon && (
+            <ModelCatalogSyncBar
+              catalogCount={safeModelCatalog.length}
+              syncStatus={modelCatalogSyncStatus}
+              syncing={modelCatalogSyncing}
+              onSync={async () => {
+                await syncModelCatalog();
+              }}
+            />
+          )}
 
           {formOpen && (
             <div
@@ -466,7 +499,6 @@ export const ControlCenterProvidersSection: React.FC = () => {
                   m.label.toLowerCase().includes(query)
                 );
               });
-              const customInput = customModelByProvider[prov.id] ?? "";
 
               return (
                 <div
@@ -594,31 +626,15 @@ export const ControlCenterProvidersSection: React.FC = () => {
                         </div>
                       )}
 
-                      <div className="flex gap-1.5">
-                        <input
-                          type="text"
-                          aria-label={`Add custom model for ${prov.name}`}
-                          placeholder="Add model ID manually (e.g. gpt-4o, llama3.3)"
-                          value={customInput}
-                          onChange={(e) =>
-                            setCustomModelByProvider((p) => ({ ...p, [prov.id]: e.target.value }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") void handleAddManualModel(prov);
-                          }}
-                          className="font-code flex-1 rounded-lg px-2.5 py-1 text-[11px] outline-none"
-                          style={{ backgroundColor: "var(--bg-elevated)" }}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleAddManualModel(prov)}
-                          className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
-                          style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
-                        >
-                          <Plus className="h-3 w-3" />
-                          <span>Add</span>
-                        </button>
-                      </div>
+                      <CustomModelEditorForm
+                        mode="create"
+                        providerName={prov.name}
+                        providerType={prov.type}
+                        catalog={safeModelCatalog}
+                        onSubmit={async (payload) => {
+                          await addCustomModel(prov.id, payload);
+                        }}
+                      />
 
                       {filteredModels.length === 0 ? (
                         <div className="py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
@@ -627,81 +643,135 @@ export const ControlCenterProvidersSection: React.FC = () => {
                             : "No models match your current filter."}
                         </div>
                       ) : (
-                        <div className="slim-scroll max-h-48 space-y-1 overflow-y-auto pr-1">
+                        <div className="slim-scroll max-h-64 space-y-1.5 overflow-y-auto pr-1">
                           {filteredModels.map((m) => {
                             const isEnabled = m.enabled !== false;
                             const isActive = settings.activeModelId === m.id;
+                            const isEditingModel = editingModelId === m.id;
+                            const effortOptions: ReasoningEffort[] =
+                              m.supportedReasoningEfforts && m.supportedReasoningEfforts.length > 0
+                                ? m.supportedReasoningEfforts
+                                : ["low", "medium", "high", "xhigh"];
                             return (
                               <div
                                 key={m.id}
-                                className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
+                                className="space-y-1.5 rounded-lg px-2.5 py-1.5"
                                 style={{ backgroundColor: "var(--bg-elevated)" }}
                               >
-                                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                                  <input
-                                    type="checkbox"
-                                    aria-label={`Enable custom model ${m.model}`}
-                                    checked={isEnabled}
-                                    onChange={(e) => void toggleModelEnabled(m.id, e.target.checked)}
-                                  />
-                                  <div className="min-w-0">
-                                    <div className="truncate font-medium">{m.label}</div>
-                                    {m.label !== m.model && (
-                                      <div
-                                        className="font-code truncate text-[10px]"
-                                        style={{ color: "var(--text-muted)" }}
-                                      >
-                                        {m.model}
-                                      </div>
-                                    )}
-                                  </div>
-                                </label>
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  {isEnabled && (
-                                    <>
-                                      <select
-                                        aria-label={`Reasoning effort for ${m.model}`}
-                                        value={m.reasoningEffort}
-                                        onChange={(e) =>
-                                          void updateModelConfig(m.id, {
-                                            reasoningEffort: e.target.value as ReasoningEffort
-                                          })
-                                        }
-                                        className="rounded px-1.5 py-0.5 text-[11px] outline-none"
-                                        style={{ backgroundColor: "var(--bg-sidebar)" }}
-                                      >
-                                        <option value="low">low</option>
-                                        <option value="medium">medium</option>
-                                        <option value="high">high</option>
-                                        <option value="xhigh">xhigh</option>
-                                      </select>
-                                      {isActive ? (
-                                        <span
-                                          className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                                <div className="flex items-center justify-between gap-2">
+                                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`Enable custom model ${m.model}`}
+                                      checked={isEnabled}
+                                      onChange={(e) => void toggleModelEnabled(m.id, e.target.checked)}
+                                    />
+                                    <div className="min-w-0 space-y-0.5">
+                                      <div className="truncate font-medium">{m.label}</div>
+                                      {m.label !== m.model && (
+                                        <div
+                                          className="font-code truncate text-[10px]"
+                                          style={{ color: "var(--text-muted)" }}
                                         >
-                                          Active
-                                        </span>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          onClick={() => void setActiveModel(m.id)}
-                                          className="rounded px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
-                                        >
-                                          Use
-                                        </button>
+                                          {m.model}
+                                        </div>
                                       )}
-                                    </>
-                                  )}
-                                  <button
-                                    type="button"
-                                    aria-label={`Delete custom model ${m.model}`}
-                                    onClick={() => void deleteModel(m.id)}
-                                    className="rounded p-1 hover:bg-[var(--bg-hover)]"
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                  </button>
+                                      <ModelCapabilityBadges
+                                        supportsVision={m.supportsVision}
+                                        contextWindowTokens={m.contextWindowTokens}
+                                        maxOutputTokens={m.maxOutputTokens}
+                                        supportsReasoning={m.supportsReasoning}
+                                        supportedReasoningEfforts={m.supportedReasoningEfforts}
+                                        catalogModelId={m.catalogModelId}
+                                      />
+                                    </div>
+                                  </label>
+                                  <div className="flex shrink-0 items-center gap-1.5">
+                                    {isEnabled && (
+                                      <>
+                                        {m.supportsReasoning && (
+                                          <select
+                                            aria-label={`Reasoning effort for ${m.model}`}
+                                            value={
+                                              effortOptions.includes(m.reasoningEffort)
+                                                ? m.reasoningEffort
+                                                : effortOptions[effortOptions.length - 1]
+                                            }
+                                            onChange={(e) =>
+                                              void updateModelConfig(m.id, {
+                                                reasoningEffort: e.target.value as ReasoningEffort
+                                              })
+                                            }
+                                            className="rounded px-1.5 py-0.5 text-[11px] outline-none"
+                                            style={{ backgroundColor: "var(--bg-sidebar)" }}
+                                          >
+                                            {effortOptions.map((eff) => (
+                                              <option key={eff} value={eff}>
+                                                {eff}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        )}
+                                        {isActive ? (
+                                          <span
+                                            className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                            style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                                          >
+                                            Active
+                                          </span>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => void setActiveModel(m.id)}
+                                            className="rounded px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
+                                          >
+                                            Use
+                                          </button>
+                                        )}
+                                      </>
+                                    )}
+                                    <button
+                                      type="button"
+                                      aria-label={`Edit custom model ${m.model}`}
+                                      onClick={() => setEditingModelId(isEditingModel ? null : m.id)}
+                                      className="rounded p-1 hover:bg-[var(--bg-hover)]"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Delete custom model ${m.model}`}
+                                      onClick={() => void deleteModel(m.id)}
+                                      className="rounded p-1 hover:bg-[var(--bg-hover)]"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </button>
+                                  </div>
                                 </div>
+
+                                {isEditingModel && (
+                                  <CustomModelEditorForm
+                                    mode="edit"
+                                    providerName={prov.name}
+                                    providerType={prov.type}
+                                    catalog={safeModelCatalog}
+                                    initialModel={m}
+                                    onSubmit={async (payload) => {
+                                      await updateModelConfig(m.id, {
+                                        label: payload.label,
+                                        catalogModelId: payload.catalogModelId,
+                                        supportsVision: payload.supportsVision,
+                                        contextWindowTokens: payload.contextWindowTokens,
+                                        maxOutputTokens: payload.maxOutputTokens,
+                                        supportsReasoning: payload.supportsReasoning,
+                                        supportedReasoningEfforts: payload.supportedReasoningEfforts,
+                                        reasoningEffort: payload.reasoningEffort
+                                      });
+                                      setEditingModelId(null);
+                                    }}
+                                    onCancel={() => setEditingModelId(null)}
+                                  />
+                                )}
                               </div>
                             );
                           })}
