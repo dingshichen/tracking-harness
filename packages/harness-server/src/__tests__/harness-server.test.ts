@@ -995,4 +995,209 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     expect(zhSearch.total).toBe(1);
     expect(zhSearch.items[0]?.sessionId).toBe(s1.id);
   }, 15_000);
+
+  it("#101 通过 JSON-RPC、WebSocket 与 SQLite Checkpointer 完成编辑重发、重新生成、分叉与检查点回退及重启持久一致性", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-rewind-"));
+    const dbPath = path.join(tmpDir, ".tracking-harness", "harness.db");
+    let driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath,
+      enableBrowser: false
+    });
+    let server = await createHarnessServer({ driver });
+    let baseUrl = await server.listen(0, "127.0.0.1");
+
+    const cleanupsLocal: Array<() => Promise<void>> = [
+      async () => {
+        await server.close();
+      }
+    ];
+    cleanups.push(async () => {
+      for (const fn of cleanupsLocal.reverse()) {
+        await fn().catch(() => {});
+      }
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    let rpcSeq = 1;
+    const rpcOn = async (targetUrl: string, method: string, params: unknown) => {
+      const res = await fetch(`${targetUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    await rpcOn(baseUrl, "settings.update", {
+      providers: [{ id: "prov-m", name: "Mock", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-m::mock-echo-agent",
+          providerId: "prov-m",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock",
+          enabled: true
+        }
+      ],
+      activeModelId: "prov-m::mock-echo-agent"
+    });
+
+    const created = (await rpcOn(baseUrl, "session.create", {
+      title: "Server Rewind SQLite Session"
+    })).result as { id: string };
+
+    const ws = new WebSocket(`${baseUrl.replace("http://", "ws://")}/ws`);
+    const wsEvents: HarnessEventEnvelope[] = [];
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => {
+        ws.send(JSON.stringify({ type: "subscribe", sessionId: created.id, afterSeq: 0 }));
+      });
+      ws.on("message", (buf) => {
+        const msg = JSON.parse(buf.toString()) as {
+          type?: string;
+          envelope?: HarnessEventEnvelope;
+        };
+        if (msg.type === "subscribed") resolve();
+        if (msg.type === "event" && msg.envelope) {
+          wsEvents.push(msg.envelope);
+        }
+      });
+      ws.once("error", reject);
+    });
+    cleanupsLocal.push(async () => {
+      ws.close();
+    });
+
+    const waitIdleOn = async (targetUrl: string, sessionId: string) => {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        const det = (await rpcOn(targetUrl, "session.get", { sessionId })).result as {
+          session: { status: string };
+          checkpoints?: Array<{ checkpointId: string; userMessageId?: string; assistantMessageId?: string }>;
+          events: HarnessEventEnvelope[];
+        };
+        if (det.session.status === "idle") return det;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      throw new Error(`Timed out waiting for ${sessionId}`);
+    };
+
+    // 第 1 回合与第 2 回合（第 2 回合在工作区新建 /srv-rewind-file.txt）
+    await rpcOn(baseUrl, "session.send", {
+      sessionId: created.id,
+      content: "Server turn one anchor"
+    });
+    const det1 = await waitIdleOn(baseUrl, created.id);
+    expect(det1.checkpoints).toHaveLength(1);
+    const cp1 = det1.checkpoints![0]!;
+
+    await rpcOn(baseUrl, "session.send", {
+      sessionId: created.id,
+      content: "[write:/srv-rewind-file.txt] Server turn two file write"
+    });
+    const det2 = await waitIdleOn(baseUrl, created.id);
+    expect(det2.checkpoints).toHaveLength(2);
+    expect(await driver.fs.exists("/srv-rewind-file.txt")).toBe(true);
+    expect(wsEvents.filter((e) => e.event.type === "checkpoint.recorded").length).toBeGreaterThanOrEqual(2);
+
+    // 1. session.fork 分叉第 1 回合检查点
+    const forkRes = (await rpcOn(baseUrl, "session.fork", {
+      sessionId: created.id,
+      checkpointId: cp1.checkpointId,
+      title: "Server Forked Child"
+    })).result as { session: { id: string }; detail: { checkpoints?: unknown[] } };
+    expect(forkRes.session.id).toBeTruthy();
+    expect(forkRes.detail.checkpoints).toHaveLength(1);
+
+    // 2. session.rewind 回退到 cp1 并还原工作区文件
+    const rewindRes = (await rpcOn(baseUrl, "session.rewind", {
+      sessionId: created.id,
+      checkpointId: cp1.checkpointId,
+      restoreFiles: true
+    })).result as { rewound: boolean; restoredFiles: string[]; detail: { checkpoints?: unknown[]; events: HarnessEventEnvelope[] } };
+    expect(rewindRes.rewound).toBe(true);
+    expect(rewindRes.restoredFiles).toContain("/srv-rewind-file.txt");
+    expect(await driver.fs.exists("/srv-rewind-file.txt")).toBe(false);
+    expect(rewindRes.detail.checkpoints).toHaveLength(1);
+
+    // WS 必须收到单调递增 seq 的 session.rewound 事件
+    const deadlineWs = Date.now() + 3000;
+    while (
+      Date.now() < deadlineWs &&
+      !wsEvents.some((e) => e.event.type === "session.rewound")
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const rewoundWs = wsEvents.find((e) => e.event.type === "session.rewound");
+    expect(rewoundWs).toBeTruthy();
+    const maxPriorSeq = Math.max(
+      0,
+      ...wsEvents.filter((e) => e !== rewoundWs).map((e) => e.seq)
+    );
+    expect(rewoundWs!.seq).toBeGreaterThan(maxPriorSeq);
+
+    // 3. session.editAndResend + session.regenerate
+    await rpcOn(baseUrl, "session.editAndResend", {
+      sessionId: created.id,
+      messageId: cp1.userMessageId!,
+      content: "Server turn one edited prompt",
+      restoreFiles: false
+    });
+    const detEdited = await waitIdleOn(baseUrl, created.id);
+    const prevCpAfterEdit = detEdited.checkpoints![0]!.checkpointId;
+
+    await rpcOn(baseUrl, "session.regenerate", {
+      sessionId: created.id,
+      messageId: detEdited.checkpoints![0]!.assistantMessageId!,
+      userMessageId: cp1.userMessageId!
+    });
+    const detRegen = await waitIdleOn(baseUrl, created.id);
+    expect(detRegen.checkpoints).toHaveLength(1);
+    expect(detRegen.checkpoints![0]!.checkpointId).not.toBe(prevCpAfterEdit);
+
+    // 4. 重启服务端与 SQLite 驱动，验证会话事件、检查点及分叉会话完全持久化一致
+    ws.close();
+    await server.close();
+    driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath,
+      enableBrowser: false
+    });
+    server = await createHarnessServer({ driver });
+    baseUrl = await server.listen(0, "127.0.0.1");
+
+    const reloadedMain = (await rpcOn(baseUrl, "session.get", {
+      sessionId: created.id
+    })).result as {
+      events: HarnessEventEnvelope[];
+      checkpoints?: Array<{ checkpointId: string }>;
+    };
+    expect(reloadedMain.checkpoints).toHaveLength(1);
+    expect(reloadedMain.checkpoints![0]!.checkpointId).toBe(detRegen.checkpoints![0]!.checkpointId);
+    expect(
+      reloadedMain.events.some(
+        (e) => e.event.type === "message.user" && e.event.content === "Server turn one edited prompt"
+      )
+    ).toBe(true);
+    expect(
+      reloadedMain.events.some(
+        (e) => e.event.type === "message.user" && e.event.content.includes("Server turn two")
+      )
+    ).toBe(false);
+
+    const reloadedFork = (await rpcOn(baseUrl, "session.get", {
+      sessionId: forkRes.session.id
+    })).result as {
+      events: HarnessEventEnvelope[];
+      checkpoints?: Array<{ checkpointId: string }>;
+    };
+    expect(reloadedFork.checkpoints).toHaveLength(1);
+    expect(
+      reloadedFork.events.some(
+        (e) => e.event.type === "message.user" && e.event.content === "Server turn one anchor"
+      )
+    ).toBe(true);
+  }, 20_000);
 });

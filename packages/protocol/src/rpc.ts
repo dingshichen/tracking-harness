@@ -28,7 +28,8 @@ import {
   ContextSnapshotSchema,
   FileDiffRecordSchema,
   HarnessEventEnvelopeSchema,
-  TodoItemSchema
+  TodoItemSchema,
+  TurnCheckpointSchema
 } from "./events.js";
 import {
   SessionSearchParamsSchema,
@@ -135,6 +136,7 @@ export const SessionDetailSchema = z.object({
   todos: z.array(TodoItemSchema),
   diffs: z.array(FileDiffRecordSchema),
   artifacts: z.array(ArtifactRecordSchema),
+  checkpoints: z.array(TurnCheckpointSchema).optional(),
   context: ContextSnapshotSchema.optional(),
   environment: EnvironmentInfoSchema.optional()
 });
@@ -313,6 +315,68 @@ export const RpcMethodSchemas = {
       summarizedMessages: z.number().int().nonnegative(),
       preservedMessages: z.number().int().nonnegative(),
       snapshot: ContextSnapshotSchema
+    })
+  },
+  "session.editAndResend": {
+    params: z.object({
+      sessionId: z.string(),
+      messageId: z.string().min(1),
+      content: z.string(),
+      attachments: z.array(AttachmentRefSchema).optional(),
+      restoreFiles: z.boolean().default(false)
+    }),
+    result: z.object({
+      runId: z.string(),
+      accepted: z.boolean(),
+      restoredFiles: z.array(z.string()).default([]),
+      detail: SessionDetailSchema
+    })
+  },
+  "session.regenerate": {
+    params: z.object({
+      sessionId: z.string(),
+      messageId: z.string().min(1),
+      userMessageId: z.string().optional(),
+      restoreFiles: z.boolean().default(false)
+    }),
+    result: z.object({
+      runId: z.string(),
+      accepted: z.boolean(),
+      restoredFiles: z.array(z.string()).default([]),
+      detail: SessionDetailSchema
+    })
+  },
+  "session.fork": {
+    params: z.object({
+      sessionId: z.string(),
+      messageId: z.string().optional(),
+      userMessageId: z.string().optional(),
+      checkpointId: z.string().optional(),
+      title: z.string().min(1).optional()
+    }),
+    result: z.object({
+      session: SessionSummarySchema,
+      detail: SessionDetailSchema
+    })
+  },
+  "session.rewind": {
+    params: z
+      .object({
+        sessionId: z.string(),
+        checkpointId: z.string().optional(),
+        beforeMessageId: z.string().optional(),
+        restoreFiles: z.boolean().default(false)
+      })
+      .refine((val) => Boolean(val.checkpointId || val.beforeMessageId), {
+        message: "Either checkpointId or beforeMessageId must be provided"
+      }),
+    result: z.object({
+      rewound: z.boolean(),
+      toSeq: z.number().int().nonnegative(),
+      checkpointId: z.string().optional(),
+      restoredFiles: z.array(z.string()),
+      failedFiles: z.array(z.object({ filePath: z.string(), error: z.string() })).default([]),
+      detail: SessionDetailSchema
     })
   },
   "workspace.mount": {

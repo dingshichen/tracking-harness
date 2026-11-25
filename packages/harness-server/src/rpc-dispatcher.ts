@@ -148,6 +148,18 @@ async function executeRpcMethod(
       return engine.updateSessionMode(params as Parameters<HarnessEngine["updateSessionMode"]>[0]);
     case "session.compact":
       return engine.compactSession(params as Parameters<HarnessEngine["compactSession"]>[0]);
+    case "session.editAndResend":
+      return engine.editAndResendMessage(
+        params as Parameters<HarnessEngine["editAndResendMessage"]>[0]
+      );
+    case "session.regenerate":
+      return engine.regenerateMessage(
+        params as Parameters<HarnessEngine["regenerateMessage"]>[0]
+      );
+    case "session.fork":
+      return engine.forkSession(params as Parameters<HarnessEngine["forkSession"]>[0]);
+    case "session.rewind":
+      return engine.rewindSession(params as Parameters<HarnessEngine["rewindSession"]>[0]);
 
     case "workspace.mount": {
       const p = params as { sessionId: string; rootPath: string };

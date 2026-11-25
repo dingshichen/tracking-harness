@@ -3,9 +3,29 @@ import { createMiddleware } from "langchain";
 import type { HarnessEvent, IFileSystemDriver } from "@tracking-harness/protocol";
 import { createId, normalizePosixPath, nowIso } from "../utils/id.js";
 
+async function readFullFileSnapshot(
+  fsDriver: IFileSystemDriver,
+  targetPath: string
+): Promise<{ exists: boolean; content: string }> {
+  try {
+    const exists = await fsDriver.exists(targetPath);
+    if (!exists) {
+      return { exists: false, content: "" };
+    }
+    try {
+      const raw = await fsDriver.readRaw(targetPath);
+      return { exists: true, content: raw.content.join("\n") };
+    } catch {
+      return { exists: true, content: await fsDriver.read(targetPath, 0, 5000) };
+    }
+  } catch {
+    return { exists: false, content: "" };
+  }
+}
+
 /**
  * 封装 `write_file` 和 `edit_file` 工具调用，以记录准确的逐行 Diff
- * （`+additions -deletions` + unified patch），用于行内审查和 Diff 评论。
+ * （`+additions -deletions` + unified patch + existedBefore），用于行内审查、Diff 评论与检查点文件回退还原。
  */
 export function createDiffTrackerMiddleware(
   fsDriver: IFileSystemDriver,
@@ -28,27 +48,15 @@ export function createDiffTrackerMiddleware(
       }
 
       const targetPath = normalizePosixPath(rawPath);
-      let beforeContent = "";
-      try {
-        if (await fsDriver.exists(targetPath)) {
-          beforeContent = await fsDriver.read(targetPath, 0, 5000);
-        }
-      } catch {
-        beforeContent = "";
-      }
+      const beforeSnap = await readFullFileSnapshot(fsDriver, targetPath);
+      const beforeContent = beforeSnap.content;
 
       const toolMessage = await handler(request);
 
-      let afterContent = "";
-      try {
-        if (await fsDriver.exists(targetPath)) {
-          afterContent = await fsDriver.read(targetPath, 0, 5000);
-        }
-      } catch {
-        afterContent = beforeContent;
-      }
+      const afterSnap = await readFullFileSnapshot(fsDriver, targetPath);
+      const afterContent = afterSnap.exists ? afterSnap.content : beforeContent;
 
-      if (afterContent !== beforeContent) {
+      if (afterContent !== beforeContent || (!beforeSnap.exists && afterSnap.exists)) {
         const patchObj = structuredPatch(
           targetPath,
           targetPath,
@@ -83,6 +91,7 @@ export function createDiffTrackerMiddleware(
             patch,
             beforeContent,
             afterContent,
+            existedBefore: beforeSnap.exists,
             timestamp: nowIso()
           }
         });

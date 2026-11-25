@@ -14,7 +14,8 @@ import type {
   SessionGroup,
   SessionSearchParams,
   SessionSummary,
-  SkillSummary
+  SkillSummary,
+  TurnCheckpoint
 } from "@tracking-harness/protocol";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import {
@@ -11934,6 +11935,328 @@ describe("Customize Skills & Memory (#98)", () => {
     await waitFor(() => {
       expect(screen.getByTestId("artifact-header-title").textContent).toBe("FTS5 Design Spec");
       expect(document.querySelector('[data-search-highlighted="true"]')).toBeTruthy();
+    });
+  });
+
+  it("#101 ChatThread 渲染消息级编辑重发/重新生成/分叉/回退按钮、还原确认弹窗及 session.rewound 事件回放", async () => {
+    const now = "2026-11-25T10:00:00.000Z";
+    const sessions: SessionSummary[] = [
+      {
+        id: "sess-rewind-1",
+        title: "检查点回退测试会话",
+        status: "idle",
+        workbenchMode: "cowork",
+        permissionMode: "auto",
+        workspaceRoot: "/repo",
+        lastSeq: 6,
+        createdAt: now,
+        updatedAt: now
+      }
+    ];
+
+    const turn2Diff: FileDiffRecord = {
+      diffId: "diff-turn2-1",
+      filePath: "/created-in-turn2.ts",
+      additions: 12,
+      deletions: 0,
+      patch: "+export const v = 1;",
+      beforeContent: "",
+      afterContent: "export const v = 1;\n",
+      existedBefore: false,
+      timestamp: now
+    };
+
+    const cp1: TurnCheckpoint = {
+      checkpointId: "cp-turn-1",
+      userMessageId: "u1",
+      assistantMessageId: "a1",
+      seq: 3,
+      messageCount: 2,
+      timestamp: now
+    };
+    const cp2: TurnCheckpoint = {
+      checkpointId: "cp-turn-2",
+      parentCheckpointId: "cp-turn-1",
+      userMessageId: "u2",
+      assistantMessageId: "a2",
+      seq: 6,
+      messageCount: 4,
+      timestamp: now
+    };
+
+    const turn1Detail = {
+      session: { ...sessions[0]!, lastSeq: 7 },
+      events: [
+        {
+          seq: 1,
+          sessionId: "sess-rewind-1",
+          runId: "r1",
+          timestamp: now,
+          event: { type: "message.user", messageId: "u1", content: "第一回合消息", attachments: [] }
+        },
+        {
+          seq: 2,
+          sessionId: "sess-rewind-1",
+          runId: "r1",
+          timestamp: now,
+          event: { type: "message.completed", messageId: "a1", content: "第一回合回复" }
+        },
+        {
+          seq: 3,
+          sessionId: "sess-rewind-1",
+          runId: "r1",
+          timestamp: now,
+          event: {
+            type: "checkpoint.recorded",
+            checkpointId: "cp-turn-1",
+            userMessageId: "u1",
+            assistantMessageId: "a1",
+            messageCount: 2
+          }
+        }
+      ],
+      todos: [],
+      diffs: [],
+      artifacts: [],
+      checkpoints: [cp1]
+    };
+
+    let subscribedHandler: ((env: HarnessEventEnvelope) => void) | null = null;
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "session.list") return sessions;
+      if (method === "session.editAndResend") {
+        return {
+          runId: "r-edit",
+          accepted: true,
+          restoredFiles: ["/created-in-turn2.ts"],
+          detail: {
+            ...turn1Detail,
+            events: [
+              {
+                seq: 1,
+                sessionId: "sess-rewind-1",
+                runId: "r-edit",
+                timestamp: now,
+                event: {
+                  type: "message.user",
+                  messageId: "u1",
+                  content: (params as { content: string }).content,
+                  attachments: []
+                }
+              }
+            ],
+            checkpoints: []
+          }
+        };
+      }
+      if (method === "session.regenerate") {
+        return {
+          runId: "r-regen",
+          accepted: true,
+          restoredFiles: [],
+          detail: {
+            ...turn1Detail,
+            events: [turn1Detail.events[0]],
+            checkpoints: []
+          }
+        };
+      }
+      if (method === "session.fork") {
+        const forkedSession: SessionSummary = {
+          id: "sess-forked-1",
+          title: "检查点回退测试会话 (Fork)",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 3,
+          createdAt: now,
+          updatedAt: now
+        };
+        return { session: forkedSession, detail: turn1Detail };
+      }
+      if (method === "session.get") {
+        const sid = (params as { sessionId: string }).sessionId;
+        if (sid === "sess-forked-1") {
+          return { ...turn1Detail, session: { ...sessions[0]!, id: "sess-forked-1", title: "检查点回退测试会话 (Fork)" } };
+        }
+        return turn1Detail;
+      }
+      if (method === "session.rewind") {
+        return {
+          rewound: true,
+          toSeq: 3,
+          checkpointId: "cp-turn-1",
+          restoredFiles: ["/created-in-turn2.ts"],
+          failedFiles: [],
+          detail: turn1Detail
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      connected: true,
+      client: {
+        call,
+        subscribe: (_sid: string, handler: (env: HarnessEventEnvelope) => void) => {
+          subscribedHandler = handler;
+          return () => {
+            subscribedHandler = null;
+          };
+        }
+      } as never,
+      sessions,
+      activeSessionId: "sess-rewind-1",
+      activeSessionStatus: "idle",
+      lastSeenSeq: 6,
+      checkpoints: [cp1, cp2],
+      messages: [
+        {
+          id: "u1",
+          role: "user",
+          text: "第一回合消息",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: now,
+          seq: 1
+        },
+        {
+          id: "a1",
+          role: "assistant",
+          text: "第一回合回复",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: now,
+          seq: 2,
+          turnUserMessageId: "u1",
+          checkpointId: "cp-turn-1"
+        },
+        {
+          id: "u2",
+          role: "user",
+          text: "第二回合创建文件",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: now,
+          seq: 4
+        },
+        {
+          id: "a2",
+          role: "assistant",
+          text: "第二回合已完成写入",
+          toolCalls: [],
+          diffs: [turn2Diff],
+          artifacts: [],
+          createdAt: now,
+          seq: 5,
+          turnUserMessageId: "u2",
+          checkpointId: "cp-turn-2"
+        }
+      ],
+      todos: [],
+      diffs: [turn2Diff],
+      artifacts: [],
+      activeArtifactId: null
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 核对助手消息带有 data-checkpoint-id 与操作按钮
+    const assistantRows = document.querySelectorAll('[data-message-role="assistant"]');
+    expect(assistantRows).toHaveLength(2);
+    expect(assistantRows[0]?.getAttribute("data-checkpoint-id")).toBe("cp-turn-1");
+    expect(assistantRows[1]?.getAttribute("data-checkpoint-id")).toBe("cp-turn-2");
+
+    // 2. 点击第一回合「回退到此检查点」打开二次确认弹窗，校验文件变更清单、选项与非文件副作用警示
+    const firstAssistantRewind = within(assistantRows[0] as HTMLElement).getByTestId("msg-action-rewind");
+    expect(firstAssistantRewind.textContent).toContain("回退到此检查点");
+    fireEvent.click(firstAssistantRewind);
+
+    const dialog = screen.getByTestId("message-action-dialog");
+    expect(dialog.textContent).toContain("仅回退对话");
+    expect(dialog.textContent).toContain("回退对话并还原该回合文件变更");
+    expect(dialog.textContent).toContain("/created-in-turn2.ts");
+    expect(dialog.textContent).toContain("新建文件（还原将删除）");
+    expect(within(dialog).getByTestId("rewind-nonfile-warning").textContent).toContain("无法自动撤回");
+
+    fireEvent.click(within(dialog).getByTestId("rewind-mode-restore-files"));
+    fireEvent.click(within(dialog).getByTestId("message-action-confirm-btn"));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.rewind", {
+        sessionId: "sess-rewind-1",
+        checkpointId: "cp-turn-1",
+        restoreFiles: true
+      });
+    });
+
+    // 3. 验证行内编辑用户消息重发触发 session.editAndResend
+    const firstUserRow = document.querySelector('[data-user-message-id="u1"]') as HTMLElement;
+    fireEvent.click(within(firstUserRow).getByTestId("msg-action-edit"));
+    const editBox = within(firstUserRow).getByTestId("user-message-edit-input");
+    fireEvent.change(editBox, { target: { value: "修改后的第一回合消息" } });
+    fireEvent.click(within(firstUserRow).getByTestId("user-message-edit-submit"));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.editAndResend", {
+        sessionId: "sess-rewind-1",
+        messageId: "u1",
+        content: "修改后的第一回合消息",
+        attachments: [],
+        restoreFiles: false
+      });
+    });
+
+    // 4. 模拟通过 applyEventEnvelope 接收 session.rewound（seq=8 > lastSeenSeq）并校验后续事件不被忽略
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 8,
+        sessionId: "sess-rewind-1",
+        runId: "r-rewind",
+        timestamp: now,
+        event: {
+          type: "session.rewound",
+          toSeq: 3,
+          checkpointId: "cp-turn-1",
+          restoredFiles: ["/created-in-turn2.ts"]
+        }
+      });
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 9,
+        sessionId: "sess-rewind-1",
+        runId: "r-after-rewind",
+        timestamp: now,
+        event: {
+          type: "checkpoint.recorded",
+          checkpointId: "cp-turn-after-rewind",
+          userMessageId: "u1",
+          assistantMessageId: "a1",
+          messageCount: 2
+        }
+      });
+    });
+
+    expect(useHarnessStore.getState().lastSeenSeq).toBe(9);
+    expect(useHarnessStore.getState().checkpoints.some((c) => c.checkpointId === "cp-turn-after-rewind")).toBe(true);
+    void subscribedHandler;
+
+    // 5. 验证「从此分叉」调用 session.fork 并切换会话
+    fireEvent.click(within(firstUserRow).getByTestId("msg-action-fork"));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "session.fork",
+        expect.objectContaining({
+          sessionId: "sess-rewind-1",
+          messageId: "u1"
+        })
+      );
+      expect(useHarnessStore.getState().activeSessionId).toBe("sess-forked-1");
     });
   });
 });

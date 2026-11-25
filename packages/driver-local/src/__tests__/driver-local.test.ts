@@ -738,4 +738,79 @@ describe("driver-local", () => {
       await driver.close();
     }
   });
+
+  it("#101 支持 fs.delete、事件日志 truncateAfter、单调递增 seq 与 FTS5 搜索索引同步重建", async () => {
+    const root = await makeTempWorkspace();
+    const dbPath = path.join(root, ".tracking-harness", "rewind.db");
+    const driver = createLocalDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
+
+    try {
+      await driver.fs.write("/created-in-turn2.txt", "temporary content");
+      expect(await driver.fs.exists("/created-in-turn2.txt")).toBe(true);
+      await driver.fs.delete!("/created-in-turn2.txt");
+      expect(await driver.fs.exists("/created-in-turn2.txt")).toBe(false);
+      // 幂等删除不存在的文件不应报错
+      await driver.fs.delete!("/created-in-turn2.txt");
+
+      const now = "2026-11-25T10:00:00.000Z";
+      await driver.persistence.sessions.create({
+        id: "s-rewind",
+        title: "Rewind Test Session",
+        status: "idle",
+        workbenchMode: "cowork",
+        permissionMode: "auto",
+        workspaceRoot: root,
+        lastSeq: 0,
+        createdAt: now,
+        updatedAt: now
+      });
+
+      const e1 = await driver.persistence.events.append("s-rewind", "run-1", {
+        type: "message.user",
+        messageId: "u1",
+        content: "KeepTokenOne preserved question",
+        attachments: []
+      });
+      const e2 = await driver.persistence.events.append("s-rewind", "run-1", {
+        type: "message.completed",
+        messageId: "a1",
+        content: "KeepTokenOne preserved answer"
+      });
+      const e3 = await driver.persistence.events.append("s-rewind", "run-2", {
+        type: "message.user",
+        messageId: "u2",
+        content: "TruncatedTokenTwo deleted prompt",
+        attachments: []
+      });
+      const e4 = await driver.persistence.events.append("s-rewind", "run-2", {
+        type: "message.completed",
+        messageId: "a2",
+        content: "TruncatedTokenTwo deleted answer"
+      });
+      expect([e1.seq, e2.seq, e3.seq, e4.seq]).toEqual([1, 2, 3, 4]);
+
+      const truncRes = await driver.persistence.events.truncateAfter!("s-rewind", 2);
+      expect(truncRes.deletedCount).toBe(2);
+      expect(truncRes.nextSeqBase).toBe(4);
+
+      const remaining = await driver.persistence.events.readAfter("s-rewind", 0);
+      expect(remaining.map((e) => e.seq)).toEqual([1, 2]);
+
+      // 被裁剪回合必须同步从 SQLite FTS5 搜索索引移除
+      const removedHits = await driver.persistence.searchSessions!({ query: "TruncatedTokenTwo" });
+      expect(removedHits.total).toBe(0);
+      const keptHits = await driver.persistence.searchSessions!({ query: "KeepTokenOne" });
+      expect(keptHits.total).toBe(1);
+
+      // 截断后再追加事件，seq 必须严格单调大于原最大 seq (4 -> 5)
+      const e5 = await driver.persistence.events.append("s-rewind", "run-3", {
+        type: "session.rewound",
+        toSeq: 2,
+        restoredFiles: []
+      });
+      expect(e5.seq).toBe(5);
+    } finally {
+      await driver.close();
+    }
+  });
 });

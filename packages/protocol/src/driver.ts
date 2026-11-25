@@ -151,6 +151,8 @@ export interface IFileSystemDriver {
   ): Promise<GrepMatch[] | string>;
   /** 判断指定路径是否存在 */
   exists(filePath: string): Promise<boolean>;
+  /** 删除工作区内的指定文件（用于检查点回合回退还原新建文件） */
+  delete?(filePath: string): Promise<WriteFileResult>;
   /** 获取工作区目录树结构 */
   tree(dirPath?: string, maxDepth?: number): Promise<WorkspaceTreeNode[]>;
 }
@@ -329,6 +331,11 @@ export interface IEventLogStore {
   ): Promise<HarnessEventEnvelope>;
   /** 读取指定序号之后的会话历史事件 */
   readAfter(sessionId: string, afterSeq?: number): Promise<HarnessEventEnvelope[]>;
+  /** 截断指定序号之后的历史事件并同步维护检索索引，保持序号单调递增 */
+  truncateAfter?(
+    sessionId: string,
+    maxSeqInclusive: number
+  ): Promise<{ deletedCount: number; nextSeqBase: number }>;
   /** 订阅指定会话的实时事件推送，返回取消订阅函数 */
   subscribe(
     sessionId: string,
