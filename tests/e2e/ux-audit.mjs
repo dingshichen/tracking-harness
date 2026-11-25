@@ -401,29 +401,19 @@ async function main() {
       workspaceId: ""
     };
 
-    // 0. Web 端中控强制认证与首次初始化登录
+    // 0. Web 端统一浏览器单点登录与首次中控初始化
     await runScenario(scenarios, "00-web-control-center-login", async () => {
       await page.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
       const loginRoot = page.locator('[data-testid="control-center-login-view"]');
       await loginRoot.waitFor({ state: "visible", timeout: 15_000 });
 
-      // 等待状态检查就绪
-      await page.waitForFunction(
-        () => {
-          const text = document.body.textContent || "";
-          return text.includes("Initialize Tracking Harness") || text.includes("Sign in to Tracking Harness");
-        },
-        undefined,
-        { timeout: 10_000 }
-      );
+      const ssoBtn = page.locator('[data-testid="sso-browser-login-btn"]');
+      await ssoBtn.waitFor({ state: "visible", timeout: 10_000 });
 
-      const isBootstrap = await page.locator("h1:has-text('Initialize Tracking Harness')").isVisible();
-      if (isBootstrap) {
-        await page.locator('input[aria-label="Organization Name"]').fill(e2eCredentials.orgName);
-        await page.locator('input[aria-label="Admin Display Name"]').fill(e2eCredentials.displayName);
+      // 确认 Web 登录页不再内嵌邮箱/密码输入框
+      if ((await page.locator('input[aria-label="Password"]').count()) !== 0) {
+        throw new Error("Web 登录页不应内嵌密码表单，应引导至浏览器中控门户单点登录");
       }
-      await page.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
-      await page.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
 
       const loginTelemetry = await collectDomTelemetry(page);
       if (loginTelemetry.horizontalOverflowPx > 0 || loginTelemetry.unlabeledVisibleButtonsCount > 0) {
@@ -431,7 +421,20 @@ async function main() {
       }
       const screenshot = await snap(page, "00-web-login-bootstrap.png");
 
-      await page.locator('button[type="submit"]').click();
+      const [popupPage] = await Promise.all([
+        page.context().waitForEvent("page", { timeout: 15_000 }),
+        ssoBtn.click()
+      ]);
+
+      await popupPage.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+      await popupPage.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+      await popupPage.locator("h1:has-text('初始化中控中心')").waitFor({ state: "visible", timeout: 10_000 });
+      await popupPage.locator('input[aria-label="Organization Name"]').fill(e2eCredentials.orgName);
+      await popupPage.locator('input[aria-label="Admin Display Name"]').fill(e2eCredentials.displayName);
+      await popupPage.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
+      await popupPage.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
+      await popupPage.locator('button[type="submit"]').click();
+
       await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 20_000 });
 
       // 取得独立 API 调用凭证用于场景 10 / 10g 对中控网关进行验证
@@ -4197,9 +4200,19 @@ async function main() {
       await desktopPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
       await desktopPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.locator('text=Desktop mode runs locally via Local Daemon').waitFor({ state: "visible", timeout: 5_000 });
-      await desktopPage.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
-      await desktopPage.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
-      await desktopPage.locator('button[type="submit"]').click();
+      const desktopSsoBtn = desktopPage.locator('[data-testid="sso-browser-login-btn"]');
+      await desktopSsoBtn.waitFor({ state: "visible", timeout: 10_000 });
+
+      const [desktopPopup] = await Promise.all([
+        desktopCtx.waitForEvent("page", { timeout: 15_000 }),
+        desktopSsoBtn.click()
+      ]);
+      await desktopPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+      await desktopPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+      await desktopPopup.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
+      await desktopPopup.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
+      await desktopPopup.locator('button[type="submit"]').click();
+
       await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.waitForTimeout(600);
@@ -5881,21 +5894,34 @@ async function main() {
         throw new Error(`auditor 写操作 PATCH /api/admin/organization 应返回 403，实际为 HTTP ${auditorWriteRes.status}`);
       }
 
-      // 1) 前端拦截普通 member
+      // 1) 普通 member 登录中控门户：正常进入个人中心（我的用量 / 个人资料 / 我的工作区），无任何组织管理菜单
       await rbacPage.goto(adminUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
       await rbacPage.locator('[data-testid="admin-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
       await rbacPage.locator('input[aria-label="Email"]').fill(memberCreds.email);
       await rbacPage.locator('input[aria-label="Password"]').fill(memberCreds.password);
       await rbacPage.locator('button[type="submit"]').click();
 
-      await rbacPage.locator('[data-testid="admin-forbidden-view"]').waitFor({ state: "visible", timeout: 15_000 });
+      await rbacPage.locator('[data-testid="portal-my-usage-view"]').waitFor({ state: "visible", timeout: 15_000 });
+      const memberNav = rbacPage.locator('nav[aria-label="Control Center Sections"]');
+      if ((await memberNav.getByText("总览 Overview").count()) !== 0) {
+        throw new Error("普通 member 不应看到“总览 Overview”组织管理导航项");
+      }
+      await memberNav.getByText("个人资料与安全").click();
+      await rbacPage.locator('[data-testid="portal-my-profile-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await rbacPage.locator('input[aria-label="个人显示名称"]').fill("E2E Member Updated");
+      await rbacPage.locator('button:has-text("保存资料")').click();
+      await rbacPage.getByText("个人资料已更新。").waitFor({ state: "visible", timeout: 10_000 });
+
+      await memberNav.getByText("我的工作区与模型").click();
+      await rbacPage.locator('[data-testid="portal-my-resources-view"]').waitFor({ state: "visible", timeout: 10_000 });
+
       const forbiddenTelemetry = await collectDomTelemetry(rbacPage);
       if (forbiddenTelemetry.horizontalOverflowPx > 0 || forbiddenTelemetry.unlabeledVisibleButtonsCount > 0) {
-        throw new Error(`Admin Forbidden 遥测异常: ${JSON.stringify(forbiddenTelemetry)}`);
+        throw new Error(`Member Portal 遥测异常: ${JSON.stringify(forbiddenTelemetry)}`);
       }
-      const forbiddenShot = await snap(rbacPage, "16g-admin-rbac-forbidden.png");
+      const forbiddenShot = await snap(rbacPage, "16g-portal-member-view.png");
 
-      await rbacPage.locator('button:has-text("退出并切换管理员账号")').click();
+      await rbacPage.locator('aside[aria-label="Admin Navigation Sidebar"] button:has-text("退出")').click();
       await rbacPage.locator('[data-testid="admin-login-view"]').waitFor({ state: "visible", timeout: 10_000 });
 
       // 2) 前端 auditor 只读裁剪校验

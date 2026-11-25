@@ -1,10 +1,16 @@
 import React, { useEffect, useState } from "react";
-import { Loader2, Lock, ShieldCheck } from "lucide-react";
-import type { AuthTokensResponse } from "@tracking-harness/protocol";
+import { Globe, Laptop, Loader2, Lock, ShieldCheck } from "lucide-react";
+import type { AuthTokensResponse, SsoClientType } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 
+export interface AdminLoginSsoContext {
+  clientType: SsoClientType;
+  deviceLabel?: string;
+  redirectOrigin?: string;
+}
+
 /**
- * 中控管理后台登录与首次管理员初始化页面。
+ * 中控中心统一登录与首次管理员初始化页面（支持全员登录及外部 SSO 授权来源展示）。
  * @author ding.shichen
  */
 export const AdminLoginView: React.FC<{
@@ -12,11 +18,13 @@ export const AdminLoginView: React.FC<{
   controlCenterUrl: string;
   onAuthenticated: (tokens: AuthTokensResponse) => void;
   initialError?: string | null;
+  ssoContext?: AdminLoginSsoContext | null;
 }> = ({
   client,
   controlCenterUrl,
   onAuthenticated,
-  initialError
+  initialError,
+  ssoContext
 }) => {
   const configuredControlCenterUrl = controlCenterUrl.trim().replace(/\/+$/, "");
   const [initialized, setInitialized] = useState<boolean | null>(null);
@@ -75,7 +83,7 @@ export const AdminLoginView: React.FC<{
           : await client.login({
               email: email.trim(),
               password,
-              deviceLabel: "Control Center Admin Console"
+              deviceLabel: "Control Center Portal"
             });
       onAuthenticated(tokens);
     } catch (err) {
@@ -109,15 +117,44 @@ export const AdminLoginView: React.FC<{
           </div>
           <div>
             <h1 className="font-editorial text-lg font-semibold">
-              {initialized === false ? "初始化中控台" : "Tracking Harness 中控管理台"}
+              {initialized === false ? "初始化中控中心" : "Tracking Harness 中控中心"}
             </h1>
-            {initialized === false && (
-              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                首次部署：创建默认组织和平台管理员账号。
-              </p>
-            )}
+            <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+              {initialized === false
+                ? "首次部署：创建默认组织和平台管理员账号。"
+                : "登录以管理个人用量、设备会话、工作区与组织控制台。"}
+            </p>
           </div>
         </div>
+
+        {ssoContext && (
+          <div
+            data-testid="admin-login-sso-banner"
+            className="mb-4 flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 text-xs"
+            style={{
+              backgroundColor: "var(--accent-soft)",
+              color: "var(--text-primary)",
+              border: "1px solid var(--border-subtle)"
+            }}
+          >
+            {ssoContext.clientType === "desktop" ? (
+              <Laptop className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+            ) : (
+              <Globe className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+            )}
+            <div className="min-w-0 leading-relaxed">
+              <div>
+                登录后将自动授权并返回{" "}
+                <strong>{ssoContext.clientType === "desktop" ? "Tracking Harness 桌面客户端" : "Tracking Harness Web 工作台"}</strong>
+              </div>
+              {ssoContext.redirectOrigin && (
+                <div className="font-code truncate text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                  回调地址: {ssoContext.redirectOrigin}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
           {initialized === false && (
@@ -202,7 +239,7 @@ export const AdminLoginView: React.FC<{
               id="admin-password"
               type="password"
               aria-label="Password"
-              placeholder={initialized === false ? "至少 8 位字符" : "输入管理员密码"}
+              placeholder={initialized === false ? "至少 8 位字符" : "输入账号密码"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full rounded-xl px-3 py-2 text-xs outline-none"
@@ -239,7 +276,15 @@ export const AdminLoginView: React.FC<{
             style={{ backgroundColor: "var(--accent)" }}
           >
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Lock className="h-3.5 w-3.5" />}
-            <span>{initialized === false ? "初始化并登录" : "登录中控台"}</span>
+            <span>
+              {initialized === false
+                ? ssoContext
+                  ? "初始化并授权返回"
+                  : "初始化并登录"
+                : ssoContext
+                  ? "登录并授权返回"
+                  : "登录中控中心"}
+            </span>
           </button>
         </form>
       </div>

@@ -37,6 +37,8 @@ export interface ControlPlaneOptions {
   sandboxManager?: ISandboxLifecycleManager;
   jwtSecret?: string;
   encryptionKey?: string;
+  portalUrl?: string;
+  allowedRedirectOrigins?: string[];
   envLookup?: (key: string) => string | undefined;
   fetchImpl?: typeof fetch;
 }
@@ -85,7 +87,9 @@ export async function createControlPlaneServer(
   const connections = createConnectionRegistry();
 
   const authService = new AuthService(db, auditService, {
-    jwtSecret: options.jwtSecret
+    jwtSecret: options.jwtSecret,
+    portalUrl: options.portalUrl,
+    allowedRedirectOrigins: options.allowedRedirectOrigins
   });
   const orgUserService = new OrgUserService(db, auditService, authService);
   const workspaceService = new WorkspaceService(
@@ -161,7 +165,10 @@ export async function createControlPlaneServer(
   await scheduler.bootstrapFromDb();
 
   const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 });
-  await app.register(cors, { origin: true });
+  await app.register(cors, {
+    origin: true,
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+  });
   await app.register(websocket);
 
   app.setErrorHandler((err, _req, reply) => {

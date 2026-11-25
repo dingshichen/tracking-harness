@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
   Box,
   Cpu,
   FileSearch,
+  FolderGit2,
+  Gauge,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -13,12 +15,14 @@ import {
   ShieldAlert,
   Sliders,
   Sun,
+  UserCircle2,
   Users
 } from "lucide-react";
 import type {
   AuthTokensResponse,
   AuthUser,
   OrganizationSummary,
+  OrgMembershipItem,
   OrgRole
 } from "@tracking-harness/protocol";
 import {
@@ -28,17 +32,24 @@ import {
   savePersistedAdminSession
 } from "./api/admin-client.js";
 import { AdminLoginView } from "./components/AdminLoginView.js";
-import { AuditLogsView } from "./components/AuditLogsView.js";
 import { StatusBadge } from "./components/AdminPrimitives.js";
+import { AuditLogsView } from "./components/AuditLogsView.js";
+import { MyProfileView } from "./components/MyProfileView.js";
+import { MyResourcesView } from "./components/MyResourcesView.js";
+import { MyUsageView } from "./components/MyUsageView.js";
 import { OverviewView } from "./components/OverviewView.js";
 import { PolicyView } from "./components/PolicyView.js";
 import { ProvidersModelsView } from "./components/ProvidersModelsView.js";
 import { QuotasUsageView } from "./components/QuotasUsageView.js";
 import { RuntimeView } from "./components/RuntimeView.js";
+import { parseSsoAuthorizeParams, SsoAuthorizeView } from "./components/SsoAuthorizeView.js";
 import { UsersView } from "./components/UsersView.js";
 import { WorkspacesView } from "./components/WorkspacesView.js";
 
 export type AdminTabId =
+  | "my-usage"
+  | "profile"
+  | "my-resources"
   | "overview"
   | "users"
   | "workspaces"
@@ -50,36 +61,71 @@ export type AdminTabId =
 
 interface NavItem {
   id: AdminTabId;
+  section: "personal" | "admin";
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   allowedRoles: OrgRole[];
 }
 
-const NAV_ITEMS: NavItem[] = [
-  { id: "overview", label: "总览 Overview", icon: LayoutDashboard, allowedRoles: ["org_admin", "auditor"] },
-  { id: "users", label: "用户与角色", icon: Users, allowedRoles: ["org_admin", "auditor"] },
-  { id: "workspaces", label: "工作区与沙箱", icon: Box, allowedRoles: ["org_admin", "auditor"] },
-  { id: "providers", label: "供应商与模型", icon: Cpu, allowedRoles: ["org_admin", "auditor"] },
-  { id: "quotas", label: "配额与用量", icon: BarChart3, allowedRoles: ["org_admin", "auditor"] },
-  { id: "policy", label: "安全策略", icon: Sliders, allowedRoles: ["org_admin"] },
-  { id: "runtime", label: "运行数据巡检", icon: Activity, allowedRoles: ["org_admin", "auditor"] },
-  { id: "audit", label: "审计日志", icon: FileSearch, allowedRoles: ["org_admin", "auditor"] }
+const PERSONAL_NAV_ITEMS: NavItem[] = [
+  { id: "my-usage", section: "personal", label: "我的用量", icon: Gauge, allowedRoles: ["org_admin", "auditor", "member"] },
+  { id: "profile", section: "personal", label: "个人资料与安全", icon: UserCircle2, allowedRoles: ["org_admin", "auditor", "member"] },
+  { id: "my-resources", section: "personal", label: "我的工作区与模型", icon: FolderGit2, allowedRoles: ["org_admin", "auditor", "member"] }
 ];
 
+const ADMIN_NAV_ITEMS: NavItem[] = [
+  { id: "overview", section: "admin", label: "总览 Overview", icon: LayoutDashboard, allowedRoles: ["org_admin", "auditor"] },
+  { id: "users", section: "admin", label: "用户与角色", icon: Users, allowedRoles: ["org_admin", "auditor"] },
+  { id: "workspaces", section: "admin", label: "工作区与沙箱", icon: Box, allowedRoles: ["org_admin", "auditor"] },
+  { id: "providers", section: "admin", label: "供应商与模型", icon: Cpu, allowedRoles: ["org_admin", "auditor"] },
+  { id: "quotas", section: "admin", label: "配额与用量", icon: BarChart3, allowedRoles: ["org_admin", "auditor"] },
+  { id: "policy", section: "admin", label: "安全策略", icon: Sliders, allowedRoles: ["org_admin"] },
+  { id: "runtime", section: "admin", label: "运行数据巡检", icon: Activity, allowedRoles: ["org_admin", "auditor"] },
+  { id: "audit", section: "admin", label: "审计日志", icon: FileSearch, allowedRoles: ["org_admin", "auditor"] }
+];
+
+const ALL_NAV_ITEMS: NavItem[] = [...PERSONAL_NAV_ITEMS, ...ADMIN_NAV_ITEMS];
+
+function readInitialTabFromLocation(): AdminTabId | null {
+  if (typeof window === "undefined") return null;
+  const tab = new URLSearchParams(window.location.search).get("tab") as AdminTabId | null;
+  return tab && ALL_NAV_ITEMS.some((i) => i.id === tab) ? tab : null;
+}
+
 /**
- * Tracking Harness 独立中控管理控制台应用入口。
+ * Tracking Harness 统一中控门户应用入口（全员个人中心 + 组织管理控制台 + SSO 授权页）。
  * @author ding.shichen
  */
-export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ initialClient }) => {
+export const App: React.FC<{
+  initialClient?: AdminControlCenterClient;
+  onSsoRedirect?: (targetUrl: string) => void;
+}> = ({ initialClient, onSsoRedirect }) => {
   const [ccUrl] = useState(resolveDefaultAdminControlCenterUrl);
   const [authState, setAuthState] = useState<"checking" | "unauthenticated" | "authenticated">("checking");
   const [user, setUser] = useState<AuthUser | null>(null);
   const [activeOrg, setActiveOrg] = useState<OrganizationSummary | null>(null);
   const [orgRole, setOrgRole] = useState<OrgRole>("member");
-  const [activeTab, setActiveTab] = useState<AdminTabId>("overview");
+  const [organizations, setOrganizations] = useState<OrgMembershipItem[]>([]);
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<AdminTabId | null>(() => readInitialTabFromLocation());
   const [inspectWorkspaceId, setInspectWorkspaceId] = useState<string | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [authError, setAuthError] = useState<string | null>(null);
+  const [ssoAuthorizing, setSsoAuthorizing] = useState(false);
+  const [ssoCompleted, setSsoCompleted] = useState(false);
+
+  const ssoParsed = useMemo(() => {
+    if (typeof window === "undefined") {
+      return { isSsoRoute: false, params: null, parseError: null };
+    }
+    return parseSsoAuthorizeParams(window.location);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [typeof window !== "undefined" ? window.location.pathname + window.location.search : ""]);
+
+  const redirectTo = useRef<(url: string) => void>((url) => {
+    window.location.assign(url);
+  });
+  redirectTo.current = onSsoRedirect ?? ((url: string) => window.location.assign(url));
 
   const client = useMemo(
     () =>
@@ -93,11 +139,16 @@ export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ in
           setUser(tokens.user);
           setActiveOrg(tokens.activeOrg);
           setOrgRole(tokens.orgRole);
+          setOrganizations(tokens.organizations);
         },
         onAuthExpired: () => {
           savePersistedAdminSession(null);
           setUser(null);
           setActiveOrg(null);
+          setOrganizations([]);
+          setCurrentSessionId(null);
+          setActiveTab(null);
+          setInspectWorkspaceId(null);
           setAuthState("unauthenticated");
         }
       }),
@@ -120,8 +171,27 @@ export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ in
     setUser(tokens.user);
     setActiveOrg(tokens.activeOrg);
     setOrgRole(tokens.orgRole);
+    setOrganizations(tokens.organizations ?? []);
     setAuthState("authenticated");
   };
+
+  useEffect(() => {
+    if (authState !== "authenticated" || ssoParsed.isSsoRoute) return;
+    let cancelled = false;
+    void client
+      .getMe()
+      .then((me) => {
+        if (!cancelled && me?.currentSessionId) {
+          setCurrentSessionId(me.currentSessionId);
+        }
+      })
+      .catch(() => {
+        // 忽略测试 mock 未实现 getMe 的场景
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authState, client, ssoParsed.isSsoRoute]);
 
   useEffect(() => {
     if (authState === "authenticated") return;
@@ -172,40 +242,65 @@ export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ in
     client.setTokens(null, null);
     setUser(null);
     setActiveOrg(null);
+    setOrganizations([]);
+    setCurrentSessionId(null);
+    setActiveTab(null);
+    setInspectWorkspaceId(null);
     setAuthState("unauthenticated");
   };
 
-  if (authState === "checking") {
+  const handleInteractiveAuthenticated = async (tokens: AuthTokensResponse) => {
+    applyTokens(tokens);
+    if (ssoParsed.isSsoRoute && ssoParsed.params) {
+      setSsoAuthorizing(true);
+      setAuthError(null);
+      try {
+        const authRes = await client.authorizeSso({
+          clientType: ssoParsed.params.clientType,
+          redirectUri: ssoParsed.params.redirectUri,
+          codeChallenge: ssoParsed.params.codeChallenge,
+          codeChallengeMethod: ssoParsed.params.codeChallengeMethod,
+          state: ssoParsed.params.state,
+          deviceLabel: ssoParsed.params.deviceLabel,
+          orgId: tokens.activeOrg.id
+        });
+        const callbackUrl = new URL(authRes.redirectUri);
+        callbackUrl.searchParams.set("code", authRes.code);
+        callbackUrl.searchParams.set("state", authRes.state);
+        setSsoCompleted(true);
+        redirectTo.current(callbackUrl.toString());
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSsoAuthorizing(false);
+      }
+    }
+  };
+
+  const handleSwitchOrganization = async (orgId: string) => {
+    const saved = loadPersistedAdminSession();
+    if (!saved?.refreshToken) return;
+    const nextTokens = await client.refreshWithToken(saved.refreshToken, orgId);
+    applyTokens(nextTokens);
+  };
+
+  if (authState === "checking" || ssoAuthorizing) {
     return (
       <div
         className="flex h-screen w-screen items-center justify-center gap-2 text-xs"
         style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-secondary)" }}
       >
         <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent)" }} />
-        <span>正在校验中控台管理员会话...</span>
+        <span>{ssoAuthorizing ? "正在签发单点登录授权并返回应用..." : "正在校验中控中心会话..."}</span>
       </div>
     );
   }
 
-  if (authState === "unauthenticated") {
-    return (
-      <AdminLoginView
-        client={client}
-        controlCenterUrl={ccUrl}
-        onAuthenticated={(tokens) => applyTokens(tokens)}
-        initialError={authError}
-      />
-    );
-  }
-
-  const hasAdminAccess =
-    orgRole === "org_admin" || orgRole === "auditor" || user?.platformRole === "platform_admin";
-  const canWrite = orgRole === "org_admin" || user?.platformRole === "platform_admin";
-
-  if (!hasAdminAccess) {
+  // SSO 授权参数错误页
+  if (ssoParsed.isSsoRoute && ssoParsed.parseError) {
     return (
       <div
-        data-testid="admin-forbidden-view"
+        data-testid="sso-invalid-request"
         className="flex min-h-screen w-screen items-center justify-center p-6"
         style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
       >
@@ -214,31 +309,124 @@ export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ in
           style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-strong)" }}
         >
           <ShieldAlert className="mx-auto h-8 w-8 text-red-500" />
-          <h1 className="font-editorial text-lg font-semibold">无权访问中控管理控制台</h1>
+          <h1 className="font-editorial text-lg font-semibold">无效的单点登录请求</h1>
           <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-            当前账号 <strong>{user?.email}</strong> 在组织 <strong>{activeOrg?.name}</strong> 中的角色为{" "}
-            <code className="font-code">{orgRole}</code>。仅 <code className="font-code">org_admin</code>{" "}
-            与只读 <code className="font-code">auditor</code> 允许登录管理后台。
+            {ssoParsed.parseError}
           </p>
           <button
             type="button"
-            onClick={() => void handleLogout()}
+            onClick={() => {
+              window.history.replaceState({}, "", "/");
+              window.location.reload();
+            }}
             className="rounded-xl px-4 py-2 text-xs font-medium text-white"
             style={{ backgroundColor: "var(--accent)" }}
           >
-            退出并切换管理员账号
+            前往中控中心首页
           </button>
         </div>
       </div>
     );
   }
 
+  if (ssoCompleted) {
+    return (
+      <div
+        data-testid="sso-authorize-completed"
+        className="flex min-h-screen w-screen items-center justify-center p-6"
+        style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+      >
+        <div
+          className="max-w-md space-y-3 rounded-2xl p-6 text-center shadow-lg"
+          style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-strong)" }}
+        >
+          <Shield className="mx-auto h-8 w-8 text-emerald-600" />
+          <h1 className="font-editorial text-lg font-semibold">授权完成，正在返回应用</h1>
+          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+            如果您从桌面客户端发起登录，可切换回客户端或关闭此标签页。
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (authState === "unauthenticated") {
+    const ssoContext =
+      ssoParsed.isSsoRoute && ssoParsed.params
+        ? {
+            clientType: ssoParsed.params.clientType,
+            deviceLabel: ssoParsed.params.deviceLabel,
+            redirectOrigin: (() => {
+              try {
+                return new URL(ssoParsed.params.redirectUri).origin;
+              } catch {
+                return ssoParsed.params.redirectUri;
+              }
+            })()
+          }
+        : null;
+
+    return (
+      <AdminLoginView
+        client={client}
+        controlCenterUrl={ccUrl}
+        onAuthenticated={(tokens) => void handleInteractiveAuthenticated(tokens)}
+        initialError={authError}
+        ssoContext={ssoContext}
+      />
+    );
+  }
+
+  // 浏览器已处于登录态访问 /sso/authorize：展示「以当前账号继续 / 切换账号」一键确认页
+  if (ssoParsed.isSsoRoute && ssoParsed.params && user && activeOrg) {
+    return (
+      <SsoAuthorizeView
+        client={client}
+        params={ssoParsed.params}
+        user={user}
+        activeOrg={activeOrg}
+        orgRole={orgRole}
+        organizations={organizations}
+        onSwitchAccount={handleLogout}
+        onRedirect={(url) => redirectTo.current(url)}
+      />
+    );
+  }
+
+  const hasAdminAccess =
+    orgRole === "org_admin" || orgRole === "auditor" || user?.platformRole === "platform_admin";
+  const canWrite = orgRole === "org_admin" || user?.platformRole === "platform_admin";
   const effectiveRole: OrgRole =
     user?.platformRole === "platform_admin" || orgRole === "org_admin" ? "org_admin" : orgRole;
-  const visibleNavItems = NAV_ITEMS.filter((item) => item.allowedRoles.includes(effectiveRole));
-  const currentTab = visibleNavItems.some((n) => n.id === activeTab)
-    ? activeTab
-    : (visibleNavItems[0]?.id ?? "overview");
+
+  const visiblePersonalItems = PERSONAL_NAV_ITEMS;
+  const visibleAdminItems = hasAdminAccess
+    ? ADMIN_NAV_ITEMS.filter((item) => item.allowedRoles.includes(effectiveRole))
+    : [];
+  const allVisibleItems = [...visiblePersonalItems, ...visibleAdminItems];
+  const defaultTab: AdminTabId = hasAdminAccess ? "overview" : "my-usage";
+  const currentTab: AdminTabId =
+    activeTab && allVisibleItems.some((n) => n.id === activeTab) ? activeTab : defaultTab;
+
+  const renderNavButton = (item: NavItem) => {
+    const Icon = item.icon;
+    const active = currentTab === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => setActiveTab(item.id)}
+        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition hover:bg-[var(--bg-hover)]"
+        style={{
+          backgroundColor: active ? "var(--bg-active)" : "transparent",
+          color: active ? "var(--text-primary)" : "var(--text-secondary)"
+        }}
+      >
+        <Icon className="h-4 w-4 shrink-0" />
+        <span>{item.label}</span>
+      </button>
+    );
+  };
 
   return (
     <div
@@ -251,7 +439,7 @@ export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ in
         className="flex w-64 shrink-0 flex-col justify-between p-3"
         style={{ backgroundColor: "var(--bg-sidebar)", borderRight: "1px solid var(--border-subtle)" }}
       >
-        <div className="space-y-4">
+        <div className="space-y-4 overflow-y-auto slim-scroll pr-0.5">
           <div className="flex items-center gap-2.5 px-2 pt-1">
             <div
               className="flex h-8 w-8 items-center justify-center rounded-xl"
@@ -260,33 +448,35 @@ export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ in
               <Shield className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <div className="truncate text-xs font-semibold">中控管理控制台</div>
+              <div className="truncate text-xs font-semibold">Tracking Harness 中控中心</div>
               <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
                 {activeOrg?.name ?? "Organization"}
               </div>
             </div>
           </div>
 
-          <nav aria-label="Control Center Sections" className="space-y-1">
-            {visibleNavItems.map((item) => {
-              const Icon = item.icon;
-              const active = currentTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition hover:bg-[var(--bg-hover)]"
-                  style={{
-                    backgroundColor: active ? "var(--bg-active)" : "transparent",
-                    color: active ? "var(--text-primary)" : "var(--text-secondary)"
-                  }}
+          <nav aria-label="Control Center Sections" className="space-y-4">
+            <div className="space-y-1">
+              <div
+                className="px-3 text-[10px] font-semibold uppercase tracking-wider"
+                style={{ color: "var(--text-muted)" }}
+              >
+                个人中心
+              </div>
+              {visiblePersonalItems.map(renderNavButton)}
+            </div>
+
+            {visibleAdminItems.length > 0 && (
+              <div className="space-y-1">
+                <div
+                  className="px-3 text-[10px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--text-muted)" }}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
+                  组织管理
+                </div>
+                {visibleAdminItems.map(renderNavButton)}
+              </div>
+            )}
           </nav>
         </div>
 
@@ -296,7 +486,13 @@ export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ in
               <span className="truncate font-medium">{user?.displayName}</span>
               <StatusBadge
                 tone={canWrite ? "accent" : "neutral"}
-                label={canWrite ? effectiveRole : "auditor (只读)"}
+                label={
+                  canWrite
+                    ? effectiveRole
+                    : orgRole === "auditor"
+                      ? "auditor (只读)"
+                      : "member (普通成员)"
+                }
               />
             </div>
             <div className="font-code truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
@@ -328,9 +524,25 @@ export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ in
 
       <main className="slim-scroll min-w-0 flex-1 overflow-y-auto p-6">
         <div className="mx-auto max-w-6xl">
-          {currentTab === "overview" && <OverviewView client={client} />}
-          {currentTab === "users" && <UsersView client={client} canWrite={canWrite} />}
-          {currentTab === "workspaces" && (
+          {currentTab === "my-usage" && <MyUsageView client={client} />}
+          {currentTab === "profile" && user && activeOrg && (
+            <MyProfileView
+              client={client}
+              user={user}
+              activeOrg={activeOrg}
+              orgRole={orgRole}
+              organizations={organizations}
+              currentSessionId={currentSessionId}
+              onUserUpdated={(next) => setUser(next)}
+              onSwitchOrganization={handleSwitchOrganization}
+            />
+          )}
+          {currentTab === "my-resources" && <MyResourcesView client={client} />}
+          {hasAdminAccess && currentTab === "overview" && <OverviewView client={client} />}
+          {hasAdminAccess && currentTab === "users" && (
+            <UsersView client={client} canWrite={canWrite} />
+          )}
+          {hasAdminAccess && currentTab === "workspaces" && (
             <WorkspacesView
               client={client}
               canWrite={canWrite}
@@ -340,23 +552,27 @@ export const App: React.FC<{ initialClient?: AdminControlCenterClient }> = ({ in
               }}
             />
           )}
-          {currentTab === "providers" && <ProvidersModelsView client={client} canWrite={canWrite} />}
-          {currentTab === "quotas" && (
+          {hasAdminAccess && currentTab === "providers" && (
+            <ProvidersModelsView client={client} canWrite={canWrite} />
+          )}
+          {hasAdminAccess && currentTab === "quotas" && (
             <QuotasUsageView
               client={client}
               canWrite={canWrite}
               orgId={activeOrg?.id ?? ""}
             />
           )}
-          {currentTab === "policy" && <PolicyView client={client} canWrite={canWrite} />}
-          {currentTab === "runtime" && (
+          {canWrite && currentTab === "policy" && (
+            <PolicyView client={client} canWrite={canWrite} />
+          )}
+          {hasAdminAccess && currentTab === "runtime" && (
             <RuntimeView
               client={client}
               canWrite={canWrite}
               initialWorkspaceId={inspectWorkspaceId}
             />
           )}
-          {currentTab === "audit" && <AuditLogsView client={client} />}
+          {hasAdminAccess && currentTab === "audit" && <AuditLogsView client={client} />}
         </div>
       </main>
     </div>

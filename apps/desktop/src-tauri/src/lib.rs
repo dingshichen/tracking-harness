@@ -1,11 +1,38 @@
 use base64::Engine as _;
-use std::net::TcpStream;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::Manager;
 
 struct DaemonState(Mutex<Option<Child>>);
+
+struct SsoLoopbackHandle {
+    listener: Option<TcpListener>,
+    cancelled: Arc<AtomicBool>,
+}
+
+struct SsoLoopbackState(Mutex<Option<SsoLoopbackHandle>>);
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SsoLoopbackStartInfo {
+    port: u16,
+    redirect_uri: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SsoLoopbackCallbackResult {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
 
 fn daemon_port() -> u16 {
     std::env::var("HARNESS_SERVER_PORT")
@@ -18,20 +45,22 @@ fn daemon_port() -> u16 {
 #[serde(rename_all = "camelCase")]
 struct StartupConfig {
     control_center_url: Option<String>,
+    control_center_portal_url: Option<String>,
 }
 
 fn non_empty_trimmed(val: Option<String>) -> Option<String> {
     val.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-fn read_control_center_url_arg() -> Option<String> {
+fn read_cli_flag_value(flag_name: &str) -> Option<String> {
+    let prefix = format!("{flag_name}=");
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if let Some(val) = arg.strip_prefix("--control-center-url=") {
+        if let Some(val) = arg.strip_prefix(&prefix) {
             if let Some(clean) = non_empty_trimmed(Some(val.to_string())) {
                 return Some(clean);
             }
-        } else if arg == "--control-center-url" {
+        } else if arg == flag_name {
             if let Some(clean) = non_empty_trimmed(args.next()) {
                 return Some(clean);
             }
@@ -46,9 +75,15 @@ fn read_control_center_url_from_file(path: PathBuf) -> Option<String> {
     non_empty_trimmed(parsed.control_center_url)
 }
 
+fn read_control_center_portal_url_from_file(path: PathBuf) -> Option<String> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let parsed = serde_json::from_str::<StartupConfig>(&raw).ok()?;
+    non_empty_trimmed(parsed.control_center_portal_url)
+}
+
 #[tauri::command]
 fn get_control_center_url(app: tauri::AppHandle) -> Option<String> {
-    if let Some(from_arg) = read_control_center_url_arg() {
+    if let Some(from_arg) = read_cli_flag_value("--control-center-url") {
         return Some(from_arg);
     }
     if let Some(from_env) = non_empty_trimmed(std::env::var("CONTROL_CENTER_URL").ok()) {
@@ -68,6 +103,313 @@ fn get_control_center_url(app: tauri::AppHandle) -> Option<String> {
         }
     }
     None
+}
+
+#[tauri::command]
+fn get_control_center_portal_url(app: tauri::AppHandle) -> Option<String> {
+    if let Some(from_arg) = read_cli_flag_value("--control-center-portal-url") {
+        return Some(from_arg);
+    }
+    if let Some(from_env) = non_empty_trimmed(std::env::var("CONTROL_CENTER_PORTAL_URL").ok()) {
+        return Some(from_env);
+    }
+    if let Some(from_vite_env) =
+        non_empty_trimmed(std::env::var("VITE_CONTROL_CENTER_PORTAL_URL").ok())
+    {
+        return Some(from_vite_env);
+    }
+    if let Ok(config_dir) = app.path().app_config_dir() {
+        if let Some(from_cfg) =
+            read_control_center_portal_url_from_file(config_dir.join("config.json"))
+        {
+            return Some(from_cfg);
+        }
+    }
+    if let Ok(data_dir) = app.path().app_data_dir() {
+        if let Some(from_data) =
+            read_control_center_portal_url_from_file(data_dir.join("config.json"))
+        {
+            return Some(from_data);
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("Only http:// or https:// URLs can be opened externally.".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", trimmed])
+            .spawn()
+            .map_err(|e| format!("Failed to open browser on Windows: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser on macOS: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser on Linux: {e}"))?;
+        return Ok(());
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = &input[i + 1..i + 3];
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_query_params(query: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let mut parts = pair.splitn(2, '=');
+        let k = parts.next().unwrap_or("");
+        let v = parts.next().unwrap_or("");
+        if !k.is_empty() {
+            map.insert(percent_decode(k), percent_decode(v));
+        }
+    }
+    map
+}
+
+fn write_http_response(stream: &mut TcpStream, status_line: &str, content_type: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn render_sso_result_html(success: bool, title: &str, detail: &str) -> String {
+    let badge = if success { "✓" } else { "!" };
+    let color = if success { "#15803d" } else { "#b91c1c" };
+    let auto_close = if success {
+        "<script>setTimeout(function(){try{window.close();}catch(e){}}, 900);</script>"
+    } else {
+        ""
+    };
+    format!(
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"/><title>{title}</title><style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f7f5f0;color:#1c1b19}}.card{{max-width:420px;padding:32px;border-radius:16px;background:#fff;border:1px solid #e5e0d5;box-shadow:0 12px 32px rgba(0,0,0,.08);text-align:center}}.badge{{width:44px;height:44px;margin:0 auto 14px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:#fff;background:{color}}}h1{{margin:0 0 8px;font-size:18px}}p{{margin:0;font-size:13px;line-height:1.6;color:#5c5852}}</style></head><body><div class=\"card\"><div class=\"badge\">{badge}</div><h1>{title}</h1><p>{detail}</p></div>{auto_close}</body></html>"
+    )
+}
+
+#[tauri::command]
+fn start_sso_loopback(
+    state: tauri::State<'_, SsoLoopbackState>,
+) -> Result<SsoLoopbackStartInfo, String> {
+    let listener =
+        TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("Failed to bind SSO loopback: {e}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Failed to configure SSO loopback: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to read loopback addr: {e}"))?
+        .port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/auth/callback");
+
+    let mut guard = state
+        .0
+        .lock()
+        .map_err(|_| "SSO loopback state lock poisoned".to_string())?;
+    if let Some(prev) = guard.take() {
+        prev.cancelled.store(true, Ordering::SeqCst);
+    }
+    *guard = Some(SsoLoopbackHandle {
+        listener: Some(listener),
+        cancelled: Arc::new(AtomicBool::new(false)),
+    });
+
+    Ok(SsoLoopbackStartInfo { port, redirect_uri })
+}
+
+#[tauri::command]
+fn cancel_sso_loopback(state: tauri::State<'_, SsoLoopbackState>) -> Result<(), String> {
+    let mut guard = state
+        .0
+        .lock()
+        .map_err(|_| "SSO loopback state lock poisoned".to_string())?;
+    if let Some(prev) = guard.take() {
+        prev.cancelled.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn await_sso_loopback(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SsoLoopbackState>,
+    expected_state: String,
+    timeout_ms: Option<u64>,
+) -> Result<SsoLoopbackCallbackResult, String> {
+    let (listener, cancelled) = {
+        let mut guard = state
+            .0
+            .lock()
+            .map_err(|_| "SSO loopback state lock poisoned".to_string())?;
+        let handle = guard
+            .as_mut()
+            .ok_or_else(|| "SSO loopback listener is not active.".to_string())?;
+        let listener = handle
+            .listener
+            .take()
+            .ok_or_else(|| "SSO loopback listener already awaited.".to_string())?;
+        (listener, handle.cancelled.clone())
+    };
+
+    let wait_timeout = Duration::from_millis(timeout_ms.unwrap_or(300_000).clamp(5_000, 600_000));
+    let app_handle = app.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let deadline = Instant::now() + wait_timeout;
+        loop {
+            if cancelled.load(Ordering::SeqCst) {
+                return Err("SSO login cancelled.".to_string());
+            }
+            if Instant::now() >= deadline {
+                return Err("Timed out waiting for browser SSO callback.".to_string());
+            }
+
+            match listener.accept() {
+                Ok((mut stream, _addr)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                    let mut buf = [0u8; 8192];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let raw_target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                    let (path_part, query_part) = raw_target
+                        .split_once('?')
+                        .unwrap_or((raw_target, ""));
+
+                    if path_part == "/favicon.ico" {
+                        write_http_response(&mut stream, "204 No Content", "text/plain", "");
+                        continue;
+                    }
+                    if path_part != "/auth/callback" {
+                        let html = render_sso_result_html(
+                            false,
+                            "无效的回调路径",
+                            "请关闭此页面并在 Tracking Harness 中重新发起登录。",
+                        );
+                        write_http_response(&mut stream, "404 Not Found", "text/html; charset=utf-8", &html);
+                        continue;
+                    }
+
+                    let params = parse_query_params(query_part);
+                    let code = params.get("code").cloned();
+                    let cb_state = params.get("state").cloned();
+                    let err = params.get("error").cloned();
+                    let err_desc = params.get("error_description").cloned();
+
+                    if err.is_none() && cb_state.as_deref() != Some(expected_state.as_str()) {
+                        let html = render_sso_result_html(
+                            false,
+                            "登录状态校验失败",
+                            "state 参数不匹配，请回到客户端重新发起登录。",
+                        );
+                        write_http_response(
+                            &mut stream,
+                            "400 Bad Request",
+                            "text/html; charset=utf-8",
+                            &html,
+                        );
+                        return Ok(SsoLoopbackCallbackResult {
+                            code: None,
+                            state: cb_state,
+                            error: Some("state_mismatch".to_string()),
+                            error_description: Some("SSO state parameter mismatch.".to_string()),
+                        });
+                    }
+
+                    if let Some(ref e_code) = err {
+                        let html = render_sso_result_html(
+                            false,
+                            "授权未完成",
+                            err_desc.as_deref().unwrap_or(e_code.as_str()),
+                        );
+                        write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html);
+                    } else {
+                        let html = render_sso_result_html(
+                            true,
+                            "登录成功",
+                            "您已成功授权 Tracking Harness 客户端，正在返回应用（可关闭此浏览器标签页）。",
+                        );
+                        write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html);
+                    }
+
+                    if let Some(w) = app_handle.get_webview_window("main") {
+                        let _ = w.unminimize();
+                        let _ = w.set_focus();
+                    }
+
+                    return Ok(SsoLoopbackCallbackResult {
+                        code,
+                        state: cb_state,
+                        error: err,
+                        error_description: err_desc,
+                    });
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                Err(e) => {
+                    return Err(format!("SSO loopback accept failed: {e}"));
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("SSO loopback task failed: {e}"))?;
+
+    if let Ok(mut guard) = state.0.lock() {
+        *guard = None;
+    }
+    result
 }
 
 #[tauri::command]
@@ -163,9 +505,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(DaemonState(Mutex::new(child)))
+        .manage(SsoLoopbackState(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
             get_daemon_url,
             get_control_center_url,
+            get_control_center_portal_url,
+            open_external_url,
+            start_sso_loopback,
+            await_sso_loopback,
+            cancel_sso_loopback,
             read_file_base64,
             load_auth_session,
             save_auth_session
