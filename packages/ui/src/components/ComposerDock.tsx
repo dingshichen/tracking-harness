@@ -1484,7 +1484,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   ) : null;
 
   return (
-    <div className="mx-auto w-full max-w-[760px] px-5 pb-3 pt-1">
+    <div data-testid="composer-dock" className="mx-auto w-full max-w-[760px] px-5 pb-3 pt-1">
       <input
         ref={fileInputRef}
         type="file"

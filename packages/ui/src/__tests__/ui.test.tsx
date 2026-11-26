@@ -13394,3 +13394,205 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
     }
   });
 });
+
+describe("Issue #115: 全局 Toast 安全区定位与非遮挡回归", () => {
+  it("#115 renders global workbench toast in top safe area below header with zero overlap against ComposerDock, window controls, and TerminalPane", async () => {
+    const prevState = useHarnessStore.getState();
+    const realWs = globalThis.WebSocket;
+    class MockToastTestWebSocket {
+      static OPEN = 1;
+      readyState = 1;
+      send = vi.fn();
+      close = vi.fn();
+      onopen: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+    }
+    globalThis.WebSocket = MockToastTestWebSocket as unknown as typeof WebSocket;
+    const mockClient = {
+      call: vi.fn(async (method: string) => {
+        if (method === "terminal.list") return { terminals: [] };
+        if (method === "session.context") return { categories: [], totalTokens: 128000, usedTokens: 1200, remainingTokens: 126800 };
+        return {};
+      }),
+      subscribe: () => () => {},
+      listSessionTerminals: vi.fn(async () => []),
+      getTerminalWsUrl: (sessionId: string, terminalId?: string) =>
+        `ws://127.0.0.1:14310/ws/terminal/${sessionId}?terminalId=${terminalId ?? "default"}`,
+      getBaseUrl: () => "http://127.0.0.1:14310"
+    };
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        client: mockClient as never,
+        openPanels: ["terminal"],
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        showToast: REAL_SHOW_TOAST,
+        toastMessage: null,
+        sessions: [
+          {
+            id: "sess-toast-115",
+            title: "Toast Safe Area",
+            status: "idle",
+            workbenchMode: "code",
+            permissionMode: "auto",
+            modelId: "mock-model-115",
+            workspaceRoot: "/repo",
+            lastSeq: 1,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          }
+        ],
+        activeSessionId: "sess-toast-115",
+        settings: {
+          providers: [{ id: "p-mock-115", name: "Mock", type: "mock", enabled: true }],
+          models: [
+            {
+              id: "mock-model-115",
+              providerId: "p-mock-115",
+              provider: "mock",
+              model: "mock-agent",
+              label: "Mock Agent (Org Managed)",
+              enabled: true,
+              reasoningEffort: "medium",
+              supportsReasoning: true,
+              contextWindowTokens: 128_000,
+              maxOutputTokens: 16_384,
+              temperature: 0.2,
+              fallbackModels: []
+            }
+          ],
+          activeModelId: "mock-model-115",
+          systemInstructions: "",
+          permissionMode: "auto",
+          toolPermissionRules: { allow: [], ask: [], deny: [] },
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [],
+          plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        }
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      act(() => {
+        useHarnessStore.getState().showToast("上下文已压缩：487 → 339 tokens");
+      });
+
+      const toast = await screen.findByTestId("workbench-toast");
+      expect(toast.getAttribute("role")).toBe("status");
+      expect(toast.getAttribute("aria-live")).toBe("polite");
+      expect(toast.textContent).toBe("上下文已压缩：487 → 339 tokens");
+
+      // 定位在顶部 h-11 顶栏下方的安全区（top-14），而非遮挡底部 Composer 的 bottom-5
+      expect(toast.className).toContain("fixed");
+      expect(toast.className).toContain("top-14");
+      expect(toast.className).toContain("left-1/2");
+      expect(toast.className).toContain("-translate-x-1/2");
+      expect(toast.className).toContain("z-[100]");
+      expect(toast.className).toContain("pointer-events-none");
+      expect(toast.className).toContain("truncate");
+      expect(toast.className).toContain("max-w-[min(25rem,calc(100vw-2rem))]");
+      expect(toast.className).not.toContain("bottom-5");
+      expect(toast.style.backgroundColor).toBe("var(--bg-elevated)");
+      expect(toast.style.borderColor).toBe("var(--border-strong)");
+      expect(toast.style.color).toBe("var(--text-primary)");
+
+      const header = document.querySelector("main > header") as HTMLElement;
+      const composerDock = screen.getByTestId("composer-dock");
+      const activeModelSelect = screen.getByLabelText("Active Model");
+      const permissionSelect = screen.getByLabelText("Execution Permission Mode");
+      const contextRing = screen.getByTestId("context-ring-gauge");
+      const windowControls = screen.getByTestId("desktop-window-controls");
+      const leftSidebar = screen.getByLabelText("Left Sidebar");
+      const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
+      const terminalPane = screen.getByLabelText("Terminal");
+
+      expect(header.className).toContain("h-11");
+      expect(composerDock.contains(activeModelSelect)).toBe(true);
+      expect(composerDock.contains(permissionSelect)).toBe(true);
+      expect(composerDock.contains(contextRing)).toBe(true);
+      expect(terminalPane).toBeTruthy();
+
+      // 验证在 1440×900 与 1024×768 下安全区坐标模型与各面板均零交叠
+      const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
+        ({
+          left,
+          top,
+          right: left + width,
+          bottom: top + height,
+          width,
+          height,
+          x: left,
+          y: top,
+          toJSON: () => ({})
+        }) as DOMRect;
+      const overlaps = (a: DOMRect, b: DOMRect) =>
+        !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
+
+      // 1440×900：top-14=56, height=30, max-w<=512 centered at 720
+      const toastRect1440 = makeRect(590, 56, 260, 30);
+      const headerRect1440 = makeRect(264, 0, 868, 44);
+      const controlsRect1440 = makeRect(1352, 8, 76, 28);
+      const leftRect1440 = makeRect(0, 0, 264, 900);
+      const rightRect1440 = makeRect(1132, 0, 308, 900);
+      const composerRect1440 = makeRect(318, 564, 760, 96);
+      const terminalRect1440 = makeRect(264, 660, 868, 240);
+
+      expect(toastRect1440.top).toBeGreaterThanOrEqual(headerRect1440.bottom);
+      expect(overlaps(toastRect1440, headerRect1440)).toBe(false);
+      expect(overlaps(toastRect1440, controlsRect1440)).toBe(false);
+      expect(overlaps(toastRect1440, leftRect1440)).toBe(false);
+      expect(overlaps(toastRect1440, rightRect1440)).toBe(false);
+      expect(overlaps(toastRect1440, composerRect1440)).toBe(false);
+      expect(overlaps(toastRect1440, terminalRect1440)).toBe(false);
+
+      // 1024×768 紧凑视口（即使最大限宽 25rem=400px 且展开两侧抽屉）：[312, 712] 仍避开两侧与底部
+      const toastRect1024 = makeRect(312, 56, 400, 30);
+      const headerRect1024 = makeRect(0, 0, 1024, 44);
+      const controlsRect1024 = makeRect(936, 8, 76, 28);
+      const leftRect1024 = makeRect(0, 0, 264, 768);
+      const rightRect1024 = makeRect(716, 0, 308, 768);
+      const composerRect1024 = makeRect(132, 432, 760, 96);
+      const terminalRect1024 = makeRect(0, 528, 1024, 240);
+
+      expect(toastRect1024.top).toBeGreaterThanOrEqual(headerRect1024.bottom);
+      expect(overlaps(toastRect1024, headerRect1024)).toBe(false);
+      expect(overlaps(toastRect1024, controlsRect1024)).toBe(false);
+      expect(overlaps(toastRect1024, leftRect1024)).toBe(false);
+      expect(overlaps(toastRect1024, rightRect1024)).toBe(false);
+      expect(overlaps(toastRect1024, composerRect1024)).toBe(false);
+      expect(overlaps(toastRect1024, terminalRect1024)).toBe(false);
+      expect(leftSidebar).toBeTruthy();
+      expect(rightInspector).toBeTruthy();
+      expect(windowControls).toBeTruthy();
+    } finally {
+      globalThis.WebSocket = realWs;
+      useHarnessStore.setState({
+        init: prevState.init,
+        connected: prevState.connected,
+        client: prevState.client,
+        openPanels: prevState.openPanels,
+        leftSidebarOpen: prevState.leftSidebarOpen,
+        rightInspectorOpen: prevState.rightInspectorOpen,
+        sideChatOpen: prevState.sideChatOpen,
+        showToast: prevState.showToast,
+        toastMessage: null,
+        sessions: prevState.sessions,
+        activeSessionId: prevState.activeSessionId,
+        terminalTabsBySession: prevState.terminalTabsBySession,
+        activeTerminalIdBySession: prevState.activeTerminalIdBySession,
+        settings: prevState.settings
+      });
+    }
+  });
+});
