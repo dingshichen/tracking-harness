@@ -815,7 +815,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     engine.setManagedContext({
       managed: true,
       allowLocalCustomProviders: false,
-      llmGatewayBaseUrl: "http://127.0.0.1:14400/llm",
+      llmGatewayBaseUrl: "http://127.0.0.1:17721/llm",
       llmToken: "short-lived-token-abc",
       models: [
         {
@@ -2757,7 +2757,7 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     engine.setManagedContext({
       managed: true,
       allowLocalCustomProviders: false,
-      llmGatewayBaseUrl: "http://127.0.0.1:14400/llm",
+      llmGatewayBaseUrl: "http://127.0.0.1:17721/llm",
       llmToken: "short-token",
       models: [
         {

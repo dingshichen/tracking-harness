@@ -29,7 +29,7 @@ export default defineConfig(({ mode }) => {
       __STARTUP_CONTROL_CENTER_URL__: JSON.stringify(startupControlCenterUrl)
     },
     server: {
-      port: 15175
+      port: 17722
     }
   };
 });

@@ -24,7 +24,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
   const configuredControlCenterUrl = (
     platformBridge.defaultControlCenterUrl ||
     controlCenterUrl ||
-    "http://127.0.0.1:14400"
+    "http://127.0.0.1:17721"
   )
     .trim()
     .replace(/\/+$/, "");

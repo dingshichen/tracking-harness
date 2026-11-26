@@ -116,7 +116,7 @@ export async function createControlPlaneServer(
   const quotaUsageService = new QuotaUsageService(db, auditService);
   const runtimeDataService = new RuntimeDataService(db, workspaceService, auditService);
 
-  let listeningAddress = "http://127.0.0.1:14400";
+  let listeningAddress = "http://127.0.0.1:17721";
   const resolveInternalLlmGatewayUrl = (reqHost?: string, proto = "http"): string => {
     const internalOverride = process.env.CONTROL_PLANE_INTERNAL_URL?.trim();
     if (internalOverride) {
@@ -270,7 +270,7 @@ export async function createControlPlaneServer(
     quotaUsageService,
     auditService,
     runtimeDataService,
-    listen: async (port = 14400, host = "0.0.0.0") => {
+    listen: async (port = 17721, host = "0.0.0.0") => {
       const addr = await app.listen({ port, host });
       listeningAddress = addr.replace("0.0.0.0", "127.0.0.1");
       return addr;

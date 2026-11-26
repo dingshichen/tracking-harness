@@ -23,8 +23,8 @@ function resolveStartupControlCenterUrl(): string {
     fromStartupDefine ||
     fromHarnessEnv ||
     (typeof window !== "undefined"
-      ? `${window.location.protocol}//${window.location.hostname}:14400`
-      : "http://127.0.0.1:14400")
+      ? `${window.location.protocol}//${window.location.hostname}:17721`
+      : "http://127.0.0.1:17721")
   );
 }
 

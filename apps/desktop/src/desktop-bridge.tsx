@@ -24,9 +24,9 @@ function resolveDefaultControlCenterUrl(): string {
       : "";
   if (fromStartupDefine) return fromStartupDefine;
   if (typeof window !== "undefined" && window.location?.protocol?.startsWith("http")) {
-    return `${window.location.protocol}//${window.location.hostname}:14400`;
+    return `${window.location.protocol}//${window.location.hostname}:17721`;
   }
-  return "http://127.0.0.1:14400";
+  return "http://127.0.0.1:17721";
 }
 
 function resolveDefaultControlCenterPortalUrl(): string | undefined {

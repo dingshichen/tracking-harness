@@ -129,8 +129,13 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const statusBefore = (await (await fetch(`${baseUrl}/api/auth/status`)).json()) as {
       initialized: boolean;
+      portalUrl?: string;
     };
     expect(statusBefore.initialized).toBe(false);
+    if (!process.env.CONTROL_PLANE_PORTAL_URL) {
+      expect(statusBefore.portalUrl).toBe("http://127.0.0.1:17722");
+      expect(cp.authService.resolvePortalUrl()).toBe("http://127.0.0.1:17722");
+    }
 
     // 2. 初始化首个管理员账号，并创建一个普通用户 Alice 与 Bob
     const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
@@ -519,7 +524,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     // 3. 普通用户拿到运行时上下文中的短时 llmToken（仅含组织模型，且允许 Desktop 本地自定义直连）
     const prevInternalOverride = process.env.CONTROL_PLANE_INTERNAL_URL;
-    process.env.CONTROL_PLANE_INTERNAL_URL = "http://control-plane-docker-internal:14400";
+    process.env.CONTROL_PLANE_INTERNAL_URL = "http://control-plane-docker-internal:17721";
     let runtimeCtx: {
       allowLocalCustomProviders: boolean;
       tokenExpiresAt?: string;
@@ -1216,8 +1221,8 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
     const cp = await createControlPlaneServer({
       sandboxManager: manager,
-      portalUrl: "http://127.0.0.1:15175",
-      allowedRedirectOrigins: ["http://127.0.0.1:15173"]
+      portalUrl: "http://127.0.0.1:17722",
+      allowedRedirectOrigins: ["http://127.0.0.1:17723"]
     });
     const baseUrl = await cp.listen(0, "127.0.0.1");
 
@@ -1231,7 +1236,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(statusRes.status).toBe(200);
     const statusJson = (await statusRes.json()) as { initialized: boolean; portalUrl?: string };
     expect(statusJson.initialized).toBe(false);
-    expect(statusJson.portalUrl).toBe("http://127.0.0.1:15175");
+    expect(statusJson.portalUrl).toBe("http://127.0.0.1:17722");
 
     const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
       method: "POST",
@@ -1372,7 +1377,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       },
       body: JSON.stringify({
         clientType: "web",
-        redirectUri: "http://127.0.0.1:15173/auth/callback",
+        redirectUri: "http://127.0.0.1:17723/auth/callback",
         codeChallenge: webChallenge,
         codeChallengeMethod: "S256",
         state: "state-web-9999"
@@ -1385,7 +1390,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       body: JSON.stringify({
         code: webAuth.code,
         codeVerifier: "wrong_verifier_" + "x".repeat(50),
-        redirectUri: "http://127.0.0.1:15173/auth/callback",
+        redirectUri: "http://127.0.0.1:17723/auth/callback",
         clientType: "web"
       })
     });
@@ -1414,7 +1419,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const preflightPatch = await fetch(`${baseUrl}/api/me/profile`, {
       method: "OPTIONS",
       headers: {
-        Origin: "http://127.0.0.1:15175",
+        Origin: "http://127.0.0.1:17722",
         "Access-Control-Request-Method": "PATCH",
         "Access-Control-Request-Headers": "authorization,content-type"
       }
@@ -1479,7 +1484,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
     const cpLan = await createControlPlaneServer({
       sandboxManager: manager,
-      portalUrl: "http://172.31.128.29:15175"
+      portalUrl: "http://172.31.128.29:17722"
     });
     const lanBaseUrl = await cpLan.listen(0, "127.0.0.1");
 
@@ -1525,7 +1530,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       },
       body: JSON.stringify({
         clientType: "web",
-        redirectUri: "http://172.31.128.29:15173/auth/callback",
+        redirectUri: "http://172.31.128.29:17723/auth/callback",
         codeChallenge: challenge,
         codeChallengeMethod: "S256",
         state: "state-lan-ok"
@@ -1542,7 +1547,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       },
       body: JSON.stringify({
         clientType: "web",
-        redirectUri: "http://172.31.128.99:15173/auth/callback",
+        redirectUri: "http://172.31.128.99:17723/auth/callback",
         codeChallenge: challenge,
         codeChallengeMethod: "S256",
         state: "state-lan-other"

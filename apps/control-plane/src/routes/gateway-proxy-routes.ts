@@ -79,7 +79,7 @@ export interface GatewayProxyDeps {
 }
 
 function rewriteVncUrls(payload: string, req: FastifyRequest, workspaceId: string): string {
-  const host = req.headers.host ?? "127.0.0.1:14400";
+  const host = req.headers.host ?? "127.0.0.1:17721";
   const proto = req.headers["x-forwarded-proto"] === "https" ? "wss" : "ws";
   const proxiedVnc = `${proto}://${host}/vnc/${encodeURIComponent(workspaceId)}`;
   return payload
