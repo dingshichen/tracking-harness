@@ -13,12 +13,14 @@ import type {
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
+  InlineConfirmAction,
   PanelCard,
   StatCard,
   StatusBadge,
   formatDateTime,
   formatTokens,
-  formatUsd
+  formatUsd,
+  useBusyGuard
 } from "./AdminPrimitives.js";
 
 /**
@@ -49,6 +51,8 @@ export const QuotasUsageView: React.FC<{
   const [maxCostUsd, setMaxCostUsd] = useState("100");
   const [maxTotalTokens, setMaxTotalTokens] = useState("");
   const [saving, setSaving] = useState(false);
+  const [confirmDeleteQuotaId, setConfirmDeleteQuotaId] = useState<string | null>(null);
+  const quotaBusy = useBusyGuard();
 
   const load = async (
     nextRange: "today" | "7d" | "30d" = range,
@@ -179,6 +183,20 @@ export const QuotasUsageView: React.FC<{
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleDeleteQuota = async (quotaId: string) => {
+    if (!canWrite) return;
+    await quotaBusy.run(quotaId, async () => {
+      setError(null);
+      try {
+        await client.deleteQuota(quotaId);
+        setConfirmDeleteQuotaId((prev) => (prev === quotaId ? null : prev));
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   return (
@@ -426,7 +444,7 @@ export const QuotasUsageView: React.FC<{
               <button
                 type="submit"
                 disabled={saving}
-                className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium text-white"
+                className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
                 style={{ backgroundColor: "var(--accent)" }}
               >
                 <Plus className="h-3.5 w-3.5 shrink-0" />
@@ -439,9 +457,11 @@ export const QuotasUsageView: React.FC<{
         <div className="space-y-2">
           {quotas.map((q) => {
             const targetDisplay = resolveQuotaTargetDisplay(q);
+            const busy = quotaBusy.isBusy(q.id);
             return (
               <div
                 key={q.id}
+                data-testid={`admin-quota-row-${q.id}`}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
                 style={{ backgroundColor: "var(--bg-sidebar)" }}
               >
@@ -463,17 +483,20 @@ export const QuotasUsageView: React.FC<{
                   </span>
                 </div>
                 {canWrite && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await client.deleteQuota(q.id);
-                      await load();
-                    }}
-                    className="rounded-lg bg-red-500/10 p-1.5 text-red-500"
-                    aria-label={`Delete quota ${q.id}`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  <InlineConfirmAction
+                    confirming={confirmDeleteQuotaId === q.id}
+                    busy={busy}
+                    triggerAriaLabel={`删除配额规则 ${targetDisplay.primary} (${q.period})`}
+                    triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
+                    triggerClassName="rounded-lg bg-red-500/10 p-1.5 text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+                    confirmLabel="确认删除"
+                    confirmAriaLabel={`确认删除配额规则 ${targetDisplay.primary} (${q.period})`}
+                    confirmIcon={<Trash2 className="h-3 w-3" />}
+                    testId={`quota-delete-confirm-${q.id}`}
+                    onRequestConfirm={() => setConfirmDeleteQuotaId(q.id)}
+                    onConfirm={() => void handleDeleteQuota(q.id)}
+                    onCancel={() => setConfirmDeleteQuotaId(null)}
+                  />
                 )}
               </div>
             );
