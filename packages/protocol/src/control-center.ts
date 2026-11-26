@@ -140,6 +140,7 @@ export const OrganizationSummarySchema = z.object({
   status: z.enum(["active", "suspended"]),
   defaultPermissionMode: PermissionModeSchema,
   allowedPermissionModes: z.array(PermissionModeSchema),
+  deniedTools: z.array(z.string()).optional(),
   maxSandboxes: z.number().int().positive(),
   maxRunningSandboxes: z.number().int().positive(),
   sandboxImage: z.string(),
@@ -566,6 +567,7 @@ export type ControlModelUpsertInput = z.infer<typeof ControlModelUpsertInputSche
 export const OrgPolicyConfigSchema = z.object({
   defaultPermissionMode: PermissionModeSchema,
   allowedPermissionModes: z.array(PermissionModeSchema),
+  deniedTools: z.array(z.string()).optional(),
   systemInstructionsPrefix: z.string(),
   mcpPolicy: McpSecurityPolicySchema.optional()
 });

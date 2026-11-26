@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { Save, ShieldCheck } from "lucide-react";
+import { Plus, Save, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import {
   DEFAULT_MCP_SECURITY_POLICY,
+  normalizeToolRulePatternList,
   type McpSecurityPolicy,
   type OrganizationSummary,
   type PermissionMode
@@ -15,6 +16,7 @@ const ALL_TRANSPORTS: Array<{ id: "stdio" | "streamable_http" | "sse"; label: st
   { id: "streamable_http", label: "Streamable HTTP" },
   { id: "sse", label: "SSE" }
 ];
+const SUGGESTED_SENSITIVE_TOOLS = ["execute", "delete", "edit_file", "write_file", "browser_*", "mcp__*"];
 
 function parseCommaList(raw: string): string[] {
   return Array.from(
@@ -28,7 +30,7 @@ function parseCommaList(raw: string): string[] {
 }
 
 /**
- * 组织安全策略与容器资源池上限视图：默认与允许的权限模式、系统前置指令约束、沙箱容器配额与云沙箱 MCP 安全策略。
+ * 组织安全策略与容器资源池上限视图：默认与允许的权限模式、组织级禁用工具黑名单、系统前置指令约束、沙箱容器配额与云沙箱 MCP 安全策略。
  * @author ding.shichen
  */
 export const PolicyView: React.FC<{
@@ -39,6 +41,8 @@ export const PolicyView: React.FC<{
   const [name, setName] = useState("");
   const [defaultMode, setDefaultMode] = useState<PermissionMode>("auto");
   const [allowedModes, setAllowedModes] = useState<PermissionMode[]>(ALL_MODES);
+  const [deniedTools, setDeniedTools] = useState<string[]>([]);
+  const [toolPatternDraft, setToolPatternDraft] = useState("");
   const [maxSandboxes, setMaxSandboxes] = useState(20);
   const [maxRunning, setMaxRunning] = useState(10);
   const [sandboxImage, setSandboxImage] = useState("");
@@ -75,6 +79,7 @@ export const PolicyView: React.FC<{
       setName(data.name);
       setDefaultMode(data.defaultPermissionMode);
       setAllowedModes(data.allowedPermissionModes);
+      setDeniedTools(data.deniedTools ?? []);
       setMaxSandboxes(data.maxSandboxes);
       setMaxRunning(data.maxRunningSandboxes);
       setSandboxImage(data.sandboxImage);
@@ -110,6 +115,22 @@ export const PolicyView: React.FC<{
     });
   };
 
+  const addDeniedToolPattern = (patternRaw: string) => {
+    if (!canWrite) return;
+    const parts = patternRaw
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return;
+    setDeniedTools((prev) => normalizeToolRulePatternList([...prev, ...parts]));
+    setToolPatternDraft("");
+  };
+
+  const removeDeniedToolPattern = (pattern: string) => {
+    if (!canWrite) return;
+    setDeniedTools((prev) => prev.filter((item) => item !== pattern));
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite) return;
@@ -128,6 +149,7 @@ export const PolicyView: React.FC<{
         name: name.trim(),
         defaultPermissionMode: allowedModes.includes(defaultMode) ? defaultMode : allowedModes[0],
         allowedPermissionModes: allowedModes,
+        deniedTools: normalizeToolRulePatternList(deniedTools),
         maxSandboxes,
         maxRunningSandboxes: maxRunning,
         sandboxImage: sandboxImage.trim(),
@@ -135,6 +157,7 @@ export const PolicyView: React.FC<{
         mcpPolicy: nextMcpPolicy
       });
       setOrg(updated);
+      setDeniedTools(updated.deniedTools ?? []);
       applyPolicyState(updated.mcpPolicy ?? nextMcpPolicy);
       setSavedNotice(true);
     } catch (err) {
@@ -222,6 +245,116 @@ export const PolicyView: React.FC<{
                     );
                   })}
                 </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="org-denied-tools-input"
+                    className="flex items-center gap-1.5 font-medium"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    <ShieldAlert className="h-3.5 w-3.5 text-red-500" />
+                    <span>组织级强制禁用工具黑名单 (Denied Tools)</span>
+                  </label>
+                  <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    优先级最高，支持 * 通配符（如 mcp__*），不可被个人放行
+                  </span>
+                </div>
+
+                {deniedTools.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5" data-testid="policy-denied-tools-list">
+                    {deniedTools.map((pattern) => (
+                      <span
+                        key={pattern}
+                        className="font-code inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px]"
+                        style={{
+                          backgroundColor: "var(--status-danger-bg)",
+                          color: "var(--status-danger-fg)",
+                          border: "1px solid var(--border-subtle)"
+                        }}
+                      >
+                        <span>{pattern}</span>
+                        {canWrite && (
+                          <button
+                            type="button"
+                            aria-label={`移除禁用工具 ${pattern}`}
+                            onClick={() => removeDeniedToolPattern(pattern)}
+                            className="rounded p-0.5 hover:opacity-75"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div
+                    className="rounded-xl px-3 py-2 text-[11px]"
+                    style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-muted)" }}
+                  >
+                    当前未配置组织级禁用工具规则
+                  </div>
+                )}
+
+                {canWrite && (
+                  <div className="space-y-2">
+                    <div className="flex gap-2">
+                      <input
+                        id="org-denied-tools-input"
+                        data-testid="policy-denied-tools-input"
+                        type="text"
+                        value={toolPatternDraft}
+                        onChange={(e) => setToolPatternDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            addDeniedToolPattern(toolPatternDraft);
+                          }
+                        }}
+                        placeholder="输入工具名或通配符，例如 execute、delete、mcp__danger_*"
+                        className="font-code min-w-0 flex-1 rounded-xl px-3 py-1.5 outline-none"
+                        style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                      />
+                      <button
+                        type="button"
+                        data-testid="policy-denied-tools-add-btn"
+                        onClick={() => addDeniedToolPattern(toolPatternDraft)}
+                        className="flex shrink-0 items-center gap-1 rounded-xl px-3 py-1.5 font-medium"
+                        style={{
+                          backgroundColor: "var(--bg-sidebar)",
+                          color: "var(--text-primary)",
+                          border: "1px solid var(--border-subtle)"
+                        }}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>添加规则</span>
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span style={{ color: "var(--text-muted)" }}>快捷添加：</span>
+                      {SUGGESTED_SENSITIVE_TOOLS.map((preset) => {
+                        const exists = deniedTools.includes(preset);
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            disabled={exists}
+                            onClick={() => addDeniedToolPattern(preset)}
+                            className="font-code rounded-lg px-2 py-0.5 transition disabled:opacity-45"
+                            style={{
+                              backgroundColor: "var(--bg-sidebar)",
+                              color: "var(--text-secondary)",
+                              border: "1px solid var(--border-subtle)"
+                            }}
+                          >
+                            + {preset}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">

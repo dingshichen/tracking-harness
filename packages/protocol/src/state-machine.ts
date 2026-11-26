@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReasoningEffortSchema } from "./models.js";
 
 /**
  * 会话状态枚举 Schema，定义会话在生命周期内可能处于的所有状态。
@@ -88,6 +89,7 @@ export const SessionSummarySchema = z.object({
   permissionMode: z.enum(["ask", "plan", "code", "auto"]).default("auto"),
   workspaceRoot: z.string(),
   modelId: z.string().optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
   lastSeq: z.number().int().nonnegative().default(0),
   isUnread: z.boolean().optional(),
   isPinned: z.boolean().optional(),

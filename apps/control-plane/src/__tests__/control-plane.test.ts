@@ -2226,4 +2226,184 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(auditRaw).toContain("mcp_catalog.update");
     expect(auditRaw).toContain("mcp_catalog.delete");
   }, 20_000);
+
+  it("#103 persists org deniedTools policy, enforces RBAC, exposes via /api/me/catalog & runtime-context, and allows reasoningEffort='off'", async () => {
+    const db = await createPgliteDatabase();
+    await runControlPlaneMigrations(db);
+    // 确保幂等重跑 0005 静态 DDL 不报错
+    const secondRun = await runControlPlaneMigrations(db);
+    expect(secondRun).toEqual([]);
+
+    const server = await createControlPlaneServer({
+      db,
+      jwtSecret: "test-jwt-secret-103-policy",
+      encryptionKey: "test-encryption-key-32-bytes-103",
+      autoSyncModelCatalog: false
+    });
+    cleanups.push(async () => {
+      await server.close();
+    });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    const adminAuth = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Policy Guard Org",
+          email: "admin@policy103.dev",
+          displayName: "Policy Admin",
+          password: "AdminPassword123!"
+        })
+      })
+    ).json()) as { accessToken: string };
+
+    // 创建 auditor 与 member 用于验证 RBAC
+    for (const [email, orgRole] of [
+      ["auditor@policy103.dev", "auditor"],
+      ["member@policy103.dev", "member"]
+    ] as const) {
+      const createRes = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          email,
+          displayName: orgRole,
+          password: "UserPassword123!",
+          orgRole
+        })
+      });
+      expect(createRes.status).toBe(201);
+    }
+
+    const loginRole = async (email: string) =>
+      (await (
+        await fetch(`${baseUrl}/api/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password: "UserPassword123!" })
+        })
+      ).json()) as { accessToken: string };
+
+    const auditorAuth = await loginRole("auditor@policy103.dev");
+    const memberAuth = await loginRole("member@policy103.dev");
+
+    // 1. member 与只读 auditor 严禁修改组织工具黑名单（403）
+    for (const badToken of [memberAuth.accessToken, auditorAuth.accessToken]) {
+      const forbiddenRes = await fetch(`${baseUrl}/api/admin/organization`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${badToken}`
+        },
+        body: JSON.stringify({ deniedTools: ["execute"] })
+      });
+      expect(forbiddenRes.status).toBe(403);
+    }
+
+    // 2. org_admin 更新 deniedTools（含空白/重复模式归一化）与 allowedPermissionModes
+    const patchRes = await fetch(`${baseUrl}/api/admin/organization`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        defaultPermissionMode: "ask",
+        allowedPermissionModes: ["ask", "code"],
+        deniedTools: [" execute ", "mcp__danger_*", "execute", "delete"]
+      })
+    });
+    expect(patchRes.status).toBe(200);
+    const updatedOrg = (await patchRes.json()) as {
+      defaultPermissionMode: string;
+      allowedPermissionModes: string[];
+      deniedTools: string[];
+    };
+    expect(updatedOrg.defaultPermissionMode).toBe("ask");
+    expect(updatedOrg.allowedPermissionModes).toEqual(["ask", "code"]);
+    expect(updatedOrg.deniedTools).toEqual(["execute", "mcp__danger_*", "delete"]);
+
+    // 3. 普通成员通过 /api/me/catalog 与 /api/me/runtime-context 获取最新策略下发
+    const meCatalog = (await (
+      await fetch(`${baseUrl}/api/me/catalog`, {
+        headers: { Authorization: `Bearer ${memberAuth.accessToken}` }
+      })
+    ).json()) as {
+      policy: {
+        defaultPermissionMode: string;
+        allowedPermissionModes: string[];
+        deniedTools: string[];
+      };
+    };
+    expect(meCatalog.policy.defaultPermissionMode).toBe("ask");
+    expect(meCatalog.policy.allowedPermissionModes).toEqual(["ask", "code"]);
+    expect(meCatalog.policy.deniedTools).toEqual(["execute", "mcp__danger_*", "delete"]);
+
+    const meRuntimeCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${memberAuth.accessToken}` }
+      })
+    ).json()) as {
+      policy: { deniedTools: string[] };
+    };
+    expect(meRuntimeCtx.policy.deniedTools).toEqual(["execute", "mcp__danger_*", "delete"]);
+
+    // 4. org.update 写入审计日志
+    const auditLogs = (await (
+      await fetch(`${baseUrl}/api/admin/audit-logs?action=org.update`, {
+        headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+      })
+    ).json()) as { items: Array<{ action: string; result: string; detailJson?: { deniedTools?: string[] } }> };
+    expect(
+      auditLogs.items.some(
+        (i) =>
+          i.action === "org.update" &&
+          i.result === "success" &&
+          Array.isArray(i.detailJson?.deniedTools)
+      )
+    ).toBe(true);
+
+    // 5. CHECK 约束放行 reasoningEffort = "off" 创建组织托管模型
+    const provRes = await fetch(`${baseUrl}/api/admin/providers`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        name: "Mock Fast Org Provider",
+        type: "mock",
+        enabled: true
+      })
+    });
+    expect(provRes.status).toBe(201);
+    const prov = (await provRes.json()) as { id: string };
+
+    const modelRes = await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: prov.id,
+        modelKey: "mock-echo-agent",
+        label: "Mock Fast Off",
+        enabled: true,
+        supportsReasoning: true,
+        supportedReasoningEfforts: ["low", "medium", "high"],
+        reasoningEffort: "off",
+        contextWindowTokens: 128_000,
+        maxOutputTokens: 8_192,
+        temperature: 0.2
+      })
+    });
+    expect(modelRes.status).toBe(200);
+    const createdModel = (await modelRes.json()) as { reasoningEffort: string };
+    expect(createdModel.reasoningEffort).toBe("off");
+  }, 15_000);
 });

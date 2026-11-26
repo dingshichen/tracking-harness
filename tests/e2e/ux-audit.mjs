@@ -6185,7 +6185,6 @@ async function main() {
         await desktopPage.setViewportSize({ width: 1440, height: 900 });
         await rpcCallServer("seed-mcp-70", "settings.update", { mcpServers: seededMcp });
         await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
         await desktopPage.waitForFunction(
           () =>
             document
@@ -6195,6 +6194,10 @@ async function main() {
           undefined,
           { timeout: 15_000 }
         );
+        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        }
+        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
         const resetLightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
         if (await resetLightSwitch.isVisible().catch(() => false)) {
           await resetLightSwitch.click();
@@ -6567,7 +6570,6 @@ async function main() {
 
         // 重载页面验证 fontSizePreset=lg 与 sendShortcut=ctrl_enter 持久化生效
         await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
         await desktopPage.waitForFunction(
           () =>
             document
@@ -6577,6 +6579,10 @@ async function main() {
           undefined,
           { timeout: 15_000 }
         );
+        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        }
+        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
         const hintAfterReload = (await desktopPage.getByTestId("composer-send-shortcut-hint").textContent()) || "";
         const persistedScale = await desktopPage.evaluate(() => ({
           scale: document.documentElement.style.getPropertyValue("--prose-font-scale"),
@@ -7009,6 +7015,302 @@ async function main() {
       }
     });
 
+    // 15i. 会话级推理档位覆盖（含 off 快速模式）与 Permissions 细粒度工具规则持久化（Issue #103）
+    await runScenario(scenarios, "15i-session-reasoning-off-and-tool-permissions", async () => {
+      const rpcCall = async (method, params = {}) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: `15i-${method}`, method, params })
+        });
+        return res.json();
+      };
+
+      const origSettingsRes = await rpcCall("settings.get");
+      const origSettings = origSettingsRes?.result;
+      if (!origSettings) {
+        throw new Error(`15i 无法读取 settings.get: ${JSON.stringify(origSettingsRes)}`);
+      }
+      const createdSessions = [];
+
+      const ensureLeftSidebar = async () => {
+        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        }
+        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+      };
+      const ensureTheme = async (target) => {
+        await closeAnyModal(desktopPage).catch(() => {});
+        await ensureLeftSidebar();
+        const isDark = await desktopPage.evaluate(() => document.documentElement.classList.contains("dark"));
+        if ((target === "dark") !== isDark) {
+          await desktopPage
+            .locator(`button[title="${target === "dark" ? "Switch to dark theme" : "Switch to light theme"}"]`)
+            .click();
+        }
+        await desktopPage.waitForFunction(
+          (want) => document.documentElement.classList.contains("dark") === (want === "dark"),
+          target,
+          { timeout: 5_000 }
+        );
+      };
+
+      try {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+
+        const mockProvId = "prov-mock-e2e-103";
+        const mockModelId = `${mockProvId}::reasoning`;
+        const nextProviders = [
+          ...(origSettings.providers ?? []).filter((p) => p.id !== mockProvId),
+          { id: mockProvId, name: "Mock Reasoning E2E 103", type: "mock", enabled: true }
+        ];
+        const nextModels = [
+          ...(origSettings.models ?? []).filter((m) => m.id !== mockModelId),
+          {
+            id: mockModelId,
+            providerId: mockProvId,
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock Reasoning E2E 103",
+            enabled: true,
+            supportsReasoning: true,
+            supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+            reasoningEffort: "high",
+            contextWindowTokens: 128000,
+            maxOutputTokens: 16384,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ];
+        await rpcCall("settings.update", {
+          providers: nextProviders,
+          models: nextModels,
+          activeModelId: mockModelId,
+          toolPermissionRules: { allow: [], ask: [], deny: [] }
+        });
+
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await desktopPage.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="context-ring-gauge"]')
+              ?.getAttribute("aria-label")
+              ?.startsWith("Context:"),
+          undefined,
+          { timeout: 15_000 }
+        );
+        await ensureTheme("light");
+        await desktopPage.waitForFunction(
+          (id) => Boolean(document.querySelector(`select[aria-label="Active Model"] option[value="${id}"]`)),
+          mockModelId,
+          { timeout: 10_000 }
+        );
+
+        // 1) 会话 A：通过 ComposerDock 底部微控栏切到 off 快速模式，全局模型设置不得被改动
+        const newBtn = desktopPage.locator('aside[aria-label="Left Sidebar"]').getByRole("button", { name: "New", exact: true });
+        await newBtn.click();
+        await desktopPage.waitForFunction(
+          () => document.querySelectorAll('[data-message-role="user"]').length === 0,
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        const activeModelSelect = desktopPage.locator('select[aria-label="Active Model"]');
+        await activeModelSelect.selectOption(mockModelId);
+        const reasoningSelect = desktopPage.getByTestId("session-reasoning-select");
+        await reasoningSelect.waitFor({ state: "visible", timeout: 8_000 });
+        await reasoningSelect.selectOption("off");
+        await desktopPage.waitForFunction(
+          () => document.querySelector('[data-testid="session-reasoning-select"]')?.value === "off",
+          undefined,
+          { timeout: 8_000 }
+        );
+
+        const settingsAfterOff = (await rpcCall("settings.get"))?.result;
+        const globalModelAfterOff = settingsAfterOff?.models?.find((m) => m.id === mockModelId);
+        if (globalModelAfterOff?.reasoningEffort !== "high") {
+          throw new Error(`会话切换 off 不应改动全局默认模型配置: ${JSON.stringify(globalModelAfterOff)}`);
+        }
+
+        await sendPrompt(desktopPage, "Verify fast off mode prompt 103");
+        await desktopPage.locator('[data-message-role="assistant"]').getByText("Verify fast off mode prompt 103").first().waitFor({
+          state: "visible",
+          timeout: 15_000
+        });
+
+        const waitSessionIdle = async (sessionId) => {
+          const deadline = Date.now() + 10_000;
+          while (Date.now() < deadline) {
+            const det = (await rpcCall("session.get", { sessionId }))?.result;
+            if (det?.session?.status === "idle") return det;
+            await new Promise((r) => setTimeout(r, 80));
+          }
+          return (await rpcCall("session.get", { sessionId }))?.result;
+        };
+
+        const listAfterA = (await rpcCall("session.list"))?.result ?? [];
+        const sessA = listAfterA.find(
+          (s) => s.reasoningEffort === "off" && s.title?.includes("Verify fast off mode")
+        );
+        if (!sessA) {
+          throw new Error(`未在 session.list 找到 reasoningEffort='off' 的会话 A: ${JSON.stringify(listAfterA.slice(0, 3))}`);
+        }
+        createdSessions.push(sessA.id);
+        const detailA = await waitSessionIdle(sessA.id);
+        if ((detailA?.events ?? []).some((e) => e.event?.type === "reasoning.delta")) {
+          throw new Error("off 快速模式会话 A 不得发出 reasoning.delta 事件");
+        }
+
+        const telemetry = await collectDomTelemetry(desktopPage);
+        if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0 || !telemetry.composerUnobstructed) {
+          throw new Error(`15i 会话 A 快速模式主界面遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+        const screenshot = await snap(desktopPage, "15k-session-reasoning-fast-off-light.png");
+
+        // 2) 新建会话 B：不继承会话 A 的 off 覆盖，仍保持跟随全局 high 并输出 reasoning.delta
+        await newBtn.click();
+        await desktopPage.waitForFunction(
+          () =>
+            document.querySelectorAll('[data-message-role="user"]').length === 0 &&
+            document.querySelector('[data-testid="session-reasoning-select"]')?.value === "",
+          undefined,
+          { timeout: 10_000 }
+        );
+        await sendPrompt(desktopPage, "Verify deep reasoning default prompt 103");
+        await desktopPage.locator('[data-message-role="assistant"]').getByText("Verify deep reasoning default prompt 103").first().waitFor({
+          state: "visible",
+          timeout: 15_000
+        });
+
+        const listAfterB = (await rpcCall("session.list"))?.result ?? [];
+        const sessB = listAfterB.find((s) => s.id !== sessA.id && !s.reasoningEffort && s.title?.includes("Verify deep reasoning"));
+        if (!sessB) {
+          throw new Error(`未找到保持默认推理的会话 B: ${JSON.stringify(listAfterB.slice(0, 4))}`);
+        }
+        createdSessions.push(sessB.id);
+        const detailB = await waitSessionIdle(sessB.id);
+        if (!(detailB?.events ?? []).some((e) => e.event?.type === "reasoning.delta")) {
+          throw new Error("跟随全局默认推理的会话 B 应发出 reasoning.delta 事件");
+        }
+
+        // 3) SettingsModal Permissions 分区：配置 Allow / Deny 规则，刷新后校验持久化与深浅双主题、1024px 响应式
+        await desktopPage.locator('button[title="Settings"]').click();
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        const permSection = dialog.getByTestId("settings-permissions-section");
+        await permSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await permSection.waitFor({ state: "visible", timeout: 5_000 });
+
+        await permSection.getByTestId("tool-rule-input-allow").fill("write_file");
+        await permSection.getByTestId("tool-rule-add-allow").click();
+        await permSection.getByTestId("settings-permissions-feedback").waitFor({ state: "visible", timeout: 5_000 });
+
+        await permSection.getByTestId("tool-rule-input-deny").fill("delete");
+        await permSection.getByTestId("tool-rule-add-deny").click();
+        await desktopPage.waitForFunction(
+          () => {
+            const allowBox = document.querySelector('[data-testid="tool-rule-bucket-allow"]');
+            const denyBox = document.querySelector('[data-testid="tool-rule-bucket-deny"]');
+            return Boolean(
+              allowBox?.textContent?.includes("write_file") &&
+                denyBox?.textContent?.includes("delete")
+            );
+          },
+          undefined,
+          { timeout: 8_000 }
+        );
+
+        await closeAnyModal(desktopPage);
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await desktopPage.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="context-ring-gauge"]')
+              ?.getAttribute("aria-label")
+              ?.startsWith("Context:"),
+          undefined,
+          { timeout: 15_000 }
+        );
+        await ensureTheme("light");
+        await desktopPage.locator('button[title="Settings"]').click();
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await permSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        const persistedRulesOk = await desktopPage.evaluate(() => {
+          const allowBox = document.querySelector('[data-testid="tool-rule-bucket-allow"]');
+          const denyBox = document.querySelector('[data-testid="tool-rule-bucket-deny"]');
+          return Boolean(
+            allowBox?.textContent?.includes("write_file") &&
+              denyBox?.textContent?.includes("delete")
+          );
+        });
+        if (!persistedRulesOk) {
+          throw new Error("刷新页面后 Permissions 细粒度工具规则未能持久化回显");
+        }
+
+        const permLightTelemetry = await collectDomTelemetry(desktopPage);
+        if (permLightTelemetry.horizontalOverflowPx > 0 || permLightTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15i 浅色 Permissions 遥测异常: ${JSON.stringify(permLightTelemetry)}`);
+        }
+        const permissionsLightShot = await snap(desktopPage, "15l-settings-permissions-light.png");
+
+        // 切深色主题校验 Permissions 区域对比度与 1024px 响应式无溢出
+        await ensureTheme("dark");
+        await desktopPage.locator('button[title="Settings"]').click();
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await permSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await desktopPage.waitForTimeout(150);
+
+        const darkControls = await desktopPage.evaluate(() => {
+          const sel = document.querySelector('[data-testid="settings-default-permission-mode"]');
+          const inp = document.querySelector('[data-testid="tool-rule-input-allow"]');
+          return {
+            dark: document.documentElement.classList.contains("dark"),
+            selectBg: sel ? getComputedStyle(sel).backgroundColor : "",
+            inputBg: inp ? getComputedStyle(inp).backgroundColor : ""
+          };
+        });
+        if (
+          !darkControls.dark ||
+          darkControls.selectBg === "rgb(255, 255, 255)" ||
+          darkControls.inputBg === "rgb(255, 255, 255)"
+        ) {
+          throw new Error(`15i 深色模式 Permissions 控件颜色异常: ${JSON.stringify(darkControls)}`);
+        }
+        const darkTelemetry = await collectDomTelemetry(desktopPage);
+        const darkScreenshot = await snap(desktopPage, "15m-settings-permissions-dark.png");
+
+        await desktopPage.setViewportSize({ width: 1024, height: 768 });
+        await desktopPage.waitForTimeout(150);
+        const compactTelemetry = await collectDomTelemetry(desktopPage);
+        if (compactTelemetry.horizontalOverflowPx > 0 || compactTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15i 1024px Permissions 弹窗遥测异常: ${JSON.stringify(compactTelemetry)}`);
+        }
+
+        return {
+          screenshot,
+          permissionsLightShot,
+          darkScreenshot,
+          telemetry,
+          permLightTelemetry,
+          darkTelemetry,
+          compactTelemetry
+        };
+      } finally {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await ensureTheme("light").catch(() => {});
+        await rpcCall("settings.update", {
+          providers: origSettings.providers ?? [],
+          models: origSettings.models ?? [],
+          activeModelId: origSettings.activeModelId ?? "",
+          permissionMode: origSettings.permissionMode ?? "auto",
+          toolPermissionRules: origSettings.toolPermissionRules ?? { allow: [], ask: [], deny: [] }
+        }).catch(() => {});
+        for (const sid of createdSessions) {
+          await rpcCall("session.delete", { sessionId: sid }).catch(() => {});
+        }
+      }
+    });
+
     await desktopCtx.close();
 
     // 16. Control Center 中控管理控制台端到端校验 (apps/admin)
@@ -7112,6 +7414,44 @@ async function main() {
         const mcpCatalogShot = await snap(adminPage, "16e1-admin-mcp-catalog-light.png");
         await adminPage.locator('button[aria-label="删除 MCP E2E Org GitHub"]').click();
         await orgMcpCard.waitFor({ state: "detached", timeout: 5_000 });
+
+        // #103 验证组织禁用工具黑名单保存、截图与 /api/me/catalog 同步
+        await nav.getByText("安全策略").click();
+        await adminPage.locator('[data-testid="admin-policy-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="policy-denied-tools-input"]').fill("execute, mcp__danger_*");
+        await adminPage.locator('[data-testid="policy-denied-tools-add-btn"]').click();
+        const policyList = adminPage.locator('[data-testid="policy-denied-tools-list"]');
+        await policyList.getByText("execute", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        await policyList.getByText("mcp__danger_*", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        await adminPage.getByRole("button", { name: "保存组织策略" }).click();
+        await adminPage.getByText("已保存策略并同步生效").waitFor({ state: "visible", timeout: 8_000 });
+        await assertAdminViewTelemetry("Policy");
+        await snap(adminPage, "16h-admin-policy-denied-tools.png");
+
+        // 校验 /api/me/catalog 与 我的工作区与模型 视图实时同步展示组织禁用工具 (#103)
+        const meCatalogRes = await fetch(`${controlPlaneUrl}/api/me/catalog`, {
+          headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+        });
+        const meCatalogJson = await meCatalogRes.json();
+        if (
+          !meCatalogJson?.policy?.deniedTools?.includes("execute") ||
+          !meCatalogJson?.policy?.deniedTools?.includes("mcp__danger_*")
+        ) {
+          throw new Error(`/api/me/catalog 未下发最新 deniedTools: ${JSON.stringify(meCatalogJson?.policy)}`);
+        }
+        await nav.getByText("我的工作区与模型").click();
+        await adminPage.locator('[data-testid="portal-my-resources-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        const myDeniedBox = adminPage.locator('[data-testid="my-resources-denied-tools"]');
+        await myDeniedBox.getByText("execute", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        await myDeniedBox.getByText("mcp__danger_*", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        await fetch(`${controlPlaneUrl}/api/admin/organization`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ deniedTools: [] })
+        });
 
         await nav.getByText("运行数据巡检").click();
         await adminPage.locator('[data-testid="admin-runtime-view"]').waitFor({ state: "visible", timeout: 10_000 });

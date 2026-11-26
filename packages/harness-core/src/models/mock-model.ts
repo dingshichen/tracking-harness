@@ -18,6 +18,7 @@ import type { StructuredToolInterface } from "@langchain/core/tools";
 
 export interface DeterministicMockChatModelOptions extends BaseChatModelParams {
   modelName?: string;
+  disableReasoning?: boolean;
   scriptedResponses?: Array<{
     content: string;
     reasoning?: string;
@@ -32,6 +33,7 @@ export interface DeterministicMockChatModelOptions extends BaseChatModelParams {
  */
 export class DeterministicMockChatModel extends BaseChatModel {
   readonly modelName: string;
+  readonly disableReasoning: boolean;
   private readonly scriptedResponses: NonNullable<
     DeterministicMockChatModelOptions["scriptedResponses"]
   >;
@@ -41,6 +43,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
   constructor(options: DeterministicMockChatModelOptions = {}) {
     super(options);
     this.modelName = options.modelName ?? "mock-echo-agent";
+    this.disableReasoning = Boolean(options.disableReasoning);
     this.scriptedResponses = options.scriptedResponses ?? [];
   }
 
@@ -62,6 +65,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
       .filter(Boolean);
     const clone = new DeterministicMockChatModel({
       modelName: this.modelName,
+      disableReasoning: this.disableReasoning,
       scriptedResponses: this.scriptedResponses
     });
     clone.boundToolNames = names;
@@ -123,13 +127,19 @@ export class DeterministicMockChatModel extends BaseChatModel {
     }));
 
     if (next.reasoning) {
-      yield new ChatGenerationChunk({
+      const reasoningChunk = new ChatGenerationChunk({
         text: "",
         message: new AIMessageChunk({
           content: "",
           additional_kwargs: { reasoning_content: next.reasoning }
         })
       });
+      if (runManager) {
+        await runManager.handleLLMNewToken("", undefined, undefined, undefined, undefined, {
+          chunk: reasoningChunk
+        });
+      }
+      yield reasoningChunk;
     }
 
     const words = next.content ? next.content.split(/(\s+)/) : [""];
@@ -140,17 +150,32 @@ export class DeterministicMockChatModel extends BaseChatModel {
         content: piece,
         tool_calls: isLast ? toolCalls : []
       });
-      if (runManager && piece) {
-        await runManager.handleLLMNewToken(piece);
-      }
-      yield new ChatGenerationChunk({
+      const genChunk = new ChatGenerationChunk({
         text: piece,
         message: chunk
       });
+      if (runManager && (piece || (isLast && toolCalls.length > 0))) {
+        await runManager.handleLLMNewToken(piece, undefined, undefined, undefined, undefined, {
+          chunk: genChunk
+        });
+      }
+      yield genChunk;
     }
   }
 
   private resolveNextResponse(messages: BaseMessage[]): {
+    content: string;
+    reasoning?: string;
+    toolCalls?: Array<{ id?: string; name: string; args: Record<string, unknown> }>;
+  } {
+    const raw = this.resolveRawResponse(messages);
+    if (this.disableReasoning && raw.reasoning) {
+      return { ...raw, reasoning: undefined };
+    }
+    return raw;
+  }
+
+  private resolveRawResponse(messages: BaseMessage[]): {
     content: string;
     reasoning?: string;
     toolCalls?: Array<{ id?: string; name: string; args: Record<string, unknown> }>;

@@ -738,4 +738,48 @@ describe("driver-local", () => {
       await driver.close();
     }
   });
+
+  it("persists session-level reasoningEffort overrides and supports resetting to null", async () => {
+    const root = await makeTempWorkspace();
+    const dbPath = path.join(root, "harness-reasoning.db");
+    const driver = createLocalDriver({
+      workspaceRoot: root,
+      dbPath,
+      enableBrowser: false
+    });
+    try {
+      const now = new Date().toISOString();
+      const created = await driver.persistence.sessions.create({
+        id: "s-reason-1",
+        title: "Fast Mode Session",
+        status: "idle",
+        workbenchMode: "cowork",
+        permissionMode: "auto",
+        workspaceRoot: root,
+        reasoningEffort: "off",
+        lastSeq: 0,
+        createdAt: now,
+        updatedAt: now
+      });
+      expect(created.reasoningEffort).toBe("off");
+
+      const fetched = await driver.persistence.sessions.get("s-reason-1");
+      expect(fetched?.reasoningEffort).toBe("off");
+
+      const updated = await driver.persistence.sessions.update("s-reason-1", {
+        reasoningEffort: "medium",
+        updatedAt: new Date().toISOString()
+      });
+      expect(updated.reasoningEffort).toBe("medium");
+
+      const cleared = await driver.persistence.sessions.update("s-reason-1", {
+        reasoningEffort: null,
+        updatedAt: new Date().toISOString()
+      });
+      expect(cleared.reasoningEffort).toBeUndefined();
+      expect((await driver.persistence.sessions.get("s-reason-1"))?.reasoningEffort).toBeUndefined();
+    } finally {
+      await driver.close();
+    }
+  });
 });

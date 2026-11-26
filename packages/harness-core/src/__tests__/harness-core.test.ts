@@ -188,7 +188,16 @@ function createInMemoryDriver(): IHarnessDriver & { files: Map<string, string> }
       const prev = sessionMap.get(id)!;
       const nextGroupId =
         patch.groupId === null ? undefined : (patch.groupId ?? prev.groupId);
-      const next = { ...prev, ...patch, groupId: nextGroupId };
+      const nextReasoningEffort =
+        patch.reasoningEffort === null
+          ? undefined
+          : (patch.reasoningEffort ?? prev.reasoningEffort);
+      const next = {
+        ...prev,
+        ...patch,
+        groupId: nextGroupId,
+        reasoningEffort: nextReasoningEffort
+      };
       sessionMap.set(id, next);
       return next;
     },
@@ -2416,4 +2425,271 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       await mcpStub.close();
     }
   });
+
+  it("#103 maps reasoningEffort='off' (fast mode) across providers and applies per-session overrides without mutating global config", async () => {
+    // 1. 跨厂商 off 快速模式映射验证
+    expect(
+      resolveEffectiveReasoningEffort({
+        id: "m-off",
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        label: "Claude",
+        enabled: true,
+        supportsReasoning: true,
+        supportedReasoningEfforts: ["low", "medium", "high"],
+        reasoningEffort: "off",
+        contextWindowTokens: 200_000,
+        maxOutputTokens: 16_384,
+        temperature: 0.3,
+        fallbackModels: []
+      })
+    ).toBeNull();
+
+    const anthropicOff = createChatModel({
+      id: "m-ant-off",
+      provider: "anthropic",
+      model: "claude-sonnet-4-5",
+      label: "Claude Off",
+      enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high"],
+      reasoningEffort: "off",
+      contextWindowTokens: 200_000,
+      maxOutputTokens: 16_384,
+      temperature: 0.4,
+      fallbackModels: [],
+      apiKey: "sk-ant"
+    }) as unknown as { thinking?: unknown; temperature?: number };
+    expect(anthropicOff.thinking).toEqual({ type: "disabled" });
+    expect(anthropicOff.temperature).toBe(0.4);
+
+    const openAi52Off = createChatModel({
+      id: "m-oai-off",
+      provider: "openai",
+      model: "gpt-5.2",
+      label: "GPT-5.2 Off",
+      enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high"],
+      reasoningEffort: "off",
+      contextWindowTokens: 400_000,
+      maxOutputTokens: 16_384,
+      temperature: 0.2,
+      fallbackModels: [],
+      apiKey: "sk-oai"
+    }) as unknown as { reasoning?: unknown; temperature?: number };
+    expect(openAi52Off.reasoning).toEqual({ effort: "none" });
+    expect(openAi52Off.temperature).toBeUndefined();
+
+    const geminiOff = createChatModel({
+      id: "m-gem-off",
+      provider: "google-genai",
+      model: "gemini-2.5-flash",
+      label: "Gemini Off",
+      enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high"],
+      reasoningEffort: "off",
+      contextWindowTokens: 1_000_000,
+      maxOutputTokens: 16_384,
+      temperature: 0.2,
+      fallbackModels: [],
+      apiKey: "gem-key"
+    }) as unknown as { thinkingConfig?: unknown };
+    expect(geminiOff.thinkingConfig).toEqual({ thinkingBudget: 0 });
+
+    // 2. 会话级覆盖仅作用于当前会话，不修改其他会话与全局配置
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await engine.updateSettings({
+      activeModelId: "prov-mock::reasoning",
+      providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-mock::reasoning",
+          providerId: "prov-mock",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Reasoning Mock",
+          enabled: true,
+          supportsReasoning: true,
+          supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+          reasoningEffort: "high",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 16_384,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ]
+    });
+
+    const sessA = await engine.createSession({ title: "Fast Session A" });
+    const sessB = await engine.createSession({ title: "Deep Session B" });
+
+    // 会话 A 通过 session.send 切换到 off（快速模式）
+    await engine.sendMessage({
+      sessionId: sessA.id,
+      content: "Quick answer please",
+      reasoningEffort: "off"
+    });
+    await waitForStatus(engine, sessA.id, "idle");
+
+    const detailA1 = await engine.getSessionDetail(sessA.id);
+    expect(detailA1.session.reasoningEffort).toBe("off");
+    expect(detailA1.events.some((e) => e.event.type === "reasoning.delta")).toBe(false);
+
+    // 全局设置与会话 B 均未被改动，会话 B 仍保留推理输出
+    const settingsAfterA = await engine.getSettings();
+    expect(settingsAfterA.models[0]?.reasoningEffort).toBe("high");
+    await engine.sendMessage({ sessionId: sessB.id, content: "Deep analysis please" });
+    await waitForStatus(engine, sessB.id, "idle");
+    const detailB = await engine.getSessionDetail(sessB.id);
+    expect(detailB.session.reasoningEffort).toBeUndefined();
+    expect(detailB.events.some((e) => e.event.type === "reasoning.delta")).toBe(true);
+
+    // 会话 A 重置回跟随全局默认（null），下一轮恢复深度思考
+    await engine.updateSessionMode({ sessionId: sessA.id, reasoningEffort: null });
+    await engine.sendMessage({ sessionId: sessA.id, content: "Now think deeply" });
+    await waitForStatus(engine, sessA.id, "idle");
+    const detailA2 = await engine.getSessionDetail(sessA.id);
+    expect(detailA2.session.reasoningEffort).toBeUndefined();
+    expect(detailA2.events.some((e) => e.event.type === "reasoning.delta")).toBe(true);
+  });
+
+  it("#103 enforces per-tool allow/ask/deny rules in ask/code/auto and blocks org deniedTools bypass", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver, allowLocalCustomProviders: false });
+    engine.setManagedContext({
+      managed: true,
+      allowLocalCustomProviders: false,
+      llmGatewayBaseUrl: "http://127.0.0.1:14400/llm",
+      llmToken: "short-token",
+      models: [
+        {
+          id: "mdl-org-mock",
+          providerId: "prov-org-mock",
+          providerName: "Org Mock",
+          providerType: "mock",
+          scope: "org",
+          modelKey: "mock-echo-agent",
+          label: "Org Mock Agent",
+          enabled: true,
+          supportsReasoning: true,
+          supportedReasoningEfforts: ["low", "high"],
+          reasoningEffort: "high",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 16_384,
+          temperature: 0.2,
+          fallbackModelIds: []
+        }
+      ],
+      defaultModelId: "mdl-org-mock",
+      policy: {
+        defaultPermissionMode: "ask",
+        allowedPermissionModes: ["ask", "code", "auto"],
+        deniedTools: ["delete"],
+        systemInstructionsPrefix: ""
+      }
+    });
+
+    // 1. ask 模式下：Allowlist 放行 write_file，无需审批直接落盘；未放行的 edit_file 仍触发审批中断
+    await engine.updateSettings({
+      toolPermissionRules: {
+        allow: ["write_file"],
+        ask: [],
+        deny: []
+      }
+    });
+    const askSess = await engine.createSession({ permissionMode: "ask" });
+    await engine.sendMessage({ sessionId: askSess.id, content: "[write:/allowed-ask.txt] ok" });
+    await waitForStatus(engine, askSess.id, "idle");
+    expect(driver.files.get("/allowed-ask.txt")).toContain("[write:/allowed-ask.txt]");
+    const askDetail = await engine.getSessionDetail(askSess.id);
+    expect(askDetail.events.some((e) => e.event.type === "approval.requested")).toBe(false);
+
+    // 2. code / auto 模式下：user ask 规则强制触发审批中断，user deny 规则直接拦截执行
+    await engine.updateSettings({
+      toolPermissionRules: {
+        allow: [],
+        ask: ["write_file"],
+        deny: []
+      }
+    });
+    const codeSess = await engine.createSession({ permissionMode: "code" });
+    await engine.sendMessage({ sessionId: codeSess.id, content: "[write:/code-ask.txt] check" });
+    await waitForStatus(engine, codeSess.id, "awaiting_approval");
+    const codeDetail = await engine.getSessionDetail(codeSess.id);
+    const codeApproval = codeDetail.events.find((e) => e.event.type === "approval.requested");
+    expect(codeApproval?.event.type === "approval.requested" && codeApproval.event.toolName).toBe(
+      "write_file"
+    );
+    if (codeApproval?.event.type === "approval.requested") {
+      await engine.resumeApproval({
+        sessionId: codeSess.id,
+        interruptId: codeApproval.event.interruptId,
+        decision: "approve"
+      });
+    }
+    await waitForStatus(engine, codeSess.id, "idle");
+    expect(driver.files.get("/code-ask.txt")).toContain("[write:/code-ask.txt]");
+
+    // 3. 即使在 auto 模式下且客户端在 allowlist 放行 "*" 与 "delete"，组织黑名单仍强硬拦截（不写入也不弹审批）
+    await engine.updateSettings({
+      toolPermissionRules: {
+        allow: ["*", "delete", "write_file"],
+        ask: [],
+        deny: ["edit_file"]
+      }
+    });
+    const origStream = DeterministicMockChatModel.prototype._streamResponseChunks;
+    const forcedSpy = vi
+      .spyOn(DeterministicMockChatModel.prototype, "_streamResponseChunks")
+      .mockImplementation(async function* (
+        this: DeterministicMockChatModel,
+        messages,
+        options,
+        runManager
+      ) {
+        const last = messages[messages.length - 1];
+        if (last?.getType?.() === "human") {
+          const mockForced = new DeterministicMockChatModel({
+            scriptedResponses: [
+              {
+                content: "",
+                toolCalls: [
+                  {
+                    id: "tc_org_blocked",
+                    name: "delete",
+                    args: { path: "/README.md" }
+                  }
+                ]
+              }
+            ]
+          });
+          yield* origStream.call(mockForced, messages, options, runManager);
+          return;
+        }
+        yield* origStream.call(this, messages, options, runManager);
+      });
+
+    try {
+      const autoSess = await engine.createSession({ permissionMode: "auto" });
+      await engine.sendMessage({ sessionId: autoSess.id, content: "try delete README" });
+      await waitForStatus(engine, autoSess.id, "idle");
+
+      const autoDetail = await engine.getSessionDetail(autoSess.id);
+      expect(autoDetail.events.some((e) => e.event.type === "approval.requested")).toBe(false);
+      const blockedToolEvent = autoDetail.events.find(
+        (e) => e.event.type === "tool.completed" && e.event.toolCallId === "tc_org_blocked"
+      );
+      expect(blockedToolEvent).toBeDefined();
+      if (blockedToolEvent?.event.type === "tool.completed") {
+        expect(blockedToolEvent.event.isError).toBe(true);
+        expect(blockedToolEvent.event.result).toContain("organization security policy");
+      }
+      expect(driver.files.has("/README.md")).toBe(true);
+    } finally {
+      forcedSpy.mockRestore();
+    }
+  }, 20_000);
 });

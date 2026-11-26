@@ -267,6 +267,20 @@ export const MyResourcesView: React.FC<{
                   ))}
                 </div>
               </div>
+              <div className="rounded-xl px-3 py-2" style={{ backgroundColor: "var(--bg-sidebar)" }}>
+                <div className="mb-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  组织强制禁用工具（不可被个人放行）
+                </div>
+                {(catalog.policy.deniedTools?.length ?? 0) > 0 ? (
+                  <div className="flex flex-wrap gap-1" data-testid="my-resources-denied-tools">
+                    {(catalog.policy.deniedTools ?? []).map((pattern) => (
+                      <StatusBadge key={pattern} tone="danger" label={pattern} />
+                    ))}
+                  </div>
+                ) : (
+                  <span style={{ color: "var(--text-muted)" }}>未配置强制禁用工具</span>
+                )}
+              </div>
               {catalog.policy.systemInstructionsPrefix && (
                 <div className="rounded-xl px-3 py-2" style={{ backgroundColor: "var(--bg-sidebar)" }}>
                   <div className="mb-1 text-[11px]" style={{ color: "var(--text-muted)" }}>

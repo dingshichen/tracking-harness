@@ -11941,6 +11941,274 @@ describe("Customize Skills & Memory (#98)", () => {
       expect(document.querySelector('[data-search-highlighted="true"]')).toBeTruthy();
     });
   });
+
+  it("#103 ComposerDock toggles session reasoningEffort='off' per-session without mutating global settings, and carries pending effort into new session", async () => {
+    const now = "2026-11-26T00:00:00.000Z";
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.updateMode") {
+        return {
+          id: String(params?.sessionId ?? "sess-103-a"),
+          title: "Session A",
+          status: "idle" as const,
+          workbenchMode: "cowork" as const,
+          permissionMode: "auto" as const,
+          modelId: "m-reason",
+          reasoningEffort: params?.reasoningEffort === null ? undefined : params?.reasoningEffort,
+          workspaceRoot: "/workspace",
+          lastSeq: 1,
+          createdAt: now,
+          updatedAt: now
+        };
+      }
+      if (method === "session.create") {
+        return {
+          id: "sess-103-created",
+          title: "New Fast Session",
+          status: "idle" as const,
+          workbenchMode: "cowork" as const,
+          permissionMode: "auto" as const,
+          modelId: "m-reason",
+          reasoningEffort: params?.reasoningEffort,
+          workspaceRoot: "/workspace",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        };
+      }
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "sess-103-created");
+        return {
+          session: useHarnessStore.getState().sessions.find((s) => s.id === sid) ?? {
+            id: sid,
+            title: "New Fast Session",
+            status: "idle",
+            workbenchMode: "cowork",
+            permissionMode: "auto",
+            modelId: "m-reason",
+            reasoningEffort: "off",
+            workspaceRoot: "/workspace",
+            lastSeq: 0,
+            createdAt: now,
+            updatedAt: now
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: []
+        };
+      }
+      if (method === "session.context") {
+        return { categories: [], totalTokens: 128000, usedTokens: 1200, remainingTokens: 126800 };
+      }
+      return {};
+    });
+
+    const reasoningModel = {
+      id: "m-reason",
+      providerId: "p-mock",
+      provider: "mock" as const,
+      model: "mock-echo-agent",
+      label: "Reasoning Pro",
+      enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh"] as Array<
+        "low" | "medium" | "high" | "xhigh"
+      >,
+      reasoningEffort: "high" as const,
+      contextWindowTokens: 128_000,
+      maxOutputTokens: 16_384,
+      temperature: 0.2,
+      fallbackModels: []
+    };
+
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      connected: true,
+      client: { call, subscribe: () => () => {} } as never,
+      sessions: [
+        {
+          id: "sess-103-a",
+          title: "Session A",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          modelId: "m-reason",
+          workspaceRoot: "/workspace",
+          lastSeq: 1,
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: "sess-103-b",
+          title: "Session B",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          modelId: "m-reason",
+          workspaceRoot: "/workspace",
+          lastSeq: 1,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-103-a",
+      activeSessionStatus: "idle",
+      pendingSessionReasoningEffort: null,
+      settings: {
+        activeModelId: "m-reason",
+        providers: [{ id: "p-mock", name: "Mock", type: "mock", enabled: true }],
+        models: [reasoningModel],
+        systemInstructions: "",
+        permissionMode: "auto",
+        toolPermissionRules: { allow: [], ask: [], deny: [] },
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const select = screen.getByTestId("session-reasoning-select") as HTMLSelectElement;
+    expect(select.value).toBe("");
+
+    // 切换当前会话到 off 快速模式：只调用 session.updateMode，不得改动 settings.update
+    fireEvent.change(select, { target: { value: "off" } });
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.updateMode", {
+        sessionId: "sess-103-a",
+        reasoningEffort: "off"
+      });
+    });
+    expect(call).not.toHaveBeenCalledWith("settings.update", expect.anything());
+    expect(useHarnessStore.getState().settings?.models[0]?.reasoningEffort).toBe("high");
+    expect(useHarnessStore.getState().sessions.find((s) => s.id === "sess-103-b")?.reasoningEffort).toBeUndefined();
+
+    // 在欢迎态（activeSessionId = null）预设 off 后新建会话，应透传至 session.create
+    useHarnessStore.setState({ activeSessionId: null, pendingSessionReasoningEffort: null });
+    fireEvent.change(screen.getByTestId("session-reasoning-select"), { target: { value: "off" } });
+    expect(useHarnessStore.getState().pendingSessionReasoningEffort).toBe("off");
+    await useHarnessStore.getState().createNewSession();
+    expect(call).toHaveBeenCalledWith(
+      "session.create",
+      expect.objectContaining({
+        reasoningEffort: "off"
+      })
+    );
+  });
+
+  it("#103 SettingsModal Permissions section enforces org policy lock & deniedTools display and persists tool rules", async () => {
+    const now = "2026-11-26T00:00:00.000Z";
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "settings.update") {
+        const prev = useHarnessStore.getState().settings!;
+        return {
+          ...prev,
+          ...params
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      connected: true,
+      currentUser: {
+        id: "u-1",
+        email: "dev@acme.test",
+        displayName: "Dev",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      client: { call, subscribe: () => () => {} } as never,
+      settingsModalOpen: true,
+      settingsFocusSection: "permissions",
+      effectiveCatalog: {
+        models: [],
+        defaultModelId: undefined,
+        policy: {
+          defaultPermissionMode: "ask",
+          allowedPermissionModes: ["ask", "code"],
+          deniedTools: ["execute", "mcp__danger_*"],
+          systemInstructionsPrefix: ""
+        }
+      },
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "ask",
+        toolPermissionRules: { allow: [], ask: [], deny: [] },
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const section = screen.getByTestId("settings-permissions-section");
+    expect(section).toBeTruthy();
+
+    // 组织禁止 auto / plan，只允许 ask / code
+    const defaultSelect = within(section).getByTestId(
+      "settings-default-permission-mode"
+    ) as HTMLSelectElement;
+    const autoOpt = Array.from(defaultSelect.options).find((o) => o.value === "auto");
+    const codeOpt = Array.from(defaultSelect.options).find((o) => o.value === "code");
+    expect(autoOpt?.disabled).toBe(true);
+    expect(codeOpt?.disabled).toBe(false);
+
+    // 展示只读组织黑名单
+    const orgDeniedBox = within(section).getByTestId("settings-org-denied-tools");
+    expect(orgDeniedBox.textContent).toContain("execute");
+    expect(orgDeniedBox.textContent).toContain("mcp__danger_*");
+
+    // 添加 Allow / Ask / Deny 工具规则并通过 settings.update 持久化
+    fireEvent.change(within(section).getByTestId("tool-rule-input-allow"), {
+      target: { value: "write_file" }
+    });
+    fireEvent.click(within(section).getByTestId("tool-rule-add-allow"));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("settings.update", {
+        toolPermissionRules: {
+          allow: ["write_file"],
+          ask: [],
+          deny: []
+        }
+      });
+    });
+
+    fireEvent.change(within(section).getByTestId("tool-rule-input-deny"), {
+      target: { value: "delete" }
+    });
+    fireEvent.click(within(section).getByTestId("tool-rule-add-deny"));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("settings.update", {
+        toolPermissionRules: {
+          allow: ["write_file"],
+          ask: [],
+          deny: ["delete"]
+        }
+      });
+    });
+  });
 });
 
 describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试与 Plugins 管理闭环 (#102)", () => {
