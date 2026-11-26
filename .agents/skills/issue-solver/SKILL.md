@@ -14,7 +14,7 @@ description: >-
 - **永不修改主工作区未提交文件**，所有代码改动必须在**独立隔离的 git worktree** 中进行：
   - **Antigravity**：使用 `.worktrees/issue-<number>`（由 `env-bootstrap.mjs` 管理）；
   - **Claude Code**：使用 Claude 原生 `.claude/worktrees/<name>`（复用当前已进入的 worktree 或通过 `EnterWorktree` 创建），禁止在 `.claude/worktrees/` 之外再创建 `.worktrees/issue-<number>` 或跨目录修改主工作区文件，避免触发工作区权限拦截；
-- **单 Issue 最多自动修复验证 2 轮**，第 2 轮仍失败必须立即停止并流转到 `autopilot::blocked`；
+- **单 Issue 最多自动修复验证 3 轮**，第 3 轮仍失败必须立即停止并流转到 `autopilot::blocked`；
 - 代码注释如填写作者必须为 `ding.shichen`，Commit 遵循 Conventional Commits（`feat:` / `fix:` / `style:` / `refactor:` / `test:` / `perf:` / `docs:`），全程 UTF-8。
 
 ## 中控系统开发与安全红线
@@ -70,7 +70,7 @@ git rev-parse --git-dir --git-common-dir --show-toplevel
    - 工作台登录/BYOK/共享 UI 问题：在 `packages/ui/src/__tests__/ui.test.tsx` 或对应包的 `src/__tests__/` 增加 Vitest 用例；
    - 端到端/视觉交互/RBAC 问题：在 `tests/e2e/ux-audit.mjs`（含场景 16/16b）增加对应断言或遥测校验。
 
-### 4. 全栈复验与视觉自审（最多 2 轮熔断）
+### 4. 全栈复验与视觉自审（最多 3 轮熔断）
 在 `<worktreePath>` 上运行全栈强门禁（Antigravity 传入隔离目录路径，处于 Claude worktree 内时传 `--cwd "."`）：
 ```powershell
 node scripts/autopilot/run-fullstack-verify.mjs --mode full --cwd "<worktreePath>"
@@ -82,10 +82,10 @@ node scripts/autopilot/run-fullstack-verify.mjs --mode full --cwd "<worktreePath
   - `desktop build:tauri (cargo check)` & Electron 产物检查
   - `playwright ux-audit`（含 5 服务联调：local server / PGlite control-plane / web / desktop / admin，零 console/page 错误，零回归警告）
 - **多模态 After 视觉自审**：使用 `read_file` 查看 `verify-report.json` 中 `screenshots` 列表里本次新生成的对应场景截图（若修复涉及工作台或中控台/登录/BYOK/RBAC，必须审查对应的 `00-*` / `03-*` / `16*` 等 After 截图；在 Claude worktree 内执行时位于当前 worktree `.autopilot-artifacts/run-.../` 下，无需跨目录读取），确认问题肉眼可见地已修复且未引入新的视觉回归。
-- 若第 1 轮失败：分析报错并修复，再跑第 2 轮验证。
-- **熔断条件**：若第 2 轮仍失败，执行：
+- 若前 2 轮失败：分析报错并修复，最多重跑至第 3 轮验证。
+- **熔断条件**：若第 3 轮仍失败，执行：
   ```powershell
-  python scripts/autopilot/github_cli.py issue-transition --number <NUMBER> --to blocked --comment "连续 2 轮全栈验证未通过，已触发熔断等待人工介入。失败摘要：..."
+  python scripts/autopilot/github_cli.py issue-transition --number <NUMBER> --to blocked --comment "连续 3 轮全栈验证未通过，已触发熔断等待人工介入。失败摘要：..."
   ```
   然后按环境清理 worktree（注意**不要**在仍位于某 worktree 目录内时删除自身 `cwd`）：
   - **Antigravity**：在主工作区执行 `node scripts/autopilot/env-bootstrap.mjs worktree-remove --number <NUMBER>`；
@@ -127,7 +127,7 @@ node scripts/autopilot/run-fullstack-verify.mjs --mode full --cwd "<worktreePath
    - **Claude Code（启动时已处于 `.claude/worktrees/<name>` 会话）**：不要删除当前 `cwd`，直接继续执行步骤 6。
 
 ### 6. 推送飞书群通知摘要（所有结束分支必执行）
-无论本轮以 `in-review`（成功提交 PR）、`blocked`（2 轮验证熔断）还是 `skipped`（队列为空/认领冲突）收尾，退出前均需在**当前工作区根目录**（Antigravity 与 `ExitWorktree` 后的 Claude 为主工作区；仍处于 `.claude/worktrees/<name>` 独立会话中的 Claude 为当前 worktree 根目录）执行飞书群机器人推送（模板见 [templates/feishu-card.json](./templates/feishu-card.json)，自动校验并保障包含 `"issue"` / `"完成"` / `"解决"` / `"代码"` 关键词）：
+无论本轮以 `in-review`（成功提交 PR）、`blocked`（3 轮验证熔断）还是 `skipped`（队列为空/认领冲突）收尾，退出前均需在**当前工作区根目录**（Antigravity 与 `ExitWorktree` 后的 Claude 为主工作区；仍处于 `.claude/worktrees/<name>` 独立会话中的 Claude 为当前 worktree 根目录）执行飞书群机器人推送（模板见 [templates/feishu-card.json](./templates/feishu-card.json)，自动校验并保障包含 `"issue"` / `"完成"` / `"解决"` / `"代码"` 关键词）：
 1. 将本次结果写入当前工作区 `.autopilot-artifacts/feishu-issue-solver.json`（UTF-8 编码，使用相对路径避免跨工作区权限问题与 PowerShell 引号转义问题），示例字段：
    ```json
    {
