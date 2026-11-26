@@ -239,9 +239,9 @@ export class AuthService {
     const proto = reqMeta?.proto === "https" ? "https" : "http";
     if (hostHeader) {
       const hostname = hostHeader.split(":")[0]?.trim() || "127.0.0.1";
-      return `${proto}://${hostname}:15175`;
+      return `${proto}://${hostname}:17722`;
     }
-    return "http://127.0.0.1:15175";
+    return "http://127.0.0.1:17722";
   }
 
   async getStatus(reqMeta?: { host?: string; proto?: string }): Promise<AuthStatusResponse> {

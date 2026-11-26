@@ -1,7 +1,7 @@
 import { createControlPlaneServer } from "../server.js";
 
 async function main() {
-  const port = Number(process.env.CONTROL_PLANE_PORT ?? 14400);
+  const port = Number(process.env.CONTROL_PLANE_PORT ?? 17721);
   const host = process.env.CONTROL_PLANE_HOST ?? "0.0.0.0";
   const cp = await createControlPlaneServer();
   const address = await cp.listen(port, host);

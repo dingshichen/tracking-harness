@@ -73,7 +73,7 @@ function makeTokens(orgRole: "org_admin" | "auditor" | "member"): AuthTokensResp
 }
 
 function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}): AdminControlCenterClient {
-  const client = new AdminControlCenterClient("http://127.0.0.1:14400");
+  const client = new AdminControlCenterClient("http://127.0.0.1:17721");
   const overview: AdminOverviewStats = {
     activeUsers: 5,
     totalUsers: 6,
@@ -435,6 +435,8 @@ afterEach(() => {
 
 describe("apps/admin Control Center Console", () => {
   it("hides Control Center URL field and role subtitle on login view and reads frontend config", async () => {
+    expect(resolveDefaultAdminControlCenterUrl()).toMatch(/^https?:\/\/[^/]+:17721$/);
+
     vi.stubEnv("VITE_CONTROL_CENTER_URL", "http://127.0.0.1:14491");
     expect(resolveDefaultAdminControlCenterUrl()).toBe("http://127.0.0.1:14491");
 

@@ -76,9 +76,9 @@ export function resolveDefaultAdminControlCenterUrl(): string {
   const resolved = fromWindow || fromEnv || fromStartupDefine;
   if (resolved) return resolved.replace(/\/+$/, "");
   if (typeof window !== "undefined" && window.location?.protocol?.startsWith("http")) {
-    return `${window.location.protocol}//${window.location.hostname}:14400`;
+    return `${window.location.protocol}//${window.location.hostname}:17721`;
   }
-  return "http://127.0.0.1:14400";
+  return "http://127.0.0.1:17721";
 }
 
 export function loadPersistedAdminSession(): PersistedAdminSession | null {

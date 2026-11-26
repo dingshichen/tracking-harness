@@ -348,9 +348,9 @@ describe("protocol state machine & schemas", () => {
   it("validates SSO PKCE and self-service profile/password/quota schemas", () => {
     const status = AuthStatusResponseSchema.parse({
       initialized: true,
-      portalUrl: "http://127.0.0.1:15175"
+      portalUrl: "http://127.0.0.1:17722"
     });
-    expect(status.portalUrl).toBe("http://127.0.0.1:15175");
+    expect(status.portalUrl).toBe("http://127.0.0.1:17722");
 
     const challenge = "a".repeat(43);
     const authReq = SsoAuthorizeRequestSchema.parse({

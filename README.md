@@ -133,11 +133,11 @@ pnpm dev:web
 
 本系统已实现企业级中控治理体系，核心职责划分如下：
 
-- **统一中控后端与执行网关 (`apps/control-plane`, 默认端口 `14400`)**：
+- **统一中控后端与执行网关 (`apps/control-plane`, 默认端口 `17721`)**：
   - **PostgreSQL 独占存储**：组织、用户、成员角色（`platform_admin` / `org_admin` / `auditor` / `member`）、登录会话与吊销、工作区元数据、组织加密供应商密钥（AES-256-GCM）、模型目录与定价授权、额度配额、LLM 调用记账与不可篡改审计日志均由中控独占（支持外部 `POSTGRES_URL` 或无依赖开发/测试模式 `CONTROL_PLANE_DB_MODE=pglite`）。
   - **多协议 LLM 透明代理与配额拦截 (`/llm/:protocol/:modelId/*`)**：仅代理组织授权模型，支持 OpenAI Compatible、Anthropic、Google Gemini、DeepSeek 协议的密钥注入、流式 SSE / 非流式 Usage 真实提取、费用归集与月/日硬性限额拦截（已下线中控侧个人 BYOK 接口）。
   - **沙箱容器生命周期与内网代理**：`SANDBOX_RUNTIME=docker` 下每工作区对应 1 个独立容器 + `/data` 持久卷（运行期通过 `X-Harness-Internal-Token` 在 Docker 内部桥接网络 `th_sandbox_internal` 鉴权通信，不对外暴露明文密钥、不向沙箱注入中心 PG/Redis 凭据，且不 `PublishAllPorts`）。
-- **独立中控管理控制台 (`apps/admin`, Vite 默认端口 `15175`)**：
+- **独立中控管理控制台 (`apps/admin`, Vite 默认端口 `17722`)**：
   - 仅允许 `org_admin`（或 `platform_admin`）及只读 `auditor` 访问，普通 `member` 登录将被拦截；`auditor` 自动裁剪所有写操作按钮。
   - 提供平台总览、用户与会话强制吊销、工作区/沙箱启停、组织供应商（密钥脱敏+一键测速+拉取发布模型+定价/成员授权）、配额规则与用量计费看板、安全策略、运行数据代理巡检（`/data/harness.db` 状态/会话强停/Webhook 密钥轮换）以及审计日志检索。
 - **独立沙箱持久化 (`packages/driver-sandbox` / `packages/harness-server`)**：
@@ -153,9 +153,9 @@ pnpm dev:web
 # 1. 启动统一中控后端（无外部 PG 时可设置 $env:CONTROL_PLANE_DB_MODE='pglite'）
 pnpm dev:control-plane
 
-# 2. 启动独立中控管理 Web 控制台（http://127.0.0.1:15175）
+# 2. 启动独立中控管理 Web 控制台（http://127.0.0.1:17722）
 pnpm dev:admin
 
-# 3. 启动主工作台 Web（http://127.0.0.1:15173）或桌面壳
+# 3. 启动主工作台 Web（http://127.0.0.1:17723）或桌面壳
 pnpm dev:web
 ```

@@ -172,9 +172,9 @@ export function resolveControlCenterPortalUrl(params: {
   }
   try {
     const parsed = new URL(params.controlCenterUrl);
-    return `${parsed.protocol}//${parsed.hostname}:15175`;
+    return `${parsed.protocol}//${parsed.hostname}:17722`;
   } catch {
-    return "http://127.0.0.1:15175";
+    return "http://127.0.0.1:17722";
   }
 }
 

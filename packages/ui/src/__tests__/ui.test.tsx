@@ -47,7 +47,11 @@ import {
   resolveArtifactWorkspacePath
 } from "../utils/artifact-export.js";
 import { arrayBufferToBase64 } from "../utils/file-encoding.js";
-import { computeCodeChallengeS256, generateCodeVerifier } from "../utils/sso-pkce.js";
+import {
+  computeCodeChallengeS256,
+  generateCodeVerifier,
+  resolveControlCenterPortalUrl
+} from "../utils/sso-pkce.js";
 
 const terminalMocks = vi.hoisted(() => ({
   terminals: [] as Array<{
@@ -1521,7 +1525,7 @@ describe("packages/ui form state sync & feedback", () => {
       useHarnessStore.setState({
         routinesModalOpen: true,
         activeWorkspaceId: "ws-prod",
-        client: { getBaseUrl: () => "http://127.0.0.1:14400" } as never,
+        client: { getBaseUrl: () => "http://127.0.0.1:17721" } as never,
         routines: currentRoutines,
         upsertRoutine,
         triggerRoutine,
@@ -1532,7 +1536,7 @@ describe("packages/ui form state sync & feedback", () => {
       const row = within(screen.getByTestId("routine-item-rtn-edit-1"));
 
       // 1) Webhook URL 展示与一键复制
-      const expectedUrl = "http://127.0.0.1:14400/webhooks/rtn-edit-1?workspaceId=ws-prod";
+      const expectedUrl = "http://127.0.0.1:17721/webhooks/rtn-edit-1?workspaceId=ws-prod";
       expect(row.getByTestId("routine-webhook-url").textContent).toBe(expectedUrl);
       fireEvent.click(row.getByRole("button", { name: "Copy webhook URL for Release Gate" }));
       await waitFor(() => {
@@ -4287,21 +4291,21 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     expect(unlabeledButtons).toHaveLength(0);
 
     // 提交同源或合法 HTTP 地址可挂载并更新 iframe src，且 sandbox 仍保持严格隔离
-    fireEvent.change(addressInput, { target: { value: "http://127.0.0.1:15173/preview" } });
+    fireEvent.change(addressInput, { target: { value: "http://127.0.0.1:17723/preview" } });
     fireEvent.click(screen.getByRole("button", { name: "Go" }));
     const iframe = screen.getByTitle("Built-in Browser") as HTMLIFrameElement;
     const sandboxTokens = (iframe.getAttribute("sandbox") || "").split(/\s+/).filter(Boolean);
     expect(sandboxTokens).toContain("allow-scripts");
     expect(sandboxTokens).toContain("allow-forms");
     expect(sandboxTokens).not.toContain("allow-same-origin");
-    expect(iframe.getAttribute("src")).toBe("http://127.0.0.1:15173/preview");
+    expect(iframe.getAttribute("src")).toBe("http://127.0.0.1:17723/preview");
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
 
     // 提交 javascript: 等不安全伪协议应被拦截，不更新 iframe src
     fireEvent.change(addressInput, { target: { value: "javascript:alert(1)" } });
     fireEvent.submit(addressInput.closest("form")!);
     expect(screen.getByRole("alert").textContent).toContain("http:// or https://");
-    expect(iframe.getAttribute("src")).toBe("http://127.0.0.1:15173/preview");
+    expect(iframe.getAttribute("src")).toBe("http://127.0.0.1:17723/preview");
 
     // 点击关闭按钮应关闭 browser 面板
     fireEvent.click(closeBtn);
@@ -8177,13 +8181,13 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
         initialized: false,
         oidcEnabled: false,
         registrationAllowed: false,
-        portalUrl: "http://127.0.0.1:15175"
+        portalUrl: "http://127.0.0.1:17722"
       })
       .mockResolvedValueOnce({
         initialized: true,
         oidcEnabled: false,
         registrationAllowed: false,
-        portalUrl: "http://127.0.0.1:15175"
+        portalUrl: "http://127.0.0.1:17722"
       });
     const setCcUrlSpy = vi.fn();
     const startSsoSpy = vi.fn(async () => {});
@@ -8195,8 +8199,8 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
         authError: null,
         ssoFlowState: "idle",
         ssoAuthorizeUrl: null,
-        controlCenterUrl: "http://127.0.0.1:14400",
-        controlCenterPortalUrl: "http://127.0.0.1:15175",
+        controlCenterUrl: "http://127.0.0.1:17721",
+        controlCenterPortalUrl: "http://127.0.0.1:17722",
         setControlCenterUrl: setCcUrlSpy,
         checkControlCenterStatus: checkStatus,
         startBrowserSsoLogin: startSsoSpy,
@@ -8204,8 +8208,8 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       });
 
       const bridge = createBrowserPlatformBridge({
-        defaultControlCenterUrl: "http://127.0.0.1:14400",
-        defaultControlCenterPortalUrl: "http://127.0.0.1:15175",
+        defaultControlCenterUrl: "http://127.0.0.1:17721",
+        defaultControlCenterPortalUrl: "http://127.0.0.1:17722",
         requireControlCenterAuth: true
       });
 
@@ -8217,8 +8221,8 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       expect(screen.queryByLabelText("Control Center URL")).toBeNull();
       expect(screen.queryByLabelText("Email")).toBeNull();
       expect(screen.queryByLabelText("Password")).toBeNull();
-      expect(setCcUrlSpy).toHaveBeenCalledWith("http://127.0.0.1:14400");
-      expect(checkStatus).toHaveBeenCalledWith("http://127.0.0.1:14400");
+      expect(setCcUrlSpy).toHaveBeenCalledWith("http://127.0.0.1:17721");
+      expect(checkStatus).toHaveBeenCalledWith("http://127.0.0.1:17721");
 
       fireEvent.click(screen.getByTestId("sso-browser-login-btn"));
       await waitFor(() => {
@@ -8229,7 +8233,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
 
       useHarnessStore.setState({
         ssoFlowState: "waiting_browser",
-        ssoAuthorizeUrl: "http://127.0.0.1:15175/sso/authorize?state=abc"
+        ssoAuthorizeUrl: "http://127.0.0.1:17722/sso/authorize?state=abc"
       });
       render(<LoginView platformBridge={bridge} />);
       expect(screen.getByTestId("sso-waiting-browser-panel")).toBeTruthy();
@@ -8271,14 +8275,14 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     try {
       useHarnessStore.setState({
         authStatus: "unauthenticated",
-        controlCenterUrl: "http://127.0.0.1:14400",
-        controlCenterPortalUrl: "http://127.0.0.1:15175",
+        controlCenterUrl: "http://127.0.0.1:17721",
+        controlCenterPortalUrl: "http://127.0.0.1:17722",
         platformBridge: createBrowserPlatformBridge({
           isDesktop: true,
           platform: "windows",
           runtimeMode: "local-daemon",
-          defaultControlCenterUrl: "http://127.0.0.1:14400",
-          defaultControlCenterPortalUrl: "http://127.0.0.1:15175",
+          defaultControlCenterUrl: "http://127.0.0.1:17721",
+          defaultControlCenterPortalUrl: "http://127.0.0.1:17722",
           startSsoLoopback: startLoopback,
           awaitSsoLoopback: awaitLoopback,
           openExternalUrl
@@ -8287,7 +8291,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
           initialized: true,
           oidcEnabled: false,
           registrationAllowed: false,
-          portalUrl: "http://127.0.0.1:15175"
+          portalUrl: "http://127.0.0.1:17722"
         })),
         completeSsoExchange
       });
@@ -8297,7 +8301,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       expect(startLoopback).toHaveBeenCalledTimes(1);
       expect(openExternalUrl).toHaveBeenCalledTimes(1);
       const parsedAuthUrl = new URL(capturedUrl);
-      expect(parsedAuthUrl.origin).toBe("http://127.0.0.1:15175");
+      expect(parsedAuthUrl.origin).toBe("http://127.0.0.1:17722");
       expect(parsedAuthUrl.pathname).toBe("/sso/authorize");
       expect(parsedAuthUrl.searchParams.get("client")).toBe("desktop");
       expect(parsedAuthUrl.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:54321/auth/callback");
@@ -8332,18 +8336,18 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     try {
       useHarnessStore.setState({
         authStatus: "unauthenticated",
-        controlCenterUrl: "http://127.0.0.1:14400",
-        controlCenterPortalUrl: "http://127.0.0.1:15175",
+        controlCenterUrl: "http://127.0.0.1:17721",
+        controlCenterPortalUrl: "http://127.0.0.1:17722",
         platformBridge: createBrowserPlatformBridge({
-          defaultControlCenterUrl: "http://127.0.0.1:14400",
-          defaultControlCenterPortalUrl: "http://127.0.0.1:15175",
+          defaultControlCenterUrl: "http://127.0.0.1:17721",
+          defaultControlCenterPortalUrl: "http://127.0.0.1:17722",
           requireControlCenterAuth: true
         }),
         checkControlCenterStatus: vi.fn(async () => ({
           initialized: true,
           oidcEnabled: false,
           registrationAllowed: false,
-          portalUrl: "http://127.0.0.1:15175"
+          portalUrl: "http://127.0.0.1:17722"
         })),
         completeSsoExchange
       });
@@ -8450,20 +8454,24 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
         );
       }
 
+      expect(
+        resolveControlCenterPortalUrl({ controlCenterUrl: "http://127.0.0.1:17721" })
+      ).toBe("http://127.0.0.1:17722");
+
       useHarnessStore.setState({
         authStatus: "unauthenticated",
         controlCenterUrl: "http://172.31.128.29:17721",
-        controlCenterPortalUrl: "http://172.31.128.29:15175",
+        controlCenterPortalUrl: "http://172.31.128.29:17722",
         platformBridge: createBrowserPlatformBridge({
           defaultControlCenterUrl: "http://172.31.128.29:17721",
-          defaultControlCenterPortalUrl: "http://172.31.128.29:15175",
+          defaultControlCenterPortalUrl: "http://172.31.128.29:17722",
           requireControlCenterAuth: true
         }),
         checkControlCenterStatus: vi.fn(async () => ({
           initialized: true,
           oidcEnabled: false,
           registrationAllowed: false,
-          portalUrl: "http://172.31.128.29:15175"
+          portalUrl: "http://172.31.128.29:17722"
         })),
         completeSsoExchange: vi.fn(async () => {})
       });
@@ -8474,7 +8482,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       expect(state.ssoFlowState).toBe("waiting_browser");
       expect(state.authError).toBeNull();
       const parsed = new URL(openedUrl);
-      expect(parsed.origin).toBe("http://172.31.128.29:15175");
+      expect(parsed.origin).toBe("http://172.31.128.29:17722");
       expect(parsed.pathname).toBe("/sso/authorize");
       expect(parsed.searchParams.get("code_challenge_method")).toBe("S256");
       expect(parsed.searchParams.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -8667,7 +8675,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       leftSidebarOpen: true,
       platformBridge: createBrowserPlatformBridge({
         runtimeMode: "cloud",
-        defaultControlCenterUrl: "http://127.0.0.1:14400",
+        defaultControlCenterUrl: "http://127.0.0.1:17721",
         requireControlCenterAuth: true
       }),
       currentUser: commonUser,
@@ -8725,7 +8733,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       platformBridge: createBrowserPlatformBridge({
         isDesktop: true,
         runtimeMode: "local-daemon",
-        defaultControlCenterUrl: "http://127.0.0.1:14400",
+        defaultControlCenterUrl: "http://127.0.0.1:17721",
         localDaemonUrl: "http://127.0.0.1:14310",
         requireControlCenterAuth: true
       }),

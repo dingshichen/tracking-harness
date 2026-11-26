@@ -40,7 +40,7 @@ export class ControlCenterClient {
   private inflightRefreshWithToken = new Map<string, Promise<AuthTokensResponse>>();
   private hooks: ControlCenterClientHooks = {};
 
-  constructor(baseUrl = "http://127.0.0.1:14400") {
+  constructor(baseUrl = "http://127.0.0.1:17721") {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
 

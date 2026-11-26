@@ -21,7 +21,7 @@ pnpm test
 
 ## 本地运行
 
-- `pnpm dev:control-plane` + `pnpm dev:web` + `pnpm dev:admin`：统一中控后端默认端口 `14400`，Web 工作台默认在 `15173`，独立中控管理控制台（`apps/admin`）默认在 `15175`。无外部 PostgreSQL 时可设 `$env:CONTROL_PLANE_DB_MODE='pglite'` 启动中控；网关默认用 `local-process`，不需 Docker，但该模式禁用了浏览器驱动。Web 与桌面端均强制要求接入中控登录（首次部署可通过 `LoginView` / `AdminLoginView` 初始化组织与管理员）。
+- `pnpm dev:control-plane` + `pnpm dev:web` + `pnpm dev:admin`：统一中控后端默认端口 `17721`，Web 工作台默认在 `17723`，独立中控管理控制台（`apps/admin`）默认在 `17722`。无外部 PostgreSQL 时可设 `$env:CONTROL_PLANE_DB_MODE='pglite'` 启动中控；网关默认用 `local-process`，不需 Docker，但该模式禁用了浏览器驱动。Web 与桌面端均强制要求接入中控登录（首次部署可通过 `LoginView` / `AdminLoginView` 初始化组织与管理员）。
 - `pnpm dev:server`：本地守护进程默认监听 `127.0.0.1:14310`。让 Web 直连它时，在启动 Web 的 PowerShell 中设置 `$env:VITE_HARNESS_URL = 'http://127.0.0.1:14310'`，或在工作台切换服务地址。守护进程的默认工作目录是进程的 `cwd`，经 pnpm 工作区脚本启动时不一定是仓库根目录；需要操作指定目录时，给 `@tracking-harness/harness-server` 的 `dev` 脚本传入 `--workspace <绝对路径>`。
 - `pnpm dev:desktop` 只启动桌面渲染器（`15174`）。Windows/macOS 原生壳用 `pnpm --filter @tracking-harness/desktop dev:tauri`，Linux 用 `pnpm --filter @tracking-harness/desktop dev:electron`；先构建供壳使用的守护进程和渲染器。根构建不执行 Rust 检查，单独用 `pnpm --filter @tracking-harness/desktop build:tauri`。
 

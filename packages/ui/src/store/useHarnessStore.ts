@@ -1473,12 +1473,12 @@ async function syncPresetMcpConnectors(
 
 export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   client: new HarnessRpcClient("http://127.0.0.1:14310"),
-  controlCenterClient: new ControlCenterClient("http://127.0.0.1:14400"),
+  controlCenterClient: new ControlCenterClient("http://127.0.0.1:17721"),
   platformBridge: null,
   authStatus: "checking",
   authError: null,
-  controlCenterUrl: "http://127.0.0.1:14400",
-  controlCenterPortalUrl: "http://127.0.0.1:15175",
+  controlCenterUrl: "http://127.0.0.1:17721",
+  controlCenterPortalUrl: "http://127.0.0.1:17722",
   ssoFlowState: "idle",
   ssoAuthorizeUrl: null,
   currentUser: null,
@@ -1571,7 +1571,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const defaultCcUrl = (
       bridge.defaultControlCenterUrl ||
       bridge.defaultServerUrl ||
-      "http://127.0.0.1:14400"
+      "http://127.0.0.1:17721"
     )
       .trim()
       .replace(/\/+$/, "");

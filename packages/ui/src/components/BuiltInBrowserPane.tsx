@@ -23,7 +23,7 @@ const LOCAL_PREVIEW_PRESETS = [
     description: "Frontend dev server on port 5173"
   },
   {
-    url: "http://127.0.0.1:15173",
+    url: "http://127.0.0.1:17723",
     label: "Workbench Web",
     description: "Tracking Harness web console"
   }
