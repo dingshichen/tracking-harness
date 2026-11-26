@@ -286,8 +286,8 @@ export const ProvidersModelsView: React.FC<{
               type="button"
               disabled={syncingCatalog}
               onClick={() => void handleSyncCatalog()}
-              className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+              className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              style={{ border: "1px solid var(--border-subtle)" }}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncingCatalog ? "animate-spin" : ""}`} />
               <span>{syncingCatalog ? "同步中..." : "同步模型库"}</span>
@@ -296,8 +296,8 @@ export const ProvidersModelsView: React.FC<{
           <button
             type="button"
             onClick={() => void load()}
-            className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-            style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+            className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+            style={{ border: "1px solid var(--border-subtle)" }}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
@@ -306,8 +306,7 @@ export const ProvidersModelsView: React.FC<{
             <button
               type="button"
               onClick={() => setFormOpen((v) => !v)}
-              className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-white"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新增组织供应商</span>
@@ -422,8 +421,7 @@ export const ProvidersModelsView: React.FC<{
               <button
                 type="submit"
                 disabled={savingProvider}
-                className="rounded-xl px-4 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="rounded-xl bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
               >
                 {savingProvider ? "保存中..." : "保存供应商"}
               </button>
@@ -448,8 +446,7 @@ export const ProvidersModelsView: React.FC<{
                     <button
                       type="button"
                       onClick={() => void handleCheck(prov.id)}
-                      className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                      style={{ backgroundColor: "var(--bg-sidebar)" }}
+                      className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
                     >
                       <Zap className="h-3 w-3" />
                       <span>测速</span>
@@ -457,8 +454,7 @@ export const ProvidersModelsView: React.FC<{
                     <button
                       type="button"
                       onClick={() => void handleFetchModels(prov.id)}
-                      className="rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                      style={{ backgroundColor: "var(--bg-sidebar)" }}
+                      className="rounded-lg bg-[var(--bg-sidebar)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
                     >
                       拉取模型
                     </button>
@@ -520,8 +516,8 @@ export const ProvidersModelsView: React.FC<{
                               type="button"
                               disabled={exists}
                               onClick={() => void handlePublishDiscoveredModel(prov.id, dm)}
-                              className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] disabled:opacity-50"
-                              style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+                              className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                              style={{ border: "1px solid var(--border-subtle)" }}
                             >
                               {exists ? <Check className="h-3 w-3 text-green-600" /> : <Plus className="h-3 w-3" />}
                               <span>{dm.label || dm.model}</span>
@@ -592,8 +588,7 @@ export const ProvidersModelsView: React.FC<{
                                     <button
                                       type="button"
                                       onClick={() => setEditingModelId(isEditing ? null : m.id)}
-                                      className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                                      style={{ backgroundColor: "var(--bg-elevated)" }}
+                                      className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
                                     >
                                       <Pencil className="h-3 w-3" />
                                       <span>{isEditing ? "收起编辑" : "编辑参数"}</span>
@@ -636,8 +631,7 @@ export const ProvidersModelsView: React.FC<{
                                     <button
                                       type="button"
                                       onClick={() => void handleToggleModelEnabled(m)}
-                                      className="rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                                      style={{ backgroundColor: "var(--bg-elevated)" }}
+                                      className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
                                     >
                                       {m.enabled ? "停用" : "启用"}
                                     </button>
@@ -647,7 +641,7 @@ export const ProvidersModelsView: React.FC<{
                                         await client.deleteModel(m.id);
                                         await load();
                                       }}
-                                      className="rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500"
+                                      className="rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500 hover:bg-red-500/20"
                                     >
                                       移除
                                     </button>

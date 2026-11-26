@@ -44,8 +44,8 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
           type="button"
           onClick={() => void load()}
           disabled={loading}
-          className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
-          style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+          className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
+          style={{ border: "1px solid var(--border-subtle)" }}
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>

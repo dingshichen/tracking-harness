@@ -89,7 +89,7 @@ export const StatusBadge: React.FC<{
   return (
     <span
       data-status-tone={tone}
-      className="font-code inline-flex items-center whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium"
+      className="font-code inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium"
       style={{ backgroundColor: styles[tone].bg, color: styles[tone].fg }}
     >
       {label}

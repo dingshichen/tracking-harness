@@ -199,12 +199,12 @@ export const QuotasUsageView: React.FC<{
                 setRange(r);
                 void load(r, billingFilter);
               }}
-              className="rounded-xl px-3 py-1.5 text-xs font-medium"
-              style={{
-                backgroundColor: range === r ? "var(--accent-soft)" : "var(--bg-elevated)",
-                color: range === r ? "var(--accent)" : "var(--text-secondary)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className={`rounded-xl px-3 py-1.5 text-xs font-medium ${
+                range === r
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              }`}
+              style={{ border: "1px solid var(--border-subtle)" }}
             >
               {r === "today" ? "今日" : r === "7d" ? "近 7 天" : "近 30 天"}
             </button>
@@ -213,8 +213,8 @@ export const QuotasUsageView: React.FC<{
             type="button"
             aria-label="刷新配额与用量"
             onClick={() => void load()}
-            className="flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-            style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+            className="flex items-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+            style={{ border: "1px solid var(--border-subtle)" }}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
@@ -426,8 +426,7 @@ export const QuotasUsageView: React.FC<{
               <button
                 type="submit"
                 disabled={saving}
-                className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium text-white"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5 shrink-0" />
                 <span>新增配额</span>
@@ -469,7 +468,7 @@ export const QuotasUsageView: React.FC<{
                       await client.deleteQuota(q.id);
                       await load();
                     }}
-                    className="rounded-lg bg-red-500/10 p-1.5 text-red-500"
+                    className="rounded-lg bg-red-500/10 p-1.5 text-red-500 hover:bg-red-500/20"
                     aria-label={`Delete quota ${q.id}`}
                   >
                     <Trash2 className="h-3.5 w-3.5" />

@@ -70,12 +70,12 @@ export const MyUsageView: React.FC<{
                 setRange(r);
                 void load(r);
               }}
-              className="rounded-xl px-3 py-1.5 text-xs font-medium"
-              style={{
-                backgroundColor: range === r ? "var(--accent-soft)" : "var(--bg-elevated)",
-                color: range === r ? "var(--accent)" : "var(--text-secondary)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className={`rounded-xl px-3 py-1.5 text-xs font-medium ${
+                range === r
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              }`}
+              style={{ border: "1px solid var(--border-subtle)" }}
             >
               {r === "today" ? "今日" : r === "7d" ? "近 7 天" : "近 30 天"}
             </button>
@@ -84,8 +84,8 @@ export const MyUsageView: React.FC<{
             type="button"
             aria-label="刷新个人用量"
             onClick={() => void load()}
-            className="flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-            style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+            className="flex items-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+            style={{ border: "1px solid var(--border-subtle)" }}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>

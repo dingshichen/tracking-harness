@@ -289,8 +289,7 @@ export const MyProfileView: React.FC<{
             <button
               type="submit"
               disabled={savingProfile}
-              className="flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium text-white disabled:opacity-50"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
             >
               {savingProfile ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
               <span>保存资料</span>
@@ -391,8 +390,7 @@ export const MyProfileView: React.FC<{
             <button
               type="submit"
               disabled={savingPassword}
-              className="flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium text-white disabled:opacity-50"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
             >
               {savingPassword ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
               <span>更新密码</span>
@@ -409,8 +407,7 @@ export const MyProfileView: React.FC<{
           <button
             type="button"
             onClick={() => void loadSessions()}
-            className="flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-            style={{ backgroundColor: "var(--bg-sidebar)" }}
+            className="flex items-center gap-1 rounded-xl bg-[var(--bg-sidebar)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loadingSessions ? "animate-spin" : ""}`} />
             <span>刷新</span>

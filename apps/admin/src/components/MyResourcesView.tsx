@@ -85,8 +85,8 @@ export const MyResourcesView: React.FC<{
         <button
           type="button"
           onClick={() => void load()}
-          className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-          style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+          className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+          style={{ border: "1px solid var(--border-subtle)" }}
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>
@@ -116,8 +116,7 @@ export const MyResourcesView: React.FC<{
           <button
             type="submit"
             disabled={creating || !newName.trim()}
-            className="flex items-center gap-1 rounded-xl px-3.5 py-2 text-xs font-medium text-white disabled:opacity-50"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>新建工作区</span>
@@ -161,8 +160,7 @@ export const MyResourcesView: React.FC<{
                         type="button"
                         disabled={busy}
                         onClick={() => void act(ws.id, () => client.wakeMyWorkspace(ws.id))}
-                        className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] text-green-600 hover:bg-green-500/10"
-                        style={{ backgroundColor: "var(--bg-elevated)" }}
+                        className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] text-green-600 hover:bg-green-500/10"
                       >
                         <Play className="h-3 w-3" />
                         <span>唤醒</span>
@@ -172,8 +170,7 @@ export const MyResourcesView: React.FC<{
                         type="button"
                         disabled={busy}
                         onClick={() => void act(ws.id, () => client.stopMyWorkspace(ws.id))}
-                        className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] text-amber-600 hover:bg-amber-500/10"
-                        style={{ backgroundColor: "var(--bg-elevated)" }}
+                        className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] text-amber-600 hover:bg-amber-500/10"
                       >
                         <Square className="h-3 w-3" />
                         <span>停止</span>
@@ -185,15 +182,14 @@ export const MyResourcesView: React.FC<{
                           type="button"
                           disabled={busy}
                           onClick={() => void act(ws.id, () => client.deleteMyWorkspace(ws.id))}
-                          className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white"
+                          className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-700"
                         >
                           确认删除
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="rounded-lg px-2 py-1 text-[11px]"
-                          style={{ backgroundColor: "var(--bg-elevated)" }}
+                          className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
                         >
                           取消
                         </button>
