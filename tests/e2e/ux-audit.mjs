@@ -182,6 +182,124 @@ async function assertLongLinePresScrollable(page, contextLabel) {
   return checks;
 }
 
+/**
+ * Issue #115：断言全局 Toast 停靠在顶栏下方安全区，与 ComposerDock（含模型选择器/状态栏）、
+ * TerminalPane、LeftSidebar、RightInspector、SideChatDrawer 及 Desktop 窗口控件零交叠，且无横向溢出。
+ * @author ding.shichen
+ */
+async function assertToastSafeArea(page, contextLabel) {
+  const toast = page.getByTestId("workbench-toast");
+  await toast.waitFor({ state: "visible", timeout: 4_000 });
+  const check = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const toastEl = document.querySelector('[data-testid="workbench-toast"]');
+    const headerEl = document.querySelector("main > header");
+    const composerDock = document.querySelector('[data-testid="composer-dock"]');
+    const activeModelSelect = document.querySelector('select[aria-label="Active Model"]');
+    const permSelect = document.querySelector('select[aria-label="Execution Permission Mode"]');
+    const contextRing = document.querySelector('[data-testid="context-ring-gauge"]');
+    const terminal = document.querySelector('section[aria-label="Terminal"]');
+    const leftSidebar = document.querySelector('aside[aria-label="Left Sidebar"]');
+    const rightInspector = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
+    const sideChat = document.querySelector('aside[aria-label="Side Chat Drawer"]');
+    const windowControls = document.querySelector('[data-testid="desktop-window-controls"]');
+
+    const box = (el) => {
+      const r = el?.getBoundingClientRect();
+      return r && r.width > 0 && r.height > 0
+        ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }
+        : null;
+    };
+    const overlaps = (a, b) => {
+      if (!a || !b) return false;
+      return !(a.right <= b.left + 0.5 || a.left >= b.right - 0.5 || a.bottom <= b.top + 0.5 || a.top >= b.bottom - 0.5);
+    };
+
+    const tb = box(toastEl);
+    const hb = box(headerEl);
+    const cdb = box(composerDock);
+    const amb = box(activeModelSelect);
+    const pmb = box(permSelect);
+    const crb = box(contextRing);
+    const termB = box(terminal);
+    const leftB = box(leftSidebar);
+    const rightB = box(rightInspector);
+    const sideB = box(sideChat);
+    const ctrlB = box(windowControls);
+    const toastStyle = toastEl ? getComputedStyle(toastEl) : null;
+    const compactDrawerBackdrop = document.querySelector(
+      'button[aria-label="Close compact navigation"], button[aria-label="Close compact inspector"]'
+    );
+    const hitAtModelSelect =
+      activeModelSelect && amb
+        ? document.elementFromPoint(amb.left + amb.width / 2, amb.top + amb.height / 2)
+        : null;
+
+    return {
+      found: Boolean(tb),
+      text: (toastEl?.textContent || "").trim(),
+      position: toastStyle?.position ?? "",
+      pointerEvents: toastStyle?.pointerEvents ?? "",
+      horizontalOverflowPx: Math.max(0, doc.scrollWidth - doc.clientWidth),
+      withinViewport: Boolean(
+        tb &&
+          tb.left >= 0 &&
+          tb.right <= window.innerWidth + 0.5 &&
+          tb.top >= 0 &&
+          tb.bottom <= window.innerHeight + 0.5
+      ),
+      belowHeader: Boolean(tb && hb && tb.top >= hb.bottom - 0.5),
+      overlapsHeader: overlaps(tb, hb),
+      overlapsWindowControls: overlaps(tb, ctrlB),
+      overlapsLeftSidebar: overlaps(tb, leftB),
+      overlapsRightInspector: overlaps(tb, rightB),
+      overlapsSideChat: overlaps(tb, sideB),
+      composerFound: Boolean(cdb),
+      overlapsComposerDock: overlaps(tb, cdb),
+      overlapsActiveModel: overlaps(tb, amb),
+      activeModelUnobstructed: Boolean(
+        !activeModelSelect ||
+          !amb ||
+          (hitAtModelSelect &&
+            (activeModelSelect === hitAtModelSelect ||
+              activeModelSelect.contains(hitAtModelSelect) ||
+              (compactDrawerBackdrop && compactDrawerBackdrop === hitAtModelSelect)))
+      ),
+      overlapsPermissionMode: overlaps(tb, pmb),
+      overlapsContextRing: overlaps(tb, crb),
+      overlapsTerminal: overlaps(tb, termB),
+      hasContrastColor: Boolean(toastStyle && toastStyle.color !== toastStyle.backgroundColor),
+      rects: { toast: tb, header: hb, composerDock: cdb, activeModel: amb, terminal: termB, windowControls: ctrlB }
+    };
+  });
+
+  if (
+    !check.found ||
+    !check.text ||
+    check.position !== "fixed" ||
+    check.pointerEvents !== "none" ||
+    check.horizontalOverflowPx > 0 ||
+    !check.withinViewport ||
+    !check.belowHeader ||
+    check.overlapsHeader ||
+    check.overlapsWindowControls ||
+    check.overlapsLeftSidebar ||
+    check.overlapsRightInspector ||
+    check.overlapsSideChat ||
+    !check.composerFound ||
+    check.overlapsComposerDock ||
+    check.overlapsActiveModel ||
+    !check.activeModelUnobstructed ||
+    check.overlapsPermissionMode ||
+    check.overlapsContextRing ||
+    check.overlapsTerminal ||
+    !check.hasContrastColor
+  ) {
+    throw new Error(`${contextLabel}: Toast 位置/非遮挡校验失败: ${JSON.stringify(check)}`);
+  }
+  return check;
+}
+
 async function closeAnyModal(page) {
   const closeBtn = page.locator('button[aria-label="Close modal"], div[role="dialog"] header button').first();
   if (await closeBtn.isVisible().catch(() => false)) {
@@ -1754,6 +1872,7 @@ async function main() {
         if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0) {
           throw new Error(`上下文压缩后主界面出现横向溢出或无标签按钮: ${JSON.stringify(telemetry)}`);
         }
+        const toastCheck = await assertToastSafeArea(page, "04g-context-compaction-after");
         const screenshot = await snap(page, "04g-context-compaction-after.png");
         return {
           screenshot,
@@ -1762,7 +1881,8 @@ async function main() {
           afterUsed,
           beforeMsgTokens,
           afterMsgTokens,
-          telemetry
+          telemetry,
+          toastCheck
         };
       } finally {
         await closeAnyModal(page).catch(() => {});
@@ -5266,10 +5386,80 @@ async function main() {
       }
     });
 
+    // 10b. 全局 Toast 安全区停靠与 Composer/Terminal 零重叠回归校验 (#115 Web 端浅/深主题与 1024px)
+    await runScenario(scenarios, "10b-web-toast-safe-area", async () => {
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const lightBtn = page.locator('button[title="Switch to light theme"]');
+        if (await lightBtn.isVisible().catch(() => false)) {
+          await lightBtn.click();
+          await page.waitForTimeout(150);
+        }
+
+        // 展开内置终端，验证 Toast 既不压盖 ComposerDock 底部模型选择器也不与 TerminalPane 重叠
+        if (!(await page.locator('section[aria-label="Terminal"]').isVisible().catch(() => false))) {
+          await page.keyboard.press("Control+`");
+          await page.locator('section[aria-label="Terminal"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+
+        const triggerCopyToast = async () => {
+          const input = page.getByTestId("composer-input");
+          await input.click();
+          await input.fill("Toast safe area regression check");
+          await input.press("Control+a");
+          await input.click({ button: "right" });
+          const menu = page.locator('div[role="menu"][aria-label="上下文菜单"]');
+          await menu.waitFor({ state: "visible", timeout: 5_000 });
+          await menu.locator('button[role="menuitem"]', { hasText: "复制" }).first().click();
+        };
+
+        await triggerCopyToast();
+        const light1440Check = await assertToastSafeArea(page, "10b-web-toast-light-1440");
+        const lightTelemetry = await collectDomTelemetry(page);
+        const screenshot = await snap(page, "10b-web-toast-safe-area-light.png");
+
+        // 切深色主题校验对比度与零重叠
+        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.waitForTimeout(150);
+        await triggerCopyToast();
+        const dark1440Check = await assertToastSafeArea(page, "10b-web-toast-dark-1440");
+
+        // 切 1024x768 紧凑视口校验
+        await page.setViewportSize({ width: 1024, height: 768 });
+        await page.waitForTimeout(250);
+        await triggerCopyToast();
+        const compact1024Check = await assertToastSafeArea(page, "10b-web-toast-compact-1024");
+        const compactTelemetry = await collectDomTelemetry(page);
+
+        return {
+          screenshot,
+          telemetry: lightTelemetry,
+          compactTelemetry,
+          light1440Check,
+          dark1440Check,
+          compact1024Check
+        };
+      } finally {
+        await page.getByTestId("composer-input").fill("").catch(() => {});
+        const closeTermBtn = page.locator('section[aria-label="Terminal"] button[title="Close terminal"], section[aria-label="Terminal"] button[aria-label="Close terminal"]');
+        if (await closeTermBtn.first().isVisible().catch(() => false)) {
+          await closeTermBtn.first().click().catch(() => {});
+        } else if (await page.locator('section[aria-label="Terminal"]').isVisible().catch(() => false)) {
+          await page.keyboard.press("Control+`").catch(() => {});
+        }
+        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）
     const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await desktopCtx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
     await desktopCtx.addInitScript((daemonUrl) => {
       const storageKey = "desktop-e2e-cc-auth";
       window.__desktopControlCalls = { minimize: 0, maximize: 0, close: 0 };
@@ -6623,6 +6813,7 @@ async function main() {
           timeout: 8_000
         });
 
+        const lightToastCheck = await assertToastSafeArea(desktopPage, "15d-env-presets-light");
         const lightTelemetry = await collectDomTelemetry(desktopPage);
         if (lightTelemetry.horizontalOverflowPx > 0 || lightTelemetry.unlabeledVisibleButtonsCount > 0) {
           throw new Error(`浅色 Environment Presets 遥测异常: ${JSON.stringify(lightTelemetry)}`);
@@ -6671,6 +6862,10 @@ async function main() {
         // 7) 切换深色主题检查视觉材质与防溢出
         await desktopPage.locator('button[title="Switch to dark theme"]').click();
         await desktopPage.waitForTimeout(200);
+        if (!(await desktopPage.getByTestId("workbench-toast").isVisible().catch(() => false))) {
+          await applyRenamedBtn.click();
+        }
+        const darkToastCheck = await assertToastSafeArea(desktopPage, "15e-env-presets-dark");
         const darkTelemetry = await collectDomTelemetry(desktopPage);
         if (!darkTelemetry.darkTheme || darkTelemetry.horizontalOverflowPx > 0 || darkTelemetry.unlabeledVisibleButtonsCount > 0) {
           throw new Error(`深色 Environment Presets 遥测异常: ${JSON.stringify(darkTelemetry)}`);
@@ -6689,7 +6884,7 @@ async function main() {
           throw new Error("删除预设并刷新后 presets 列表仍存在残留条目");
         }
 
-        return { screenshot, darkScreenshot, telemetry: lightTelemetry, darkTelemetry };
+        return { screenshot, darkScreenshot, telemetry: lightTelemetry, darkTelemetry, lightToastCheck, darkToastCheck };
       } finally {
         const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
@@ -7652,6 +7847,103 @@ async function main() {
         for (const sid of createdSessions) {
           await rpcCall("session.delete", { sessionId: sid }).catch(() => {});
         }
+      }
+    });
+
+    // 15j. Desktop 端 Toast 顶栏安全区回归校验（深色 1440px 与 1024px 紧凑无边框窗口控件/侧栏抽屉/终端共存 #115）
+    await runScenario(scenarios, "15j-desktop-toast-safe-area", async () => {
+      try {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await desktopPage.waitForTimeout(200);
+        if (!(await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
+          const expandRight = desktopPage.getByRole("button", { name: "Expand right inspector", exact: true });
+          if (await expandRight.isVisible().catch(() => false)) {
+            await expandRight.click();
+            await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+          }
+        }
+        const darkBtn = desktopPage.locator('button[title="Switch to dark theme"]');
+        if (await darkBtn.isVisible().catch(() => false)) {
+          await darkBtn.click();
+          await desktopPage.waitForTimeout(150);
+        }
+        if (!(await desktopPage.locator('section[aria-label="Terminal"]').isVisible().catch(() => false))) {
+          await desktopPage.keyboard.press("Control+`");
+          await desktopPage.locator('section[aria-label="Terminal"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+
+        // 1) Desktop 1440px 深色 + 终端开启：通过右键刷新文件树触发 Toast 并截图
+        await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"] h3:has-text("Environment")').click({ button: "right" });
+        const menu15j = desktopPage.locator('div[role="menu"][aria-label="上下文菜单"]');
+        await menu15j.waitFor({ state: "visible", timeout: 5_000 });
+        await menu15j.locator('button[role="menuitem"]', { hasText: "刷新工作区文件树" }).first().click();
+
+        const desktopDark1440Check = await assertToastSafeArea(desktopPage, "15j-desktop-toast-dark-1440");
+        const darkTelemetry = await collectDomTelemetry(desktopPage);
+        const screenshot = await snap(desktopPage, "15j-desktop-toast-safe-area-dark.png");
+
+        // 2) 切回浅色并进入 1024x768 紧凑桌面端（窗口控制按钮位于 main > header），触发右键复制 Toast 校验零碰撞
+        const lightBtn = desktopPage.locator('button[title="Switch to light theme"]');
+        if (await lightBtn.isVisible().catch(() => false)) {
+          await lightBtn.click();
+          await desktopPage.waitForTimeout(150);
+        }
+        await desktopPage.setViewportSize({ width: 1024, height: 768 });
+        await desktopPage.waitForTimeout(300);
+
+        const triggerDesktopCopyToast = async () => {
+          const input = desktopPage.getByTestId("composer-input");
+          await input.click();
+          await input.fill("Desktop 1024 toast safe area check");
+          await input.press("Control+a");
+          await input.click({ button: "right" });
+          const menu = desktopPage.locator('div[role="menu"][aria-label="上下文菜单"]');
+          await menu.waitFor({ state: "visible", timeout: 5_000 });
+          await menu.locator('button[role="menuitem"]', { hasText: "复制" }).first().click();
+        };
+
+        await triggerDesktopCopyToast();
+        const desktopCompact1024Check = await assertToastSafeArea(desktopPage, "15k-desktop-toast-compact-1024");
+        const compactTelemetry = await collectDomTelemetry(desktopPage);
+        const compactShot = await snap(desktopPage, "15k-desktop-toast-safe-area-compact-1024.png");
+
+        // 3) 在 1024px 紧凑屏下打开左侧栏抽屉时重新校验，确保 Toast 也不与 LeftSidebar 抽屉碰撞
+        await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+        if (!(await desktopPage.getByTestId("workbench-toast").isVisible().catch(() => false))) {
+          await desktopPage.locator('button[aria-label="Close compact navigation"]').click();
+          await triggerDesktopCopyToast();
+          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+          await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+        const desktopCompactDrawerCheck = await assertToastSafeArea(desktopPage, "15k-desktop-toast-compact-1024-left-drawer");
+
+        return {
+          screenshot,
+          compactShot,
+          telemetry: darkTelemetry,
+          compactTelemetry,
+          desktopDark1440Check,
+          desktopCompact1024Check,
+          desktopCompactDrawerCheck
+        };
+      } finally {
+        const closeNav = desktopPage.locator('button[aria-label="Close compact navigation"]');
+        if (await closeNav.isVisible().catch(() => false)) {
+          await closeNav.click().catch(() => {});
+        }
+        await desktopPage.getByTestId("composer-input").fill("").catch(() => {});
+        const closeTermBtn = desktopPage.locator('section[aria-label="Terminal"] button[title="Close terminal"], section[aria-label="Terminal"] button[aria-label="Close terminal"]');
+        if (await closeTermBtn.first().isVisible().catch(() => false)) {
+          await closeTermBtn.first().click().catch(() => {});
+        } else if (await desktopPage.locator('section[aria-label="Terminal"]').isVisible().catch(() => false)) {
+          await desktopPage.keyboard.press("Control+`").catch(() => {});
+        }
+        const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
       }
     });
 

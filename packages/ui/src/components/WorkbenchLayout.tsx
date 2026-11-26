@@ -401,7 +401,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-5 left-1/2 z-[100] -translate-x-1/2 rounded-full px-4 py-1.5 text-xs font-medium"
+          data-testid="workbench-toast"
+          className="pointer-events-none fixed top-14 left-1/2 z-[100] max-w-[min(25rem,calc(100vw-2rem))] -translate-x-1/2 truncate rounded-full px-4 py-1.5 text-center text-xs font-medium xl:max-w-[min(32rem,calc(100vw-2rem))]"
           style={{
             backgroundColor: "var(--bg-elevated)",
             border: "1px solid var(--border-strong)",
