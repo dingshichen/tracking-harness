@@ -7983,20 +7983,85 @@ async function main() {
           return t;
         };
 
+        const assertInlineConfirmFlow = async (label, triggerLocator, confirmContainerSelector, confirmBtnName) => {
+          await triggerLocator.first().waitFor({ state: "visible", timeout: 10_000 });
+          await triggerLocator.first().click();
+          const confirmBox = adminPage.locator(confirmContainerSelector).first();
+          await confirmBox.waitFor({ state: "visible", timeout: 5_000 });
+          const confirmBtn = confirmBox.getByRole("button", { name: confirmBtnName });
+          const cancelBtn = confirmBox.getByRole("button", { name: "取消" });
+          if (!(await confirmBtn.isVisible()) || !(await cancelBtn.isVisible())) {
+            throw new Error(`${label} 二次确认控件未同时展示确认与取消按钮`);
+          }
+          await assertAdminViewTelemetry(`${label} Confirm`);
+          return {
+            confirmBox,
+            cancel: async () => {
+              await cancelBtn.click();
+              await confirmBox.waitFor({ state: "hidden", timeout: 5_000 });
+            }
+          };
+        };
+
         await nav.getByText("用户与角色").click();
         await adminPage.locator('[data-testid="admin-users-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid^="admin-user-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
         await assertAdminViewTelemetry("Users");
+        const usersDisableConfirm = await assertInlineConfirmFlow(
+          "Users Disable",
+          adminPage.locator('button[aria-label^="禁用成员 "]'),
+          '[data-testid^="user-disable-confirm-"]',
+          /确认禁用/
+        );
+        await usersDisableConfirm.cancel();
+        await adminPage.locator('[data-testid^="admin-user-row-"] button:has-text("在线会话")').first().click();
+        await adminPage.locator('[data-testid^="admin-user-session-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
+        if ((await adminPage.locator('button[aria-label^="强踢吊销会话 "]').count()) > 0) {
+          const sessionConfirm = await assertInlineConfirmFlow(
+            "Users Session Revoke",
+            adminPage.locator('button[aria-label^="强踢吊销会话 "]'),
+            '[data-testid^="session-revoke-confirm-"]',
+            /确认吊销/
+          );
+          await sessionConfirm.cancel();
+        }
 
         await nav.getByText("工作区与沙箱").click();
         await adminPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid^="admin-workspace-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
         await assertAdminViewTelemetry("Workspaces");
+        const wsDeleteConfirm = await assertInlineConfirmFlow(
+          "Workspaces Delete",
+          adminPage.locator('button[aria-label^="删除工作区 "]'),
+          '[data-testid^="workspace-delete-confirm-"]',
+          /确认删除/
+        );
+        await wsDeleteConfirm.cancel();
 
         await nav.getByText("供应商与模型").click();
         await adminPage.locator('[data-testid="admin-providers-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid^="admin-provider-card-"]').first().waitFor({ state: "visible", timeout: 10_000 });
         await assertAdminViewTelemetry("Providers");
+        const provDeleteConfirm = await assertInlineConfirmFlow(
+          "Providers Delete",
+          adminPage.locator('button[aria-label^="删除供应商 "]'),
+          '[data-testid^="provider-delete-confirm-"]',
+          /确认删除/
+        );
+        await provDeleteConfirm.cancel();
+        if ((await adminPage.locator('button[aria-label^="移除模型 "]').count()) > 0) {
+          const modelDeleteConfirm = await assertInlineConfirmFlow(
+            "Models Delete",
+            adminPage.locator('button[aria-label^="移除模型 "]'),
+            '[data-testid^="model-delete-confirm-"]',
+            /确认删除/
+          );
+          await modelDeleteConfirm.cancel();
+        }
 
         await nav.getByText("配额与用量").click();
         await adminPage.locator('[data-testid="admin-quotas-usage-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('button[aria-label="刷新配额与用量"] svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
         const quotaFormCheck = await adminPage.evaluate(() => {
           const form = document.querySelector('[data-testid="quota-create-form"]');
           if (!form) return { found: false };
@@ -8025,6 +8090,34 @@ async function main() {
         }
         await assertAdminViewTelemetry("Quotas");
         const providersQuotasShot = await snap(adminPage, "16c-admin-providers-quotas.png");
+        let destructiveConfirmShot = null;
+        if ((await adminPage.locator('button[aria-label^="删除配额规则 "]').count()) > 0) {
+          const quotaConfirm = await assertInlineConfirmFlow(
+            "Quotas Delete",
+            adminPage.locator('button[aria-label^="删除配额规则 "]'),
+            '[data-testid^="quota-delete-confirm-"]',
+            /确认删除/
+          );
+          destructiveConfirmShot = await snap(adminPage, "16i-admin-destructive-confirm.png");
+          await quotaConfirm.cancel();
+        } else {
+          await adminPage.locator("#quota-max-cost-usd").fill("500");
+          await adminPage.locator('[data-testid="quota-create-form"] button[type="submit"]').click();
+          const createdQuotaDelBtn = adminPage.locator('button[aria-label^="删除配额规则 "]').first();
+          await createdQuotaDelBtn.waitFor({ state: "visible", timeout: 8_000 });
+          const quotaConfirm = await assertInlineConfirmFlow(
+            "Quotas Delete",
+            adminPage.locator('button[aria-label^="删除配额规则 "]'),
+            '[data-testid^="quota-delete-confirm-"]',
+            /确认删除/
+          );
+          destructiveConfirmShot = await snap(adminPage, "16i-admin-destructive-confirm.png");
+          await quotaConfirm.cancel();
+          await createdQuotaDelBtn.click();
+          const confirmQuotaDel = adminPage.locator('[data-testid^="quota-delete-confirm-"]').first();
+          await confirmQuotaDel.getByRole("button", { name: /确认删除/ }).click();
+          await confirmQuotaDel.waitFor({ state: "detached", timeout: 5_000 });
+        }
 
         await nav.getByText("安全策略").click();
         await adminPage.locator('[data-testid="admin-policy-view"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -8307,6 +8400,7 @@ async function main() {
           loginShot,
           screenshot: overviewShot,
           providersQuotasShot,
+          destructiveConfirmShot,
           mcpCatalogShot,
           policyMcpShot,
           runtimeShot,
@@ -8447,13 +8541,48 @@ async function main() {
       }
       await nav.getByText("用户与角色").click();
       await rbacPage.locator('[data-testid="admin-users-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await rbacPage.locator('[data-testid^="admin-user-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
       if ((await rbacPage.locator('button:has-text("新建用户")').count()) !== 0) {
         throw new Error("auditor 角色在用户管理页不应看到“新建用户”写按钮");
       }
+      if (
+        (await rbacPage.locator('button[aria-label^="禁用成员 "], [data-testid^="user-disable-confirm-"]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在用户管理页不应看到成员禁用或二次确认控件 (#123)");
+      }
+      await rbacPage.locator('[data-testid^="admin-user-row-"] button:has-text("在线会话")').first().click();
+      await rbacPage.locator('[data-testid^="admin-user-session-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
+      if (
+        (await rbacPage.locator('button[aria-label^="强踢吊销会话 "], [data-testid^="session-revoke-confirm-"]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在用户会话面板不应看到强踢吊销或确认控件 (#123)");
+      }
+      await nav.getByText("工作区与沙箱").click();
+      await rbacPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await rbacPage.locator('[data-testid^="admin-workspace-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
+      if (
+        (await rbacPage.locator('button[aria-label^="删除工作区 "], [data-testid^="workspace-delete-confirm-"]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在工作区页不应看到删除或二次确认控件 (#123)");
+      }
       await nav.getByText("供应商与模型").click();
       await rbacPage.locator('[data-testid="admin-providers-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await rbacPage.locator('[data-testid^="admin-provider-card-"]').first().waitFor({ state: "visible", timeout: 10_000 });
       if ((await rbacPage.locator('button:has-text("新增组织供应商")').count()) !== 0) {
         throw new Error("auditor 角色在供应商管理页不应看到“新增组织供应商”写按钮");
+      }
+      if (
+        (await rbacPage.locator('button[aria-label^="删除供应商 "], button[aria-label^="移除模型 "]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在供应商与模型页不应看到删除/移除写按钮 (#123)");
+      }
+      await nav.getByText("配额与用量").click();
+      await rbacPage.locator('[data-testid="admin-quotas-usage-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await rbacPage.locator('button[aria-label="刷新配额与用量"] svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
+      if (
+        (await rbacPage.locator('button[aria-label^="删除配额规则 "], [data-testid^="quota-delete-confirm-"]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在配额页不应看到删除配额或确认控件 (#123)");
       }
       await nav.getByText("MCP 目录").click();
       await rbacPage.locator('[data-testid="admin-mcp-catalog-view"]').waitFor({ state: "visible", timeout: 10_000 });
