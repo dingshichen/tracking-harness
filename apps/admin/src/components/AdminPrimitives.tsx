@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 /**
  * 中控管理后台通用展示原语与格式化工具函数。
@@ -193,6 +193,21 @@ export const InlineConfirmAction: React.FC<{
   onConfirm,
   onCancel
 }) => {
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+
+  useEffect(() => {
+    if (!confirming || busy) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCancelRef.current();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [confirming, busy]);
+
   if (confirming) {
     return (
       <div className="flex items-center gap-1 whitespace-nowrap" data-testid={testId}>

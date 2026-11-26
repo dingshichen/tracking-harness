@@ -8246,10 +8246,44 @@ async function main() {
         await nav.getByText("安全策略").click();
         await adminPage.locator('[data-testid="admin-policy-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="admin-mcp-policy-card"]').waitFor({ state: "visible", timeout: 5_000 });
+        await adminPage.locator('[data-testid="policy-save-bar"]').waitFor({ state: "visible", timeout: 5_000 });
+        const savePolicyBtn = adminPage.getByRole("button", { name: "保存组织策略" });
+        const savePolicyBox = await savePolicyBtn.boundingBox();
+        if (!savePolicyBox || savePolicyBox.y < 0 || savePolicyBox.y + savePolicyBox.height > 900) {
+          throw new Error(`安全策略页「保存组织策略」按钮未在 1440x900 首屏可见 (#135): ${JSON.stringify(savePolicyBox)}`);
+        }
         await assertAdminViewTelemetry("Policy");
         const policyMcpShot = await snap(adminPage, "16e2-admin-policy-mcp-light.png");
 
-        // #102 验证组织 MCP 目录创建、模板预填与密钥掩码回显
+        // #135 验证页面滚动到底部时保存栏保持粘性可达、默认权限模式联动与放弃修改回滚
+        await adminPage.locator("main").evaluate((el) => {
+          el.scrollTop = el.scrollHeight;
+        });
+        const stickySaveBox = await savePolicyBtn.boundingBox();
+        if (!stickySaveBox || stickySaveBox.y < 0 || stickySaveBox.y + stickySaveBox.height > 900) {
+          throw new Error(`安全策略页滚动后粘性保存栏未保持在视口内 (#135): ${JSON.stringify(stickySaveBox)}`);
+        }
+        const defaultModeSelect = adminPage.locator('select[aria-label="默认权限模式"]');
+        const initialDefaultMode = await defaultModeSelect.inputValue();
+        const activeModeBtn = adminPage
+          .locator('[data-testid="admin-policy-view"]')
+          .getByRole("button", { name: `✓ ${initialDefaultMode}`, exact: true });
+        await activeModeBtn.click();
+        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
+        const linkedOptions = await defaultModeSelect.locator("option").allTextContents();
+        if (linkedOptions.includes(initialDefaultMode) || (await defaultModeSelect.inputValue()) === initialDefaultMode) {
+          throw new Error(`取消允许当前默认模式后下拉框未联动切换 (#135): options=${JSON.stringify(linkedOptions)}`);
+        }
+        await adminPage.locator('[data-testid="policy-discard-btn"]').click();
+        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
+        if ((await defaultModeSelect.inputValue()) !== initialDefaultMode) {
+          throw new Error("点击「放弃修改」后未恢复默认权限模式 (#135)");
+        }
+        await adminPage.locator("main").evaluate((el) => {
+          el.scrollTop = 0;
+        });
+
+        // #102 验证组织 MCP 目录创建、模板预填、密钥掩码回显与两步确认删除 (#135)
         await nav.getByText("MCP 目录").click();
         await adminPage.locator('[data-testid="admin-mcp-catalog-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.getByRole("button", { name: "发布推荐 MCP" }).click();
@@ -8265,21 +8299,37 @@ async function main() {
         }
         await assertAdminViewTelemetry("McpCatalog");
         const mcpCatalogShot = await snap(adminPage, "16e1-admin-mcp-catalog-light.png");
+        const mcpDeleteConfirm = await assertInlineConfirmFlow(
+          "McpCatalog Delete",
+          adminPage.locator('button[aria-label="删除 MCP E2E Org GitHub"]'),
+          '[data-testid^="mcp-delete-confirm-"]',
+          /确认删除/
+        );
+        await adminPage.keyboard.press("Escape");
+        await mcpDeleteConfirm.confirmBox.waitFor({ state: "hidden", timeout: 5_000 });
         await adminPage.locator('button[aria-label="删除 MCP E2E Org GitHub"]').click();
+        const confirmMcpDel = adminPage.locator('[data-testid^="mcp-delete-confirm-"]').first();
+        await confirmMcpDel.getByRole("button", { name: /确认删除/ }).click();
         await orgMcpCard.waitFor({ state: "detached", timeout: 5_000 });
 
-        // #103 验证组织禁用工具黑名单保存、截图与 /api/me/catalog 同步
+        // #103 & #135 验证组织禁用工具黑名单保存、二次编辑清除成功提示与 /api/me/catalog 同步
         await nav.getByText("安全策略").click();
         await adminPage.locator('[data-testid="admin-policy-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="policy-denied-tools-input"]').fill("execute, mcp__danger_*");
         await adminPage.locator('[data-testid="policy-denied-tools-add-btn"]').click();
+        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
         const policyList = adminPage.locator('[data-testid="policy-denied-tools-list"]');
         await policyList.getByText("execute", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await policyList.getByText("mcp__danger_*", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await adminPage.getByRole("button", { name: "保存组织策略" }).click();
-        await adminPage.getByText("已保存策略并同步生效").waitFor({ state: "visible", timeout: 8_000 });
+        await adminPage.locator('[data-testid="policy-saved-notice"]').waitFor({ state: "visible", timeout: 8_000 });
         await assertAdminViewTelemetry("Policy");
         await snap(adminPage, "16h-admin-policy-denied-tools.png");
+        await adminPage.getByRole("button", { name: "+ browser_*" }).click();
+        await adminPage.locator('[data-testid="policy-saved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
+        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
+        await adminPage.locator('[data-testid="policy-discard-btn"]').click();
+        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
 
         // 校验 /api/me/catalog 与 我的工作区与模型 视图实时同步展示组织禁用工具 (#103)
         const meCatalogRes = await fetch(`${controlPlaneUrl}/api/me/catalog`, {
@@ -8712,6 +8762,11 @@ async function main() {
       await rbacPage.locator('[data-testid="admin-mcp-catalog-view"]').waitFor({ state: "visible", timeout: 10_000 });
       if ((await rbacPage.locator('button:has-text("发布推荐 MCP")').count()) !== 0) {
         throw new Error("auditor 角色在 MCP 目录页不应看到“发布推荐 MCP”写按钮");
+      }
+      if (
+        (await rbacPage.locator('button[aria-label^="删除 MCP "], [data-testid^="mcp-delete-confirm-"]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在 MCP 目录页不应看到删除或确认控件 (#135)");
       }
       const auditorTelemetry = await collectDomTelemetry(rbacPage);
       if (auditorTelemetry.horizontalOverflowPx > 0 || auditorTelemetry.unlabeledVisibleButtonsCount > 0) {
