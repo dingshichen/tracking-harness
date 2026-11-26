@@ -341,6 +341,15 @@ export const RpcMethodSchemas = {
       content: z.string()
     })
   },
+  "workspace.writeFile": {
+    params: z.object({
+      path: z.string().trim().min(1),
+      content: z.string()
+    }),
+    result: z.object({
+      path: z.string()
+    })
+  },
   "workspace.env": {
     params: z.object({
       sessionId: z.string().optional()

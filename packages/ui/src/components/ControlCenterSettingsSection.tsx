@@ -3,8 +3,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Eye,
-  EyeOff,
   Laptop,
   Loader2,
   Pencil,
@@ -24,6 +22,11 @@ import {
   ModelCapabilityBadges,
   ModelCatalogSyncBar
 } from "./ModelMetadataPanel.js";
+import {
+  ProviderKeySourceField,
+  resolveProviderCredentialsPayload,
+  type ProviderKeySource
+} from "./ProviderKeySourceField.js";
 
 const PROVIDER_TYPE_META: Record<
   LlmProviderId,
@@ -99,7 +102,9 @@ export const ControlCenterProvidersSection: React.FC = () => {
   const [providerType, setProviderType] = useState<LlmProviderId>("openai");
   const [providerName, setProviderName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
+  const [keySource, setKeySource] = useState<ProviderKeySource>("direct");
   const [apiKey, setApiKey] = useState("");
+  const [apiKeyEnv, setApiKeyEnv] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
   const [formBusy, setFormBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -123,7 +128,9 @@ export const ControlCenterProvidersSection: React.FC = () => {
     setProviderType("openai");
     setProviderName("");
     setBaseUrl("");
+    setKeySource("direct");
     setApiKey("");
+    setApiKeyEnv("");
     setShowApiKey(false);
     setFormError(null);
   };
@@ -133,7 +140,9 @@ export const ControlCenterProvidersSection: React.FC = () => {
     setProviderType("openai");
     setProviderName("");
     setBaseUrl("");
+    setKeySource("direct");
     setApiKey("");
+    setApiKeyEnv("");
     setShowApiKey(false);
     setFormError(null);
     setFormOpen(true);
@@ -144,7 +153,9 @@ export const ControlCenterProvidersSection: React.FC = () => {
     setProviderType(prov.type);
     setProviderName(prov.name);
     setBaseUrl(prov.baseUrl ?? "");
+    setKeySource(prov.apiKeyEnv ? "env" : "direct");
     setApiKey("");
+    setApiKeyEnv(prov.apiKeyEnv ?? "");
     setShowApiKey(false);
     setFormError(null);
     setFormOpen(true);
@@ -187,14 +198,21 @@ export const ControlCenterProvidersSection: React.FC = () => {
       const existing = editingProviderId
         ? localProviders.find((p) => p.id === editingProviderId)
         : undefined;
+      const credentials = resolveProviderCredentialsPayload({
+        providerType,
+        keySource,
+        apiKey,
+        apiKeyEnv,
+        existing
+      });
       const id = existing?.id ?? `local_prov_${providerType}_${Date.now()}`;
       const nextProvider: ProviderConfig = {
         id,
         name: providerName.trim() || PROVIDER_TYPE_META[providerType].defaultName,
         type: providerType,
         baseUrl: baseUrl.trim() || undefined,
-        apiKey: apiKey.trim() || existing?.apiKey || undefined,
-        apiKeyEnv: existing?.apiKeyEnv,
+        apiKey: credentials.apiKey,
+        apiKeyEnv: credentials.apiKeyEnv,
         enabled: existing?.enabled ?? true,
         scope: "local",
         managed: false
@@ -424,31 +442,31 @@ export const ControlCenterProvidersSection: React.FC = () => {
                       style={{ backgroundColor: "var(--bg-elevated)" }}
                     />
                   </div>
-                  <div>
-                    <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                      API Key {editingProviderId ? "(leave blank to keep current key)" : ""}
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type={showApiKey ? "text" : "password"}
-                        aria-label="Custom Provider API Key"
-                        placeholder="sk-..."
-                        value={apiKey}
-                        onChange={(e) => setApiKey(e.target.value)}
-                        className="font-code flex-1 rounded-lg px-2.5 py-1.5 outline-none"
-                        style={{ backgroundColor: "var(--bg-elevated)" }}
-                      />
-                      <button
-                        type="button"
-                        aria-label={showApiKey ? "Hide API key" : "Show API key"}
-                        onClick={() => setShowApiKey((v) => !v)}
-                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-                        style={{ backgroundColor: "var(--bg-elevated)" }}
-                      >
-                        {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                      </button>
-                    </div>
-                  </div>
+                  <ProviderKeySourceField
+                    providerType={providerType}
+                    keySource={keySource}
+                    onKeySourceChange={(next) => {
+                      setKeySource(next);
+                      setFormError(null);
+                    }}
+                    apiKey={apiKey}
+                    onApiKeyChange={setApiKey}
+                    showApiKey={showApiKey}
+                    onToggleShowApiKey={() => setShowApiKey((v) => !v)}
+                    apiKeyEnv={apiKeyEnv}
+                    onApiKeyEnvChange={setApiKeyEnv}
+                    isEditing={Boolean(editingProviderId)}
+                    hasExistingDirectKey={Boolean(
+                      editingProviderId &&
+                        (() => {
+                          const match = localProviders.find((p) => p.id === editingProviderId);
+                          return match && !match.apiKeyEnv && match.apiKey;
+                        })()
+                    )}
+                    apiKeyAriaLabel="Custom Provider API Key"
+                    apiKeyEnvAriaLabel="Custom Provider API Key Env"
+                    keySourceGroupAriaLabel="Custom Provider API Key Source"
+                  />
                 </>
               )}
 
@@ -530,6 +548,15 @@ export const ControlCenterProvidersSection: React.FC = () => {
                       >
                         {PROVIDER_TYPE_META[prov.type].label} · Direct
                       </span>
+                      {prov.apiKeyEnv && (
+                        <span
+                          className="font-code rounded px-1.5 py-0.5 text-[10px]"
+                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                          title={`API key resolved from process.env.${prov.apiKeyEnv}`}
+                        >
+                          env:{prov.apiKeyEnv}
+                        </span>
+                      )}
                       <span
                         className="font-code text-[11px]"
                         style={{ color: enabledCount > 0 ? "var(--accent)" : "var(--text-muted)" }}

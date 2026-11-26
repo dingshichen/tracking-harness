@@ -94,8 +94,22 @@ function resolveApiKey(
   input: { apiKey?: string; apiKeyEnv?: string },
   options: ModelFactoryOptions
 ): string | undefined {
+  const direct = input.apiKey?.trim();
+  if (direct) return direct;
+  const envName = input.apiKeyEnv?.trim();
+  if (!envName) return undefined;
   const resolveEnv = options.envLookup ?? (() => undefined);
-  return input.apiKey?.trim() || (input.apiKeyEnv ? resolveEnv(input.apiKeyEnv) : undefined);
+  return resolveEnv(envName)?.trim() || undefined;
+}
+
+function formatMissingApiKeyMessage(
+  target: string,
+  apiKeyEnv?: string
+): string {
+  const envName = apiKeyEnv?.trim();
+  return envName
+    ? `Missing API key for ${target}: environment variable "${envName}" is not set or empty`
+    : `Missing API key for ${target}`;
 }
 
 export function createChatModel(
@@ -103,6 +117,7 @@ export function createChatModel(
   options: ModelFactoryOptions = {}
 ): BaseChatModel {
   const apiKey = resolveApiKey(config, options);
+  const envName = !config.apiKey?.trim() ? config.apiKeyEnv?.trim() : undefined;
   const baseUrl = normalizeBaseUrl(config.baseUrl);
   const extraHeaders = options.extraHeaders;
   const effectiveEffort = resolveEffectiveReasoningEffort(config);
@@ -115,7 +130,7 @@ export function createChatModel(
 
     case "anthropic": {
       if (!apiKey) {
-        throw new Error(`Missing API key for Anthropic model ${config.model}`);
+        throw new Error(formatMissingApiKeyMessage(`Anthropic model ${config.model}`, envName));
       }
       const clientOptions =
         baseUrl || extraHeaders
@@ -147,8 +162,8 @@ export function createChatModel(
     }
 
     case "openai": {
-      if (!apiKey && !baseUrl) {
-        throw new Error(`Missing API key for OpenAI model ${config.model}`);
+      if (!apiKey && (!baseUrl || envName)) {
+        throw new Error(formatMissingApiKeyMessage(`OpenAI model ${config.model}`, envName));
       }
       const reasoningEnabled = effectiveEffort !== null;
       const configuration =
@@ -173,7 +188,7 @@ export function createChatModel(
 
     case "google-genai": {
       if (!apiKey) {
-        throw new Error(`Missing API key for Google Gemini model ${config.model}`);
+        throw new Error(formatMissingApiKeyMessage(`Google Gemini model ${config.model}`, envName));
       }
       return new ChatGoogleGenerativeAI({
         model: config.model,
@@ -194,7 +209,7 @@ export function createChatModel(
 
     case "deepseek": {
       if (!apiKey) {
-        throw new Error(`Missing API key for DeepSeek model ${config.model}`);
+        throw new Error(formatMissingApiKeyMessage(`DeepSeek model ${config.model}`, envName));
       }
       const configuration =
         baseUrl || extraHeaders
@@ -350,13 +365,14 @@ export async function fetchProviderModels(
   }
 
   const apiKey = resolveApiKey(input, options);
+  const envName = !input.apiKey?.trim() ? input.apiKeyEnv?.trim() : undefined;
   const customBase = normalizeBaseUrl(input.baseUrl);
 
   switch (input.type) {
     case "openai":
     case "deepseek": {
-      if (!apiKey && !customBase) {
-        throw new Error(`Missing API key for ${input.type} provider`);
+      if (!apiKey && (!customBase || envName)) {
+        throw new Error(formatMissingApiKeyMessage(`${input.type} provider`, envName));
       }
       const base =
         customBase ??
@@ -373,7 +389,7 @@ export async function fetchProviderModels(
 
     case "anthropic": {
       if (!apiKey) {
-        throw new Error("Missing API key for Anthropic provider");
+        throw new Error(formatMissingApiKeyMessage("Anthropic provider", envName));
       }
       const base = customBase ?? "https://api.anthropic.com";
       const urls = /\/v1$/i.test(base)
@@ -399,7 +415,7 @@ export async function fetchProviderModels(
 
     case "google-genai": {
       if (!apiKey) {
-        throw new Error("Missing API key for Google Gemini provider");
+        throw new Error(formatMissingApiKeyMessage("Google Gemini provider", envName));
       }
       const base = customBase ?? "https://generativelanguage.googleapis.com";
       const urls = /\/v1(?:beta)?$/i.test(base)
