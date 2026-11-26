@@ -2887,4 +2887,156 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       forcedSpy.mockRestore();
     }
   }, 20_000);
+
+  it("tracks turn/session/local token usage across message.completed, restarts, and local-direct vs org-gateway sources (#96)", async () => {
+    // 启动模拟 OpenAI 流式上游（返回 chunk.usage），验证 local_direct 与 mock / org_gateway 口径严格隔离
+    const upstream = http.createServer((req, res) => {
+      if (req.url?.includes("/chat/completions")) {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache"
+        });
+        res.write(
+          `data: ${JSON.stringify({
+            id: "cmpl_local_1",
+            model: "local-gpt",
+            choices: [{ index: 0, delta: { role: "assistant", content: "Direct local reply" } }]
+          })}\n\n`
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            id: "cmpl_local_1",
+            model: "local-gpt",
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: {
+              prompt_tokens: 120,
+              completion_tokens: 45,
+              total_tokens: 165,
+              prompt_tokens_details: { cached_tokens: 20 }
+            }
+          })}\n\n`
+        );
+        res.write("data: [DONE]\n\n");
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const addr = upstream.address();
+    if (!addr || typeof addr === "string") throw new Error("Failed to bind mock upstream");
+    const upstreamUrl = `http://127.0.0.1:${addr.port}/v1`;
+
+    try {
+      const driver = createInMemoryDriver();
+      const engine = new HarnessEngine({ driver });
+      await engine.updateSettings({
+        activeModelId: "prov-mock::mock-echo-agent",
+        providers: [
+          { id: "prov-mock", name: "Mock", type: "mock", enabled: true },
+          {
+            id: "prov-local",
+            name: "Local OpenAI Direct",
+            type: "openai",
+            baseUrl: upstreamUrl,
+            apiKey: "sk-local-secret-do-not-expose",
+            enabled: true
+          }
+        ],
+        models: [
+          {
+            id: "prov-mock::mock-echo-agent",
+            providerId: "prov-mock",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock Agent",
+            enabled: true,
+            supportsVision: false,
+            supportsReasoning: false,
+            supportedReasoningEfforts: [],
+            reasoningEffort: "low",
+            contextWindowTokens: 64_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          },
+          {
+            id: "prov-local::local-gpt",
+            providerId: "prov-local",
+            provider: "openai",
+            model: "local-gpt",
+            label: "Local Direct Model",
+            enabled: true,
+            supportsVision: false,
+            supportsReasoning: false,
+            supportedReasoningEfforts: [],
+            reasoningEffort: "low",
+            contextWindowTokens: 64_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ]
+      });
+
+      const sess = await engine.createSession({ title: "Token Accounting Probe" });
+
+      // Turn 1: Mock provider
+      await engine.sendMessage({
+        sessionId: sess.id,
+        modelId: "prov-mock::mock-echo-agent",
+        content: "Say hello from mock"
+      });
+      await waitForStatus(engine, sess.id, "idle");
+
+      // Turn 2: Local OpenAI direct provider (no gateway involved)
+      await engine.sendMessage({
+        sessionId: sess.id,
+        modelId: "prov-local::local-gpt",
+        content: "Say hello from local direct"
+      });
+      await waitForStatus(engine, sess.id, "idle");
+
+      const detail = await engine.getSessionDetail(sess.id);
+      const completedEvents = detail.events.filter((e) => e.event.type === "message.completed");
+      expect(completedEvents).toHaveLength(2);
+      const mockUsage =
+        completedEvents[0]?.event.type === "message.completed" ? completedEvents[0].event.usage : undefined;
+      const localUsage =
+        completedEvents[1]?.event.type === "message.completed" ? completedEvents[1].event.usage : undefined;
+      expect(mockUsage?.source).toBe("mock");
+      expect(mockUsage?.totalTokens).toBeGreaterThan(0);
+      expect(localUsage).toMatchObject({
+        source: "local_direct",
+        inputTokens: 120,
+        outputTokens: 45,
+        totalTokens: 165
+      });
+
+      expect(detail.usage?.turns).toBe(2);
+      expect(detail.usage?.bySource.mock.turns).toBe(1);
+      expect(detail.usage?.bySource.local_direct.turns).toBe(1);
+      expect(detail.usage?.bySource.local_direct.totalTokens).toBe(165);
+      expect(detail.usage?.bySource.org_gateway.totalTokens).toBe(0);
+      // 严禁把供应商私钥串写入 usage 事件或持久化记录
+      expect(JSON.stringify(detail)).not.toContain("sk-local-secret-do-not-expose");
+
+      // 验证重启引擎后仍可通过事件日志还原会话级用量，且 kvStore 按日持久化本地汇总
+      const restarted = new HarnessEngine({ driver });
+      const replayedDetail = await restarted.getSessionDetail(sess.id);
+      expect(replayedDetail.usage).toEqual(detail.usage);
+
+      const summaryToday = await restarted.getLocalUsageSummary("today");
+      expect(summaryToday.range).toBe("today");
+      expect(summaryToday.totals.turns).toBe(2);
+      expect(summaryToday.bySource.local_direct.totalTokens).toBe(165);
+      expect(summaryToday.bySource.mock.turns).toBe(1);
+      expect(summaryToday.byModel.some((m) => m.modelKey === "local-gpt" && m.source === "local_direct")).toBe(
+        true
+      );
+    } finally {
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
 });

@@ -51,6 +51,7 @@ import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
 import { formatCompactTokens } from "../utils/context-metrics.js";
+import { formatTokenCount, formatUsageSourceLabel } from "../utils/token-usage.js";
 
 const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
   if (!text.trim()) return null;
@@ -967,6 +968,9 @@ const AssistantMessageRow: React.FC = () => {
   const diffs = storeMsg?.diffs ?? [];
   const artifacts = storeMsg?.artifacts ?? [];
   const highlighted = useHarnessStore((s) => s.highlightedMessageId === message.id);
+  const usage = useHarnessStore(
+    useShallow((s) => s.messages.find((m) => m.id === message.id)?.usage)
+  );
   const openDiff = useHarnessStore((s) => s.openDiff);
   const openArtifact = useHarnessStore((s) => s.openArtifact);
   const viewDensity = useHarnessStore((s) => s.viewDensity);
@@ -1298,6 +1302,23 @@ const AssistantMessageRow: React.FC = () => {
               cp:{resolvedCheckpointId.slice(-6)}
             </span>
           )}
+        </div>
+      )}
+
+      {usage && (usage.totalTokens > 0 || usage.inputTokens > 0 || usage.outputTokens > 0) && (
+        <div
+          data-testid="message-token-usage"
+          className="font-code mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px]"
+          style={{ color: "var(--text-muted)" }}
+        >
+          <span>{formatUsageSourceLabel(usage.source)}</span>
+          {usage.modelLabel && <span>· {usage.modelLabel}</span>}
+          <span>
+            · {formatTokenCount(usage.totalTokens)} tok (in {formatTokenCount(usage.inputTokens)} / out{" "}
+            {formatTokenCount(usage.outputTokens)}
+            {usage.cachedInputTokens > 0 ? ` / cached ${formatTokenCount(usage.cachedInputTokens)}` : ""}
+            )
+          </span>
         </div>
       )}
     </div>

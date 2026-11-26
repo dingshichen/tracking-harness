@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AttachmentRefSchema } from "./models.js";
+import { AttachmentRefSchema, LlmProviderIdSchema } from "./models.js";
 import { SessionStatusSchema } from "./state-machine.js";
 
 /**
@@ -201,6 +201,127 @@ export const ToolCategorySchema = z.enum([
 export type ToolCategory = z.infer<typeof ToolCategorySchema>;
 
 /**
+ * 会话或消息 Token 统计来源口径枚举 Schema（组织中控网关 / Desktop 本地直连 / 离线 Mock / 未知）。
+ * @author ding.shichen
+ */
+export const TokenUsageSourceSchema = z.enum(["org_gateway", "local_direct", "mock", "unknown"]);
+/**
+ * 会话或消息 Token 统计来源口径类型。
+ * @author ding.shichen
+ */
+export type TokenUsageSource = z.infer<typeof TokenUsageSourceSchema>;
+
+/**
+ * 单次助手消息或单轮调用的 Token 消耗摘要数据结构 Schema（不含商业定价，仅记录响应 metadata token）。
+ * @author ding.shichen
+ */
+export const TokenUsageSummarySchema = z.object({
+  inputTokens: z.number().int().nonnegative().default(0),
+  outputTokens: z.number().int().nonnegative().default(0),
+  cachedInputTokens: z.number().int().nonnegative().default(0),
+  reasoningTokens: z.number().int().nonnegative().default(0),
+  totalTokens: z.number().int().nonnegative().default(0),
+  source: TokenUsageSourceSchema.default("unknown"),
+  providerType: LlmProviderIdSchema.optional(),
+  modelId: z.string().optional(),
+  modelKey: z.string().optional(),
+  modelLabel: z.string().optional()
+});
+/**
+ * 单次助手消息或单轮调用的 Token 消耗摘要类型。
+ * @author ding.shichen
+ */
+export type TokenUsageSummary = z.infer<typeof TokenUsageSummarySchema>;
+
+/**
+ * 按来源口径聚合的 Token 用量小计数据结构 Schema。
+ * @author ding.shichen
+ */
+export const SessionUsageSourceTotalsSchema = z.object({
+  inputTokens: z.number().int().nonnegative().default(0),
+  outputTokens: z.number().int().nonnegative().default(0),
+  cachedInputTokens: z.number().int().nonnegative().default(0),
+  reasoningTokens: z.number().int().nonnegative().default(0),
+  totalTokens: z.number().int().nonnegative().default(0),
+  turns: z.number().int().nonnegative().default(0)
+});
+/**
+ * 按来源口径聚合的 Token 用量小计类型。
+ * @author ding.shichen
+ */
+export type SessionUsageSourceTotals = z.infer<typeof SessionUsageSourceTotalsSchema>;
+
+/**
+ * 按模型维度聚合的会话/本机 Token 消耗条目数据结构 Schema。
+ * @author ding.shichen
+ */
+export const SessionUsageModelItemSchema = z.object({
+  modelKey: z.string(),
+  modelLabel: z.string(),
+  source: TokenUsageSourceSchema,
+  providerType: LlmProviderIdSchema.optional(),
+  inputTokens: z.number().int().nonnegative().default(0),
+  outputTokens: z.number().int().nonnegative().default(0),
+  cachedInputTokens: z.number().int().nonnegative().default(0),
+  reasoningTokens: z.number().int().nonnegative().default(0),
+  totalTokens: z.number().int().nonnegative().default(0),
+  turns: z.number().int().nonnegative().default(0)
+});
+/**
+ * 按模型维度聚合的会话/本机 Token 消耗条目类型。
+ * @author ding.shichen
+ */
+export type SessionUsageModelItem = z.infer<typeof SessionUsageModelItemSchema>;
+
+/**
+ * 会话级 Token 累计消耗与分来源/分模型汇总数据结构 Schema。
+ * @author ding.shichen
+ */
+export const SessionUsageSummarySchema = z.object({
+  inputTokens: z.number().int().nonnegative().default(0),
+  outputTokens: z.number().int().nonnegative().default(0),
+  cachedInputTokens: z.number().int().nonnegative().default(0),
+  reasoningTokens: z.number().int().nonnegative().default(0),
+  totalTokens: z.number().int().nonnegative().default(0),
+  turns: z.number().int().nonnegative().default(0),
+  bySource: z.object({
+    org_gateway: SessionUsageSourceTotalsSchema,
+    local_direct: SessionUsageSourceTotalsSchema,
+    mock: SessionUsageSourceTotalsSchema,
+    unknown: SessionUsageSourceTotalsSchema
+  }),
+  byModel: z.array(SessionUsageModelItemSchema).default([])
+});
+/**
+ * 会话级 Token 累计消耗汇总类型。
+ * @author ding.shichen
+ */
+export type SessionUsageSummary = z.infer<typeof SessionUsageSummarySchema>;
+
+/**
+ * 本机守护进程跨会话本地直连/网关/Mock 用量汇总数据结构 Schema。
+ * @author ding.shichen
+ */
+export const LocalUsageSummarySchema = z.object({
+  range: z.enum(["today", "7d", "30d"]),
+  from: z.string(),
+  to: z.string(),
+  totals: SessionUsageSourceTotalsSchema,
+  bySource: z.object({
+    org_gateway: SessionUsageSourceTotalsSchema,
+    local_direct: SessionUsageSourceTotalsSchema,
+    mock: SessionUsageSourceTotalsSchema,
+    unknown: SessionUsageSourceTotalsSchema
+  }),
+  byModel: z.array(SessionUsageModelItemSchema).default([])
+});
+/**
+ * 本机守护进程跨会话用量汇总类型。
+ * @author ding.shichen
+ */
+export type LocalUsageSummary = z.infer<typeof LocalUsageSummarySchema>;
+
+/**
  * Harness 运行时可产生的各类事件联合 Schema（按 `type` 判别）。
  * @author ding.shichen
  */
@@ -231,7 +352,13 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     type: z.literal("message.completed"),
     messageId: z.string(),
     content: z.string(),
-    reasoning: z.string().optional()
+    reasoning: z.string().optional(),
+    usage: TokenUsageSummarySchema.optional()
+  }),
+  z.object({
+    type: z.literal("usage.recorded"),
+    messageId: z.string().optional(),
+    usage: TokenUsageSummarySchema
   }),
   z.object({
     type: z.literal("tool.started"),

@@ -13604,3 +13604,483 @@ describe("Issue #115: 全局 Toast 安全区定位与非遮挡回归", () => {
     }
   });
 });
+
+describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96)", () => {
+  const REAL_CLIENT = useHarnessStore.getState().client;
+  const REAL_SYNC_LOCAL = useHarnessStore.getState().syncLocalDaemonRuntimeContext;
+
+  afterEach(async () => {
+    cleanup();
+    vi.restoreAllMocks();
+    useHarnessStore.setState({
+      client: REAL_CLIENT,
+      syncLocalDaemonRuntimeContext: REAL_SYNC_LOCAL,
+      platformBridge: null,
+      authStatus: "checking",
+      authError: null,
+      connected: false,
+      currentUser: null,
+      activeOrg: null,
+      orgRole: null,
+      organizations: [],
+      currentSessionId: null,
+      workspaces: [],
+      activeWorkspaceId: null,
+      executionMode: "cloud",
+      effectiveCatalog: null,
+      myUsageRange: "30d",
+      myUsageDashboard: null,
+      myUsageLogs: [],
+      myQuotas: [],
+      myAuthSessions: [],
+      localUsageSummary: null,
+      accountUsageLoading: false,
+      accountUsageError: null,
+      settingsModalOpen: false,
+      settingsFocusSection: null,
+      sessions: [],
+      sessionGroups: [],
+      activeSessionId: null,
+      messages: [],
+      sessionUsage: null,
+      settings: null
+    });
+  });
+
+  it("支持账户信息编辑、多组织切换、个人配额与用量看板、桌面本地用量区分及会话/消息级 Token 展示", async () => {
+    const now = new Date().toISOString();
+    const makeOrg = (id: string, name: string) => ({
+      id,
+      slug: id,
+      name,
+      status: "active" as const,
+      defaultPermissionMode: "auto" as const,
+      allowedPermissionModes: ["code", "ask", "plan", "auto"] as PermissionMode[],
+      maxSandboxes: 5,
+      maxRunningSandboxes: 2,
+      sandboxImage: "img",
+      systemInstructionsPrefix: "",
+      createdAt: now,
+      updatedAt: now
+    });
+    const orgAlpha = makeOrg("org-1", "Acme Alpha");
+    const orgBeta = makeOrg("org-2", "Acme Beta");
+    const sess: SessionSummary = {
+      id: "sess-usage-96",
+      title: "Usage Dashboard Probe",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 1,
+      createdAt: now,
+      updatedAt: now
+    };
+    const settings: HarnessSettings = {
+      activeModelId: "org::m1",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      toolPermissionRules: { allow: [], ask: [], deny: [] },
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "cloud",
+      gateways: []
+    };
+
+    const getMeSpy = vi.spyOn(ControlCenterClient.prototype, "getMe").mockResolvedValue({
+      user: {
+        id: "u-96",
+        email: "usage96@acme.dev",
+        displayName: "Usage Tester",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      activeOrg: orgAlpha,
+      orgRole: "member",
+      organizations: [
+        { orgId: "org-1", orgSlug: "org-1", orgName: "Acme Alpha", role: "member" },
+        { orgId: "org-2", orgSlug: "org-2", orgName: "Acme Beta", role: "org_admin" }
+      ],
+      currentSessionId: "auth-sess-current"
+    });
+    const getUsageSpy = vi
+      .spyOn(ControlCenterClient.prototype, "getMyUsage")
+      .mockImplementation(async (range) => ({
+        dashboard: {
+          range: range ?? "30d",
+          from: now,
+          to: now,
+          totals: {
+            requests: range === "today" ? 1 : 4,
+            inputTokens: range === "today" ? 800 : 3200,
+            outputTokens: range === "today" ? 400 : 1800,
+            totalTokens: range === "today" ? 1200 : 5000,
+            costUsd: range === "today" ? 0.04 : 0.16,
+            orgCostUsd: range === "today" ? 0.04 : 0.15,
+            personalByokCostUsd: range === "today" ? 0 : 0.01,
+            orgTokens: range === "today" ? 1200 : 4800,
+            personalByokTokens: range === "today" ? 0 : 200
+          },
+          byUser: [],
+          byModel: [
+            {
+              key: "openai:gpt-5-org",
+              label: "GPT-5 Org",
+              requests: 3,
+              totalTokens: range === "today" ? 1200 : 4800,
+              costUsd: 0.15
+            }
+          ],
+          byWorkspace: [],
+          byDay: []
+        },
+        logs: [
+          {
+            id: "log-1",
+            requestId: "req-1",
+            orgId: "org-1",
+            userId: "u-96",
+            workspaceId: "ws-1",
+            providerId: "p-1",
+            modelId: "m-1",
+            providerType: "openai",
+            modelKey: "gpt-5-org",
+            billingSource: "org",
+            callSource: "interactive",
+            inputTokens: 800,
+            outputTokens: 400,
+            cachedInputTokens: 100,
+            reasoningTokens: 0,
+            totalTokens: 1200,
+            costUsd: 0.04,
+            latencyMs: 320,
+            httpStatus: 200,
+            status: "ok",
+            createdAt: now
+          }
+        ]
+      }));
+    vi.spyOn(ControlCenterClient.prototype, "getMyQuotas").mockResolvedValue([
+      {
+        quotaId: "q-monthly",
+        targetType: "org",
+        targetId: "org-1",
+        period: "monthly",
+        usedCostUsd: 15,
+        maxCostUsd: 100,
+        usedTokens: 4800,
+        maxTotalTokens: 100_000,
+        utilizationRatio: 0.15
+      }
+    ]);
+    vi.spyOn(ControlCenterClient.prototype, "listMySessions").mockResolvedValue([
+      {
+        id: "auth-sess-current",
+        userId: "u-96",
+        activeOrgId: "org-1",
+        deviceLabel: "Web Workbench",
+        ipAddress: "127.0.0.1",
+        createdAt: now,
+        lastSeenAt: now,
+        expiresAt: now
+      },
+      {
+        id: "auth-sess-remote",
+        userId: "u-96",
+        activeOrgId: "org-1",
+        deviceLabel: "Office Laptop",
+        ipAddress: "10.0.0.8",
+        createdAt: now,
+        lastSeenAt: now,
+        expiresAt: now
+      }
+    ]);
+    const revokeSpy = vi
+      .spyOn(ControlCenterClient.prototype, "revokeMySession")
+      .mockResolvedValue({ revoked: true });
+    const updateProfileSpy = vi
+      .spyOn(ControlCenterClient.prototype, "updateMyProfile")
+      .mockResolvedValue({
+        id: "u-96",
+        email: "usage96@acme.dev",
+        displayName: "Renamed Tester",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      });
+    const refreshSpy = vi
+      .spyOn(ControlCenterClient.prototype, "refreshWithToken")
+      .mockResolvedValue({
+        accessToken: "jwt-org-2-hidden",
+        refreshToken: "rt-org-2-hidden",
+        expiresInSec: 900,
+        user: {
+          id: "u-96",
+          email: "usage96@acme.dev",
+          displayName: "Renamed Tester",
+          platformRole: "user",
+          status: "active",
+          createdAt: now
+        },
+        activeOrg: orgBeta,
+        orgRole: "org_admin",
+        organizations: [
+          { orgId: "org-1", orgSlug: "org-1", orgName: "Acme Alpha", role: "member" },
+          { orgId: "org-2", orgSlug: "org-2", orgName: "Acme Beta", role: "org_admin" }
+        ]
+      });
+    vi.spyOn(ControlCenterClient.prototype, "getEffectiveCatalog").mockResolvedValue({
+      models: [],
+      policy: {
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["code", "ask", "plan", "auto"],
+        systemInstructionsPrefix: ""
+      }
+    });
+    vi.spyOn(ControlCenterClient.prototype, "listWorkspaces").mockResolvedValue([
+      {
+        id: "ws-1",
+        orgId: "org-1",
+        ownerUserId: "u-96",
+        name: "Default",
+        status: "active",
+        sandboxStatus: "running",
+        createdAt: now,
+        updatedAt: now
+      }
+    ]);
+
+    const callMock = vi.fn(async (method: string) => {
+      if (method === "usage.localSummary") {
+        return {
+          range: "30d",
+          from: now,
+          to: now,
+          inputTokens: 600,
+          outputTokens: 300,
+          cachedInputTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 900,
+          turns: 2,
+          bySource: {
+            org_gateway: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+            local_direct: { inputTokens: 600, outputTokens: 300, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 900, turns: 2 },
+            mock: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+            unknown: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 }
+          },
+          byModel: [
+            {
+              modelKey: "local-llama",
+              modelLabel: "Local Llama",
+              source: "local_direct" as const,
+              providerType: "openai" as const,
+              inputTokens: 600,
+              outputTokens: 300,
+              cachedInputTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: 900,
+              turns: 2
+            }
+          ]
+        };
+      }
+      if (method === "settings.get") return settings;
+      return {};
+    });
+
+    const ccClient = useHarnessStore.getState().controlCenterClient;
+    ccClient.setTokens("jwt-initial-secret", "rt-initial-secret");
+    useHarnessStore.setState({
+      client: {
+        call: callMock,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      syncLocalDaemonRuntimeContext: vi.fn(async () => {}),
+      connected: true,
+      authStatus: "authenticated",
+      executionMode: "local-daemon",
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      currentUser: {
+        id: "u-96",
+        email: "usage96@acme.dev",
+        displayName: "Usage Tester",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      activeOrg: orgAlpha,
+      orgRole: "member",
+      organizations: [
+        { orgId: "org-1", orgSlug: "org-1", orgName: "Acme Alpha", role: "member" },
+        { orgId: "org-2", orgSlug: "org-2", orgName: "Acme Beta", role: "org_admin" }
+      ],
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      settings,
+      effectiveCatalog: {
+        models: [
+          {
+            id: "org::m1",
+            providerId: "prov-org",
+            providerName: "Acme Gateway",
+            providerType: "openai",
+            scope: "org",
+            modelKey: "gpt-5-org",
+            label: "GPT-5 Org",
+            enabled: true,
+            supportsVision: false,
+            supportsReasoning: false,
+            supportedReasoningEfforts: [],
+            reasoningEffort: "low",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModelIds: []
+          }
+        ],
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["code", "ask", "plan", "auto"],
+          systemInstructionsPrefix: ""
+        }
+      },
+      messages: [
+        {
+          id: "u-1",
+          role: "user",
+          text: "Hi",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: now
+        },
+        {
+          id: "ast-1",
+          role: "assistant",
+          text: "Hello!",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: now,
+          usage: {
+            inputTokens: 800,
+            outputTokens: 400,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 1200,
+            source: "org_gateway",
+            modelLabel: "GPT-5 Org"
+          }
+        }
+      ],
+      sessionUsage: {
+        inputTokens: 800,
+        outputTokens: 400,
+        cachedInputTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 1200,
+        turns: 1,
+        bySource: {
+          org_gateway: { inputTokens: 800, outputTokens: 400, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 1200, turns: 1 },
+          local_direct: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+          mock: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+          unknown: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 }
+        },
+        byModel: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 主对话单条消息 Token 与右侧栏 Session Usage 区分来源展示
+    expect(screen.getByTestId("message-token-usage").textContent).toContain("Org Gateway");
+    expect(screen.getByTestId("message-token-usage").textContent).toContain("1.2k tok");
+    expect(screen.getByTestId("session-usage-summary").textContent).toContain("Org Gateway: 1.2k");
+
+    // 模拟新增一轮 Local Direct usage.recorded 事件，累加到会话汇总
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 2,
+        sessionId: sess.id,
+        runId: "run-local-2",
+        timestamp: now,
+        event: {
+          type: "usage.recorded",
+          usage: {
+            inputTokens: 200,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 300,
+            source: "local_direct",
+            modelLabel: "Local Llama"
+          }
+        }
+      });
+    });
+    expect(screen.getByTestId("session-usage-summary").textContent).toContain("1.5k tok");
+    expect(screen.getByTestId("session-usage-summary").textContent).toContain("Local Direct: 300 (no USD)");
+
+    // 2. 通过左侧栏账户菜单进入「账户与个人用量」面板
+    fireEvent.click(screen.getByRole("button", { name: /Usage Tester/i }));
+    fireEvent.click(screen.getByTestId("sidebar-account-usage-btn"));
+
+    const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+    expect(within(dialog).getByTestId("account-usage-section")).toBeTruthy();
+    await waitFor(() => {
+      expect(getMeSpy).toHaveBeenCalled();
+      expect(within(dialog).getByTestId("kpi-org-tokens").textContent).toBe("4.8k");
+    });
+
+    // 验证配额、桌面端 Local Direct 区分、无明文令牌泄漏
+    expect(within(dialog).getByTestId("quota-card-monthly-org").textContent).toContain("15% used");
+    expect(within(dialog).getByTestId("local-direct-usage-card").textContent).toContain("Local Llama");
+    expect(within(dialog).getByTestId("local-direct-usage-card").textContent).toContain("No USD billing");
+    expect(dialog.textContent).not.toContain("jwt-initial-secret");
+    expect(dialog.textContent).not.toContain("rt-initial-secret");
+
+    // 3. 切换时间范围到 Today
+    fireEvent.click(within(dialog).getByTestId("usage-range-today"));
+    await waitFor(() => {
+      expect(getUsageSpy).toHaveBeenCalledWith("today");
+      expect(within(dialog).getByTestId("kpi-org-tokens").textContent).toBe("1.2k");
+    });
+
+    // 4. 修改显示名称
+    fireEvent.click(within(dialog).getByRole("button", { name: "Edit display name" }));
+    fireEvent.change(within(dialog).getByLabelText("Display Name"), { target: { value: "Renamed Tester" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save Display Name" }));
+    await waitFor(() => {
+      expect(updateProfileSpy).toHaveBeenCalledWith({ displayName: "Renamed Tester" });
+      expect(within(dialog).getByTestId("account-display-name").textContent).toBe("Renamed Tester");
+    });
+
+    // 5. 吊销非当前设备会话
+    expect(within(dialog).queryByRole("button", { name: "Revoke session auth-sess-current" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Revoke session auth-sess-remote" }));
+    await waitFor(() => {
+      expect(revokeSpy).toHaveBeenCalledWith("auth-sess-remote");
+      expect(within(dialog).queryByTestId("auth-session-auth-sess-remote")).toBeNull();
+    });
+
+    // 6. 切换组织调用 refreshWithToken(..., "org-2")
+    fireEvent.change(within(dialog).getByLabelText("Active Organization"), { target: { value: "org-2" } });
+    await waitFor(() => {
+      expect(refreshSpy).toHaveBeenCalledWith("rt-initial-secret", "org-2");
+    });
+    expect(dialog.textContent).not.toContain("rt-org-2-hidden");
+  });
+});
