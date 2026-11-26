@@ -26,10 +26,13 @@ import { z } from "zod";
 import {
   aggregateSessionSearchHits,
   assertValidSessionTransition,
+  evaluateMcpSandboxPolicy,
   extractSearchDocsFromSessionEvents,
   getEnabledModels,
   normalizeHarnessSettings,
+  redactMcpServerConfig,
   resolveEffectiveModelConfig,
+  restoreMaskedMcpSecrets,
   type AttachmentRef,
   type ContextAssetItem,
   type ContextSnapshot,
@@ -43,6 +46,9 @@ import {
   type InlineDiffComment,
   type LlmProviderId,
   type ManagedRuntimeContext,
+  type McpSecurityPolicy,
+  type McpServerConfig,
+  type McpTestResult,
   type MemoryFileSummary,
   type ModelCatalogEntry,
   type ModelCatalogListQuery,
@@ -110,6 +116,7 @@ import {
 } from "../models/model-catalog-sync.js";
 import { createId, nowIso } from "../utils/id.js";
 import { estimateMessagesTokens, extractTextContent } from "../utils/tokens.js";
+import { syncSettingsForPluginTransition } from "./plugin-utils.js";
 
 export interface HarnessEngineOptions {
   driver: IHarnessDriver;
@@ -117,6 +124,8 @@ export interface HarnessEngineOptions {
   defaultSettings?: Partial<HarnessSettings>;
   /** 是否允许在宿主模式下配置与直连本地自定义供应商（云端沙箱始终强制禁用）。 */
   allowLocalCustomProviders?: boolean;
+  /** 可选显式注入的 MCP 安全策略（用于测试或沙箱强制护栏）。 */
+  mcpSecurityPolicy?: McpSecurityPolicy;
 }
 
 interface PendingInterruptInfo {
@@ -154,17 +163,20 @@ export class HarnessEngine {
   private readonly storeAdapter: DriverLangGraphStore;
   private readonly emitQueues = new Map<string, Promise<void>>();
   private readonly deletedSessionIds = new Set<string>();
+  private readonly mcpAssetsCache = new Map<string, ContextAssetItem[]>();
   private managedContext: ManagedRuntimeContext | null = null;
   private readonly routineRunIds = new Set<string>();
   private readonly allowLocalCustomProviders: boolean;
+  private readonly mcpSecurityPolicy?: McpSecurityPolicy;
 
   constructor(options: HarnessEngineOptions) {
     this.driver = options.driver;
     this.allowLocalCustomProviders =
       options.allowLocalCustomProviders ?? (this.driver.mode === "local");
+    this.mcpSecurityPolicy = options.mcpSecurityPolicy;
     this.modelFactoryOptions = options.modelFactoryOptions ?? {};
     this.storeAdapter = new DriverLangGraphStore(this.driver.persistence.kvStore);
-    this.defaultSettings = normalizeHarnessSettings({
+    const normalizedDefaults = normalizeHarnessSettings({
       activeModelId: options.defaultSettings?.activeModelId ?? "",
       providers: options.defaultSettings?.providers ?? [],
       models: options.defaultSettings?.models ?? [],
@@ -174,6 +186,8 @@ export class HarnessEngine {
       autocompactBufferRatio: options.defaultSettings?.autocompactBufferRatio ?? 0.15,
       mcpServers: options.defaultSettings?.mcpServers ?? [],
       plugins: options.defaultSettings?.plugins ?? [],
+      disabledSkillIds: options.defaultSettings?.disabledSkillIds ?? [],
+      disabledMemoryPaths: options.defaultSettings?.disabledMemoryPaths ?? [],
       activeGatewayId:
         options.defaultSettings?.activeGatewayId ??
         (this.driver.mode === "sandbox" ? "cloud-control-plane" : "local-daemon"),
@@ -187,6 +201,21 @@ export class HarnessEngine {
         }
       ]
     });
+    if (normalizedDefaults.plugins.length > 0) {
+      const synced = syncSettingsForPluginTransition(
+        [],
+        normalizedDefaults.plugins,
+        normalizedDefaults.mcpServers,
+        normalizedDefaults.disabledSkillIds
+      );
+      this.defaultSettings = {
+        ...normalizedDefaults,
+        mcpServers: synced.mcpServers,
+        disabledSkillIds: synced.disabledSkillIds
+      };
+    } else {
+      this.defaultSettings = normalizedDefaults;
+    }
   }
 
   setManagedContext(ctx: ManagedRuntimeContext | null): void {
@@ -316,12 +345,56 @@ export class HarnessEngine {
     };
   }
 
-  async getSettings(): Promise<HarnessSettings> {
+  private redactSettingsForClient(settings: HarnessSettings): HarnessSettings {
+    return {
+      ...settings,
+      mcpServers: settings.mcpServers.map(redactMcpServerConfig)
+    };
+  }
+
+  private getEffectiveMcpSecurityPolicy(): McpSecurityPolicy | undefined {
+    if (
+      this.managedContext?.managed === true &&
+      !this.allowsLocalCustomProviders() &&
+      this.managedContext.policy?.mcpPolicy
+    ) {
+      return this.managedContext.policy.mcpPolicy;
+    }
+    return this.mcpSecurityPolicy;
+  }
+
+  private isCloudSandboxMcpPolicyActive(): boolean {
+    return Boolean(this.getEffectiveMcpSecurityPolicy());
+  }
+
+  private checkMcpSandboxPolicy(server: McpServerConfig): { allowed: boolean; reason?: string } {
+    const activePolicy = this.getEffectiveMcpSecurityPolicy();
+    if (!activePolicy) {
+      return { allowed: true };
+    }
+    return evaluateMcpSandboxPolicy(
+      server,
+      activePolicy,
+      this.managedContext?.mcpCatalog
+    );
+  }
+
+  private getAllowedMcpServers(settings: HarnessSettings): McpServerConfig[] {
+    return settings.mcpServers.filter(
+      (srv) => srv.enabled && this.checkMcpSandboxPolicy(srv).allowed
+    );
+  }
+
+  private async getRawSettings(): Promise<HarnessSettings> {
     const saved = await this.driver.persistence.settings.get();
     const normalized = saved
       ? normalizeHarnessSettings(saved, this.defaultSettings)
       : await this.driver.persistence.settings.save(this.defaultSettings);
     return this.buildManagedCatalogSettings(normalized);
+  }
+
+  async getSettings(): Promise<HarnessSettings> {
+    return this.redactSettingsForClient(await this.getRawSettings());
   }
 
   async updateSettings(patch: Partial<HarnessSettings>): Promise<HarnessSettings> {
@@ -377,14 +450,61 @@ export class HarnessEngine {
       }
     }
 
+    const prevMcpById = new Map(current.mcpServers.map((s) => [s.id, s]));
+    let nextMcpServers =
+      sanitizedPatch.mcpServers !== undefined
+        ? sanitizedPatch.mcpServers.map((srv) =>
+            restoreMaskedMcpSecrets(srv, prevMcpById.get(srv.id))
+          )
+        : current.mcpServers;
+    let nextDisabledSkillIds =
+      sanitizedPatch.disabledSkillIds ?? current.disabledSkillIds;
+    const nextPlugins = sanitizedPatch.plugins ?? current.plugins;
+
+    let pluginSyncChanged = false;
+    if (sanitizedPatch.plugins !== undefined) {
+      const pluginSynced = syncSettingsForPluginTransition(
+        current.plugins,
+        nextPlugins,
+        nextMcpServers,
+        nextDisabledSkillIds
+      );
+      nextMcpServers = pluginSynced.mcpServers;
+      nextDisabledSkillIds = pluginSynced.disabledSkillIds;
+      pluginSyncChanged = pluginSynced.changedMcpOrSkills;
+    }
+
+    if (
+      this.isCloudSandboxMcpPolicyActive() &&
+      (sanitizedPatch.mcpServers !== undefined || sanitizedPatch.plugins !== undefined)
+    ) {
+      for (const srv of nextMcpServers) {
+        if (!srv.enabled) continue;
+        const prev = prevMcpById.get(srv.id);
+        const needsCheck =
+          !prev ||
+          !prev.enabled ||
+          prev.transport !== srv.transport ||
+          prev.command !== srv.command ||
+          JSON.stringify(prev.args ?? []) !== JSON.stringify(srv.args ?? []) ||
+          prev.url !== srv.url;
+        if (!needsCheck) continue;
+        const check = this.checkMcpSandboxPolicy(srv);
+        if (!check.allowed) {
+          throw new Error(check.reason ?? "MCP connector is blocked by organization sandbox policy.");
+        }
+      }
+    }
+
     const merged = normalizeHarnessSettings(
       {
         ...current,
         ...sanitizedPatch,
         providers: nextProviders,
         models: nextModels,
-        mcpServers: sanitizedPatch.mcpServers ?? current.mcpServers,
-        plugins: sanitizedPatch.plugins ?? current.plugins,
+        mcpServers: nextMcpServers,
+        plugins: nextPlugins,
+        disabledSkillIds: nextDisabledSkillIds,
         gateways: sanitizedPatch.gateways ?? current.gateways
       },
       this.defaultSettings
@@ -403,10 +523,10 @@ export class HarnessEngine {
       sanitizedPatch.activeModelId !== undefined ||
       sanitizedPatch.systemInstructions !== undefined ||
       sanitizedPatch.mcpServers !== undefined ||
-      (sanitizedPatch.disabledSkillIds !== undefined &&
-        stringListChanged(merged.disabledSkillIds, current.disabledSkillIds)) ||
-      (sanitizedPatch.disabledMemoryPaths !== undefined &&
-        stringListChanged(merged.disabledMemoryPaths, current.disabledMemoryPaths));
+      sanitizedPatch.plugins !== undefined ||
+      pluginSyncChanged ||
+      stringListChanged(merged.disabledSkillIds, current.disabledSkillIds) ||
+      stringListChanged(merged.disabledMemoryPaths, current.disabledMemoryPaths);
 
     if (contextAffectingChanged) {
       this.activeAgents.clear();
@@ -416,7 +536,89 @@ export class HarnessEngine {
     if (contextAffectingChanged) {
       await this.refreshSessionContextSnapshots(effective);
     }
-    return effective;
+    return this.redactSettingsForClient(effective);
+  }
+
+  /**
+   * 启停指定 MCP 连接器，联动校验云沙箱 MCP 安全策略并刷新上下文快照。
+   * @author ding.shichen
+   */
+  async toggleMcpServer(id: string, enabled: boolean): Promise<McpServerConfig> {
+    const raw = await this.getRawSettings();
+    const target = raw.mcpServers.find((s) => s.id === id);
+    if (!target) {
+      throw new Error(`MCP server not found: ${id}`);
+    }
+    const nextServers = raw.mcpServers.map((s) =>
+      s.id === id ? { ...s, enabled } : s
+    );
+    const updated = await this.updateSettings({ mcpServers: nextServers });
+    return updated.mcpServers.find((s) => s.id === id)!;
+  }
+
+  /**
+   * 测试单个 MCP 连接器连通性并刷新其工具数量与上下文资产缓存。
+   * @author ding.shichen
+   */
+  async testMcpServer(input: {
+    id?: string;
+    server?: McpServerConfig;
+  }): Promise<McpTestResult> {
+    const raw = await this.getRawSettings();
+    const existingById = input.id
+      ? raw.mcpServers.find((s) => s.id === input.id)
+      : undefined;
+    const target = input.server
+      ? restoreMaskedMcpSecrets(
+          input.server,
+          raw.mcpServers.find(
+            (s) => s.id === input.server!.id || (input.id && s.id === input.id)
+          )
+        )
+      : existingById;
+
+    if (!target) {
+      throw new Error(`MCP server not found: ${input.id ?? ""}`);
+    }
+
+    const policyCheck = this.checkMcpSandboxPolicy(target);
+    if (!policyCheck.allowed) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        toolCount: 0,
+        tools: [],
+        error: policyCheck.reason,
+        testedAt: nowIso()
+      };
+    }
+
+    const { result, assets } = await this.mcpManager.testConnectionWithAssets(target);
+    if (result.ok) {
+      this.mcpAssetsCache.set(target.id, assets);
+    }
+
+    if (!input.server && existingById) {
+      const nextServers = raw.mcpServers.map((srv) =>
+        srv.id === existingById.id
+          ? {
+              ...srv,
+              toolCount: result.ok ? result.toolCount : srv.toolCount,
+              lastTestedAt: result.testedAt,
+              lastTestStatus: result.ok ? ("ok" as const) : ("error" as const),
+              lastTestError: result.ok ? undefined : result.error
+            }
+          : srv
+      );
+      const updated = await this.updateSettings({ mcpServers: nextServers });
+      const refreshedServer = updated.mcpServers.find((s) => s.id === existingById.id);
+      return {
+        ...result,
+        server: refreshedServer
+      };
+    }
+
+    return result;
   }
 
   /**
@@ -425,7 +627,7 @@ export class HarnessEngine {
    */
   async listSkills(workspaceRoot = this.driver.fs.getRootPath()): Promise<SkillSummary[]> {
     const [settings, discovered] = await Promise.all([
-      this.getSettings(),
+      this.getRawSettings(),
       this.driver.env.listSkills(workspaceRoot)
     ]);
     const disabledSet = new Set(settings.disabledSkillIds ?? []);
@@ -481,7 +683,7 @@ export class HarnessEngine {
     if (!target) {
       throw new Error(`Skill not found: ${id}`);
     }
-    const settings = await this.getSettings();
+    const settings = await this.getRawSettings();
     const nextDisabled = new Set(settings.disabledSkillIds ?? []);
     if (enabled) {
       nextDisabled.delete(id);
@@ -502,7 +704,7 @@ export class HarnessEngine {
    */
   async listMemoryFiles(workspaceRoot = this.driver.fs.getRootPath()): Promise<MemoryFileSummary[]> {
     const [settings, discovered] = await Promise.all([
-      this.getSettings(),
+      this.getRawSettings(),
       this.driver.env.listMemoryFiles(workspaceRoot)
     ]);
     const disabledSet = new Set(settings.disabledMemoryPaths ?? []);
@@ -562,7 +764,7 @@ export class HarnessEngine {
       memoryPath,
       content
     );
-    const settings = await this.getSettings();
+    const settings = await this.getRawSettings();
     const enabled = !(settings.disabledMemoryPaths ?? []).includes(saved.path);
     this.activeAgents.clear();
     await this.refreshSessionContextSnapshots(settings);
@@ -583,7 +785,7 @@ export class HarnessEngine {
     if (!target) {
       throw new Error(`Memory file not found: ${memoryPath}`);
     }
-    const settings = await this.getSettings();
+    const settings = await this.getRawSettings();
     const nextDisabled = new Set(settings.disabledMemoryPaths ?? []);
     if (enabled) {
       nextDisabled.delete(memoryPath);
@@ -609,7 +811,7 @@ export class HarnessEngine {
       throw new Error("Fetching custom provider models is disabled in cloud sandbox mode.");
     }
 
-    const settings = await this.getSettings();
+    const settings = await this.getRawSettings();
     const existing = input.providerId
       ? settings.providers.find((p) => p.id === input.providerId)
       : undefined;
@@ -704,7 +906,7 @@ export class HarnessEngine {
     modelId?: string;
     groupId?: string;
   } = {}): Promise<SessionSummary> {
-    const settings = await this.getSettings();
+    const settings = await this.getRawSettings();
     const now = nowIso();
     const workspaceRoot = input.workspaceRoot ?? this.driver.fs.getRootPath();
     if (workspaceRoot && workspaceRoot !== this.driver.fs.getRootPath()) {
@@ -874,7 +1076,7 @@ export class HarnessEngine {
       if (!detail.context) {
         detail.context = await this.buildBaselineContextSnapshot(session);
       } else {
-        const settings = await this.getSettings();
+        const settings = await this.getRawSettings();
         detail.context = await this.recomputeContextSnapshotIfNeeded(
           session,
           settings,
@@ -1025,7 +1227,7 @@ export class HarnessEngine {
 
     this.startingRuns.add(input.sessionId);
     try {
-      const settings = await this.getSettings();
+      const settings = await this.getRawSettings();
       const modelConfig = this.resolveModelConfig(
         settings,
         input.modelId || session.modelId,
@@ -1201,7 +1403,7 @@ export class HarnessEngine {
     if (!session) {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
-    const settings = await this.getSettings();
+    const settings = await this.getRawSettings();
     const target = this.resolveModelExecutionTarget(settings, session.modelId);
     const model = createChatModel(
       target.config,
@@ -1290,7 +1492,7 @@ export class HarnessEngine {
       );
     }
 
-    const settings = await this.getSettings();
+    const settings = await this.getRawSettings();
     const modelTarget = this.resolveModelExecutionTarget(settings, session.modelId);
     const {
       agent,
@@ -1864,7 +2066,7 @@ export class HarnessEngine {
       }
     }
 
-    const settings = await this.getSettings();
+    const settings = await this.getRawSettings();
     const allowedModes = this.managedContext?.managed
       ? this.managedContext.policy?.allowedPermissionModes
       : undefined;
@@ -1922,7 +2124,7 @@ export class HarnessEngine {
     try {
       await this.transitionStatus(sessionId, runId, "running");
 
-      const settings = await this.getSettings();
+      const settings = await this.getRawSettings();
       const modelTarget = this.resolveModelExecutionTarget(settings, session.modelId);
       const { agent, existingEvents, cleanupMcp } = await this.buildAgentForSession(
         session,
@@ -2213,11 +2415,34 @@ export class HarnessEngine {
       this.createModelFactoryOptionsForTarget(primaryTarget, session.id, callSource)
     );
     await this.flushEmits(session.id);
+    const allowedMcpServers = this.getAllowedMcpServers(settings);
     const [mcpToolset, { skills, memoryFiles }, existingEvents] = await Promise.all([
-      this.mcpManager.loadEnabledTools(settings.mcpServers),
+      this.mcpManager.loadEnabledTools(allowedMcpServers),
       this.loadActiveSkillsAndMemories(session.workspaceRoot, settings),
       this.driver.persistence.events.readAfter(session.id, 0)
     ]);
+    for (const srv of allowedMcpServers) {
+      if (mcpToolset.serverAssets[srv.id] !== undefined) {
+        this.mcpAssetsCache.set(srv.id, mcpToolset.serverAssets[srv.id]!);
+      }
+    }
+    const hasToolCountSync = allowedMcpServers.some((srv) => {
+      const counted = mcpToolset.serverToolCounts[srv.id];
+      return counted !== undefined && counted !== srv.toolCount;
+    });
+    if (hasToolCountSync) {
+      const savedRaw = await this.driver.persistence.settings.get();
+      if (savedRaw) {
+        const normalized = normalizeHarnessSettings(savedRaw, this.defaultSettings);
+        const syncedMcp = normalized.mcpServers.map((srv) => {
+          const counted = mcpToolset.serverToolCounts[srv.id];
+          return counted !== undefined && counted !== srv.toolCount
+            ? { ...srv, toolCount: counted }
+            : srv;
+        });
+        await this.driver.persistence.settings.save({ ...normalized, mcpServers: syncedMcp });
+      }
+    }
     const initialArtifactVersions = buildArtifactVersionMap(existingEvents);
 
     const checkpointer =
@@ -2442,24 +2667,42 @@ export class HarnessEngine {
     };
   }
 
+  private resolveCachedMcpAssetsForSettings(
+    settings: HarnessSettings,
+    previousAssets?: readonly ContextAssetItem[]
+  ): ContextAssetItem[] {
+    const allowed = this.getAllowedMcpServers(settings);
+    const assets: ContextAssetItem[] = [];
+    for (const srv of allowed) {
+      const cached = this.mcpAssetsCache.get(srv.id);
+      if (cached) {
+        assets.push(...cached);
+      } else if (previousAssets) {
+        assets.push(...previousAssets.filter((item) => item.source === srv.id));
+      }
+    }
+    return assets;
+  }
+
   /**
    * 为尚未产生消息回合的空会话生成初始白盒上下文预算快照。
    * @author ding.shichen
    */
   private async buildBaselineContextSnapshot(session: SessionSummary): Promise<ContextSnapshot> {
-    const settings = await this.getSettings();
+    const settings = await this.getRawSettings();
     const resolvedModel = resolveEffectiveModelConfig(settings, session.modelId || undefined);
     const { skills, memoryFiles } = await this.loadActiveSkillsAndMemories(
       session.workspaceRoot,
       settings
     );
+    const mcpAssets = this.resolveCachedMcpAssetsForSettings(settings);
 
     return buildContextSnapshot(0, {
       totalTokens: resolvedModel?.contextWindowTokens ?? 1_000_000,
       autocompactThresholdRatio: settings.autocompactThresholdRatio,
       autocompactBufferRatio: settings.autocompactBufferRatio,
       systemPromptText: this.buildSystemPrompt(settings),
-      mcpAssets: [],
+      mcpAssets,
       skills,
       memoryFiles,
       systemToolDefsText: DEFAULT_SYSTEM_TOOL_DEFS_TEXT
@@ -2467,7 +2710,7 @@ export class HarnessEngine {
   }
 
   /**
-   * 当全局设置（如压缩阈值、Buffer 比例、系统提示词、技能/记忆开关或模型）变化后，
+   * 当全局设置（如压缩阈值、Buffer 比例、系统提示词、技能/记忆/MCP/插件开关或模型）变化后，
    * 根据会话已有的最新快照重算白盒上下文指标并保证遥测同步。
    * @author ding.shichen
    */
@@ -2483,13 +2726,14 @@ export class HarnessEngine {
     );
     const messagesTokens =
       previous.categories.find((c) => c.key === "messages")?.tokens ?? 0;
+    const mcpAssets = this.resolveCachedMcpAssetsForSettings(settings, previous.mcpToolsList);
 
     return buildContextSnapshot(messagesTokens, {
       totalTokens: resolvedModel?.contextWindowTokens ?? previous.totalTokens,
       autocompactThresholdRatio: settings.autocompactThresholdRatio,
       autocompactBufferRatio: settings.autocompactBufferRatio,
       systemPromptText: this.buildSystemPrompt(settings),
-      mcpAssets: previous.mcpToolsList ?? [],
+      mcpAssets,
       skills,
       memoryFiles,
       systemToolDefsText: DEFAULT_SYSTEM_TOOL_DEFS_TEXT
@@ -2512,6 +2756,7 @@ export class HarnessEngine {
       previous.reservedPercent !== next.reservedPercent ||
       previous.totalTokens !== next.totalTokens ||
       previous.usedTokens !== next.usedTokens ||
+      assetListChanged(previous.mcpToolsList ?? [], next.mcpToolsList ?? []) ||
       assetListChanged(previous.skillsList ?? [], next.skillsList ?? []) ||
       assetListChanged(previous.memoryFilesList ?? [], next.memoryFilesList ?? []);
     return changed ? next : previous;

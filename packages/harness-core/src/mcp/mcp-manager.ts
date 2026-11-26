@@ -1,18 +1,136 @@
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { MCPAdapter, type Connection } from "@langchain/mcp-adapters";
-import type { ContextAssetItem, McpServerConfig } from "@tracking-harness/protocol";
+import type {
+  ContextAssetItem,
+  McpDiscoveredToolSummary,
+  McpServerConfig,
+  McpTestResult
+} from "@tracking-harness/protocol";
+import { nowIso } from "../utils/id.js";
 import { estimateTextTokens } from "../utils/tokens.js";
 
 export interface LoadedMcpToolset {
   tools: StructuredToolInterface[];
   assets: ContextAssetItem[];
+  serverAssets: Record<string, ContextAssetItem[]>;
   serverToolCounts: Record<string, number>;
   close: () => Promise<void>;
 }
 
+function cleanRecordEntries(record?: Record<string, string>): Record<string, string> | undefined {
+  if (!record) return undefined;
+  const cleaned: Record<string, string> = {};
+  for (const [rawKey, value] of Object.entries(record)) {
+    const key = rawKey.trim();
+    if (!key) continue;
+    cleaned[key] = value;
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
+function buildMcpConnection(srv: McpServerConfig): Connection | null {
+  if (srv.transport === "stdio" && srv.command?.trim()) {
+    return {
+      transport: "stdio",
+      command: srv.command.trim(),
+      args: srv.args ?? [],
+      env: cleanRecordEntries(srv.env)
+    };
+  }
+  if (srv.transport === "streamable_http" && srv.url?.trim()) {
+    return {
+      transport: "http",
+      url: srv.url.trim(),
+      headers: cleanRecordEntries(srv.headers)
+    };
+  }
+  if (srv.transport === "sse" && srv.url?.trim()) {
+    return {
+      transport: "sse",
+      url: srv.url.trim(),
+      headers: cleanRecordEntries(srv.headers)
+    };
+  }
+  return null;
+}
+
+function sanitizeMcpErrorMessage(err: unknown, server: McpServerConfig): string {
+  let msg = err instanceof Error ? err.message : String(err);
+  const secrets = [
+    ...Object.values(server.env ?? {}),
+    ...Object.values(server.headers ?? {})
+  ].filter((v) => v && v.length >= 4);
+  for (const secret of secrets) {
+    msg = msg.replaceAll(secret, "[REDACTED]");
+  }
+  return msg;
+}
+
+function extractServerPrefix(
+  toolName: string,
+  knownServerIds: readonly string[],
+  fallbackServerId: string
+): string {
+  const sorted = [...knownServerIds].sort((a, b) => b.length - a.length);
+  for (const id of sorted) {
+    if (toolName.startsWith(`${id}__`) || toolName.startsWith(`${id}_`)) {
+      return id;
+    }
+  }
+  if (toolName.includes("__")) {
+    return toolName.split("__")[0]!;
+  }
+  return fallbackServerId;
+}
+
+function stripServerPrefix(toolName: string, serverId: string): string {
+  if (toolName.startsWith(`${serverId}__`)) {
+    return toolName.slice(serverId.length + 2);
+  }
+  if (toolName.startsWith(`${serverId}_`)) {
+    return toolName.slice(serverId.length + 1);
+  }
+  return toolName;
+}
+
+function buildMcpAssetList(
+  tools: readonly StructuredToolInterface[],
+  fallbackServerId = "mcp",
+  knownServerIds: readonly string[] = []
+): {
+  assets: ContextAssetItem[];
+  serverAssets: Record<string, ContextAssetItem[]>;
+  serverToolCounts: Record<string, number>;
+} {
+  const assets: ContextAssetItem[] = [];
+  const serverAssets: Record<string, ContextAssetItem[]> = {};
+  const serverToolCounts: Record<string, number> = {};
+
+  for (const tool of tools) {
+    const prefix = extractServerPrefix(tool.name, knownServerIds, fallbackServerId);
+    serverToolCounts[prefix] = (serverToolCounts[prefix] ?? 0) + 1;
+    const schemaStr = JSON.stringify(tool.schema ?? {});
+    const tokens = estimateTextTokens(`${tool.name}\n${tool.description}\n${schemaStr}`);
+    const asset: ContextAssetItem = {
+      id: `mcp:${tool.name}`,
+      name: tool.name,
+      source: prefix,
+      tokens
+    };
+    assets.push(asset);
+    if (!serverAssets[prefix]) {
+      serverAssets[prefix] = [];
+    }
+    serverAssets[prefix]!.push(asset);
+  }
+
+  return { assets, serverAssets, serverToolCounts };
+}
+
 /**
- * 封装 @langchain/mcp-adapters 的 MCPAdapter，以动态连接已启用的 MCP 服务器
- * 并统计每个工具的 token 开销，用于 Context Window 白盒遥测。
+ * 封装 @langchain/mcp-adapters 的 MCPAdapter，以动态连接已启用的 MCP 服务器、
+ * 支持单个连接器的连通性探测，并统计每个工具的 token 开销用于 Context Window 白盒遥测。
+ * @author ding.shichen
  */
 export class HarnessMcpManager {
   async loadEnabledTools(servers: readonly McpServerConfig[]): Promise<LoadedMcpToolset> {
@@ -21,6 +139,7 @@ export class HarnessMcpManager {
       return {
         tools: [],
         assets: [],
+        serverAssets: {},
         serverToolCounts: {},
         close: async () => {}
       };
@@ -28,25 +147,9 @@ export class HarnessMcpManager {
 
     const connections: Record<string, Connection> = {};
     for (const srv of enabled) {
-      if (srv.transport === "stdio" && srv.command) {
-        connections[srv.id] = {
-          transport: "stdio",
-          command: srv.command,
-          args: srv.args ?? [],
-          env: srv.env
-        };
-      } else if (srv.transport === "streamable_http" && srv.url) {
-        connections[srv.id] = {
-          transport: "http",
-          url: srv.url,
-          headers: srv.headers
-        };
-      } else if (srv.transport === "sse" && srv.url) {
-        connections[srv.id] = {
-          transport: "sse",
-          url: srv.url,
-          headers: srv.headers
-        };
+      const conn = buildMcpConnection(srv);
+      if (conn) {
+        connections[srv.id] = conn;
       }
     }
 
@@ -54,6 +157,7 @@ export class HarnessMcpManager {
       return {
         tools: [],
         assets: [],
+        serverAssets: {},
         serverToolCounts: {},
         close: async () => {}
       };
@@ -67,25 +171,24 @@ export class HarnessMcpManager {
 
     try {
       const tools = (await adapter.listTools()) as unknown as StructuredToolInterface[];
-      const assets: ContextAssetItem[] = [];
-      const serverToolCounts: Record<string, number> = {};
-
-      for (const tool of tools) {
-        const prefix = tool.name.includes("__") ? tool.name.split("__")[0]! : "mcp";
-        serverToolCounts[prefix] = (serverToolCounts[prefix] ?? 0) + 1;
-        const schemaStr = JSON.stringify(tool.schema ?? {});
-        const tokens = estimateTextTokens(`${tool.name}\n${tool.description}\n${schemaStr}`);
-        assets.push({
-          id: `mcp:${tool.name}`,
-          name: tool.name,
-          source: prefix,
-          tokens
-        });
+      const { assets, serverAssets, serverToolCounts } = buildMcpAssetList(
+        tools,
+        "mcp",
+        Object.keys(connections)
+      );
+      for (const srvId of Object.keys(connections)) {
+        if (serverToolCounts[srvId] === undefined) {
+          serverToolCounts[srvId] = 0;
+        }
+        if (serverAssets[srvId] === undefined) {
+          serverAssets[srvId] = [];
+        }
       }
 
       return {
         tools,
         assets,
+        serverAssets,
         serverToolCounts,
         close: async () => {
           await adapter.close();
@@ -96,9 +199,96 @@ export class HarnessMcpManager {
       return {
         tools: [],
         assets: [],
+        serverAssets: {},
         serverToolCounts: {},
         close: async () => {}
       };
     }
+  }
+
+  /**
+   * 探测单个 MCP 连接器的连通性并返回发现的工具清单及上下文资产估算。
+   * @author ding.shichen
+   */
+  async testConnectionWithAssets(
+    server: McpServerConfig,
+    timeoutMs = 15_000
+  ): Promise<{ result: McpTestResult; assets: ContextAssetItem[] }> {
+    const startedAt = Date.now();
+    const testedAt = nowIso();
+    const conn = buildMcpConnection(server);
+    if (!conn) {
+      const reason =
+        server.transport === "stdio"
+          ? "Command is required for stdio transport."
+          : "Valid http(s):// Server URL is required for HTTP/SSE transport.";
+      return {
+        result: {
+          ok: false,
+          latencyMs: 0,
+          toolCount: 0,
+          tools: [],
+          error: reason,
+          testedAt
+        },
+        assets: []
+      };
+    }
+
+    const serverId = server.id || "mcp-probe";
+    const adapter = new MCPAdapter({
+      servers: { [serverId]: conn },
+      onConnectionError: "throw",
+      prefixToolNameWithServerName: true
+    });
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`MCP connection timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+      });
+      const tools = (await Promise.race([
+        adapter.listTools(),
+        timeoutPromise
+      ])) as unknown as StructuredToolInterface[];
+      const { assets } = buildMcpAssetList(tools, serverId, [serverId]);
+      const summaries: McpDiscoveredToolSummary[] = tools.slice(0, 100).map((tool) => ({
+        name: stripServerPrefix(tool.name, serverId),
+        description: tool.description ?? ""
+      }));
+
+      return {
+        result: {
+          ok: true,
+          latencyMs: Math.max(0, Date.now() - startedAt),
+          toolCount: tools.length,
+          tools: summaries,
+          testedAt
+        },
+        assets
+      };
+    } catch (err) {
+      return {
+        result: {
+          ok: false,
+          latencyMs: Math.max(0, Date.now() - startedAt),
+          toolCount: 0,
+          tools: [],
+          error: sanitizeMcpErrorMessage(err, server),
+          testedAt
+        },
+        assets: []
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+      await adapter.close().catch(() => {});
+    }
+  }
+
+  async testConnection(server: McpServerConfig, timeoutMs = 15_000): Promise<McpTestResult> {
+    const { result } = await this.testConnectionWithAssets(server, timeoutMs);
+    return result;
   }
 }

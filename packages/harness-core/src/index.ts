@@ -1,4 +1,5 @@
 export * from "./engine/harness-engine.js";
+export * from "./engine/plugin-utils.js";
 export * from "./backends/driver-backend-adapter.js";
 export * from "./backends/driver-store-adapter.js";
 export * from "./models/provider-factory.js";

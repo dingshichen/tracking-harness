@@ -1,28 +1,31 @@
 import crypto from "node:crypto";
 import { jwtVerify, SignJWT } from "jose";
-import type {
-  AuthBootstrapRequest,
-  AuthLoginRequest,
-  AuthMeResponse,
-  AuthSessionSummary,
-  AuthStatusResponse,
-  AuthTokensResponse,
-  AuthUser,
-  ChangeMyPasswordInput,
-  OrganizationSummary,
-  OrgMembershipItem,
-  OrgRole,
-  PermissionMode,
-  PlatformRole,
-  SsoAuthorizeRequest,
-  SsoAuthorizeResponse,
-  SsoClientType,
-  SsoExchangeRequest,
-  UpdateMyProfileInput,
-  UserStatus,
-  WsTicketPurpose,
-  WsTicketRequest,
-  WsTicketResponse
+import {
+  DEFAULT_MCP_SECURITY_POLICY,
+  McpSecurityPolicySchema,
+  type AuthBootstrapRequest,
+  type AuthLoginRequest,
+  type AuthMeResponse,
+  type AuthSessionSummary,
+  type AuthStatusResponse,
+  type AuthTokensResponse,
+  type AuthUser,
+  type ChangeMyPasswordInput,
+  type McpSecurityPolicy,
+  type OrganizationSummary,
+  type OrgMembershipItem,
+  type OrgRole,
+  type PermissionMode,
+  type PlatformRole,
+  type SsoAuthorizeRequest,
+  type SsoAuthorizeResponse,
+  type SsoClientType,
+  type SsoExchangeRequest,
+  type UpdateMyProfileInput,
+  type UserStatus,
+  type WsTicketPurpose,
+  type WsTicketRequest,
+  type WsTicketResponse
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase, PgQueryable } from "../db/client.js";
 import { hashPassword, randomTokenHex, sha256Hex, verifyPassword } from "../db/crypto.js";
@@ -95,6 +98,7 @@ interface OrgRow extends Record<string, unknown> {
   max_running_sandboxes: number;
   sandbox_image: string;
   system_instructions_prefix: string;
+  mcp_policy_json?: unknown;
   created_at: unknown;
   updated_at: unknown;
 }
@@ -124,6 +128,19 @@ interface AuthSessionRow extends Record<string, unknown> {
   last_seen_at: unknown;
 }
 
+function parseMcpPolicy(raw: unknown): McpSecurityPolicy {
+  let obj: unknown = raw;
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      obj = undefined;
+    }
+  }
+  const parsed = McpSecurityPolicySchema.safeParse(obj);
+  return parsed.success ? parsed.data : DEFAULT_MCP_SECURITY_POLICY;
+}
+
 export function mapOrgRow(row: OrgRow): OrganizationSummary {
   const allowed = toStringArray(row.allowed_permission_modes) as PermissionMode[];
   return {
@@ -137,6 +154,7 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
     maxRunningSandboxes: Number(row.max_running_sandboxes),
     sandboxImage: row.sandbox_image,
     systemInstructionsPrefix: row.system_instructions_prefix ?? "",
+    mcpPolicy: parseMcpPolicy(row.mcp_policy_json),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at)
   };

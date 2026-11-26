@@ -552,7 +552,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       return [...toggleItems, settingsAction];
     }
     if (subMenu === "plugins") {
-      return (settings?.plugins ?? []).map((pl) => ({
+      const pluginItems = (settings?.plugins ?? []).map((pl) => ({
         id: pl.id,
         kind: "toggle" as const,
         label: pl.name,
@@ -560,6 +560,18 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         enabled: pl.enabled,
         onSelect: () => void togglePlugin(pl.id, !pl.enabled)
       }));
+      const manageAction = {
+        id: "__manage-plugins-settings__",
+        kind: "action" as const,
+        label: "Manage Plugins in Settings",
+        statusText: "",
+        enabled: false,
+        onSelect: () => {
+          closePlusMenu();
+          openSettings("plugins");
+        }
+      };
+      return [...pluginItems, manageAction];
     }
     return [];
   }, [
@@ -1368,6 +1380,36 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                   >
                     <Plus className="h-3.5 w-3.5 shrink-0" />
                     <span>Add Connector in Settings</span>
+                  </button>
+                </div>
+              );
+            })()
+          ) : subMenu === "plugins" && (settings?.plugins ?? []).length === 0 ? (
+            (() => {
+              const manageItem = activeSubMenuItems[0];
+              const isSubHighlighted = subMenuFocused && safeSubHl === 0;
+              return (
+                <div className="space-y-1.5 p-1">
+                  <div className="px-2 pt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    No session plugins loaded
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-label="Manage Plugins in Settings"
+                    data-highlighted={isSubHighlighted ? "true" : "false"}
+                    onMouseEnter={() => {
+                      setSubMenuFocused(true);
+                      setSubHighlight(0);
+                    }}
+                    onClick={() => manageItem?.onSelect()}
+                    className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
+                      isSubHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
+                    }`}
+                    style={{ color: "var(--accent)" }}
+                  >
+                    <Settings className="h-3.5 w-3.5 shrink-0" />
+                    <span>Manage Plugins in Settings</span>
                   </button>
                 </div>
               );

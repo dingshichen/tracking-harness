@@ -11,6 +11,7 @@ import { sha256Hex } from "../db/crypto.js";
 import { HttpError } from "../errors.js";
 import type { RoutineScheduler } from "../scheduler.js";
 import type { AuditService } from "../services/audit-service.js";
+import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { RuntimeDataService } from "../services/runtime-data-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
@@ -69,6 +70,7 @@ export interface GatewayProxyDeps {
   authService: AuthService;
   workspaceService: WorkspaceService;
   providerModelService: ProviderModelService;
+  orgMcpCatalogService: OrgMcpCatalogService;
   runtimeDataService: RuntimeDataService;
   auditService: AuditService;
   scheduler: RoutineScheduler;
@@ -115,8 +117,9 @@ async function buildEncodedRuntimeContext(
   reqHost?: string,
   proto?: string
 ): Promise<string> {
-  const [catalog, llmToken] = await Promise.all([
+  const [catalog, mcpCatalog, llmToken] = await Promise.all([
     deps.providerModelService.getEffectiveCatalog(orgId, userId),
+    deps.orgMcpCatalogService.listCatalog(orgId, { enabledOnly: true }),
     deps.authService.issueLlmExecutionToken({ orgId, userId, workspaceId })
   ]);
   const ctx: ManagedRuntimeContext = {
@@ -126,7 +129,8 @@ async function buildEncodedRuntimeContext(
     llmToken,
     models: catalog.models,
     defaultModelId: catalog.defaultModelId,
-    policy: catalog.policy
+    policy: catalog.policy,
+    mcpCatalog
   };
   return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
 }

@@ -204,18 +204,10 @@ async function executeRpcMethod(
     }
     case "mcp.toggle": {
       const p = params as { id: string; enabled: boolean };
-      const settings = await engine.getSettings();
-      let found: (typeof settings.mcpServers)[number] | undefined;
-      const next = settings.mcpServers.map((s) => {
-        if (s.id === p.id) {
-          found = { ...s, enabled: p.enabled };
-          return found;
-        }
-        return s;
-      });
-      if (!found) throw new Error(`MCP server not found: ${p.id}`);
-      await engine.updateSettings({ mcpServers: next });
-      return found;
+      return engine.toggleMcpServer(p.id, p.enabled);
+    }
+    case "mcp.test": {
+      return engine.testMcpServer(params as Parameters<HarnessEngine["testMcpServer"]>[0]);
     }
 
     case "skills.list":

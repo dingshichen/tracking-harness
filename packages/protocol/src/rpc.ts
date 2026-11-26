@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { McpTestResultSchema } from "./mcp.js";
 import {
   ModelCatalogListQuerySchema,
   ModelCatalogMatchResultSchema,
@@ -424,6 +425,17 @@ export const RpcMethodSchemas = {
       enabled: z.boolean()
     }),
     result: McpServerConfigSchema
+  },
+  "mcp.test": {
+    params: z
+      .object({
+        id: z.string().min(1).optional(),
+        server: McpServerConfigSchema.optional()
+      })
+      .refine((val) => Boolean(val.id || val.server), {
+        message: "Either id or server must be provided"
+      }),
+    result: McpTestResultSchema
   },
   "skills.list": {
     params: z.object({}).optional(),

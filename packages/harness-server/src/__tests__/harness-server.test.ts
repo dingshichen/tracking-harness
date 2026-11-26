@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -1200,4 +1201,166 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       )
     ).toBe(true);
   }, 20_000);
+
+  it("handles mcp.test RPC, masks secrets in settings.get/mcp.list, and syncs plugin toggles", async () => {
+    const seenHeaders: string[] = [];
+    const mcpHttpStub = http.createServer((req, res) => {
+      const auth = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+      seenHeaders.push(auth);
+      if (auth !== "Bearer srv-secret-abc123") {
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      if (req.method === "GET") {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as { id?: number; method?: string }) : {};
+        if (body.method === "notifications/initialized" || body.id === undefined) {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+        if (body.method === "initialize") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                protocolVersion: "2024-11-05",
+                capabilities: { tools: {} },
+                serverInfo: { name: "srv-mcp-stub", version: "1.0.0" }
+              }
+            })
+          );
+          return;
+        }
+        if (body.method === "tools/list") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                tools: [
+                  {
+                    name: "query_catalog",
+                    description: "Stub query",
+                    inputSchema: { type: "object", properties: {} }
+                  }
+                ]
+              }
+            })
+          );
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }));
+      });
+    });
+
+    await new Promise<void>((resolve) => mcpHttpStub.listen(0, "127.0.0.1", () => resolve()));
+    const stubPort = (mcpHttpStub.address() as { port: number }).port;
+    cleanups.push(() => new Promise<void>((resolve) => mcpHttpStub.close(() => resolve())));
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-mcp-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const rpc = async (method: string, params: unknown) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: `mcp_${Date.now()}`, method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    const saved = (
+      await rpc("settings.update", {
+        mcpServers: [
+          {
+            id: "srv-stub",
+            name: "Stub HTTP",
+            transport: "streamable_http",
+            url: `http://127.0.0.1:${stubPort}/mcp`,
+            headers: {
+              Authorization: "Bearer srv-secret-abc123",
+              "X-Tenant": "public-val"
+            },
+            enabled: false,
+            toolCount: 0
+          }
+        ]
+      })
+    ).result as { mcpServers: Array<{ id: string; headers?: Record<string, string>; toolCount: number }> };
+
+    expect(saved.mcpServers[0]?.headers?.Authorization).not.toContain("srv-secret-abc123");
+    expect(saved.mcpServers[0]?.headers?.["X-Tenant"]).toBe("public-val");
+
+    const listedBefore = (await rpc("mcp.list", {})).result as Array<{
+      id: string;
+      headers?: Record<string, string>;
+      toolCount: number;
+      enabled: boolean;
+    }>;
+    expect(listedBefore[0]?.headers?.Authorization).not.toContain("srv-secret-abc123");
+
+    const testRes = (await rpc("mcp.test", { id: "srv-stub" })).result as {
+      ok: boolean;
+      toolCount: number;
+      tools: Array<{ name: string }>;
+    };
+    expect(testRes.ok).toBe(true);
+    expect(testRes.toolCount).toBe(1);
+    expect(testRes.tools[0]?.name).toBe("query_catalog");
+    expect(seenHeaders).toContain("Bearer srv-secret-abc123");
+
+    // 通过插件开启与关闭连接器，应反映在 mcp.list 结果中 (@author ding.shichen)
+    await rpc("settings.update", {
+      plugins: [
+        {
+          id: "plg-stub",
+          name: "Stub Pack",
+          description: "Test Pack",
+          enabled: true,
+          skills: [],
+          mcpServerIds: ["srv-stub"]
+        }
+      ]
+    });
+    const afterPluginEnable = (await rpc("mcp.list", {})).result as Array<{ id: string; enabled: boolean; toolCount: number }>;
+    expect(afterPluginEnable[0]?.enabled).toBe(true);
+    expect(afterPluginEnable[0]?.toolCount).toBe(1);
+
+    await rpc("settings.update", {
+      plugins: [
+        {
+          id: "plg-stub",
+          name: "Stub Pack",
+          description: "Test Pack",
+          enabled: false,
+          skills: [],
+          mcpServerIds: ["srv-stub"]
+        }
+      ]
+    });
+    const afterPluginDisable = (await rpc("mcp.list", {})).result as Array<{ id: string; enabled: boolean }>;
+    expect(afterPluginDisable[0]?.enabled).toBe(false);
+  }, 15_000);
 });

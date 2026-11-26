@@ -2,21 +2,23 @@
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  AdminOverviewStats,
-  AuditLogRecord,
-  AuthTokensResponse,
-  ControlModelSummary,
-  ControlProviderSummary,
-  ModelCatalogEntry,
-  ModelCatalogResponse,
-  OrganizationSummary,
-  OrgMemberSummary,
-  QuotaRule,
-  UsageDashboardStats,
-  UsageLogRecord,
-  WorkspaceRuntimeDetail,
-  WorkspaceSummary
+import {
+  DEFAULT_MCP_SECURITY_POLICY,
+  type AdminOverviewStats,
+  type AuditLogRecord,
+  type AuthTokensResponse,
+  type ControlModelSummary,
+  type ControlProviderSummary,
+  type ModelCatalogEntry,
+  type ModelCatalogResponse,
+  type OrgMcpCatalogItem,
+  type OrganizationSummary,
+  type OrgMemberSummary,
+  type QuotaRule,
+  type UsageDashboardStats,
+  type UsageLogRecord,
+  type WorkspaceRuntimeDetail,
+  type WorkspaceSummary
 } from "@tracking-harness/protocol";
 import {
   AdminControlCenterClient,
@@ -384,6 +386,31 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
       updatedAt: now
     })),
     checkProvider: vi.fn(async () => ({ ok: true, latencyMs: 112 })),
+    updateOrganization: vi.fn(async (patch) => ({
+      ...makeOrg(),
+      ...patch,
+      mcpPolicy: patch.mcpPolicy ?? DEFAULT_MCP_SECURITY_POLICY
+    })),
+    listOrgMcpCatalog: vi.fn(async () => [] as OrgMcpCatalogItem[]),
+    upsertOrgMcpCatalogItem: vi.fn(async (input) => ({
+      id: input.id ?? "org_mcp_new",
+      orgId: "org-1",
+      name: input.name,
+      description: input.description ?? "",
+      category: input.category ?? "custom",
+      transport: input.transport,
+      command: input.command ?? null,
+      args: input.args ?? [],
+      env: input.env ?? {},
+      secretEnvKeys: input.secretEnvKeys ?? [],
+      url: input.url ?? null,
+      headers: input.headers ?? {},
+      secretHeaderKeys: input.secretHeaderKeys ?? [],
+      enabled: input.enabled ?? true,
+      createdAt: now,
+      updatedAt: now
+    })),
+    deleteOrgMcpCatalogItem: vi.fn(async () => ({ deleted: true })),
     listQuotas: vi.fn(async () => quotas),
     getUsageDashboard: vi.fn(async () => dashboard),
     listUsageLogs: vi.fn(async () => ({ items: usageLogs, total: usageLogs.length })),
@@ -1137,5 +1164,158 @@ describe("apps/admin Control Center Console", () => {
 
     fireEvent.click(detailToggle);
     expect(screen.queryByTestId("audit-detail-row-aud-1")).toBeNull();
+  });
+});
+
+describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (#102)", () => {
+  afterEach(() => {
+    cleanup();
+    savePersistedAdminSession(null);
+  });
+
+  it("allows org_admin to publish recommended MCP catalog from built-in templates and saves cloud sandbox MCP policy", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin"
+    });
+    const catalogStore: OrgMcpCatalogItem[] = [];
+    const upsertSpy = vi.fn(async (input) => {
+      const saved: OrgMcpCatalogItem = {
+        id: input.id ?? "org_mcp_github",
+        orgId: "org-1",
+        name: input.name,
+        description: input.description ?? "",
+        category: input.category ?? "developer",
+        transport: input.transport,
+        command: input.command ?? null,
+        args: input.args ?? [],
+        env: input.env ? { ...input.env, ...(input.env.GITHUB_PERSONAL_ACCESS_TOKEN ? { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_••••abcd" } : {}) } : {},
+        secretEnvKeys: input.secretEnvKeys ?? [],
+        url: input.url ?? null,
+        headers: input.headers ?? {},
+        secretHeaderKeys: input.secretHeaderKeys ?? [],
+        enabled: input.enabled ?? true,
+        createdAt: now,
+        updatedAt: now
+      };
+      catalogStore.push(saved);
+      return saved;
+    });
+    const updateOrgSpy = vi.fn(async (patch) => ({
+      ...makeOrg(),
+      ...patch
+    }));
+
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listOrgMcpCatalog: vi.fn(async () => [...catalogStore]),
+      upsertOrgMcpCatalogItem: upsertSpy,
+      updateOrganization: updateOrgSpy
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const nav = screen.getByLabelText("Control Center Sections");
+    fireEvent.click(within(nav).getByText("MCP 目录"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-mcp-catalog-view")).toBeTruthy();
+    });
+
+    // 从内置模板预填 GitHub 并发布 (@author ding.shichen)
+    fireEvent.click(screen.getByRole("button", { name: "发布推荐 MCP" }));
+    fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
+    expect((screen.getByLabelText("MCP 目录名称") as HTMLInputElement).value).toBe("GitHub");
+    expect((screen.getByLabelText("键名 1") as HTMLInputElement).value).toBe("GITHUB_PERSONAL_ACCESS_TOKEN");
+    fireEvent.change(screen.getByLabelText("键值 1"), { target: { value: "ghp_plaintext_secret_abcd" } });
+    fireEvent.click(screen.getByRole("button", { name: "发布目录项" }));
+
+    await waitFor(() => {
+      expect(upsertSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "GitHub",
+          transport: "stdio",
+          command: "npx",
+          env: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_plaintext_secret_abcd" },
+          secretEnvKeys: ["GITHUB_PERSONAL_ACCESS_TOKEN"]
+        })
+      );
+      expect(screen.getByTestId("admin-mcp-catalog-item-org_mcp_github")).toBeTruthy();
+    });
+
+    // 切换到安全策略配置云端沙箱 MCP 安全策略 (@author ding.shichen)
+    fireEvent.click(within(nav).getByText("安全策略"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-mcp-policy-card")).toBeTruthy();
+    });
+    const customToggle = screen.getByLabelText("允许成员在云端沙箱使用目录外自定义 MCP") as HTMLInputElement;
+    expect(customToggle.checked).toBe(true);
+    fireEvent.click(customToggle);
+    fireEvent.change(screen.getByLabelText("Stdio 允许命令白名单"), {
+      target: { value: "npx, uvx" }
+    });
+    fireEvent.change(screen.getByLabelText("远程主机白名单"), {
+      target: { value: "mcp.internal.corp, *.trusted.dev" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存组织策略" }));
+
+    await waitFor(() => {
+      expect(updateOrgSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mcpPolicy: expect.objectContaining({
+            allowCustomMcpInSandbox: false,
+            allowedStdioCommands: ["npx", "uvx"],
+            allowedRemoteHostPatterns: ["mcp.internal.corp", "*.trusted.dev"]
+          })
+        })
+      );
+    });
+  });
+
+  it("renders read-only MCP catalog for auditor role without write buttons", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-auditor"
+    });
+    const existingItem: OrgMcpCatalogItem = {
+      id: "org_mcp_docs",
+      orgId: "org-1",
+      name: "Docs Readonly",
+      description: "Readonly catalog entry",
+      category: "docs",
+      transport: "streamable_http",
+      command: null,
+      args: [],
+      env: {},
+      secretEnvKeys: [],
+      url: "https://docs.example.com/mcp",
+      headers: { Authorization: "Bearer ••••1234" },
+      secretHeaderKeys: ["Authorization"],
+      enabled: true,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
+      listOrgMcpCatalog: vi.fn(async () => [existingItem])
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const nav = screen.getByLabelText("Control Center Sections");
+    fireEvent.click(within(nav).getByText("MCP 目录"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-mcp-catalog-item-org_mcp_docs")).toBeTruthy();
+    });
+
+    expect(screen.queryByRole("button", { name: "发布推荐 MCP" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "编辑 MCP Docs Readonly" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "删除 MCP Docs Readonly" })).toBeNull();
   });
 });

@@ -21,7 +21,9 @@ import type {
   ISessionRepository,
   ISettingsRepository,
   IShellDriver,
+  McpServerConfig,
   MemoryFileSummary,
+  PluginConfig,
   RoutineDefinition,
   SessionGroup,
   SessionStatus,
@@ -2113,4 +2115,372 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     expect(afterRegen.checkpoints).toHaveLength(1);
     expect(afterRegen.checkpoints![0]!.checkpointId).not.toBe(prevCpId);
   }, 20_000);
+});
+
+async function startLocalStreamableMcpStub(requiredAuthHeader?: string) {
+  const seenAuthHeaders: string[] = [];
+  const server = http.createServer((req, res) => {
+    const auth = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    seenAuthHeaders.push(auth);
+    if (requiredAuthHeader && auth !== requiredAuthHeader) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Unauthorized" }));
+      return;
+    }
+    if (req.method === "GET") {
+      res.writeHead(405, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const msg = raw ? (JSON.parse(raw) as { id?: number | string | null; method?: string }) : {};
+      if (msg.method === "notifications/initialized" || msg.id === undefined) {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (msg.method === "initialize") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              protocolVersion: "2024-11-05",
+              capabilities: { tools: {} },
+              serverInfo: { name: "local-stub-mcp", version: "1.0.0" }
+            }
+          })
+        );
+        return;
+      }
+      if (msg.method === "tools/list") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              tools: [
+                {
+                  name: "ping_docs",
+                  description: "Look up local stub documentation",
+                  inputSchema: {
+                    type: "object",
+                    properties: { query: { type: "string" } },
+                    required: ["query"]
+                  }
+                }
+              ]
+            }
+          })
+        );
+        return;
+      }
+      if (msg.method === "tools/call") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { content: [{ type: "text", text: "pong-docs" }] }
+          })
+        );
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+    });
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  return {
+    url: `http://127.0.0.1:${port}/mcp`,
+    seenAuthHeaders,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve()))
+  };
+}
+
+describe("MCP env/headers redaction, connection test, sandbox policy & plugin engine (#102)", () => {
+  it("persists MCP headers/env securely, preserves secrets across masked updates, tests live tools, and scrubs errors", async () => {
+    const mcpStub = await startLocalStreamableMcpStub("Bearer mcp-secret-token-xyz");
+    try {
+      const driver = createInMemoryDriver();
+      const engine = new HarnessEngine({ driver });
+      await enableMockProviderAndModel(engine);
+
+      const initialServer: McpServerConfig = {
+        id: "stub-docs",
+        name: "Stub Docs",
+        transport: "streamable_http",
+        url: mcpStub.url,
+        headers: {
+          Authorization: "Bearer mcp-secret-token-xyz",
+          "X-Workspace": "alpha"
+        },
+        enabled: true,
+        toolCount: 0
+      };
+
+      const savedClientView = await engine.updateSettings({
+        mcpServers: [initialServer]
+      });
+      // getSettings/updateSettings 对客户端回传掩码后的敏感 header，非敏感头原样保留 (@author ding.shichen)
+      expect(savedClientView.mcpServers[0]?.headers?.Authorization).not.toContain("mcp-secret-token-xyz");
+      expect(savedClientView.mcpServers[0]?.headers?.["X-Workspace"]).toBe("alpha");
+
+      // 客户端仅编辑 description 并回传掩码后的 mcpServers，原有明文 secret 不得被覆盖 (@author ding.shichen)
+      await engine.updateSettings({
+        mcpServers: savedClientView.mcpServers.map((s) => ({ ...s, description: "Updated desc" }))
+      });
+
+      const testOk = await engine.testMcpServer({ id: "stub-docs" });
+      expect(testOk.ok).toBe(true);
+      expect(testOk.toolCount).toBe(1);
+      expect(testOk.tools.map((t) => t.name)).toEqual(["ping_docs"]);
+      expect(mcpStub.seenAuthHeaders).toContain("Bearer mcp-secret-token-xyz");
+
+      const afterTestSettings = await engine.getSettings();
+      expect(afterTestSettings.mcpServers[0]?.toolCount).toBe(1);
+      expect(afterTestSettings.mcpServers[0]?.lastTestStatus).toBe("ok");
+
+      // 连接失败时错误信息必须对 env/headers 敏感值脱敏 (@author ding.shichen)
+      const failTest = await engine.testMcpServer({
+        server: {
+          id: "bad-remote",
+          name: "Bad Remote",
+          transport: "streamable_http",
+          url: "http://127.0.0.1:1/sk-secret-probe-999",
+          headers: { Authorization: "sk-secret-probe-999" },
+          enabled: false,
+          toolCount: 0
+        }
+      });
+      expect(failTest.ok).toBe(false);
+      expect(failTest.error ?? "").not.toContain("sk-secret-probe-999");
+    } finally {
+      await mcpStub.close();
+    }
+  });
+
+  it("enforces cloud sandbox MCP security policy when updating, toggling, or testing connectors", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({
+      driver,
+      mcpSecurityPolicy: {
+        allowCustomMcpInSandbox: false,
+        allowedTransports: ["streamable_http"],
+        allowedStdioCommands: [],
+        blockedStdioCommands: ["bash", "sh"],
+        allowedRemoteHostPatterns: ["127.0.0.1"]
+      }
+    });
+
+    await expect(
+      engine.updateSettings({
+        mcpServers: [
+          {
+            id: "custom-unlisted",
+            name: "Custom",
+            transport: "streamable_http",
+            url: "https://evil.example.com/mcp",
+            enabled: true,
+            toolCount: 0
+          }
+        ]
+      })
+    ).rejects.toThrow(/organization sandbox policy/i);
+
+    await expect(
+      engine.testMcpServer({
+        server: {
+          id: "catalog_blocked_transport",
+          templateId: "org_local",
+          name: "Org Stdio",
+          transport: "stdio",
+          command: "npx",
+          enabled: true,
+          toolCount: 0
+        }
+      })
+    ).resolves.toMatchObject({
+      ok: false,
+      toolCount: 0,
+      error: expect.stringMatching(/transport "stdio" is disabled/i)
+    });
+
+    await engine.updateSettings({
+      mcpServers: [
+        {
+          id: "disabled-unlisted",
+          name: "Disabled Unlisted",
+          transport: "streamable_http",
+          url: "https://evil.example.com/mcp",
+          enabled: false,
+          toolCount: 0
+        }
+      ]
+    });
+    await expect(engine.toggleMcpServer("disabled-unlisted", true)).rejects.toThrow(
+      /organization sandbox policy/i
+    );
+  });
+
+  it("synchronizes plugin skills + MCP servers across engine assembly, shared-item protection, and ContextSnapshot", async () => {
+    const mcpStub = await startLocalStreamableMcpStub("Bearer plugin-mcp-token");
+    try {
+      const skillDocs = new Map<string, string>([
+        ["docs-skill", "---\nname: docs-skill\ndescription: Docs helper\n---\nPLUGIN_SKILL_PROMPT_TOKEN"],
+        ["core-skill", "---\nname: core-skill\ndescription: Core helper\n---\nCORE_SKILL_PROMPT_TOKEN"]
+      ]);
+      const baseDriver = createInMemoryDriver();
+      const driver: IHarnessDriver = {
+        ...baseDriver,
+        env: {
+          ...baseDriver.env,
+          listSkills: async () => [
+            {
+              id: "docs-skill",
+              name: "docs-skill",
+              description: "Docs helper",
+              path: "/skills/docs-skill/SKILL.md",
+              scope: "project",
+              enabled: true,
+              tokensEstimate: 40
+            },
+            {
+              id: "core-skill",
+              name: "core-skill",
+              description: "Core helper",
+              path: "/skills/core-skill/SKILL.md",
+              scope: "global",
+              enabled: true,
+              tokensEstimate: 40
+            }
+          ],
+          readSkillFile: async (_wsRoot, relPath) => {
+            const normalized = relPath.replace(/^\/+/, "").replace(/^skills\//, "");
+            const name = normalized.split("/").filter(Boolean)[0] ?? "";
+            return skillDocs.get(name) ?? null;
+          }
+        }
+      };
+
+      const capturedPrompts: string[] = [];
+      class ProbeModel extends DeterministicMockChatModel {
+        override bindTools(...args: Parameters<DeterministicMockChatModel["bindTools"]>) {
+          const bound = super.bindTools(...args);
+          const clone = new ProbeModel({ modelName: this.modelName });
+          Object.assign(clone, bound);
+          return clone;
+        }
+
+        override async *_streamResponseChunks(
+          messages: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[0],
+          options: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[1],
+          runManager?: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[2]
+        ) {
+          capturedPrompts.push(
+            messages
+              .filter((m) => m.getType() === "system")
+              .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+              .join("\n")
+          );
+          yield* super._streamResponseChunks(messages, options, runManager);
+        }
+      }
+
+      const engine = new HarnessEngine({
+        driver,
+        modelFactoryOptions: {
+          mockModelFactory: (cfg) => new ProbeModel({ modelName: cfg.model })
+        }
+      });
+      await enableMockProviderAndModel(engine);
+
+      const docsMcp: McpServerConfig = {
+        id: "stub-docs",
+        name: "Stub Docs",
+        transport: "streamable_http",
+        url: mcpStub.url,
+        headers: { Authorization: "Bearer plugin-mcp-token" },
+        enabled: false,
+        toolCount: 0
+      };
+      const docsPlugin: PluginConfig = {
+        id: "plugin-docs-suite",
+        name: "Docs Suite",
+        description: "Bundle docs skill + stub MCP",
+        enabled: true,
+        skills: ["docs-skill"],
+        mcpServerIds: ["stub-docs"]
+      };
+
+      // 添加并启用 Plugin：应自动启用关联的 docs-skill 与 stub-docs (@author ding.shichen)
+      const afterEnable = await engine.updateSettings({
+        mcpServers: [docsMcp],
+        disabledSkillIds: ["docs-skill"],
+        plugins: [docsPlugin]
+      });
+      expect(afterEnable.mcpServers.find((s) => s.id === "stub-docs")?.enabled).toBe(true);
+      expect(afterEnable.disabledSkillIds).not.toContain("docs-skill");
+
+      const session = await engine.createSession({ title: "Plugin Closed Loop #102" });
+      await engine.sendMessage({ sessionId: session.id, content: "Turn 1 with plugin enabled" });
+      await waitForStatus(engine, session.id, "idle");
+
+      expect(capturedPrompts[0]).toContain("docs-skill");
+      const detailEnabled = await engine.getSessionDetail(session.id);
+      expect(detailEnabled.context?.skillsList.map((s) => s.id)).toContain("docs-skill");
+      expect(detailEnabled.context?.mcpToolsList.some((t) => t.source === "stub-docs")).toBe(true);
+      const enabledMcpTokens =
+        detailEnabled.context?.categories.find((c) => c.key === "mcp_tools")?.tokens ?? 0;
+      expect(enabledMcpTokens).toBeGreaterThan(0);
+
+      // 停用 Plugin：关联 MCP 与 Skill 同步停用，ContextSnapshot 即时清零 mcp_tools，下轮系统提示不再注入 docs-skill (@author ding.shichen)
+      const afterDisable = await engine.updateSettings({
+        plugins: [{ ...docsPlugin, enabled: false }]
+      });
+      expect(afterDisable.mcpServers.find((s) => s.id === "stub-docs")?.enabled).toBe(false);
+      expect(afterDisable.disabledSkillIds).toContain("docs-skill");
+
+      const detailDisabled = await engine.getSessionDetail(session.id);
+      expect(detailDisabled.context?.skillsList.map((s) => s.id)).not.toContain("docs-skill");
+      expect(detailDisabled.context?.mcpToolsList).toEqual([]);
+      expect(
+        detailDisabled.context?.categories.find((c) => c.key === "mcp_tools")?.tokens ?? -1
+      ).toBe(0);
+
+      await engine.sendMessage({ sessionId: session.id, content: "Turn 2 with plugin disabled" });
+      await waitForStatus(engine, session.id, "idle");
+      expect(capturedPrompts[1]).not.toContain("docs-skill");
+
+      // 共享保护：两个启用的插件均关联 docs-skill，仅关闭其中一个时 docs-skill 必须继续保留启用 (@author ding.shichen)
+      const sharedPlugin: PluginConfig = {
+        id: "plugin-shared-docs",
+        name: "Shared Docs Pack",
+        description: "Shares docs-skill",
+        enabled: true,
+        skills: ["docs-skill"],
+        mcpServerIds: []
+      };
+      await engine.updateSettings({
+        plugins: [{ ...docsPlugin, enabled: true }, sharedPlugin]
+      });
+      const afterPartialDisable = await engine.updateSettings({
+        plugins: [{ ...docsPlugin, enabled: false }, sharedPlugin]
+      });
+      expect(afterPartialDisable.disabledSkillIds).not.toContain("docs-skill");
+      expect(afterPartialDisable.mcpServers.find((s) => s.id === "stub-docs")?.enabled).toBe(false);
+    } finally {
+      await mcpStub.close();
+    }
+  });
 });

@@ -9,8 +9,11 @@ import type {
   AuthTokensResponse,
   ControlModelSummary,
   ControlProviderSummary,
+  EffectiveCatalogResponse,
   HarnessEventEnvelope,
   JsonRpcResponse,
+  ManagedRuntimeContext,
+  OrgMcpCatalogItem,
   RoutineDefinition,
   UsageDashboardStats,
   WorkspaceRuntimeDetail,
@@ -1911,5 +1914,316 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       query: "CloudIsolationMarker99"
     });
     expect(bobCrossWs.status).toBe(403);
+  }, 20_000);
+
+  it("#102 支持组织 MCP 目录 AES-256-GCM 加密托管与 RBAC 拦截、云端沙箱策略下发及零密钥泄漏", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-mcp-"));
+    const sandboxManager = new LocalProcessSandboxLifecycleManager(path.join(tmpDir, "sandboxes"));
+
+    const cp = await createControlPlaneServer({
+      sandboxManager,
+      jwtSecret: "test-jwt-secret-must-be-at-least-32-chars",
+      encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    // 1. 初始化组织管理员，并新建 auditor / member 账号 (@author ding.shichen)
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "MCP Governance Org",
+        email: "admin@mcp.test",
+        displayName: "Org Admin",
+        password: "AdminPassword123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const adminTokens = (await bootRes.json()) as AuthTokensResponse;
+
+    await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "auditor@mcp.test",
+        displayName: "Auditor",
+        password: "UserPass123!",
+        orgRole: "auditor"
+      })
+    });
+    await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "member@mcp.test",
+        displayName: "Member",
+        password: "UserPass123!",
+        orgRole: "member"
+      })
+    });
+
+    const loginAs = async (email: string, password: string) => {
+      const r = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password })
+      });
+      return (await r.json()) as AuthTokensResponse;
+    };
+    const auditorTokens = await loginAs("auditor@mcp.test", "UserPass123!");
+    const memberTokens = await loginAs("member@mcp.test", "UserPass123!");
+
+    // 2. RBAC 校验：member 全部拦截 403；auditor 仅可读不可写 (@author ding.shichen)
+    const memberGetRes = await fetch(`${baseUrl}/api/admin/mcp-catalog`, {
+      headers: { Authorization: `Bearer ${memberTokens.accessToken}` }
+    });
+    expect(memberGetRes.status).toBe(403);
+
+    const memberPostRes = await fetch(`${baseUrl}/api/admin/mcp-catalog`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${memberTokens.accessToken}`
+      },
+      body: JSON.stringify({ name: "Hack", transport: "stdio", command: "npx" })
+    });
+    expect(memberPostRes.status).toBe(403);
+
+    const auditorGetRes = await fetch(`${baseUrl}/api/admin/mcp-catalog`, {
+      headers: { Authorization: `Bearer ${auditorTokens.accessToken}` }
+    });
+    expect(auditorGetRes.status).toBe(200);
+
+    const auditorPostRes = await fetch(`${baseUrl}/api/admin/mcp-catalog`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auditorTokens.accessToken}`
+      },
+      body: JSON.stringify({ name: "Audit Blocked", transport: "stdio", command: "npx" })
+    });
+    expect(auditorPostRes.status).toBe(403);
+
+    // 3. org_admin 发布含敏感凭据的组织 MCP 目录，验证全链路仅回显掩码且审计日志不含明文 (@author ding.shichen)
+    const secretToken = "ghp_control_plane_secret_987654321";
+    const secretAuth = "Bearer org_remote_secret_abcdef";
+    const createStdioRes = await fetch(`${baseUrl}/api/admin/mcp-catalog`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        name: "Enterprise GitHub MCP",
+        description: "Org GitHub integration",
+        category: "developer",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-github"],
+        env: {
+          GITHUB_PERSONAL_ACCESS_TOKEN: secretToken,
+          GITHUB_API_URL: "https://api.github.com"
+        },
+        secretEnvKeys: ["GITHUB_PERSONAL_ACCESS_TOKEN"],
+        enabled: true
+      })
+    });
+    expect(createStdioRes.status).toBe(201);
+    const createdItem = (await createStdioRes.json()) as OrgMcpCatalogItem;
+    expect(createdItem.env.GITHUB_PERSONAL_ACCESS_TOKEN).not.toContain(secretToken);
+    expect(createdItem.env.GITHUB_API_URL).toBe("https://api.github.com");
+
+    const createHttpRes = await fetch(`${baseUrl}/api/admin/mcp-catalog`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        name: "Enterprise Docs HTTP",
+        description: "Remote docs endpoint",
+        category: "docs",
+        transport: "streamable_http",
+        url: "https://mcp.trusted.corp/mcp",
+        headers: {
+          Authorization: secretAuth,
+          "X-Org-Team": "platform"
+        },
+        secretHeaderKeys: ["Authorization"],
+        enabled: true
+      })
+    });
+    expect(createHttpRes.status).toBe(201);
+    const createdHttp = (await createHttpRes.json()) as OrgMcpCatalogItem;
+    expect(createdHttp.headers.Authorization).not.toContain(secretAuth);
+    expect(createdHttp.headers["X-Org-Team"]).toBe("platform");
+
+    // 仅更新描述并回传掩码占位时不得破坏底层密文，且响应仍脱敏 (@author ding.shichen)
+    const patchRes = await fetch(`${baseUrl}/api/admin/mcp-catalog`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        id: createdItem.id,
+        name: createdItem.name,
+        description: "Updated Org GitHub integration",
+        category: createdItem.category,
+        transport: createdItem.transport,
+        command: createdItem.command ?? undefined,
+        args: createdItem.args,
+        env: createdItem.env,
+        secretEnvKeys: createdItem.secretEnvKeys,
+        enabled: true
+      })
+    });
+    expect(patchRes.status).toBe(200);
+    const patchedItem = (await patchRes.json()) as OrgMcpCatalogItem;
+    expect(patchedItem.description).toBe("Updated Org GitHub integration");
+    expect(patchedItem.env.GITHUB_PERSONAL_ACCESS_TOKEN).not.toContain(secretToken);
+
+    // 4. 更新云端沙箱 MCP 安全策略 (@author ding.shichen)
+    const policyRes = await fetch(`${baseUrl}/api/admin/organization`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        mcpPolicy: {
+          allowCustomMcpInSandbox: false,
+          allowedTransports: ["streamable_http"],
+          allowedStdioCommands: ["npx"],
+          blockedStdioCommands: ["bash", "sh"],
+          allowedRemoteHostPatterns: ["mcp.trusted.corp"]
+        }
+      })
+    });
+    expect(policyRes.status).toBe(200);
+
+    // 5. member 获取目录与工作区 runtime-context，验证目录/策略下发与零明文泄漏 (@author ding.shichen)
+    const meCatalogRes = await fetch(`${baseUrl}/api/me/catalog`, {
+      headers: { Authorization: `Bearer ${memberTokens.accessToken}` }
+    });
+    expect(meCatalogRes.status).toBe(200);
+    const meCatalogText = await meCatalogRes.text();
+    expect(meCatalogText).not.toContain(secretToken);
+    expect(meCatalogText).not.toContain(secretAuth);
+    const meCatalog = JSON.parse(meCatalogText) as EffectiveCatalogResponse;
+    expect(meCatalog.policy.mcpPolicy?.allowCustomMcpInSandbox).toBe(false);
+    expect(meCatalog.policy.mcpPolicy?.allowedRemoteHostPatterns).toEqual(["mcp.trusted.corp"]);
+    expect(meCatalog.mcpCatalog?.some((c) => c.id === createdItem.id)).toBe(true);
+
+    const memberWsList = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${memberTokens.accessToken}` }
+      })
+    ).json()) as WorkspaceSummary[];
+    const memberWsId = memberWsList[0]!.id;
+
+    const rtCtxRes = await fetch(
+      `${baseUrl}/api/me/runtime-context?workspaceId=${encodeURIComponent(memberWsId)}`,
+      {
+        headers: { Authorization: `Bearer ${memberTokens.accessToken}` }
+      }
+    );
+    expect(rtCtxRes.status).toBe(200);
+    const rtCtxText = await rtCtxRes.text();
+    expect(rtCtxText).not.toContain(secretToken);
+    expect(rtCtxText).not.toContain(secretAuth);
+    const rtCtx = JSON.parse(rtCtxText) as ManagedRuntimeContext;
+    expect(rtCtx.policy?.mcpPolicy?.allowCustomMcpInSandbox).toBe(false);
+    expect(rtCtx.mcpCatalog?.some((c) => c.id === createdHttp.id)).toBe(true);
+
+    // 6. 网关 RPC 强制执行组织云端沙箱 MCP 安全策略 (@author ding.shichen)
+    const deniedCustomRpc = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${memberTokens.accessToken}`,
+        "X-Workspace-Id": memberWsId
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "mcp-policy-block",
+        method: "settings.update",
+        params: {
+          mcpServers: [
+            {
+              id: "unapproved-custom",
+              name: "Unapproved Custom",
+              transport: "streamable_http",
+              url: "https://mcp.trusted.corp/unapproved-custom",
+              enabled: true,
+              toolCount: 0
+            }
+          ]
+        }
+      })
+    });
+    const deniedCustomJson = (await deniedCustomRpc.json()) as JsonRpcResponse;
+    expect(deniedCustomJson.error).toBeDefined();
+    expect(deniedCustomJson.error?.message ?? "").toMatch(/MCP security policy|catalog/i);
+
+    // 允许来自组织目录的已授权连接器写入工作区配置 (@author ding.shichen)
+    const allowedCatalogRpc = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${memberTokens.accessToken}`,
+        "X-Workspace-Id": memberWsId
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "mcp-policy-allow",
+        method: "settings.update",
+        params: {
+          mcpServers: [
+            {
+              id: `catalog_${createdHttp.id}`,
+              templateId: createdHttp.id,
+              name: createdHttp.name,
+              transport: "streamable_http",
+              url: "https://mcp.trusted.corp/mcp",
+              enabled: true,
+              toolCount: 0
+            }
+          ]
+        }
+      })
+    });
+    const allowedCatalogJson = (await allowedCatalogRpc.json()) as JsonRpcResponse;
+    expect(allowedCatalogJson.error).toBeUndefined();
+
+    // 7. 删除目录条目并确认审计日志只含键名不含明文 (@author ding.shichen)
+    const delRes = await fetch(`${baseUrl}/api/admin/mcp-catalog/${encodeURIComponent(createdItem.id)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${adminTokens.accessToken}` }
+    });
+    expect(delRes.status).toBe(200);
+    expect((await delRes.json()) as { deleted: boolean }).toEqual({ deleted: true });
+
+    const auditRes = await fetch(`${baseUrl}/api/admin/audit-logs?limit=50`, {
+      headers: { Authorization: `Bearer ${adminTokens.accessToken}` }
+    });
+    expect(auditRes.status).toBe(200);
+    const auditRaw = await auditRes.text();
+    expect(auditRaw).not.toContain(secretToken);
+    expect(auditRaw).not.toContain(secretAuth);
+    expect(auditRaw).toContain("mcp_catalog.create");
+    expect(auditRaw).toContain("mcp_catalog.update");
+    expect(auditRaw).toContain("mcp_catalog.delete");
   }, 20_000);
 });
