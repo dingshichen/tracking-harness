@@ -29,6 +29,7 @@ import {
   type ContextSnapshot,
   type ModelConfig,
   type PermissionMode,
+  type ReasoningEffort,
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
@@ -326,6 +327,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     togglePlugin,
     setPermissionMode,
     setActiveModel,
+    setSessionReasoningEffort,
+    pendingSessionReasoningEffort,
     sendShortcut,
     sendMessage,
     compactSession,
@@ -1992,7 +1995,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
       {/* Bottom Micro Status Bar */}
       <div
-        className="mt-1.5 flex items-center justify-end gap-3 px-2 text-[11px]"
+        className="mt-1.5 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 px-2 text-[11px]"
         style={{ color: "var(--text-muted)" }}
       >
         <span
@@ -2041,6 +2044,53 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     {m.supportsReasoning !== false ? ` · ${m.reasoningEffort}` : ""}
                   </option>
                 ))}
+          </select>
+        )}
+
+        {activeModel && activeModel.supportsReasoning !== false && (
+          <select
+            aria-label="Session Reasoning Effort"
+            data-testid="session-reasoning-select"
+            title="Session reasoning depth override (applies to current session only)"
+            value={
+              (activeSession
+                ? activeSession.reasoningEffort
+                : pendingSessionReasoningEffort) ?? ""
+            }
+            onChange={(e) => {
+              const val = e.target.value;
+              void setSessionReasoningEffort(val ? (val as ReasoningEffort) : null);
+            }}
+            className="rounded-md px-1.5 py-0.5 outline-none transition hover:text-[var(--text-primary)]"
+            style={{
+              backgroundColor:
+                (activeSession
+                  ? activeSession.reasoningEffort
+                  : pendingSessionReasoningEffort) === "off"
+                  ? "var(--accent-soft)"
+                  : "var(--bg-sidebar)",
+              color:
+                (activeSession
+                  ? activeSession.reasoningEffort
+                  : pendingSessionReasoningEffort) === "off"
+                  ? "var(--accent)"
+                  : "var(--text-secondary)"
+            }}
+          >
+            <option value="">Default ({activeModel.reasoningEffort})</option>
+            <option value="off">Fast (Off)</option>
+            {(activeModel.supportedReasoningEfforts?.length
+              ? activeModel.supportedReasoningEfforts
+              : (["low", "medium", "high", "xhigh"] as ReasoningEffort[])
+            )
+              .filter((effort) => effort !== "off")
+              .map((effort) => (
+                <option key={effort} value={effort}>
+                  {effort === "xhigh"
+                    ? "xhigh"
+                    : effort.charAt(0).toUpperCase() + effort.slice(1)}
+                </option>
+              ))}
           </select>
         )}
 

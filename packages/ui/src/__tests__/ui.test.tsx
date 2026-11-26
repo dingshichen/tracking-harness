@@ -41,6 +41,11 @@ import { useHarnessStore, type PendingInterruptState } from "../store/useHarness
 import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
 import { buildSplitRows, parseUnifiedDiff } from "../utils/unified-diff.js";
+import {
+  buildArtifactExportFileName,
+  resolveArtifactFileExtension,
+  resolveArtifactWorkspacePath
+} from "../utils/artifact-export.js";
 import { arrayBufferToBase64 } from "../utils/file-encoding.js";
 import { computeCodeChallengeS256, generateCodeVerifier } from "../utils/sso-pkce.js";
 
@@ -12259,6 +12264,274 @@ describe("Customize Skills & Memory (#98)", () => {
       expect(useHarnessStore.getState().activeSessionId).toBe("sess-forked-1");
     });
   });
+
+  it("#103 ComposerDock toggles session reasoningEffort='off' per-session without mutating global settings, and carries pending effort into new session", async () => {
+    const now = "2026-11-26T00:00:00.000Z";
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.updateMode") {
+        return {
+          id: String(params?.sessionId ?? "sess-103-a"),
+          title: "Session A",
+          status: "idle" as const,
+          workbenchMode: "cowork" as const,
+          permissionMode: "auto" as const,
+          modelId: "m-reason",
+          reasoningEffort: params?.reasoningEffort === null ? undefined : params?.reasoningEffort,
+          workspaceRoot: "/workspace",
+          lastSeq: 1,
+          createdAt: now,
+          updatedAt: now
+        };
+      }
+      if (method === "session.create") {
+        return {
+          id: "sess-103-created",
+          title: "New Fast Session",
+          status: "idle" as const,
+          workbenchMode: "cowork" as const,
+          permissionMode: "auto" as const,
+          modelId: "m-reason",
+          reasoningEffort: params?.reasoningEffort,
+          workspaceRoot: "/workspace",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        };
+      }
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "sess-103-created");
+        return {
+          session: useHarnessStore.getState().sessions.find((s) => s.id === sid) ?? {
+            id: sid,
+            title: "New Fast Session",
+            status: "idle",
+            workbenchMode: "cowork",
+            permissionMode: "auto",
+            modelId: "m-reason",
+            reasoningEffort: "off",
+            workspaceRoot: "/workspace",
+            lastSeq: 0,
+            createdAt: now,
+            updatedAt: now
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: []
+        };
+      }
+      if (method === "session.context") {
+        return { categories: [], totalTokens: 128000, usedTokens: 1200, remainingTokens: 126800 };
+      }
+      return {};
+    });
+
+    const reasoningModel = {
+      id: "m-reason",
+      providerId: "p-mock",
+      provider: "mock" as const,
+      model: "mock-echo-agent",
+      label: "Reasoning Pro",
+      enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh"] as Array<
+        "low" | "medium" | "high" | "xhigh"
+      >,
+      reasoningEffort: "high" as const,
+      contextWindowTokens: 128_000,
+      maxOutputTokens: 16_384,
+      temperature: 0.2,
+      fallbackModels: []
+    };
+
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      connected: true,
+      client: { call, subscribe: () => () => {} } as never,
+      sessions: [
+        {
+          id: "sess-103-a",
+          title: "Session A",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          modelId: "m-reason",
+          workspaceRoot: "/workspace",
+          lastSeq: 1,
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: "sess-103-b",
+          title: "Session B",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          modelId: "m-reason",
+          workspaceRoot: "/workspace",
+          lastSeq: 1,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-103-a",
+      activeSessionStatus: "idle",
+      pendingSessionReasoningEffort: null,
+      settings: {
+        activeModelId: "m-reason",
+        providers: [{ id: "p-mock", name: "Mock", type: "mock", enabled: true }],
+        models: [reasoningModel],
+        systemInstructions: "",
+        permissionMode: "auto",
+        toolPermissionRules: { allow: [], ask: [], deny: [] },
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const select = screen.getByTestId("session-reasoning-select") as HTMLSelectElement;
+    expect(select.value).toBe("");
+
+    // 切换当前会话到 off 快速模式：只调用 session.updateMode，不得改动 settings.update
+    fireEvent.change(select, { target: { value: "off" } });
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.updateMode", {
+        sessionId: "sess-103-a",
+        reasoningEffort: "off"
+      });
+    });
+    expect(call).not.toHaveBeenCalledWith("settings.update", expect.anything());
+    expect(useHarnessStore.getState().settings?.models[0]?.reasoningEffort).toBe("high");
+    expect(useHarnessStore.getState().sessions.find((s) => s.id === "sess-103-b")?.reasoningEffort).toBeUndefined();
+
+    // 在欢迎态（activeSessionId = null）预设 off 后新建会话，应透传至 session.create
+    useHarnessStore.setState({ activeSessionId: null, pendingSessionReasoningEffort: null });
+    fireEvent.change(screen.getByTestId("session-reasoning-select"), { target: { value: "off" } });
+    expect(useHarnessStore.getState().pendingSessionReasoningEffort).toBe("off");
+    await useHarnessStore.getState().createNewSession();
+    expect(call).toHaveBeenCalledWith(
+      "session.create",
+      expect.objectContaining({
+        reasoningEffort: "off"
+      })
+    );
+  });
+
+  it("#103 SettingsModal Permissions section enforces org policy lock & deniedTools display and persists tool rules", async () => {
+    const now = "2026-11-26T00:00:00.000Z";
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "settings.update") {
+        const prev = useHarnessStore.getState().settings!;
+        return {
+          ...prev,
+          ...params
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      connected: true,
+      currentUser: {
+        id: "u-1",
+        email: "dev@acme.test",
+        displayName: "Dev",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      client: { call, subscribe: () => () => {} } as never,
+      settingsModalOpen: true,
+      settingsFocusSection: "permissions",
+      effectiveCatalog: {
+        models: [],
+        defaultModelId: undefined,
+        policy: {
+          defaultPermissionMode: "ask",
+          allowedPermissionModes: ["ask", "code"],
+          deniedTools: ["execute", "mcp__danger_*"],
+          systemInstructionsPrefix: ""
+        }
+      },
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "ask",
+        toolPermissionRules: { allow: [], ask: [], deny: [] },
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const section = screen.getByTestId("settings-permissions-section");
+    expect(section).toBeTruthy();
+
+    // 组织禁止 auto / plan，只允许 ask / code
+    const defaultSelect = within(section).getByTestId(
+      "settings-default-permission-mode"
+    ) as HTMLSelectElement;
+    const autoOpt = Array.from(defaultSelect.options).find((o) => o.value === "auto");
+    const codeOpt = Array.from(defaultSelect.options).find((o) => o.value === "code");
+    expect(autoOpt?.disabled).toBe(true);
+    expect(codeOpt?.disabled).toBe(false);
+
+    // 展示只读组织黑名单
+    const orgDeniedBox = within(section).getByTestId("settings-org-denied-tools");
+    expect(orgDeniedBox.textContent).toContain("execute");
+    expect(orgDeniedBox.textContent).toContain("mcp__danger_*");
+
+    // 添加 Allow / Ask / Deny 工具规则并通过 settings.update 持久化
+    fireEvent.change(within(section).getByTestId("tool-rule-input-allow"), {
+      target: { value: "write_file" }
+    });
+    fireEvent.click(within(section).getByTestId("tool-rule-add-allow"));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("settings.update", {
+        toolPermissionRules: {
+          allow: ["write_file"],
+          ask: [],
+          deny: []
+        }
+      });
+    });
+
+    fireEvent.change(within(section).getByTestId("tool-rule-input-deny"), {
+      target: { value: "delete" }
+    });
+    fireEvent.click(within(section).getByTestId("tool-rule-add-deny"));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("settings.update", {
+        toolPermissionRules: {
+          allow: ["write_file"],
+          ask: [],
+          deny: ["delete"]
+        }
+      });
+    });
+  });
 });
 
 describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试与 Plugins 管理闭环 (#102)", () => {
@@ -12563,5 +12836,561 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
     await waitFor(() => {
       expect(screen.queryByTestId("plugin-item-docs-suite")).toBeNull();
     });
+  });
+});
+
+describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 语言导出/保存", () => {
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      settings: null,
+      presets: [],
+      activePresetId: null,
+      environment: null,
+      sessions: [],
+      activeSessionId: null,
+      artifacts: [],
+      activeArtifactId: null,
+      settingsModalOpen: false,
+      rightInspectorOpen: false,
+      executionMode: "cloud",
+      authStatus: "unauthenticated",
+      currentUser: null
+    });
+  });
+
+  it("ControlCenterProvidersSection 与通用本地供应商表单支持 apiKeyEnv 切换且不落盘明文密钥", async () => {
+    const upsertProvider = vi.fn(async () => {});
+    const fetchAndSyncProviderModels = vi.fn(async () => 1);
+    const baseSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [
+        {
+          id: "local_prov_existing",
+          name: "Legacy Direct OpenAI",
+          type: "openai",
+          baseUrl: "https://relay.example.com/v1",
+          apiKey: "sk-legacy-plaintext",
+          enabled: true,
+          scope: "local",
+          managed: false
+        }
+      ],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    useHarnessStore.setState({
+      executionMode: "local-daemon",
+      settings: baseSettings,
+      effectiveCatalog: {
+        models: [],
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["ask", "plan", "code", "auto"],
+          systemInstructionsPrefix: ""
+        },
+        defaultModelId: ""
+      },
+      upsertProvider,
+      fetchAndSyncProviderModels
+    });
+
+    render(<ControlCenterProvidersSection />);
+    const section = screen.getByTestId("control-center-providers-section");
+
+    // 1. 新增时切换到 Env Var (apiKeyEnv)，非法变量名应提示错误并拦截保存
+    fireEvent.click(within(section).getByRole("button", { name: "Add Custom Provider" }));
+    fireEvent.click(within(section).getByRole("radio", { name: /Env Var/i }));
+    fireEvent.change(within(section).getByLabelText("Custom Provider API Key Env"), {
+      target: { value: "123-INVALID" }
+    });
+    fireEvent.click(within(section).getByRole("button", { name: "Save Provider" }));
+    expect(within(section).getByText(/cannot start with a digit/i)).toBeTruthy();
+    expect(upsertProvider).not.toHaveBeenCalled();
+
+    // 2. 填写合法环境变量名后保存，提交 apiKey: undefined 与 apiKeyEnv
+    fireEvent.change(within(section).getByLabelText("Custom Provider Name"), {
+      target: { value: "Env OpenAI" }
+    });
+    fireEvent.change(within(section).getByLabelText("Custom Provider API Key Env"), {
+      target: { value: "OPENAI_LOCAL_KEY" }
+    });
+    fireEvent.click(within(section).getByRole("button", { name: "Save & Fetch Models" }));
+
+    await waitFor(() => {
+      expect(upsertProvider).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Env OpenAI",
+          type: "openai",
+          apiKey: undefined,
+          apiKeyEnv: "OPENAI_LOCAL_KEY",
+          scope: "local",
+          managed: false
+        })
+      );
+      expect(fetchAndSyncProviderModels).toHaveBeenCalledTimes(1);
+    });
+
+    // 3. 将已有明文 key 供应商切换为 apiKeyEnv 时，必须显式清零旧明文 apiKey
+    fireEvent.click(within(section).getByRole("button", { name: "Edit custom provider Legacy Direct OpenAI" }));
+    fireEvent.click(within(section).getByRole("radio", { name: /Env Var/i }));
+    fireEvent.change(within(section).getByLabelText("Custom Provider API Key Env"), {
+      target: { value: "MIGRATED_ENV_KEY" }
+    });
+    fireEvent.click(within(section).getByRole("button", { name: "Save Provider" }));
+
+    await waitFor(() => {
+      expect(upsertProvider).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: "local_prov_existing",
+          apiKey: undefined,
+          apiKeyEnv: "MIGRATED_ENV_KEY"
+        })
+      );
+    });
+
+    cleanup();
+
+    // 4. 通用本地供应商表单（非中控认证模式）同样支持 apiKeyEnv 切换与 env 徽章展示
+    let savedSettings: HarnessSettings = { ...baseSettings, providers: [] };
+    const fakeClient = {
+      call: vi.fn(async (method: string, params?: unknown) => {
+        if (method === "settings.update") {
+          const patch = params as Partial<HarnessSettings>;
+          savedSettings = { ...savedSettings, ...patch };
+          return savedSettings;
+        }
+        if (method === "modelCatalog.list") return { items: [], vendors: [], syncStatus: null };
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      authStatus: "unauthenticated",
+      currentUser: null,
+      settingsModalOpen: true,
+      settings: savedSettings,
+      upsertProvider: async (prov) => {
+        savedSettings = {
+          ...savedSettings,
+          providers: [prov]
+        };
+        useHarnessStore.setState({ settings: savedSettings });
+      }
+    });
+
+    render(<SettingsModal />);
+    const dialog = screen.getByRole("dialog", { name: "Settings · Providers & Gateway" });
+    fireEvent.change(within(dialog).getByLabelText("Provider Protocol"), {
+      target: { value: "deepseek" }
+    });
+    fireEvent.change(within(dialog).getByLabelText("Provider Name"), {
+      target: { value: "Local DeepSeek Env" }
+    });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Env Var/i }));
+    fireEvent.change(within(dialog).getByLabelText("Provider API Key Env"), {
+      target: { value: "DEEPSEEK_API_KEY" }
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save Provider" }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText("env:DEEPSEEK_API_KEY")).toBeTruthy();
+    });
+    expect(savedSettings.providers[0]?.apiKey).toBeUndefined();
+    expect(savedSettings.providers[0]?.apiKeyEnv).toBe("DEEPSEEK_API_KEY");
+  });
+
+  it("supports renaming/overwriting presets and selecting presets when creating a new session", async () => {
+    let currentRoot = "/repo/alpha";
+    let serverPresets: EnvironmentPreset[] = [];
+    let serverSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [
+        {
+          id: "context7",
+          name: "Context7",
+          transport: "stdio",
+          command: "npx",
+          args: [],
+          enabled: true,
+          toolCount: 0
+        },
+        {
+          id: "github",
+          name: "GitHub",
+          transport: "stdio",
+          command: "npx",
+          args: [],
+          enabled: false,
+          toolCount: 0
+        }
+      ],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+    const sessionsMap = new Map<string, SessionSummary>();
+    const initialSession: SessionSummary = {
+      id: "sess-p-1",
+      title: "Initial Session",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: currentRoot,
+      lastSeq: 0,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    sessionsMap.set(initialSession.id, initialSession);
+    let sessionSeq = 2;
+
+    const fakeClient = {
+      call: vi.fn(async (method: string, params?: unknown) => {
+        if (method === "preset.list") return serverPresets;
+        if (method === "preset.save") {
+          const p = params as EnvironmentPreset;
+          const idx = serverPresets.findIndex((item) => item.id === p.id);
+          if (idx >= 0) {
+            serverPresets = serverPresets.map((item) => (item.id === p.id ? p : item));
+          } else {
+            serverPresets = [p, ...serverPresets];
+          }
+          return p;
+        }
+        if (method === "session.create") {
+          const p = (params ?? {}) as {
+            workspaceRoot?: string;
+            permissionMode?: PermissionMode;
+          };
+          if (p.workspaceRoot) currentRoot = p.workspaceRoot;
+          const created: SessionSummary = {
+            id: `sess-p-${sessionSeq++}`,
+            title: "New conversation",
+            status: "idle",
+            workbenchMode: "cowork",
+            permissionMode: p.permissionMode ?? "auto",
+            workspaceRoot: currentRoot,
+            lastSeq: 0,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          };
+          sessionsMap.set(created.id, created);
+          return created;
+        }
+        if (method === "session.get") {
+          const { sessionId } = params as { sessionId: string };
+          const sess = sessionsMap.get(sessionId)!;
+          return {
+            session: sess,
+            events: [],
+            todos: [],
+            diffs: [],
+            artifacts: [],
+            environment: {
+              hostLabel: "This computer",
+              mode: "local",
+              platform: "win32",
+              workspaceRoots: [sess.workspaceRoot],
+              activeRoot: sess.workspaceRoot,
+              gitBranch: "main",
+              gitDirtyCount: 0,
+              vncAvailable: false
+            },
+            context: { usedTokens: 0, totalTokens: 1_000_000, usedPercent: 0, categories: [] }
+          };
+        }
+        if (method === "workspace.mount") {
+          const { sessionId, rootPath } = params as { sessionId: string; rootPath: string };
+          currentRoot = rootPath;
+          const cur = sessionsMap.get(sessionId);
+          if (cur) sessionsMap.set(sessionId, { ...cur, workspaceRoot: rootPath });
+          return {
+            hostLabel: "This computer",
+            mode: "local",
+            platform: "win32",
+            workspaceRoots: [currentRoot],
+            activeRoot: currentRoot,
+            gitBranch: "main",
+            gitDirtyCount: 0,
+            vncAvailable: false
+          };
+        }
+        if (method === "session.updateMode") {
+          const { sessionId, permissionMode } = params as {
+            sessionId: string;
+            permissionMode?: PermissionMode;
+          };
+          const cur = sessionsMap.get(sessionId)!;
+          const updated = { ...cur, permissionMode: permissionMode ?? cur.permissionMode };
+          sessionsMap.set(sessionId, updated);
+          return updated;
+        }
+        if (method === "mcp.toggle") {
+          const { id, enabled } = params as { id: string; enabled: boolean };
+          serverSettings = {
+            ...serverSettings,
+            mcpServers: serverSettings.mcpServers.map((s) => (s.id === id ? { ...s, enabled } : s))
+          };
+          return serverSettings.mcpServers.find((s) => s.id === id);
+        }
+        if (method === "settings.get") return serverSettings;
+        if (method === "workspace.tree" || method === "skills.list" || method === "memories.list") {
+          return [];
+        }
+        if (method === "workspace.env") {
+          return {
+            hostLabel: "This computer",
+            mode: "local",
+            platform: "win32",
+            workspaceRoots: [currentRoot],
+            activeRoot: currentRoot,
+            gitBranch: "main",
+            gitDirtyCount: 0,
+            vncAvailable: false
+          };
+        }
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+    };
+
+    const seededPreset: EnvironmentPreset = {
+      id: "preset-alpha-1",
+      name: "Alpha Env",
+      workspaceRoots: ["/repo/alpha"],
+      connectorIds: ["context7"],
+      permissionMode: "auto",
+      createdAt: "2026-11-25T00:00:00.000Z"
+    };
+    const secondPreset: EnvironmentPreset = {
+      id: "preset-beta-2",
+      name: "Beta Env",
+      workspaceRoots: ["/repo/beta"],
+      connectorIds: ["github"],
+      permissionMode: "plan",
+      createdAt: "2026-11-25T00:01:00.000Z"
+    };
+    serverPresets = [seededPreset, secondPreset];
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      sessions: [initialSession],
+      activeSessionId: initialSession.id,
+      settings: serverSettings,
+      presets: serverPresets,
+      activePresetId: null,
+      environment: {
+        hostLabel: "This computer",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: [currentRoot],
+        activeRoot: currentRoot,
+        gitBranch: "main",
+        gitDirtyCount: 0,
+        vncAvailable: false
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
+    const leftSidebar = screen.getByLabelText("Left Sidebar");
+
+    // 1. 重命名已有预设（含重名校验与成功提交保留原 ID 和环境配置）
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "Rename preset Alpha Env" }));
+    const renameInput = within(rightInspector).getByLabelText("Rename preset input") as HTMLInputElement;
+    expect(renameInput.value).toBe("Alpha Env");
+    fireEvent.change(renameInput, { target: { value: "Beta Env" } });
+    fireEvent.submit(within(rightInspector).getByTestId("env-preset-rename-form-preset-alpha-1"));
+    await waitFor(() => {
+      expect(within(rightInspector).getByTestId("env-preset-error").textContent).toContain("already exists");
+    });
+
+    fireEvent.change(renameInput, { target: { value: "Alpha Renamed" } });
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "Confirm rename preset" }));
+    await waitFor(() => {
+      expect(within(rightInspector).getByRole("button", { name: "Apply preset Alpha Renamed" })).toBeTruthy();
+    });
+    expect(serverPresets.find((p) => p.id === "preset-alpha-1")?.name).toBe("Alpha Renamed");
+
+    // 2. 切换环境后覆盖更新 Alpha Renamed，应保留名称与 ID，更新目录/权限/MCP
+    await act(async () => {
+      await useHarnessStore.getState().mountFolder("/repo/gamma");
+      await useHarnessStore.getState().setPermissionMode("code");
+      await useHarnessStore.getState().toggleMcpServer("context7", false);
+      await useHarnessStore.getState().toggleMcpServer("github", true);
+    });
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "Update preset Alpha Renamed" }));
+    await waitFor(() => {
+      const updated = serverPresets.find((p) => p.id === "preset-alpha-1");
+      expect(updated?.workspaceRoots).toEqual(["/repo/gamma"]);
+      expect(updated?.permissionMode).toBe("code");
+      expect(updated?.connectorIds).toEqual(["github"]);
+    });
+
+    // 3. 通过左侧栏 New 下拉入口直接按预设 Beta Env 新建会话
+    fireEvent.click(within(leftSidebar).getByRole("button", { name: "New session from preset" }));
+    const presetMenu = within(leftSidebar).getByRole("menu", { name: "New session presets" });
+    fireEvent.click(within(presetMenu).getByRole("menuitem", { name: "New session with preset Beta Env" }));
+
+    await waitFor(() => {
+      const state = useHarnessStore.getState();
+      expect(state.sessions.length).toBe(2);
+      expect(state.activePresetId).toBe("preset-beta-2");
+      expect(state.environment?.activeRoot).toBe("/repo/beta");
+      const active = state.sessions.find((s) => s.id === state.activeSessionId);
+      expect(active?.permissionMode).toBe("plan");
+    });
+
+    // 4. 在新空会话欢迎页直接点击预设芯片切换预设 Alpha Renamed
+    const welcomePresets = screen.getByRole("region", { name: "Environment presets for new session" });
+    fireEvent.click(within(welcomePresets).getByRole("button", { name: "Use preset Alpha Renamed" }));
+    await waitFor(() => {
+      expect(useHarnessStore.getState().activePresetId).toBe("preset-alpha-1");
+      expect(useHarnessStore.getState().environment?.activeRoot).toBe("/repo/gamma");
+    });
+  });
+
+  it("exports code/react/chart artifacts with language-matched extensions and saves to workspace file", async () => {
+    // 1. 纯函数扩展名与路径推导验证
+    expect(resolveArtifactFileExtension({ kind: "code", language: "python" })).toBe("py");
+    expect(resolveArtifactFileExtension({ kind: "code", language: "TypeScript" })).toBe("ts");
+    expect(resolveArtifactFileExtension({ kind: "code", language: "rust" })).toBe("rs");
+    expect(resolveArtifactFileExtension({ kind: "code", language: "bash" })).toBe("sh");
+    expect(resolveArtifactFileExtension({ kind: "code", language: "powershell" })).toBe("ps1");
+    expect(resolveArtifactFileExtension({ kind: "code", language: "yaml" })).toBe("yaml");
+    expect(resolveArtifactFileExtension({ kind: "code" })).toBe("txt");
+    expect(resolveArtifactFileExtension({ kind: "react", language: "typescript" })).toBe("tsx");
+    expect(resolveArtifactFileExtension({ kind: "react", language: "javascript" })).toBe("jsx");
+    expect(resolveArtifactFileExtension({ kind: "chart" })).toBe("json");
+    expect(
+      buildArtifactExportFileName({ title: "utils.ts", kind: "code", language: "typescript" })
+    ).toBe("utils.ts");
+    expect(
+      resolveArtifactWorkspacePath({
+        title: "Traversal Guard",
+        kind: "code",
+        language: "python",
+        filePath: "../outside/evil.py"
+      })
+    ).toBe("Traversal_Guard.py");
+    expect(
+      resolveArtifactWorkspacePath({
+        title: "Relative Target",
+        kind: "code",
+        language: "typescript",
+        filePath: "/src/helper.ts"
+      })
+    ).toBe("src/helper.ts");
+
+    // 2. ArtifactsPane 导出按钮下载文件扩展名 + Save to workspace 动作验证
+    const pyArtifact: ArtifactRecord = {
+      artifactId: "art-py-104",
+      title: "Data Pipeline",
+      kind: "code",
+      language: "python",
+      content: "def run():\n    return 42\n",
+      version: 1,
+      createdAt: new Date().toISOString()
+    };
+
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "workspace.writeFile") {
+        const p = params as { path: string };
+        return { path: `/${p.path.replace(/^\/+/, "")}` };
+      }
+      if (method === "workspace.tree") {
+        return [{ name: "Data_Pipeline.py", path: "/Data_Pipeline.py", kind: "file", size: 22 }];
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: { call } as never,
+      artifacts: [pyArtifact],
+      activeArtifactId: pyArtifact.artifactId,
+      workspaceTree: []
+    });
+
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-artifact-104");
+    const revokeObjectUrlSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const originalCreateElement = document.createElement.bind(document);
+    let capturedDownloadName = "";
+    const createElementSpy = vi
+      .spyOn(document, "createElement")
+      .mockImplementation((tagName: string, options?: ElementCreationOptions) => {
+        const el = originalCreateElement(tagName, options);
+        if (tagName.toLowerCase() === "a") {
+          vi.spyOn(el as HTMLAnchorElement, "click").mockImplementation(() => {
+            capturedDownloadName = (el as HTMLAnchorElement).download;
+          });
+        }
+        return el;
+      });
+
+    try {
+      render(<ArtifactsPane />);
+      const pane = screen.getByLabelText("Artifacts Preview Pane");
+
+      // Preview 模式语言徽章应展示 python 而非通用 code
+      expect(within(pane).getByText("python")).toBeTruthy();
+
+      // 点击 Export artifact 必须生成 .py 扩展名而非 .md
+      fireEvent.click(within(pane).getByRole("button", { name: "Export artifact" }));
+      expect(capturedDownloadName).toBe("Data_Pipeline.py");
+
+      // 点击 Save to workspace 必须调用 workspace.writeFile 并刷新文件树
+      fireEvent.click(within(pane).getByRole("button", { name: "Save to workspace" }));
+      await waitFor(() => {
+        expect(call).toHaveBeenCalledWith("workspace.writeFile", {
+          path: "Data_Pipeline.py",
+          content: pyArtifact.content
+        });
+        expect(call).toHaveBeenCalledWith("workspace.tree", { maxDepth: 3 });
+      });
+      expect(useHarnessStore.getState().workspaceTree.map((n) => n.name)).toContain(
+        "Data_Pipeline.py"
+      );
+      expect(useHarnessStore.getState().toastMessage?.text).toContain("/Data_Pipeline.py");
+    } finally {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createElementSpy.mockRestore();
+    }
   });
 });

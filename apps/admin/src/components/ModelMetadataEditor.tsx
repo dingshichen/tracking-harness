@@ -511,6 +511,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
               className="rounded px-2 py-0.5 text-[11px] outline-none"
               style={{ backgroundColor: "var(--bg-elevated)" }}
             >
+              <option value="off">off (快速关闭思考)</option>
               {(supportedEfforts.length > 0 ? supportedEfforts : ALL_EFFORTS).map((eff) => (
                 <option key={eff} value={eff}>
                   {eff}

@@ -1165,6 +1165,90 @@ describe("apps/admin Control Center Console", () => {
     fireEvent.click(detailToggle);
     expect(screen.queryByTestId("audit-detail-row-aud-1")).toBeNull();
   });
+
+  it("#103 manages org deniedTools policy in PolicyView, propagates to MyResourcesView, and allows reasoningEffort='off' in ModelMetadataEditor", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-103"
+    });
+    const currentOrg: OrganizationSummary = {
+      ...makeOrg(),
+      deniedTools: ["delete"]
+    };
+    const updateOrgSpy = vi.fn(async (patch: Partial<OrganizationSummary>) => ({
+      ...currentOrg,
+      ...patch,
+      deniedTools: patch.deniedTools ?? currentOrg.deniedTools
+    }));
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listMyWorkspaces: vi.fn(async () => []),
+      getOrganization: vi.fn(async () => currentOrg),
+      updateOrganization: updateOrgSpy as AdminControlCenterClient["updateOrganization"],
+      getMyCatalog: vi.fn(async () => ({
+        models: [],
+        defaultModelId: undefined,
+        policy: {
+          defaultPermissionMode: "auto" as const,
+          allowedPermissionModes: ["ask", "auto", "plan"] as OrganizationSummary["allowedPermissionModes"],
+          deniedTools: ["delete", "execute"],
+          systemInstructionsPrefix: "Follow corporate policy."
+        }
+      }))
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const nav = screen.getByLabelText("Control Center Sections");
+    fireEvent.click(within(nav).getByText("安全策略"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-policy-view")).toBeTruthy();
+    });
+
+    // 初始展示已有规则并允许添加自定义/通配符规则后提交
+    const list = await screen.findByTestId("policy-denied-tools-list");
+    expect(within(list).getByText("delete")).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("policy-denied-tools-input"), {
+      target: { value: "execute, mcp__danger_*" }
+    });
+    fireEvent.click(screen.getByTestId("policy-denied-tools-add-btn"));
+    expect(within(screen.getByTestId("policy-denied-tools-list")).getByText("execute")).toBeTruthy();
+    expect(within(screen.getByTestId("policy-denied-tools-list")).getByText("mcp__danger_*")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "保存组织策略" }));
+    await waitFor(() => {
+      expect(updateOrgSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          deniedTools: ["delete", "execute", "mcp__danger_*"]
+        })
+      );
+    });
+
+    // 我的工作区与模型视图展示组织强制禁用工具
+    fireEvent.click(within(nav).getByText("我的工作区与模型"));
+    await waitFor(() => {
+      expect(screen.getByTestId("portal-my-resources-view")).toBeTruthy();
+    });
+    const myDenied = await screen.findByTestId("my-resources-denied-tools");
+    expect(within(myDenied).getByText("execute")).toBeTruthy();
+
+    // 供应商与模型编辑区支持将默认推理强度设为 off（快速模式）
+    fireEvent.click(within(nav).getByText("供应商与模型"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-providers-view")).toBeTruthy();
+    });
+    const addForm = await screen.findByTestId("admin-add-model-form-prov-org-1");
+    const reasoningToggle = within(addForm).getByLabelText("支持推理 (Reasoning)") as HTMLInputElement;
+    if (!reasoningToggle.checked) {
+      fireEvent.click(reasoningToggle);
+    }
+    const effortSelect = within(addForm).getByLabelText("默认推理强度") as HTMLSelectElement;
+    expect(Array.from(effortSelect.options).some((o) => o.value === "off")).toBe(true);
+  });
 });
 
 describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (#102)", () => {

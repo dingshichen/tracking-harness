@@ -39,6 +39,7 @@ const UpdateOrgSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
   defaultPermissionMode: PermissionModeSchema.optional(),
   allowedPermissionModes: z.array(PermissionModeSchema).min(1).optional(),
+  deniedTools: z.array(z.string().trim().min(1).max(120)).max(200).optional(),
   maxSandboxes: z.number().int().positive().optional(),
   maxRunningSandboxes: z.number().int().positive().optional(),
   sandboxImage: z.string().trim().min(1).optional(),

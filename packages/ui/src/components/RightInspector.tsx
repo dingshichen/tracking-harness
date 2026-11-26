@@ -8,7 +8,9 @@ import {
   Minimize2,
   MoreHorizontal,
   PanelRightClose,
+  Pencil,
   Plus,
+  RefreshCw,
   Settings,
   Terminal,
   Trash2,
@@ -143,6 +145,8 @@ export const RightInspector: React.FC<{
     presets,
     activePresetId,
     savePreset,
+    renamePreset,
+    updatePresetFromCurrent,
     applyPreset,
     deletePreset,
     toggleMcpServer,
@@ -160,10 +164,13 @@ export const RightInspector: React.FC<{
   const [presetEditorOpen, setPresetEditorOpen] = useState(false);
   const [presetNameDraft, setPresetNameDraft] = useState("");
   const [presetSaving, setPresetSaving] = useState(false);
+  const [renamingPresetId, setRenamingPresetId] = useState<string | null>(null);
+  const [presetRenameDraft, setPresetRenameDraft] = useState("");
   const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
   const [presetError, setPresetError] = useState<string | null>(null);
   const [presetSavedNotice, setPresetSavedNotice] = useState(false);
   const presetInputRef = useRef<HTMLInputElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
   const savedNoticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -205,6 +212,7 @@ export const RightInspector: React.FC<{
 
   const openPresetEditor = () => {
     setPresetError(null);
+    setRenamingPresetId(null);
     setPresetNameDraft(rootSegments || "Default Workspace");
     setPresetEditorOpen(true);
     window.requestAnimationFrame(() => {
@@ -256,6 +264,49 @@ export const RightInspector: React.FC<{
     setPresetError(null);
     try {
       await deletePreset(presetId);
+      if (renamingPresetId === presetId) {
+        setRenamingPresetId(null);
+      }
+    } catch (error) {
+      setPresetError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusyPresetId(null);
+    }
+  };
+
+  const openRenamePreset = (preset: EnvironmentPreset) => {
+    setPresetError(null);
+    setPresetEditorOpen(false);
+    setRenamingPresetId(preset.id);
+    setPresetRenameDraft(preset.name);
+    window.requestAnimationFrame(() => {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    });
+  };
+
+  const handleConfirmRenamePreset = async (e: React.FormEvent, presetId: string) => {
+    e.preventDefault();
+    if (busyPresetId !== null) return;
+    setBusyPresetId(presetId);
+    setPresetError(null);
+    try {
+      await renamePreset(presetId, presetRenameDraft);
+      setRenamingPresetId(null);
+    } catch (error) {
+      setPresetError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusyPresetId(null);
+    }
+  };
+
+  const handleOverwritePreset = async (presetId: string) => {
+    if (busyPresetId !== null) return;
+    setBusyPresetId(presetId);
+    setPresetError(null);
+    try {
+      await updatePresetFromCurrent(presetId);
+      setPresetsExpanded(true);
     } catch (error) {
       setPresetError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -588,6 +639,7 @@ export const RightInspector: React.FC<{
                           enabledConnectorIds
                         ));
                     const isBusy = busyPresetId === preset.id;
+                    const isRenaming = renamingPresetId === preset.id;
                     const rootTail = formatPresetRootTail(preset.workspaceRoots);
                     const titleText = `${preset.name} · ${preset.permissionMode} · ${preset.connectorIds.length} MCP · ${preset.workspaceRoots[0] || "Default"}`;
                     return (
@@ -595,7 +647,7 @@ export const RightInspector: React.FC<{
                         key={preset.id}
                         data-testid={`env-preset-item-${preset.id}`}
                         data-preset-active={isActive ? "true" : "false"}
-                        className="flex items-center gap-1 rounded-lg px-1.5 py-1 transition"
+                        className="flex items-center gap-0.5 rounded-lg px-1.5 py-1 transition"
                         style={{
                           backgroundColor: isActive ? "var(--bg-active)" : "var(--bg-elevated)",
                           border: isActive
@@ -603,57 +655,136 @@ export const RightInspector: React.FC<{
                             : "1px solid var(--border-subtle)"
                         }}
                       >
-                        <button
-                          type="button"
-                          aria-label={`Apply preset ${preset.name}`}
-                          aria-pressed={isActive}
-                          title={titleText}
-                          disabled={busyPresetId !== null}
-                          onClick={() => void handleApplyPreset(preset.id)}
-                          className="min-w-0 flex-1 rounded px-1 py-0.5 text-left transition hover:bg-[var(--bg-hover)] disabled:opacity-60"
-                        >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
-                              {preset.name}
-                            </span>
-                            {isBusy ? (
-                              <span className="shrink-0 text-[10px]" style={{ color: "var(--text-muted)" }}>
-                                Applying...
-                              </span>
-                            ) : isActive ? (
-                              <span
-                                className="shrink-0 rounded px-1 py-0.5 text-[10px] font-medium"
-                                style={{
-                                  backgroundColor: "var(--accent-soft)",
-                                  color: "var(--accent)"
-                                }}
-                              >
-                                Active
-                              </span>
-                            ) : null}
-                          </div>
-                          <div
-                            className="mt-0.5 flex items-center gap-1.5 truncate text-[10px]"
-                            style={{ color: "var(--text-muted)" }}
+                        {isRenaming ? (
+                          <form
+                            data-testid={`env-preset-rename-form-${preset.id}`}
+                            onSubmit={(e) => void handleConfirmRenamePreset(e, preset.id)}
+                            className="flex w-full items-center gap-1"
                           >
-                            <span className="font-code shrink-0">{preset.permissionMode}</span>
-                            <span>·</span>
-                            <span className="font-code shrink-0">{preset.connectorIds.length} MCP</span>
-                            <span>·</span>
-                            <span className="truncate">{rootTail}</span>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete preset ${preset.name}`}
-                          title={`Delete preset ${preset.name}`}
-                          disabled={busyPresetId !== null}
-                          onClick={() => void handleDeletePreset(preset.id)}
-                          className="shrink-0 rounded p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                          style={{ color: "var(--text-muted)" }}
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
+                            <input
+                              ref={renameInputRef}
+                              type="text"
+                              aria-label="Rename preset input"
+                              placeholder="Preset name"
+                              value={presetRenameDraft}
+                              disabled={isBusy}
+                              onChange={(e) => setPresetRenameDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setRenamingPresetId(null);
+                                  setPresetError(null);
+                                }
+                              }}
+                              className="min-w-0 flex-1 rounded bg-transparent px-1.5 py-0.5 text-[11px] outline-none"
+                              style={{
+                                color: "var(--text-primary)",
+                                border: "1px solid var(--accent)"
+                              }}
+                            />
+                            <button
+                              type="submit"
+                              aria-label="Confirm rename preset"
+                              title="Confirm rename"
+                              disabled={isBusy}
+                              className="shrink-0 rounded p-1 text-white transition disabled:opacity-50"
+                              style={{ backgroundColor: "var(--accent)" }}
+                            >
+                              <Check className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Cancel preset rename"
+                              title="Cancel (Esc)"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setRenamingPresetId(null);
+                                setPresetError(null);
+                              }}
+                              className="shrink-0 rounded p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                              style={{ color: "var(--text-muted)" }}
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </form>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              aria-label={`Apply preset ${preset.name}`}
+                              aria-pressed={isActive}
+                              title={titleText}
+                              disabled={busyPresetId !== null}
+                              onClick={() => void handleApplyPreset(preset.id)}
+                              className="min-w-0 flex-1 rounded px-1 py-0.5 text-left transition hover:bg-[var(--bg-hover)] disabled:opacity-60"
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
+                                  {preset.name}
+                                </span>
+                                {isBusy ? (
+                                  <span className="shrink-0 text-[10px]" style={{ color: "var(--text-muted)" }}>
+                                    Applying...
+                                  </span>
+                                ) : isActive ? (
+                                  <span
+                                    className="shrink-0 rounded px-1 py-0.5 text-[10px] font-medium"
+                                    style={{
+                                      backgroundColor: "var(--accent-soft)",
+                                      color: "var(--accent)"
+                                    }}
+                                  >
+                                    Active
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div
+                                className="mt-0.5 flex items-center gap-1.5 truncate text-[10px]"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                <span className="font-code shrink-0">{preset.permissionMode}</span>
+                                <span>·</span>
+                                <span className="font-code shrink-0">{preset.connectorIds.length} MCP</span>
+                                <span>·</span>
+                                <span className="truncate">{rootTail}</span>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Update preset ${preset.name}`}
+                              title={`Overwrite ${preset.name} with current environment`}
+                              disabled={busyPresetId !== null}
+                              onClick={() => void handleOverwritePreset(preset.id)}
+                              className="shrink-0 rounded p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                              style={{ color: "var(--text-muted)" }}
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Rename preset ${preset.name}`}
+                              title={`Rename preset ${preset.name}`}
+                              disabled={busyPresetId !== null}
+                              onClick={() => openRenamePreset(preset)}
+                              className="shrink-0 rounded p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                              style={{ color: "var(--text-muted)" }}
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete preset ${preset.name}`}
+                              title={`Delete preset ${preset.name}`}
+                              disabled={busyPresetId !== null}
+                              onClick={() => void handleDeletePreset(preset.id)}
+                              className="shrink-0 rounded p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                              style={{ color: "var(--text-muted)" }}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </>
+                        )}
                       </div>
                     );
                   })}

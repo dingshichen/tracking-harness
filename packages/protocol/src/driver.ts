@@ -3,6 +3,7 @@ import type {
   EnvironmentPreset,
   HarnessSettings,
   MemoryFileSummary,
+  ReasoningEffort,
   RoutineDefinition,
   SkillSummary,
   WorkspaceStorageStats
@@ -280,6 +281,7 @@ export type SessionUpdatePatch = Partial<
   >
 > & {
   groupId?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
 };
 
 /**

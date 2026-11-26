@@ -1,15 +1,34 @@
-import React, { useState } from "react";
-import { Check, Code, Copy, Download, Eye, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, Code, Copy, Download, Eye, FolderDown, Loader2, X } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { buildArtifactExportFileName } from "../utils/artifact-export.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
 
 export const ArtifactsPane: React.FC = () => {
-  const { artifacts, activeArtifactId, openArtifact, insertIntoComposer, showToast, theme } =
-    useHarnessStore();
+  const {
+    artifacts,
+    activeArtifactId,
+    openArtifact,
+    insertIntoComposer,
+    saveArtifactToWorkspace,
+    showToast,
+    theme
+  } = useHarnessStore();
   const [tab, setTab] = useState<"preview" | "code">("preview");
   const [copied, setCopied] = useState(false);
+  const [savingWorkspace, setSavingWorkspace] = useState(false);
+  const [savedWorkspace, setSavedWorkspace] = useState(false);
   const ctxMenu = useOptionalContextMenu();
+  const copiedTimerRef = useRef<number | null>(null);
+  const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+    };
+  }, []);
 
   const active =
     artifacts.find((a) => a.artifactId === activeArtifactId) ??
@@ -42,25 +61,34 @@ export const ArtifactsPane: React.FC = () => {
   const handleCopy = async () => {
     await navigator.clipboard?.writeText(active.content);
     setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
   };
 
   const handleDownload = () => {
-    const ext =
-      active.kind === "html"
-        ? "html"
-        : active.kind === "svg"
-          ? "svg"
-          : active.kind === "json"
-            ? "json"
-            : "md";
+    const fileName = buildArtifactExportFileName(active);
     const blob = new Blob([active.content], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${active.title.replace(/\s+/g, "_")}.${ext}`;
+    link.download = fileName;
     link.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleSaveToWorkspace = async () => {
+    if (savingWorkspace) return;
+    setSavingWorkspace(true);
+    try {
+      await saveArtifactToWorkspace(active);
+      setSavedWorkspace(true);
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = window.setTimeout(() => setSavedWorkspace(false), 1500);
+    } catch {
+      // 错误提示已由 store saveArtifactToWorkspace 统一抛出 Toast
+    } finally {
+      setSavingWorkspace(false);
+    }
   };
 
   return (
@@ -95,6 +123,13 @@ export const ArtifactsPane: React.FC = () => {
             label: "复制产物内容",
             onSelect: () => {
               void handleCopy();
+            }
+          },
+          {
+            id: "art-save-workspace",
+            label: "保存到工作区文件",
+            onSelect: () => {
+              void handleSaveToWorkspace();
             }
           },
           {
@@ -192,6 +227,22 @@ export const ArtifactsPane: React.FC = () => {
           </button>
           <button
             type="button"
+            title="Save to workspace"
+            aria-label="Save to workspace"
+            disabled={savingWorkspace}
+            onClick={() => void handleSaveToWorkspace()}
+            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+          >
+            {savingWorkspace ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : savedWorkspace ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <FolderDown className="h-3.5 w-3.5" />
+            )}
+          </button>
+          <button
+            type="button"
             title="Export artifact"
             aria-label="Export artifact"
             onClick={handleDownload}
@@ -231,7 +282,7 @@ export const ArtifactsPane: React.FC = () => {
             }}
           />
         ) : active.kind === "code" || active.kind === "json" ? (
-          <CodeBlock code={active.content} language={active.kind} />
+          <CodeBlock code={active.content} language={active.language || active.kind} />
         ) : (
           <article
             className="font-editorial min-w-0 break-words leading-7"

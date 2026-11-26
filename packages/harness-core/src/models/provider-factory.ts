@@ -26,12 +26,12 @@ export interface FetchProviderModelsInput {
   apiKeyEnv?: string;
 }
 
-function mapReasoningToOpenAI(effort: ReasoningEffort): "low" | "medium" | "high" {
+function mapReasoningToOpenAI(effort: Exclude<ReasoningEffort, "off">): "low" | "medium" | "high" {
   if (effort === "xhigh") return "high";
   return effort;
 }
 
-function mapReasoningBudgetAnthropic(effort: ReasoningEffort): number {
+function mapReasoningBudgetAnthropic(effort: Exclude<ReasoningEffort, "off">): number {
   switch (effort) {
     case "low":
       return 1024;
@@ -44,7 +44,7 @@ function mapReasoningBudgetAnthropic(effort: ReasoningEffort): number {
   }
 }
 
-function mapReasoningBudgetGemini(effort: ReasoningEffort): number {
+function mapReasoningBudgetGemini(effort: Exclude<ReasoningEffort, "off">): number {
   switch (effort) {
     case "low":
       return 1024;
@@ -58,6 +58,7 @@ function mapReasoningBudgetGemini(effort: ReasoningEffort): number {
 }
 
 const EFFORT_RANK: Record<ReasoningEffort, number> = {
+  off: -1,
   low: 0,
   medium: 1,
   high: 2,
@@ -65,14 +66,19 @@ const EFFORT_RANK: Record<ReasoningEffort, number> = {
 };
 
 /**
- * 根据模型的显式能力字段解析实际生效的推理强度；不支持推理时返回 null。
+ * 根据模型的显式能力字段与当前推理档位（含 `off` 快速模式）解析实际生效的推理强度；
+ * 不支持推理或显式关闭思考（`off`）时返回 null。
  * @author ding.shichen
  */
-export function resolveEffectiveReasoningEffort(config: ModelConfig): ReasoningEffort | null {
-  if (!config.supportsReasoning) {
+export function resolveEffectiveReasoningEffort(
+  config: ModelConfig
+): Exclude<ReasoningEffort, "off"> | null {
+  if (!config.supportsReasoning || config.reasoningEffort === "off") {
     return null;
   }
-  const supported = config.supportedReasoningEfforts ?? [];
+  const supported = (config.supportedReasoningEfforts ?? []).filter(
+    (e): e is Exclude<ReasoningEffort, "off"> => e !== "off"
+  );
   if (supported.length === 0) {
     return config.reasoningEffort;
   }
@@ -94,8 +100,22 @@ function resolveApiKey(
   input: { apiKey?: string; apiKeyEnv?: string },
   options: ModelFactoryOptions
 ): string | undefined {
+  const direct = input.apiKey?.trim();
+  if (direct) return direct;
+  const envName = input.apiKeyEnv?.trim();
+  if (!envName) return undefined;
   const resolveEnv = options.envLookup ?? (() => undefined);
-  return input.apiKey?.trim() || (input.apiKeyEnv ? resolveEnv(input.apiKeyEnv) : undefined);
+  return resolveEnv(envName)?.trim() || undefined;
+}
+
+function formatMissingApiKeyMessage(
+  target: string,
+  apiKeyEnv?: string
+): string {
+  const envName = apiKeyEnv?.trim();
+  return envName
+    ? `Missing API key for ${target}: environment variable "${envName}" is not set or empty`
+    : `Missing API key for ${target}`;
 }
 
 export function createChatModel(
@@ -103,19 +123,24 @@ export function createChatModel(
   options: ModelFactoryOptions = {}
 ): BaseChatModel {
   const apiKey = resolveApiKey(config, options);
+  const envName = !config.apiKey?.trim() ? config.apiKeyEnv?.trim() : undefined;
   const baseUrl = normalizeBaseUrl(config.baseUrl);
   const extraHeaders = options.extraHeaders;
   const effectiveEffort = resolveEffectiveReasoningEffort(config);
+  const explicitThinkingOff = Boolean(config.supportsReasoning && config.reasoningEffort === "off");
 
   switch (config.provider) {
     case "mock":
       return options.mockModelFactory
         ? options.mockModelFactory(config)
-        : new DeterministicMockChatModel({ modelName: config.model });
+        : new DeterministicMockChatModel({
+            modelName: config.model,
+            disableReasoning: config.reasoningEffort === "off"
+          });
 
     case "anthropic": {
       if (!apiKey) {
-        throw new Error(`Missing API key for Anthropic model ${config.model}`);
+        throw new Error(formatMissingApiKeyMessage(`Anthropic model ${config.model}`, envName));
       }
       const clientOptions =
         baseUrl || extraHeaders
@@ -142,15 +167,25 @@ export function createChatModel(
                 type: "enabled",
                 budget_tokens: thinkingBudget
               }
-            : undefined
+            : explicitThinkingOff
+              ? { type: "disabled" }
+              : undefined
       }) as unknown as BaseChatModel;
     }
 
     case "openai": {
-      if (!apiKey && !baseUrl) {
-        throw new Error(`Missing API key for OpenAI model ${config.model}`);
+      if (!apiKey && (!baseUrl || envName)) {
+        throw new Error(formatMissingApiKeyMessage(`OpenAI model ${config.model}`, envName));
       }
       const reasoningEnabled = effectiveEffort !== null;
+      const offReasoning = explicitThinkingOff
+        ? /gpt-5\.[1-9]/i.test(config.model)
+          ? ({ effort: "none" } as const)
+          : /^gpt-5(?:$|[-_])/i.test(config.model)
+            ? ({ effort: "minimal" } as const)
+            : undefined
+        : undefined;
+      const isGpt5Family = /^gpt-5/i.test(config.model);
       const configuration =
         baseUrl || extraHeaders
           ? {
@@ -161,19 +196,22 @@ export function createChatModel(
       return new ChatOpenAI({
         model: config.model,
         apiKey: apiKey || "EMPTY",
-        temperature: reasoningEnabled ? undefined : config.temperature,
+        temperature:
+          reasoningEnabled || (explicitThinkingOff && isGpt5Family)
+            ? undefined
+            : config.temperature,
         maxTokens: config.maxOutputTokens,
         reasoning:
           reasoningEnabled && effectiveEffort
             ? { effort: mapReasoningToOpenAI(effectiveEffort) }
-            : undefined,
+            : offReasoning,
         configuration
       }) as unknown as BaseChatModel;
     }
 
     case "google-genai": {
       if (!apiKey) {
-        throw new Error(`Missing API key for Google Gemini model ${config.model}`);
+        throw new Error(formatMissingApiKeyMessage(`Google Gemini model ${config.model}`, envName));
       }
       return new ChatGoogleGenerativeAI({
         model: config.model,
@@ -187,14 +225,20 @@ export function createChatModel(
                 thinkingBudget: mapReasoningBudgetGemini(effectiveEffort)
               }
             }
-          : {}),
+          : explicitThinkingOff
+            ? {
+                thinkingConfig: {
+                  thinkingBudget: 0
+                }
+              }
+            : {}),
         ...(extraHeaders ? { customHeaders: extraHeaders } : {})
       }) as unknown as BaseChatModel;
     }
 
     case "deepseek": {
       if (!apiKey) {
-        throw new Error(`Missing API key for DeepSeek model ${config.model}`);
+        throw new Error(formatMissingApiKeyMessage(`DeepSeek model ${config.model}`, envName));
       }
       const configuration =
         baseUrl || extraHeaders
@@ -350,13 +394,14 @@ export async function fetchProviderModels(
   }
 
   const apiKey = resolveApiKey(input, options);
+  const envName = !input.apiKey?.trim() ? input.apiKeyEnv?.trim() : undefined;
   const customBase = normalizeBaseUrl(input.baseUrl);
 
   switch (input.type) {
     case "openai":
     case "deepseek": {
-      if (!apiKey && !customBase) {
-        throw new Error(`Missing API key for ${input.type} provider`);
+      if (!apiKey && (!customBase || envName)) {
+        throw new Error(formatMissingApiKeyMessage(`${input.type} provider`, envName));
       }
       const base =
         customBase ??
@@ -373,7 +418,7 @@ export async function fetchProviderModels(
 
     case "anthropic": {
       if (!apiKey) {
-        throw new Error("Missing API key for Anthropic provider");
+        throw new Error(formatMissingApiKeyMessage("Anthropic provider", envName));
       }
       const base = customBase ?? "https://api.anthropic.com";
       const urls = /\/v1$/i.test(base)
@@ -399,7 +444,7 @@ export async function fetchProviderModels(
 
     case "google-genai": {
       if (!apiKey) {
-        throw new Error("Missing API key for Google Gemini provider");
+        throw new Error(formatMissingApiKeyMessage("Google Gemini provider", envName));
       }
       const base = customBase ?? "https://generativelanguage.googleapis.com";
       const urls = /\/v1(?:beta)?$/i.test(base)

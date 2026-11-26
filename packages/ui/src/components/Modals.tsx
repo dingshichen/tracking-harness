@@ -7,8 +7,6 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  Eye,
-  EyeOff,
   FileText,
   Loader2,
   MessageSquare,
@@ -48,11 +46,17 @@ import { ControlCenterProvidersSection } from "./ControlCenterSettingsSection.js
 import { AppearancePreferencesSection } from "./AppearancePreferencesSection.js";
 import { CustomizeMemorySection, CustomizeSkillsSection } from "./CustomizeSections.js";
 import { SettingsMcpSection, SettingsPluginsSection } from "./SettingsMcpPluginsSections.js";
+import { PermissionSettingsSection } from "./PermissionSettingsSection.js";
 import {
   CustomModelEditorForm,
   ModelCapabilityBadges,
   ModelCatalogSyncBar
 } from "./ModelMetadataPanel.js";
+import {
+  ProviderKeySourceField,
+  resolveProviderCredentialsPayload,
+  type ProviderKeySource
+} from "./ProviderKeySourceField.js";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -1744,7 +1748,9 @@ export const SettingsModal: React.FC = () => {
   const [providerType, setProviderType] = useState<LlmProviderId>("openai");
   const [providerName, setProviderName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
+  const [keySource, setKeySource] = useState<ProviderKeySource>("direct");
   const [apiKey, setApiKey] = useState("");
+  const [apiKeyEnv, setApiKeyEnv] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
   const [formBusy, setFormBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -1760,6 +1766,8 @@ export const SettingsModal: React.FC = () => {
   const [gatewayBusy, setGatewayBusy] = useState(false);
   const [gatewayFeedback, setGatewayFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const permissionsSectionRef = useRef<HTMLElement>(null);
+  const permissionModeSelectRef = useRef<HTMLSelectElement>(null);
   const compactionSectionRef = useRef<HTMLElement>(null);
   const appearanceSectionRef = useRef<HTMLElement>(null);
   const thresholdSliderRef = useRef<HTMLInputElement>(null);
@@ -1778,7 +1786,11 @@ export const SettingsModal: React.FC = () => {
       setCompactionFeedback(null);
       return;
     }
-    if (settingsFocusSection === "compaction") {
+    if (settingsFocusSection === "permissions") {
+      clearSettingsFocusSection();
+      permissionsSectionRef.current?.scrollIntoView?.({ block: "nearest" });
+      permissionModeSelectRef.current?.focus();
+    } else if (settingsFocusSection === "compaction") {
       clearSettingsFocusSection();
       compactionSectionRef.current?.scrollIntoView?.({ block: "nearest" });
       thresholdSliderRef.current?.focus();
@@ -1843,7 +1855,9 @@ export const SettingsModal: React.FC = () => {
     setProviderType("openai");
     setProviderName("");
     setBaseUrl("");
+    setKeySource("direct");
     setApiKey("");
+    setApiKeyEnv("");
     setShowApiKey(false);
     setFormError(null);
   };
@@ -1853,7 +1867,9 @@ export const SettingsModal: React.FC = () => {
     setProviderType("openai");
     setProviderName("");
     setBaseUrl("");
+    setKeySource("direct");
     setApiKey("");
+    setApiKeyEnv("");
     setShowApiKey(false);
     setFormError(null);
     setFormOpen(true);
@@ -1864,7 +1880,9 @@ export const SettingsModal: React.FC = () => {
     setProviderType(prov.type);
     setProviderName(prov.name);
     setBaseUrl(prov.baseUrl ?? "");
-    setApiKey(prov.apiKey ?? "");
+    setKeySource(prov.apiKeyEnv ? "env" : "direct");
+    setApiKey("");
+    setApiKeyEnv(prov.apiKeyEnv ?? "");
     setShowApiKey(false);
     setFormError(null);
     setFormOpen(true);
@@ -1910,14 +1928,21 @@ export const SettingsModal: React.FC = () => {
       const existing = editingProviderId
         ? providers.find((p) => p.id === editingProviderId)
         : undefined;
+      const credentials = resolveProviderCredentialsPayload({
+        providerType,
+        keySource,
+        apiKey,
+        apiKeyEnv,
+        existing
+      });
       const id = existing?.id ?? `prov_${providerType}_${Date.now()}`;
       const nextProvider: ProviderConfig = {
         id,
         name: providerName.trim() || PROVIDER_TYPE_META[providerType].defaultName,
         type: providerType,
         baseUrl: baseUrl.trim() || undefined,
-        apiKey: apiKey.trim() || undefined,
-        apiKeyEnv: existing?.apiKeyEnv,
+        apiKey: credentials.apiKey,
+        apiKeyEnv: credentials.apiKeyEnv,
         enabled: existing?.enabled ?? true
       };
       await upsertProvider(nextProvider);
@@ -2051,34 +2076,31 @@ export const SettingsModal: React.FC = () => {
                     />
                   </div>
 
-                  <div>
-                    <label
-                      className="mb-1 block text-[11px]"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      API Key
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type={showApiKey ? "text" : "password"}
-                        aria-label="Provider API Key"
-                        placeholder="sk-..."
-                        value={apiKey}
-                        onChange={(e) => setApiKey(e.target.value)}
-                        className="font-code flex-1 rounded-lg px-2.5 py-1.5 outline-none"
-                        style={{ backgroundColor: "var(--bg-elevated)" }}
-                      />
-                      <button
-                        type="button"
-                        aria-label={showApiKey ? "Hide API key" : "Show API key"}
-                        onClick={() => setShowApiKey((v) => !v)}
-                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-                        style={{ backgroundColor: "var(--bg-elevated)" }}
-                      >
-                        {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                      </button>
-                    </div>
-                  </div>
+                  <ProviderKeySourceField
+                    providerType={providerType}
+                    keySource={keySource}
+                    onKeySourceChange={(next) => {
+                      setKeySource(next);
+                      setFormError(null);
+                    }}
+                    apiKey={apiKey}
+                    onApiKeyChange={setApiKey}
+                    showApiKey={showApiKey}
+                    onToggleShowApiKey={() => setShowApiKey((v) => !v)}
+                    apiKeyEnv={apiKeyEnv}
+                    onApiKeyEnvChange={setApiKeyEnv}
+                    isEditing={Boolean(editingProviderId)}
+                    hasExistingDirectKey={Boolean(
+                      editingProviderId &&
+                        (() => {
+                          const match = providers.find((p) => p.id === editingProviderId);
+                          return match && !match.apiKeyEnv && match.apiKey;
+                        })()
+                    )}
+                    apiKeyAriaLabel="Provider API Key"
+                    apiKeyEnvAriaLabel="Provider API Key Env"
+                    keySourceGroupAriaLabel="Provider API Key Source"
+                  />
                 </>
               )}
 
@@ -2201,6 +2223,15 @@ export const SettingsModal: React.FC = () => {
                       >
                         {PROVIDER_TYPE_META[prov.type].label}
                       </span>
+                      {prov.apiKeyEnv && (
+                        <span
+                          className="font-code rounded px-1.5 py-0.5 text-[10px]"
+                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                          title={`API key resolved from process.env.${prov.apiKeyEnv}`}
+                        >
+                          env:{prov.apiKeyEnv}
+                        </span>
+                      )}
 
                       <span
                         className="font-code text-[11px]"
@@ -2497,7 +2528,13 @@ export const SettingsModal: React.FC = () => {
         </section>
         )}
 
-        {/* 2. MCP Connectors & Plugins Capability Packs Sections */}
+        {/* 2. Permissions & Per-Tool Rules Section */}
+        <PermissionSettingsSection
+          sectionRef={permissionsSectionRef}
+          permissionModeSelectRef={permissionModeSelectRef}
+        />
+
+        {/* 3. MCP Connectors & Plugins Capability Packs Sections */}
         <SettingsMcpSection modalOpen={settingsModalOpen} />
         <SettingsPluginsSection modalOpen={settingsModalOpen} />
 

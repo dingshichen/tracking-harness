@@ -15,15 +15,19 @@ import {
   isMaskedMcpValue,
   isValidCronExpression,
   McpSecurityPolicySchema,
+  matchToolPermissionPattern,
   MemoryFileSummarySchema,
   ModelCatalogEntrySchema,
   ModelConfigSchema,
   MyQuotaStatusItemSchema,
   normalizeHarnessSettings,
+  normalizeToolPermissionRules,
   OrgMcpCatalogUpsertInputSchema,
+  ProviderConfigSchema,
   ReasoningEffortSchema,
   redactMcpServerConfig,
   resolveEffectiveModelConfig,
+  resolveToolPermissionDecision,
   restoreMaskedMcpSecrets,
   RoutineDefinitionSchema,
   RpcMethodSchemas,
@@ -298,8 +302,8 @@ describe("protocol state machine & schemas", () => {
     }
   });
 
-  it("validates model catalog schemas, keeps 4 reasoning levels, and preserves backward compatibility", () => {
-    expect(ReasoningEffortSchema.options).toEqual(["low", "medium", "high", "xhigh"]);
+  it("validates model catalog schemas, supports off fast mode, and preserves backward compatibility", () => {
+    expect(ReasoningEffortSchema.options).toEqual(["off", "low", "medium", "high", "xhigh"]);
     expect(ReasoningEffortSchema.safeParse("minimal").success).toBe(false);
 
     const legacyModel = ModelConfigSchema.parse({
@@ -757,6 +761,31 @@ describe("protocol state machine & schemas", () => {
     });
     expect(rewindParams.restoreFiles).toBe(true);
   });
+
+  it("validates workspace.writeFile RPC params and ProviderConfig apiKeyEnv without plaintext apiKey", () => {
+    const parsedWrite = RpcMethodSchemas["workspace.writeFile"].params.parse({
+      path: "scripts/hello.py",
+      content: "print('hello')"
+    });
+    expect(parsedWrite).toEqual({
+      path: "scripts/hello.py",
+      content: "print('hello')"
+    });
+    expect(() =>
+      RpcMethodSchemas["workspace.writeFile"].params.parse({ path: "   ", content: "x" })
+    ).toThrow();
+
+    const envProvider = ProviderConfigSchema.parse({
+      id: "prov-env-1",
+      name: "Local Env OpenAI",
+      type: "openai",
+      apiKeyEnv: "OPENAI_API_KEY",
+      scope: "local",
+      managed: false
+    });
+    expect(envProvider.apiKey).toBeUndefined();
+    expect(envProvider.apiKeyEnv).toBe("OPENAI_API_KEY");
+  });
 });
 
 describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () => {
@@ -939,5 +968,82 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
       orgCatalog
     );
     expect(deniedSse.allowed).toBe(false);
+  });
+
+  it("supports session-level reasoningEffort overrides (including off) and tool permission rule precedence", () => {
+    const sendOff = RpcMethodSchemas["session.send"].params.parse({
+      sessionId: "sess_1",
+      content: "quick answer",
+      reasoningEffort: "off"
+    });
+    expect(sendOff.reasoningEffort).toBe("off");
+
+    const resetMode = RpcMethodSchemas["session.updateMode"].params.parse({
+      sessionId: "sess_1",
+      reasoningEffort: null
+    });
+    expect(resetMode.reasoningEffort).toBeNull();
+
+    const sess = SessionSummarySchema.parse({
+      id: "sess_1",
+      title: "Fast mode",
+      status: "idle",
+      workspaceRoot: "/repo",
+      reasoningEffort: "off",
+      createdAt: "2026-11-26T00:00:00.000Z",
+      updatedAt: "2026-11-26T00:00:00.000Z"
+    });
+    expect(sess.reasoningEffort).toBe("off");
+
+    const rules = normalizeToolPermissionRules({
+      allow: [" write_file ", "mcp__docs_*", "write_file"],
+      ask: ["browser_*"],
+      deny: ["execute"]
+    });
+    expect(rules).toEqual({
+      allow: ["write_file", "mcp__docs_*"],
+      ask: ["browser_*"],
+      deny: ["execute"]
+    });
+    expect(matchToolPermissionPattern("mcp__docs_search", "mcp__docs_*")).toBe(true);
+    expect(matchToolPermissionPattern("read_file", "mcp__docs_*")).toBe(false);
+
+    // 组织黑名单优先级最高，无法被用户 allowlist 或 auto 模式绕过
+    expect(
+      resolveToolPermissionDecision("write_file", "auto", { allow: ["write_file", "*"] }, ["write_file"])
+    ).toEqual({ decision: "deny", source: "organization" });
+
+    // 用户 deny 高于 allow
+    expect(
+      resolveToolPermissionDecision("execute", "auto", { allow: ["execute"], deny: ["execute"] }, [])
+    ).toEqual({ decision: "deny", source: "user-deny" });
+
+    // ask 模式下 allowlist 放行，未配置工具按默认策略询问
+    expect(resolveToolPermissionDecision("write_file", "ask", rules, [])).toEqual({
+      decision: "allow",
+      source: "user-allow"
+    });
+    expect(resolveToolPermissionDecision("edit_file", "ask", rules, [])).toEqual({
+      decision: "ask",
+      source: "mode-default"
+    });
+    expect(resolveToolPermissionDecision("mcp__docs_search", "ask", rules, [])).toEqual({
+      decision: "allow",
+      source: "user-allow"
+    });
+    expect(resolveToolPermissionDecision("mcp__other_tool", "ask", rules, [])).toEqual({
+      decision: "ask",
+      source: "mode-default"
+    });
+
+    // code / auto 下 user-ask 触发审批，未命中的默认放行
+    expect(resolveToolPermissionDecision("browser_click", "code", rules, [])).toEqual({
+      decision: "ask",
+      source: "user-ask"
+    });
+    expect(resolveToolPermissionDecision("write_file", "code", { allow: [], ask: [], deny: [] }, [])).toEqual({
+      decision: "allow",
+      source: "mode-default"
+    });
   });
 });

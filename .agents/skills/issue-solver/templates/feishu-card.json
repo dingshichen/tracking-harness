@@ -20,7 +20,7 @@
     "blocked": {
       "header_template": "red",
       "title": "[issue-solver] issue{{#issue_number}} #{{issue_number}}{{/issue_number}} 处理完成（触发熔断阻塞）",
-      "badge": "<font color='red'>已阻塞 · 连续 2 轮全栈验证失败需人工介入</font>"
+      "badge": "<font color='red'>已阻塞 · 连续 3 轮全栈验证失败需人工介入</font>"
     },
     "skipped": {
       "header_template": "grey",
