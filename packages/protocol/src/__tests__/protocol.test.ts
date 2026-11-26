@@ -3,20 +3,28 @@ import {
   assertValidSessionTransition,
   AuthMeResponseSchema,
   AuthStatusResponseSchema,
+  BUILTIN_MCP_TEMPLATES,
   canTransitionSessionStatus,
   ChangeMyPasswordInputSchema,
+  DEFAULT_MCP_SECURITY_POLICY,
+  evaluateMcpSandboxPolicy,
   getEnabledModels,
   HarnessEventEnvelopeSchema,
   HarnessSettingsPatchSchema,
   HarnessSettingsSchema,
+  isMaskedMcpValue,
   isValidCronExpression,
+  McpSecurityPolicySchema,
   MemoryFileSummarySchema,
   ModelCatalogEntrySchema,
   ModelConfigSchema,
   MyQuotaStatusItemSchema,
   normalizeHarnessSettings,
+  OrgMcpCatalogUpsertInputSchema,
   ReasoningEffortSchema,
+  redactMcpServerConfig,
   resolveEffectiveModelConfig,
+  restoreMaskedMcpSecrets,
   RoutineDefinitionSchema,
   RpcMethodSchemas,
   SessionGroupSchema,
@@ -675,5 +683,188 @@ describe("protocol state machine & schemas", () => {
     expect(agg.items[0]?.hitKind).toBe("artifact");
     expect(agg.items[0]?.matchCount).toBe(2);
     expect(agg.items[0]?.hits).toHaveLength(2);
+  });
+});
+
+describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () => {
+  it("redacts sensitive MCP env/headers and preserves existing secrets on masked updates", () => {
+    const stdioServer = {
+      id: "gh",
+      name: "GitHub",
+      transport: "stdio" as const,
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-github"],
+      env: {
+        GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_1234567890abcdef",
+        PUBLIC_REGION: "us-east-1"
+      },
+      enabled: true,
+      toolCount: 4
+    };
+
+    const redactedStdio = redactMcpServerConfig(stdioServer);
+    expect(redactedStdio.env?.GITHUB_PERSONAL_ACCESS_TOKEN).not.toContain("1234567890abcdef");
+    expect(isMaskedMcpValue(redactedStdio.env?.GITHUB_PERSONAL_ACCESS_TOKEN ?? "")).toBe(true);
+    expect(redactedStdio.env?.PUBLIC_REGION).toBe("us-east-1");
+    expect(redactedStdio.secretEnvKeys).toEqual(["GITHUB_PERSONAL_ACCESS_TOKEN"]);
+
+    const restoredStdio = restoreMaskedMcpSecrets(
+      {
+        ...redactedStdio,
+        env: {
+          ...redactedStdio.env,
+          CUSTOM_TOKEN: "new-plain-secret"
+        }
+      },
+      stdioServer
+    );
+    expect(restoredStdio.env?.GITHUB_PERSONAL_ACCESS_TOKEN).toBe("ghp_1234567890abcdef");
+    expect(restoredStdio.env?.CUSTOM_TOKEN).toBe("new-plain-secret");
+
+    const httpServer = {
+      id: "remote",
+      name: "Remote Docs",
+      transport: "streamable_http" as const,
+      url: "https://mcp.example.com/mcp",
+      headers: {
+        Authorization: "Bearer super_secret_token_999",
+        "X-Tenant": "acme"
+      },
+      enabled: true,
+      toolCount: 2
+    };
+    const redactedHttp = redactMcpServerConfig(httpServer);
+    expect(isMaskedMcpValue(redactedHttp.headers?.Authorization ?? "")).toBe(true);
+    expect(redactedHttp.headers?.["X-Tenant"]).toBe("acme");
+    expect(redactedHttp.secretHeaderKeys).toEqual(["Authorization"]);
+
+    const restoredHttp = restoreMaskedMcpSecrets(redactedHttp, httpServer);
+    expect(restoredHttp.headers?.Authorization).toBe("Bearer super_secret_token_999");
+    expect(restoredHttp.headers?.["X-Tenant"]).toBe("acme");
+  });
+
+  it("validates builtin templates, org catalog upserts, and mcp.test RPC schema", () => {
+    expect(BUILTIN_MCP_TEMPLATES.length).toBeGreaterThanOrEqual(5);
+    const catalogPayload = OrgMcpCatalogUpsertInputSchema.parse({
+      name: "Internal GitHub",
+      description: "Org approved GitHub MCP",
+      category: "developer",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-github"],
+      env: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_org_secret" },
+      secretEnvKeys: ["GITHUB_PERSONAL_ACCESS_TOKEN"],
+      enabled: true
+    });
+    expect(catalogPayload.category).toBe("developer");
+
+    const byId = RpcMethodSchemas["mcp.test"].params.parse({ id: "context7" });
+    expect(byId.id).toBe("context7");
+    expect(() => RpcMethodSchemas["mcp.test"].params.parse({})).toThrow();
+  });
+
+  it("enforces cloud sandbox MCP security policy across custom/transport/command/host rules", () => {
+    const strictPolicy = McpSecurityPolicySchema.parse({
+      ...DEFAULT_MCP_SECURITY_POLICY,
+      allowCustomMcpInSandbox: false,
+      allowedTransports: ["streamable_http", "stdio"],
+      allowedStdioCommands: ["npx", "uvx"],
+      blockedStdioCommands: ["bash"],
+      allowedRemoteHostPatterns: ["mcp.internal.corp", "*.trusted.dev"]
+    });
+    const orgCatalog = [
+      {
+        id: "org_docs",
+        orgId: "org-1",
+        name: "Org Docs",
+        description: "Approved remote docs",
+        category: "docs" as const,
+        transport: "streamable_http" as const,
+        command: null,
+        args: [],
+        env: {},
+        secretEnvKeys: [],
+        url: "https://docs.trusted.dev/mcp",
+        headers: {},
+        secretHeaderKeys: [],
+        enabled: true,
+        createdAt: "2026-11-25T00:00:00.000Z",
+        updatedAt: "2026-11-25T00:00:00.000Z"
+      }
+    ];
+
+    const deniedCustom = evaluateMcpSandboxPolicy(
+      {
+        id: "custom-http",
+        name: "Custom",
+        transport: "streamable_http",
+        url: "https://api.trusted.dev/mcp",
+        enabled: true,
+        toolCount: 0
+      },
+      strictPolicy,
+      orgCatalog
+    );
+    expect(deniedCustom.allowed).toBe(false);
+
+    const allowedCatalogRemote = evaluateMcpSandboxPolicy(
+      {
+        id: "catalog_docs",
+        templateId: "org_docs",
+        name: "Org Docs",
+        transport: "streamable_http",
+        url: "https://docs.trusted.dev/mcp",
+        enabled: true,
+        toolCount: 0
+      },
+      strictPolicy,
+      orgCatalog
+    );
+    expect(allowedCatalogRemote.allowed).toBe(true);
+
+    const deniedHost = evaluateMcpSandboxPolicy(
+      {
+        id: "catalog_bad_host",
+        templateId: "org_docs",
+        name: "Bad Host",
+        transport: "streamable_http",
+        url: "https://evil.example.com/mcp",
+        enabled: true,
+        toolCount: 0
+      },
+      strictPolicy,
+      orgCatalog
+    );
+    expect(deniedHost.allowed).toBe(false);
+
+    const deniedBlockedCmd = evaluateMcpSandboxPolicy(
+      {
+        id: "catalog_bash",
+        templateId: "org_shell",
+        name: "Shell",
+        transport: "stdio",
+        command: "/bin/bash",
+        enabled: true,
+        toolCount: 0
+      },
+      { ...strictPolicy, allowCustomMcpInSandbox: true },
+      orgCatalog
+    );
+    expect(deniedBlockedCmd.allowed).toBe(false);
+
+    const deniedSse = evaluateMcpSandboxPolicy(
+      {
+        id: "catalog_sse",
+        templateId: "org_sse",
+        name: "SSE",
+        transport: "sse",
+        url: "https://docs.trusted.dev/sse",
+        enabled: true,
+        toolCount: 0
+      },
+      strictPolicy,
+      orgCatalog
+    );
+    expect(deniedSse.allowed).toBe(false);
   });
 });

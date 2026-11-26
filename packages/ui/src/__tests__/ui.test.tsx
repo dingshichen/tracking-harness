@@ -11937,3 +11937,308 @@ describe("Customize Skills & Memory (#98)", () => {
     });
   });
 });
+
+describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试与 Plugins 管理闭环 (#102)", () => {
+  const realClient = useHarnessStore.getState().client;
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      client: realClient,
+      settingsModalOpen: false,
+      settingsFocusSection: null,
+      effectiveCatalog: null,
+      skills: [],
+      executionMode: "local-daemon"
+    });
+  });
+
+  it("prefills MCP templates, manages masked env/headers KV, tests connections, and updates toolCount live", async () => {
+    let serverSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "settings.get") return serverSettings;
+      if (method === "settings.update") {
+        const patch = params as Partial<HarnessSettings>;
+        const nextServers = (patch.mcpServers ?? serverSettings.mcpServers).map((s) => ({
+          ...s,
+          env: s.env
+            ? Object.fromEntries(
+                Object.entries(s.env).map(([k, v]) => [
+                  k,
+                  k.includes("TOKEN") || k.includes("KEY") ? "ghp_••••abcd" : v
+                ])
+              )
+            : undefined
+        }));
+        serverSettings = { ...serverSettings, ...patch, mcpServers: nextServers };
+        return serverSettings;
+      }
+      if (method === "mcp.test") {
+        const payload = params as { id?: string };
+        const matchedId = payload.id;
+        serverSettings = {
+          ...serverSettings,
+          mcpServers: serverSettings.mcpServers.map((s) =>
+            s.id === matchedId
+              ? { ...s, toolCount: 3, lastTestStatus: "ok" as const, lastTestedAt: "2026-11-25T10:00:00.000Z" }
+              : s
+          )
+        };
+        return {
+          ok: true,
+          transport: "stdio" as const,
+          toolCount: 3,
+          tools: [
+            { name: "create_issue", description: "Create issue" },
+            { name: "get_pr", description: "Get PR" },
+            { name: "search_code", description: "Search code" }
+          ],
+          latencyMs: 28,
+          testedAt: "2026-11-25T10:00:00.000Z"
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        setBaseUrl: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310",
+        getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+      } as unknown as typeof realClient,
+      connected: true,
+      settings: serverSettings,
+      skills: [],
+      settingsModalOpen: true,
+      executionMode: "cloud",
+      effectiveCatalog: {
+        models: [],
+        mcpCatalog: [
+          {
+            id: "org-gh-1",
+            orgId: "org-1",
+            name: "Org GitHub MCP",
+            description: "Organization approved GitHub connector",
+            category: "developer",
+            transport: "stdio",
+            command: "npx",
+            args: ["-y", "@modelcontextprotocol/server-github"],
+            env: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_••••org1" },
+            secretEnvKeys: ["GITHUB_PERSONAL_ACCESS_TOKEN"],
+            url: null,
+            headers: {},
+            secretHeaderKeys: [],
+            enabled: true,
+            createdAt: "2026-11-25T08:00:00.000Z",
+            updatedAt: "2026-11-25T08:00:00.000Z"
+          }
+        ],
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["ask", "auto", "plan"],
+          systemInstructionsPrefix: "",
+          mcpPolicy: {
+            allowCustomMcpInSandbox: false,
+            allowedTransports: ["stdio", "streamable_http"],
+            allowedStdioCommands: ["npx"],
+            blockedStdioCommands: ["bash"],
+            allowedRemoteHostPatterns: []
+          }
+        }
+      }
+    });
+
+    render(<SettingsModal />);
+    expect(screen.getByTestId("mcp-sandbox-policy-banner")).toBeTruthy();
+
+    // 1. 打开模板目录并从组织推荐目录一键预填 (@author ding.shichen)
+    fireEvent.click(screen.getByRole("button", { name: "Browse MCP Templates" }));
+    const tplPanel = screen.getByTestId("mcp-templates-panel");
+    expect(within(tplPanel).getByTestId("org-mcp-template-org-gh-1")).toBeTruthy();
+    expect(within(tplPanel).getByTestId("builtin-mcp-template-tpl-context7")).toBeTruthy();
+    fireEvent.click(within(tplPanel).getByRole("button", { name: "Use org template Org GitHub MCP" }));
+
+    expect((screen.getByLabelText("MCP Connector Name") as HTMLInputElement).value).toBe("Org GitHub MCP");
+    expect((screen.getByLabelText("Env key 1") as HTMLInputElement).value).toBe("GITHUB_PERSONAL_ACCESS_TOKEN");
+
+    // 2. 填写敏感 env 并追加普通明文 env，验证后者不被误标为 secret；表单内执行实时连通性测试 (@author ding.shichen)
+    fireEvent.change(screen.getByLabelText("Env value 1"), { target: { value: "ghp_member_secret_abcd" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add MCP env variable" }));
+    fireEvent.change(screen.getByLabelText("Env key 2"), { target: { value: "PUBLIC_MODE" } });
+    fireEvent.change(screen.getByLabelText("Env value 2"), { target: { value: "debug" } });
+    expect((screen.getByLabelText("Env value 2") as HTMLInputElement).type).toBe("text");
+    fireEvent.click(screen.getByTestId("mcp-test-connection-btn"));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "mcp.test",
+        expect.objectContaining({
+          server: expect.objectContaining({ name: "Org GitHub MCP" })
+        })
+      );
+      expect(screen.getByTestId("mcp-test-result").textContent).toContain("3 tool");
+    });
+
+    // 3. 保存后编辑连接器，验证服务端掩码回显及用户改写掩码占位时自动清理旧占位符 (@author ding.shichen)
+    fireEvent.click(screen.getByRole("button", { name: "Save Connector" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("mcp-item-org-github-mcp")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit connector Org GitHub MCP" }));
+    const maskedValInput = screen.getByLabelText("Env value 1") as HTMLInputElement;
+    expect(maskedValInput.value).toBe("ghp_••••abcd");
+    expect((screen.getByLabelText("Env value 2") as HTMLInputElement).value).toBe("debug");
+    fireEvent.change(maskedValInput, { target: { value: "ghp_••••abcdX" } });
+    expect((screen.getByLabelText("Env value 1") as HTMLInputElement).value).toBe("X");
+    fireEvent.click(within(screen.getByTestId("settings-mcp-section")).getAllByRole("button", { name: "Cancel" })[0]!);
+
+    // 4. 卡片级快捷测试按钮更新 toolCount (@author ding.shichen)
+    fireEvent.click(screen.getByRole("button", { name: "Test connector Org GitHub MCP" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("mcp-tool-count-org-github-mcp").textContent).toContain("3 tool");
+    });
+  });
+
+  it("creates, edits, toggles, and deletes Plugins bundling Skills & MCP Connectors and navigates from Composer + menu", async () => {
+    const mockSkillList: SkillSummary[] = [
+      {
+        id: "docs-helper",
+        name: "docs-helper",
+        description: "Look up docs",
+        path: "/skills/docs-helper/SKILL.md",
+        scope: "project",
+        enabled: false,
+        tokensEstimate: 30
+      }
+    ];
+    let serverSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [
+        {
+          id: "mcp-docs",
+          name: "Docs MCP",
+          transport: "stdio",
+          command: "npx",
+          enabled: false,
+          toolCount: 2
+        }
+      ],
+      plugins: [],
+      disabledSkillIds: ["docs-helper"],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "settings.get") return serverSettings;
+      if (method === "skills.list") return mockSkillList;
+      if (method === "settings.update") {
+        const patch = params as Partial<HarnessSettings>;
+        const nextPlugins = patch.plugins ?? serverSettings.plugins;
+        const enabledByPlugin = nextPlugins.some((p) => p.enabled && p.mcpServerIds.includes("mcp-docs"));
+        serverSettings = {
+          ...serverSettings,
+          ...patch,
+          mcpServers: serverSettings.mcpServers.map((s) =>
+            s.id === "mcp-docs" ? { ...s, enabled: enabledByPlugin } : s
+          )
+        };
+        return serverSettings;
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        setBaseUrl: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310",
+        getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+      } as unknown as typeof realClient,
+      connected: true,
+      settings: serverSettings,
+      skills: mockSkillList,
+      settingsModalOpen: false,
+      executionMode: "local-daemon"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 从 Composer + -> Plugins -> Manage Plugins in Settings 打开设置并直接聚焦到 Plugins 分区 (@author ding.shichen)
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.click(within(screen.getByTestId("composer-plus-menu")).getByRole("menuitem", { name: /Plugins/ }));
+    const pluginsSub = screen.getByTestId("composer-plus-submenu-plugins");
+    fireEvent.click(within(pluginsSub).getByRole("menuitem", { name: "Manage Plugins in Settings" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-plugins-section")).toBeTruthy();
+      expect(screen.getByTestId("plugin-form")).toBeTruthy();
+    });
+
+    // 2. 新建插件关联 docs-helper Skill 与 Docs MCP，保存后刷新 skills.list (@author ding.shichen)
+    fireEvent.change(screen.getByLabelText("Plugin Name"), { target: { value: "Docs Suite" } });
+    fireEvent.change(screen.getByLabelText("Plugin Description"), { target: { value: "Docs Skill + MCP" } });
+    fireEvent.click(screen.getByLabelText("Include skill docs-helper"));
+    fireEvent.click(screen.getByLabelText("Include connector Docs MCP"));
+    fireEvent.click(screen.getByRole("button", { name: "Save Plugin" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("plugin-item-docs-suite")).toBeTruthy();
+      expect(call).toHaveBeenCalledWith(
+        "settings.update",
+        expect.objectContaining({
+          plugins: [
+            expect.objectContaining({
+              id: "docs-suite",
+              enabled: true,
+              skills: ["docs-helper"],
+              mcpServerIds: ["mcp-docs"]
+            })
+          ]
+        })
+      );
+      expect(call).toHaveBeenCalledWith("skills.list");
+    });
+
+    // 3. 切换停用与删除插件 (@author ding.shichen)
+    fireEvent.click(screen.getByLabelText("Enable plugin Docs Suite"));
+    await waitFor(() => {
+      expect(useHarnessStore.getState().settings?.mcpServers[0]?.enabled).toBe(false);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete plugin Docs Suite" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("plugin-item-docs-suite")).toBeNull();
+    });
+  });
+});

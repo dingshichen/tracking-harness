@@ -154,10 +154,16 @@ export const McpServerConfigSchema = z.object({
   command: z.string().optional(),
   args: z.array(z.string()).optional(),
   env: z.record(z.string(), z.string()).optional(),
+  secretEnvKeys: z.array(z.string()).optional(),
   url: z.string().optional(),
   headers: z.record(z.string(), z.string()).optional(),
+  secretHeaderKeys: z.array(z.string()).optional(),
+  templateId: z.string().optional(),
   enabled: z.boolean().default(true),
-  toolCount: z.number().int().nonnegative().default(0)
+  toolCount: z.number().int().nonnegative().default(0),
+  lastTestedAt: z.string().optional(),
+  lastTestStatus: z.enum(["ok", "error"]).optional(),
+  lastTestError: z.string().optional()
 });
 /**
  * MCP 服务器连接配置类型。

@@ -4,6 +4,8 @@ import {
   ControlProviderUpsertInputSchema,
   CreateOrgUserInputSchema,
   LlmProviderIdSchema,
+  McpSecurityPolicySchema,
+  OrgMcpCatalogUpsertInputSchema,
   PermissionModeSchema,
   QuotaRuleUpsertInputSchema,
   UpdateOrgMemberInputSchema
@@ -14,6 +16,7 @@ import type { AuthService } from "../auth/auth-service.js";
 import { HttpError } from "../errors.js";
 import type { AuditService } from "../services/audit-service.js";
 import type { ModelCatalogService } from "../services/model-catalog-service.js";
+import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
 import type { OrgUserService } from "../services/org-user-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
@@ -26,6 +29,7 @@ export interface AdminRoutesDeps {
   workspaceService: WorkspaceService;
   providerModelService: ProviderModelService;
   modelCatalogService: ModelCatalogService;
+  orgMcpCatalogService: OrgMcpCatalogService;
   quotaUsageService: QuotaUsageService;
   runtimeDataService: RuntimeDataService;
   auditService: AuditService;
@@ -38,7 +42,8 @@ const UpdateOrgSchema = z.object({
   maxSandboxes: z.number().int().positive().optional(),
   maxRunningSandboxes: z.number().int().positive().optional(),
   sandboxImage: z.string().trim().min(1).optional(),
-  systemInstructionsPrefix: z.string().max(8000).optional()
+  systemInstructionsPrefix: z.string().max(8000).optional(),
+  mcpPolicy: McpSecurityPolicySchema.optional()
 });
 
 const FetchModelsBodySchema = z.object({
@@ -523,5 +528,47 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       limit: q.limit ? Number(q.limit) : undefined,
       offset: q.offset ? Number(q.offset) : undefined
     });
+  });
+
+  // --- 组织推荐 MCP 连接器目录 ---
+  app.get("/api/admin/mcp-catalog", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    return deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id);
+  });
+
+  app.post("/api/admin/mcp-catalog", async (req, reply) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const parsed = OrgMcpCatalogUpsertInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid MCP catalog payload.", parsed.error.flatten());
+    }
+    const saved = await deps.orgMcpCatalogService.upsertCatalogItem(
+      {
+        orgId: ctx.activeOrg.id,
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      parsed.data
+    );
+    return reply.status(parsed.data.id ? 200 : 201).send(saved);
+  });
+
+  app.delete("/api/admin/mcp-catalog/:itemId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { itemId } = req.params as { itemId: string };
+    const deleted = await deps.orgMcpCatalogService.deleteCatalogItem(
+      {
+        orgId: ctx.activeOrg.id,
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      itemId
+    );
+    return { deleted };
   });
 }

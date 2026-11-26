@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { McpSecurityPolicySchema, OrgMcpCatalogItemSchema } from "./mcp.js";
 import {
   DiscoveredModelSchema,
   LlmProviderIdSchema,
@@ -143,6 +144,7 @@ export const OrganizationSummarySchema = z.object({
   maxRunningSandboxes: z.number().int().positive(),
   sandboxImage: z.string(),
   systemInstructionsPrefix: z.string(),
+  mcpPolicy: McpSecurityPolicySchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string()
 });
@@ -564,7 +566,8 @@ export type ControlModelUpsertInput = z.infer<typeof ControlModelUpsertInputSche
 export const OrgPolicyConfigSchema = z.object({
   defaultPermissionMode: PermissionModeSchema,
   allowedPermissionModes: z.array(PermissionModeSchema),
-  systemInstructionsPrefix: z.string()
+  systemInstructionsPrefix: z.string(),
+  mcpPolicy: McpSecurityPolicySchema.optional()
 });
 /**
  * 组织级安全与行为策略配置类型。
@@ -608,7 +611,8 @@ export type EffectiveModelCatalogItem = z.infer<typeof EffectiveModelCatalogItem
 export const EffectiveCatalogResponseSchema = z.object({
   models: z.array(EffectiveModelCatalogItemSchema),
   policy: OrgPolicyConfigSchema,
-  defaultModelId: z.string().optional()
+  defaultModelId: z.string().optional(),
+  mcpCatalog: z.array(OrgMcpCatalogItemSchema).optional()
 });
 /**
  * 当前用户生效模型目录与组织策略响应类型。
@@ -885,7 +889,8 @@ export const ManagedRuntimeContextSchema = z.object({
   tokenExpiresAt: z.string().optional(),
   models: z.array(EffectiveModelCatalogItemSchema).default([]),
   defaultModelId: z.string().optional(),
-  policy: OrgPolicyConfigSchema.optional()
+  policy: OrgPolicyConfigSchema.optional(),
+  mcpCatalog: z.array(OrgMcpCatalogItemSchema).optional()
 });
 /**
  * 中控下发给运行时的托管上下文类型。

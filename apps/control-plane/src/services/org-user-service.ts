@@ -1,13 +1,16 @@
-import type {
-  CreateOrgUserInput,
-  OrganizationSummary,
-  OrgMemberSummary,
-  OrgPolicyConfig,
-  OrgRole,
-  PermissionMode,
-  PlatformRole,
-  UpdateOrgMemberInput,
-  UserStatus
+import {
+  DEFAULT_MCP_SECURITY_POLICY,
+  McpSecurityPolicySchema,
+  type CreateOrgUserInput,
+  type McpSecurityPolicy,
+  type OrganizationSummary,
+  type OrgMemberSummary,
+  type OrgPolicyConfig,
+  type OrgRole,
+  type PermissionMode,
+  type PlatformRole,
+  type UpdateOrgMemberInput,
+  type UserStatus
 } from "@tracking-harness/protocol";
 import type { AuthService } from "../auth/auth-service.js";
 import { mapOrgRow } from "../auth/auth-service.js";
@@ -54,6 +57,7 @@ export interface UpdateOrganizationInput {
   maxRunningSandboxes?: number;
   sandboxImage?: string;
   systemInstructionsPrefix?: string;
+  mcpPolicy?: McpSecurityPolicy;
 }
 
 /**
@@ -84,7 +88,8 @@ export class OrgUserService {
     return {
       defaultPermissionMode: org.defaultPermissionMode,
       allowedPermissionModes: org.allowedPermissionModes,
-      systemInstructionsPrefix: org.systemInstructionsPrefix
+      systemInstructionsPrefix: org.systemInstructionsPrefix,
+      mcpPolicy: org.mcpPolicy ?? DEFAULT_MCP_SECURITY_POLICY
     };
   }
 
@@ -114,6 +119,9 @@ export class OrgUserService {
       patch.systemInstructionsPrefix !== undefined
         ? patch.systemInstructionsPrefix
         : current.systemInstructionsPrefix;
+    const nextMcpPolicy = patch.mcpPolicy
+      ? McpSecurityPolicySchema.parse(patch.mcpPolicy)
+      : (current.mcpPolicy ?? DEFAULT_MCP_SECURITY_POLICY);
 
     const res = await this.db.query(
       `UPDATE cc_organizations
@@ -124,8 +132,9 @@ export class OrgUserService {
            max_running_sandboxes = $5,
            sandbox_image = $6,
            system_instructions_prefix = $7,
+           mcp_policy_json = $8::jsonb,
            updated_at = NOW()
-       WHERE id = $8
+       WHERE id = $9
        RETURNING *`,
       [
         nextName,
@@ -135,6 +144,7 @@ export class OrgUserService {
         nextMaxRunning,
         nextImage,
         nextPrefix,
+        JSON.stringify(nextMcpPolicy),
         orgId
       ]
     );
