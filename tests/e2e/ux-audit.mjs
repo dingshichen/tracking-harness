@@ -641,8 +641,54 @@ async function main() {
       if (webWindowControls !== 0) {
         throw new Error(`Web 模式下不应渲染桌面窗口控制按钮，实际发现 ${webWindowControls} 个`);
       }
+
+      // Issue #124: Web 云沙箱模式下 LeftSidebar 双行底栏完整可读且配 title，RightInspector 不得误标 This computer
+      const webIdentityCheck = await page.evaluate((wsId) => {
+        const trigger = document.querySelector('aside[aria-label="Left Sidebar"] [data-testid="sidebar-account-trigger"]');
+        const nameEl = document.querySelector('[data-testid="sidebar-account-name"]');
+        const envEl = document.querySelector('[data-testid="sidebar-environment-label"]');
+        const inspector = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
+        const hostEl = document.querySelector('[data-testid="environment-host-label"]');
+        const wsEl = document.querySelector('[data-testid="environment-workspace-label"]');
+        const nameRect = nameEl?.getBoundingClientRect();
+        const envRect = envEl?.getBoundingClientRect();
+        return {
+          triggerFound: Boolean(trigger),
+          triggerTitle: trigger?.getAttribute("title") ?? "",
+          triggerAriaLabel: trigger?.getAttribute("aria-label") ?? "",
+          accountText: nameEl?.textContent?.trim() ?? "",
+          accountTruncated: Boolean(nameEl && nameEl.scrollWidth > nameEl.clientWidth + 1),
+          envText: envEl?.textContent?.trim() ?? "",
+          envTruncated: Boolean(envEl && envEl.scrollWidth > envEl.clientWidth + 1),
+          stackedVertically: Boolean(nameRect && envRect && envRect.top >= nameRect.bottom - 1),
+          inspectorHasThisComputer: Boolean(inspector?.textContent?.includes("This computer")),
+          hostLabelText: hostEl?.textContent?.trim() ?? "",
+          hostLabelTitle: hostEl?.getAttribute("title") ?? "",
+          workspaceLabelText: wsEl?.textContent?.trim() ?? "",
+          workspaceLabelTitle: wsEl?.getAttribute("title") ?? "",
+          titleHasWsId: Boolean(wsId && wsEl?.getAttribute("title")?.includes(wsId))
+        };
+      }, e2eAuth.workspaceId);
+      if (
+        !webIdentityCheck.triggerFound ||
+        !webIdentityCheck.triggerTitle.includes("E2E Admin") ||
+        !webIdentityCheck.triggerTitle.includes("Default Workspace") ||
+        !webIdentityCheck.triggerAriaLabel.includes("E2E Admin") ||
+        webIdentityCheck.accountText !== "E2E Admin" ||
+        webIdentityCheck.accountTruncated ||
+        webIdentityCheck.envText !== "Default Workspace" ||
+        webIdentityCheck.envTruncated ||
+        !webIdentityCheck.stackedVertically ||
+        webIdentityCheck.inspectorHasThisComputer ||
+        !webIdentityCheck.hostLabelText.includes("Cloud Sandbox") ||
+        webIdentityCheck.workspaceLabelText !== "Default Workspace" ||
+        !webIdentityCheck.titleHasWsId
+      ) {
+        throw new Error(`Web 云沙箱底栏或右侧环境身份校验失败 (#124): ${JSON.stringify(webIdentityCheck)}`);
+      }
+
       const screenshot = await snap(page, "01-web-light-1440.png");
-      return { screenshot, telemetry, initialSessionCount, starterPromptCount };
+      return { screenshot, telemetry, initialSessionCount, starterPromptCount, webIdentityCheck };
     });
 
     // 2. 深色模式切换（1440x900）
@@ -5674,8 +5720,47 @@ async function main() {
           `恢复含 Artifact 的会话时右侧按钮不应假高亮: ${JSON.stringify({ diffPressed11, browserPressed11 })}`
         );
       }
+
+      // Issue #124: Desktop Local Daemon 模式下 LeftSidebar 底栏双行完整可读，RightInspector 保留 This computer
+      const desktopIdentityCheck = await desktopPage.evaluate(() => {
+        const trigger = document.querySelector('aside[aria-label="Left Sidebar"] [data-testid="sidebar-account-trigger"]');
+        const nameEl = document.querySelector('[data-testid="sidebar-account-name"]');
+        const envEl = document.querySelector('[data-testid="sidebar-environment-label"]');
+        const hostEl = document.querySelector('[data-testid="environment-host-label"]');
+        const wsEl = document.querySelector('[data-testid="environment-workspace-label"]');
+        const nameRect = nameEl?.getBoundingClientRect();
+        const envRect = envEl?.getBoundingClientRect();
+        return {
+          triggerFound: Boolean(trigger),
+          triggerTitle: trigger?.getAttribute("title") ?? "",
+          triggerAriaLabel: trigger?.getAttribute("aria-label") ?? "",
+          accountText: nameEl?.textContent?.trim() ?? "",
+          accountTruncated: Boolean(nameEl && nameEl.scrollWidth > nameEl.clientWidth + 1),
+          envText: envEl?.textContent?.trim() ?? "",
+          envTruncated: Boolean(envEl && envEl.scrollWidth > envEl.clientWidth + 1),
+          stackedVertically: Boolean(nameRect && envRect && envRect.top >= nameRect.bottom - 1),
+          hostLabelText: hostEl?.textContent?.trim() ?? "",
+          workspaceLabelTitle: wsEl?.getAttribute("title") ?? ""
+        };
+      });
+      if (
+        !desktopIdentityCheck.triggerFound ||
+        !desktopIdentityCheck.triggerTitle.includes("E2E Admin") ||
+        !desktopIdentityCheck.triggerTitle.includes("Local Daemon") ||
+        !desktopIdentityCheck.triggerAriaLabel.includes("E2E Admin") ||
+        desktopIdentityCheck.accountText !== "E2E Admin" ||
+        desktopIdentityCheck.accountTruncated ||
+        desktopIdentityCheck.envText !== "Local Daemon" ||
+        desktopIdentityCheck.envTruncated ||
+        !desktopIdentityCheck.stackedVertically ||
+        desktopIdentityCheck.hostLabelText !== "This computer" ||
+        !desktopIdentityCheck.workspaceLabelTitle
+      ) {
+        throw new Error(`Desktop 底栏或右侧环境身份校验失败 (#124): ${JSON.stringify(desktopIdentityCheck)}`);
+      }
+
       const screenshot = await snap(desktopPage, "11-desktop-renderer-1440.png");
-      return { screenshot, telemetry, scopedPills, liveTodo, bottomVisibleBeforeReload, replayScopedPills, replayLiveTodo, bottomVisibleAfterReload };
+      return { screenshot, telemetry, scopedPills, liveTodo, bottomVisibleBeforeReload, replayScopedPills, replayLiveTodo, bottomVisibleAfterReload, desktopIdentityCheck };
     });
 
     // 12. Desktop 渲染器中文右键菜单与会话管理 E2E 验证（深色主题截图对标）

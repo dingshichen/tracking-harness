@@ -1919,6 +1919,16 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       query: "CloudIsolationMarker99"
     });
     expect(bobCrossWs.status).toBe(403);
+
+    // #124 local-process 沙箱通过 RPC workspace.env 应声明 Cloud Sandbox 身份而非 This computer
+    const envRes = (await (
+      await rpcWs(alice.accessToken, aliceWs1, "workspace.env", {})
+    ).json()) as JsonRpcResponse;
+    const envResult = envRes.result as { mode: string; hostLabel: string; sandboxId?: string };
+    expect(envResult.mode).toBe("sandbox");
+    expect(envResult.hostLabel).toContain("Cloud Sandbox");
+    expect(envResult.hostLabel).not.toBe("This computer");
+    expect(envResult.sandboxId).toBe(`local-sbx-${aliceWs1}`);
   }, 20_000);
 
   it("#102 支持组织 MCP 目录 AES-256-GCM 加密托管与 RBAC 拦截、云端沙箱策略下发及零密钥泄漏", async () => {
