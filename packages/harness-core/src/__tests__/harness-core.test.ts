@@ -130,6 +130,10 @@ function createInMemoryDriver(): IHarnessDriver & { files: Map<string, string> }
       return matches;
     },
     exists: async (filePath) => files.has(filePath),
+    delete: async (filePath): Promise<WriteFileResult> => {
+      files.delete(filePath);
+      return { path: filePath };
+    },
     tree: async (): Promise<WorkspaceTreeNode[]> =>
       Array.from(files.keys()).map((p) => ({ name: p.slice(1), path: p, kind: "file" }))
   };
@@ -238,12 +242,15 @@ function createInMemoryDriver(): IHarnessDriver & { files: Map<string, string> }
   };
 
   const eventMap = new Map<string, HarnessEventEnvelope[]>();
+  const eventMaxSeqMap = new Map<string, number>();
   const listeners = new Map<string, Set<(e: HarnessEventEnvelope) => void>>();
   const events: IEventLogStore = {
     append: async (sessionId, runId, event) => {
       const list = eventMap.get(sessionId) ?? [];
+      const nextSeq = (eventMaxSeqMap.get(sessionId) ?? 0) + 1;
+      eventMaxSeqMap.set(sessionId, nextSeq);
       const env: HarnessEventEnvelope = {
-        seq: list.length + 1,
+        seq: nextSeq,
         sessionId,
         runId,
         timestamp: new Date().toISOString(),
@@ -256,6 +263,26 @@ function createInMemoryDriver(): IHarnessDriver & { files: Map<string, string> }
     },
     readAfter: async (sessionId, afterSeq = 0) =>
       (eventMap.get(sessionId) ?? []).filter((e) => e.seq > afterSeq),
+    truncateAfter: async (sessionId, maxSeqInclusive) => {
+      const list = eventMap.get(sessionId) ?? [];
+      const kept = list.filter((e) => e.seq <= maxSeqInclusive);
+      const deletedCount = list.length - kept.length;
+      eventMap.set(sessionId, kept);
+      const prevMax = Math.max(
+        eventMaxSeqMap.get(sessionId) ?? 0,
+        list.length > 0 ? list[list.length - 1]!.seq : 0
+      );
+      eventMaxSeqMap.set(sessionId, prevMax);
+      const session = sessionMap.get(sessionId);
+      if (session) {
+        sessionMap.set(sessionId, {
+          ...session,
+          lastSeq: Math.min(session.lastSeq, maxSeqInclusive),
+          updatedAt: new Date().toISOString()
+        });
+      }
+      return { deletedCount, nextSeqBase: prevMax };
+    },
     subscribe: (sessionId, fn) => {
       const set = listeners.get(sessionId) ?? new Set();
       set.add(fn);
@@ -1929,6 +1956,174 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     expect(msgHits.total).toBe(1);
     expect(msgHits.items[0]?.hitKind).toBe("user_message");
   });
+
+  it("#101 记录回合 LangGraph checkpoint_id，并支持 editAndResend、regenerate、forkSession 与两种模式 rewindSession", async () => {
+    const { MemorySaver } = await import("@langchain/langgraph");
+    const checkpointer = new MemorySaver();
+    const baseDriver = createInMemoryDriver();
+    const driver: IHarnessDriver = {
+      ...baseDriver,
+      persistence: {
+        ...baseDriver.persistence,
+        checkpointer
+      }
+    };
+
+    // 预置一个既有工作区文件，验证修改已有文件后还原能恢复原始内容，而新建文件会被删除
+    await driver.fs.write("/base-file.txt", "BASE_V0\n");
+
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    const session = await engine.createSession({ title: "Checkpoint & Rewind Core" });
+
+    // 第 1 回合：修改既有文件 /base-file.txt
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[write:/base-file.txt] turn one initial"
+    });
+    await waitForStatus(engine, session.id, "idle");
+
+    // 第 2 回合：创建新文件 /turn2-created.txt
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[write:/turn2-created.txt] turn two created"
+    });
+    await waitForStatus(engine, session.id, "idle");
+
+    const afterTwoTurns = await engine.getSessionDetail(session.id);
+    expect(afterTwoTurns.checkpoints).toHaveLength(2);
+    const cp1 = afterTwoTurns.checkpoints![0]!;
+    const cp2 = afterTwoTurns.checkpoints![1]!;
+    expect(cp1.userMessageId).toBeTruthy();
+    expect(cp1.assistantMessageId).toBeTruthy();
+    expect(cp2.parentCheckpointId).toBeTruthy();
+    expect(await driver.fs.exists("/turn2-created.txt")).toBe(true);
+
+    // 验证 LangGraph Checkpointer 已真实持久化两回合历史
+    const tupleAfterTwo = await checkpointer.getTuple({
+      configurable: { thread_id: session.id, checkpoint_ns: "" }
+    });
+    expect(tupleAfterTwo).toBeTruthy();
+    const lcMsgsTwo = Array.isArray(tupleAfterTwo?.checkpoint.channel_values?.messages)
+      ? tupleAfterTwo!.checkpoint.channel_values.messages
+      : [];
+    expect(lcMsgsTwo.some((m) => String((m as { content?: unknown }).content).includes("turn two created"))).toBe(true);
+
+    // 1. 回退到 cp1 并选择「仅回退对话」(restoreFiles: false)：保留 /turn2-created.txt
+    const chatOnlyRewind = await engine.rewindSession({
+      sessionId: session.id,
+      checkpointId: cp1.checkpointId,
+      restoreFiles: false
+    });
+    expect(chatOnlyRewind.rewound).toBe(true);
+    expect(chatOnlyRewind.restoredFiles).toEqual([]);
+    expect(await driver.fs.exists("/turn2-created.txt")).toBe(true);
+    expect(chatOnlyRewind.detail.checkpoints).toHaveLength(1);
+    expect(
+      chatOnlyRewind.detail.events.some(
+        (e) => e.event.type === "message.user" && e.event.content.includes("turn two created")
+      )
+    ).toBe(false);
+
+    // 验证 Checkpointer 已同步回退到第 1 回合
+    const tupleAfterChatOnlyRewind = await checkpointer.getTuple({
+      configurable: { thread_id: session.id, checkpoint_ns: "" }
+    });
+    const lcMsgsAfterRewind1 = Array.isArray(tupleAfterChatOnlyRewind?.checkpoint.channel_values?.messages)
+      ? tupleAfterChatOnlyRewind!.checkpoint.channel_values.messages
+      : [];
+    expect(
+      lcMsgsAfterRewind1.some((m) => String((m as { content?: unknown }).content).includes("turn two created"))
+    ).toBe(false);
+    expect(
+      lcMsgsAfterRewind1.some((m) => String((m as { content?: unknown }).content).includes("turn one initial"))
+    ).toBe(true);
+
+    // 2. 分叉第 1 回合（forkSession）：生成独立新会话并克隆 Checkpointer 状态
+    const forked = await engine.forkSession({
+      sessionId: session.id,
+      checkpointId: cp1.checkpointId,
+      title: "Forked Branch"
+    });
+    expect(forked.session.title).toBe("Forked Branch");
+    expect(forked.detail.checkpoints).toHaveLength(1);
+    const forkedTuple = await checkpointer.getTuple({
+      configurable: { thread_id: forked.session.id, checkpoint_ns: "" }
+    });
+    expect(forkedTuple).toBeTruthy();
+
+    await engine.sendMessage({ sessionId: forked.session.id, content: "fork branch follow-up" });
+    await waitForStatus(engine, forked.session.id, "idle");
+    const forkedAfter = await engine.getSessionDetail(forked.session.id);
+    expect(forkedAfter.checkpoints).toHaveLength(2);
+    // 主会话不应受分叉新回合污染
+    expect((await engine.getSessionDetail(session.id)).checkpoints).toHaveLength(1);
+
+    // 3. 在主会话再次写入 /turn2-restore.txt，并测试「回退并还原该回合文件变更」(restoreFiles: true)
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[write:/turn2-restore.txt] turn two revertible"
+    });
+    await waitForStatus(engine, session.id, "idle");
+    expect(await driver.fs.exists("/turn2-restore.txt")).toBe(true);
+
+    const rewindWithFiles = await engine.rewindSession({
+      sessionId: session.id,
+      checkpointId: cp1.checkpointId,
+      restoreFiles: true
+    });
+    expect(rewindWithFiles.restoredFiles).toContain("/turn2-restore.txt");
+    expect(await driver.fs.exists("/turn2-restore.txt")).toBe(false);
+
+    // 4. 测试 editAndResendMessage（带 restoreFiles: true 还原既有 /base-file.txt 后以新提示词重跑）
+    await engine.editAndResendMessage({
+      sessionId: session.id,
+      messageId: cp1.userMessageId!,
+      content: "edited turn one plain question",
+      restoreFiles: true
+    });
+    await waitForStatus(engine, session.id, "idle");
+
+    expect(await driver.fs.read("/base-file.txt")).toBe("BASE_V0\n");
+    const afterEdit = await engine.getSessionDetail(session.id);
+    expect(afterEdit.checkpoints).toHaveLength(1);
+    const editedUserEvents = afterEdit.events.filter((e) => e.event.type === "message.user");
+    expect(editedUserEvents).toHaveLength(1);
+    expect(editedUserEvents[0]?.event.type === "message.user" && editedUserEvents[0].event.content).toBe(
+      "edited turn one plain question"
+    );
+
+    // 验证 Checkpointer 严格反映编辑后的消息历史
+    const tupleAfterEdit = await checkpointer.getTuple({
+      configurable: { thread_id: session.id, checkpoint_ns: "" }
+    });
+    const lcMsgsAfterEdit = Array.isArray(tupleAfterEdit?.checkpoint.channel_values?.messages)
+      ? tupleAfterEdit!.checkpoint.channel_values.messages
+      : [];
+    expect(
+      lcMsgsAfterEdit.some((m) =>
+        String((m as { content?: unknown }).content).includes("edited turn one plain question")
+      )
+    ).toBe(true);
+    expect(
+      lcMsgsAfterEdit.some((m) => String((m as { content?: unknown }).content).includes("turn one initial"))
+    ).toBe(false);
+
+    // 5. 测试 regenerateMessage：保持用户消息不变，生成新检查点
+    const prevCpId = afterEdit.checkpoints![0]!.checkpointId;
+    const prevAstMsgId = afterEdit.checkpoints![0]!.assistantMessageId!;
+    await engine.regenerateMessage({
+      sessionId: session.id,
+      messageId: prevAstMsgId,
+      userMessageId: cp1.userMessageId!
+    });
+    await waitForStatus(engine, session.id, "idle");
+
+    const afterRegen = await engine.getSessionDetail(session.id);
+    expect(afterRegen.checkpoints).toHaveLength(1);
+    expect(afterRegen.checkpoints![0]!.checkpointId).not.toBe(prevCpId);
+  }, 20_000);
 
   it("supports apiKeyEnv for local provider model discovery and chat without storing plaintext apiKey (#104)", async () => {
     const seenAuthHeaders: string[] = [];

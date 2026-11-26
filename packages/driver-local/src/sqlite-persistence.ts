@@ -308,17 +308,70 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
        VALUES (?, ?, ?, ?, ?)`
     );
     const maxSeqStmt = this.db.prepare(
-      "SELECT COALESCE(MAX(seq), 0) as max_seq FROM event_log WHERE session_id = ?"
+      `SELECT MAX(
+         COALESCE((SELECT MAX(seq) FROM event_log WHERE session_id = ?), 0),
+         COALESCE((SELECT last_seq FROM sessions WHERE id = ?), 0)
+       ) as max_seq`
     );
 
     const appendTx = this.db.transaction(
       (sessionId: string, runId: string, event: HarnessEvent): HarnessEventEnvelope => {
-        const row = maxSeqStmt.get(sessionId) as { max_seq: number };
+        const row = maxSeqStmt.get(sessionId, sessionId) as { max_seq: number };
         const seq = row.max_seq + 1;
         const timestamp = new Date().toISOString();
         appendStmt.run(sessionId, seq, runId, timestamp, JSON.stringify(event));
         this.indexEventForSearch(sessionId, seq, runId, timestamp, event);
         return { seq, sessionId, runId, timestamp, event };
+      }
+    );
+
+    const truncateTx = this.db.transaction(
+      (targetSessionId: string, maxSeq: number): { deletedCount: number; nextSeqBase: number } => {
+        const row = maxSeqStmt.get(targetSessionId, targetSessionId) as { max_seq: number };
+        const nextSeqBase = row.max_seq;
+        const delInfo = this.db
+          .prepare("DELETE FROM event_log WHERE session_id = ? AND seq > ?")
+          .run(targetSessionId, maxSeq);
+        this.db
+          .prepare("UPDATE sessions SET last_seq = MAX(COALESCE(last_seq, 0), ?) WHERE id = ?")
+          .run(nextSeqBase, targetSessionId);
+
+        this.deleteSessionSearchDocs(targetSessionId);
+        const sRow = this.db
+          .prepare("SELECT * FROM sessions WHERE id = ?")
+          .get(targetSessionId) as SessionRow | undefined;
+        if (sRow) {
+          const session = rowToSession(sRow);
+          const evRows = this.db
+            .prepare(
+              "SELECT session_id, seq, run_id, timestamp, event_json FROM event_log WHERE session_id = ? ORDER BY seq ASC"
+            )
+            .all(targetSessionId) as Array<{
+            session_id: string;
+            seq: number;
+            run_id: string;
+            timestamp: string;
+            event_json: string;
+          }>;
+          const envelopes: HarnessEventEnvelope[] = [];
+          for (const r of evRows) {
+            try {
+              envelopes.push({
+                seq: r.seq,
+                sessionId: r.session_id,
+                runId: r.run_id,
+                timestamp: r.timestamp,
+                event: JSON.parse(r.event_json) as HarnessEvent
+              });
+            } catch {
+              // 忽略损坏的历史事件条目
+            }
+          }
+          for (const doc of extractSearchDocsFromSessionEvents(session, envelopes)) {
+            this.upsertSearchDoc(doc);
+          }
+        }
+        return { deletedCount: delInfo.changes, nextSeqBase };
       }
     );
 
@@ -348,6 +401,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           event: JSON.parse(r.event_json) as HarnessEvent
         }));
       },
+      truncateAfter: async (sessionId, maxSeqInclusive) => truncateTx(sessionId, maxSeqInclusive),
       subscribe: (sessionId, listener) => {
         const channel = `session:${sessionId}`;
         this.emitter.on(channel, listener);

@@ -1981,6 +1981,350 @@ async function main() {
       }
     });
 
+    // 4k. 消息编辑重发、重新生成、会话分叉与检查点回合回退闭环 (#101)
+    await runScenario(scenarios, "04k-message-edit-fork-rewind", async () => {
+      const rpcCall = async (method, params, id) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        return res.json();
+      };
+
+      const waitIdle = async (sid) => {
+        const deadline = Date.now() + 15_000;
+        while (Date.now() < deadline) {
+          const det = await rpcCall("session.get", { sessionId: sid }, `cp-wait-${sid}`);
+          if (det?.result?.session?.status === "idle") return det.result;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        throw new Error(`等待会话 ${sid} 空闲超时`);
+      };
+
+      const restoreLightDesktop = async () => {
+        await closeAnyModal(page).catch(() => {});
+        await page.evaluate(() => {
+          document.documentElement.classList.remove("dark");
+        }).catch(() => {});
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await page.waitForTimeout(250);
+        const leftSidebar = page.locator('aside[aria-label="Left Sidebar"]');
+        if (!(await leftSidebar.isVisible().catch(() => false))) {
+          const expandLeft = page.locator('button[aria-label="Expand left sidebar"]');
+          if (await expandLeft.isVisible().catch(() => false)) {
+            await expandLeft.click().catch(() => {});
+            await leftSidebar.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
+          }
+        }
+        const rightInspector = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+        if (!(await rightInspector.isVisible().catch(() => false))) {
+          const expandRight = page.locator('button[aria-label="Expand right inspector"]');
+          if (await expandRight.isVisible().catch(() => false)) {
+            await expandRight.click().catch(() => {});
+            await rightInspector.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
+          }
+        }
+        const lightBtn = page.locator('button[title="Switch to light theme"]');
+        if (await lightBtn.isVisible().catch(() => false)) {
+          await lightBtn.click().catch(() => {});
+          await page
+            .waitForFunction(() => !document.documentElement.classList.contains("dark"), undefined, {
+              timeout: 3_000
+            })
+            .catch(() => {});
+        }
+      };
+
+      let primarySessionId = "";
+      const createdSessionIds = new Set();
+
+      try {
+        const created = await rpcCall(
+          "session.create",
+          { title: "Checkpoint Rewind E2E Primary" },
+          "cp-e2e-create"
+        );
+        primarySessionId = created?.result?.id || "";
+        if (!primarySessionId) {
+          throw new Error("创建检查点回退 E2E 会话失败");
+        }
+        createdSessionIds.add(primarySessionId);
+
+        // 第 1 回合与第 2 回合（第 2 回合写入工作区文件 /rewind-probe-101.txt）
+        await rpcCall(
+          "session.send",
+          { sessionId: primarySessionId, content: "Turn one checkpoint probe alpha" },
+          "cp-e2e-send-1"
+        );
+        await waitIdle(primarySessionId);
+
+        await rpcCall(
+          "session.send",
+          { sessionId: primarySessionId, content: "[write:/rewind-probe-101.txt] turn two probe" },
+          "cp-e2e-send-2"
+        );
+        const detTwo = await waitIdle(primarySessionId);
+        if (!Array.isArray(detTwo.checkpoints) || detTwo.checkpoints.length < 2) {
+          throw new Error(`期望至少 2 个回合检查点，实际：${JSON.stringify(detTwo.checkpoints)}`);
+        }
+
+        // 重载并打开目标会话，验证两条带检查点的消息及操作按钮布局
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+        const rowPrimary = page
+          .locator(`aside[aria-label="Left Sidebar"] [data-session-id="${primarySessionId}"] button`)
+          .first();
+        await rowPrimary.waitFor({ state: "visible", timeout: 10_000 });
+        await rowPrimary.click();
+
+        await page
+          .locator('[data-message-role="user"]', { hasText: "Turn one checkpoint probe alpha" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+        await page
+          .locator('[data-message-role="assistant"][data-checkpoint-id]')
+          .nth(1)
+          .waitFor({ state: "visible", timeout: 8_000 });
+
+        const lightTelemetry = await collectDomTelemetry(page);
+        if (lightTelemetry.horizontalOverflowPx > 0 || lightTelemetry.unlabeledVisibleButtonsCount > 0 || !lightTelemetry.composerUnobstructed) {
+          throw new Error(`消息操作栏 1440px 浅色遥测异常: ${JSON.stringify(lightTelemetry)}`);
+        }
+        const actionsLightScreenshot = await snap(page, "04k-message-actions-light.png");
+
+        // 1. 编辑第 1 条用户消息重发并勾选「回退对话并还原该回合文件变更」
+        const firstUserRowInitial = page
+          .locator('[data-message-role="user"]', { hasText: "Turn one checkpoint probe alpha" })
+          .first();
+        const firstUserMsgId = await firstUserRowInitial.getAttribute("data-user-message-id");
+        if (!firstUserMsgId) {
+          throw new Error("未找到第一条用户消息的 data-user-message-id");
+        }
+        const firstUserRow = page.locator(`[data-user-message-id="${firstUserMsgId}"]`).first();
+        await firstUserRow.locator('[data-testid="msg-action-edit"]').click();
+        const editInput = firstUserRow.locator('[data-testid="user-message-edit-input"]');
+        await editInput.waitFor({ state: "visible", timeout: 5_000 });
+        await editInput.fill("Turn one edited prompt omega");
+        await firstUserRow.locator('[data-testid="user-message-edit-submit"]').click();
+
+        const dialog = page.locator('[data-testid="message-action-dialog"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="rewind-nonfile-warning"]').waitFor({ state: "visible", timeout: 3_000 });
+        const dialogText = (await dialog.textContent()) || "";
+        if (
+          !dialogText.includes("仅回退对话") ||
+          !dialogText.includes("回退对话并还原该回合文件变更") ||
+          !dialogText.includes("rewind-probe-101.txt")
+        ) {
+          throw new Error(`回退确认弹窗缺少选项或受影响文件提示: ${dialogText}`);
+        }
+        const dialogTelemetry = await collectDomTelemetry(page);
+        if (dialogTelemetry.horizontalOverflowPx > 0 || dialogTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`回退确认弹窗遥测异常: ${JSON.stringify(dialogTelemetry)}`);
+        }
+        const dialogScreenshot = await snap(page, "04k-rewind-dialog-light.png");
+
+        await dialog.locator('[data-testid="rewind-mode-restore-files"]').click();
+        await dialog.locator('[data-testid="message-action-confirm-btn"]').click();
+        await dialog.waitFor({ state: "hidden", timeout: 8_000 });
+
+        await waitIdle(primarySessionId);
+        await page
+          .locator('[data-message-role="user"]', { hasText: "Turn one edited prompt omega" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+        await page.waitForFunction(
+          () =>
+            !Array.from(document.querySelectorAll('[data-message-role="user"]')).some((el) =>
+              (el.textContent || "").includes("turn two probe")
+            ),
+          undefined,
+          { timeout: 8_000 }
+        );
+        const probeAfterEdit = await rpcCall(
+          "workspace.readFile",
+          { path: "/rewind-probe-101.txt" },
+          "cp-e2e-check-del-1"
+        );
+        if (!probeAfterEdit?.error) {
+          throw new Error("勾选还原文件后新建文件 /rewind-probe-101.txt 仍存在");
+        }
+
+        // 2. 重新生成助手回复并校验生成新 checkpointId
+        await page
+          .locator('[data-message-role="assistant"][data-checkpoint-id]')
+          .last()
+          .waitFor({ state: "visible", timeout: 8_000 });
+        await page
+          .locator('[data-message-role="assistant"] [data-testid="msg-action-regenerate"]:not([disabled])')
+          .last()
+          .waitFor({ state: "visible", timeout: 8_000 });
+        const cpBeforeRegen = await page
+          .locator('[data-message-role="assistant"][data-checkpoint-id]')
+          .last()
+          .getAttribute("data-checkpoint-id");
+        await page
+          .locator('[data-message-role="assistant"] [data-testid="msg-action-regenerate"]:not([disabled])')
+          .last()
+          .click();
+        await waitIdle(primarySessionId);
+        await page.waitForFunction(
+          (prevId) => {
+            const nodes = Array.from(
+              document.querySelectorAll('[data-message-role="assistant"][data-checkpoint-id]')
+            );
+            const last = nodes[nodes.length - 1];
+            const nextId = last?.getAttribute("data-checkpoint-id");
+            return Boolean(nextId && nextId !== prevId);
+          },
+          cpBeforeRegen,
+          { timeout: 8_000 }
+        );
+        await page
+          .locator('[data-message-role="assistant"] [data-testid="msg-action-fork"]:not([disabled])')
+          .last()
+          .waitFor({ state: "visible", timeout: 8_000 });
+
+        // 3. 从当前助手回合分叉新会话再切换回主会话
+        const beforeForkList = await rpcCall("session.list", {}, "cp-e2e-list-before-fork");
+        const existingIds = new Set(
+          (Array.isArray(beforeForkList?.result) ? beforeForkList.result : []).map((s) => s.id)
+        );
+        await page
+          .locator('[data-message-role="assistant"] [data-testid="msg-action-fork"]:not([disabled])')
+          .last()
+          .click();
+        await page.waitForFunction(
+          () =>
+            Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]')).some(
+              (el) => (el.textContent || "").includes("Fork")
+            ),
+          undefined,
+          { timeout: 8_000 }
+        );
+        const listAfterFork = await rpcCall("session.list", {}, "cp-e2e-list-fork");
+        const forkedSess = (Array.isArray(listAfterFork?.result) ? listAfterFork.result : []).find(
+          (s) => !existingIds.has(s.id) && String(s.title).includes("Checkpoint Rewind E2E Primary")
+        );
+        if (!forkedSess) {
+          throw new Error("点击从此分叉后未在 session.list 找到分叉会话");
+        }
+        createdSessionIds.add(forkedSess.id);
+
+        await rowPrimary.click();
+        await page
+          .locator('[data-message-role="user"]', { hasText: "Turn one edited prompt omega" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+
+        // 4. 再次执行第 2 回合写入 /rewind-probe-2.txt，并通过第 1 回合「回退到此检查点」+ 还原文件撤回并验证刷新不乱
+        await rpcCall(
+          "session.send",
+          { sessionId: primarySessionId, content: "[write:/rewind-probe-2.txt] turn two second run" },
+          "cp-e2e-send-2b"
+        );
+        await waitIdle(primarySessionId);
+        await page
+          .locator('[data-message-role="user"]', { hasText: "turn two second run" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+        await page
+          .locator('[data-pill-kind="diff"]', { hasText: "rewind-probe-2.txt" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+        await page
+          .locator('[data-message-role="assistant"][data-checkpoint-id]')
+          .nth(1)
+          .waitFor({ state: "visible", timeout: 8_000 });
+
+        const firstAssistantRewindBtn = page
+          .locator('[data-message-role="assistant"]')
+          .first()
+          .locator('[data-testid="msg-action-rewind"]:not([disabled])');
+        await firstAssistantRewindBtn.waitFor({ state: "visible", timeout: 5_000 });
+        await firstAssistantRewindBtn.click();
+
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="rewind-mode-restore-files"]').click();
+        await dialog.locator('[data-testid="message-action-confirm-btn"]').click();
+        await dialog.waitFor({ state: "hidden", timeout: 8_000 });
+
+        await waitIdle(primarySessionId);
+        await page.waitForFunction(
+          () =>
+            !Array.from(document.querySelectorAll('[data-message-role="user"]')).some((el) =>
+              (el.textContent || "").includes("turn two second run")
+            ),
+          undefined,
+          { timeout: 8_000 }
+        );
+        const probe2AfterRewind = await rpcCall(
+          "workspace.readFile",
+          { path: "/rewind-probe-2.txt" },
+          "cp-e2e-check-del-2"
+        );
+        if (!probe2AfterRewind?.error) {
+          throw new Error("检查点回退并还原文件后 /rewind-probe-2.txt 仍存在");
+        }
+
+        // 刷新页面验证回退后事件日志回放与检查点状态一致性
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+        await rowPrimary.waitFor({ state: "visible", timeout: 10_000 });
+        await rowPrimary.click();
+        await page
+          .locator('[data-message-role="user"]', { hasText: "Turn one edited prompt omega" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+        if (
+          (await page.locator('[data-message-role="user"]', { hasText: "turn two second run" }).count()) !== 0
+        ) {
+          throw new Error("页面刷新后已被回退的回合重新出现");
+        }
+
+        // 5. 深色主题 + 1024x768 紧凑视口巡检
+        await page.evaluate(() => {
+          document.documentElement.classList.add("dark");
+        });
+        await page.setViewportSize({ width: 1024, height: 768 });
+        await page.waitForTimeout(200);
+        const darkCompactTelemetry = await collectDomTelemetry(page);
+        if (
+          darkCompactTelemetry.horizontalOverflowPx > 0 ||
+          darkCompactTelemetry.unlabeledVisibleButtonsCount > 0
+        ) {
+          throw new Error(`消息操作栏 深色 1024px 遥测异常: ${JSON.stringify(darkCompactTelemetry)}`);
+        }
+        const actionsDarkScreenshot = await snap(page, "04k-message-actions-dark-1024.png");
+        await restoreLightDesktop();
+
+        return {
+          actionsLightScreenshot,
+          dialogScreenshot,
+          actionsDarkScreenshot,
+          lightTelemetry,
+          dialogTelemetry,
+          darkCompactTelemetry
+        };
+      } finally {
+        await restoreLightDesktop();
+        for (const sid of createdSessionIds) {
+          await rpcCall("session.delete", { sessionId: sid }, `cp-e2e-del-${sid}`).catch(() => {});
+        }
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+        await page
+          .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
+          .first()
+          .waitFor({ state: "visible", timeout: 10_000 })
+          .catch(() => {});
+      }
+    });
+
     // 5. 澄清式卡片中断与点选恢复（含工具胶囊等待态、主输入框保护、后端互斥与刷新回放一致性 #68）
     await runScenario(scenarios, "05-clarify-card", async () => {
       let resumeClarificationCalls = 0;

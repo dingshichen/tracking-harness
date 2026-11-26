@@ -1,5 +1,11 @@
 import { AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
-import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
+import {
+  copyCheckpoint,
+  emptyCheckpoint,
+  uuid6,
+  type BaseCheckpointSaver,
+  type CheckpointTuple
+} from "@langchain/langgraph-checkpoint";
 import { Command, MemorySaver, REMOVE_ALL_MESSAGES, StateSchema, isInterrupted, type CompiledStateGraph } from "@langchain/langgraph";
 import {
   createDeepAgent,
@@ -34,6 +40,7 @@ import {
   type ContextSnapshot,
   type DiscoveredModel,
   type EnvironmentInfo,
+  type FileDiffRecord,
   type HarnessEvent,
   type HarnessEventEnvelope,
   type HarnessSettings,
@@ -66,6 +73,7 @@ import {
   type TodoItem,
   type ToolCategory,
   type ToolPermissionRules,
+  type TurnCheckpoint,
   type WorkbenchMode
 } from "@tracking-harness/protocol";
 import {
@@ -1151,6 +1159,102 @@ export class HarnessEngine {
     return this.driver.env.getEnvironmentInfo(resolvedRoot);
   }
 
+  private async assertSessionAvailableForMutation(
+    sessionId: string,
+    options: { allowAwaitingInterrupt?: boolean } = {}
+  ): Promise<SessionSummary> {
+    const session = await this.driver.persistence.sessions.get(sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+
+    if (
+      this.startingRuns.has(sessionId) ||
+      this.activeAbortControllers.has(sessionId) ||
+      session.status === "running"
+    ) {
+      throw new Error(
+        "A turn is already in progress. Wait for it to finish or stop it before sending a new message."
+      );
+    }
+
+    if (!options.allowAwaitingInterrupt) {
+      const pendingInterrupt = this.pendingInterrupts.get(sessionId);
+      if (
+        pendingInterrupt ||
+        session.status === "awaiting_clarification" ||
+        session.status === "awaiting_approval" ||
+        session.status === "awaiting_takeover"
+      ) {
+        const kind =
+          pendingInterrupt?.kind ??
+          (session.status === "awaiting_approval"
+            ? "approval"
+            : session.status === "awaiting_takeover"
+              ? "takeover"
+              : "clarification");
+        throw new Error(
+          `Session is awaiting user ${kind}. Please resolve the pending prompt before sending a new message.`
+        );
+      }
+    }
+
+    return session;
+  }
+
+  private async prepareHumanMessageForTurn(
+    modelConfig: ModelConfig,
+    messageId: string,
+    content: string,
+    attachments: AttachmentRef[]
+  ): Promise<HumanMessage> {
+    const imageAttachments = attachments.filter((a) => a.kind === "image");
+
+    if (imageAttachments.length > 0 && !modelConfig.supportsVision) {
+      throw new Error(
+        `Model "${modelConfig.label}" does not support image reading (vision). Switch to a vision-capable model or enable vision support in Settings.`
+      );
+    }
+
+    const imageParts: Array<{ type: "image_url"; image_url: { url: string } }> = [];
+    if (imageAttachments.length > 0 && modelConfig.supportsVision) {
+      const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+      for (const att of imageAttachments) {
+        const raw = await this.driver.fs.readRaw(att.path).catch(() => null);
+        if (!raw) continue;
+        const joined = raw.content.join("\n");
+        const matched = joined.match(/^\[base64:([^\]]+)\]\r?\n([\s\S]+)$/);
+        if (!matched) continue;
+        const mimeType = matched[1]?.trim() || att.mimeType || "image/png";
+        const b64 = (matched[2] ?? "").replace(/\s+/g, "");
+        if (!b64) continue;
+        const approxBytes = Math.floor((b64.length * 3) / 4);
+        if (approxBytes > MAX_IMAGE_BYTES) {
+          throw new Error(`Image attachment "${att.name}" exceeds the 10MB vision limit.`);
+        }
+        imageParts.push({
+          type: "image_url",
+          image_url: { url: `data:${mimeType};base64,${b64}` }
+        });
+      }
+    }
+
+    const attachmentContext =
+      attachments.length > 0
+        ? `\n\n[Attached Context]\n${attachments
+            .map((a) => `- ${a.kind}: ${a.name} (${a.path})`)
+            .join("\n")}`
+        : "";
+
+    const fullPromptText = `${content}${attachmentContext}`;
+    return imageParts.length > 0
+      ? new HumanMessage({
+          id: messageId,
+          content: [{ type: "text", text: fullPromptText }, ...imageParts]
+        })
+      : new HumanMessage({ id: messageId, content: fullPromptText });
+  }
+
   async sendMessage(input: {
     sessionId: string;
     content: string;
@@ -1159,39 +1263,7 @@ export class HarnessEngine {
     permissionMode?: PermissionMode;
     reasoningEffort?: ReasoningEffort | null;
   }): Promise<{ runId: string; accepted: boolean }> {
-    const session = await this.driver.persistence.sessions.get(input.sessionId);
-    if (!session) {
-      throw new Error(`Session not found: ${input.sessionId}`);
-    }
-
-    if (
-      this.startingRuns.has(input.sessionId) ||
-      this.activeAbortControllers.has(input.sessionId) ||
-      session.status === "running"
-    ) {
-      throw new Error(
-        "A turn is already in progress. Wait for it to finish or stop it before sending a new message."
-      );
-    }
-
-    const pendingInterrupt = this.pendingInterrupts.get(input.sessionId);
-    if (
-      pendingInterrupt ||
-      session.status === "awaiting_clarification" ||
-      session.status === "awaiting_approval" ||
-      session.status === "awaiting_takeover"
-    ) {
-      const kind =
-        pendingInterrupt?.kind ??
-        (session.status === "awaiting_approval"
-          ? "approval"
-          : session.status === "awaiting_takeover"
-            ? "takeover"
-            : "clarification");
-      throw new Error(
-        `Session is awaiting user ${kind}. Please resolve the pending prompt before sending a new message.`
-      );
-    }
+    const session = await this.assertSessionAvailableForMutation(input.sessionId);
 
     this.startingRuns.add(input.sessionId);
     try {
@@ -1202,36 +1274,14 @@ export class HarnessEngine {
         Boolean(input.modelId)
       );
       const attachments = input.attachments ?? [];
-      const imageAttachments = attachments.filter((a) => a.kind === "image");
-
-      if (imageAttachments.length > 0 && !modelConfig.supportsVision) {
-        throw new Error(
-          `Model "${modelConfig.label}" does not support image reading (vision). Switch to a vision-capable model or enable vision support in Settings.`
-        );
-      }
-
-      const imageParts: Array<{ type: "image_url"; image_url: { url: string } }> = [];
-      if (imageAttachments.length > 0 && modelConfig.supportsVision) {
-        const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-        for (const att of imageAttachments) {
-          const raw = await this.driver.fs.readRaw(att.path).catch(() => null);
-          if (!raw) continue;
-          const joined = raw.content.join("\n");
-          const matched = joined.match(/^\[base64:([^\]]+)\]\r?\n([\s\S]+)$/);
-          if (!matched) continue;
-          const mimeType = matched[1]?.trim() || att.mimeType || "image/png";
-          const b64 = (matched[2] ?? "").replace(/\s+/g, "");
-          if (!b64) continue;
-          const approxBytes = Math.floor((b64.length * 3) / 4);
-          if (approxBytes > MAX_IMAGE_BYTES) {
-            throw new Error(`Image attachment "${att.name}" exceeds the 10MB vision limit.`);
-          }
-          imageParts.push({
-            type: "image_url",
-            image_url: { url: `data:${mimeType};base64,${b64}` }
-          });
-        }
-      }
+      const runId = createId("run");
+      const messageId = createId("msg_user");
+      const humanMessage = await this.prepareHumanMessageForTurn(
+        modelConfig,
+        messageId,
+        input.content,
+        attachments
+      );
 
       if (input.modelId || input.permissionMode || input.reasoningEffort !== undefined) {
         await this.updateSessionMode({
@@ -1241,9 +1291,6 @@ export class HarnessEngine {
           reasoningEffort: input.reasoningEffort
         });
       }
-
-      const runId = createId("run");
-      const messageId = createId("msg_user");
 
       if (session.title === "New conversation") {
         const compactTitle = (
@@ -1265,28 +1312,16 @@ export class HarnessEngine {
         attachments
       });
 
-      const attachmentContext =
-        attachments.length > 0
-          ? `\n\n[Attached Context]\n${attachments
-              .map((a) => `- ${a.kind}: ${a.name} (${a.path})`)
-              .join("\n")}`
-          : "";
-
-      const fullPromptText = `${input.content}${attachmentContext}`;
-      const humanMessage =
-        imageParts.length > 0
-          ? new HumanMessage({
-              content: [{ type: "text", text: fullPromptText }, ...imageParts]
-            })
-          : new HumanMessage(fullPromptText);
-
       // 返回前先切换到 running，避免调用方或监听方观察到过时的 idle 状态
       await this.transitionStatus(input.sessionId, runId, "running");
 
       // 异步执行本轮处理，使 RPC 立即返回，同时通过 WS/SSE 推送事件
-      void this.executeAgentGraph(input.sessionId, runId, {
-        messages: [humanMessage]
-      });
+      void this.executeAgentGraph(
+        input.sessionId,
+        runId,
+        { messages: [humanMessage] },
+        { userMessageId: messageId }
+      );
 
       return { runId, accepted: true };
     } finally {
@@ -1584,6 +1619,454 @@ export class HarnessEngine {
     }
   }
 
+  /**
+   * 编辑指定用户消息并回退该回合及之后的历史与检查点，随后重新发送执行。
+   * 可选按 diff-tracker 快照还原被回退回合的工作区文件变更。
+   * @author ding.shichen
+   */
+  async editAndResendMessage(input: {
+    sessionId: string;
+    messageId: string;
+    content: string;
+    attachments?: AttachmentRef[];
+    restoreFiles?: boolean;
+  }): Promise<{
+    runId: string;
+    accepted: boolean;
+    restoredFiles: string[];
+    detail: SessionDetail;
+  }> {
+    const session = await this.assertSessionAvailableForMutation(input.sessionId);
+    await this.flushEmits(input.sessionId);
+    const rawEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
+    const events = resolveEffectiveEvents(rawEvents);
+
+    const targetIdx = events.findIndex(
+      (env) => env.event.type === "message.user" && env.event.messageId === input.messageId
+    );
+    if (targetIdx < 0) {
+      throw new Error(`User message not found: ${input.messageId}`);
+    }
+
+    const targetEnv = events[targetIdx]!;
+    if (targetEnv.event.type !== "message.user") {
+      throw new Error(`Message is not a user message: ${input.messageId}`);
+    }
+
+    const attachments = input.attachments ?? targetEnv.event.attachments ?? [];
+    if (!input.content.trim() && attachments.length === 0) {
+      throw new Error("Edited message content cannot be empty.");
+    }
+
+    this.startingRuns.add(input.sessionId);
+    try {
+      const settings = await this.getSettings();
+      const modelConfig = this.resolveModelConfig(settings, session.modelId, false);
+      const newMessageId = createId("msg_user");
+      const runId = createId("run");
+      const humanMessage = await this.prepareHumanMessageForTurn(
+        modelConfig,
+        newMessageId,
+        input.content,
+        attachments
+      );
+
+      const cutoffSeq = targetIdx > 0 ? events[targetIdx - 1]!.seq : 0;
+      const keptEvents = events.slice(0, targetIdx);
+      const targetCheckpointId = findLatestCheckpointId(keptEvents);
+      const fallbackMessages = reconstructChatHistoryMessages(keptEvents);
+
+      let restoredFiles: string[] = [];
+      if (input.restoreFiles) {
+        const restoreRes = await this.restoreDiffFilesAfterSeq(events, cutoffSeq);
+        restoredFiles = restoreRes.restoredFiles;
+      }
+
+      await this.restoreCheckpointerState(
+        input.sessionId,
+        targetCheckpointId,
+        fallbackMessages,
+        settings
+      );
+      await this.truncateSessionEventsAfter(input.sessionId, cutoffSeq);
+
+      const oldDefaultTitle = (
+        targetEnv.event.content.trim() ||
+        (targetEnv.event.attachments ?? []).map((a) => a.name).join(", ")
+      ).slice(0, 48);
+      if (cutoffSeq === 0 && oldDefaultTitle && session.title === oldDefaultTitle) {
+        const nextTitle = (
+          input.content.trim() ||
+          attachments.map((a) => a.name).join(", ")
+        ).slice(0, 48);
+        if (nextTitle) {
+          await this.driver.persistence.sessions.update(input.sessionId, {
+            title: nextTitle,
+            updatedAt: nowIso()
+          });
+        }
+      }
+
+      await this.emitEvent(input.sessionId, runId, {
+        type: "session.rewound",
+        toSeq: cutoffSeq,
+        checkpointId: targetCheckpointId,
+        restoredFiles
+      });
+      await this.emitEvent(input.sessionId, runId, {
+        type: "message.user",
+        messageId: newMessageId,
+        content: input.content,
+        attachments
+      });
+      await this.transitionStatus(input.sessionId, runId, "running");
+      await this.flushEmits(input.sessionId);
+
+      const detail = await this.getSessionDetail(input.sessionId);
+      void this.executeAgentGraph(
+        input.sessionId,
+        runId,
+        { messages: [humanMessage] },
+        { userMessageId: newMessageId }
+      );
+
+      return { runId, accepted: true, restoredFiles, detail };
+    } finally {
+      this.startingRuns.delete(input.sessionId);
+    }
+  }
+
+  /**
+   * 保留目标回合的用户提示词，回退其后全部助手输出与检查点并重新生成回复。
+   * @author ding.shichen
+   */
+  async regenerateMessage(input: {
+    sessionId: string;
+    messageId: string;
+    userMessageId?: string;
+    restoreFiles?: boolean;
+  }): Promise<{
+    runId: string;
+    accepted: boolean;
+    restoredFiles: string[];
+    detail: SessionDetail;
+  }> {
+    const session = await this.assertSessionAvailableForMutation(input.sessionId);
+    await this.flushEmits(input.sessionId);
+    const rawEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
+    const events = resolveEffectiveEvents(rawEvents);
+
+    const userIdx = findTurnUserEventIndex(events, input.messageId, input.userMessageId);
+    if (userIdx < 0) {
+      throw new Error(`Target turn not found for message: ${input.messageId}`);
+    }
+
+    const userEnv = events[userIdx]!;
+    if (userEnv.event.type !== "message.user") {
+      throw new Error(`Target turn is missing a user message: ${input.messageId}`);
+    }
+
+    this.startingRuns.add(input.sessionId);
+    try {
+      const settings = await this.getSettings();
+      const modelConfig = this.resolveModelConfig(settings, session.modelId, false);
+      const attachments = userEnv.event.attachments ?? [];
+      const runId = createId("run");
+      const humanMessage = await this.prepareHumanMessageForTurn(
+        modelConfig,
+        userEnv.event.messageId,
+        userEnv.event.content,
+        attachments
+      );
+
+      const keptBeforeUser = events.slice(0, userIdx);
+      const prevCheckpointId = findLatestCheckpointId(keptBeforeUser);
+      const fallbackMessages = reconstructChatHistoryMessages(keptBeforeUser);
+      const cutoffSeq = userEnv.seq;
+
+      let restoredFiles: string[] = [];
+      if (input.restoreFiles) {
+        const restoreRes = await this.restoreDiffFilesAfterSeq(events, cutoffSeq);
+        restoredFiles = restoreRes.restoredFiles;
+      }
+
+      await this.restoreCheckpointerState(
+        input.sessionId,
+        prevCheckpointId,
+        fallbackMessages,
+        settings
+      );
+      await this.truncateSessionEventsAfter(input.sessionId, cutoffSeq);
+
+      await this.emitEvent(input.sessionId, runId, {
+        type: "session.rewound",
+        toSeq: cutoffSeq,
+        checkpointId: prevCheckpointId,
+        restoredFiles
+      });
+      await this.transitionStatus(input.sessionId, runId, "running");
+      await this.flushEmits(input.sessionId);
+
+      const detail = await this.getSessionDetail(input.sessionId);
+      void this.executeAgentGraph(
+        input.sessionId,
+        runId,
+        { messages: [humanMessage] },
+        { userMessageId: userEnv.event.messageId }
+      );
+
+      return { runId, accepted: true, restoredFiles, detail };
+    } finally {
+      this.startingRuns.delete(input.sessionId);
+    }
+  }
+
+  /**
+   * 从指定消息或检查点分叉创建独立的新会话，完整复制该节点之前的事件日志与 LangGraph 检查点状态。
+   * @author ding.shichen
+   */
+  async forkSession(input: {
+    sessionId: string;
+    messageId?: string;
+    userMessageId?: string;
+    checkpointId?: string;
+    title?: string;
+  }): Promise<{ session: SessionSummary; detail: SessionDetail }> {
+    const sourceSession = await this.driver.persistence.sessions.get(input.sessionId);
+    if (!sourceSession) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+    if (
+      this.startingRuns.has(input.sessionId) ||
+      this.activeAbortControllers.has(input.sessionId) ||
+      sourceSession.status === "running"
+    ) {
+      throw new Error("Cannot fork session while a turn is actively running.");
+    }
+
+    await this.flushEmits(input.sessionId);
+    const rawEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
+    const events = resolveEffectiveEvents(rawEvents);
+
+    let cutoffSeq = events.length > 0 ? events[events.length - 1]!.seq : 0;
+    let targetCheckpointId: string | undefined;
+    let prevCheckpointId: string | undefined;
+    let extraUserMessage: HumanMessage | undefined;
+
+    if (input.checkpointId) {
+      const cpIdx = events.findIndex(
+        (env) =>
+          env.event.type === "checkpoint.recorded" &&
+          env.event.checkpointId === input.checkpointId
+      );
+      if (cpIdx < 0) {
+        throw new Error(`Checkpoint not found: ${input.checkpointId}`);
+      }
+      cutoffSeq = findTurnEndSeq(events, cpIdx);
+      targetCheckpointId = input.checkpointId;
+    } else if (input.messageId || input.userMessageId) {
+      const userAnchorIdx = input.messageId
+        ? events.findIndex(
+            (env) => env.event.type === "message.user" && env.event.messageId === input.messageId
+          )
+        : -1;
+      if (userAnchorIdx >= 0) {
+        const userEnv = events[userAnchorIdx]!;
+        cutoffSeq = userEnv.seq;
+        prevCheckpointId = findLatestCheckpointId(events.slice(0, userAnchorIdx));
+        if (userEnv.event.type === "message.user") {
+          extraUserMessage = buildFallbackHumanMessage(userEnv.event);
+        }
+      } else {
+        const turnUserIdx = findTurnUserEventIndex(
+          events,
+          input.messageId ?? "",
+          input.userMessageId
+        );
+        if (turnUserIdx < 0) {
+          throw new Error(
+            `Target message not found for fork: ${input.messageId ?? input.userMessageId}`
+          );
+        }
+        const turnEndIdx = findTurnBoundaryEndIndex(events, turnUserIdx);
+        cutoffSeq = events[turnEndIdx]!.seq;
+        targetCheckpointId = findLatestCheckpointId(events.slice(turnUserIdx, turnEndIdx + 1));
+      }
+    } else {
+      targetCheckpointId = findLatestCheckpointId(events);
+    }
+
+    const copiedEvents = events.filter(
+      (env) => env.seq <= cutoffSeq && env.event.type !== "session.rewound"
+    );
+
+    const forkedTitle =
+      input.title?.trim() ||
+      (sourceSession.title.endsWith(" (Fork)")
+        ? sourceSession.title
+        : `${sourceSession.title} (Fork)`).slice(0, 64);
+
+    const now = nowIso();
+    const newSession = await this.driver.persistence.sessions.create({
+      id: createId("sess"),
+      title: forkedTitle,
+      status: "idle",
+      workbenchMode: sourceSession.workbenchMode,
+      permissionMode: sourceSession.permissionMode,
+      workspaceRoot: sourceSession.workspaceRoot,
+      modelId: sourceSession.modelId,
+      lastSeq: 0,
+      isUnread: false,
+      isPinned: false,
+      isArchived: false,
+      groupId: sourceSession.groupId,
+      createdAt: now,
+      updatedAt: now
+    });
+
+    for (const env of copiedEvents) {
+      await this.emitEvent(newSession.id, env.runId, env.event);
+    }
+    const lastCopied = copiedEvents[copiedEvents.length - 1]?.event;
+    if (
+      copiedEvents.length > 0 &&
+      !(lastCopied?.type === "session.status" && lastCopied.status === "idle")
+    ) {
+      await this.emitEvent(newSession.id, createId("fork"), {
+        type: "session.status",
+        status: "idle",
+        reason: "Forked from source session"
+      });
+    }
+    await this.flushEmits(newSession.id);
+
+    const settings = await this.getSettings();
+    const fallbackMessages = reconstructChatHistoryMessages(copiedEvents);
+    await this.cloneCheckpointerForFork({
+      sourceSessionId: input.sessionId,
+      targetSessionId: newSession.id,
+      targetCheckpointId,
+      prevCheckpointId,
+      extraUserMessage,
+      fallbackMessages,
+      settings
+    });
+
+    const detail = await this.getSessionDetail(newSession.id);
+    return { session: detail.session, detail };
+  }
+
+  /**
+   * 将当前会话回退到指定检查点回合或指定消息之前，并可选按 diff-tracker 快照还原工作区文件变更。
+   * @author ding.shichen
+   */
+  async rewindSession(input: {
+    sessionId: string;
+    checkpointId?: string;
+    beforeMessageId?: string;
+    restoreFiles?: boolean;
+  }): Promise<{
+    rewound: boolean;
+    toSeq: number;
+    checkpointId?: string;
+    restoredFiles: string[];
+    failedFiles: Array<{ filePath: string; error: string }>;
+    detail: SessionDetail;
+  }> {
+    const session = await this.assertSessionAvailableForMutation(input.sessionId, {
+      allowAwaitingInterrupt: true
+    });
+    if (!input.checkpointId && !input.beforeMessageId) {
+      throw new Error("Either checkpointId or beforeMessageId must be provided.");
+    }
+
+    await this.flushEmits(input.sessionId);
+    const rawEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
+    const events = resolveEffectiveEvents(rawEvents);
+
+    let cutoffSeq = 0;
+    let targetCheckpointId: string | undefined;
+    let keptEvents: HarnessEventEnvelope[] = [];
+
+    if (input.checkpointId) {
+      const cpIdx = events.findIndex(
+        (env) =>
+          env.event.type === "checkpoint.recorded" &&
+          env.event.checkpointId === input.checkpointId
+      );
+      if (cpIdx < 0) {
+        throw new Error(`Checkpoint not found: ${input.checkpointId}`);
+      }
+      cutoffSeq = findTurnEndSeq(events, cpIdx);
+      keptEvents = events.filter((env) => env.seq <= cutoffSeq);
+      targetCheckpointId = input.checkpointId;
+    } else if (input.beforeMessageId) {
+      const msgIdx = events.findIndex(
+        (env) =>
+          (env.event.type === "message.user" || env.event.type === "message.completed") &&
+          env.event.messageId === input.beforeMessageId
+      );
+      if (msgIdx < 0) {
+        throw new Error(`Message not found: ${input.beforeMessageId}`);
+      }
+      cutoffSeq = msgIdx > 0 ? events[msgIdx - 1]!.seq : 0;
+      keptEvents = events.slice(0, msgIdx);
+      targetCheckpointId = findLatestCheckpointId(keptEvents);
+    }
+
+    let restoredFiles: string[] = [];
+    let failedFiles: Array<{ filePath: string; error: string }> = [];
+    if (input.restoreFiles) {
+      const restoreRes = await this.restoreDiffFilesAfterSeq(events, cutoffSeq);
+      restoredFiles = restoreRes.restoredFiles;
+      failedFiles = restoreRes.failedFiles;
+    }
+
+    const settings = await this.getSettings();
+    const fallbackMessages = reconstructChatHistoryMessages(keptEvents);
+    await this.restoreCheckpointerState(
+      input.sessionId,
+      targetCheckpointId,
+      fallbackMessages,
+      settings
+    );
+    await this.truncateSessionEventsAfter(input.sessionId, cutoffSeq);
+
+    if (cutoffSeq === 0 && events[0]?.event.type === "message.user") {
+      const firstEv = events[0].event;
+      const firstDerivedTitle = (
+        firstEv.content.trim() ||
+        (firstEv.attachments ?? []).map((a) => a.name).join(", ")
+      ).slice(0, 48);
+      if (firstDerivedTitle && session.title === firstDerivedTitle) {
+        await this.driver.persistence.sessions.update(input.sessionId, {
+          title: "New conversation",
+          updatedAt: nowIso()
+        });
+      }
+    }
+
+    const runId = createId("rewind");
+    await this.emitEvent(input.sessionId, runId, {
+      type: "session.rewound",
+      toSeq: cutoffSeq,
+      checkpointId: targetCheckpointId,
+      restoredFiles
+    });
+    await this.transitionStatus(input.sessionId, runId, "idle", "Rewound to checkpoint");
+    await this.flushEmits(input.sessionId);
+
+    const detail = await this.getSessionDetail(input.sessionId);
+    return {
+      rewound: true,
+      toSeq: cutoffSeq,
+      checkpointId: targetCheckpointId,
+      restoredFiles,
+      failedFiles,
+      detail
+    };
+  }
+
   async submitDiffComments(
     sessionId: string,
     comments: InlineDiffComment[]
@@ -1670,7 +2153,8 @@ export class HarnessEngine {
   private async executeAgentGraph(
     sessionId: string,
     runId: string,
-    input: { messages: BaseMessage[] } | Command
+    input: { messages: BaseMessage[] } | Command,
+    meta?: { userMessageId?: string }
   ): Promise<void> {
     const session = await this.driver.persistence.sessions.get(sessionId);
     if (!session) return;
@@ -1683,7 +2167,13 @@ export class HarnessEngine {
 
       const settings = await this.getRawSettings();
       const modelTarget = this.resolveModelExecutionTarget(settings, session.modelId);
-      const { agent, cleanupMcp } = await this.buildAgentForSession(session, settings, modelTarget);
+      const { agent, existingEvents, cleanupMcp } = await this.buildAgentForSession(
+        session,
+        settings,
+        modelTarget
+      );
+      const turnUserMessageId =
+        meta?.userMessageId ?? findLastUserMessageId(resolveEffectiveEvents(existingEvents));
 
       const stream = await agent.stream(input as never, {
         configurable: { thread_id: sessionId },
@@ -1696,6 +2186,7 @@ export class HarnessEngine {
       let accumulatedReasoning = "";
       const toolStartTimes = new Map<string, number>();
       let sawInterrupt = false;
+      let emittedAssistantMessage = false;
 
       try {
         for await (const rawChunk of stream as AsyncIterable<unknown>) {
@@ -1803,6 +2294,7 @@ export class HarnessEngine {
 
       // 触发结构化中断挂起等待用户决策时，工具与当前助手消息均未完结，不得提前发射 message.completed
       if (!sawInterrupt && (accumulatedText.trim() || accumulatedReasoning.trim())) {
+        emittedAssistantMessage = true;
         await this.emitEvent(sessionId, runId, {
           type: "message.completed",
           messageId: assistantMessageId,
@@ -1812,6 +2304,31 @@ export class HarnessEngine {
       }
 
       if (!sawInterrupt && !controller.signal.aborted) {
+        const stateSnapshot = await agent.graph
+          .getState({ configurable: { thread_id: sessionId } })
+          .catch(() => null);
+        const checkpointId =
+          typeof stateSnapshot?.config?.configurable?.checkpoint_id === "string"
+            ? stateSnapshot.config.configurable.checkpoint_id
+            : undefined;
+        if (checkpointId) {
+          const parentCheckpointId =
+            typeof stateSnapshot?.parentConfig?.configurable?.checkpoint_id === "string"
+              ? stateSnapshot.parentConfig.configurable.checkpoint_id
+              : undefined;
+          const stateMessages = (
+            stateSnapshot?.values as { messages?: unknown[] } | undefined
+          )?.messages;
+          await this.emitEvent(sessionId, runId, {
+            type: "checkpoint.recorded",
+            checkpointId,
+            parentCheckpointId,
+            userMessageId: turnUserMessageId,
+            assistantMessageId: emittedAssistantMessage ? assistantMessageId : undefined,
+            messageCount: Array.isArray(stateMessages) ? stateMessages.length : undefined
+          });
+        }
+
         await this.flushEmits(sessionId);
         await this.transitionStatus(sessionId, runId, "idle");
       } else if (sawInterrupt) {
@@ -2463,23 +2980,446 @@ export class HarnessEngine {
     return task;
   }
 
+  private getActiveCheckpointer(): BaseCheckpointSaver {
+    return (
+      (this.driver.persistence.checkpointer as BaseCheckpointSaver | undefined) ??
+      this.fallbackCheckpointer
+    );
+  }
+
+  private async nextMonotonicCheckpointId(
+    latestId: string | undefined,
+    step: number
+  ): Promise<string> {
+    let seq = step + 1;
+    let candidate = uuid6(seq);
+    for (let i = 0; i < 16 && latestId && candidate <= latestId; i += 1) {
+      seq += 1;
+      candidate = uuid6(seq);
+    }
+    if (latestId && candidate <= latestId) {
+      await new Promise((r) => setTimeout(r, 2));
+      candidate = uuid6(seq + 1);
+    }
+    return candidate;
+  }
+
+  private async truncateSessionEventsAfter(
+    sessionId: string,
+    cutoffSeq: number
+  ): Promise<void> {
+    this.activeAgents.delete(sessionId);
+    this.pendingInterrupts.delete(sessionId);
+    this.steeringMailbox.clear(sessionId);
+    if (this.driver.persistence.events.truncateAfter) {
+      await this.driver.persistence.events.truncateAfter(sessionId, cutoffSeq);
+    }
+  }
+
+  private async restoreDiffFilesAfterSeq(
+    events: readonly HarnessEventEnvelope[],
+    cutoffSeq: number
+  ): Promise<{
+    restoredFiles: string[];
+    failedFiles: Array<{ filePath: string; error: string }>;
+  }> {
+    const earliestDiffByFile = new Map<string, FileDiffRecord>();
+    for (const env of events) {
+      if (env.seq <= cutoffSeq || env.event.type !== "diff.recorded") continue;
+      const diff = env.event.diff;
+      if (!earliestDiffByFile.has(diff.filePath)) {
+        earliestDiffByFile.set(diff.filePath, diff);
+      }
+    }
+
+    const restoredFiles: string[] = [];
+    const failedFiles: Array<{ filePath: string; error: string }> = [];
+
+    for (const [filePath, diff] of earliestDiffByFile.entries()) {
+      try {
+        if (diff.existedBefore === false) {
+          if (this.driver.fs.delete) {
+            const res = await this.driver.fs.delete(filePath);
+            if (res.error) {
+              failedFiles.push({ filePath, error: res.error });
+            } else {
+              restoredFiles.push(filePath);
+            }
+          } else {
+            const res = await this.driver.fs.write(filePath, "");
+            if (res.error) {
+              failedFiles.push({ filePath, error: res.error });
+            } else {
+              restoredFiles.push(filePath);
+            }
+          }
+          continue;
+        }
+
+        if (diff.beforeContent !== undefined) {
+          const res = await this.driver.fs.write(filePath, diff.beforeContent);
+          if (res.error) {
+            failedFiles.push({ filePath, error: res.error });
+          } else {
+            restoredFiles.push(filePath);
+          }
+        }
+      } catch (err) {
+        failedFiles.push({
+          filePath,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+    }
+
+    return { restoredFiles, failedFiles };
+  }
+
+  private async tryApplyMessagesWithGraph(
+    sessionId: string,
+    settings: HarnessSettings,
+    messages: BaseMessage[]
+  ): Promise<boolean> {
+    const session = await this.driver.persistence.sessions.get(sessionId);
+    if (!session) return false;
+    let modelTarget: ResolvedModelExecutionTarget;
+    try {
+      modelTarget = this.resolveModelExecutionTarget(settings, session.modelId, false);
+    } catch {
+      return false;
+    }
+    const { agent, cleanupMcp } = await this.buildAgentForSession(
+      session,
+      settings,
+      modelTarget
+    );
+    try {
+      await agent.graph.updateState({ configurable: { thread_id: sessionId } }, { messages });
+      return true;
+    } finally {
+      await cleanupMcp();
+    }
+  }
+
+  private async putMessagesCheckpointFallback(
+    checkpointer: BaseCheckpointSaver,
+    sessionId: string,
+    messages: BaseMessage[],
+    latestTuple?: CheckpointTuple
+  ): Promise<void> {
+    const latestStep =
+      typeof latestTuple?.metadata?.step === "number" ? latestTuple.metadata.step : 0;
+    const baseCp = latestTuple ? copyCheckpoint(latestTuple.checkpoint) : emptyCheckpoint();
+    baseCp.id = await this.nextMonotonicCheckpointId(latestTuple?.checkpoint.id, latestStep);
+    baseCp.channel_values = {
+      ...baseCp.channel_values,
+      messages
+    };
+    const prevVersion = baseCp.channel_versions?.messages;
+    const numericPrevVersion =
+      typeof prevVersion === "number"
+        ? prevVersion
+        : typeof prevVersion === "string"
+          ? Number.parseInt(prevVersion, 10) || undefined
+          : undefined;
+    baseCp.channel_versions = {
+      ...baseCp.channel_versions,
+      messages: checkpointer.getNextVersion(numericPrevVersion)
+    };
+    await checkpointer.put(
+      { configurable: { thread_id: sessionId, checkpoint_ns: "" } },
+      baseCp,
+      { source: "update", step: latestStep + 1, parents: {} },
+      baseCp.channel_versions
+    );
+  }
+
+  private async restoreCheckpointerState(
+    sessionId: string,
+    targetCheckpointId: string | undefined,
+    fallbackMessages: BaseMessage[],
+    settings: HarnessSettings
+  ): Promise<void> {
+    const checkpointer = this.getActiveCheckpointer();
+    const latestTuple = await checkpointer
+      .getTuple({ configurable: { thread_id: sessionId, checkpoint_ns: "" } })
+      .catch(() => undefined);
+
+    if (targetCheckpointId) {
+      const targetTuple = await checkpointer
+        .getTuple({
+          configurable: {
+            thread_id: sessionId,
+            checkpoint_ns: "",
+            checkpoint_id: targetCheckpointId
+          }
+        })
+        .catch(() => undefined);
+
+      if (targetTuple) {
+        const latestStep =
+          typeof latestTuple?.metadata?.step === "number" ? latestTuple.metadata.step : 0;
+        const cloned = copyCheckpoint(targetTuple.checkpoint);
+        cloned.id = await this.nextMonotonicCheckpointId(latestTuple?.checkpoint.id, latestStep);
+        await checkpointer.put(
+          { configurable: { thread_id: sessionId, checkpoint_ns: "" } },
+          cloned,
+          {
+            ...targetTuple.metadata,
+            source: "update",
+            step: latestStep + 1,
+            parents: {}
+          },
+          cloned.channel_versions
+        );
+        return;
+      }
+    }
+
+    if (fallbackMessages.length === 0) {
+      await checkpointer.deleteThread(sessionId).catch(() => {});
+      if (latestTuple) {
+        const postDelete = await checkpointer
+          .getTuple({ configurable: { thread_id: sessionId, checkpoint_ns: "" } })
+          .catch(() => undefined);
+        if (postDelete) {
+          const cleared = await this.tryApplyMessagesWithGraph(sessionId, settings, [
+            new RemoveMessage({ id: REMOVE_ALL_MESSAGES })
+          ]);
+          if (!cleared) {
+            await this.putMessagesCheckpointFallback(checkpointer, sessionId, [], postDelete);
+          }
+        }
+      }
+      return;
+    }
+
+    const updated = await this.tryApplyMessagesWithGraph(sessionId, settings, [
+      new RemoveMessage({ id: REMOVE_ALL_MESSAGES }),
+      ...fallbackMessages
+    ]);
+    if (!updated) {
+      await this.putMessagesCheckpointFallback(checkpointer, sessionId, fallbackMessages, latestTuple);
+    }
+  }
+
+  private cloneCheckpointMetadata(
+    metadata?: CheckpointTuple["metadata"],
+    fallbackSource: "input" | "loop" | "update" | "fork" = "fork"
+  ) {
+    return {
+      ...metadata,
+      source: metadata?.source ?? fallbackSource,
+      step: typeof metadata?.step === "number" ? metadata.step : 0,
+      parents: metadata?.parents ?? {}
+    };
+  }
+
+  private async cloneCheckpointerForFork(input: {
+    sourceSessionId: string;
+    targetSessionId: string;
+    targetCheckpointId?: string;
+    prevCheckpointId?: string;
+    extraUserMessage?: HumanMessage;
+    fallbackMessages: BaseMessage[];
+    settings: HarnessSettings;
+  }): Promise<void> {
+    const checkpointer = this.getActiveCheckpointer();
+
+    if (input.targetCheckpointId) {
+      const tuple = await checkpointer
+        .getTuple({
+          configurable: {
+            thread_id: input.sourceSessionId,
+            checkpoint_ns: "",
+            checkpoint_id: input.targetCheckpointId
+          }
+        })
+        .catch(() => undefined);
+      if (tuple) {
+        const cloned = copyCheckpoint(tuple.checkpoint);
+        await checkpointer.put(
+          { configurable: { thread_id: input.targetSessionId, checkpoint_ns: "" } },
+          cloned,
+          this.cloneCheckpointMetadata(tuple.metadata),
+          cloned.channel_versions
+        );
+        return;
+      }
+    }
+
+    if (input.extraUserMessage) {
+      if (input.prevCheckpointId) {
+        const prevTuple = await checkpointer
+          .getTuple({
+            configurable: {
+              thread_id: input.sourceSessionId,
+              checkpoint_ns: "",
+              checkpoint_id: input.prevCheckpointId
+            }
+          })
+          .catch(() => undefined);
+        if (prevTuple) {
+          const cloned = copyCheckpoint(prevTuple.checkpoint);
+          await checkpointer.put(
+            { configurable: { thread_id: input.targetSessionId, checkpoint_ns: "" } },
+            cloned,
+            this.cloneCheckpointMetadata(prevTuple.metadata),
+            cloned.channel_versions
+          );
+          const appended = await this.tryApplyMessagesWithGraph(
+            input.targetSessionId,
+            input.settings,
+            [input.extraUserMessage]
+          );
+          if (!appended) {
+            const prevMsgs = Array.isArray(cloned.channel_values?.messages)
+              ? (cloned.channel_values.messages as BaseMessage[])
+              : [];
+            await this.putMessagesCheckpointFallback(
+              checkpointer,
+              input.targetSessionId,
+              [...prevMsgs, input.extraUserMessage],
+              prevTuple
+            );
+          }
+          return;
+        }
+      }
+    }
+
+    if (input.fallbackMessages.length > 0) {
+      const applied = await this.tryApplyMessagesWithGraph(
+        input.targetSessionId,
+        input.settings,
+        input.fallbackMessages
+      );
+      if (!applied) {
+        await this.putMessagesCheckpointFallback(
+          checkpointer,
+          input.targetSessionId,
+          input.fallbackMessages
+        );
+      }
+    }
+  }
+
   private async flushEmits(sessionId: string): Promise<void> {
     await (this.emitQueues.get(sessionId) ?? Promise.resolve());
   }
 }
 
-function reconstructChatHistoryMessages(events: readonly HarnessEventEnvelope[]): BaseMessage[] {
-  const out: BaseMessage[] = [];
+function resolveEffectiveEvents(events: readonly HarnessEventEnvelope[]): HarnessEventEnvelope[] {
+  let effective: HarnessEventEnvelope[] = [];
   for (const env of events) {
+    if (env.event.type === "session.rewound") {
+      const toSeq = env.event.toSeq;
+      effective = effective.filter((item) => item.seq <= toSeq);
+      continue;
+    }
+    effective.push(env);
+  }
+  return effective;
+}
+
+function findLastUserMessageId(events: readonly HarnessEventEnvelope[]): string | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!.event;
+    if (ev.type === "message.user") {
+      return ev.messageId;
+    }
+  }
+  return undefined;
+}
+
+function findLatestCheckpointId(events: readonly HarnessEventEnvelope[]): string | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!.event;
+    if (ev.type === "checkpoint.recorded") {
+      return ev.checkpointId;
+    }
+  }
+  return undefined;
+}
+
+function findTurnEndSeq(events: readonly HarnessEventEnvelope[], anchorIdx: number): number {
+  let endIdx = anchorIdx;
+  for (let i = anchorIdx + 1; i < events.length; i += 1) {
+    const ev = events[i]!.event;
+    if (ev.type === "message.user") break;
+    if (
+      ev.type === "context.snapshot" ||
+      (ev.type === "session.status" && (ev.status === "idle" || ev.status === "paused"))
+    ) {
+      endIdx = i;
+      continue;
+    }
+    break;
+  }
+  return events[endIdx]!.seq;
+}
+
+function findTurnBoundaryEndIndex(events: readonly HarnessEventEnvelope[], userIdx: number): number {
+  let endIdx = userIdx;
+  for (let i = userIdx + 1; i < events.length; i += 1) {
+    if (events[i]!.event.type === "message.user") break;
+    endIdx = i;
+  }
+  return endIdx;
+}
+
+function findTurnUserEventIndex(
+  events: readonly HarnessEventEnvelope[],
+  messageId: string,
+  userMessageId?: string
+): number {
+  if (userMessageId) {
+    const byUserId = events.findIndex(
+      (env) => env.event.type === "message.user" && env.event.messageId === userMessageId
+    );
+    if (byUserId >= 0) return byUserId;
+  }
+
+  let matchIdx = -1;
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i]!.event;
+    if (
+      (ev.type === "message.user" ||
+        ev.type === "message.completed" ||
+        ev.type === "token.delta" ||
+        ev.type === "reasoning.delta") &&
+      ev.messageId === messageId
+    ) {
+      matchIdx = i;
+      if (ev.type === "message.user" || ev.type === "message.completed") break;
+    }
+  }
+  if (matchIdx < 0) return -1;
+
+  for (let i = matchIdx; i >= 0; i -= 1) {
+    if (events[i]!.event.type === "message.user") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function buildFallbackHumanMessage(
+  ev: Extract<HarnessEvent, { type: "message.user" }>
+): HumanMessage {
+  const attachmentNames = ev.attachments?.map((a) => a.name).join(", ");
+  const content = [ev.content, attachmentNames ? `[Attachments: ${attachmentNames}]` : ""]
+    .filter(Boolean)
+    .join("\n");
+  return new HumanMessage({ id: ev.messageId, content });
+}
+
+function reconstructChatHistoryMessages(events: readonly HarnessEventEnvelope[]): BaseMessage[] {
+  const effective = resolveEffectiveEvents(events);
+  const out: BaseMessage[] = [];
+  for (const env of effective) {
     if (env.event.type === "message.user") {
-      const attachmentNames = env.event.attachments?.map((a) => a.name).join(", ");
-      const content = [
-        env.event.content,
-        attachmentNames ? `[Attachments: ${attachmentNames}]` : ""
-      ]
-        .filter(Boolean)
-        .join("\n");
-      out.push(new HumanMessage({ id: env.event.messageId, content }));
+      out.push(buildFallbackHumanMessage(env.event));
     } else if (env.event.type === "message.completed") {
       out.push(new AIMessage({ id: env.event.messageId, content: env.event.content }));
     }
@@ -2504,12 +3444,14 @@ function reconstructSessionDetail(
   events: HarnessEventEnvelope[],
   environment?: EnvironmentInfo
 ): SessionDetail {
+  const effectiveEvents = resolveEffectiveEvents(events);
   let todos: TodoItem[] = [];
   const diffs: SessionDetail["diffs"] = [];
   const artifacts: SessionDetail["artifacts"] = [];
+  const checkpoints: TurnCheckpoint[] = [];
   let context: SessionDetail["context"];
 
-  for (const env of events) {
+  for (const env of effectiveEvents) {
     switch (env.event.type) {
       case "todo.updated":
         todos = env.event.items;
@@ -2519,6 +3461,17 @@ function reconstructSessionDetail(
         break;
       case "artifact.emitted":
         artifacts.push(env.event.artifact);
+        break;
+      case "checkpoint.recorded":
+        checkpoints.push({
+          checkpointId: env.event.checkpointId,
+          parentCheckpointId: env.event.parentCheckpointId,
+          userMessageId: env.event.userMessageId,
+          assistantMessageId: env.event.assistantMessageId,
+          seq: env.seq,
+          messageCount: env.event.messageCount,
+          timestamp: env.timestamp
+        });
         break;
       case "context.snapshot":
         context = env.event.snapshot;
@@ -2532,6 +3485,7 @@ function reconstructSessionDetail(
     todos,
     diffs,
     artifacts,
+    checkpoints,
     context,
     environment
   };

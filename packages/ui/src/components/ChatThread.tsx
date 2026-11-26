@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   MessagePrimitive,
@@ -19,11 +19,15 @@ import {
   FileDiff,
   FileText,
   Folder,
+  GitBranch,
   GitCompare,
   Image as ImageIcon,
   Loader2,
   MonitorPlay,
+  Pencil,
   Plug,
+  RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Terminal,
@@ -33,12 +37,19 @@ import {
 import {
   getEnabledModels,
   type AttachmentRef,
-  type ClarifyingQuestion
+  type ClarifyingQuestion,
+  type FileDiffRecord
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
-import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
+import {
+  isAwaitingInterruptStatus,
+  useHarnessStore,
+  type PendingInterruptState,
+  type UiChatMessage
+} from "../store/useHarnessStore.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
+import { ModalBackdrop } from "./Modals.js";
 import { formatCompactTokens } from "../utils/context-metrics.js";
 
 const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
@@ -289,19 +300,399 @@ function renderAttachmentIcon(att: AttachmentRef): React.ReactNode {
   return <FileText className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-secondary)" }} aria-hidden="true" />;
 }
 
+interface AffectedFileSummary {
+  filePath: string;
+  additions: number;
+  deletions: number;
+  willDelete: boolean;
+  diffId: string;
+}
+
+interface MessageActionDialogState {
+  kind: "edit" | "regenerate" | "rewind";
+  title: string;
+  description: string;
+  confirmLabel: string;
+  messageId: string;
+  userMessageId?: string;
+  editedContent?: string;
+  attachments?: AttachmentRef[];
+  checkpointId?: string;
+  beforeMessageId?: string;
+  affectedTurnCount: number;
+  affectedFiles: AffectedFileSummary[];
+  onConfirmedSuccess?: () => void;
+}
+
+interface MessageActionsContextValue {
+  openEditConfirm: (input: {
+    userMessageId: string;
+    content: string;
+    attachments?: AttachmentRef[];
+    onConfirmedSuccess?: () => void;
+  }) => void;
+  openRegenerateConfirm: (input: { messageId: string; userMessageId: string }) => void;
+  openRewindConfirm: (input: {
+    checkpointId?: string;
+    beforeMessageId?: string;
+    title?: string;
+  }) => void;
+  forkFromMessage: (input: {
+    messageId?: string;
+    userMessageId?: string;
+    checkpointId?: string;
+  }) => void;
+}
+
+const MessageActionsContext = createContext<MessageActionsContextValue | null>(null);
+
+/**
+ * 汇总消息切片内涉及的文件差异，统计增删行数及是否因新建文件而将在还原时删除。
+ *
+ * @author ding.shichen
+ */
+function summarizeAffectedFiles(slice: UiChatMessage[]): AffectedFileSummary[] {
+  const map = new Map<string, AffectedFileSummary>();
+  for (const msg of slice) {
+    for (const diff of msg.diffs ?? []) {
+      const existing = map.get(diff.filePath);
+      if (!existing) {
+        map.set(diff.filePath, {
+          filePath: diff.filePath,
+          additions: diff.additions,
+          deletions: diff.deletions,
+          willDelete: diff.existedBefore === false,
+          diffId: diff.diffId
+        });
+      } else {
+        existing.additions += diff.additions;
+        existing.deletions += diff.deletions;
+        existing.diffId = diff.diffId;
+      }
+    }
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * 查找指定消息之前的最近一条用户消息 ID。
+ *
+ * @author ding.shichen
+ */
+function findPrecedingUserMessageId(
+  messages: UiChatMessage[],
+  messageId: string
+): string | undefined {
+  const idx = messages.findIndex((m) => m.id === messageId);
+  if (idx < 0) return undefined;
+  for (let i = idx; i >= 0; i--) {
+    if (messages[i]!.role === "user") {
+      return messages[i]!.id;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 判断助手消息是否为其所在回合的最后一条助手回复，用于避免在工具调用过渡气泡重复渲染操作栏。
+ *
+ * @author ding.shichen
+ */
+function isLastAssistantInTurn(messages: UiChatMessage[], messageId: string): boolean {
+  const idx = messages.findIndex((m) => m.id === messageId);
+  if (idx < 0) return false;
+  const current = messages[idx]!;
+  if (current.role !== "assistant") return false;
+  const next = messages[idx + 1];
+  return !next || next.role === "user";
+}
+
+const MessageActionConfirmDialog: React.FC<{
+  modal: MessageActionDialogState;
+  onClose: () => void;
+}> = ({ modal, onClose }) => {
+  const editAndResendMessage = useHarnessStore((s) => s.editAndResendMessage);
+  const regenerateMessage = useHarnessStore((s) => s.regenerateMessage);
+  const rewindSession = useHarnessStore((s) => s.rewindSession);
+  const [restoreFiles, setRestoreFiles] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const hasAffectedFiles = modal.affectedFiles.length > 0;
+
+  useEffect(() => {
+    setRestoreFiles(false);
+    setSubmitting(false);
+  }, [modal]);
+
+  const handleConfirm = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const shouldRestore = hasAffectedFiles ? restoreFiles : false;
+      let ok = false;
+      if (modal.kind === "edit") {
+        ok = await editAndResendMessage({
+          messageId: modal.messageId,
+          content: modal.editedContent ?? "",
+          attachments: modal.attachments,
+          restoreFiles: shouldRestore
+        });
+      } else if (modal.kind === "regenerate") {
+        ok = await regenerateMessage({
+          messageId: modal.messageId,
+          userMessageId: modal.userMessageId,
+          restoreFiles: shouldRestore
+        });
+      } else {
+        ok = await rewindSession({
+          checkpointId: modal.checkpointId,
+          beforeMessageId: modal.beforeMessageId,
+          restoreFiles: shouldRestore
+        });
+      }
+      if (ok) {
+        modal.onConfirmedSuccess?.();
+        onClose();
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <ModalBackdrop title={modal.title} onClose={onClose} maxWidthClass="max-w-lg">
+      <div className="space-y-4 text-sm" data-testid="message-action-dialog">
+        <p className="leading-relaxed" style={{ color: "var(--text-primary)" }}>
+          {modal.description}
+        </p>
+
+        {/* 非文件类外部副作用不可自动撤回明确警示 */}
+        <div
+          role="note"
+          data-testid="rewind-nonfile-warning"
+          className="flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 text-xs leading-relaxed"
+          style={{
+            backgroundColor: "var(--bg-sidebar)",
+            border: "1px solid var(--border-strong)",
+            color: "var(--text-secondary)"
+          }}
+        >
+          <AlertTriangle
+            className="mt-0.5 h-4 w-4 shrink-0"
+            style={{ color: "var(--status-warn-fg, var(--accent))" }}
+            aria-hidden="true"
+          />
+          <span>
+            注意：检查点与文件还原仅覆盖由文件工具记录的工作区文件快照；外部网络请求、数据库写入、第三方 API 或 Shell 产生的外部副作用无法自动撤回。
+          </span>
+        </div>
+
+        {/* 受影响文件列表 */}
+        <div
+          className="rounded-xl p-3"
+          style={{
+            backgroundColor: "var(--bg-composer)",
+            border: "1px solid var(--border-subtle)"
+          }}
+        >
+          <div
+            className="mb-2 flex items-center justify-between text-xs font-medium"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <span>受影响的工作区文件变更（{modal.affectedFiles.length}）</span>
+            <span>受影响回合：{modal.affectedTurnCount}</span>
+          </div>
+          {hasAffectedFiles ? (
+            <ul className="slim-scroll max-h-36 space-y-1.5 overflow-y-auto text-xs">
+              {modal.affectedFiles.map((file) => (
+                <li
+                  key={file.filePath}
+                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
+                  style={{
+                    backgroundColor: "var(--bg-main)",
+                    border: "1px solid var(--border-subtle)"
+                  }}
+                >
+                  <span className="font-code min-w-0 truncate" title={file.filePath}>
+                    {file.filePath}
+                  </span>
+                  <span className="font-code shrink-0 text-[11px]">
+                    {file.willDelete ? (
+                      <span style={{ color: "var(--diff-del-fg)" }}>新建文件（还原将删除）</span>
+                    ) : (
+                      <>
+                        <span style={{ color: "var(--diff-add-fg)" }}>+{file.additions}</span>{" "}
+                        <span style={{ color: "var(--diff-del-fg)" }}>-{file.deletions}</span>
+                      </>
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+              该范围内未检测到工作区文件变更记录。
+            </p>
+          )}
+        </div>
+
+        {/* 回退模式单选 */}
+        <div role="radiogroup" aria-label="选择回退策略" className="space-y-2">
+          <label
+            data-testid="rewind-mode-chat-only"
+            className="flex cursor-pointer items-start gap-2.5 rounded-xl px-3.5 py-2.5 transition"
+            style={{
+              backgroundColor: !restoreFiles ? "var(--accent-soft)" : "var(--bg-sidebar)",
+              border: !restoreFiles ? "1px solid var(--accent)" : "1px solid var(--border-subtle)"
+            }}
+          >
+            <input
+              type="radio"
+              name="rewind-restore-mode"
+              className="mt-0.5 shrink-0"
+              checked={!restoreFiles}
+              onChange={() => setRestoreFiles(false)}
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
+                仅回退对话
+              </div>
+              <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                仅裁剪对话历史与检查点状态，保留当前工作区中的全部文件修改。
+              </div>
+            </div>
+          </label>
+
+          <label
+            data-testid="rewind-mode-restore-files"
+            className={`flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 transition ${
+              hasAffectedFiles ? "cursor-pointer" : "cursor-not-allowed opacity-55"
+            }`}
+            style={{
+              backgroundColor:
+                restoreFiles && hasAffectedFiles ? "var(--accent-soft)" : "var(--bg-sidebar)",
+              border:
+                restoreFiles && hasAffectedFiles
+                  ? "1px solid var(--accent)"
+                  : "1px solid var(--border-subtle)"
+            }}
+          >
+            <input
+              type="radio"
+              name="rewind-restore-mode"
+              className="mt-0.5 shrink-0"
+              disabled={!hasAffectedFiles}
+              checked={restoreFiles && hasAffectedFiles}
+              onChange={() => {
+                if (hasAffectedFiles) setRestoreFiles(true);
+              }}
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
+                回退对话并还原该回合文件变更
+              </div>
+              <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                {hasAffectedFiles
+                  ? `将受影响的 ${modal.affectedFiles.length} 个文件恢复到修改前内容（回合内新建的文件将被移除）。`
+                  : "当前范围内无文件变更快照可还原。"}
+              </div>
+            </div>
+          </label>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={onClose}
+            className="rounded-lg px-3 py-1.5 text-xs font-medium transition hover:opacity-85 disabled:opacity-50"
+            style={{
+              backgroundColor: "var(--bg-sidebar)",
+              border: "1px solid var(--border-subtle)",
+              color: "var(--text-secondary)"
+            }}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            data-testid="message-action-confirm-btn"
+            disabled={submitting}
+            onClick={() => void handleConfirm()}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition hover:opacity-90 disabled:opacity-50"
+            style={{
+              backgroundColor: "var(--accent)",
+              color: "var(--accent-contrast, #ffffff)"
+            }}
+          >
+            {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+            <span>{modal.confirmLabel}</span>
+          </button>
+        </div>
+      </div>
+    </ModalBackdrop>
+  );
+};
+
 const UserMessageRow: React.FC = () => {
   const message = useAuiState((s) => s.message);
-  const attachments = useHarnessStore(
-    useShallow((s) => s.messages.find((m) => m.id === message.id)?.attachments ?? EMPTY_ATTACHMENTS)
+  const storeMessage = useHarnessStore(
+    useShallow((s) => s.messages.find((m) => m.id === message.id))
   );
+  const attachments = storeMessage?.attachments ?? EMPTY_ATTACHMENTS;
   const highlighted = useHarnessStore((s) => s.highlightedMessageId === message.id);
+  const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const activeSessionStatus = useHarnessStore((s) => s.activeSessionStatus);
+  const anyStreaming = useHarnessStore((s) => s.messages.some((m) => m.isStreaming));
+  const sendShortcut = useHarnessStore((s) => s.sendShortcut);
   const ctxMenu = useOptionalContextMenu();
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
   const showToast = useHarnessStore((s) => s.showToast);
+  const actions = useContext(MessageActionsContext);
+
+  const [isEditing, setIsEditing] = useState(false);
+  const [draftText, setDraftText] = useState("");
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const isRunning = activeSessionStatus === "running" || anyStreaming;
+  const isMutationBlocked =
+    !activeSessionId || isRunning || isAwaitingInterruptStatus(activeSessionStatus);
+
+  useEffect(() => {
+    setIsEditing(false);
+  }, [message.id, activeSessionId]);
+
+  useEffect(() => {
+    if (isEditing) {
+      editTextareaRef.current?.focus();
+    }
+  }, [isEditing]);
+
+  const startEditing = () => {
+    if (isMutationBlocked) return;
+    const raw = extractAuiMessageText(message) || storeMessage?.text || "";
+    setDraftText(raw);
+    setIsEditing(true);
+  };
+
+  const submitEdit = () => {
+    const trimmed = draftText.trim();
+    if (!trimmed && attachments.length === 0) {
+      showToast("编辑后的消息内容不能为空。");
+      return;
+    }
+    if (!actions) return;
+    actions.openEditConfirm({
+      userMessageId: message.id,
+      content: trimmed,
+      attachments,
+      onConfirmedSuccess: () => setIsEditing(false)
+    });
+  };
 
   return (
     <div
-      className="flex justify-end py-2"
+      className="group flex flex-col items-end py-2"
       data-message-role="user"
       data-user-message-id={message.id}
       data-search-highlighted={highlighted ? "true" : undefined}
@@ -354,21 +745,113 @@ const UserMessageRow: React.FC = () => {
               insertIntoComposer(msgText, "replace");
               showToast("已填入输入框");
             }
+          },
+          { id: "msg-user-actions-div", type: "divider" },
+          {
+            id: "msg-user-edit-resend",
+            label: "编辑并重发",
+            disabled: isMutationBlocked,
+            onSelect: startEditing
+          },
+          {
+            id: "msg-user-fork",
+            label: "从此消息分叉新会话",
+            disabled: !activeSessionId || isRunning,
+            onSelect: () =>
+              actions?.forkFromMessage({ messageId: message.id, userMessageId: message.id })
+          },
+          {
+            id: "msg-user-rewind",
+            label: "回退到此消息之前",
+            disabled: !activeSessionId || isRunning,
+            onSelect: () =>
+              actions?.openRewindConfirm({
+                beforeMessageId: message.id,
+                title: "确认回退到该消息之前"
+              })
           }
         ]);
       }}
     >
       <div
-        className="flex max-w-[82%] min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 leading-relaxed transition-shadow duration-300"
+        className={`flex min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 leading-relaxed transition-shadow duration-300 ${
+          isEditing ? "w-full max-w-[82%]" : "max-w-[82%]"
+        }`}
         style={{
           backgroundColor: "var(--bg-composer)",
-          border: highlighted ? "1px solid var(--accent)" : "1px solid var(--border-subtle)",
-          boxShadow: highlighted ? "0 0 0 2px var(--accent-soft)" : undefined,
+          border:
+            highlighted || isEditing
+              ? "1px solid var(--accent)"
+              : "1px solid var(--border-subtle)",
+          boxShadow: highlighted || isEditing ? "0 0 0 2px var(--accent-soft)" : undefined,
           color: "var(--text-primary)",
           fontSize: "var(--chat-user-font-size, 14.5px)"
         }}
       >
-        <MessagePrimitive.Parts />
+        {isEditing ? (
+          <div className="flex flex-col gap-2" data-testid="user-message-edit-box">
+            <textarea
+              ref={editTextareaRef}
+              data-testid="user-message-edit-input"
+              aria-label="编辑用户消息"
+              rows={3}
+              value={draftText}
+              onChange={(e) => setDraftText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setIsEditing(false);
+                  return;
+                }
+                const isEnterSend =
+                  sendShortcut === "enter"
+                    ? e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey
+                    : e.key === "Enter" && (e.ctrlKey || e.metaKey);
+                if (isEnterSend) {
+                  e.preventDefault();
+                  submitEdit();
+                }
+              }}
+              className="w-full resize-y rounded-xl px-3 py-2 text-sm outline-none"
+              style={{
+                backgroundColor: "var(--bg-main)",
+                border: "1px solid var(--border-strong)",
+                color: "var(--text-primary)"
+              }}
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                data-testid="user-message-edit-cancel"
+                onClick={() => setIsEditing(false)}
+                className="rounded-lg px-2.5 py-1 text-xs transition hover:opacity-85"
+                style={{
+                  backgroundColor: "var(--bg-sidebar)",
+                  border: "1px solid var(--border-subtle)",
+                  color: "var(--text-secondary)"
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                data-testid="user-message-edit-submit"
+                disabled={isMutationBlocked}
+                onClick={submitEdit}
+                className="rounded-lg px-3 py-1 text-xs font-medium transition hover:opacity-90 disabled:opacity-50"
+                style={{
+                  backgroundColor: "var(--accent)",
+                  color: "var(--accent-contrast, #ffffff)"
+                }}
+              >
+                保存并重发
+              </button>
+            </div>
+          </div>
+        ) : (
+          <MessagePrimitive.Parts />
+        )}
         {attachments.length > 0 && (
           <div
             data-testid="user-message-attachments"
@@ -405,18 +888,84 @@ const UserMessageRow: React.FC = () => {
           </div>
         )}
       </div>
+
+      {!isEditing && (
+        <div
+          className="mt-1 flex flex-wrap items-center justify-end gap-1 opacity-75 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+          data-testid="user-message-actions"
+        >
+          <button
+            type="button"
+            data-testid="msg-action-edit"
+            aria-label="编辑重发"
+            title={isMutationBlocked ? "当前回合运行中，暂不可编辑重发" : "编辑并重发此消息"}
+            disabled={isMutationBlocked}
+            onClick={startEditing}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
+            style={{
+              color: "var(--text-secondary)",
+              backgroundColor: "transparent"
+            }}
+          >
+            <Pencil className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>编辑重发</span>
+          </button>
+          <button
+            type="button"
+            data-testid="msg-action-fork"
+            aria-label="从此分叉"
+            title={!activeSessionId || isRunning ? "当前回合运行中，暂不可分叉" : "从此消息分叉新会话"}
+            disabled={!activeSessionId || isRunning}
+            onClick={() =>
+              actions?.forkFromMessage({ messageId: message.id, userMessageId: message.id })
+            }
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
+            style={{
+              color: "var(--text-secondary)",
+              backgroundColor: "transparent"
+            }}
+          >
+            <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>从此分叉</span>
+          </button>
+          <button
+            type="button"
+            data-testid="msg-action-rewind"
+            aria-label="回退到此处前"
+            title={!activeSessionId || isRunning ? "当前回合运行中，暂不可回退" : "回退到此消息之前"}
+            disabled={!activeSessionId || isRunning}
+            onClick={() =>
+              actions?.openRewindConfirm({
+                beforeMessageId: message.id,
+                title: "确认回退到该消息之前"
+              })
+            }
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
+            style={{
+              color: "var(--text-secondary)",
+              backgroundColor: "transparent"
+            }}
+          >
+            <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>回退到此处前</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };
 
 const AssistantMessageRow: React.FC = () => {
   const message = useAuiState((s) => s.message);
-  const diffs = useHarnessStore(
-    useShallow((s) => s.messages.find((m) => m.id === message.id)?.diffs ?? [])
+  const storeMsg = useHarnessStore(
+    useShallow((s) => s.messages.find((m) => m.id === message.id))
   );
-  const artifacts = useHarnessStore(
-    useShallow((s) => s.messages.find((m) => m.id === message.id)?.artifacts ?? [])
-  );
+  const messages = useHarnessStore((s) => s.messages);
+  const checkpoints = useHarnessStore((s) => s.checkpoints);
+  const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const activeSessionStatus = useHarnessStore((s) => s.activeSessionStatus);
+  const diffs = storeMsg?.diffs ?? [];
+  const artifacts = storeMsg?.artifacts ?? [];
   const highlighted = useHarnessStore((s) => s.highlightedMessageId === message.id);
   const openDiff = useHarnessStore((s) => s.openDiff);
   const openArtifact = useHarnessStore((s) => s.openArtifact);
@@ -427,12 +976,58 @@ const AssistantMessageRow: React.FC = () => {
   const sendSideChat = useHarnessStore((s) => s.sendSideChat);
   const showToast = useHarnessStore((s) => s.showToast);
   const ctxMenu = useOptionalContextMenu();
+  const actions = useContext(MessageActionsContext);
+
+  const turnUserMsgId =
+    storeMsg?.turnUserMessageId ?? findPrecedingUserMessageId(messages, message.id);
+  const isTurnTail = isLastAssistantInTurn(messages, message.id);
+  const resolvedCheckpointId = useMemo(() => {
+    if (storeMsg?.checkpointId) return storeMsg.checkpointId;
+    if (!isTurnTail) return undefined;
+    for (let i = checkpoints.length - 1; i >= 0; i--) {
+      const cp = checkpoints[i]!;
+      if (
+        cp.assistantMessageId === message.id ||
+        (turnUserMsgId && cp.userMessageId === turnUserMsgId)
+      ) {
+        return cp.checkpointId;
+      }
+    }
+    return undefined;
+  }, [checkpoints, isTurnTail, message.id, storeMsg?.checkpointId, turnUserMsgId]);
+
+  const msgIdx = messages.findIndex((m) => m.id === message.id);
+  const hasSubsequentTurns =
+    msgIdx >= 0 && messages.slice(msgIdx + 1).some((m) => m.role === "user");
+  const isRunning = activeSessionStatus === "running" || Boolean(storeMsg?.isStreaming);
+  const anyStreaming = messages.some((m) => m.isStreaming);
+  const isActionBusy = !activeSessionId || isRunning || anyStreaming;
+  const isRegenerateBlocked = isActionBusy || isAwaitingInterruptStatus(activeSessionStatus);
+  const showTurnActions =
+    isTurnTail && !storeMsg?.isStreaming && Boolean(turnUserMsgId || resolvedCheckpointId);
+
+  const triggerRewind = () => {
+    if (!actions || isActionBusy) return;
+    if (hasSubsequentTurns && resolvedCheckpointId) {
+      actions.openRewindConfirm({
+        checkpointId: resolvedCheckpointId,
+        title: "确认回退到此检查点"
+      });
+    } else if (turnUserMsgId) {
+      actions.openRewindConfirm({
+        beforeMessageId: turnUserMsgId,
+        title: "确认撤销本回合"
+      });
+    }
+  };
 
   return (
     <div
-      className="rounded-2xl py-3 transition-colors duration-300"
+      className="group rounded-2xl py-3 transition-colors duration-300"
       data-message-id={message.id}
       data-message-role="assistant"
+      data-checkpoint-id={resolvedCheckpointId ?? undefined}
+      data-turn-user-message-id={turnUserMsgId ?? undefined}
       data-search-highlighted={highlighted ? "true" : undefined}
       style={
         highlighted
@@ -487,7 +1082,16 @@ const AssistantMessageRow: React.FC = () => {
           return;
         }
 
-        ctxMenu.openContextMenu(e, [
+        const menuItems: Array<
+          | { id: string; type: "divider" }
+          | {
+              id: string;
+              label: string;
+              shortcut?: string;
+              disabled?: boolean;
+              onSelect: () => void;
+            }
+        > = [
           {
             id: "msg-ast-copy",
             label: "复制回复内容",
@@ -503,7 +1107,43 @@ const AssistantMessageRow: React.FC = () => {
             onSelect: () => {
               setModalOpen("sideChat", true);
             }
-          },
+          }
+        ];
+
+        if (showTurnActions && turnUserMsgId) {
+          menuItems.push(
+            { id: "msg-ast-turn-div", type: "divider" },
+            {
+              id: "msg-ast-regenerate",
+              label: "重新生成回复",
+              disabled: isRegenerateBlocked,
+              onSelect: () =>
+                actions?.openRegenerateConfirm({
+                  messageId: message.id,
+                  userMessageId: turnUserMsgId
+                })
+            },
+            {
+              id: "msg-ast-fork",
+              label: "从此处分叉新会话",
+              disabled: isActionBusy,
+              onSelect: () =>
+                actions?.forkFromMessage({
+                  messageId: message.id,
+                  userMessageId: turnUserMsgId,
+                  checkpointId: resolvedCheckpointId
+                })
+            },
+            {
+              id: "msg-ast-rewind",
+              label: hasSubsequentTurns && resolvedCheckpointId ? "回退到此检查点" : "撤销本回合",
+              disabled: isActionBusy,
+              onSelect: triggerRewind
+            }
+          );
+        }
+
+        menuItems.push(
           { id: "msg-ast-div-2", type: "divider" },
           {
             id: "msg-ast-density",
@@ -511,7 +1151,9 @@ const AssistantMessageRow: React.FC = () => {
             shortcut: "Ctrl+O",
             onSelect: cycleViewDensity
           }
-        ]);
+        );
+
+        ctxMenu.openContextMenu(e, menuItems);
       }}
     >
       <MessagePrimitive.Parts
@@ -567,6 +1209,95 @@ const AssistantMessageRow: React.FC = () => {
               </span>
             </button>
           ))}
+        </div>
+      )}
+
+      {showTurnActions && (
+        <div
+          className="mt-2 flex flex-wrap items-center gap-1 opacity-75 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+          data-testid="assistant-message-actions"
+        >
+          {turnUserMsgId && (
+            <button
+              type="button"
+              data-testid="msg-action-regenerate"
+              aria-label="重新生成"
+              title={isRegenerateBlocked ? "当前回合运行中，暂不可重新生成" : "基于原用户指令重新生成本回合回复"}
+              disabled={isRegenerateBlocked}
+              onClick={() =>
+                actions?.openRegenerateConfirm({
+                  messageId: message.id,
+                  userMessageId: turnUserMsgId
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
+              style={{
+                color: "var(--text-secondary)",
+                backgroundColor: "transparent"
+              }}
+            >
+              <RefreshCw className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>重新生成</span>
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="msg-action-fork"
+            aria-label="从此分叉"
+            title={isActionBusy ? "当前回合运行中，暂不可分叉" : "从此检查点分叉新会话"}
+            disabled={isActionBusy}
+            onClick={() =>
+              actions?.forkFromMessage({
+                messageId: message.id,
+                userMessageId: turnUserMsgId,
+                checkpointId: resolvedCheckpointId
+              })
+            }
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
+            style={{
+              color: "var(--text-secondary)",
+              backgroundColor: "transparent"
+            }}
+          >
+            <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>从此分叉</span>
+          </button>
+          {(hasSubsequentTurns && resolvedCheckpointId) || turnUserMsgId ? (
+            <button
+              type="button"
+              data-testid="msg-action-rewind"
+              aria-label={hasSubsequentTurns && resolvedCheckpointId ? "回退到此检查点" : "撤销本回合"}
+              title={
+                isActionBusy
+                  ? "当前回合运行中，暂不可回退"
+                  : hasSubsequentTurns && resolvedCheckpointId
+                    ? "保留至此检查点为止的对话并回退后续回合"
+                    : "回退到本回合开始前"
+              }
+              disabled={isActionBusy}
+              onClick={triggerRewind}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
+              style={{
+                color: "var(--text-secondary)",
+                backgroundColor: "transparent"
+              }}
+            >
+              <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>
+                {hasSubsequentTurns && resolvedCheckpointId ? "回退到此检查点" : "撤销本回合"}
+              </span>
+            </button>
+          ) : null}
+          {resolvedCheckpointId && (
+            <span
+              className="font-code ml-1 text-[10px] select-none"
+              style={{ color: "var(--text-muted)" }}
+              title={`LangGraph 检查点：${resolvedCheckpointId}`}
+              data-testid="msg-checkpoint-badge"
+            >
+              cp:{resolvedCheckpointId.slice(-6)}
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -1558,8 +2289,174 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const sideChatOpen = useHarnessStore((s) => s.sideChatOpen);
   const cycleViewDensity = useHarnessStore((s) => s.cycleViewDensity);
   const togglePanel = useHarnessStore((s) => s.togglePanel);
+  const editAndResendMessage = useHarnessStore((s) => s.editAndResendMessage);
+  const regenerateMessage = useHarnessStore((s) => s.regenerateMessage);
+  const forkSession = useHarnessStore((s) => s.forkSession);
   const ctxMenu = useOptionalContextMenu();
   const threadRootRef = useRef<HTMLDivElement>(null);
+  const [actionDialog, setActionDialog] = useState<MessageActionDialogState | null>(null);
+
+  useEffect(() => {
+    setActionDialog(null);
+  }, [activeSessionId]);
+
+  const openEditConfirm = useCallback(
+    ({
+      userMessageId,
+      content,
+      attachments,
+      onConfirmedSuccess
+    }: {
+      userMessageId: string;
+      content: string;
+      attachments?: AttachmentRef[];
+      onConfirmedSuccess?: () => void;
+    }) => {
+      const state = useHarnessStore.getState();
+      const currentMessages = state.messages;
+      const startIdx = currentMessages.findIndex((m) => m.id === userMessageId);
+      const slice = startIdx >= 0 ? currentMessages.slice(startIdx) : [];
+      const affectedFiles = summarizeAffectedFiles(slice);
+      const affectedTurnCount = Math.max(
+        1,
+        slice.filter((m) => m.role === "user").length
+      );
+      const hasLaterTurns = slice.slice(1).some((m) => m.role === "user");
+
+      if (affectedFiles.length === 0 && !hasLaterTurns) {
+        onConfirmedSuccess?.();
+        void editAndResendMessage({
+          messageId: userMessageId,
+          content,
+          attachments,
+          restoreFiles: false
+        });
+        return;
+      }
+
+      setActionDialog({
+        kind: "edit",
+        title: "确认编辑并重发消息",
+        description: `将使用新内容替换该条消息并重新运行助手回复，涉及的 ${affectedTurnCount} 个回合结果将被更新。`,
+        confirmLabel: "确认编辑并重发",
+        messageId: userMessageId,
+        userMessageId,
+        editedContent: content,
+        attachments,
+        affectedTurnCount,
+        affectedFiles,
+        onConfirmedSuccess
+      });
+    },
+    [editAndResendMessage]
+  );
+
+  const openRegenerateConfirm = useCallback(
+    ({ messageId, userMessageId }: { messageId: string; userMessageId: string }) => {
+      const currentMessages = useHarnessStore.getState().messages;
+      const startIdx = currentMessages.findIndex((m) => m.id === userMessageId);
+      const slice = startIdx >= 0 ? currentMessages.slice(startIdx) : [];
+      const affectedFiles = summarizeAffectedFiles(slice);
+      const affectedTurnCount = Math.max(
+        1,
+        slice.filter((m) => m.role === "user").length
+      );
+      const hasLaterTurns = slice.slice(1).some((m) => m.role === "user");
+
+      if (affectedFiles.length === 0 && !hasLaterTurns) {
+        void regenerateMessage({
+          messageId,
+          userMessageId,
+          restoreFiles: false
+        });
+        return;
+      }
+
+      setActionDialog({
+        kind: "regenerate",
+        title: "确认重新生成回复",
+        description:
+          hasLaterTurns
+            ? `将舍弃后续 ${affectedTurnCount} 个回合记录并重新生成此条助手回复。`
+            : "将重新生成本回合助手回复；由于本回合包含工作区文件修改，请确认是否同步还原文件。",
+        confirmLabel: "确认重新生成",
+        messageId,
+        userMessageId,
+        affectedTurnCount,
+        affectedFiles
+      });
+    },
+    [regenerateMessage]
+  );
+
+  const openRewindConfirm = useCallback(
+    ({
+      checkpointId,
+      beforeMessageId,
+      title
+    }: {
+      checkpointId?: string;
+      beforeMessageId?: string;
+      title?: string;
+    }) => {
+      const state = useHarnessStore.getState();
+      const currentMessages = state.messages;
+      let startIdx = -1;
+      if (beforeMessageId) {
+        startIdx = currentMessages.findIndex((m) => m.id === beforeMessageId);
+      } else if (checkpointId) {
+        const cp = state.checkpoints.find((item) => item.checkpointId === checkpointId);
+        const targetAssistantId = cp?.assistantMessageId;
+        if (targetAssistantId) {
+          const astIdx = currentMessages.findIndex((m) => m.id === targetAssistantId);
+          if (astIdx >= 0) {
+            startIdx = astIdx + 1;
+          }
+        }
+        if (startIdx < 0) {
+          const cpMsgIdx = currentMessages.findIndex((m) => m.checkpointId === checkpointId);
+          if (cpMsgIdx >= 0) {
+            startIdx = cpMsgIdx + 1;
+          }
+        }
+      }
+      const slice = startIdx >= 0 ? currentMessages.slice(startIdx) : [];
+      const affectedFiles = summarizeAffectedFiles(slice);
+      const affectedTurnCount = slice.filter((m) => m.role === "user").length;
+
+      setActionDialog({
+        kind: "rewind",
+        title: title ?? "确认回退到指定检查点",
+        description: checkpointId
+          ? `将把会话状态与对话历史回退到检查点（保留该检查点之前的回合，移除后续 ${affectedTurnCount} 个回合）。`
+          : `将撤回目标消息及其后的 ${Math.max(1, affectedTurnCount)} 个回合记录，恢复至该消息发送前的检查点状态。`,
+        confirmLabel: "确认回退",
+        messageId: beforeMessageId ?? checkpointId ?? "",
+        checkpointId,
+        beforeMessageId,
+        affectedTurnCount: Math.max(affectedTurnCount, slice.length > 0 ? 1 : 0),
+        affectedFiles
+      });
+    },
+    []
+  );
+
+  const forkFromMessage = useCallback(
+    (input: { messageId?: string; userMessageId?: string; checkpointId?: string }) => {
+      void forkSession(input);
+    },
+    [forkSession]
+  );
+
+  const messageActionsValue = useMemo<MessageActionsContextValue>(
+    () => ({
+      openEditConfirm,
+      openRegenerateConfirm,
+      openRewindConfirm,
+      forkFromMessage
+    }),
+    [forkFromMessage, openEditConfirm, openRegenerateConfirm, openRewindConfirm]
+  );
 
   useEffect(() => {
     if (!pendingSearchTarget || pendingSearchTarget.sessionId !== activeSessionId) {
@@ -1640,6 +2537,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   ]);
 
   return (
+    <MessageActionsContext.Provider value={messageActionsValue}>
     <div ref={threadRootRef} className="h-full min-h-0">
     <ThreadPrimitive.Root
       onContextMenu={(e) => {
@@ -1744,6 +2642,13 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
       </ThreadPrimitive.Viewport>
       <LiveTodoStrip />
     </ThreadPrimitive.Root>
+    {actionDialog && (
+      <MessageActionConfirmDialog
+        modal={actionDialog}
+        onClose={() => setActionDialog(null)}
+      />
+    )}
     </div>
+    </MessageActionsContext.Provider>
   );
 };

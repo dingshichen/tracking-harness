@@ -689,6 +689,79 @@ describe("protocol state machine & schemas", () => {
     expect(agg.items[0]?.hits).toHaveLength(2);
   });
 
+  it("validates checkpoint events and #101 message edit/regenerate/fork/rewind RPC schemas", () => {
+    const cpRecorded = HarnessEventEnvelopeSchema.parse({
+      seq: 5,
+      sessionId: "sess_cp_1",
+      runId: "run_1",
+      timestamp: "2026-11-25T10:00:00.000Z",
+      event: {
+        type: "checkpoint.recorded",
+        checkpointId: "cp_uuid_1",
+        parentCheckpointId: "cp_uuid_0",
+        userMessageId: "msg_user_1",
+        assistantMessageId: "msg_ast_1",
+        messageCount: 2
+      }
+    });
+    expect(cpRecorded.event.type).toBe("checkpoint.recorded");
+
+    const rewoundEnv = HarnessEventEnvelopeSchema.parse({
+      seq: 8,
+      sessionId: "sess_cp_1",
+      runId: "run_rewind",
+      timestamp: "2026-11-25T10:01:00.000Z",
+      event: {
+        type: "session.rewound",
+        toSeq: 5,
+        checkpointId: "cp_uuid_1",
+        restoredFiles: ["/app.ts"]
+      }
+    });
+    expect(rewoundEnv.event.type).toBe("session.rewound");
+
+    const editParams = RpcMethodSchemas["session.editAndResend"].params.parse({
+      sessionId: "sess_cp_1",
+      messageId: "msg_user_1",
+      content: "Updated prompt",
+      restoreFiles: true
+    });
+    expect(editParams.restoreFiles).toBe(true);
+    expect(
+      RpcMethodSchemas["session.editAndResend"].params.safeParse({
+        sessionId: "sess_cp_1",
+        content: "Missing messageId"
+      }).success
+    ).toBe(false);
+
+    const regenParams = RpcMethodSchemas["session.regenerate"].params.parse({
+      sessionId: "sess_cp_1",
+      messageId: "msg_ast_1",
+      userMessageId: "msg_user_1",
+      restoreFiles: false
+    });
+    expect(regenParams.messageId).toBe("msg_ast_1");
+
+    const forkParams = RpcMethodSchemas["session.fork"].params.parse({
+      sessionId: "sess_cp_1",
+      checkpointId: "cp_uuid_1",
+      title: "Branch Fork"
+    });
+    expect(forkParams.checkpointId).toBe("cp_uuid_1");
+
+    expect(
+      RpcMethodSchemas["session.rewind"].params.safeParse({
+        sessionId: "sess_cp_1"
+      }).success
+    ).toBe(false);
+    const rewindParams = RpcMethodSchemas["session.rewind"].params.parse({
+      sessionId: "sess_cp_1",
+      checkpointId: "cp_uuid_1",
+      restoreFiles: true
+    });
+    expect(rewindParams.restoreFiles).toBe(true);
+  });
+
   it("validates workspace.writeFile RPC params and ProviderConfig apiKeyEnv without plaintext apiKey", () => {
     const parsedWrite = RpcMethodSchemas["workspace.writeFile"].params.parse({
       path: "scripts/hello.py",

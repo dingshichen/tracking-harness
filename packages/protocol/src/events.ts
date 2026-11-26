@@ -63,6 +63,7 @@ export const FileDiffRecordSchema = z.object({
   patch: z.string(),
   beforeContent: z.string().optional(),
   afterContent: z.string().optional(),
+  existedBefore: z.boolean().optional(),
   timestamp: z.string()
 });
 /**
@@ -70,6 +71,25 @@ export const FileDiffRecordSchema = z.object({
  * @author ding.shichen
  */
 export type FileDiffRecord = z.infer<typeof FileDiffRecordSchema>;
+
+/**
+ * 会话回合与 LangGraph Checkpointer 关联的检查点元数据 Schema。
+ * @author ding.shichen
+ */
+export const TurnCheckpointSchema = z.object({
+  checkpointId: z.string(),
+  parentCheckpointId: z.string().optional(),
+  userMessageId: z.string().optional(),
+  assistantMessageId: z.string().optional(),
+  seq: z.number().int().positive(),
+  messageCount: z.number().int().nonnegative().optional(),
+  timestamp: z.string()
+});
+/**
+ * 会话回合检查点元数据类型。
+ * @author ding.shichen
+ */
+export type TurnCheckpoint = z.infer<typeof TurnCheckpointSchema>;
 
 /**
  * 生成产物记录数据结构 Schema。
@@ -306,6 +326,20 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     routineId: z.string(),
     routineName: z.string(),
     trigger: z.enum(["cron", "webhook", "manual"])
+  }),
+  z.object({
+    type: z.literal("checkpoint.recorded"),
+    checkpointId: z.string(),
+    parentCheckpointId: z.string().optional(),
+    userMessageId: z.string().optional(),
+    assistantMessageId: z.string().optional(),
+    messageCount: z.number().int().nonnegative().optional()
+  }),
+  z.object({
+    type: z.literal("session.rewound"),
+    toSeq: z.number().int().nonnegative(),
+    checkpointId: z.string().optional(),
+    restoredFiles: z.array(z.string()).default([])
   }),
   z.object({
     type: z.literal("error"),

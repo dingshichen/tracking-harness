@@ -168,6 +168,20 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
     }
   }
 
+  /**
+   * 安全删除沙箱卷内的指定文件，用于检查点回退还原新建文件快照。
+   * @author ding.shichen
+   */
+  async delete(filePath: string): Promise<WriteFileResult> {
+    try {
+      const { abs, relPosix } = this.resolveSafe(filePath);
+      await fs.rm(abs, { force: true });
+      return { path: relPosix };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   async tree(dirPath = "/", maxDepth = 3): Promise<WorkspaceTreeNode[]> {
     const { abs, relPosix } = this.resolveSafe(dirPath);
     return this.walk(abs, relPosix === "/" ? "" : relPosix, maxDepth, 0);

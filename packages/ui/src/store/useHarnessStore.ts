@@ -44,6 +44,7 @@ import {
   type SkillSummary,
   type SsoExchangeRequest,
   type TodoItem,
+  type TurnCheckpoint,
   type UsageDashboardStats,
   type ViewDensity,
   type WorkbenchMode,
@@ -106,6 +107,9 @@ export interface UiChatMessage {
   artifacts: ArtifactRecord[];
   createdAt: string;
   isStreaming?: boolean;
+  seq?: number;
+  turnUserMessageId?: string;
+  checkpointId?: string;
 }
 
 /**
@@ -325,6 +329,8 @@ export interface HarnessUiState {
   sessionGroups: SessionGroup[];
   activeSessionId: string | null;
   activeSessionStatus: SessionStatus;
+  activeEvents: HarnessEventEnvelope[];
+  checkpoints: TurnCheckpoint[];
   pendingSessionReasoningEffort: ReasoningEffort | null;
   messages: UiChatMessage[];
   pendingAttachments: AttachmentRef[];
@@ -447,6 +453,28 @@ export interface HarnessUiState {
   addPendingAttachment: (att: AttachmentRef, targetSessionId?: string | null) => void;
   removePendingAttachment: (id: string) => void;
   sendMessage: (content: string) => Promise<boolean>;
+  editAndResendMessage: (input: {
+    messageId: string;
+    content: string;
+    attachments?: AttachmentRef[];
+    restoreFiles?: boolean;
+  }) => Promise<boolean>;
+  regenerateMessage: (input: {
+    messageId: string;
+    userMessageId?: string;
+    restoreFiles?: boolean;
+  }) => Promise<boolean>;
+  forkSession: (input: {
+    messageId?: string;
+    userMessageId?: string;
+    checkpointId?: string;
+    title?: string;
+  }) => Promise<SessionSummary | null>;
+  rewindSession: (input: {
+    checkpointId?: string;
+    beforeMessageId?: string;
+    restoreFiles?: boolean;
+  }) => Promise<boolean>;
   compactSession: (focus?: string) => Promise<boolean>;
   clearSessionError: () => void;
   steerRun: (content: string) => Promise<void>;
@@ -602,6 +630,8 @@ function scheduleWorkspaceTreeRefresh(get: () => HarnessUiState, delayMs = 120):
 const EMPTY_ACTIVE_SESSION_STATE = {
   activeSessionId: null as string | null,
   activeSessionStatus: "idle" as SessionStatus,
+  activeEvents: [] as HarnessEventEnvelope[],
+  checkpoints: [] as TurnCheckpoint[],
   pendingSessionReasoningEffort: null as ReasoningEffort | null,
   messages: [] as UiChatMessage[],
   pendingAttachments: [] as AttachmentRef[],
@@ -774,23 +804,115 @@ export function isAwaitingInterruptStatus(status: SessionStatus): boolean {
   );
 }
 
+function resolveEffectiveClientEvents(
+  events: readonly HarnessEventEnvelope[]
+): HarnessEventEnvelope[] {
+  let effective: HarnessEventEnvelope[] = [];
+  for (const env of events) {
+    if (env.event.type === "session.rewound") {
+      const toSeq = env.event.toSeq;
+      effective = effective.filter((item) => item.seq <= toSeq);
+      continue;
+    }
+    effective.push(env);
+  }
+  return effective;
+}
+
+function reconstructAuxStateFromEvents(events: readonly HarnessEventEnvelope[]): {
+  todos: TodoItem[];
+  diffs: FileDiffRecord[];
+  artifacts: ArtifactRecord[];
+  contextSnapshot: ContextSnapshot | null;
+} {
+  const effective = resolveEffectiveClientEvents(events);
+  let todos: TodoItem[] = [];
+  const diffs: FileDiffRecord[] = [];
+  const artifacts: ArtifactRecord[] = [];
+  let contextSnapshot: ContextSnapshot | null = null;
+
+  for (const env of effective) {
+    switch (env.event.type) {
+      case "todo.updated":
+        todos = env.event.items;
+        break;
+      case "diff.recorded":
+        diffs.push(env.event.diff);
+        break;
+      case "artifact.emitted":
+        artifacts.push(env.event.artifact);
+        break;
+      case "context.snapshot":
+        contextSnapshot = env.event.snapshot;
+        break;
+    }
+  }
+
+  return { todos, diffs, artifacts, contextSnapshot };
+}
+
+function findLatestUserIdInMessages(messages: readonly UiChatMessage[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]!.role === "user") {
+      return messages[i]!.id;
+    }
+  }
+  return undefined;
+}
+
+function attachCheckpointToMessages(
+  messages: UiChatMessage[],
+  checkpoint: TurnCheckpoint
+): UiChatMessage[] {
+  let targetIdx = checkpoint.assistantMessageId
+    ? messages.findIndex((m) => m.id === checkpoint.assistantMessageId)
+    : -1;
+  if (targetIdx < 0 && checkpoint.userMessageId) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]!.role === "assistant" && messages[i]!.turnUserMessageId === checkpoint.userMessageId) {
+        targetIdx = i;
+        break;
+      }
+    }
+  }
+  if (targetIdx < 0) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]!.role === "assistant") {
+        targetIdx = i;
+        break;
+      }
+    }
+  }
+  if (targetIdx < 0) return messages;
+  const next = [...messages];
+  next[targetIdx] = { ...next[targetIdx]!, checkpointId: checkpoint.checkpointId };
+  return next;
+}
+
 function buildMessagesFromEvents(
   events: HarnessEventEnvelope[],
   fallbackStatus?: SessionStatus
 ): {
   messages: UiChatMessage[];
+  checkpoints: TurnCheckpoint[];
   compactions: UiCompactionRecord[];
   pendingInterrupt: PendingInterruptState | null;
   sessionError: SessionErrorState | null;
   lastSeq: number;
 } {
+  let rawLastSeq = 0;
+  for (const env of events) {
+    rawLastSeq = Math.max(rawLastSeq, env.seq);
+  }
+  const effectiveEvents = resolveEffectiveClientEvents(events);
   let messages: UiChatMessage[] = [];
+  const checkpoints: TurnCheckpoint[] = [];
   const compactions: UiCompactionRecord[] = [];
   let pendingInterrupt: PendingInterruptState | null = null;
   let sessionError: SessionErrorState | null = null;
-  let lastSeq = 0;
+  let lastSeq = rawLastSeq;
 
-  const ensureAssistantMsg = (messageId: string, ts: string): UiChatMessage => {
+  const ensureAssistantMsg = (messageId: string, ts: string, seq: number): UiChatMessage => {
     let found = messages.find((m) => m.id === messageId);
     if (!found) {
       found = {
@@ -801,14 +923,16 @@ function buildMessagesFromEvents(
         diffs: [],
         artifacts: [],
         createdAt: ts,
-        isStreaming: true
+        isStreaming: true,
+        seq,
+        turnUserMessageId: findLatestUserIdInMessages(messages)
       };
       messages.push(found);
     }
     return found;
   };
 
-  const ensureLatestAssistant = (ts: string): UiChatMessage => {
+  const ensureLatestAssistant = (ts: string, seq: number): UiChatMessage => {
     const last = messages[messages.length - 1];
     if (last && last.role === "assistant") return last;
     const msg: UiChatMessage = {
@@ -819,13 +943,15 @@ function buildMessagesFromEvents(
       diffs: [],
       artifacts: [],
       createdAt: ts,
-      isStreaming: true
+      isStreaming: true,
+      seq,
+      turnUserMessageId: findLatestUserIdInMessages(messages)
     };
     messages.push(msg);
     return msg;
   };
 
-  for (const env of events) {
+  for (const env of effectiveEvents) {
     lastSeq = Math.max(lastSeq, env.seq);
     const ev = env.event;
 
@@ -840,28 +966,44 @@ function buildMessagesFromEvents(
           toolCalls: [],
           diffs: [],
           artifacts: [],
-          createdAt: env.timestamp
+          createdAt: env.timestamp,
+          seq: env.seq,
+          turnUserMessageId: ev.messageId
         });
         break;
       case "reasoning.delta": {
-        const msg = ensureAssistantMsg(ev.messageId, env.timestamp);
+        const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq);
         msg.reasoning = (msg.reasoning ?? "") + ev.delta;
         break;
       }
       case "token.delta": {
-        const msg = ensureAssistantMsg(ev.messageId, env.timestamp);
+        const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq);
         msg.text += ev.delta;
         break;
       }
       case "message.completed": {
-        const msg = ensureAssistantMsg(ev.messageId, env.timestamp);
+        const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq);
         msg.text = ev.content;
         if (ev.reasoning) msg.reasoning = ev.reasoning;
         msg.isStreaming = false;
         break;
       }
+      case "checkpoint.recorded": {
+        const cp: TurnCheckpoint = {
+          checkpointId: ev.checkpointId,
+          parentCheckpointId: ev.parentCheckpointId,
+          userMessageId: ev.userMessageId,
+          assistantMessageId: ev.assistantMessageId,
+          seq: env.seq,
+          messageCount: ev.messageCount,
+          timestamp: env.timestamp
+        };
+        checkpoints.push(cp);
+        messages = attachCheckpointToMessages(messages, cp);
+        break;
+      }
       case "tool.started": {
-        const msg = ensureLatestAssistant(env.timestamp);
+        const msg = ensureLatestAssistant(env.timestamp, env.seq);
         if (!msg.toolCalls.some((t) => t.toolCallId === ev.toolCallId)) {
           msg.toolCalls.push({
             toolCallId: ev.toolCallId,
@@ -887,12 +1029,12 @@ function buildMessagesFromEvents(
         break;
       }
       case "diff.recorded": {
-        const msg = ensureLatestAssistant(env.timestamp);
+        const msg = ensureLatestAssistant(env.timestamp, env.seq);
         msg.diffs.push(ev.diff);
         break;
       }
       case "artifact.emitted": {
-        const msg = ensureLatestAssistant(env.timestamp);
+        const msg = ensureLatestAssistant(env.timestamp, env.seq);
         msg.artifacts.push(ev.artifact);
         break;
       }
@@ -984,7 +1126,7 @@ function buildMessagesFromEvents(
     messages = settleMessagesOnTerminate(messages, false);
   }
 
-  return { messages, compactions, pendingInterrupt, sessionError, lastSeq };
+  return { messages, checkpoints, compactions, pendingInterrupt, sessionError, lastSeq };
 }
 
 function pickNextActiveModelId(
@@ -1387,6 +1529,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   sessionGroups: [],
   activeSessionId: null,
   activeSessionStatus: "idle",
+  activeEvents: [],
+  checkpoints: [],
   pendingSessionReasoningEffort: null,
   messages: [],
   pendingAttachments: [],
@@ -2774,6 +2918,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return {
         activeSessionId: sessionId,
         activeSessionStatus: detail.session.status,
+        activeEvents: detail.events,
+        checkpoints: detail.checkpoints ?? built.checkpoints,
         pendingSessionReasoningEffort: null,
         workbenchMode: detail.session.workbenchMode,
         messages: built.messages,
@@ -3242,6 +3388,253 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         });
       }
       get().showToast(`Failed to send message: ${message}`);
+      return false;
+    }
+  },
+
+  editAndResendMessage: async ({ messageId, content, attachments, restoreFiles = false }) => {
+    const preState = get();
+    const targetSessionId = preState.activeSessionId;
+    if (!targetSessionId) return false;
+    if (
+      preState.activeSessionStatus === "running" ||
+      isAwaitingInterruptStatus(preState.activeSessionStatus) ||
+      preState.pendingInterrupt !== null
+    ) {
+      preState.showToast("Please wait for the current turn or resolve the pending prompt first.");
+      return false;
+    }
+
+    try {
+      if (needsLocalDaemonRuntimeContextRefresh(get())) {
+        await get().syncLocalDaemonRuntimeContext();
+      }
+      const res = await get().client.call("session.editAndResend", {
+        sessionId: targetSessionId,
+        messageId,
+        content,
+        ...(attachments !== undefined ? { attachments } : {}),
+        restoreFiles
+      });
+
+      const current = get();
+      if (
+        current.activeSessionId === targetSessionId &&
+        current.lastSeenSeq < res.detail.session.lastSeq
+      ) {
+        const built = buildMessagesFromEvents(res.detail.events, res.detail.session.status);
+        set((s) => ({
+          activeSessionStatus: res.detail.session.status,
+          activeEvents: res.detail.events,
+          checkpoints: res.detail.checkpoints ?? built.checkpoints,
+          messages: built.messages,
+          todos: res.detail.todos,
+          diffs: res.detail.diffs,
+          artifacts: res.detail.artifacts,
+          contextSnapshot: res.detail.context ?? s.contextSnapshot,
+          compactions: built.compactions,
+          pendingInterrupt: built.pendingInterrupt,
+          sessionError: built.sessionError,
+          lastSeenSeq: Math.max(res.detail.session.lastSeq, built.lastSeq),
+          activeArtifactId:
+            s.activeArtifactId &&
+            res.detail.artifacts.some((a) => a.artifactId === s.activeArtifactId)
+              ? s.activeArtifactId
+              : (res.detail.artifacts[res.detail.artifacts.length - 1]?.artifactId ?? null),
+          activeDiffId:
+            s.activeDiffId && res.detail.diffs.some((d) => d.diffId === s.activeDiffId)
+              ? s.activeDiffId
+              : null
+        }));
+      }
+
+      if (res.restoredFiles.length > 0) {
+        void get().refreshWorkspaceTree();
+      }
+      try {
+        const updatedList = await get().client.call("session.list");
+        set({ sessions: updatedList });
+      } catch {
+        // 忽略列表刷新异常
+      }
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(`编辑重发失败：${msg}`);
+      return false;
+    }
+  },
+
+  regenerateMessage: async ({ messageId, userMessageId, restoreFiles = false }) => {
+    const preState = get();
+    const targetSessionId = preState.activeSessionId;
+    if (!targetSessionId) return false;
+    if (
+      preState.activeSessionStatus === "running" ||
+      isAwaitingInterruptStatus(preState.activeSessionStatus) ||
+      preState.pendingInterrupt !== null
+    ) {
+      preState.showToast("Please wait for the current turn or resolve the pending prompt first.");
+      return false;
+    }
+
+    try {
+      if (needsLocalDaemonRuntimeContextRefresh(get())) {
+        await get().syncLocalDaemonRuntimeContext();
+      }
+      const res = await get().client.call("session.regenerate", {
+        sessionId: targetSessionId,
+        messageId,
+        ...(userMessageId ? { userMessageId } : {}),
+        restoreFiles
+      });
+
+      const current = get();
+      if (
+        current.activeSessionId === targetSessionId &&
+        current.lastSeenSeq < res.detail.session.lastSeq
+      ) {
+        const built = buildMessagesFromEvents(res.detail.events, res.detail.session.status);
+        set((s) => ({
+          activeSessionStatus: res.detail.session.status,
+          activeEvents: res.detail.events,
+          checkpoints: res.detail.checkpoints ?? built.checkpoints,
+          messages: built.messages,
+          todos: res.detail.todos,
+          diffs: res.detail.diffs,
+          artifacts: res.detail.artifacts,
+          contextSnapshot: res.detail.context ?? s.contextSnapshot,
+          compactions: built.compactions,
+          pendingInterrupt: built.pendingInterrupt,
+          sessionError: built.sessionError,
+          lastSeenSeq: Math.max(res.detail.session.lastSeq, built.lastSeq),
+          activeArtifactId:
+            s.activeArtifactId &&
+            res.detail.artifacts.some((a) => a.artifactId === s.activeArtifactId)
+              ? s.activeArtifactId
+              : (res.detail.artifacts[res.detail.artifacts.length - 1]?.artifactId ?? null),
+          activeDiffId:
+            s.activeDiffId && res.detail.diffs.some((d) => d.diffId === s.activeDiffId)
+              ? s.activeDiffId
+              : null
+        }));
+      }
+
+      if (res.restoredFiles.length > 0) {
+        void get().refreshWorkspaceTree();
+      }
+      try {
+        const updatedList = await get().client.call("session.list");
+        set({ sessions: updatedList });
+      } catch {
+        // 忽略列表刷新异常
+      }
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(`重新生成失败：${msg}`);
+      return false;
+    }
+  },
+
+  forkSession: async ({ messageId, userMessageId, checkpointId, title }) => {
+    const preState = get();
+    const targetSessionId = preState.activeSessionId;
+    if (!targetSessionId) return null;
+    if (preState.activeSessionStatus === "running") {
+      preState.showToast("当前回合正在执行，请等待完成后再分叉会话。");
+      return null;
+    }
+
+    try {
+      const res = await get().client.call("session.fork", {
+        sessionId: targetSessionId,
+        ...(messageId ? { messageId } : {}),
+        ...(userMessageId ? { userMessageId } : {}),
+        ...(checkpointId ? { checkpointId } : {}),
+        ...(title ? { title } : {})
+      });
+      set((s) => ({
+        sessions: [res.session, ...s.sessions.filter((item) => item.id !== res.session.id)]
+      }));
+      await get().selectSession(res.session.id, true);
+      get().showToast(`已分叉到新会话「${res.session.title}」`);
+      return res.session;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(`分叉会话失败：${msg}`);
+      return null;
+    }
+  },
+
+  rewindSession: async ({ checkpointId, beforeMessageId, restoreFiles = false }) => {
+    const preState = get();
+    const targetSessionId = preState.activeSessionId;
+    if (!targetSessionId) return false;
+    if (preState.activeSessionStatus === "running") {
+      preState.showToast("当前回合正在执行，请先停止后再回退检查点。");
+      return false;
+    }
+
+    try {
+      const res = await get().client.call("session.rewind", {
+        sessionId: targetSessionId,
+        ...(checkpointId ? { checkpointId } : {}),
+        ...(beforeMessageId ? { beforeMessageId } : {}),
+        restoreFiles
+      });
+
+      const current = get();
+      if (
+        current.activeSessionId === targetSessionId &&
+        current.lastSeenSeq < res.detail.session.lastSeq
+      ) {
+        const built = buildMessagesFromEvents(res.detail.events, res.detail.session.status);
+        set((s) => ({
+          activeSessionStatus: res.detail.session.status,
+          activeEvents: res.detail.events,
+          checkpoints: res.detail.checkpoints ?? built.checkpoints,
+          messages: built.messages,
+          todos: res.detail.todos,
+          diffs: res.detail.diffs,
+          artifacts: res.detail.artifacts,
+          contextSnapshot: res.detail.context ?? null,
+          compactions: built.compactions,
+          pendingInterrupt: built.pendingInterrupt,
+          sessionError: built.sessionError,
+          lastSeenSeq: Math.max(res.detail.session.lastSeq, built.lastSeq),
+          activeArtifactId:
+            s.activeArtifactId &&
+            res.detail.artifacts.some((a) => a.artifactId === s.activeArtifactId)
+              ? s.activeArtifactId
+              : (res.detail.artifacts[res.detail.artifacts.length - 1]?.artifactId ?? null),
+          activeDiffId:
+            s.activeDiffId && res.detail.diffs.some((d) => d.diffId === s.activeDiffId)
+              ? s.activeDiffId
+              : null
+        }));
+      }
+
+      set((s) => ({
+        sessions: s.sessions.map((item) => (item.id === targetSessionId ? res.detail.session : item))
+      }));
+
+      if (res.restoredFiles.length > 0) {
+        void get().refreshWorkspaceTree();
+      }
+      if (res.failedFiles.length > 0) {
+        get().showToast(
+          `已回退对话，还原 ${res.restoredFiles.length} 个文件（${res.failedFiles.length} 个失败）`
+        );
+      } else if (res.restoredFiles.length > 0) {
+        get().showToast(`已回退到检查点并还原 ${res.restoredFiles.length} 个文件`);
+      } else {
+        get().showToast("已回退到目标检查点回合");
+      }
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(`检查点回退失败：${msg}`);
       return false;
     }
   },
@@ -4196,13 +4589,77 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       (item) => item.id === state.activeSessionId
     )?.title;
 
+    if (ev.type === "session.rewound") {
+      set((s) => {
+        const nextActiveEvents =
+          s.activeEvents.length > 0
+            ? [...s.activeEvents.filter((item) => item.seq <= ev.toSeq), env]
+            : [env];
+        if (s.activeEvents.length > 0) {
+          const built = buildMessagesFromEvents(nextActiveEvents, "idle");
+          const aux = reconstructAuxStateFromEvents(nextActiveEvents);
+          return {
+            lastSeenSeq: env.seq,
+            activeEvents: nextActiveEvents,
+            checkpoints: built.checkpoints,
+            messages: built.messages,
+            todos: aux.todos,
+            diffs: aux.diffs,
+            artifacts: aux.artifacts,
+            contextSnapshot: aux.contextSnapshot ?? s.contextSnapshot,
+            compactions: built.compactions,
+            pendingInterrupt: null,
+            interruptSubmitting: false,
+            interruptError: null,
+            sessionError: null,
+            activeSessionStatus: "idle",
+            activeArtifactId:
+              s.activeArtifactId &&
+              aux.artifacts.some((a) => a.artifactId === s.activeArtifactId)
+                ? s.activeArtifactId
+                : (aux.artifacts[aux.artifacts.length - 1]?.artifactId ?? null),
+            activeDiffId:
+              s.activeDiffId && aux.diffs.some((d) => d.diffId === s.activeDiffId)
+                ? s.activeDiffId
+                : null
+          };
+        }
+
+        const trimmedMessages =
+          ev.toSeq === 0
+            ? []
+            : s.messages.filter((m) => m.seq !== undefined && m.seq <= ev.toSeq);
+        return {
+          lastSeenSeq: env.seq,
+          activeEvents: nextActiveEvents,
+          messages: trimmedMessages,
+          checkpoints: s.checkpoints.filter((cp) => cp.seq <= ev.toSeq),
+          todos: ev.toSeq === 0 ? [] : s.todos,
+          diffs: ev.toSeq === 0 ? [] : trimmedMessages.flatMap((m) => m.diffs),
+          artifacts: ev.toSeq === 0 ? [] : trimmedMessages.flatMap((m) => m.artifacts),
+          compactions: ev.toSeq === 0 ? [] : s.compactions,
+          pendingInterrupt: null,
+          interruptSubmitting: false,
+          interruptError: null,
+          sessionError: null,
+          activeSessionStatus: "idle"
+        };
+      });
+      if (ev.restoredFiles.length > 0) {
+        scheduleWorkspaceTreeRefresh(get);
+      }
+      return;
+    }
+
     if (ev.type === "sidechat.delta") {
       set((s) => {
+        const nextEvents = [...s.activeEvents, env];
         if (!s.sideChatMessages.some((m) => m.id === ev.sideChatId)) {
-          return { lastSeenSeq: env.seq };
+          return { lastSeenSeq: env.seq, activeEvents: nextEvents };
         }
         return {
           lastSeenSeq: env.seq,
+          activeEvents: nextEvents,
           sideChatMessages: s.sideChatMessages.map((m) =>
             m.id === ev.sideChatId ? { ...m, text: m.text + ev.delta } : m
           )
@@ -4212,12 +4669,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
 
     if (ev.type === "todo.updated") {
-      set({ lastSeenSeq: env.seq, todos: ev.items });
+      set((s) => ({
+        lastSeenSeq: env.seq,
+        activeEvents: [...s.activeEvents, env],
+        todos: ev.items
+      }));
       return;
     }
 
     if (ev.type === "context.snapshot") {
-      set({ lastSeenSeq: env.seq, contextSnapshot: ev.snapshot });
+      set((s) => ({
+        lastSeenSeq: env.seq,
+        activeEvents: [...s.activeEvents, env],
+        contextSnapshot: ev.snapshot
+      }));
       return;
     }
 
@@ -4233,6 +4698,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       };
       set((s) => ({
         lastSeenSeq: env.seq,
+        activeEvents: [...s.activeEvents, env],
         compactions: s.compactions.some((item) => item.id === record.id)
           ? s.compactions
           : [...s.compactions, record]
@@ -4257,6 +4723,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         }
         return {
           lastSeenSeq: env.seq,
+          activeEvents: [...s.activeEvents, env],
           messages,
           artifacts: [...s.artifacts, ev.artifact],
           activeArtifactId: ev.artifact.artifactId,
@@ -4278,6 +4745,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         }
         return {
           lastSeenSeq: env.seq,
+          activeEvents: [...s.activeEvents, env],
           diffs: [...s.diffs, ev.diff],
           messages: nextMsgs
         };
@@ -4288,6 +4756,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     set((s) => {
       let nextMsgs = [...s.messages];
+      let nextCheckpoints = [...s.checkpoints];
       let nextStatus = s.activeSessionStatus;
       let nextInterrupt = s.pendingInterrupt;
       let nextInterruptSubmitting = s.interruptSubmitting;
@@ -4305,7 +4774,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           diffs: [],
           artifacts: [],
           createdAt: env.timestamp,
-          isStreaming: true
+          isStreaming: true,
+          seq: env.seq,
+          turnUserMessageId: findLatestUserIdInMessages(nextMsgs)
         });
         return nextMsgs.length - 1;
       };
@@ -4347,7 +4818,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             toolCalls: [],
             diffs: [],
             artifacts: [],
-            createdAt: env.timestamp
+            createdAt: env.timestamp,
+            seq: env.seq,
+            turnUserMessageId: ev.messageId
           });
           break;
         case "reasoning.delta": {
@@ -4374,6 +4847,22 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             reasoning: ev.reasoning ?? nextMsgs[i]!.reasoning,
             isStreaming: false
           };
+          break;
+        }
+        case "checkpoint.recorded": {
+          const cp: TurnCheckpoint = {
+            checkpointId: ev.checkpointId,
+            parentCheckpointId: ev.parentCheckpointId,
+            userMessageId: ev.userMessageId,
+            assistantMessageId: ev.assistantMessageId,
+            seq: env.seq,
+            messageCount: ev.messageCount,
+            timestamp: env.timestamp
+          };
+          if (!nextCheckpoints.some((item) => item.checkpointId === cp.checkpointId && item.seq === cp.seq)) {
+            nextCheckpoints.push(cp);
+          }
+          nextMsgs = attachCheckpointToMessages(nextMsgs, cp);
           break;
         }
         case "tool.started": {
@@ -4475,6 +4964,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
       return {
         lastSeenSeq: env.seq,
+        activeEvents: [...s.activeEvents, env],
+        checkpoints: nextCheckpoints,
         messages: nextMsgs,
         activeSessionStatus: nextStatus,
         pendingInterrupt: nextInterrupt,
