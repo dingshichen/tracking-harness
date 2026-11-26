@@ -1278,10 +1278,87 @@ async function main() {
       return { screenshot };
     });
 
+    // 3f. Web 工作台「账户与用量」标签页（资料/组织/配额/用量/设备会话）与深浅双主题校验 (#96)
+    await runScenario(scenarios, "03f-settings-account-usage", async () => {
+      try {
+        await page.locator('button[title="Settings"]').click();
+        const dialog = page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="settings-tab-account"]').click();
+        await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        await dialog.locator('[data-testid="account-display-name"]').waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="kpi-org-tokens"]').waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="usage-range-7d"]').click();
+        await dialog.locator('[data-testid="usage-range-30d"]').click();
+
+        const accountText = await dialog.innerText();
+        if (!accountText.includes(e2eCredentials.email) || accountText.includes(e2eAuth.accessToken)) {
+          throw new Error(`账户与用量看板内容异常或疑似泄露令牌: ${accountText.slice(0, 300)}`);
+        }
+        const sessionCardsCount = await dialog.locator('[data-testid^="auth-session-"]').count();
+        if (sessionCardsCount < 1) {
+          throw new Error("活跃设备会话列表不应为空");
+        }
+
+        const dialogTelemetry = await collectDomTelemetry(page);
+        if (dialogTelemetry.horizontalOverflowPx > 0 || dialogTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`03f 浅色模式遥测异常: ${JSON.stringify(dialogTelemetry)}`);
+        }
+        const lightScreenshot = await snap(page, "03f-settings-account-usage-light.png");
+
+        await closeAnyModal(page);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.waitForTimeout(200);
+
+        await page.locator('button[title="Settings"]').click();
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="settings-tab-account"]').click();
+        await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
+        await page.waitForTimeout(200);
+
+        const darkDialogTelemetry = await collectDomTelemetry(page);
+        if (
+          !darkDialogTelemetry.darkTheme ||
+          darkDialogTelemetry.horizontalOverflowPx > 0 ||
+          darkDialogTelemetry.unlabeledVisibleButtonsCount > 0
+        ) {
+          throw new Error(`03f 深色模式遥测异常: ${JSON.stringify(darkDialogTelemetry)}`);
+        }
+        const darkScreenshot = await snap(page, "03f-settings-account-usage-dark.png");
+
+        await closeAnyModal(page);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click();
+          await page.waitForTimeout(150);
+        }
+        const telemetry = await collectDomTelemetry(page);
+        return {
+          lightScreenshot,
+          darkScreenshot,
+          sessionCardsCount,
+          telemetry,
+          dialogTelemetry,
+          darkDialogTelemetry
+        };
+      } finally {
+        await closeAnyModal(page).catch(() => {});
+        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+      }
+    });
+
     // 4. 流式对话 + Composer 扩展浮层
     await runScenario(scenarios, "04-chat-streaming-composer", async () => {
       await sendPrompt(page, "Hello Tracking Harness, summarize current workspace design.");
       await page.locator('text=Deterministic Mock Agent').first().waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('[data-testid="message-token-usage"]').first().waitFor({ state: "visible", timeout: 8_000 });
+      await page.locator('[data-testid="session-usage-summary"]').waitFor({ state: "visible", timeout: 8_000 });
 
       const composerAndMarkdown = await page.evaluate(() => {
         const textarea = document.querySelector('textarea[placeholder="Type / for commands"]');
@@ -1294,7 +1371,9 @@ async function main() {
           composerValue: textarea instanceof HTMLTextAreaElement ? textarea.value : null,
           composerFocused: textarea === document.activeElement,
           hasBoldMockAgent: strongTexts.includes("Deterministic Mock Agent"),
-          hasRawAsterisks: mainText.includes("**Deterministic Mock Agent**")
+          hasRawAsterisks: mainText.includes("**Deterministic Mock Agent**"),
+          msgUsageText: document.querySelector('[data-testid="message-token-usage"]')?.textContent ?? "",
+          sessUsageText: document.querySelector('[data-testid="session-usage-summary"]')?.textContent ?? ""
         };
       });
       if (composerAndMarkdown.composerValue !== "") {
@@ -1305,6 +1384,9 @@ async function main() {
       }
       if (!composerAndMarkdown.hasBoldMockAgent || composerAndMarkdown.hasRawAsterisks) {
         throw new Error(`Assistant 回复未正确渲染 Markdown 粗体: ${JSON.stringify(composerAndMarkdown)}`);
+      }
+      if (!composerAndMarkdown.msgUsageText.includes("tok") || !composerAndMarkdown.sessUsageText.includes("tok")) {
+        throw new Error(`会话或消息级 Token 用量未展示: ${JSON.stringify(composerAndMarkdown)}`);
       }
 
       const contextConsistency = await page.evaluate(() => {
@@ -7944,6 +8026,48 @@ async function main() {
           await lightSwitch.click().catch(() => {});
         }
         await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+      }
+    });
+
+    // 15l. Desktop 端账户与本地直连用量统计分区校验 (#96)
+    await runScenario(scenarios, "15l-desktop-account-local-usage", async () => {
+      try {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await desktopPage.waitForTimeout(150);
+        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          const expandBtn = desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true });
+          if (await expandBtn.isVisible().catch(() => false)) {
+            await expandBtn.click();
+          }
+        }
+        const accountBtn = desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Local Daemon")');
+        await accountBtn.waitFor({ state: "visible", timeout: 5_000 });
+        await accountBtn.click();
+        const openAccountUsageBtn = desktopPage.locator('[data-testid="sidebar-account-usage-btn"]');
+        await openAccountUsageBtn.waitFor({ state: "visible", timeout: 5_000 });
+        await openAccountUsageBtn.click();
+
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
+        await dialog.locator('[data-testid="local-direct-usage-card"]').waitFor({ state: "visible", timeout: 8_000 });
+        const localRowCount = await dialog.locator('[data-testid="local-direct-usage-card"] tbody tr').count();
+        const localCardText = await dialog.locator('[data-testid="local-direct-usage-card"]').innerText();
+        if (!localCardText.includes("No USD billing") || localRowCount < 1) {
+          throw new Error(`Desktop 本地供应商用量分区内容异常 (rows=${localRowCount}): ${localCardText}`);
+        }
+        const dialogTelemetry = await collectDomTelemetry(desktopPage);
+        if (dialogTelemetry.horizontalOverflowPx > 0 || dialogTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15l 桌面账户与用量看板遥测异常: ${JSON.stringify(dialogTelemetry)}`);
+        }
+        const screenshot = await snap(desktopPage, "15l-desktop-account-local-usage.png");
+
+        await closeAnyModal(desktopPage);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+        const telemetry = await collectDomTelemetry(desktopPage);
+        return { screenshot, telemetry, dialogTelemetry, localCardText };
+      } finally {
+        await closeAnyModal(desktopPage).catch(() => {});
       }
     });
 

@@ -154,6 +154,7 @@ export const LeftSidebar: React.FC = () => {
     navigateBack,
     navigateForward,
     setModalOpen,
+    openSettings,
     settings,
     theme,
     toggleTheme,
@@ -1043,6 +1044,19 @@ export const LeftSidebar: React.FC = () => {
                 )}
 
                 <div className="space-y-0.5 pt-1" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                  <button
+                    type="button"
+                    data-testid="sidebar-account-usage-btn"
+                    onClick={() => {
+                      setGatewayOpen(false);
+                      openSettings("account");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                    <span>账户与个人用量</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {

@@ -2411,4 +2411,178 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const createdModel = (await modelRes.json()) as { reasoningEffort: string };
     expect(createdModel.reasoningEffort).toBe("off");
   }, 15_000);
+
+  it("isolates /api/me/usage, /api/me/quotas, and /api/auth/sessions across switched organizations and rejects cross-user revocations (#96)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-orgswitch-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Org Alpha",
+        email: "alpha-admin@acme.dev",
+        displayName: "Alpha Admin",
+        password: "AdminPassword123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const adminTokens = (await bootRes.json()) as AuthTokensResponse;
+    const orgAlphaId = adminTokens.activeOrg.id;
+
+    // 创建普通成员（归属 Org Alpha）并为其配置 Org Alpha 专属月度配额
+    const memberRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "switch-member@acme.dev",
+        displayName: "Switch Member",
+        password: "MemberPassword123!",
+        orgRole: "member"
+      })
+    });
+    expect(memberRes.status).toBe(201);
+    const memberCreated = (await memberRes.json()) as { userId: string };
+
+    await fetch(`${baseUrl}/api/admin/quotas`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminTokens.accessToken}`
+      },
+      body: JSON.stringify({
+        targetType: "user",
+        targetId: memberCreated.userId,
+        period: "monthly",
+        maxCostUsd: 12,
+        maxTotalTokens: 100_000,
+        action: "block"
+      })
+    });
+
+    // 为同一用户构造第二个组织 Org Beta（含独立成员关系、配额与网关用量日志）以及另一名无关成员日志
+    const orgBetaId = "org-beta-e2e";
+    await cp.db.query(
+      `INSERT INTO cc_organizations (id, slug, name) VALUES ($1, $2, $3)`,
+      [orgBetaId, "org-beta", "Org Beta"]
+    );
+    await cp.db.query(
+      `INSERT INTO cc_org_memberships (id, org_id, user_id, role) VALUES ($1, $2, $3, $4)`,
+      ["mem-beta-1", orgBetaId, memberCreated.userId, "member"]
+    );
+    await cp.db.query(
+      `INSERT INTO cc_quotas (id, org_id, target_type, target_id, period, max_cost_usd, max_total_tokens, enabled)
+       VALUES ($1, $2, 'user', $3, 'daily', 4.5, 25000, true)`,
+      ["quota-beta-member", orgBetaId, memberCreated.userId]
+    );
+    await cp.db.query(
+      `INSERT INTO cc_llm_usage_logs (id, request_id, org_id, user_id, workspace_id, provider_id, model_id, provider_type, model_key, billing_source, call_source, input_tokens, output_tokens, total_tokens, cost_usd, latency_ms, http_status, status)
+       VALUES
+         ('log-alpha-member', 'req-alpha-m', $1, $2, 'ws-a', 'p1', 'm1', 'openai', 'gpt-4o-alpha', 'org', 'interactive', 100, 50, 150, 0.05, 100, 200, 'ok'),
+         ('log-alpha-other', 'req-alpha-admin', $1, $3, 'ws-a', 'p1', 'm1', 'openai', 'gpt-secret-admin', 'org', 'interactive', 900, 100, 1000, 0.99, 100, 200, 'ok'),
+         ('log-beta-member', 'req-beta-m', $4, $2, 'ws-b', 'p2', 'm2', 'anthropic', 'claude-beta', 'org', 'interactive', 300, 200, 500, 0.25, 120, 200, 'ok')`,
+      [orgAlphaId, memberCreated.userId, adminTokens.user.id, orgBetaId]
+    );
+
+    const memberLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "switch-member@acme.dev",
+        password: "MemberPassword123!",
+        deviceLabel: "Desktop Probe"
+      })
+    });
+    expect(memberLoginRes.status).toBe(200);
+    const alphaSession = (await memberLoginRes.json()) as AuthTokensResponse;
+    expect(alphaSession.activeOrg.id).toBe(orgAlphaId);
+    expect(alphaSession.organizations.map((o) => o.orgId)).toContain(orgBetaId);
+
+    // 仅能看到自己在 Org Alpha 的用量与配额（不泄露 admin 日志也不泄露 Org Beta）
+    const alphaUsage = (await (
+      await fetch(`${baseUrl}/api/me/usage?range=30d`, {
+        headers: { Authorization: `Bearer ${alphaSession.accessToken}` }
+      })
+    ).json()) as { dashboard: UsageDashboardStats; logs: Array<{ modelKey: string; userId: string }> };
+    expect(alphaUsage.dashboard.totals.totalTokens).toBe(150);
+    expect(alphaUsage.logs.map((l) => l.modelKey)).toEqual(["gpt-4o-alpha"]);
+
+    const alphaQuotas = (await (
+      await fetch(`${baseUrl}/api/me/quotas`, {
+        headers: { Authorization: `Bearer ${alphaSession.accessToken}` }
+      })
+    ).json()) as Array<{ period: string; maxCostUsd: number }>;
+    expect(alphaQuotas).toHaveLength(1);
+    expect(alphaQuotas[0]?.maxCostUsd).toBe(12);
+
+    // 切换活跃组织到未授权组织时拒绝 403
+    const forbiddenSwitch = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: alphaSession.refreshToken, orgId: "org-non-member" })
+    });
+    expect(forbiddenSwitch.status).toBe(403);
+
+    // 切换活跃组织到 Org Beta 后，/api/me/usage 与 /api/me/quotas 严格隔离为 Org Beta 数据
+    const betaSwitchRes = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: alphaSession.refreshToken, orgId: orgBetaId })
+    });
+    expect(betaSwitchRes.status).toBe(200);
+    const betaSession = (await betaSwitchRes.json()) as AuthTokensResponse;
+    expect(betaSession.activeOrg.id).toBe(orgBetaId);
+
+    const betaUsage = (await (
+      await fetch(`${baseUrl}/api/me/usage?range=30d`, {
+        headers: { Authorization: `Bearer ${betaSession.accessToken}` }
+      })
+    ).json()) as { dashboard: UsageDashboardStats; logs: Array<{ modelKey: string }> };
+    expect(betaUsage.dashboard.totals.totalTokens).toBe(500);
+    expect(betaUsage.logs.map((l) => l.modelKey)).toEqual(["claude-beta"]);
+
+    const betaQuotas = (await (
+      await fetch(`${baseUrl}/api/me/quotas`, {
+        headers: { Authorization: `Bearer ${betaSession.accessToken}` }
+      })
+    ).json()) as Array<{ period: string; maxCostUsd: number }>;
+    expect(betaQuotas).toHaveLength(1);
+    expect(betaQuotas[0]?.maxCostUsd).toBe(4.5);
+
+    // /api/auth/sessions 不返回令牌哈希，且尝试吊销他人会话不会成功
+    const mySessions = (await (
+      await fetch(`${baseUrl}/api/auth/sessions`, {
+        headers: { Authorization: `Bearer ${betaSession.accessToken}` }
+      })
+    ).json()) as Array<Record<string, unknown>>;
+    expect(mySessions.length).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(mySessions)).not.toContain("refreshTokenHash");
+    expect(JSON.stringify(mySessions)).not.toContain("refresh_token_hash");
+
+    const adminSessions = (await (
+      await fetch(`${baseUrl}/api/auth/sessions`, {
+        headers: { Authorization: `Bearer ${adminTokens.accessToken}` }
+      })
+    ).json()) as Array<{ id: string }>;
+    const crossRevokeRes = await fetch(`${baseUrl}/api/auth/sessions/${adminSessions[0]!.id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${betaSession.accessToken}` }
+    });
+    expect(crossRevokeRes.status).toBe(404);
+
+    const adminMeAfterCrossAttempt = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${adminTokens.accessToken}` }
+    });
+    expect(adminMeAfterCrossAttempt.status).toBe(200);
+  }, 15_000);
 });

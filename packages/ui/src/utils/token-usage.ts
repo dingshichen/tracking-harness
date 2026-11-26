@@ -1,0 +1,176 @@
+import type {
+  HarnessEventEnvelope,
+  LlmProviderId,
+  SessionUsageModelItem,
+  SessionUsageSourceTotals,
+  SessionUsageSummary,
+  TokenUsageSource,
+  TokenUsageSummary
+} from "@tracking-harness/protocol";
+
+function createEmptySourceTotals(): SessionUsageSourceTotals {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedInputTokens: 0,
+    reasoningTokens: 0,
+    totalTokens: 0,
+    turns: 0
+  };
+}
+
+export function createEmptySessionUsage(): SessionUsageSummary {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedInputTokens: 0,
+    reasoningTokens: 0,
+    totalTokens: 0,
+    turns: 0,
+    bySource: {
+      org_gateway: createEmptySourceTotals(),
+      local_direct: createEmptySourceTotals(),
+      mock: createEmptySourceTotals(),
+      unknown: createEmptySourceTotals()
+    },
+    byModel: []
+  };
+}
+
+/**
+ * 合并单条消息或单轮响应的 Token 用量到累计汇总结构中。
+ * @author ding.shichen
+ */
+export function mergeUsageIntoSessionSummary(
+  current: SessionUsageSummary | null | undefined,
+  usage: TokenUsageSummary,
+  turnsIncrement = 1
+): SessionUsageSummary {
+  const base = current
+    ? {
+        ...current,
+        bySource: {
+          org_gateway: { ...current.bySource.org_gateway },
+          local_direct: { ...current.bySource.local_direct },
+          mock: { ...current.bySource.mock },
+          unknown: { ...current.bySource.unknown }
+        },
+        byModel: current.byModel.map((m) => ({ ...m }))
+      }
+    : createEmptySessionUsage();
+
+  const source: TokenUsageSource = usage.source ?? "unknown";
+  const inTok = Math.max(0, Math.floor(usage.inputTokens ?? 0));
+  const outTok = Math.max(0, Math.floor(usage.outputTokens ?? 0));
+  const cachedTok = Math.max(0, Math.floor(usage.cachedInputTokens ?? 0));
+  const reasonTok = Math.max(0, Math.floor(usage.reasoningTokens ?? 0));
+  const totTok = Math.max(0, Math.floor(usage.totalTokens ?? inTok + outTok));
+
+  base.inputTokens += inTok;
+  base.outputTokens += outTok;
+  base.cachedInputTokens += cachedTok;
+  base.reasoningTokens += reasonTok;
+  base.totalTokens += totTok;
+  base.turns += turnsIncrement;
+
+  const bucket = base.bySource[source];
+  bucket.inputTokens += inTok;
+  bucket.outputTokens += outTok;
+  bucket.cachedInputTokens += cachedTok;
+  bucket.reasoningTokens += reasonTok;
+  bucket.totalTokens += totTok;
+  bucket.turns += turnsIncrement;
+
+  const modelKey = usage.modelKey || usage.modelId || "unknown-model";
+  const modelLabel = usage.modelLabel || usage.modelKey || modelKey;
+  const existingModel = base.byModel.find(
+    (m) => m.source === source && m.modelKey === modelKey && m.providerType === usage.providerType
+  );
+  if (existingModel) {
+    existingModel.inputTokens += inTok;
+    existingModel.outputTokens += outTok;
+    existingModel.cachedInputTokens += cachedTok;
+    existingModel.reasoningTokens += reasonTok;
+    existingModel.totalTokens += totTok;
+    existingModel.turns += turnsIncrement;
+  } else {
+    const item: SessionUsageModelItem = {
+      modelKey,
+      modelLabel,
+      source,
+      ...(usage.providerType ? { providerType: usage.providerType as LlmProviderId } : {}),
+      inputTokens: inTok,
+      outputTokens: outTok,
+      cachedInputTokens: cachedTok,
+      reasoningTokens: reasonTok,
+      totalTokens: totTok,
+      turns: turnsIncrement
+    };
+    base.byModel.push(item);
+  }
+  base.byModel.sort((a, b) => b.totalTokens - a.totalTokens);
+
+  return base;
+}
+
+export function mergeMessageUsage(
+  existing: TokenUsageSummary | undefined,
+  incoming: TokenUsageSummary
+): TokenUsageSummary {
+  if (!existing) return incoming;
+  return {
+    ...incoming,
+    inputTokens: existing.inputTokens + incoming.inputTokens,
+    outputTokens: existing.outputTokens + incoming.outputTokens,
+    cachedInputTokens: existing.cachedInputTokens + incoming.cachedInputTokens,
+    reasoningTokens: existing.reasoningTokens + incoming.reasoningTokens,
+    totalTokens: existing.totalTokens + incoming.totalTokens
+  };
+}
+
+export function aggregateSessionUsageFromEvents(
+  events: readonly HarnessEventEnvelope[]
+): SessionUsageSummary {
+  let summary = createEmptySessionUsage();
+  for (const env of events) {
+    if (env.event.type === "message.completed" && env.event.usage) {
+      summary = mergeUsageIntoSessionSummary(summary, env.event.usage, 1);
+    } else if (env.event.type === "usage.recorded") {
+      summary = mergeUsageIntoSessionSummary(summary, env.event.usage, 1);
+    }
+  }
+  return summary;
+}
+
+export function formatTokenCount(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2).replace(/\.00$/, "")}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  return Math.floor(n).toLocaleString();
+}
+
+export function formatUsdAmount(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) return "$0.00";
+  if (usd < 0.01) return `$${usd.toFixed(4)}`;
+  return `$${usd.toFixed(2)}`;
+}
+
+export function formatUsageDateTime(iso?: string | null): string {
+  if (!iso) return "—";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  return new Date(ms).toLocaleString();
+}
+
+export function formatUsageSourceLabel(source: TokenUsageSource | undefined): string {
+  switch (source) {
+    case "org_gateway":
+      return "Org Gateway";
+    case "local_direct":
+      return "Local Direct";
+    case "mock":
+      return "Mock";
+    default:
+      return "Unknown";
+  }
+}

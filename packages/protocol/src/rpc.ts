@@ -30,6 +30,8 @@ import {
   ContextSnapshotSchema,
   FileDiffRecordSchema,
   HarnessEventEnvelopeSchema,
+  LocalUsageSummarySchema,
+  SessionUsageSummarySchema,
   TodoItemSchema,
   TurnCheckpointSchema
 } from "./events.js";
@@ -140,7 +142,8 @@ export const SessionDetailSchema = z.object({
   artifacts: z.array(ArtifactRecordSchema),
   checkpoints: z.array(TurnCheckpointSchema).optional(),
   context: ContextSnapshotSchema.optional(),
-  environment: EnvironmentInfoSchema.optional()
+  environment: EnvironmentInfoSchema.optional(),
+  usage: SessionUsageSummarySchema.optional()
 });
 /**
  * 会话完整详情响应类型。
@@ -616,6 +619,14 @@ export const RpcMethodSchemas = {
       terminalId: TerminalIdSchema
     }),
     result: z.object({ closed: z.boolean() })
+  },
+  "usage.localSummary": {
+    params: z
+      .object({
+        range: z.enum(["today", "7d", "30d"]).default("30d")
+      })
+      .optional(),
+    result: LocalUsageSummarySchema
   }
 } as const;
 

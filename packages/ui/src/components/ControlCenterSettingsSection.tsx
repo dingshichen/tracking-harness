@@ -71,6 +71,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
     settings,
     effectiveCatalog,
     myUsageDashboard,
+    openSettings,
     modelCatalog,
     modelCatalogSyncStatus,
     modelCatalogSyncing,
@@ -245,12 +246,22 @@ export const ControlCenterProvidersSection: React.FC = () => {
             </p>
           </div>
           {myUsageDashboard && (
-            <div
-              className="font-code rounded-lg px-2.5 py-1 text-[10.5px]"
-              style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
+            <button
+              type="button"
+              data-testid="providers-org-usage-pill"
+              aria-label="View 30d org usage and quotas"
+              title="Open Account & Usage dashboard"
+              onClick={() => openSettings("usage")}
+              className="font-code inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[10.5px] transition hover:bg-[var(--bg-hover)]"
+              style={{
+                backgroundColor: "var(--bg-sidebar)",
+                color: "var(--text-secondary)",
+                border: "1px solid var(--border-subtle)"
+              }}
             >
-              30d Org: {myUsageDashboard.totals.orgTokens.toLocaleString()} tok
-            </div>
+              <span>30d Org: {myUsageDashboard.totals.orgTokens.toLocaleString()} tok</span>
+              <ChevronRight className="h-3 w-3" />
+            </button>
           )}
         </div>
 

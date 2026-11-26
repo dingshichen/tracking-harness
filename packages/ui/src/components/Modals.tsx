@@ -47,6 +47,7 @@ import { AppearancePreferencesSection } from "./AppearancePreferencesSection.js"
 import { CustomizeMemorySection, CustomizeSkillsSection } from "./CustomizeSections.js";
 import { SettingsMcpSection, SettingsPluginsSection } from "./SettingsMcpPluginsSections.js";
 import { PermissionSettingsSection } from "./PermissionSettingsSection.js";
+import { AccountUsageSection } from "./AccountUsageSection.js";
 import {
   CustomModelEditorForm,
   ModelCapabilityBadges,
@@ -1728,6 +1729,7 @@ export const SettingsModal: React.FC = () => {
     controlCenterUrl,
     executionMode,
     platformBridge,
+    loadAccountUsageData,
     setServerUrl,
     setActiveModel,
     upsertProvider,
@@ -1741,6 +1743,7 @@ export const SettingsModal: React.FC = () => {
     updateSettings
   } = useHarnessStore();
   const isControlCenterMode = authStatus === "authenticated" && Boolean(currentUser);
+  const [activeTab, setActiveTab] = useState<"providers" | "account">("providers");
 
   const [gatewayInput, setGatewayInput] = useState("");
   const [formOpen, setFormOpen] = useState(false);
@@ -1780,10 +1783,23 @@ export const SettingsModal: React.FC = () => {
     text: string;
   } | null>(null);
 
-  // 组件常驻挂载，弹窗关闭时重置反馈信息，从外部入口跳转时自动滚动并聚焦到对应分区
+  // 组件常驻挂载，弹窗关闭时重置标签页与反馈信息，从外部入口跳转时切换到对应标签或滚动聚焦到对应分区
   useEffect(() => {
     if (!settingsModalOpen) {
+      setActiveTab("providers");
       setCompactionFeedback(null);
+      return;
+    }
+    if (settingsFocusSection === "account" || settingsFocusSection === "usage") {
+      if (isControlCenterMode) {
+        setActiveTab("account");
+        void loadAccountUsageData();
+      }
+      clearSettingsFocusSection();
+      return;
+    }
+    if (settingsFocusSection && activeTab !== "providers") {
+      setActiveTab("providers");
       return;
     }
     if (settingsFocusSection === "permissions") {
@@ -1798,8 +1814,18 @@ export const SettingsModal: React.FC = () => {
       clearSettingsFocusSection();
       appearanceSectionRef.current?.scrollIntoView?.({ block: "nearest" });
       appearanceSectionRef.current?.focus();
+    } else if (settingsFocusSection === "providers" || settingsFocusSection === "gateway") {
+      setActiveTab("providers");
+      clearSettingsFocusSection();
     }
-  }, [settingsModalOpen, settingsFocusSection, clearSettingsFocusSection]);
+  }, [
+    settingsModalOpen,
+    settingsFocusSection,
+    activeTab,
+    isControlCenterMode,
+    clearSettingsFocusSection,
+    loadAccountUsageData
+  ]);
 
   useEffect(() => {
     if (!settings) return;
@@ -1965,6 +1991,56 @@ export const SettingsModal: React.FC = () => {
       onClose={() => setModalOpen("settings", false)}
     >
       <div className="space-y-5">
+        {isControlCenterMode && (
+          <div
+            role="tablist"
+            aria-label="Settings Sections"
+            className="inline-flex rounded-xl p-1"
+            style={{
+              backgroundColor: "var(--bg-sidebar)",
+              border: "1px solid var(--border-subtle)"
+            }}
+          >
+            <button
+              type="button"
+              role="tab"
+              data-testid="settings-tab-providers"
+              aria-selected={activeTab === "providers"}
+              onClick={() => setActiveTab("providers")}
+              className="rounded-lg px-3 py-1.5 text-xs font-medium transition"
+              style={
+                activeTab === "providers"
+                  ? { backgroundColor: "var(--bg-elevated)", color: "var(--text-primary)" }
+                  : { color: "var(--text-secondary)" }
+              }
+            >
+              Providers &amp; Connectors
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="settings-tab-account"
+              aria-selected={activeTab === "account"}
+              onClick={() => {
+                setActiveTab("account");
+                void loadAccountUsageData();
+              }}
+              className="rounded-lg px-3 py-1.5 text-xs font-medium transition"
+              style={
+                activeTab === "account"
+                  ? { backgroundColor: "var(--bg-elevated)", color: "var(--text-primary)" }
+                  : { color: "var(--text-secondary)" }
+              }
+            >
+              Account &amp; Usage
+            </button>
+          </div>
+        )}
+
+        {isControlCenterMode && activeTab === "account" ? (
+          <AccountUsageSection />
+        ) : (
+          <>
         {/* 1. Model Providers Section (Control Center Managed + BYOK vs Local Standalone) */}
         {isControlCenterMode ? (
           <ControlCenterProvidersSection />
@@ -2886,6 +2962,8 @@ export const SettingsModal: React.FC = () => {
             </div>
           )}
         </section>
+        )}
+          </>
         )}
       </div>
     </ModalBackdrop>

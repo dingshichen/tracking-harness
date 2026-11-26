@@ -5,6 +5,7 @@ import {
   type AttachmentRef,
   type AuthBootstrapRequest,
   type AuthLoginRequest,
+  type AuthSessionSummary,
   type AuthStatusResponse,
   type AuthTokensResponse,
   type AuthUser,
@@ -19,6 +20,7 @@ import {
   type HarnessSettings,
   type InlineDiffComment,
   type LlmProviderId,
+  type LocalUsageSummary,
   type McpServerConfig,
   type McpTestResult,
   type MemoryFileSummary,
@@ -27,7 +29,9 @@ import {
   type ModelCatalogSyncStatus,
   type ModelCatalogVendorSummary,
   type ModelConfig,
+  type MyQuotaStatusItem,
   type OrganizationSummary,
+  type OrgMembershipItem,
   type OrgRole,
   type PermissionMode,
   type PluginConfig,
@@ -41,11 +45,14 @@ import {
   type SessionSearchResponse,
   type SessionStatus,
   type SessionSummary,
+  type SessionUsageSummary,
   type SkillSummary,
   type SsoExchangeRequest,
   type TodoItem,
   type TurnCheckpoint,
+  type TokenUsageSummary,
   type UsageDashboardStats,
+  type UsageLogRecord,
   type ViewDensity,
   type WorkbenchMode,
   type WorkspaceSummary,
@@ -54,6 +61,11 @@ import {
 import { resolveBridgeRuntimeMode, type IPlatformBridge } from "../bridge/platform-bridge.js";
 import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
+import {
+  createEmptySessionUsage,
+  mergeMessageUsage,
+  mergeUsageIntoSessionSummary
+} from "../utils/token-usage.js";
 import {
   buildSsoAuthorizeUrl,
   computeCodeChallengeS256,
@@ -105,6 +117,7 @@ export interface UiChatMessage {
   toolCalls: UiToolCallRecord[];
   diffs: FileDiffRecord[];
   artifacts: ArtifactRecord[];
+  usage?: TokenUsageSummary;
   createdAt: string;
   isStreaming?: boolean;
   seq?: number;
@@ -203,7 +216,9 @@ export type SettingsSection =
   | "plugins"
   | "compaction"
   | "appearance"
-  | "gateway";
+  | "gateway"
+  | "account"
+  | "usage";
 
 export interface UiCompactionRecord {
   id: string;
@@ -283,12 +298,21 @@ export interface HarnessUiState {
   currentUser: AuthUser | null;
   activeOrg: OrganizationSummary | null;
   orgRole: OrgRole | null;
+  organizations: OrgMembershipItem[];
+  currentSessionId: string | null;
   workspaces: WorkspaceSummary[];
   activeWorkspaceId: string | null;
   executionMode: "cloud" | "local-daemon";
   managedTokenExpiresAt: string | null;
   effectiveCatalog: EffectiveCatalogResponse | null;
+  myUsageRange: "today" | "7d" | "30d";
   myUsageDashboard: UsageDashboardStats | null;
+  myUsageLogs: UsageLogRecord[];
+  myQuotas: MyQuotaStatusItem[];
+  myAuthSessions: AuthSessionSummary[];
+  localUsageSummary: LocalUsageSummary | null;
+  accountUsageLoading: boolean;
+  accountUsageError: string | null;
 
   themePreference: ThemePreference;
   theme: ResolvedTheme;
@@ -363,6 +387,7 @@ export interface HarnessUiState {
   sessionDrafts: Record<string, SessionDraftState>;
   terminalTabsBySession: Record<string, TerminalTabItem[]>;
   activeTerminalIdBySession: Record<string, string>;
+  sessionUsage: SessionUsageSummary | null;
   lastSeenSeq: number;
   pendingSearchTarget: PendingSearchLocateState | null;
   highlightedMessageId: string | null;
@@ -381,6 +406,10 @@ export interface HarnessUiState {
   selectWorkspace: (workspaceId: string) => Promise<void>;
   createWorkspace: (name: string) => Promise<WorkspaceSummary | null>;
   refreshControlCenterData: () => Promise<void>;
+  loadAccountUsageData: (range?: "today" | "7d" | "30d") => Promise<void>;
+  switchOrganization: (orgId: string) => Promise<void>;
+  revokeAuthSession: (sessionId: string) => Promise<void>;
+  updateMyDisplayName: (displayName: string) => Promise<AuthUser>;
   syncLocalDaemonRuntimeContext: () => Promise<void>;
   ensureFreshLocalDaemonRuntimeContextIfNeeded: (targetModelId?: string) => Promise<void>;
 
@@ -595,6 +624,7 @@ let activeSsoFlowSeq = 0;
 let activeBrowserPopupCleanup: (() => void) | null = null;
 let selectSessionSeq = 0;
 let sessionActionSeq = 0;
+let accountUsageReqSeq = 0;
 let serverEpoch = 0;
 let activeInitTracking: {
   seq: number;
@@ -649,6 +679,7 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   sideChatLoading: false,
   sideChatModelWarning: false,
   inlineComments: [] as PendingInlineComment[],
+  sessionUsage: null as SessionUsageSummary | null,
   lastSeenSeq: 0,
   activeArtifactId: null as string | null,
   activeDiffId: null as string | null,
@@ -898,6 +929,7 @@ function buildMessagesFromEvents(
   compactions: UiCompactionRecord[];
   pendingInterrupt: PendingInterruptState | null;
   sessionError: SessionErrorState | null;
+  sessionUsage: SessionUsageSummary;
   lastSeq: number;
 } {
   let rawLastSeq = 0;
@@ -910,6 +942,7 @@ function buildMessagesFromEvents(
   const compactions: UiCompactionRecord[] = [];
   let pendingInterrupt: PendingInterruptState | null = null;
   let sessionError: SessionErrorState | null = null;
+  let sessionUsage = createEmptySessionUsage();
   let lastSeq = rawLastSeq;
 
   const ensureAssistantMsg = (messageId: string, ts: string, seq: number): UiChatMessage => {
@@ -985,6 +1018,10 @@ function buildMessagesFromEvents(
         const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq);
         msg.text = ev.content;
         if (ev.reasoning) msg.reasoning = ev.reasoning;
+        if (ev.usage) {
+          msg.usage = mergeMessageUsage(msg.usage, ev.usage);
+          sessionUsage = mergeUsageIntoSessionSummary(sessionUsage, ev.usage, 1);
+        }
         msg.isStreaming = false;
         break;
       }
@@ -1000,6 +1037,16 @@ function buildMessagesFromEvents(
         };
         checkpoints.push(cp);
         messages = attachCheckpointToMessages(messages, cp);
+        break;
+      }
+      case "usage.recorded": {
+        sessionUsage = mergeUsageIntoSessionSummary(sessionUsage, ev.usage, 1);
+        if (ev.messageId) {
+          const msg = messages.find((m) => m.id === ev.messageId);
+          if (msg) {
+            msg.usage = mergeMessageUsage(msg.usage, ev.usage);
+          }
+        }
         break;
       }
       case "tool.started": {
@@ -1126,7 +1173,7 @@ function buildMessagesFromEvents(
     messages = settleMessagesOnTerminate(messages, false);
   }
 
-  return { messages, checkpoints, compactions, pendingInterrupt, sessionError, lastSeq };
+  return { messages, checkpoints, compactions, pendingInterrupt, sessionError, sessionUsage, lastSeq };
 }
 
 function pickNextActiveModelId(
@@ -1328,11 +1375,20 @@ const UNAUTHENTICATED_AUTH_RESET = {
   currentUser: null,
   activeOrg: null,
   orgRole: null,
+  organizations: [] as OrgMembershipItem[],
+  currentSessionId: null as string | null,
   workspaces: [] as WorkspaceSummary[],
   activeWorkspaceId: null as string | null,
   managedTokenExpiresAt: null as string | null,
   effectiveCatalog: null as EffectiveCatalogResponse | null,
-  myUsageDashboard: null as UsageDashboardStats | null
+  myUsageRange: "30d" as const,
+  myUsageDashboard: null as UsageDashboardStats | null,
+  myUsageLogs: [] as UsageLogRecord[],
+  myQuotas: [] as MyQuotaStatusItem[],
+  myAuthSessions: [] as AuthSessionSummary[],
+  localUsageSummary: null as LocalUsageSummary | null,
+  accountUsageLoading: false,
+  accountUsageError: null as string | null
 };
 
 /**
@@ -1363,7 +1419,8 @@ async function hydrateControlCenterSession(
     executionMode,
     currentUser: tokens.user,
     activeOrg: tokens.activeOrg,
-    orgRole: tokens.orgRole
+    orgRole: tokens.orgRole,
+    organizations: tokens.organizations ?? []
   });
 
   await get().refreshControlCenterData();
@@ -1484,12 +1541,21 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   currentUser: null,
   activeOrg: null,
   orgRole: null,
+  organizations: [],
+  currentSessionId: null,
   workspaces: [],
   activeWorkspaceId: null,
   executionMode: "cloud",
   managedTokenExpiresAt: null,
   effectiveCatalog: null,
+  myUsageRange: "30d",
   myUsageDashboard: null,
+  myUsageLogs: [],
+  myQuotas: [],
+  myAuthSessions: [],
+  localUsageSummary: null,
+  accountUsageLoading: false,
+  accountUsageError: null,
 
   themePreference: initialUiPrefs.themePreference,
   theme: initialUiPrefs.theme,
@@ -1563,6 +1629,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   sessionDrafts: {},
   terminalTabsBySession: {},
   activeTerminalIdBySession: {},
+  sessionUsage: null,
   lastSeenSeq: 0,
   pendingSearchTarget: null,
   highlightedMessageId: null,
@@ -1607,7 +1674,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         set({
           currentUser: tokens.user,
           activeOrg: tokens.activeOrg,
-          orgRole: tokens.orgRole
+          orgRole: tokens.orgRole,
+          ...(tokens.organizations ? { organizations: tokens.organizations } : {})
         });
         if (get().executionMode === "local-daemon") {
           await get().syncLocalDaemonRuntimeContext();
@@ -1629,22 +1697,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         clearActiveSubscription();
         await (get().platformBridge ?? bridge).saveAuthSession?.(null);
         set({
-          authStatus: "unauthenticated",
+          ...UNAUTHENTICATED_AUTH_RESET,
           authError: "Your session has expired or been revoked. Please sign in again.",
-          ssoFlowState: "idle",
-          ssoAuthorizeUrl: null,
           connected: false,
-          currentUser: null,
-          activeOrg: null,
-          orgRole: null,
-          workspaces: [],
-          activeWorkspaceId: null,
-          managedTokenExpiresAt: null,
-          effectiveCatalog: null,
           terminalTabsBySession: {},
           activeTerminalIdBySession: {},
           ...EMPTY_ACTIVE_SESSION_STATE,
-          sessions: []
+          sessions: [],
+          sessionGroups: []
         });
       }
     });
@@ -2099,19 +2159,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     await controlCenterClient.logout();
     await platformBridge?.saveAuthSession?.(null);
     set({
-      authStatus: "unauthenticated",
-      authError: null,
-      ssoFlowState: "idle",
-      ssoAuthorizeUrl: null,
+      ...UNAUTHENTICATED_AUTH_RESET,
       connected: false,
-      currentUser: null,
-      activeOrg: null,
-      orgRole: null,
-      workspaces: [],
-      activeWorkspaceId: null,
-      managedTokenExpiresAt: null,
-      effectiveCatalog: null,
-      myUsageDashboard: null,
       sessions: [],
       sessionGroups: [],
       terminalTabsBySession: {},
@@ -2121,27 +2170,56 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   refreshControlCenterData: async () => {
-    const { controlCenterClient, activeWorkspaceId, executionMode } = get();
+    const { controlCenterClient, activeWorkspaceId, executionMode, myUsageRange } = get();
     if (!controlCenterClient.getAccessToken()) return;
+    const range = myUsageRange ?? "30d";
+    const usagePromise =
+      typeof controlCenterClient.getMyUsage === "function"
+        ? controlCenterClient.getMyUsage(range).catch(() => null)
+        : Promise.resolve(null);
+    const quotasPromise =
+      typeof controlCenterClient.getMyQuotas === "function"
+        ? controlCenterClient.getMyQuotas().catch(() => null)
+        : Promise.resolve(null);
+    const mePromise =
+      typeof controlCenterClient.getMe === "function"
+        ? controlCenterClient.getMe().catch(() => null)
+        : Promise.resolve(null);
 
     if (executionMode === "local-daemon") {
-      const [catalog, usageRes] = await Promise.all([
+      const [catalog, usageRes, quotasRes, meRes] = await Promise.all([
         controlCenterClient.getEffectiveCatalog(),
-        controlCenterClient.getMyUsage("30d").catch(() => null)
+        usagePromise,
+        quotasPromise,
+        mePromise
       ]);
       set({
         workspaces: [],
         activeWorkspaceId: null,
         effectiveCatalog: catalog,
-        ...(usageRes ? { myUsageDashboard: usageRes.dashboard } : {})
+        ...(usageRes
+          ? { myUsageDashboard: usageRes.dashboard, myUsageLogs: usageRes.logs }
+          : {}),
+        ...(Array.isArray(quotasRes) ? { myQuotas: quotasRes } : {}),
+        ...(meRes
+          ? {
+              currentUser: meRes.user,
+              activeOrg: meRes.activeOrg,
+              orgRole: meRes.orgRole,
+              organizations: meRes.organizations,
+              currentSessionId: meRes.currentSessionId ?? null
+            }
+          : {})
       });
       return;
     }
 
-    const [workspacesRaw, catalog, usageRes] = await Promise.all([
+    const [workspacesRaw, catalog, usageRes, quotasRes, meRes] = await Promise.all([
       controlCenterClient.listWorkspaces(),
       controlCenterClient.getEffectiveCatalog(),
-      controlCenterClient.getMyUsage("30d").catch(() => null)
+      usagePromise,
+      quotasPromise,
+      mePromise
     ]);
     let workspaces = workspacesRaw;
     if (workspaces.length === 0) {
@@ -2157,8 +2235,195 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       workspaces,
       activeWorkspaceId: nextWsId,
       effectiveCatalog: catalog,
-      ...(usageRes ? { myUsageDashboard: usageRes.dashboard } : {})
+      ...(usageRes
+        ? { myUsageDashboard: usageRes.dashboard, myUsageLogs: usageRes.logs }
+        : {}),
+      ...(Array.isArray(quotasRes) ? { myQuotas: quotasRes } : {}),
+      ...(meRes
+        ? {
+            currentUser: meRes.user,
+            activeOrg: meRes.activeOrg,
+            orgRole: meRes.orgRole,
+            organizations: meRes.organizations,
+            currentSessionId: meRes.currentSessionId ?? null
+          }
+        : {})
     });
+  },
+
+  loadAccountUsageData: async (range) => {
+    const { controlCenterClient, client, executionMode, connected } = get();
+    if (!controlCenterClient.getAccessToken()) return;
+    const targetRange = range ?? get().myUsageRange ?? "30d";
+    const reqSeq = ++accountUsageReqSeq;
+    set({
+      myUsageRange: targetRange,
+      accountUsageLoading: true,
+      accountUsageError: null
+    });
+    try {
+      const [meRes, usageRes, quotasRes, sessionsRes, localUsageRes] = await Promise.all([
+        typeof controlCenterClient.getMe === "function"
+          ? controlCenterClient.getMe().catch(() => null)
+          : Promise.resolve(null),
+        typeof controlCenterClient.getMyUsage === "function"
+          ? controlCenterClient.getMyUsage(targetRange)
+          : Promise.resolve({
+              dashboard: {
+                range: targetRange,
+                from: new Date().toISOString(),
+                to: new Date().toISOString(),
+                totals: {
+                  requests: 0,
+                  inputTokens: 0,
+                  outputTokens: 0,
+                  totalTokens: 0,
+                  costUsd: 0,
+                  orgCostUsd: 0,
+                  personalByokCostUsd: 0,
+                  orgTokens: 0,
+                  personalByokTokens: 0
+                },
+                byDay: [],
+                byModel: [],
+                byUser: [],
+                byWorkspace: []
+              },
+              logs: []
+            }),
+        typeof controlCenterClient.getMyQuotas === "function"
+          ? controlCenterClient.getMyQuotas()
+          : Promise.resolve([]),
+        typeof controlCenterClient.listMySessions === "function"
+          ? controlCenterClient.listMySessions()
+          : Promise.resolve([]),
+        executionMode === "local-daemon" && connected
+          ? client.call("usage.localSummary", { range: targetRange }).catch(() => null)
+          : Promise.resolve(null)
+      ]);
+      if (reqSeq !== accountUsageReqSeq) return;
+      set((s) => ({
+        ...(meRes
+          ? {
+              currentUser: meRes.user,
+              activeOrg: meRes.activeOrg,
+              orgRole: meRes.orgRole,
+              organizations: meRes.organizations,
+              currentSessionId: meRes.currentSessionId ?? null
+            }
+          : {}),
+        myUsageDashboard: usageRes.dashboard,
+        myUsageLogs: usageRes.logs,
+        myQuotas: quotasRes,
+        myAuthSessions: sessionsRes,
+        localUsageSummary:
+          executionMode === "local-daemon" ? (localUsageRes ?? s.localUsageSummary) : null,
+        accountUsageLoading: false,
+        accountUsageError: null
+      }));
+    } catch (err) {
+      if (reqSeq !== accountUsageReqSeq) return;
+      set({
+        accountUsageLoading: false,
+        accountUsageError: err instanceof Error ? err.message : String(err)
+      });
+    }
+  },
+
+  switchOrganization: async (orgId: string) => {
+    const {
+      activeOrg,
+      controlCenterClient,
+      controlCenterUrl,
+      platformBridge,
+      executionMode,
+      client,
+      showToast
+    } = get();
+    if (!orgId || orgId === activeOrg?.id) return;
+
+    const saved = await platformBridge?.loadAuthSession?.().catch(() => null);
+    const refreshToken = controlCenterClient.getRefreshToken() || saved?.refreshToken || "";
+    if (!refreshToken) {
+      throw new Error("Refresh session unavailable; please sign in again to switch organization.");
+    }
+
+    const tokens = await controlCenterClient.refreshWithToken(refreshToken, orgId);
+    await platformBridge?.saveAuthSession?.({
+      controlCenterUrl,
+      refreshToken: tokens.refreshToken
+    });
+
+    if (executionMode === "cloud") {
+      selectSessionSeq += 1;
+      sessionActionSeq += 1;
+      serverEpoch += 1;
+      activeInitTracking = null;
+      sideChatReqSeq += 1;
+      clearActiveSubscription();
+    }
+
+    set({
+      currentUser: tokens.user,
+      activeOrg: tokens.activeOrg,
+      orgRole: tokens.orgRole,
+      organizations: tokens.organizations ?? get().organizations,
+      myUsageDashboard: null,
+      myUsageLogs: [],
+      myQuotas: [],
+      ...(executionMode === "cloud"
+        ? {
+            workspaces: [],
+            activeWorkspaceId: null,
+            sessions: [],
+            sessionGroups: [],
+            sessionDrafts: {},
+            ...EMPTY_ACTIVE_SESSION_STATE
+          }
+        : {})
+    });
+
+    await get().refreshControlCenterData();
+    if (executionMode === "local-daemon") {
+      await get().syncLocalDaemonRuntimeContext();
+      if (get().connected) {
+        const refreshedSettings = await client.call("settings.get", {}).catch(() => null);
+        if (refreshedSettings) {
+          set({ settings: refreshedSettings });
+        }
+      }
+    } else {
+      inFlightInit = null;
+      await get().init(controlCenterUrl);
+    }
+    await get().loadAccountUsageData(get().myUsageRange);
+    showToast(`Switched organization to ${tokens.activeOrg.name}`);
+  },
+
+  revokeAuthSession: async (sessionId: string) => {
+    const { controlCenterClient, currentSessionId, showToast } = get();
+    if (!controlCenterClient.getAccessToken()) return;
+    await controlCenterClient.revokeMySession(sessionId);
+    if (currentSessionId && sessionId === currentSessionId) {
+      await get().logoutFromControlCenter();
+      return;
+    }
+    set((s) => ({
+      myAuthSessions: s.myAuthSessions.filter((item) => item.id !== sessionId)
+    }));
+    showToast("Signed out remote session");
+  },
+
+  updateMyDisplayName: async (displayName: string) => {
+    const trimmed = displayName.trim();
+    if (!trimmed) {
+      throw new Error("Display name cannot be empty.");
+    }
+    const { controlCenterClient, showToast } = get();
+    const updatedUser = await controlCenterClient.updateMyProfile({ displayName: trimmed });
+    set({ currentUser: updatedUser });
+    showToast("Display name updated");
+    return updatedUser;
   },
 
   selectWorkspace: async (workspaceId: string) => {
@@ -2929,6 +3194,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         artifacts: detail.artifacts,
         contextSnapshot: detail.context ?? null,
         compactions: built.compactions,
+        sessionUsage: detail.usage ?? built.sessionUsage,
         environment: detail.environment ?? s.environment,
         pendingInterrupt: built.pendingInterrupt,
         interruptSubmitting: false,
@@ -4762,6 +5028,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       let nextInterruptSubmitting = s.interruptSubmitting;
       let nextInterruptError = s.interruptError;
       let nextSessionError = s.sessionError;
+      let nextSessionUsage = s.sessionUsage;
 
       const ensureAst = (msgId: string): number => {
         const idx = nextMsgs.findIndex((m) => m.id === msgId);
@@ -4841,12 +5108,41 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         }
         case "message.completed": {
           const i = ensureAst(ev.messageId);
+          const mergedUsage = ev.usage
+            ? mergeMessageUsage(nextMsgs[i]!.usage, ev.usage)
+            : nextMsgs[i]!.usage;
           nextMsgs[i] = {
             ...nextMsgs[i]!,
             text: ev.content,
             reasoning: ev.reasoning ?? nextMsgs[i]!.reasoning,
+            ...(mergedUsage ? { usage: mergedUsage } : {}),
             isStreaming: false
           };
+          if (ev.usage) {
+            nextSessionUsage = mergeUsageIntoSessionSummary(nextSessionUsage, ev.usage, 1);
+          }
+          break;
+        }
+        case "usage.recorded": {
+          const targetId = ev.messageId ?? `ast_${env.runId}`;
+          const targetIdx = nextMsgs.findIndex((m) => m.id === targetId);
+          if (targetIdx >= 0) {
+            nextMsgs[targetIdx] = {
+              ...nextMsgs[targetIdx]!,
+              usage: mergeMessageUsage(nextMsgs[targetIdx]!.usage, ev.usage)
+            };
+          } else {
+            for (let i = nextMsgs.length - 1; i >= 0; i--) {
+              if (nextMsgs[i]!.role === "assistant") {
+                nextMsgs[i] = {
+                  ...nextMsgs[i]!,
+                  usage: mergeMessageUsage(nextMsgs[i]!.usage, ev.usage)
+                };
+                break;
+              }
+            }
+          }
+          nextSessionUsage = mergeUsageIntoSessionSummary(nextSessionUsage, ev.usage, 1);
           break;
         }
         case "checkpoint.recorded": {
@@ -4971,7 +5267,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         pendingInterrupt: nextInterrupt,
         interruptSubmitting: nextInterruptSubmitting,
         interruptError: nextInterruptError,
-        sessionError: nextSessionError
+        sessionError: nextSessionError,
+        sessionUsage: nextSessionUsage
       };
     });
 

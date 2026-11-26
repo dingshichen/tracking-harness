@@ -13,7 +13,7 @@ import type { CallbackManagerForLLMRun } from "@langchain/core/callbacks/manager
 import { ChatGenerationChunk, type ChatResult } from "@langchain/core/outputs";
 import type { Runnable } from "@langchain/core/runnables";
 import { createId } from "../utils/id.js";
-import { extractTextContent } from "../utils/tokens.js";
+import { estimateMessagesTokens, estimateTextTokens, extractTextContent } from "../utils/tokens.js";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 
 export interface DeterministicMockChatModelOptions extends BaseChatModelParams {
@@ -86,10 +86,25 @@ export class DeterministicMockChatModel extends BaseChatModel {
       type: "tool_call" as const
     }));
 
+    const inputTokens = Math.max(24, estimateMessagesTokens(messages));
+    const toolArgsText = toolCalls.map((tc) => JSON.stringify(tc.args)).join("");
+    const reasoningTokens = next.reasoning ? estimateTextTokens(next.reasoning) : 0;
+    const outputTokens = Math.max(
+      8,
+      estimateTextTokens(next.content) + reasoningTokens + estimateTextTokens(toolArgsText)
+    );
+    const totalTokens = inputTokens + outputTokens;
+
     const aiMessage = new AIMessage({
       content: next.content,
       additional_kwargs: next.reasoning ? { reasoning_content: next.reasoning } : {},
-      tool_calls: toolCalls
+      tool_calls: toolCalls,
+      usage_metadata: {
+        input_tokens: inputTokens,
+        output_tokens: outputTokens,
+        total_tokens: totalTokens,
+        ...(reasoningTokens > 0 ? { output_token_details: { reasoning: reasoningTokens } } : {})
+      }
     });
 
     if (runManager && next.content) {
@@ -105,9 +120,9 @@ export class DeterministicMockChatModel extends BaseChatModel {
       ],
       llmOutput: {
         tokenUsage: {
-          promptTokens: 120,
-          completionTokens: Math.max(8, Math.ceil(next.content.length / 4)),
-          totalTokens: 128 + Math.ceil(next.content.length / 4)
+          promptTokens: inputTokens,
+          completionTokens: outputTokens,
+          totalTokens
         }
       }
     };
@@ -125,6 +140,14 @@ export class DeterministicMockChatModel extends BaseChatModel {
       args: tc.args,
       type: "tool_call" as const
     }));
+    const inputTokens = Math.max(24, estimateMessagesTokens(messages));
+    const toolArgsText = toolCalls.map((tc) => JSON.stringify(tc.args)).join("");
+    const reasoningTokens = next.reasoning ? estimateTextTokens(next.reasoning) : 0;
+    const outputTokens = Math.max(
+      8,
+      estimateTextTokens(next.content) + reasoningTokens + estimateTextTokens(toolArgsText)
+    );
+    const totalTokens = inputTokens + outputTokens;
 
     if (next.reasoning) {
       const reasoningChunk = new ChatGenerationChunk({
@@ -148,7 +171,19 @@ export class DeterministicMockChatModel extends BaseChatModel {
       const isLast = i === words.length - 1;
       const chunk = new AIMessageChunk({
         content: piece,
-        tool_calls: isLast ? toolCalls : []
+        tool_calls: isLast ? toolCalls : [],
+        ...(isLast
+          ? {
+              usage_metadata: {
+                input_tokens: inputTokens,
+                output_tokens: outputTokens,
+                total_tokens: totalTokens,
+                ...(reasoningTokens > 0
+                  ? { output_token_details: { reasoning: reasoningTokens } }
+                  : {})
+              }
+            }
+          : {})
       });
       const genChunk = new ChatGenerationChunk({
         text: piece,
