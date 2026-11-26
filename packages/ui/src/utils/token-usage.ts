@@ -1,6 +1,7 @@
 import type {
   HarnessEventEnvelope,
   LlmProviderId,
+  LocalUsageSummary,
   SessionUsageModelItem,
   SessionUsageSourceTotals,
   SessionUsageSummary,
@@ -173,4 +174,105 @@ export function formatUsageSourceLabel(source: TokenUsageSource | undefined): st
     default:
       return "Unknown";
   }
+}
+
+export interface LocalUsageOverview {
+  localModels: SessionUsageModelItem[];
+  totalTokens: number;
+  turns: number;
+  directTokens: number;
+  directTurns: number;
+  mockTokens: number;
+  mockTurns: number;
+  otherLocalTokens: number;
+  otherLocalTurns: number;
+}
+
+/**
+ * 汇总本机非网关模型用量（包含 local_direct / mock / unknown），
+ * 保障 Desktop 顶部汇总 KPI 与下方明细表口径严格一致。
+ * @author ding.shichen
+ */
+export function summarizeLocalUsage(
+  summary: LocalUsageSummary | null | undefined
+): LocalUsageOverview {
+  const localModels = (summary?.byModel ?? []).filter(
+    (item) => item.source !== "org_gateway"
+  );
+
+  let modelDirectTokens = 0;
+  let modelDirectTurns = 0;
+  let modelMockTokens = 0;
+  let modelMockTurns = 0;
+  let modelOtherTokens = 0;
+  let modelOtherTurns = 0;
+
+  for (const item of localModels) {
+    const tok = Math.max(0, item.totalTokens ?? 0);
+    const trn = Math.max(0, item.turns ?? 0);
+    if (item.source === "local_direct") {
+      modelDirectTokens += tok;
+      modelDirectTurns += trn;
+    } else if (item.source === "mock") {
+      modelMockTokens += tok;
+      modelMockTurns += trn;
+    } else {
+      modelOtherTokens += tok;
+      modelOtherTurns += trn;
+    }
+  }
+
+  const bySource = summary?.bySource;
+  const useModelBreakdown = localModels.length > 0;
+  const directTokens = useModelBreakdown
+    ? modelDirectTokens
+    : Math.max(0, bySource?.local_direct?.totalTokens ?? 0);
+  const directTurns = useModelBreakdown
+    ? modelDirectTurns
+    : Math.max(0, bySource?.local_direct?.turns ?? 0);
+  const mockTokens = useModelBreakdown
+    ? modelMockTokens
+    : Math.max(0, bySource?.mock?.totalTokens ?? 0);
+  const mockTurns = useModelBreakdown
+    ? modelMockTurns
+    : Math.max(0, bySource?.mock?.turns ?? 0);
+  const otherLocalTokens = useModelBreakdown
+    ? modelOtherTokens
+    : Math.max(0, bySource?.unknown?.totalTokens ?? 0);
+  const otherLocalTurns = useModelBreakdown
+    ? modelOtherTurns
+    : Math.max(0, bySource?.unknown?.turns ?? 0);
+
+  const sourceTotalTokens = directTokens + mockTokens + otherLocalTokens;
+  const sourceTotalTurns = directTurns + mockTurns + otherLocalTurns;
+
+  const fallbackTotalTokens = Math.max(
+    0,
+    (summary?.totals?.totalTokens ?? 0) - (bySource?.org_gateway?.totalTokens ?? 0)
+  );
+  const fallbackTurns = Math.max(
+    0,
+    (summary?.totals?.turns ?? 0) - (bySource?.org_gateway?.turns ?? 0)
+  );
+
+  const totalTokens =
+    useModelBreakdown || sourceTotalTokens > 0 || sourceTotalTurns > 0
+      ? sourceTotalTokens
+      : fallbackTotalTokens;
+  const turns =
+    useModelBreakdown || sourceTotalTokens > 0 || sourceTotalTurns > 0
+      ? sourceTotalTurns
+      : fallbackTurns;
+
+  return {
+    localModels,
+    totalTokens,
+    turns,
+    directTokens,
+    directTurns,
+    mockTokens,
+    mockTurns,
+    otherLocalTokens,
+    otherLocalTurns
+  };
 }

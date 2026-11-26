@@ -6723,8 +6723,56 @@ async function main() {
           throw new Error("apiKeyEnv 供应商配置中意外包含明文环境变量值");
         }
 
+        // 验证带 env:* 徽章时操作栏稳定保持右上角对齐，不整体挤落至第二行左侧
+        const localHeaderBox = await localProvCard.locator('[data-testid="provider-card-header"]').boundingBox();
+        const localActionsBox = await localProvCard.locator('[data-testid="provider-card-actions"]').boundingBox();
+        const envHeaderBox = await envProvCard.locator('[data-testid="provider-card-header"]').boundingBox();
+        const envActionsBox = await envProvCard.locator('[data-testid="provider-card-actions"]').boundingBox();
+        if (!localHeaderBox || !localActionsBox || !envHeaderBox || !envActionsBox) {
+          throw new Error("无法获取本地供应商卡片头部或操作栏边界框");
+        }
+        if (Math.abs(envActionsBox.y - envHeaderBox.y) > 10) {
+          throw new Error(`Local Env Stub 操作栏未锚定头部首行右上角: headerY=${envHeaderBox.y}, actionsY=${envActionsBox.y}`);
+        }
+        if (
+          Math.abs(
+            envActionsBox.x + envActionsBox.width - (localActionsBox.x + localActionsBox.width)
+          ) > 6
+        ) {
+          throw new Error(
+            `Local Env Stub 操作栏右边缘未与 Local Direct Stub 对齐: envRight=${envActionsBox.x + envActionsBox.width}, localRight=${localActionsBox.x + localActionsBox.width}`
+          );
+        }
+
         const screenshot = await snap(desktopPage, "15c-desktop-local-custom-provider.png");
+
+        // 1024px 紧凑视口下也应无水平溢出且操作栏仍保持右侧锚定
+        await desktopPage.setViewportSize({ width: 1024, height: 768 });
+        await desktopPage.waitForTimeout(120);
+        const compactTelemetry15c = await collectDomTelemetry(desktopPage);
+        if (compactTelemetry15c.horizontalOverflowPx > 0) {
+          throw new Error(`15c 1024px 紧凑视口下本地供应商弹窗存在水平溢出: ${JSON.stringify(compactTelemetry15c)}`);
+        }
+        const envCompactHeaderBox = await envProvCard.locator('[data-testid="provider-card-header"]').boundingBox();
+        const envCompactActionsBox = await envProvCard.locator('[data-testid="provider-card-actions"]').boundingBox();
+        if (
+          !envCompactHeaderBox ||
+          !envCompactActionsBox ||
+          Math.abs(envCompactActionsBox.y - envCompactHeaderBox.y) > 10
+        ) {
+          throw new Error("1024px 紧凑视口下 Local Env Stub 操作栏未保持右上角首行对齐");
+        }
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await desktopPage.waitForTimeout(120);
+
         await closeAnyModal(desktopPage);
+        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          const expandBtn = desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true });
+          if (await expandBtn.isVisible().catch(() => false)) {
+            await expandBtn.click();
+            await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+          }
+        }
 
         // 新建会话并发送消息，验证请求经 apiKeyEnv 直接命中本地直连上游而非中控网关
         const beforeCount15c = await desktopPage
@@ -6761,6 +6809,10 @@ async function main() {
         const telemetry = await collectDomTelemetry(desktopPage);
         return { screenshot, telemetry, directHitsCount: directHits.length };
       } finally {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click().catch(() => {});
+        }
         await fetch(`${serverUrl}/rpc`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -8056,17 +8108,42 @@ async function main() {
         if (!localCardText.includes("No USD billing") || localRowCount < 1) {
           throw new Error(`Desktop 本地供应商用量分区内容异常 (rows=${localRowCount}): ${localCardText}`);
         }
+        // 校验顶部第 4 张本地 KPI 卡片与下方明细表口径严格一致（绝不显示 0 / 0 turns）
+        const kpiLocalValue = (await dialog.locator('[data-testid="kpi-local-or-session"]').innerText()).trim();
+        const kpiLocalMeta = (await dialog.locator('[data-testid="kpi-local-or-session-meta"]').innerText()).trim();
+        const kpiSplitText = (await dialog.locator('[data-testid="kpi-local-source-split"]').innerText()).trim();
+        const tableTurnCells = await dialog.locator('[data-testid="local-direct-usage-card"] tbody tr td:nth-child(3)').allInnerTexts();
+        const expectedTurns = tableTurnCells.reduce((acc, txt) => acc + (Number(txt.replace(/,/g, "").trim()) || 0), 0);
+        if (kpiLocalValue === "0" || expectedTurns <= 0) {
+          throw new Error(`15l 本地汇总 KPI 与明细表矛盾: kpi=${kpiLocalValue}, expectedTurns=${expectedTurns}`);
+        }
+        if (!kpiLocalMeta.includes(`${expectedTurns.toLocaleString()} turns`)) {
+          throw new Error(`15l 本地汇总 KPI turns 与明细表不一致: meta="${kpiLocalMeta}", expectedTurns=${expectedTurns}`);
+        }
+        if (!kpiSplitText.includes("Direct") || !kpiSplitText.includes("Mock")) {
+          throw new Error(`15l 本地汇总 KPI 缺少 Direct/Mock 拆分副文案: split="${kpiSplitText}"`);
+        }
         const dialogTelemetry = await collectDomTelemetry(desktopPage);
         if (dialogTelemetry.horizontalOverflowPx > 0 || dialogTelemetry.unlabeledVisibleButtonsCount > 0) {
           throw new Error(`15l 桌面账户与用量看板遥测异常: ${JSON.stringify(dialogTelemetry)}`);
         }
         const screenshot = await snap(desktopPage, "15l-desktop-account-local-usage.png");
 
+        // 1024px 紧凑视口无水平溢出检查
+        await desktopPage.setViewportSize({ width: 1024, height: 768 });
+        await desktopPage.waitForTimeout(120);
+        const compactTelemetry15l = await collectDomTelemetry(desktopPage);
+        if (compactTelemetry15l.horizontalOverflowPx > 0) {
+          throw new Error(`15l 1024px 紧凑视口下账户用量看板存在水平溢出: ${JSON.stringify(compactTelemetry15l)}`);
+        }
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+
         await closeAnyModal(desktopPage);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
         const telemetry = await collectDomTelemetry(desktopPage);
-        return { screenshot, telemetry, dialogTelemetry, localCardText };
+        return { screenshot, telemetry, dialogTelemetry, localCardText, kpiLocalValue, kpiLocalMeta, kpiSplitText };
       } finally {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
         await closeAnyModal(desktopPage).catch(() => {});
       }
     });

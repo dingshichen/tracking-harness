@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
   Check,
-  ChevronDown,
   ChevronRight,
   Laptop,
   Loader2,
@@ -27,6 +26,7 @@ import {
   resolveProviderCredentialsPayload,
   type ProviderKeySource
 } from "./ProviderKeySourceField.js";
+import { ProviderCardHeader } from "./ProviderCardHeader.js";
 
 const PROVIDER_TYPE_META: Record<
   LlmProviderId,
@@ -536,83 +536,29 @@ export const ControlCenterProvidersSection: React.FC = () => {
                   className="rounded-xl p-3"
                   style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <button
-                        type="button"
-                        aria-label={`${isExpanded ? "Collapse" : "Expand"} custom provider ${prov.name}`}
-                        onClick={() => setExpandedProviders((p) => ({ ...p, [prov.id]: !isExpanded }))}
-                        className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
-                      >
-                        {isExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                      </button>
-                      <input
-                        type="checkbox"
-                        aria-label={`Enable custom provider ${prov.name}`}
-                        checked={prov.enabled !== false}
-                        onChange={(e) => void toggleProviderEnabled(prov.id, e.target.checked)}
-                      />
-                      <span className="truncate font-semibold">{prov.name}</span>
-                      <span
-                        className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                        style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
-                      >
-                        {PROVIDER_TYPE_META[prov.type].label} · Direct
-                      </span>
-                      {prov.apiKeyEnv && (
-                        <span
-                          className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
-                          title={`API key resolved from process.env.${prov.apiKeyEnv}`}
-                        >
-                          env:{prov.apiKeyEnv}
-                        </span>
-                      )}
-                      <span
-                        className="font-code text-[11px]"
-                        style={{ color: enabledCount > 0 ? "var(--accent)" : "var(--text-muted)" }}
-                      >
-                        {enabledCount}/{provModels.length} enabled
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        aria-label={`Fetch models for ${prov.name}`}
-                        disabled={isFetching}
-                        onClick={() => void handleFetchModels(prov.id)}
-                        className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50"
-                        style={{ backgroundColor: "var(--accent)" }}
-                      >
-                        {isFetching ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-                        <span>Fetch Models</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Edit custom provider ${prov.name}`}
-                        onClick={() => openEditForm(prov)}
-                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Delete custom provider ${prov.name}`}
-                        onClick={() => {
-                          if (editingProviderId === prov.id) resetForm();
-                          void deleteProvider(prov.id);
-                        }}
-                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
+                  <ProviderCardHeader
+                    provider={prov}
+                    protocolLabel={`${PROVIDER_TYPE_META[prov.type].label} · Direct`}
+                    enabledCount={enabledCount}
+                    totalCount={provModels.length}
+                    isExpanded={isExpanded}
+                    isFetching={isFetching}
+                    ariaSubject="custom provider"
+                    onToggleExpand={() =>
+                      setExpandedProviders((p) => ({ ...p, [prov.id]: !isExpanded }))
+                    }
+                    onToggleEnabled={(enabled) => void toggleProviderEnabled(prov.id, enabled)}
+                    onFetchModels={() => void handleFetchModels(prov.id)}
+                    onEdit={() => openEditForm(prov)}
+                    onDelete={() => {
+                      if (editingProviderId === prov.id) resetForm();
+                      void deleteProvider(prov.id);
+                    }}
+                  />
 
                   {prov.baseUrl && (
                     <div
-                      className="font-code mt-1 truncate pl-6 text-[11px]"
+                      className="font-code mt-1.5 truncate pl-6 text-[11px]"
                       style={{ color: "var(--text-muted)" }}
                     >
                       {prov.baseUrl}
