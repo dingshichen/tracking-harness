@@ -1514,6 +1514,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </button>
           <input
             type="text"
+            aria-label="Steer the running agent"
             value={steerInput}
             onChange={(e) => setSteerInput(e.target.value)}
             onCompositionStart={() => {
@@ -1535,7 +1536,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 return;
               }
               const shouldSteer =
-                sendShortcut === "ctrl_enter" ? e.ctrlKey || e.metaKey : !e.shiftKey;
+                sendShortcut === "ctrl_enter"
+                  ? (e.ctrlKey || e.metaKey) && !e.shiftKey
+                  : !e.shiftKey;
               if (shouldSteer && steerInput.trim()) {
                 e.preventDefault();
                 void steerRun(steerInput);
@@ -1547,10 +1550,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           />
           <button
             type="button"
-            aria-label="Send steering update"
-            title="Send steering update"
+            aria-label="Send steer message"
+            title="Send steer message"
             disabled={!steerInput.trim()}
             onClick={() => {
+              if (!steerInput.trim()) return;
               void steerRun(steerInput);
               setSteerInput("");
             }}
