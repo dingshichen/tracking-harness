@@ -142,6 +142,25 @@ afterAll(() => {
   globalThis.fetch = REAL_FETCH;
 });
 
+// 隔离本机可能正在运行的 14310 开发守护进程，避免单测误连真实本地服务并污染状态（免疫 vi.restoreAllMocks）
+// @author ding.shichen
+const ORIGINAL_FETCH = globalThis.fetch;
+globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+  const url =
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input.url;
+  if (/^https?:\/\/(?:127\.0\.0\.1|localhost):14310(?:\/|$)/.test(url)) {
+    return Promise.reject(new Error("connect ECONNREFUSED 127.0.0.1:14310"));
+  }
+  return ORIGINAL_FETCH.call(globalThis, input, init);
+}) as typeof fetch;
+if (typeof window !== "undefined" && window.fetch !== globalThis.fetch) {
+  window.fetch = globalThis.fetch;
+}
+
 afterEach(() => {
   cleanup();
   useHarnessStore.setState({
@@ -5254,10 +5273,12 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     };
   }
 
-  afterEach(() => {
+  afterEach(async () => {
+    await new Promise((r) => setTimeout(r, 0));
     useHarnessStore.setState({
       client: realClient,
       init: REAL_INIT,
+      activeSessionId: null,
       settings: null,
       settingsModalOpen: false,
       settingsFocusSection: null,
@@ -6271,6 +6292,72 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
       expect(screen.queryByTestId("folder-mount-bar")).toBeNull();
     });
     expect(useHarnessStore.getState().toastMessage?.text).toContain("/valid/project");
+  });
+
+  it("Composer 附件移除按钮与挂载目录取消按钮具备可区分的 aria-label 与 title (#43)", () => {
+    const mountFolder = vi.fn(async () => {});
+    const att1 = {
+      id: "att-chip-1",
+      name: "spec.md",
+      path: "/tmp/spec.md",
+      kind: "file" as const,
+      mimeType: "text/markdown",
+      sizeBytes: 128
+    };
+    const att2 = {
+      id: "att-chip-2",
+      name: "diagram.png",
+      path: "/tmp/diagram.png",
+      kind: "image" as const,
+      mimeType: "image/png",
+      sizeBytes: 256
+    };
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      activeSessionId: "sess-a11y-43",
+      activeSessionStatus: "idle",
+      sessions: [
+        {
+          id: "sess-a11y-43",
+          title: "Chip A11y Session",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/tmp/ws",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      pendingAttachments: [att1, att2],
+      mountFolder
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 两个附件移除按钮各自具备包含文件名的可访问名称与 title，且点击只移除目标附件
+    const removeSpecBtn = screen.getByRole("button", { name: "移除附件 spec.md" });
+    const removeDiagramBtn = screen.getByRole("button", { name: "移除附件 diagram.png" });
+    expect(removeSpecBtn.getAttribute("title")).toBe("移除附件 spec.md");
+    expect(removeDiagramBtn.getAttribute("title")).toBe("移除附件 diagram.png");
+
+    fireEvent.click(removeSpecBtn);
+    expect(useHarnessStore.getState().pendingAttachments.map((a) => a.id)).toEqual(["att-chip-2"]);
+    expect(screen.queryByRole("button", { name: "移除附件 spec.md" })).toBeNull();
+    expect(screen.getByRole("button", { name: "移除附件 diagram.png" })).toBeTruthy();
+
+    // 2. 打开目录挂载行后，取消按钮具备 aria-label="取消挂载文件夹" 与 title，点击后关闭输入行且不触发挂载
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "添加文件夹" }));
+    const cancelMountBtn = screen.getByRole("button", { name: "取消挂载文件夹" });
+    expect(cancelMountBtn.getAttribute("title")).toBe("取消挂载文件夹 (Esc)");
+
+    fireEvent.click(cancelMountBtn);
+    expect(screen.queryByTestId("folder-mount-bar")).toBeNull();
+    expect(mountFolder).not.toHaveBeenCalled();
   });
 
   it("HarnessRpcClient.uploadFile 在服务端返回错误响应时保留状态码与错误详情", async () => {
@@ -14752,6 +14839,205 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
     const wsLabel = within(rightInspector).getByTestId("environment-workspace-label");
     expect(wsLabel.textContent).toBe("repo · tracking_harness");
     expect(wsLabel.getAttribute("title")).toBe("/repo/tracking_harness");
+  });
+
+  it("打开模态框时清理残留 Toast 且弹窗态 Toast 定位在 top-2.5 不压盖弹窗，紧凑抽屉遮罩暗化且 Side Chat 标题精简不截断 (#137)", async () => {
+    let resizeLayout: (() => void) | undefined;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const originalWidth = window.innerWidth;
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) {
+        resizeLayout = callback;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        searchModalOpen: false,
+        customizeModalOpen: false,
+        routinesModalOpen: false,
+        settingsModalOpen: false,
+        toastMessage: null,
+        sessions: [],
+        settings: null
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      // 1. 无弹窗时显示后台 Toast 位于 top-14 安全区；打开 Settings 弹窗自动清理残留 Toast
+      act(() => {
+        useHarnessStore.getState().showToast("Mounted folder: /tmp/ws");
+      });
+      const workbenchToast = await screen.findByTestId("workbench-toast");
+      expect(workbenchToast.className).toContain("top-14");
+      expect(workbenchToast.getAttribute("data-toast-placement")).toBe("workbench");
+
+      act(() => {
+        useHarnessStore.getState().setModalOpen("settings", true);
+      });
+      expect(screen.getByRole("dialog", { name: "设置 · 供应商与网关" })).toBeTruthy();
+      expect(screen.queryByTestId("workbench-toast")).toBeNull();
+
+      // 2. 弹窗打开期间新触发的 Toast 定位在 top-2.5（modal-top）高于弹窗顶边，关闭弹窗后恢复 top-14
+      act(() => {
+        useHarnessStore.getState().showToast("已复制到剪贴板");
+      });
+      const modalToast = await screen.findByTestId("workbench-toast");
+      expect(modalToast.getAttribute("data-toast-placement")).toBe("modal-top");
+      expect(modalToast.className).toContain("top-2.5");
+      expect(modalToast.className).not.toContain("top-14");
+
+      act(() => {
+        useHarnessStore.getState().setModalOpen("settings", false);
+      });
+      const restoredToast = await screen.findByTestId("workbench-toast");
+      expect(restoredToast.getAttribute("data-toast-placement")).toBe("workbench");
+      expect(restoredToast.className).toContain("top-14");
+
+      // 切到常规屏打开 Side Chat 校验完整标题与新关闭图标
+      act(() => {
+        useHarnessStore.getState().setModalOpen("sideChat", true);
+      });
+      const desktopSideTitle = screen.getByTestId("side-chat-title");
+      expect(desktopSideTitle.textContent).toBe("侧边对话（独立上下文 · Ctrl+;）");
+      const desktopSideClose = screen.getByRole("button", { name: "收起侧边对话" });
+      expect(desktopSideClose.getAttribute("data-icon")).toBe("panel-right-close");
+
+      // 3. 切到 1024px 紧凑屏：检查 Side Chat 精简标题、完整 tooltip 及左右抽屉遮罩半透明暗化
+      act(() => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+        resizeLayout?.();
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("side-chat-title").textContent).toBe("侧边对话");
+      });
+      const compactSideTitle = screen.getByTestId("side-chat-title");
+      expect(compactSideTitle.parentElement?.getAttribute("title")).toBe("侧边对话（独立上下文 · Ctrl+;）");
+
+      // 关闭 Side Chat，分别打开紧凑左侧栏与右侧检查器验证遮罩暗化类
+      fireEvent.click(screen.getByRole("button", { name: "收起侧边对话" }));
+      fireEvent.click(screen.getByRole("button", { name: "展开左侧导航栏" }));
+      const navBackdrop = screen.getByRole("button", { name: "关闭紧凑导航栏" });
+      expect(navBackdrop.className).toContain("bg-black/25");
+      expect(navBackdrop.className).toContain("backdrop-blur-[1px]");
+      fireEvent.click(navBackdrop);
+
+      fireEvent.click(screen.getByRole("button", { name: "展开右侧检查器" }));
+      const inspectorBackdrop = screen.getByRole("button", { name: "关闭紧凑检查器" });
+      expect(inspectorBackdrop.className).toContain("bg-black/25");
+      expect(inspectorBackdrop.className).toContain("backdrop-blur-[1px]");
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+      act(() => {
+        useHarnessStore.setState({
+          searchModalOpen: false,
+          customizeModalOpen: false,
+          routinesModalOpen: false,
+          settingsModalOpen: false,
+          sideChatOpen: false,
+          toastMessage: null
+        });
+      });
+    }
+  });
+});
+
+describe("packages/ui 执行中纠偏输入条无障碍标签与 IME / Shift+Enter 防护 (#44)", () => {
+  const realSteerRun = useHarnessStore.getState().steerRun;
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      steerRun: realSteerRun,
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      sessions: [],
+      sendShortcut: "enter"
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("running 状态渲染带 aria-label 与 title 的纠偏输入框及发送按钮，拦截 IME 组字与 Shift+Enter 误发送 (#44)", async () => {
+    const steerRun = vi.fn(async () => {});
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      activeSessionId: "sess-steer-44",
+      activeSessionStatus: "running",
+      sendShortcut: "enter",
+      sessions: [
+        {
+          id: "sess-steer-44",
+          title: "Running Steer Session",
+          status: "running",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/tmp/ws",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      steerRun
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 输入框与发送按钮具备规范可访问名称与 title，空输入时禁用发送按钮
+    const steerInput = screen.getByRole("textbox", { name: "向运行中的助手发送补充指令" }) as HTMLInputElement;
+    const steerSendBtn = screen.getByRole("button", { name: "发送补充指令" }) as HTMLButtonElement;
+    expect(steerInput.getAttribute("aria-label")).toBe("向运行中的助手发送补充指令");
+    expect(steerSendBtn.getAttribute("title")).toBe("发送补充指令");
+    expect(steerSendBtn.disabled).toBe(true);
+
+    // 2. 输入文本后按钮启用，但 IME 组字态回车（isComposing / compositionStart / keyCode=229）与 Shift+Enter 均不触发发送
+    fireEvent.change(steerInput, { target: { value: "zhongwen" } });
+    expect(steerSendBtn.disabled).toBe(false);
+
+    fireEvent.keyDown(steerInput, { key: "Enter", isComposing: true });
+    expect(steerRun).not.toHaveBeenCalled();
+    expect(steerInput.value).toBe("zhongwen");
+
+    fireEvent.compositionStart(steerInput);
+    fireEvent.keyDown(steerInput, { key: "Enter" });
+    fireEvent.keyDown(steerInput, { key: "Enter", keyCode: 229 });
+    expect(steerRun).not.toHaveBeenCalled();
+    expect(steerInput.value).toBe("zhongwen");
+    fireEvent.compositionEnd(steerInput);
+
+    fireEvent.keyDown(steerInput, { key: "Enter", shiftKey: true });
+    expect(steerRun).not.toHaveBeenCalled();
+    expect(steerInput.value).toBe("zhongwen");
+
+    // 3. 普通 Enter 提交纠偏并清空输入
+    fireEvent.change(steerInput, { target: { value: "Focus on unit tests" } });
+    fireEvent.keyDown(steerInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(steerRun).toHaveBeenCalledTimes(1);
+    });
+    expect(steerRun).toHaveBeenLastCalledWith("Focus on unit tests");
+    expect(steerInput.value).toBe("");
+
+    // 4. 再次输入并点击 Send steer message 按钮也能提交纠偏并清空输入
+    fireEvent.change(steerInput, { target: { value: "Skip lint step" } });
+    fireEvent.click(steerSendBtn);
+    await waitFor(() => {
+      expect(steerRun).toHaveBeenCalledTimes(2);
+    });
+    expect(steerRun).toHaveBeenLastCalledWith("Skip lint step");
+    expect(steerInput.value).toBe("");
   });
 });
 

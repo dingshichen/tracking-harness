@@ -3141,6 +3141,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }),
 
   setModalOpen: (modal, open) => {
+    if (open && modal !== "sideChat") {
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+    }
     switch (modal) {
       case "sideChat":
         set({
@@ -3149,25 +3155,31 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         });
         break;
       case "search":
-        set({ searchModalOpen: open });
+        set({ searchModalOpen: open, ...(open ? { toastMessage: null } : {}) });
         break;
       case "customize":
-        set({ customizeModalOpen: open });
+        set({ customizeModalOpen: open, ...(open ? { toastMessage: null } : {}) });
         break;
       case "routines":
-        set({ routinesModalOpen: open });
+        set({ routinesModalOpen: open, ...(open ? { toastMessage: null } : {}) });
         break;
       case "settings":
-        set({ settingsModalOpen: open, settingsFocusSection: null });
+        set({ settingsModalOpen: open, settingsFocusSection: null, ...(open ? { toastMessage: null } : {}) });
         break;
     }
   },
 
-  openSettings: (section) =>
+  openSettings: (section) => {
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
     set({
       settingsModalOpen: true,
-      settingsFocusSection: section ?? null
-    }),
+      settingsFocusSection: section ?? null,
+      toastMessage: null
+    });
+  },
 
   clearSettingsFocusSection: () => set({ settingsFocusSection: null }),
 

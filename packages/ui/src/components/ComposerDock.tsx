@@ -1519,6 +1519,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </button>
           <input
             type="text"
+            aria-label="向运行中的助手发送补充指令"
             value={steerInput}
             onChange={(e) => setSteerInput(e.target.value)}
             onCompositionStart={() => {
@@ -1540,7 +1541,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 return;
               }
               const shouldSteer =
-                sendShortcut === "ctrl_enter" ? e.ctrlKey || e.metaKey : !e.shiftKey;
+                sendShortcut === "ctrl_enter"
+                  ? (e.ctrlKey || e.metaKey) && !e.shiftKey
+                  : !e.shiftKey;
               if (shouldSteer && steerInput.trim()) {
                 e.preventDefault();
                 void steerRun(steerInput);
@@ -1556,6 +1559,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             title="发送补充指令"
             disabled={!steerInput.trim()}
             onClick={() => {
+              if (!steerInput.trim()) return;
               void steerRun(steerInput);
               setSteerInput("");
             }}
@@ -1604,11 +1608,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <span className="min-w-0 truncate">{att.name}</span>
               <button
                 type="button"
-                aria-label={`移除 ${att.name}`}
-                title={`移除 ${att.name}`}
+                aria-label={`移除附件 ${att.name}`}
+                title={`移除附件 ${att.name}`}
                 onClick={() => removePendingAttachment(att.id)}
               >
-                <X className="h-3 w-3" />
+                <X className="h-3 w-3" aria-hidden="true" />
               </button>
             </span>
           ))}
@@ -1726,12 +1730,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               type="button"
               disabled={mountingFolder}
               aria-label="取消挂载文件夹"
-              title="取消 (Esc)"
+              title="取消挂载文件夹 (Esc)"
               onClick={closeFolderPrompt}
               className="shrink-0 rounded-md p-1 transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
               style={{ color: "var(--text-secondary)" }}
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, MessageSquareDashed, Trash2, X } from "lucide-react";
+import { ArrowUp, MessageSquareDashed, PanelRightClose, Trash2 } from "lucide-react";
 import { getEnabledModels } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
@@ -175,9 +175,18 @@ export const SideChatDrawer: React.FC<{
         className="flex h-11 shrink-0 items-center justify-between gap-2 px-3 select-none"
         style={{ borderBottom: "1px solid var(--border-subtle)" }}
       >
-        <div className="flex min-w-0 items-center gap-2 text-xs font-semibold">
-          <MessageSquareDashed className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-          <span className="truncate">侧边对话（独立上下文 · Ctrl+;）</span>
+        <div
+          className="flex min-w-0 items-center gap-2 text-xs font-semibold"
+          title="侧边对话（独立上下文 · Ctrl+;）"
+        >
+          <MessageSquareDashed
+            className="h-4 w-4 shrink-0"
+            style={{ color: "var(--accent)" }}
+            aria-hidden="true"
+          />
+          <span data-testid="side-chat-title" className="truncate">
+            {compact ? "侧边对话" : "侧边对话（独立上下文 · Ctrl+;）"}
+          </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {sideChatMessages.length > 0 && (
@@ -191,23 +200,24 @@ export const SideChatDrawer: React.FC<{
               }}
               className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           )}
           <button
             type="button"
-            title="收起侧边对话"
+            title="收起侧边对话 (Esc)"
             aria-label="收起侧边对话"
+            data-icon="panel-right-close"
             onClick={() => setModalOpen("sideChat", false)}
             className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
-            <X className="h-3.5 w-3.5" />
+            <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           {platformBridge?.isDesktop && (
             <>
               <span
                 aria-hidden="true"
-                className="mx-0.5 h-3.5 w-px"
+                className="mx-1 h-3.5 w-px"
                 style={{ backgroundColor: "var(--border-subtle)" }}
               />
               <DesktopWindowControls platformBridge={platformBridge} />
