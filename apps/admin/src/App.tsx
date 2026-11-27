@@ -472,17 +472,33 @@ export const App: React.FC<{
         style={{ backgroundColor: "var(--bg-sidebar)", borderRight: "1px solid var(--border-subtle)" }}
       >
         <div className="space-y-4 overflow-y-auto slim-scroll pr-0.5">
-          <div className="flex items-center gap-2.5 px-2 pt-1">
+          <div
+            data-testid="admin-sidebar-brand"
+            title="Tracking Harness 中控中心"
+            className="flex items-center gap-2.5 px-2 pt-1"
+          >
             <div
-              className="flex h-8 w-8 items-center justify-center rounded-xl"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
               style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
             >
               <Shield className="h-4 w-4" />
             </div>
-            <div className="min-w-0">
-              <div className="truncate text-xs font-semibold">Tracking Harness 中控中心</div>
-              <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
-                {activeOrg?.name ?? "未命名组织"}
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-semibold leading-tight">Tracking Harness</div>
+              <div className="mt-0.5 flex items-center gap-1 text-[11px] leading-tight">
+                <span className="shrink-0 font-medium" style={{ color: "var(--text-secondary)" }}>
+                  中控中心
+                </span>
+                <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
+                  ·
+                </span>
+                <span
+                  className="min-w-0 truncate"
+                  style={{ color: "var(--text-muted)" }}
+                  title={activeOrg?.name ?? "未命名组织"}
+                >
+                  {activeOrg?.name ?? "未命名组织"}
+                </span>
               </div>
             </div>
           </div>
