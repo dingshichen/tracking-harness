@@ -23,7 +23,6 @@ import {
   SkillSummarySchema,
   TerminalIdSchema,
   TerminalSessionSummarySchema,
-  WorkbenchModeSchema,
   WorkspaceStorageStatsSchema
 } from "./models.js";
 import {
@@ -161,7 +160,6 @@ export const RpcMethodSchemas = {
     params: z.object({
       title: z.string().optional(),
       workspaceRoot: z.string().optional(),
-      workbenchMode: WorkbenchModeSchema.optional(),
       permissionMode: PermissionModeSchema.optional(),
       modelId: z.string().optional(),
       reasoningEffort: ReasoningEffortSchema.optional(),
@@ -332,7 +330,6 @@ export const RpcMethodSchemas = {
   "session.updateMode": {
     params: z.object({
       sessionId: z.string(),
-      workbenchMode: WorkbenchModeSchema.optional(),
       permissionMode: PermissionModeSchema.optional(),
       modelId: z.string().optional(),
       reasoningEffort: ReasoningEffortSchema.nullable().optional()

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Code2, Loader2 } from "lucide-react";
+import { GitBranch, Loader2 } from "lucide-react";
 import {
   DEFAULT_WORKTREE_BRANCH_PREFIX,
   validateWorktreeBranchPrefix
@@ -7,18 +7,18 @@ import {
 import { useHarnessStore } from "../store/useHarnessStore.js";
 
 /**
- * Settings 弹窗内的「代码工作台偏好」分区：
- * 配置新建代码工作台会话时的独立 Git Worktree 默认分支前缀与默认启用开关。
+ * Settings 弹窗内的「Git Worktree 隔离偏好」分区：
+ * 配置在 Git 仓库下新建对话时的独立 Git Worktree 分支前缀与默认隔离开关。
  * @author ding.shichen
  */
-export const CodePreferencesSection: React.FC<{
+export const WorktreePreferencesSection: React.FC<{
   sectionRef?: React.RefObject<HTMLElement | null>;
   prefixInputRef?: React.RefObject<HTMLInputElement | null>;
 }> = ({ sectionRef, prefixInputRef }) => {
   const { settings, settingsModalOpen, updateSettings } = useHarnessStore();
   const savedPrefix =
-    settings?.codePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
-  const savedDefaultUse = Boolean(settings?.codePreferences?.defaultUseWorktree);
+    settings?.worktreePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
+  const savedDefaultUse = Boolean(settings?.worktreePreferences?.defaultUseWorktree);
 
   const [prefixDraft, setPrefixDraft] = useState(savedPrefix);
   const [defaultUseDraft, setDefaultUseDraft] = useState(savedDefaultUse);
@@ -49,14 +49,14 @@ export const CodePreferencesSection: React.FC<{
     try {
       setPrefixDraft(validation.normalized);
       await updateSettings({
-        codePreferences: {
+        worktreePreferences: {
           worktreeBranchPrefix: validation.normalized,
           defaultUseWorktree: defaultUseDraft
         }
       });
       setFeedback({
         ok: true,
-        text: `代码工作台偏好已保存：分支前缀 ${validation.normalized}，新建会话${defaultUseDraft ? "默认启用" : "按需手动启用"}独立 Git Worktree。`
+        text: `Git Worktree 隔离偏好已保存：分支前缀 ${validation.normalized}，新建会话${defaultUseDraft ? "默认启用" : "按需手动启用"}独立 Git Worktree。`
       });
     } catch (err) {
       setFeedback({
@@ -76,21 +76,24 @@ export const CodePreferencesSection: React.FC<{
       savedPrefix === DEFAULT_WORKTREE_BRANCH_PREFIX &&
       savedDefaultUse === false
     ) {
-      setFeedback({ ok: true, text: `当前已处于默认配置（前缀 ${DEFAULT_WORKTREE_BRANCH_PREFIX}，按需启用）。` });
+      setFeedback({
+        ok: true,
+        text: `当前已处于默认配置（前缀 ${DEFAULT_WORKTREE_BRANCH_PREFIX}，按需启用）。`
+      });
       return;
     }
     setBusy(true);
     setFeedback(null);
     try {
       await updateSettings({
-        codePreferences: {
+        worktreePreferences: {
           worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
           defaultUseWorktree: false
         }
       });
       setFeedback({
         ok: true,
-        text: `已恢复默认代码工作台偏好（分支前缀 ${DEFAULT_WORKTREE_BRANCH_PREFIX}）。`
+        text: `已恢复默认 Git Worktree 偏好（分支前缀 ${DEFAULT_WORKTREE_BRANCH_PREFIX}）。`
       });
     } catch (err) {
       setFeedback({
@@ -106,18 +109,18 @@ export const CodePreferencesSection: React.FC<{
     <section
       ref={sectionRef}
       tabIndex={-1}
-      data-testid="settings-code-preferences-section"
+      data-testid="settings-worktree-preferences-section"
       className="space-y-3 pt-4 outline-none"
       style={{ borderTop: "1px solid var(--border-subtle)" }}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Code2 className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-            <span>代码工作台偏好</span>
+            <GitBranch className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <span>Git Worktree 隔离偏好</span>
           </h3>
           <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-            配置代码工作台新建会话时的独立 Git Worktree 分支前缀与默认隔离策略。
+            配置在 Git 仓库下新建对话时的独立 Git Worktree 分支前缀与默认隔离策略。
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -132,11 +135,11 @@ export const CodePreferencesSection: React.FC<{
               color: "var(--text-secondary)"
             }}
           >
-            恢复代码默认
+            恢复默认策略
           </button>
           <button
             type="button"
-            data-testid="save-code-preferences-btn"
+            data-testid="save-worktree-preferences-btn"
             disabled={busy || !validation.valid || !hasChanges}
             onClick={() => void handleSave()}
             className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-45"
@@ -158,7 +161,7 @@ export const CodePreferencesSection: React.FC<{
         >
           <div className="flex items-center justify-between gap-2">
             <label
-              htmlFor="code-worktree-prefix-input"
+              htmlFor="worktree-prefix-input"
               className="text-xs font-medium"
               style={{ color: "var(--text-primary)" }}
             >
@@ -176,12 +179,12 @@ export const CodePreferencesSection: React.FC<{
           </div>
           <input
             ref={prefixInputRef}
-            id="code-worktree-prefix-input"
-            data-testid="code-worktree-prefix-input"
+            id="worktree-prefix-input"
+            data-testid="worktree-prefix-input"
             type="text"
             aria-label="Git Worktree 默认分支前缀"
             aria-invalid={!validation.valid}
-            aria-describedby={!validation.valid ? "code-worktree-prefix-error" : undefined}
+            aria-describedby={!validation.valid ? "worktree-prefix-error" : undefined}
             placeholder={DEFAULT_WORKTREE_BRANCH_PREFIX}
             value={prefixDraft}
             disabled={busy}
@@ -200,9 +203,9 @@ export const CodePreferencesSection: React.FC<{
           />
           {!validation.valid && validation.error ? (
             <p
-              id="code-worktree-prefix-error"
+              id="worktree-prefix-error"
               role="alert"
-              data-testid="code-worktree-prefix-error"
+              data-testid="worktree-prefix-error"
               className="text-[10.5px] leading-snug"
               style={{ color: "var(--diff-del-fg)" }}
             >
@@ -230,7 +233,7 @@ export const CodePreferencesSection: React.FC<{
               新建会话默认启用独立 Worktree
             </div>
             <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
-              当处于代码工作台且挂载了 Git 仓库时，新建对话默认开启独立目录与隔离分支，避免多会话并发修改互相覆盖。
+              当挂载了 Git 仓库时，新建对话默认开启独立目录与隔离分支，避免多会话并发修改互相覆盖。
             </p>
           </div>
           <button
@@ -238,7 +241,7 @@ export const CodePreferencesSection: React.FC<{
             role="switch"
             aria-checked={defaultUseDraft}
             aria-label="新建会话默认启用独立 Git Worktree"
-            data-testid="code-default-worktree-toggle"
+            data-testid="default-worktree-toggle"
             disabled={busy}
             onClick={() => {
               setDefaultUseDraft((v) => !v);
@@ -261,7 +264,7 @@ export const CodePreferencesSection: React.FC<{
       {feedback && (
         <div
           role="status"
-          data-testid="code-preferences-feedback"
+          data-testid="worktree-preferences-feedback"
           className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
             feedback.ok ? "" : "bg-red-500/10"
           }`}

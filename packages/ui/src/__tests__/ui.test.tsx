@@ -557,7 +557,6 @@ describe("packages/ui Workbench", () => {
       id: "sess-scoped-pills",
       title: "Scoped pills",
       status: "idle" as const,
-      workbenchMode: "cowork" as const,
       permissionMode: "auto" as const,
       workspaceRoot: "/repo",
       lastSeq: 12,
@@ -675,7 +674,6 @@ describe("packages/ui Workbench", () => {
           id: "sess-ui-1",
           title: "Design Review",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 1,
@@ -808,7 +806,6 @@ describe("packages/ui Workbench", () => {
           id: "sess-ui-overlay",
           title: "Overlay Review",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 1,
@@ -935,7 +932,6 @@ describe("packages/ui Workbench", () => {
           id: "sess-ui-2",
           title: "Provider Flow",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 1,
@@ -1101,7 +1097,6 @@ describe("packages/ui Workbench", () => {
           id: "sess-composer-1",
           title: "Composer Regression",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 1,
@@ -1171,7 +1166,6 @@ describe("packages/ui Workbench", () => {
           id: "sess-md-1",
           title: "Markdown Rendering",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 2,
@@ -1720,7 +1714,6 @@ describe("packages/ui 偏好持久化（刷新后保持主题与当前会话）"
       id,
       title: id,
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       lastSeq: 0,
@@ -1768,7 +1761,6 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
           id: "sess-ctx-global",
           title: "全局菜单测试",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 0,
@@ -1853,7 +1845,6 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
         id: "sess-1",
         title: "需求讨论一",
         status: "idle",
-        workbenchMode: "cowork",
         permissionMode: "auto",
         workspaceRoot: "/repo",
         lastSeq: 1,
@@ -1867,7 +1858,6 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
         id: "sess-2",
         title: "代码重构二",
         status: "idle",
-        workbenchMode: "cowork",
         permissionMode: "auto",
         workspaceRoot: "/repo",
         lastSeq: 1,
@@ -2056,7 +2046,6 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
         id: "sess-only",
         title: "New conversation",
         status: "idle",
-        workbenchMode: "cowork",
         permissionMode: "auto",
         workspaceRoot: "/repo",
         lastSeq: 0,
@@ -2082,7 +2071,6 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
             id: `sess-auto-${createdCount}`,
             title: "New conversation",
             status: "idle",
-            workbenchMode: "cowork",
             permissionMode: "auto",
             workspaceRoot: "/repo",
             lastSeq: 0,
@@ -2177,7 +2165,6 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
           id: "sess-fail",
           title: "删除失败测试",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 0,
@@ -2225,7 +2212,6 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
           id: `sess-init-${createCalls}`,
           title: String(params?.title ?? "New conversation"),
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 0,
@@ -3484,7 +3470,6 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
           id: "sess-ctx-consistency",
           title: "Context Consistency",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 1,
@@ -3622,7 +3607,6 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
           id: `sess-strict-${createCalls}`,
           title: "New conversation",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 0,
@@ -3735,7 +3719,6 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
           id: "sess-welcome-1",
           title: "New conversation",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 0,
@@ -3810,7 +3793,6 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
           id: "sess-ctx-scroll-1",
           title: "Scroll Isolation Session",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 0,
@@ -3852,7 +3834,6 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
       id: "sess-slow",
       title: "Slow Session",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       lastSeq: 0,
@@ -3863,7 +3844,6 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
       id: "sess-fast",
       title: "Fast Session",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       lastSeq: 0,
@@ -4122,7 +4102,6 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
           id: "sess-modal-1",
           title: "Modal Focus Trap Session",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 1,
@@ -4267,7 +4246,6 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
           id: "sess-del-focus",
           title: "Delete Focus Guard",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 1,
@@ -5085,7 +5063,6 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
           id: "sess-plus-52",
           title: "Plus Menu Portal Test",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 1,
@@ -5453,7 +5430,6 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
           id: "sess-mcp-1",
           title: "MCP Sync Test",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 1,
@@ -5613,7 +5589,6 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
             id: "sess-mcp-race",
             title: "MCP Race",
             status: "idle",
-            workbenchMode: "cowork",
             permissionMode: "auto",
             workspaceRoot: "/repo",
             lastSeq: 0,
@@ -5872,7 +5847,6 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
       id: "sess-61-art",
       title: "Session With Artifact",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       lastSeq: 1,
@@ -5883,7 +5857,6 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
       id: "sess-61-empty",
       title: "Session Without Artifact",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       lastSeq: 0,
@@ -6057,7 +6030,6 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
           id: "sess-upload-big",
           title: "Large Upload",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 0,
@@ -6141,7 +6113,6 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
           id: "sess-upload-err",
           title: "Upload Error Handling",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 0,
@@ -6234,7 +6205,6 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
           id: "sess-mount-60",
           title: "Mount Flow",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 0,
@@ -6340,7 +6310,6 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
           id: "sess-a11y-43",
           title: "Chip A11y Session",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/tmp/ws",
           lastSeq: 0,
@@ -6423,7 +6392,6 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
           id: "sess-desktop-60",
           title: "Desktop Picker Errors",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 0,
@@ -6476,7 +6444,6 @@ describe("packages/ui 会话切换 Diff 批注与待发附件草稿隔离 (#51)"
     id,
     title,
     status: "idle" as const,
-    workbenchMode: "cowork" as const,
     permissionMode: "auto" as const,
     workspaceRoot: "/repo",
     lastSeq: 0,
@@ -6981,7 +6948,6 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     id,
     title,
     status,
-    workbenchMode: "cowork",
     permissionMode: "auto",
     workspaceRoot: "/repo",
     lastSeq: 0,
@@ -9036,7 +9002,6 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
           id: "sess-1",
           title: "Test",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/tmp",
           modelId: "local-m-1",
@@ -9170,7 +9135,6 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
     id,
     title,
     status: "idle",
-    workbenchMode: "cowork",
     permissionMode: "auto",
     workspaceRoot: "/repo",
     lastSeq: 1,
@@ -9807,7 +9771,6 @@ describe("packages/ui RightInspector Environment presets (#70)", () => {
       id: "sess-preset-1",
       title: "Preset Session",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: currentRoot,
       lastSeq: 0,
@@ -10057,7 +10020,6 @@ describe("packages/ui Artifact 跨回合版本递增与切换回溯 (#75)", () =
           id: "sess-art-75",
           title: "Artifact Versions",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 4,
@@ -10328,7 +10290,6 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
       id,
       title,
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       lastSeq: 0,
@@ -10662,7 +10623,6 @@ describe("模型目录关联填充、动态推理强度与读图拦截", () => {
       id: "sess-vision-guard",
       title: "Vision Guard Session",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       lastSeq: 0,
@@ -10896,7 +10856,6 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
       id: "sess-ui-compact",
       title: "UI Compaction Session",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       modelId: "prov-mock::mock-echo-agent",
@@ -11312,7 +11271,6 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
           id: "sess-pref-web",
           title: "Pref Web",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 1,
@@ -11390,7 +11348,6 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
           id: "sess-ime-97",
           title: "IME Check",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 0,
@@ -11469,7 +11426,6 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
       id: "sess-notify-97",
       title: "Long Build Task",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       lastSeq: 0,
@@ -11799,7 +11755,6 @@ describe("Customize Skills & Memory (#98)", () => {
             id: "sess-98",
             title: "Session 98",
             status: "idle",
-            workbenchMode: "cowork",
             permissionMode: "auto",
             workspaceRoot: "/ws",
             lastSeq: 0,
@@ -11908,7 +11863,6 @@ describe("Customize Skills & Memory (#98)", () => {
         id: "sess-search-1",
         title: "全文搜索会话 Alpha",
         status: "idle",
-        workbenchMode: "cowork",
         permissionMode: "auto",
         workspaceRoot: "/repo",
         lastSeq: 3,
@@ -11919,7 +11873,6 @@ describe("Customize Skills & Memory (#98)", () => {
         id: "sess-search-2",
         title: "常规会话 Beta",
         status: "idle",
-        workbenchMode: "code",
         permissionMode: "auto",
         workspaceRoot: "/repo",
         lastSeq: 1,
@@ -11958,7 +11911,6 @@ describe("Customize Skills & Memory (#98)", () => {
                 sessionId: "sess-search-1",
                 sessionTitle: "全文搜索会话 Alpha",
                 sessionStatus: "idle",
-                workbenchMode: "cowork",
                 isPinned: false,
                 isArchived: false,
                 updatedAt: now,
@@ -11985,7 +11937,6 @@ describe("Customize Skills & Memory (#98)", () => {
                 sessionId: "sess-search-1",
                 sessionTitle: "全文搜索会话 Alpha",
                 sessionStatus: "idle",
-                workbenchMode: "cowork",
                 isPinned: false,
                 isArchived: false,
                 updatedAt: now,
@@ -12031,7 +11982,6 @@ describe("Customize Skills & Memory (#98)", () => {
               sessionId: "sess-search-2",
               sessionTitle: "常规会话 Beta",
               sessionStatus: "idle",
-              workbenchMode: "code",
               isPinned: false,
               isArchived: false,
               updatedAt: now,
@@ -12232,7 +12182,6 @@ describe("Customize Skills & Memory (#98)", () => {
         id: "sess-rewind-1",
         title: "检查点回退测试会话",
         status: "idle",
-        workbenchMode: "cowork",
         permissionMode: "auto",
         workspaceRoot: "/repo",
         lastSeq: 6,
@@ -12353,7 +12302,6 @@ describe("Customize Skills & Memory (#98)", () => {
           id: "sess-forked-1",
           title: "检查点回退测试会话 (Fork)",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo",
           lastSeq: 3,
@@ -12555,7 +12503,6 @@ describe("Customize Skills & Memory (#98)", () => {
           id: String(params?.sessionId ?? "sess-103-a"),
           title: "Session A",
           status: "idle" as const,
-          workbenchMode: "cowork" as const,
           permissionMode: "auto" as const,
           modelId: "m-reason",
           reasoningEffort: params?.reasoningEffort === null ? undefined : params?.reasoningEffort,
@@ -12570,7 +12517,6 @@ describe("Customize Skills & Memory (#98)", () => {
           id: "sess-103-created",
           title: "New Fast Session",
           status: "idle" as const,
-          workbenchMode: "cowork" as const,
           permissionMode: "auto" as const,
           modelId: "m-reason",
           reasoningEffort: params?.reasoningEffort,
@@ -12587,7 +12533,6 @@ describe("Customize Skills & Memory (#98)", () => {
             id: sid,
             title: "New Fast Session",
             status: "idle",
-            workbenchMode: "cowork",
             permissionMode: "auto",
             modelId: "m-reason",
             reasoningEffort: "off",
@@ -12635,7 +12580,6 @@ describe("Customize Skills & Memory (#98)", () => {
           id: "sess-103-a",
           title: "Session A",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           modelId: "m-reason",
           workspaceRoot: "/workspace",
@@ -12647,7 +12591,6 @@ describe("Customize Skills & Memory (#98)", () => {
           id: "sess-103-b",
           title: "Session B",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           modelId: "m-reason",
           workspaceRoot: "/workspace",
@@ -13341,7 +13284,6 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
       id: "sess-p-1",
       title: "Initial Session",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: currentRoot,
       lastSeq: 0,
@@ -13375,7 +13317,6 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
             id: `sess-p-${sessionSeq++}`,
             title: p.title?.trim() || "New conversation",
             status: "idle",
-            workbenchMode: "cowork",
             permissionMode: p.permissionMode ?? "auto",
             workspaceRoot: currentRoot,
             lastSeq: 0,
@@ -13741,7 +13682,6 @@ describe("Issue #115: 全局 Toast 安全区定位与非遮挡回归", () => {
             id: "sess-toast-115",
             title: "Toast Safe Area",
             status: "idle",
-            workbenchMode: "code",
             permissionMode: "auto",
             modelId: "mock-model-115",
             workspaceRoot: "/repo",
@@ -13964,7 +13904,6 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       id: "sess-usage-96",
       title: "Usage Dashboard Probe",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       lastSeq: 1,
@@ -14714,7 +14653,6 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
           id: "sess-cloud-124",
           title: "Cloud Review",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/tmp/th-cp-sandboxes/ws_d2bd560b7b964a08",
           lastSeq: 0,
@@ -14810,7 +14748,6 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
           id: "sess-local-124",
           title: "Local Review",
           status: "idle",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/repo/tracking_harness",
           lastSeq: 0,
@@ -15003,7 +14940,6 @@ describe("packages/ui 执行中纠偏输入条无障碍标签与 IME / Shift+Ent
           id: "sess-steer-44",
           title: "Running Steer Session",
           status: "running",
-          workbenchMode: "cowork",
           permissionMode: "auto",
           workspaceRoot: "/tmp/ws",
           lastSeq: 0,
@@ -15099,7 +15035,6 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
       id: "sess-existing-1",
       title: "Existing Chat",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       lastSeq: 2,
@@ -15115,7 +15050,6 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
           id: `sess-delayed-${seq++}`,
           title: String(params?.title ?? "New conversation"),
           status: "idle",
-          workbenchMode: (params?.workbenchMode as SessionSummary["workbenchMode"]) ?? "cowork",
           permissionMode: (params?.permissionMode as PermissionMode) ?? "auto",
           workspaceRoot: String(params?.workspaceRoot ?? "/repo"),
           lastSeq: 0,
@@ -15252,7 +15186,6 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
       id: "sess-in-grp",
       title: "Grouped Chat",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       lastSeq: 0,
@@ -15272,7 +15205,6 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
       id: "sess-grp-delayed",
       title: "Start grouped task",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "plan",
       workspaceRoot: "/repo/custom",
       lastSeq: 0,
@@ -15367,12 +15299,11 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     );
   });
 
-  it("shows Code Worktree entry controls only in Code + Git repo and handles settings prefix & cleanup dialog (#105)", async () => {
+  it("shows Git Worktree entry controls in any Git repo without mode switching and handles settings prefix & cleanup dialog (#105)", async () => {
     const worktreeSession: SessionSummary = {
       id: "sess-wt-ui",
       title: "Worktree Feature Task",
       status: "idle",
-      workbenchMode: "code",
       permissionMode: "code",
       workspaceRoot: "/worktrees/sess-wt-ui",
       worktree: {
@@ -15390,18 +15321,19 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "settings.update") {
         const cur = useHarnessStore.getState().settings!;
-        const nextCodePrefs = (params as { codePreferences?: HarnessSettings["codePreferences"] })
-          ?.codePreferences;
+        const nextWorktreePrefs = (
+          params as { worktreePreferences?: HarnessSettings["worktreePreferences"] }
+        )?.worktreePreferences;
         return {
           ...cur,
-          codePreferences: {
+          worktreePreferences: {
             worktreeBranchPrefix:
-              nextCodePrefs?.worktreeBranchPrefix ??
-              cur.codePreferences?.worktreeBranchPrefix ??
+              nextWorktreePrefs?.worktreeBranchPrefix ??
+              cur.worktreePreferences?.worktreeBranchPrefix ??
               DEFAULT_WORKTREE_BRANCH_PREFIX,
             defaultUseWorktree:
-              nextCodePrefs?.defaultUseWorktree ??
-              cur.codePreferences?.defaultUseWorktree ??
+              nextWorktreePrefs?.defaultUseWorktree ??
+              cur.worktreePreferences?.defaultUseWorktree ??
               false
           }
         };
@@ -15498,7 +15430,7 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
       disabledMemoryPaths: [],
       activeGatewayId: "local-daemon",
       gateways: [],
-      codePreferences: {
+      worktreePreferences: {
         worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
         defaultUseWorktree: false
       }
@@ -15515,7 +15447,6 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
       connected: true,
       leftSidebarOpen: true,
       rightInspectorOpen: true,
-      workbenchMode: "code",
       activeSessionId: null,
       pendingSessionUseWorktree: false,
       sessions: [worktreeSession],
@@ -15534,14 +15465,17 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
+    // 融合工作台不再渲染模式切换器，草稿态顶栏展示「新对话」
+    expect(screen.queryByRole("tablist", { name: "工作模式" })).toBeNull();
+    expect(screen.getByTestId("workbench-header-title").textContent).toBe("新对话");
+
     // 1. 非 Git 目录时隐藏独立 Git Worktree 入口
     expect(screen.queryByTestId("new-session-worktree-toggle-bar")).toBeNull();
     expect(screen.queryByTestId("sidebar-new-worktree-session-btn")).toBeNull();
 
-    // 2. 挂载 Git 仓库且在 Cowork 模式下依然隐藏，切换至 Code 模式立即显示
+    // 2. 挂载 Git 仓库后无需切换模式即自动展示 Worktree 入口
     await act(async () => {
       useHarnessStore.setState({
-        workbenchMode: "cowork",
         environment: {
           hostLabel: "This computer",
           mode: "local",
@@ -15555,11 +15489,6 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
         }
       });
     });
-    expect(screen.queryByTestId("new-session-worktree-toggle-bar")).toBeNull();
-
-    await act(async () => {
-      await useHarnessStore.getState().setWorkbenchMode("code");
-    });
     expect(screen.getByTestId("new-session-worktree-toggle-bar")).toBeTruthy();
     expect(screen.getByTestId("sidebar-new-worktree-session-btn")).toBeTruthy();
 
@@ -15571,36 +15500,38 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     expect(call).toHaveBeenCalledWith(
       "session.create",
       expect.objectContaining({
-        workbenchMode: "code",
         useWorktree: true
       })
     );
 
-    // 4. 在设置「代码工作台偏好」中校验非法前缀拦截并保存合法自定义前缀
+    // 4. 在设置「Git Worktree 隔离偏好」中校验非法前缀拦截并保存合法自定义前缀
     await act(async () => {
-      useHarnessStore.getState().openSettings("code");
+      useHarnessStore.getState().openSettings("worktree");
     });
-    const prefixInput = screen.getByTestId("code-worktree-prefix-input");
+    const prefixInput = screen.getByTestId("worktree-prefix-input");
     fireEvent.change(prefixInput, { target: { value: "../bad" } });
-    expect(screen.getByTestId("code-worktree-prefix-error")).toBeTruthy();
-    expect((screen.getByTestId("save-code-preferences-btn") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("worktree-prefix-error")).toBeTruthy();
+    expect(
+      (screen.getByTestId("save-worktree-preferences-btn") as HTMLButtonElement).disabled
+    ).toBe(true);
 
     fireEvent.change(prefixInput, { target: { value: "feat" } });
-    fireEvent.click(screen.getByTestId("code-default-worktree-toggle"));
+    fireEvent.click(screen.getByTestId("default-worktree-toggle"));
     await act(async () => {
-      fireEvent.click(screen.getByTestId("save-code-preferences-btn"));
+      fireEvent.click(screen.getByTestId("save-worktree-preferences-btn"));
     });
     expect(call).toHaveBeenCalledWith("settings.update", {
-      codePreferences: {
+      worktreePreferences: {
         worktreeBranchPrefix: "feat/",
         defaultUseWorktree: true
       }
     });
-    // 关闭设置弹窗并选中 Worktree 会话，校验右侧栏 Worktree 卡片及删除确认安全守卫
+    // 关闭设置弹窗并选中 Worktree 会话，校验顶栏标题更新及右侧栏 Worktree 卡片、删除确认安全守卫
     await act(async () => {
       useHarnessStore.getState().setModalOpen("settings", false);
       await useHarnessStore.getState().selectSession(worktreeSession.id, true);
     });
+    expect(screen.getByTestId("workbench-header-title").textContent).toBe("Worktree Feature Task");
     expect(screen.getByTestId("environment-worktree-card")).toBeTruthy();
     expect(screen.getByTestId("environment-worktree-branch").textContent).toBe("feat/worktree-feature");
     expect(screen.getByTestId("environment-worktree-path").textContent).toBe("/worktrees/sess-wt-ui");

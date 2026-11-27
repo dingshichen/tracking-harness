@@ -85,7 +85,6 @@ export const SessionSummarySchema = z.object({
   id: z.string(),
   title: z.string(),
   status: SessionStatusSchema,
-  workbenchMode: z.enum(["cowork", "code"]).default("cowork"),
   permissionMode: z.enum(["ask", "plan", "code", "auto"]).default("auto"),
   workspaceRoot: z.string(),
   modelId: z.string().optional(),

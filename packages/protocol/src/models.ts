@@ -67,17 +67,6 @@ export const PermissionModeSchema = z.enum(["ask", "plan", "code", "auto"]);
 export type PermissionMode = z.infer<typeof PermissionModeSchema>;
 
 /**
- * 工作台交互模式枚举 Schema（通用协作 cowork / 代码开发 code）。
- * @author ding.shichen
- */
-export const WorkbenchModeSchema = z.enum(["cowork", "code"]);
-/**
- * 工作台交互模式类型。
- * @author ding.shichen
- */
-export type WorkbenchMode = z.infer<typeof WorkbenchModeSchema>;
-
-/**
  * 界面信息展示密度枚举 Schema。
  * @author ding.shichen
  */
@@ -458,10 +447,10 @@ export const SessionWorktreeStatusSchema = z.object({
 export type SessionWorktreeStatus = z.infer<typeof SessionWorktreeStatusSchema>;
 
 /**
- * Code 工作台偏好配置数据结构 Schema。
+ * Git Worktree 隔离偏好配置数据结构 Schema。
  * @author ding.shichen
  */
-export const CodePreferencesSchema = z.object({
+export const WorktreePreferencesSchema = z.object({
   worktreeBranchPrefix: z
     .string()
     .default(DEFAULT_WORKTREE_BRANCH_PREFIX)
@@ -469,16 +458,16 @@ export const CodePreferencesSchema = z.object({
   defaultUseWorktree: z.boolean().default(false)
 });
 /**
- * Code 工作台偏好配置类型。
+ * Git Worktree 隔离偏好配置类型。
  * @author ding.shichen
  */
-export type CodePreferences = z.infer<typeof CodePreferencesSchema>;
+export type WorktreePreferences = z.infer<typeof WorktreePreferencesSchema>;
 
 /**
- * Code 工作台偏好配置部分更新 Schema（不注入默认值，防止部分更新覆盖已保存项）。
+ * Git Worktree 隔离偏好配置部分更新 Schema（不注入默认值，防止部分更新覆盖已保存项）。
  * @author ding.shichen
  */
-export const CodePreferencesPatchSchema = z.object({
+export const WorktreePreferencesPatchSchema = z.object({
   worktreeBranchPrefix: z
     .string()
     .transform((val) => normalizeWorktreeBranchPrefix(val))
@@ -486,10 +475,10 @@ export const CodePreferencesPatchSchema = z.object({
   defaultUseWorktree: z.boolean().optional()
 });
 /**
- * Code 工作台偏好配置部分更新类型。
+ * Git Worktree 隔离偏好配置部分更新类型。
  * @author ding.shichen
  */
-export type CodePreferencesPatch = z.infer<typeof CodePreferencesPatchSchema>;
+export type WorktreePreferencesPatch = z.infer<typeof WorktreePreferencesPatchSchema>;
 
 /**
  * 工作区环境预设模板数据结构 Schema。
@@ -547,7 +536,7 @@ export const HarnessSettingsSchema = z.object({
   disabledMemoryPaths: z.array(z.string()).default([]),
   activeGatewayId: z.string().default("local-daemon"),
   gateways: z.array(GatewayEndpointSchema).default([]),
-  codePreferences: CodePreferencesSchema.optional()
+  worktreePreferences: WorktreePreferencesSchema.optional()
 });
 /**
  * Harness 全局配置类型。
@@ -575,7 +564,7 @@ export const HarnessSettingsPatchSchema = z.object({
   disabledMemoryPaths: z.array(z.string()).optional(),
   activeGatewayId: z.string().optional(),
   gateways: z.array(GatewayEndpointSchema).optional(),
-  codePreferences: CodePreferencesPatchSchema.optional()
+  worktreePreferences: WorktreePreferencesPatchSchema.optional()
 });
 /**
  * Harness 全局配置部分更新类型。
@@ -741,23 +730,25 @@ export function resolveToolPermissionDecision(
 }
 
 /**
- * 根据当前默认值规范化旧版或部分 settings 数据。
+ * 根据当前默认值规范化旧版或部分 settings 数据（兼容迁移历史 `codePreferences` 字段至 `worktreePreferences`）。
  * @author ding.shichen
  */
 export function normalizeHarnessSettings(
-  raw?: (Omit<Partial<HarnessSettings>, "codePreferences"> & {
-    codePreferences?: Partial<CodePreferences> | null;
+  raw?: (Omit<Partial<HarnessSettings>, "worktreePreferences"> & {
+    worktreePreferences?: Partial<WorktreePreferences> | null;
+    codePreferences?: Partial<WorktreePreferences> | null;
   }) | null,
   defaults?: Partial<HarnessSettings>
 ): HarnessSettings {
-  const mergedCodePreferences = {
+  const legacyOrCurrentPrefs = raw?.worktreePreferences ?? raw?.codePreferences;
+  const mergedWorktreePreferences = {
     worktreeBranchPrefix: normalizeWorktreeBranchPrefix(
-      raw?.codePreferences?.worktreeBranchPrefix ??
-        defaults?.codePreferences?.worktreeBranchPrefix
+      legacyOrCurrentPrefs?.worktreeBranchPrefix ??
+        defaults?.worktreePreferences?.worktreeBranchPrefix
     ),
     defaultUseWorktree:
-      raw?.codePreferences?.defaultUseWorktree ??
-      defaults?.codePreferences?.defaultUseWorktree ??
+      legacyOrCurrentPrefs?.defaultUseWorktree ??
+      defaults?.worktreePreferences?.defaultUseWorktree ??
       false
   };
   return HarnessSettingsSchema.parse({
@@ -775,7 +766,7 @@ export function normalizeHarnessSettings(
       new Set(raw?.disabledMemoryPaths ?? defaults?.disabledMemoryPaths ?? [])
     ),
     gateways: raw?.gateways ?? defaults?.gateways ?? [],
-    codePreferences: mergedCodePreferences
+    worktreePreferences: mergedWorktreePreferences
   });
 }
 

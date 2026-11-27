@@ -273,7 +273,6 @@ export type SessionUpdatePatch = Partial<
     SessionSummary,
     | "title"
     | "status"
-    | "workbenchMode"
     | "permissionMode"
     | "workspaceRoot"
     | "modelId"

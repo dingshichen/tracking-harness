@@ -65,6 +65,53 @@ function runStep(name, cmd, args, { cwd, env, allowFailure = false }) {
   return step;
 }
 
+/**
+ * 异步执行验证步骤，避免阻塞父进程事件循环导致后台服务 stdout/stderr 管道缓冲区写满死锁。
+ * @author ding.shichen
+ */
+function runStepAsync(name, cmd, args, { cwd, env }) {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    const isWin = process.platform === "win32";
+    const child = spawn(cmd, args, {
+      cwd,
+      env,
+      shell: (isWin && /\.(cmd|bat)$/i.test(cmd)) || (isWin && cmd === "pnpm"),
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true
+    });
+    let tailBuffer = "";
+    const appendChunk = (chunk) => {
+      tailBuffer += chunk.toString("utf8");
+      if (tailBuffer.length > 6000) {
+        tailBuffer = tailBuffer.slice(-3000);
+      }
+    };
+    child.stdout?.on("data", appendChunk);
+    child.stderr?.on("data", appendChunk);
+    child.on("close", (code) => {
+      resolve({
+        name,
+        command: `${cmd} ${args.join(" ")}`,
+        ok: code === 0,
+        exitCode: code ?? -1,
+        durationMs: Date.now() - startedAt,
+        outputTail: tailBuffer.trim().slice(-3000)
+      });
+    });
+    child.on("error", (err) => {
+      resolve({
+        name,
+        command: `${cmd} ${args.join(" ")}`,
+        ok: false,
+        exitCode: -1,
+        durationMs: Date.now() - startedAt,
+        outputTail: `${tailBuffer}\n${err.message}`.trim().slice(-3000)
+      });
+    });
+  });
+}
+
 function killTree(child) {
   if (!child || !child.pid) return;
   try {
@@ -318,8 +365,14 @@ async function main() {
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true
         });
-        child.stdout?.on("data", (d) => serviceLogs[label].push(d.toString("utf8")));
-        child.stderr?.on("data", (d) => serviceLogs[label].push(d.toString("utf8")));
+        const pushLog = (d) => {
+          serviceLogs[label].push(d.toString("utf8"));
+          if (serviceLogs[label].length > 80) {
+            serviceLogs[label].shift();
+          }
+        };
+        child.stdout?.on("data", pushLog);
+        child.stderr?.on("data", pushLog);
         children.push(child);
         return child;
       };
@@ -439,9 +492,9 @@ async function main() {
       await new Promise((resolve) => setTimeout(resolve, 300));
       assertManagedServicesRunning(children, serviceLogs);
 
-      // 运行 Playwright E2E + 截图采集
+      // 运行 Playwright E2E + 截图采集（必须异步运行以持续消费后台子服务 stdout/stderr 管道）
       const auditScript = path.join(targetRoot, "tests", "e2e", "ux-audit.mjs");
-      const e2eStep = runStep(
+      const e2eStep = await runStepAsync(
         "playwright ux-audit",
         process.execPath,
         [
@@ -461,7 +514,7 @@ async function main() {
           "--out-dir",
           outDir
         ],
-        { cwd: targetRoot, env, allowFailure: true }
+        { cwd: targetRoot, env }
       );
       steps.push(e2eStep);
 

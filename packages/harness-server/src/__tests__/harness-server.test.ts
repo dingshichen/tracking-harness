@@ -1519,12 +1519,11 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     };
 
     await rpc("settings.update", {
-      codePreferences: { worktreeBranchPrefix: "code-wt/", defaultUseWorktree: false }
+      worktreePreferences: { worktreeBranchPrefix: "code-wt/", defaultUseWorktree: false }
     });
 
     const wt1Res = await rpc("session.create", {
       title: "RPC Alpha",
-      workbenchMode: "code",
       useWorktree: true
     });
     expect(wt1Res.error).toBeUndefined();
@@ -1539,7 +1538,6 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
 
     const regularRes = await rpc("session.create", {
       title: "RPC Regular",
-      workbenchMode: "code",
       useWorktree: false
     });
     const sReg = regularRes.result as { id: string; workspaceRoot: string; worktree?: unknown };
@@ -1610,7 +1608,6 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     // 4. session.cleanupWorktree 主动解绑第二个 worktree 会话
     const wt2Res = await rpc("session.create", {
       title: "RPC Beta",
-      workbenchMode: "code",
       useWorktree: true
     });
     const s2 = wt2Res.result as {

@@ -2890,8 +2890,7 @@ async function main() {
       }
 
       await page.locator('button[title="切换到深色主题"]').click();
-      await page.locator('button[title="代码工作台模式 (</>)"]').click();
-      await page.locator('button[title="打开/关闭文件浏览"]').click();
+      await page.keyboard.press("Control+`");
       await page.locator('button[title="打开/关闭 Diff 审查"]').click();
       await page.waitForTimeout(400);
 
@@ -3405,7 +3404,6 @@ async function main() {
     // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O) + FileTree 自动同步刷新
     await runScenario(scenarios, "08-sidechat-and-density", async () => {
       await page.locator('button[title="切换到浅色主题"]').click();
-      await page.locator('button[title="对话协作模式"]').click();
       // 打开 File Explorer 并关闭 Diff / Terminal，验证无需手动刷新即可看到刚写入的文件
       await page.locator('button[title="打开/关闭文件浏览"]').click();
       await page.locator('button[title="打开/关闭 Diff 审查"]').click();
@@ -8445,7 +8443,7 @@ async function main() {
         if (!hasEnabledModel) {
           await rpcCall("settings.update", {
             permissionMode: "auto",
-            codePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false },
+            worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false },
             activeModelId: "prov-mock-105::mock-echo-agent",
             providers: [
               ...(origSettings?.providers ?? []).filter((p) => p.id !== "prov-mock-105"),
@@ -8471,14 +8469,16 @@ async function main() {
         } else {
           await rpcCall("settings.update", {
             permissionMode: "auto",
-            codePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+            worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
           });
         }
 
-        // 1) 非 Git 目录（默认 E2E 临时工作区）下，即使切到 Code 模式也必须隐藏 Worktree 创建入口
+        // 1) 非 Git 目录（默认 E2E 临时工作区）下必须隐藏 Worktree 创建入口，且不再渲染双模式切换器
         await nav.getByRole("button", { name: "新建对话", exact: true }).click();
         await desktopPage.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 5_000 });
-        await nav.locator('button[role="tab"][title="代码工作台模式 (</>)"]').click();
+        if ((await nav.locator('div[role="tablist"][aria-label="工作模式"]').count()) !== 0) {
+          throw new Error("15m 融合工作台不应再渲染工作模式切换器");
+        }
         await desktopPage.waitForTimeout(150);
         const nonGitBarCount = await desktopPage.locator('[data-testid="new-session-worktree-toggle-bar"]').count();
         const nonGitSidebarBtnCount = await desktopPage.locator('[data-testid="sidebar-new-worktree-session-btn"]').count();
@@ -8486,7 +8486,7 @@ async function main() {
           throw new Error(`15m 非 Git 工作区不应显示 Worktree 入口: bar=${nonGitBarCount}, btn=${nonGitSidebarBtnCount}`);
         }
 
-        // 2) 初始化并挂载真实 Git 仓库后刷新并选中 Git 锚点会话，校验 Cowork 隐藏 / Code 显示
+        // 2) 初始化并挂载真实 Git 仓库后刷新并选中 Git 锚点会话，校验无需切换模式即自动显示 Worktree 入口
         runGit(tempGitRepo, ["init"]);
         runGit(tempGitRepo, ["config", "user.name", "E2E Git Bot"]);
         runGit(tempGitRepo, ["config", "user.email", "e2e-git@example.com"]);
@@ -8497,8 +8497,7 @@ async function main() {
 
         const anchorRes = await rpcCall("session.create", {
           title: "Git Repo Anchor 105",
-          workspaceRoot: tempGitRepo,
-          workbenchMode: "code"
+          workspaceRoot: tempGitRepo
         });
         const anchorSession = anchorRes?.result;
         if (!anchorSession?.id) {
@@ -8521,38 +8520,31 @@ async function main() {
 
         await navGit.getByRole("button", { name: "新建对话", exact: true }).click();
         await desktopPage.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
-        await navGit.locator('button[role="tab"][title="对话协作模式"]').click();
-        await desktopPage.waitForTimeout(150);
-        if ((await desktopPage.locator('[data-testid="new-session-worktree-toggle-bar"]').count()) !== 0) {
-          throw new Error("15m Cowork 模式下不应显示独立 Git Worktree 入口");
-        }
-
-        await navGit.locator('button[role="tab"][title="代码工作台模式 (</>)"]').click();
         const toggleBar = desktopPage.locator('[data-testid="new-session-worktree-toggle-bar"]');
         await toggleBar.waitFor({ state: "visible", timeout: 5_000 });
         await desktopPage.locator('[data-testid="sidebar-new-worktree-session-btn"]').waitFor({ state: "visible", timeout: 5_000 });
 
-        // 3) 点击“修改前缀”打开 Settings「代码工作台偏好」，校验非法拦截与合法保存
+        // 3) 点击“修改前缀”打开 Settings「Git Worktree 隔离偏好」，校验非法拦截与合法保存
         await toggleBar.getByRole("button", { name: "修改前缀", exact: true }).click();
         const settingsDialog = desktopPage.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
         await settingsDialog.waitFor({ state: "visible", timeout: 5_000 });
-        const codeSection = settingsDialog.locator('[data-testid="settings-code-preferences-section"]');
-        await codeSection.waitFor({ state: "visible", timeout: 5_000 });
-        await codeSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        const worktreeSection = settingsDialog.locator('[data-testid="settings-worktree-preferences-section"]');
+        await worktreeSection.waitFor({ state: "visible", timeout: 5_000 });
+        await worktreeSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
 
-        const prefixInput = codeSection.locator('[data-testid="code-worktree-prefix-input"]');
+        const prefixInput = worktreeSection.locator('[data-testid="worktree-prefix-input"]');
         await prefixInput.fill("../oops");
-        await codeSection.locator('[data-testid="code-worktree-prefix-error"]').waitFor({ state: "visible", timeout: 3_000 });
-        const saveCodeBtn = codeSection.locator('[data-testid="save-code-preferences-btn"]');
-        if (!(await saveCodeBtn.isDisabled())) {
+        await worktreeSection.locator('[data-testid="worktree-prefix-error"]').waitFor({ state: "visible", timeout: 3_000 });
+        const saveWorktreeBtn = worktreeSection.locator('[data-testid="save-worktree-preferences-btn"]');
+        if (!(await saveWorktreeBtn.isDisabled())) {
           throw new Error("15m 非法 Worktree 前缀时保存按钮必须禁用");
         }
         await prefixInput.fill("feat/");
-        await saveCodeBtn.click();
+        await saveWorktreeBtn.click();
         await desktopPage.waitForFunction(
           () => {
-            const btn = document.querySelector('[data-testid="save-code-preferences-btn"]');
-            return document.querySelector('[data-testid="code-worktree-prefix-error"]') === null && Boolean(btn?.hasAttribute("disabled"));
+            const btn = document.querySelector('[data-testid="save-worktree-preferences-btn"]');
+            return document.querySelector('[data-testid="worktree-prefix-error"]') === null && Boolean(btn?.hasAttribute("disabled"));
           },
           undefined,
           { timeout: 8_000 }
@@ -8789,7 +8781,7 @@ async function main() {
             activeModelId: origSettings.activeModelId ?? "",
             providers: origSettings.providers ?? [],
             models: origSettings.models ?? [],
-            codePreferences: origSettings.codePreferences ?? {
+            worktreePreferences: origSettings.worktreePreferences ?? {
               worktreeBranchPrefix: "th/",
               defaultUseWorktree: false
             }

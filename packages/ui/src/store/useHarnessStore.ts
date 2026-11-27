@@ -57,7 +57,6 @@ import {
   type UsageDashboardStats,
   type UsageLogRecord,
   type ViewDensity,
-  type WorkbenchMode,
   type WorkspaceSummary,
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
@@ -228,7 +227,7 @@ export type SettingsSection =
   | "mcp"
   | "plugins"
   | "compaction"
-  | "code"
+  | "worktree"
   | "appearance"
   | "gateway"
   | "account"
@@ -346,7 +345,6 @@ export interface HarnessUiState {
   // 导航与工作台布局
   leftSidebarOpen: boolean;
   rightInspectorOpen: boolean;
-  workbenchMode: WorkbenchMode;
   viewDensity: ViewDensity;
   openPanels: AuxPanelKind[];
   activeArtifactId: string | null;
@@ -449,7 +447,6 @@ export interface HarnessUiState {
   toggleLeftSidebar: () => void;
   toggleRightInspector: () => void;
   setRightInspectorOpen: (open: boolean) => void;
-  setWorkbenchMode: (mode: WorkbenchMode) => Promise<void>;
   setPermissionMode: (mode: PermissionMode) => Promise<void>;
   setActiveModel: (modelId: string) => Promise<void>;
   setSessionReasoningEffort: (effort: ReasoningEffort | null) => Promise<void>;
@@ -840,7 +837,6 @@ async function materializeDraftSession(
     sessionActionSeq += 1;
     const {
       client,
-      workbenchMode,
       settings,
       environment,
       pendingSessionReasoningEffort,
@@ -861,13 +857,12 @@ async function materializeDraftSession(
 
     const created = await client.call("session.create", {
       ...(normalizedTitle ? { title: normalizedTitle } : {}),
-      workbenchMode,
       modelId: preferred || undefined,
       reasoningEffort: pendingSessionReasoningEffort ?? undefined,
       ...(pendingSessionGroupId ? { groupId: pendingSessionGroupId } : {}),
       ...(pendingSessionWorkspaceRoot ? { workspaceRoot: pendingSessionWorkspaceRoot } : {}),
       ...(pendingSessionPermissionMode ? { permissionMode: pendingSessionPermissionMode } : {}),
-      ...(workbenchMode === "code" && pendingSessionUseWorktree && isEnvironmentGitRepo(environment)
+      ...(pendingSessionUseWorktree && isEnvironmentGitRepo(environment)
         ? { useWorktree: true }
         : {})
     });
@@ -1746,7 +1741,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   leftSidebarOpen: storedPrefs.leftSidebarOpen !== false,
   rightInspectorOpen: storedPrefs.rightInspectorOpen !== false,
-  workbenchMode: "cowork",
   viewDensity:
     storedPrefs.viewDensity === "summary" || storedPrefs.viewDensity === "verbose"
       ? storedPrefs.viewDensity
@@ -2782,7 +2776,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             routines,
             workspaceTree: tree,
             environment: env,
-            sessionDrafts: prunedDrafts
+            sessionDrafts: prunedDrafts,
+            ...(s.activeSessionId === null
+              ? {
+                  pendingSessionUseWorktree: isEnvironmentGitRepo(env)
+                    ? Boolean(settings?.worktreePreferences?.defaultUseWorktree)
+                    : false
+                }
+              : {})
           };
         });
 
@@ -2873,32 +2874,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? { rightInspectorOpen: true, sideChatOpen: false }
         : { rightInspectorOpen: false }
     ),
-
-  setWorkbenchMode: async (mode: WorkbenchMode) => {
-    const { activeSessionId, client } = get();
-    set((s) => ({
-      workbenchMode: mode,
-      openPanels:
-        mode === "code" && s.openPanels.length === 0 ? ["files", "terminal"] : s.openPanels,
-      ...(!activeSessionId
-        ? {
-            pendingSessionUseWorktree:
-              mode === "code" && isEnvironmentGitRepo(s.environment)
-                ? Boolean(s.settings?.codePreferences?.defaultUseWorktree)
-                : false
-          }
-        : {})
-    }));
-    if (activeSessionId) {
-      const updated = await client.call("session.updateMode", {
-        sessionId: activeSessionId,
-        workbenchMode: mode
-      });
-      set((s) => ({
-        sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item))
-      }));
-    }
-  },
 
   setPermissionMode: async (mode: PermissionMode) => {
     const { activeSessionId, client } = get();
@@ -3269,7 +3244,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       highlightMessageTimer = null;
     }
 
-    const { client, presets, sessions, activeSessionId, workbenchMode, environment, settings } =
+    const { client, presets, sessions, activeSessionId, environment, settings } =
       get();
     const prevActiveSession = activeSessionId
       ? sessions.find((item) => item.id === activeSessionId)
@@ -3283,10 +3258,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
     const targetRoot = preset?.workspaceRoots.find((r) => Boolean(r && r.trim())) ?? null;
     const prevRoot = environment?.activeRoot ?? "";
-    const defaultUseWorktree =
-      workbenchMode === "code" && isEnvironmentGitRepo(environment)
-        ? (options?.useWorktree ?? Boolean(settings?.codePreferences?.defaultUseWorktree))
-        : false;
+    const defaultUseWorktree = isEnvironmentGitRepo(environment)
+      ? (options?.useWorktree ?? Boolean(settings?.worktreePreferences?.defaultUseWorktree))
+      : false;
 
     set((s) => ({
       sessionDrafts: s.activeSessionId
@@ -3322,10 +3296,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           workspaceTree: tree,
           skills,
           memories,
-          pendingSessionUseWorktree:
-            workbenchMode === "code" && isEnvironmentGitRepo(mountedEnv)
-              ? (options?.useWorktree ?? Boolean(settings?.codePreferences?.defaultUseWorktree))
-              : false
+          pendingSessionUseWorktree: isEnvironmentGitRepo(mountedEnv)
+            ? (options?.useWorktree ?? Boolean(settings?.worktreePreferences?.defaultUseWorktree))
+            : false
         });
       }
       await syncPresetMcpConnectors(get, set, preset);
@@ -3346,11 +3319,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           set((s) => ({
             environment: baseEnv,
             workspaceTree: Array.isArray(baseTree) ? baseTree : s.workspaceTree,
-            pendingSessionUseWorktree:
-              s.workbenchMode === "code" && isEnvironmentGitRepo(baseEnv)
-                ? (options?.useWorktree ??
-                  Boolean(s.settings?.codePreferences?.defaultUseWorktree))
-                : false
+            pendingSessionUseWorktree: isEnvironmentGitRepo(baseEnv)
+              ? (options?.useWorktree ??
+                Boolean(s.settings?.worktreePreferences?.defaultUseWorktree))
+              : false
           }));
         }
       } catch {
@@ -3451,7 +3423,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         pendingSessionPermissionMode: null,
         pendingSessionWorkspaceRoot: null,
         pendingSessionUseWorktree: false,
-        workbenchMode: detail.session.workbenchMode,
         messages: built.messages,
         pendingAttachments: targetDraft.pendingAttachments,
         todos: detail.todos,
@@ -4550,10 +4521,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       ...(s.activeSessionId === null
         ? {
             pendingSessionWorkspaceRoot: env.activeRoot || rootPath,
-            pendingSessionUseWorktree:
-              s.workbenchMode === "code" && isEnvironmentGitRepo(env)
-                ? Boolean(s.settings?.codePreferences?.defaultUseWorktree)
-                : false
+            pendingSessionUseWorktree: isEnvironmentGitRepo(env)
+              ? Boolean(s.settings?.worktreePreferences?.defaultUseWorktree)
+              : false
           }
         : {})
     }));
@@ -4881,7 +4851,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   updateSettings: async (patch: HarnessSettingsPatch) => {
     const { client } = get();
     const saved = await client.call("settings.update", patch);
-    set({ settings: saved });
+    set((s) => ({
+      settings: saved,
+      ...(patch.worktreePreferences?.defaultUseWorktree !== undefined &&
+      s.activeSessionId === null
+        ? {
+            pendingSessionUseWorktree: isEnvironmentGitRepo(s.environment)
+              ? Boolean(saved.worktreePreferences?.defaultUseWorktree)
+              : false
+          }
+        : {})
+    }));
     if (patch.plugins !== undefined || patch.disabledSkillIds !== undefined) {
       try {
         const refreshedSkills = await client.call("skills.list");

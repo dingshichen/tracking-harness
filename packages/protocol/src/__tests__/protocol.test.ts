@@ -4,8 +4,6 @@ import {
   AuthMeResponseSchema,
   AuthStatusResponseSchema,
   BUILTIN_MCP_TEMPLATES,
-  CodePreferencesPatchSchema,
-  CodePreferencesSchema,
   DEFAULT_WORKTREE_BRANCH_PREFIX,
   EnvironmentInfoSchema,
   canTransitionSessionStatus,
@@ -56,6 +54,8 @@ import {
   prepareFtsIndexText,
   validateCronExpression,
   validateWorktreeBranchPrefix,
+  WorktreePreferencesPatchSchema,
+  WorktreePreferencesSchema,
   WsTicketRequestSchema
 } from "../index.js";
 
@@ -662,7 +662,6 @@ describe("protocol state machine & schemas", () => {
       id: "sess_agg_1",
       title: "FTS5 架构讨论",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: "/repo",
       lastSeq: 3,
@@ -1060,7 +1059,7 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
     });
   });
 
-  it("validates Code Worktree branch prefixes, codePreferences patch semantics, and worktree RPC schemas (#105)", () => {
+  it("validates Git Worktree branch prefixes, worktreePreferences patch semantics, legacy migration, and worktree RPC schemas (#105)", () => {
     expect(DEFAULT_WORKTREE_BRANCH_PREFIX).toBe("th/");
     expect(normalizeWorktreeBranchPrefix("feat")).toBe("feat/");
     expect(normalizeWorktreeBranchPrefix("  work/sub// ")).toBe("work/sub/");
@@ -1075,12 +1074,22 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
     }
 
     const defaults = normalizeHarnessSettings({});
-    expect(defaults.codePreferences).toEqual({
+    expect(defaults.worktreePreferences).toEqual({
       worktreeBranchPrefix: "th/",
       defaultUseWorktree: false
     });
 
-    const fullPrefs = CodePreferencesSchema.parse({});
+    // 兼容历史持久化 JSON 中的 codePreferences 自动平滑迁移为 worktreePreferences
+    const migratedFromLegacy = normalizeHarnessSettings({
+      codePreferences: { worktreeBranchPrefix: "legacy", defaultUseWorktree: true }
+    });
+    expect(migratedFromLegacy.worktreePreferences).toEqual({
+      worktreeBranchPrefix: "legacy/",
+      defaultUseWorktree: true
+    });
+    expect((migratedFromLegacy as Record<string, unknown>).codePreferences).toBeUndefined();
+
+    const fullPrefs = WorktreePreferencesSchema.parse({});
     expect(fullPrefs).toEqual({
       worktreeBranchPrefix: "th/",
       defaultUseWorktree: false
@@ -1088,13 +1097,13 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
 
     // 部分更新仅修改前缀时，不可默认覆盖 defaultUseWorktree
     const partialPatch = HarnessSettingsPatchSchema.parse({
-      codePreferences: { worktreeBranchPrefix: "code" }
+      worktreePreferences: { worktreeBranchPrefix: "code" }
     });
-    expect(partialPatch.codePreferences).toEqual({
+    expect(partialPatch.worktreePreferences).toEqual({
       worktreeBranchPrefix: "code/"
     });
-    expect(partialPatch.codePreferences?.defaultUseWorktree).toBeUndefined();
-    expect(CodePreferencesPatchSchema.parse({ defaultUseWorktree: true })).toEqual({
+    expect(partialPatch.worktreePreferences?.defaultUseWorktree).toBeUndefined();
+    expect(WorktreePreferencesPatchSchema.parse({ defaultUseWorktree: true })).toEqual({
       defaultUseWorktree: true
     });
 
@@ -1121,7 +1130,6 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
       id: "sess_wt_1",
       title: "Worktree Session",
       status: "idle",
-      workbenchMode: "code",
       workspaceRoot: worktreeMeta.path,
       worktree: worktreeMeta,
       createdAt: "2026-11-27T00:00:00.000Z",
@@ -1130,7 +1138,6 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
     expect(wtSession.worktree?.branch).toBe("th/session-abc");
 
     const createReq = RpcMethodSchemas["session.create"].params.parse({
-      workbenchMode: "code",
       useWorktree: true,
       worktreeBranch: "feat/custom"
     });
