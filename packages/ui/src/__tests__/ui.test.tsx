@@ -23,7 +23,10 @@ import {
   computePlusMenuPosition,
   computePlusSubMenuPosition
 } from "../components/ComposerDock.js";
-import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
+import {
+  resolveWorkspacePaneLayout,
+  WorkbenchLayout
+} from "../components/WorkbenchLayout.js";
 import { PendingInterruptCard } from "../components/ChatThread.js";
 import { CodeBlock, MarkdownContent } from "../components/MarkdownContent.js";
 import { DiffReviewerPane } from "../components/DiffReviewerPane.js";
@@ -174,6 +177,8 @@ afterEach(() => {
     sideChatMessages: [],
     sideChatLoading: false,
     sideChatModelWarning: false,
+    openPanels: [],
+    activeArtifactId: null,
     modelCatalog: [],
     setActiveModel: REAL_SET_ACTIVE_MODEL
   });
@@ -15662,5 +15667,336 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
       forceRemoveWorktree: true,
       deleteWorktreeBranch: true
     });
+  });
+});
+
+describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页防裁切 (#145)", () => {
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      activeSessionId: null,
+      sessions: [],
+      messages: [],
+      diffs: [],
+      artifacts: [],
+      openPanels: [],
+      activeArtifactId: null,
+      activeDiffId: null,
+      sideChatOpen: false,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("resolveWorkspacePaneLayout 在多面板并发宽度不足时按优先级收敛左侧栏与 FileTreePane (#145)", () => {
+    // 1440px 下 Left(264) + Right(308) + Files(288) + Main(420) + Diff(>=260) 需 1540px：
+    // 优先收敛左侧导航栏（保留顶栏展开入口），可用主宽升至 1132px >= 968px，保全 Files + Main + Diff 共存
+    expect(
+      resolveWorkspacePaneLayout({
+        viewportWidth: 1440,
+        compactWorkspace: false,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        showFiles: true,
+        hasRightSplit: true
+      })
+    ).toEqual({
+      renderLeftSidebarInline: false,
+      renderRightInspectorInline: true,
+      renderFilesPane: true,
+      availableMainWidthPx: 1132
+    });
+
+    // 1440px 下切换 SideChat(360) 替代 RightInspector(308) 时，收敛左侧栏后剩 1080px >= 968px，仍保全 Files + Main + Diff + SideChat
+    expect(
+      resolveWorkspacePaneLayout({
+        viewportWidth: 1440,
+        compactWorkspace: false,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: true,
+        showFiles: true,
+        hasRightSplit: true
+      })
+    ).toEqual({
+      renderLeftSidebarInline: false,
+      renderRightInspectorInline: false,
+      renderFilesPane: true,
+      availableMainWidthPx: 1080
+    });
+
+    // 1440px 下关闭 Diff（无右侧分屏）时，Left + SideChat + Files(288) + Main(420) 共需 1332px <= 1440px，全部内联共存
+    expect(
+      resolveWorkspacePaneLayout({
+        viewportWidth: 1440,
+        compactWorkspace: false,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: true,
+        showFiles: true,
+        hasRightSplit: false
+      })
+    ).toEqual({
+      renderLeftSidebarInline: true,
+      renderRightInspectorInline: false,
+      renderFilesPane: true,
+      availableMainWidthPx: 816
+    });
+
+    // 1440px 下仅开 Left + RightInspector + Diff（无 Files）时，剩 868px >= 680px，无需收敛左侧栏
+    expect(
+      resolveWorkspacePaneLayout({
+        viewportWidth: 1440,
+        compactWorkspace: false,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        showFiles: false,
+        hasRightSplit: true
+      })
+    ).toEqual({
+      renderLeftSidebarInline: true,
+      renderRightInspectorInline: true,
+      renderFilesPane: false,
+      availableMainWidthPx: 868
+    });
+
+    // 1280px 窄桌面同时开启 Left + SideChat + Files + Diff 时，左侧栏与文件树均自动收敛以保全 Main(420) + Diff(260)
+    expect(
+      resolveWorkspacePaneLayout({
+        viewportWidth: 1280,
+        compactWorkspace: false,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: true,
+        showFiles: true,
+        hasRightSplit: true
+      })
+    ).toEqual({
+      renderLeftSidebarInline: false,
+      renderRightInspectorInline: false,
+      renderFilesPane: false,
+      availableMainWidthPx: 920
+    });
+
+    // 1024px 紧凑屏：无 SideChat 时可用主宽 1024px >= 968px，允许 Files + Main + Diff 共存；打开 SideChat(280) 后收敛 Files
+    expect(
+      resolveWorkspacePaneLayout({
+        viewportWidth: 1024,
+        compactWorkspace: true,
+        leftSidebarOpen: false,
+        rightInspectorOpen: false,
+        sideChatOpen: false,
+        showFiles: true,
+        hasRightSplit: true
+      })
+    ).toEqual({
+      renderLeftSidebarInline: false,
+      renderRightInspectorInline: false,
+      renderFilesPane: true,
+      availableMainWidthPx: 1024
+    });
+
+    expect(
+      resolveWorkspacePaneLayout({
+        viewportWidth: 1024,
+        compactWorkspace: true,
+        leftSidebarOpen: false,
+        rightInspectorOpen: false,
+        sideChatOpen: true,
+        showFiles: true,
+        hasRightSplit: true
+      })
+    ).toEqual({
+      renderLeftSidebarInline: false,
+      renderRightInspectorInline: false,
+      renderFilesPane: false,
+      availableMainWidthPx: 744
+    });
+  });
+
+  it("1440px 与 1280px Code 模式多面板下 Diff 顶栏保持单行不折字、自动按优先级收敛面板且可按需呼出 (#145)", async () => {
+    const originalWidth = window.innerWidth;
+    const fakeClient = {
+      call: vi.fn(async (method: string) => (method === "workspace.tree" ? [] : {})),
+      subscribe: vi.fn(() => () => {})
+    };
+    const now = new Date().toISOString();
+
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+      useHarnessStore.setState({
+        client: fakeClient as never,
+        init: vi.fn(async () => {}),
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        workbenchMode: "code",
+        openPanels: ["files", "terminal", "diff"],
+        activeArtifactId: null,
+        activeDiffId: "diff-145",
+        diffs: [
+          {
+            diffId: "diff-145",
+            filePath: "packages/ui/src/components/DiffReviewerPane.tsx",
+            additions: 2,
+            deletions: 1,
+            patch: "@@ -1 +1 @@\n-old\n+new",
+            timestamp: now
+          }
+        ]
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      const diffPane = screen.getByLabelText("Diff 审查");
+      expect(diffPane.className).toContain("min-w-0");
+      expect(diffPane.className).not.toContain("min-w-[340px]");
+      // 1440px 同时开 Files + Diff + RightInspector 时优先收敛左侧栏，保全 FileTreePane 与 Diff 共存
+      expect(screen.queryByLabelText("左侧导航栏")).toBeNull();
+      expect(screen.getByLabelText("文件浏览")).toBeTruthy();
+
+      const filesToggle = screen.getByTitle("打开/关闭文件浏览");
+      expect(filesToggle.getAttribute("aria-pressed")).toBe("true");
+
+      // 顶栏仍可按需展开悬浮左侧导航栏并关闭
+      fireEvent.click(screen.getByRole("button", { name: "展开左侧导航栏" }));
+      expect(screen.getByLabelText("左侧导航栏")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "关闭紧凑导航栏" }));
+      expect(screen.queryByLabelText("左侧导航栏")).toBeNull();
+
+      const titleEl = within(diffPane).getByTestId("diff-pane-title");
+      expect(titleEl.textContent).toBe("Diff 审查");
+      expect(titleEl.className).toContain("shrink-0");
+      expect(titleEl.className).toContain("whitespace-nowrap");
+
+      const modeGroup = within(diffPane).getByRole("group", { name: "Diff 视图模式" });
+      expect(modeGroup.className).toContain("shrink-0");
+      expect(modeGroup.className).toContain("whitespace-nowrap");
+
+      const inlineBtn = within(diffPane).getByRole("button", { name: "内联" });
+      const splitBtn = within(diffPane).getByRole("button", { name: "并排" });
+      expect(inlineBtn.className).toContain("shrink-0");
+      expect(inlineBtn.className).toContain("whitespace-nowrap");
+      expect(splitBtn.className).toContain("shrink-0");
+      expect(splitBtn.className).toContain("whitespace-nowrap");
+
+      // 打开侧边对话抽屉时保持 Diff 审查与单行顶栏，不重现被压窄消失
+      fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+      expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
+      expect(screen.getByLabelText("Diff 审查")).toBeTruthy();
+      expect(within(screen.getByLabelText("Diff 审查")).getByTestId("diff-pane-title")).toBeTruthy();
+
+      // 关闭侧边对话与文件浏览后，左侧导航栏自动恢复内联展示
+      fireEvent.click(screen.getByRole("button", { name: "收起侧边对话" }));
+      fireEvent.click(screen.getByTitle("打开/关闭文件浏览"));
+      expect(screen.queryByLabelText("文件浏览")).toBeNull();
+      expect(screen.getByLabelText("左侧导航栏")).toBeTruthy();
+      expect(screen.getByLabelText("Diff 审查")).toBeTruthy();
+
+      // 验证更窄视口下当 FileTreePane 被自动收敛时，RightInspector 单击文件按钮一次即可让出 Diff 并恢复文件浏览
+      cleanup();
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1250 });
+      useHarnessStore.setState({
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        openPanels: ["files", "diff"]
+      });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+      expect(screen.queryByLabelText("文件浏览")).toBeNull();
+      expect(screen.getByLabelText("Diff 审查")).toBeTruthy();
+
+      const narrowFilesToggle = screen.getByTitle("打开/关闭文件浏览");
+      expect(narrowFilesToggle.getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(narrowFilesToggle);
+      expect(screen.queryByLabelText("Diff 审查")).toBeNull();
+      expect(screen.getByLabelText("文件浏览")).toBeTruthy();
+      expect(screen.getByTitle("打开/关闭文件浏览").getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
+  });
+
+  it("空会话欢迎页采用防裁切 my-auto 容器且切回空会话时强制重置 scrollTop 为 0 (#145)", async () => {
+    const now = new Date().toISOString();
+    const fakeClient = {
+      call: vi.fn(async (method: string) => (method === "workspace.tree" ? [] : {})),
+      subscribe: vi.fn(() => () => {})
+    };
+    const prevSession: SessionSummary = {
+      id: "sess-prev-145",
+      title: "Previous Session",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 2,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    useHarnessStore.setState({
+      client: fakeClient as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [prevSession],
+      activeSessionId: prevSession.id,
+      messages: [
+        {
+          id: "m1-u",
+          role: "user",
+          text: "Previous prompt",
+          toolCalls: [],
+          artifacts: [],
+          diffs: [],
+          createdAt: now
+        },
+        {
+          id: "m1-a",
+          role: "assistant",
+          text: "Previous response",
+          reasoning: "",
+          toolCalls: [],
+          artifacts: [],
+          diffs: [],
+          createdAt: now
+        }
+      ]
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const mainCol = screen.getByTestId("main-conversation-column");
+    const scrollViewport = mainCol.querySelector(".overflow-y-auto") as HTMLElement;
+    expect(scrollViewport).toBeTruthy();
+    scrollViewport.scrollTop = 240;
+    expect(scrollViewport.scrollTop).toBe(240);
+
+    // 切换至新建空会话后，欢迎页应使用 my-auto 防裁切布局且 viewport scrollTop 自动归零
+    await act(async () => {
+      await useHarnessStore.getState().createNewSession();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("empty-session-welcome")).toBeTruthy();
+    });
+
+    const welcomeWrapper = screen.getByTestId("empty-session-welcome-wrapper");
+    const welcomeRoot = screen.getByTestId("empty-session-welcome");
+    expect(welcomeWrapper.className).toContain("my-auto");
+    expect(welcomeWrapper.className).not.toContain("justify-center");
+    expect(welcomeRoot.className).not.toContain("justify-center");
+    expect(welcomeRoot.className).not.toContain("min-h-full");
+    expect(screen.getByTestId("empty-session-welcome-icon")).toBeTruthy();
+    expect(within(welcomeRoot).getByRole("heading", { name: "今天想一起完成什么？" })).toBeTruthy();
+    expect(scrollViewport.scrollTop).toBe(0);
+    expect(container.querySelector('[data-draft-new-session="true"]')).toBeTruthy();
   });
 });

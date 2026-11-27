@@ -128,9 +128,11 @@ function isPresetMatchingCurrent(
 export const RightInspector: React.FC<{
   platformBridge: IPlatformBridge;
   compact?: boolean;
+  filesPaneVisible?: boolean;
 }> = ({
   platformBridge,
-  compact = false
+  compact = false,
+  filesPaneVisible
 }) => {
   const {
     rightInspectorOpen,
@@ -138,6 +140,7 @@ export const RightInspector: React.FC<{
     setRightInspectorOpen,
     openPanels,
     activeArtifactId,
+    openArtifact,
     togglePanel,
     environment,
     contextSnapshot,
@@ -452,6 +455,7 @@ export const RightInspector: React.FC<{
     showBrowser: browserActive,
     showFiles: filesActive
   } = resolveRightPaneVisibility(openPanels, activeArtifactId);
+  const effectiveFilesActive = filesActive && (filesPaneVisible ?? true);
 
   return (
     <aside
@@ -550,12 +554,24 @@ export const RightInspector: React.FC<{
           <button
             type="button"
             title="打开/关闭文件浏览"
-            aria-pressed={filesActive}
-            onClick={() => togglePanel("files")}
+            aria-pressed={effectiveFilesActive}
+            onClick={() => {
+              if (filesActive && filesPaneVisible === false) {
+                if (activeArtifactId) {
+                  openArtifact(null);
+                } else if (diffActive) {
+                  togglePanel("diff");
+                } else if (browserActive) {
+                  togglePanel("browser");
+                }
+                return;
+              }
+              togglePanel("files");
+            }}
             className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
             style={{
-              backgroundColor: filesActive ? "var(--bg-active)" : "transparent",
-              color: filesActive ? "var(--text-primary)" : "var(--text-secondary)"
+              backgroundColor: effectiveFilesActive ? "var(--bg-active)" : "transparent",
+              color: effectiveFilesActive ? "var(--text-primary)" : "var(--text-secondary)"
             }}
           >
             <Folder className="h-3.5 w-3.5" />
