@@ -4124,8 +4124,42 @@ async function main() {
         const cronErr = dialog.locator('[data-testid="routine-cron-error"]');
         await cronErr.waitFor({ state: "visible", timeout: 5_000 });
         const cronErrText = (await cronErr.textContent()) || "";
-        if (!cronErrText.includes("Invalid cron expression")) {
+        if (!cronErrText.includes("Invalid cron expression") || !cronErrText.includes("0 9 * * *")) {
           throw new Error(`非法 Cron 错误提示内容异常: ${cronErrText}`);
+        }
+        if (/configuration entry|illegal characters|CronPattern/i.test(cronErrText)) {
+          throw new Error(`非法 Cron 错误提示不得直接暴露底层 croner 原文: ${cronErrText}`);
+        }
+        const layoutCheck = await dialog.evaluate((dlg) => {
+          const nameEl = dlg.querySelector('input[aria-label="Routine name"]');
+          const cronEl = dlg.querySelector('input[aria-label="Cron expression"]');
+          const promptEl = dlg.querySelector('textarea[aria-label="Routine prompt"]');
+          const errEl = dlg.querySelector('[data-testid="routine-cron-error"]');
+          if (!nameEl || !cronEl || !promptEl || !errEl) return null;
+          const nameRect = nameEl.getBoundingClientRect();
+          const cronRect = cronEl.getBoundingClientRect();
+          const promptRect = promptEl.getBoundingClientRect();
+          const errRect = errEl.getBoundingClientRect();
+          return {
+            topAligned: Math.abs(nameRect.top - cronRect.top) <= 1,
+            heightAligned: Math.abs(nameRect.height - cronRect.height) <= 1,
+            cronWidth: Math.round(cronRect.width),
+            promptWidth: Math.round(promptRect.width),
+            errWidth: Math.round(errRect.width),
+            errOverflowsX: errEl.scrollWidth > errEl.clientWidth + 1,
+            insideHalfGrid: Boolean(errEl.closest(".grid-cols-2"))
+          };
+        });
+        if (
+          !layoutCheck ||
+          !layoutCheck.topAligned ||
+          !layoutCheck.heightAligned ||
+          layoutCheck.insideHalfGrid ||
+          layoutCheck.errOverflowsX ||
+          layoutCheck.errWidth < layoutCheck.promptWidth - 2 ||
+          layoutCheck.errWidth <= layoutCheck.cronWidth + 20
+        ) {
+          throw new Error(`非法 Cron 错误提示布局未占满表单宽度或破坏两列对齐: ${JSON.stringify(layoutCheck)}`);
         }
         if ((await dialog.locator("text=Routine added.").count()) > 0) {
           throw new Error("非法 Cron 提交后不应展示 Routine added.");
