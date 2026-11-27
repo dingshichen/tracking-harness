@@ -5,12 +5,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
-  Code2,
   ExternalLink,
   Folder,
   GitBranch,
   LogOut,
-  MessageSquare,
   Moon,
   MoreHorizontal,
   PanelLeftClose,
@@ -139,8 +137,6 @@ export const LeftSidebar: React.FC = () => {
   const {
     leftSidebarOpen,
     toggleLeftSidebar,
-    workbenchMode,
-    setWorkbenchMode,
     sessions,
     sessionGroups,
     activeSessionId,
@@ -274,7 +270,7 @@ export const LeftSidebar: React.FC = () => {
     ? `账户与工作区菜单：${accountDisplayName} · ${environmentSubLabel}`
     : `账户与网关菜单：${accountDisplayName} · ${environmentSubLabel}`;
 
-  const canUseWorktree = workbenchMode === "code" && isEnvironmentGitRepo(environment);
+  const canUseWorktree = isEnvironmentGitRepo(environment);
 
   const openGroupPrompt = (state: GroupDialogState) => {
     setGroupNameInput(state.initialName ?? "");
@@ -569,7 +565,7 @@ export const LeftSidebar: React.FC = () => {
         borderRight: "1px solid var(--border-subtle)"
       }}
     >
-      {/* 1. Top global controls & Dual-Mode Segmented Control */}
+      {/* 1. Top global controls */}
       <div
         data-tauri-drag-region
         className="flex h-11 items-center justify-between px-3 pt-1"
@@ -612,52 +608,6 @@ export const LeftSidebar: React.FC = () => {
             style={{ color: "var(--text-secondary)" }}
           >
             <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Capsule Segmented Control: Cowork (Chat) vs </> (Code) */}
-        <div
-          role="tablist"
-          aria-label="工作模式"
-          className="flex items-center rounded-full p-0.5"
-          style={{
-            backgroundColor: "var(--bg-hover)",
-            border: "1px solid var(--border-subtle)"
-          }}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={workbenchMode === "cowork"}
-            title="对话协作模式"
-            onClick={() => void setWorkbenchMode("cowork")}
-            className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition"
-            style={{
-              backgroundColor:
-                workbenchMode === "cowork" ? "var(--bg-elevated)" : "transparent",
-              color:
-                workbenchMode === "cowork"
-                  ? "var(--text-primary)"
-                  : "var(--text-secondary)"
-            }}
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={workbenchMode === "code"}
-            title="代码工作台模式 (</>)"
-            onClick={() => void setWorkbenchMode("code")}
-            className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition"
-            style={{
-              backgroundColor:
-                workbenchMode === "code" ? "var(--bg-elevated)" : "transparent",
-              color:
-                workbenchMode === "code" ? "var(--text-primary)" : "var(--text-secondary)"
-            }}
-          >
-            <Code2 className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>

@@ -4,7 +4,7 @@ import { Eye, MessageSquareDashed, PanelLeftOpen, PanelRightOpen } from "lucide-
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 import { resolveRightPaneVisibility, useHarnessStore } from "../store/useHarnessStore.js";
-import { formatViewDensityLabel, formatWorkbenchModeLabel } from "../utils/labels.js";
+import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/labels.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
 import { ChatThread } from "./ChatThread.js";
@@ -57,7 +57,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     closeWorktreeCleanupModal,
     setModalOpen,
     activeArtifactId,
-    workbenchMode,
+    sessions,
+    activeSessionId,
     connected,
     connectionError,
     client,
@@ -204,6 +205,10 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   const { showFiles, showDiff, showBrowser, showTerminal, showArtifact } =
     resolveRightPaneVisibility(openPanels, activeArtifactId);
+  const activeSession = sessions.find((s) => s.id === activeSessionId);
+  const headerTitle = activeSession
+    ? formatSessionTitleForDisplay(activeSession.title)
+    : "新对话";
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
 
@@ -289,8 +294,13 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 <PanelLeftOpen className="h-4 w-4" />
               </button>
             )}
-            <span className="font-medium" style={{ color: "var(--text-secondary)" }}>
-              {formatWorkbenchModeLabel(workbenchMode)}
+            <span
+              data-testid="workbench-header-title"
+              className="max-w-[280px] truncate font-medium sm:max-w-[420px]"
+              style={{ color: "var(--text-secondary)" }}
+              title={headerTitle}
+            >
+              {headerTitle}
             </span>
             {!connected && connectionError && (
               <span className="flex items-center gap-1 rounded-full bg-red-500/15 py-0.5 pl-2 pr-1 text-[11px] text-red-500">

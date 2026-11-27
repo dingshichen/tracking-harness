@@ -86,7 +86,6 @@ describe("driver-local", () => {
       id: "sess-persist",
       title: "Persistent Session",
       status: "idle",
-      workbenchMode: "cowork",
       permissionMode: "auto",
       workspaceRoot: root,
       lastSeq: 0,
@@ -185,8 +184,29 @@ describe("driver-local", () => {
       expect(migrated?.isArchived).toBe(false);
       const pinned = await driver.persistence.sessions.update("s-old", { isPinned: true });
       expect(pinned.isPinned).toBe(true);
+      const createdAfterMigration = await driver.persistence.sessions.create({
+        id: "s-after-drop",
+        title: "迁移后新建会话",
+        status: "idle",
+        permissionMode: "auto",
+        workspaceRoot: root,
+        lastSeq: 0,
+        createdAt: "2026-11-27T00:00:00.000Z",
+        updatedAt: "2026-11-27T00:00:00.000Z"
+      });
+      expect(createdAfterMigration.id).toBe("s-after-drop");
     } finally {
       await driver.close();
+    }
+    // 校验静态迁移已彻底移除旧列 workbench_mode
+    const checkDb = new Database(dbPath);
+    try {
+      const migratedCols = (
+        checkDb.prepare("PRAGMA table_info(sessions)").all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      expect(migratedCols).not.toContain("workbench_mode");
+    } finally {
+      checkDb.close();
     }
   });
 
@@ -363,7 +383,6 @@ describe("driver-local", () => {
         id: "sess-lp-stats",
         title: "Stats Session",
         status: "idle",
-        workbenchMode: "cowork",
         permissionMode: "auto",
         workspaceRoot: wsLocalProcess,
         lastSeq: 0,
@@ -625,7 +644,6 @@ describe("driver-local", () => {
         id: "s-live-1",
         title: "SearchModal 改造",
         status: "idle",
-        workbenchMode: "code",
         permissionMode: "auto",
         workspaceRoot: wsA,
         groupId: "grp-search",
@@ -676,7 +694,6 @@ describe("driver-local", () => {
         id: "s-archived-other",
         title: "归档其他目录",
         status: "idle",
-        workbenchMode: "cowork",
         permissionMode: "auto",
         workspaceRoot: wsB,
         isArchived: true,
@@ -772,7 +789,6 @@ describe("driver-local", () => {
         id: "s-rewind",
         title: "Rewind Test Session",
         status: "idle",
-        workbenchMode: "cowork",
         permissionMode: "auto",
         workspaceRoot: root,
         lastSeq: 0,
@@ -843,7 +859,6 @@ describe("driver-local", () => {
         id: "s-reason-1",
         title: "Fast Mode Session",
         status: "idle",
-        workbenchMode: "cowork",
         permissionMode: "auto",
         workspaceRoot: root,
         reasoningEffort: "off",
@@ -968,7 +983,6 @@ describe("driver-local", () => {
         id: "sess-wt-alpha",
         title: "Alpha Feature",
         status: "idle",
-        workbenchMode: "code",
         permissionMode: "code",
         workspaceRoot: wt1.path,
         worktree: wt1,

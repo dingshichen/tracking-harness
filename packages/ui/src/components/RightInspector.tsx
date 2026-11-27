@@ -33,8 +33,7 @@ import {
 import { formatTokenCount, formatUsageSourceLabel } from "../utils/token-usage.js";
 import {
   formatContextCategoryLabel,
-  formatPermissionModeLabel,
-  formatWorkbenchModeLabel
+  formatPermissionModeLabel
 } from "../utils/labels.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";

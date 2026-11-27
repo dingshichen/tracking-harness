@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { HarnessEventEnvelope } from "./events.js";
-import { WorkbenchModeSchema } from "./models.js";
 import { SessionStatusSchema, type SessionSummary } from "./state-machine.js";
 
 /**
@@ -44,7 +43,6 @@ export type SessionSearchHitKind = z.infer<typeof SessionSearchHitKindSchema>;
 export const SessionSearchParamsSchema = z.object({
   query: z.string().trim().min(1).max(200),
   scope: SessionSearchScopeSchema.optional(),
-  workbenchMode: WorkbenchModeSchema.optional(),
   groupId: z.string().optional(),
   workspaceRoot: z.string().optional(),
   includeArchived: z.boolean().optional(),
@@ -101,7 +99,6 @@ export const SessionSearchResultItemSchema = z.object({
   sessionId: z.string(),
   sessionTitle: z.string(),
   sessionStatus: SessionStatusSchema,
-  workbenchMode: WorkbenchModeSchema,
   isPinned: z.boolean().optional(),
   isArchived: z.boolean().optional(),
   groupId: z.string().optional(),
@@ -644,7 +641,6 @@ export function aggregateSessionSearchHits(
   for (const doc of candidates) {
     const s = doc.session;
     if (!includeArchived && s.isArchived) continue;
-    if (params.workbenchMode && s.workbenchMode !== params.workbenchMode) continue;
     if (params.groupId !== undefined && s.groupId !== params.groupId) continue;
     if (params.workspaceRoot && s.workspaceRoot !== params.workspaceRoot) continue;
     if (!hitKindMatchesScope(doc.hitKind, scope)) continue;
@@ -709,7 +705,6 @@ export function aggregateSessionSearchHits(
       sessionId: session.id,
       sessionTitle: session.title,
       sessionStatus: session.status,
-      workbenchMode: session.workbenchMode,
       isPinned: Boolean(session.isPinned),
       isArchived: Boolean(session.isArchived),
       ...(session.groupId ? { groupId: session.groupId } : {}),

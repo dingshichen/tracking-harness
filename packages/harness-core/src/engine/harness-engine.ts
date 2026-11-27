@@ -80,8 +80,7 @@ import {
   type TokenUsageSummary,
   type ToolCategory,
   type ToolPermissionRules,
-  type TurnCheckpoint,
-  type WorkbenchMode
+  type TurnCheckpoint
 } from "@tracking-harness/protocol";
 import {
   createHarnessCompositeBackend,
@@ -539,9 +538,9 @@ export class HarnessEngine {
       }
     }
 
-    const mergedCodePreferences = {
-      ...current.codePreferences,
-      ...sanitizedPatch.codePreferences
+    const mergedWorktreePreferences = {
+      ...current.worktreePreferences,
+      ...sanitizedPatch.worktreePreferences
     };
 
     const merged = normalizeHarnessSettings(
@@ -557,7 +556,7 @@ export class HarnessEngine {
         plugins: nextPlugins,
         disabledSkillIds: nextDisabledSkillIds,
         gateways: sanitizedPatch.gateways ?? current.gateways,
-        codePreferences: mergedCodePreferences
+        worktreePreferences: mergedWorktreePreferences
       },
       this.defaultSettings
     );
@@ -969,7 +968,6 @@ export class HarnessEngine {
   async createSession(input: {
     title?: string;
     workspaceRoot?: string;
-    workbenchMode?: WorkbenchMode;
     permissionMode?: PermissionMode;
     modelId?: string;
     reasoningEffort?: ReasoningEffort;
@@ -979,7 +977,6 @@ export class HarnessEngine {
   } = {}): Promise<SessionSummary> {
     const settings = await this.getRawSettings();
     const now = nowIso();
-    const workbenchMode = input.workbenchMode ?? "cowork";
     const baseWorkspaceRoot = input.workspaceRoot ?? this.driver.fs.getRootPath();
 
     if (input.groupId) {
@@ -998,9 +995,6 @@ export class HarnessEngine {
     let resolvedWorkspaceRoot = baseWorkspaceRoot;
 
     if (input.useWorktree) {
-      if (workbenchMode !== "code") {
-        throw new Error("仅代码工作台模式支持创建独立 Git Worktree 会话。");
-      }
       if (!this.driver.env.createGitWorktree) {
         throw new Error("当前运行驱动不支持创建独立 Git Worktree。");
       }
@@ -1008,7 +1002,7 @@ export class HarnessEngine {
         workspaceRoot: baseWorkspaceRoot,
         sessionId,
         title: input.title?.trim(),
-        branchPrefix: settings.codePreferences?.worktreeBranchPrefix,
+        branchPrefix: settings.worktreePreferences?.worktreeBranchPrefix,
         branchName: input.worktreeBranch
       });
       resolvedWorkspaceRoot = worktreeInfo.path;
@@ -1021,7 +1015,6 @@ export class HarnessEngine {
       id: sessionId,
       title: input.title?.trim() || "新对话",
       status: "idle",
-      workbenchMode,
       permissionMode: input.permissionMode ?? settings.permissionMode,
       workspaceRoot: resolvedWorkspaceRoot,
       modelId: (input.modelId || settings.activeModelId) || undefined,
@@ -1065,7 +1058,6 @@ export class HarnessEngine {
     const docs: SearchableSessionDoc[] = [];
     for (const session of sessions) {
       if (params.includeArchived === false && session.isArchived) continue;
-      if (params.workbenchMode && session.workbenchMode !== params.workbenchMode) continue;
       if (params.groupId !== undefined && session.groupId !== params.groupId) continue;
       if (params.workspaceRoot && session.workspaceRoot !== params.workspaceRoot) continue;
       const events = await this.driver.persistence.events.readAfter(session.id, 0);
@@ -1320,7 +1312,6 @@ export class HarnessEngine {
 
   async updateSessionMode(input: {
     sessionId: string;
-    workbenchMode?: WorkbenchMode;
     permissionMode?: PermissionMode;
     modelId?: string;
     reasoningEffort?: ReasoningEffort | null;
@@ -1334,7 +1325,6 @@ export class HarnessEngine {
     }
     this.activeAgents.delete(input.sessionId);
     return this.driver.persistence.sessions.update(input.sessionId, {
-      workbenchMode: input.workbenchMode ?? session.workbenchMode,
       permissionMode: input.permissionMode ?? session.permissionMode,
       modelId: input.modelId ?? session.modelId,
       ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
@@ -2129,7 +2119,6 @@ export class HarnessEngine {
       id: createId("sess"),
       title: forkedTitle,
       status: "idle",
-      workbenchMode: sourceSession.workbenchMode,
       permissionMode: sourceSession.permissionMode,
       workspaceRoot: sourceSession.worktree
         ? sourceSession.worktree.repoRoot
@@ -2340,7 +2329,6 @@ export class HarnessEngine {
 
     const session = await this.createSession({
       title: `Routine: ${routine.name}`,
-      workbenchMode: "cowork",
       permissionMode: preferredMode
     });
     this.routineRunIds.add(session.id);

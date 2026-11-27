@@ -46,7 +46,7 @@ import { CustomizeMemorySection, CustomizeSkillsSection } from "./CustomizeSecti
 import { SettingsMcpSection, SettingsPluginsSection } from "./SettingsMcpPluginsSections.js";
 import { PermissionSettingsSection } from "./PermissionSettingsSection.js";
 import { AccountUsageSection } from "./AccountUsageSection.js";
-import { CodePreferencesSection } from "./CodePreferencesSection.js";
+import { WorktreePreferencesSection } from "./WorktreePreferencesSection.js";
 import {
   CustomModelEditorForm,
   ModelCapabilityBadges,
@@ -58,7 +58,7 @@ import {
   type ProviderKeySource
 } from "./ProviderKeySourceField.js";
 import { ProviderCardHeader } from "./ProviderCardHeader.js";
-import { formatReasoningEffortLabel, formatWorkbenchModeLabel } from "../utils/labels.js";
+import { formatReasoningEffortLabel } from "../utils/labels.js";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -846,9 +846,6 @@ export const SearchModal: React.FC = () => {
                     </span>
                   )}
                 </div>
-                <span className="font-code shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  {formatWorkbenchModeLabel(s.workbenchMode)}
-                </span>
               </button>
             ))
           )}
@@ -951,12 +948,6 @@ export const SearchModal: React.FC = () => {
                           已归档
                         </span>
                       )}
-                      <span
-                        className="font-code text-[10px]"
-                        style={{ color: "var(--text-muted)" }}
-                      >
-                        {formatWorkbenchModeLabel(item.workbenchMode)}
-                      </span>
                       <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
                         {formatSearchTimestamp(item.matchedAt || item.updatedAt)}
                       </span>
@@ -1783,8 +1774,8 @@ export const SettingsModal: React.FC = () => {
   const permissionsSectionRef = useRef<HTMLElement>(null);
   const permissionModeSelectRef = useRef<HTMLSelectElement>(null);
   const compactionSectionRef = useRef<HTMLElement>(null);
-  const codeSectionRef = useRef<HTMLElement>(null);
-  const codePrefixInputRef = useRef<HTMLInputElement>(null);
+  const worktreeSectionRef = useRef<HTMLElement>(null);
+  const worktreePrefixInputRef = useRef<HTMLInputElement>(null);
   const appearanceSectionRef = useRef<HTMLElement>(null);
   const thresholdSliderRef = useRef<HTMLInputElement>(null);
 
@@ -1823,10 +1814,10 @@ export const SettingsModal: React.FC = () => {
       clearSettingsFocusSection();
       compactionSectionRef.current?.scrollIntoView?.({ block: "nearest" });
       thresholdSliderRef.current?.focus();
-    } else if (settingsFocusSection === "code") {
+    } else if (settingsFocusSection === "worktree") {
       clearSettingsFocusSection();
-      codeSectionRef.current?.scrollIntoView?.({ block: "nearest" });
-      codePrefixInputRef.current?.focus();
+      worktreeSectionRef.current?.scrollIntoView?.({ block: "nearest" });
+      worktreePrefixInputRef.current?.focus();
     } else if (settingsFocusSection === "appearance") {
       clearSettingsFocusSection();
       appearanceSectionRef.current?.scrollIntoView?.({ block: "nearest" });
@@ -2819,10 +2810,10 @@ export const SettingsModal: React.FC = () => {
           );
         })()}
 
-        {/* 2c. Code Workbench Preferences Section */}
-        <CodePreferencesSection
-          sectionRef={codeSectionRef}
-          prefixInputRef={codePrefixInputRef}
+        {/* 2c. Git Worktree Isolation Preferences Section */}
+        <WorktreePreferencesSection
+          sectionRef={worktreeSectionRef}
+          prefixInputRef={worktreePrefixInputRef}
         />
 
         {/* 2d. Appearance & Preferences Section */}

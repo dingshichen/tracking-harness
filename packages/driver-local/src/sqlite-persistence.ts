@@ -133,14 +133,13 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         const createTx = this.db.transaction((item: SessionSummary) => {
           this.db
             .prepare(
-              `INSERT INTO sessions (id, title, status, workbench_mode, permission_mode, workspace_root, model_id, reasoning_effort, last_seq, is_unread, is_pinned, is_archived, group_id, worktree_json, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              `INSERT INTO sessions (id, title, status, permission_mode, workspace_root, model_id, reasoning_effort, last_seq, is_unread, is_pinned, is_archived, group_id, worktree_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
             )
             .run(
               item.id,
               item.title,
               item.status,
-              item.workbenchMode,
               item.permissionMode,
               item.workspaceRoot,
               item.modelId ?? null,
@@ -204,13 +203,12 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           this.db
             .prepare(
               `UPDATE sessions
-               SET title = ?, status = ?, workbench_mode = ?, permission_mode = ?, workspace_root = ?, model_id = ?, reasoning_effort = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, worktree_json = ?, updated_at = ?
+               SET title = ?, status = ?, permission_mode = ?, workspace_root = ?, model_id = ?, reasoning_effort = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, worktree_json = ?, updated_at = ?
                WHERE id = ?`
             )
             .run(
               item.title,
               item.status,
-              item.workbenchMode,
               item.permissionMode,
               item.workspaceRoot,
               item.modelId ?? null,
@@ -498,7 +496,6 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
         status TEXT NOT NULL,
-        workbench_mode TEXT NOT NULL,
         permission_mode TEXT NOT NULL,
         workspace_root TEXT NOT NULL,
         model_id TEXT,
@@ -565,6 +562,9 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     }
     if (!cols.has("worktree_json")) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN worktree_json TEXT;");
+    }
+    if (cols.has("workbench_mode")) {
+      this.db.exec("ALTER TABLE sessions DROP COLUMN workbench_mode;");
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions (group_id);");
 
@@ -935,10 +935,6 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     if (params.includeArchived === false) {
       filterClauses.push("s.is_archived = 0");
     }
-    if (params.workbenchMode) {
-      filterClauses.push("s.workbench_mode = ?");
-      filterArgs.push(params.workbenchMode);
-    }
     if (params.groupId !== undefined) {
       filterClauses.push("s.group_id = ?");
       filterArgs.push(params.groupId);
@@ -953,7 +949,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       d.id AS doc_id, d.session_id AS doc_session_id, d.doc_key, d.hit_kind, d.seq,
       d.message_id, d.artifact_id, d.artifact_title, d.tool_call_id, d.tool_name,
       d.title_text, d.body_text, d.matched_at,
-      s.id, s.title, s.status, s.workbench_mode, s.permission_mode, s.workspace_root,
+      s.id, s.title, s.status, s.permission_mode, s.workspace_root,
       s.model_id, s.reasoning_effort, s.last_seq, s.is_unread, s.is_pinned, s.is_archived, s.group_id,
       s.worktree_json, s.created_at, s.updated_at
     `;
@@ -1036,7 +1032,6 @@ interface SessionRow {
   id: string;
   title: string;
   status: SessionStatus;
-  workbench_mode: "cowork" | "code";
   permission_mode: "ask" | "plan" | "code" | "auto";
   workspace_root: string;
   model_id: string | null;
@@ -1099,7 +1094,6 @@ function rowToSession(row: SessionRow): SessionSummary {
     id: row.id,
     title: row.title,
     status: row.status,
-    workbenchMode: row.workbench_mode,
     permissionMode: row.permission_mode,
     workspaceRoot: row.workspace_root,
     modelId: row.model_id ?? undefined,

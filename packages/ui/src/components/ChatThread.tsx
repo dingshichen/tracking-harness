@@ -2121,7 +2121,6 @@ const EmptySessionWelcome: React.FC = () => {
   const authStatus = useHarnessStore((s) => s.authStatus);
   const executionMode = useHarnessStore((s) => s.executionMode);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
-  const workbenchMode = useHarnessStore((s) => s.workbenchMode);
   const environment = useHarnessStore((s) => s.environment);
   const pendingSessionUseWorktree = useHarnessStore((s) => s.pendingSessionUseWorktree);
   const setPendingSessionUseWorktree = useHarnessStore((s) => s.setPendingSessionUseWorktree);
@@ -2135,10 +2134,9 @@ const EmptySessionWelcome: React.FC = () => {
   const applyPreset = useHarnessStore((s) => s.applyPreset);
   const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
 
-  const canToggleWorktree =
-    activeSessionId === null && workbenchMode === "code" && isEnvironmentGitRepo(environment);
+  const canToggleWorktree = activeSessionId === null && isEnvironmentGitRepo(environment);
   const worktreeBranchPrefix =
-    settings?.codePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
+    settings?.worktreePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
 
   const pendingGroup = useMemo(
     () =>
@@ -2250,7 +2248,7 @@ const EmptySessionWelcome: React.FC = () => {
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => openSettings("code")}
+              onClick={() => openSettings("worktree")}
               className="rounded-lg px-2 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-secondary)" }}
             >

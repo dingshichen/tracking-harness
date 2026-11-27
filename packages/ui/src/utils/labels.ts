@@ -171,17 +171,6 @@ export function formatSessionTitleForDisplay(title: string | undefined | null): 
   return title;
 }
 
-export function formatWorkbenchModeLabel(mode: string): string {
-  switch (mode) {
-    case "code":
-      return "代码工作台";
-    case "cowork":
-      return "对话协作";
-    default:
-      return mode;
-  }
-}
-
 export function formatProviderTypeLabel(type: string): string {
   switch (type) {
     case "openai":

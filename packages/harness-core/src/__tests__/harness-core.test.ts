@@ -3210,22 +3210,16 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     const engine = new HarnessEngine({ driver });
     await enableMockProviderAndModel(engine);
     await engine.updateSettings({
-      codePreferences: { worktreeBranchPrefix: "feat/", defaultUseWorktree: false }
+      worktreePreferences: { worktreeBranchPrefix: "feat/", defaultUseWorktree: false }
     });
 
-    // 非 Code 模式开启 useWorktree 时必须明确拦截
-    await expect(
-      engine.createSession({ workbenchMode: "cowork", useWorktree: true, title: "Cowork Blocked" })
-    ).rejects.toThrow(/仅代码工作台模式/);
-
+    // 统一工作台下不再区分模式，挂载 Git 仓库后可直接创建独立 Git Worktree 会话
     const s1 = await engine.createSession({
       title: "Worker Alpha",
-      workbenchMode: "code",
       useWorktree: true
     });
     const s2 = await engine.createSession({
       title: "Worker Beta",
-      workbenchMode: "code",
       useWorktree: true
     });
 
