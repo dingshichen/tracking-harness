@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Check, Copy, ExternalLink, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { DesktopWindowControls } from "./DesktopWindowControls.js";
 
 /**
  * 统一浏览器单点登录引导界面（支持 Desktop 原生回环与 Web 弹窗/跳转模式，对标 Claude / ChatGPT / Antigravity）。
@@ -64,12 +65,46 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authStatus, configuredControlCenterUrl]);
 
-  if (ssoFlowState === "popup_callback_done") {
-    return (
+  const isDesktop = platformBridge.isDesktop;
+
+  const renderShell = (content: React.ReactNode) => (
+    <div
+      data-testid="control-center-login-view"
+      className="flex h-screen w-screen flex-col overflow-hidden"
+      style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+    >
+      {isDesktop && (
+        <header
+          data-tauri-drag-region
+          data-testid="login-window-header"
+          className="flex h-11 shrink-0 items-center justify-between px-3 text-xs select-none"
+        >
+          <div
+            className="pointer-events-none flex items-center gap-2 font-medium"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <Sparkles className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <span>Tracking Harness</span>
+          </div>
+          <DesktopWindowControls platformBridge={platformBridge} />
+        </header>
+      )}
       <div
-        data-testid="control-center-login-view"
-        className="flex h-screen w-screen flex-col items-center justify-center gap-3 p-6 text-center text-xs"
-        style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+        data-testid="login-drag-canvas"
+        data-tauri-drag-region={isDesktop ? "" : undefined}
+        className="slim-scroll flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto p-6"
+      >
+        {content}
+      </div>
+    </div>
+  );
+
+  if (ssoFlowState === "popup_callback_done") {
+    return renderShell(
+      <div
+        className={`flex flex-col items-center justify-center gap-3 text-center text-xs ${
+          isDesktop ? "pointer-events-none select-none" : ""
+        }`.trim()}
       >
         <div
           className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-600/15 text-emerald-600"
@@ -85,11 +120,12 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
   }
 
   if (authStatus === "checking" || ssoFlowState === "exchanging") {
-    return (
+    return renderShell(
       <div
-        data-testid="control-center-login-view"
-        className="flex h-screen w-screen flex-col items-center justify-center gap-3 text-xs"
-        style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-secondary)" }}
+        className={`flex flex-col items-center justify-center gap-3 text-xs ${
+          isDesktop ? "pointer-events-none select-none" : ""
+        }`.trim()}
+        style={{ color: "var(--text-secondary)" }}
       >
         <Loader2 className="h-5 w-5 animate-spin" style={{ color: "var(--accent)" }} />
         <span>
@@ -137,19 +173,16 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
   const displayError = localError || authError || statusError;
   const portalHint = controlCenterPortalUrl || "Control Center Portal";
 
-  return (
+  return renderShell(
     <div
-      data-testid="control-center-login-view"
-      className="flex min-h-screen w-screen items-center justify-center p-6"
-      style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+      data-no-drag={isDesktop ? "" : undefined}
+      data-tauri-drag-region={isDesktop ? "false" : undefined}
+      className="w-full max-w-md rounded-2xl p-6 shadow-xl"
+      style={{
+        backgroundColor: "var(--bg-elevated)",
+        border: "1px solid var(--border-strong)"
+      }}
     >
-      <div
-        className="w-full max-w-md rounded-2xl p-6 shadow-xl"
-        style={{
-          backgroundColor: "var(--bg-elevated)",
-          border: "1px solid var(--border-strong)"
-        }}
-      >
         <div className="mb-5 flex items-center gap-3">
           <div
             className="flex h-10 w-10 items-center justify-center rounded-xl"
@@ -302,6 +335,5 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
           </div>
         )}
       </div>
-    </div>
   );
 };

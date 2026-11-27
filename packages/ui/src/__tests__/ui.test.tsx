@@ -8253,6 +8253,114 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     }
   });
 
+  it("LoginView renders frameless drag regions and window controls on Desktop without affecting Web", async () => {
+    const prev = useHarnessStore.getState();
+    const realActions = {
+      setControlCenterUrl: prev.setControlCenterUrl,
+      checkControlCenterStatus: prev.checkControlCenterStatus,
+      startBrowserSsoLogin: prev.startBrowserSsoLogin,
+      cancelBrowserSsoLogin: prev.cancelBrowserSsoLogin
+    };
+
+    const minimizeWindow = vi.fn(async () => {});
+    const toggleMaximizeWindow = vi.fn(async () => {});
+    const closeWindow = vi.fn(async () => {});
+    const checkStatus = vi.fn(async () => ({
+      initialized: true,
+      oidcEnabled: false,
+      registrationAllowed: false,
+      portalUrl: "http://127.0.0.1:17722"
+    }));
+
+    try {
+      useHarnessStore.setState({
+        authStatus: "unauthenticated",
+        authError: null,
+        ssoFlowState: "idle",
+        ssoAuthorizeUrl: null,
+        controlCenterUrl: "http://127.0.0.1:17721",
+        controlCenterPortalUrl: "http://127.0.0.1:17722",
+        setControlCenterUrl: vi.fn(),
+        checkControlCenterStatus: checkStatus,
+        startBrowserSsoLogin: vi.fn(async () => {}),
+        cancelBrowserSsoLogin: vi.fn(async () => {})
+      });
+
+      const webBridge = createBrowserPlatformBridge({
+        isDesktop: false,
+        platform: "web",
+        defaultControlCenterUrl: "http://127.0.0.1:17721",
+        defaultControlCenterPortalUrl: "http://127.0.0.1:17722",
+        requireControlCenterAuth: true
+      });
+      const desktopBridge = {
+        ...webBridge,
+        isDesktop: true,
+        platform: "windows" as const,
+        minimizeWindow,
+        toggleMaximizeWindow,
+        closeWindow
+      };
+
+      // 1. Web 模式不渲染桌面顶栏、窗口控制按钮及拖拽区域
+      const webRender = render(<LoginView platformBridge={webBridge} />);
+      expect(screen.queryByTestId("login-window-header")).toBeNull();
+      expect(screen.queryByTestId("desktop-window-controls")).toBeNull();
+      expect(document.querySelector("[data-tauri-drag-region]")).toBeNull();
+      webRender.unmount();
+
+      // 2. Desktop idle 状态：渲染拖拽顶栏、画布拖拽区、唯一窗口控制按钮与卡片免拖拽标记
+      const idleRender = render(<LoginView platformBridge={desktopBridge} />);
+      await waitFor(() => {
+        expect(screen.getByTestId("login-window-header")).toBeTruthy();
+      });
+      const header = screen.getByTestId("login-window-header");
+      const canvas = screen.getByTestId("login-drag-canvas");
+      expect(header.hasAttribute("data-tauri-drag-region")).toBe(true);
+      expect(canvas.hasAttribute("data-tauri-drag-region")).toBe(true);
+      expect(screen.getAllByTestId("desktop-window-controls")).toHaveLength(1);
+      const card = canvas.querySelector('[data-tauri-drag-region="false"]');
+      expect(card).toBeTruthy();
+      expect(card?.hasAttribute("data-no-drag")).toBe(true);
+
+      fireEvent.click(within(header).getByRole("button", { name: "Minimize" }));
+      fireEvent.click(within(header).getByRole("button", { name: "Maximize" }));
+      fireEvent.click(within(header).getByRole("button", { name: "Close" }));
+      expect(minimizeWindow).toHaveBeenCalledTimes(1);
+      expect(toggleMaximizeWindow).toHaveBeenCalledTimes(1);
+      expect(closeWindow).toHaveBeenCalledTimes(1);
+      idleRender.unmount();
+
+      // 3. Desktop waiting_browser 状态
+      useHarnessStore.setState({
+        authStatus: "unauthenticated",
+        ssoFlowState: "waiting_browser",
+        ssoAuthorizeUrl: "http://127.0.0.1:17722/sso/authorize?state=xyz"
+      });
+      const waitingRender = render(<LoginView platformBridge={desktopBridge} />);
+      expect(screen.getByTestId("login-window-header").hasAttribute("data-tauri-drag-region")).toBe(true);
+      expect(screen.getByTestId("login-drag-canvas").hasAttribute("data-tauri-drag-region")).toBe(true);
+      expect(screen.getAllByTestId("desktop-window-controls")).toHaveLength(1);
+      expect(screen.getByTestId("login-drag-canvas").querySelector('[data-tauri-drag-region="false"]')).toBeTruthy();
+      waitingRender.unmount();
+
+      // 4. Desktop checking / exchanging 状态
+      for (const statePatch of [
+        { authStatus: "checking" as const, ssoFlowState: "idle" as const },
+        { authStatus: "unauthenticated" as const, ssoFlowState: "exchanging" as const }
+      ]) {
+        useHarnessStore.setState(statePatch);
+        const loadingRender = render(<LoginView platformBridge={desktopBridge} />);
+        expect(screen.getByTestId("login-window-header").hasAttribute("data-tauri-drag-region")).toBe(true);
+        expect(screen.getByTestId("login-drag-canvas").hasAttribute("data-tauri-drag-region")).toBe(true);
+        expect(screen.getAllByTestId("desktop-window-controls")).toHaveLength(1);
+        loadingRender.unmount();
+      }
+    } finally {
+      useHarnessStore.setState(realActions);
+    }
+  });
+
   it("startBrowserSsoLogin supports Desktop loopback flow and exchanges PKCE code", async () => {
     const prev = useHarnessStore.getState();
     const realActions = {
