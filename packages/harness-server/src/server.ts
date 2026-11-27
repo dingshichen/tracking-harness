@@ -105,16 +105,23 @@ export async function createHarnessServer(
 
   app.post("/upload", async (request, reply) => {
     const body = request.body as
-      | { name?: string; contentBase64?: string; mimeType?: string }
+      | { name?: string; contentBase64?: string; mimeType?: string; sessionId?: string }
       | undefined;
     if (!body?.name || typeof body.contentBase64 !== "string") {
       return reply.status(400).send({ error: "Expected { name, contentBase64 }" });
+    }
+    let targetFs = driver.fs;
+    if (body.sessionId && driver.fs.withRootPath) {
+      const session = await driver.persistence.sessions.get(body.sessionId);
+      if (session && session.workspaceRoot !== driver.fs.getRootPath()) {
+        targetFs = driver.fs.withRootPath(session.workspaceRoot);
+      }
     }
     const safeName = path.basename(body.name).replace(/[^a-zA-Z0-9._-]/g, "_");
     const relPath = `/.tracking-harness/uploads/${Date.now()}_${safeName}`;
     const decoded = Buffer.from(body.contentBase64, "base64");
     const isText = (body.mimeType ?? "").startsWith("text/") || /\.(md|txt|json|ts|tsx|js|py)$/i.test(safeName);
-    await driver.fs.write(
+    await targetFs.write(
       relPath,
       isText ? decoded.toString("utf8") : `[base64:${body.mimeType ?? "application/octet-stream"}]\n${body.contentBase64}`
     );

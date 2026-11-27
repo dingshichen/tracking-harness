@@ -1,16 +1,24 @@
-import { execFile } from "node:child_process";
-import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import type {
+  CreateGitWorktreeOptions,
   EnvironmentInfo,
   IEnvMetadataDriver,
   MemoryFileSummary,
+  RemoveGitWorktreeOptions,
+  RemoveGitWorktreeResult,
+  SessionWorktreeInfo,
+  SessionWorktreeStatus,
   SkillSummary,
   WorkspaceStorageStats
 } from "@tracking-harness/protocol";
 
+import {
+  createGitWorktree as createLocalGitWorktree,
+  detectGitContext,
+  inspectGitWorktree as inspectLocalGitWorktree,
+  removeGitWorktree as removeLocalGitWorktree
+} from "./git-worktree.js";
 import {
   collectMemoryFilesFromCandidates,
   readMemoryFileFromCandidates,
@@ -29,8 +37,6 @@ import {
   measureSqliteDbBytes
 } from "./storage-stats.js";
 
-const execFileAsync = promisify(execFile);
-
 export interface LocalEnvMetadataOptions {
   hostLabel?: string;
   mode?: "local" | "sandbox";
@@ -47,27 +53,7 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
 
   async getEnvironmentInfo(activeRoot: string): Promise<EnvironmentInfo> {
     const resolved = path.resolve(activeRoot);
-    let gitBranch: string | undefined;
-    let gitDirtyCount: number | undefined;
-
-    try {
-      const { stdout: branchOut } = await execFileAsync(
-        "git",
-        ["rev-parse", "--abbrev-ref", "HEAD"],
-        { cwd: resolved, timeout: 3000 }
-      );
-      gitBranch = branchOut.trim() || undefined;
-
-      const { stdout: statusOut } = await execFileAsync(
-        "git",
-        ["status", "--porcelain"],
-        { cwd: resolved, timeout: 3000 }
-      );
-      const lines = statusOut.split(/\r?\n/).filter((l) => l.trim().length > 0);
-      gitDirtyCount = lines.length;
-    } catch {
-      // 不是 git 仓库
-    }
+    const gitCtx = await detectGitContext(resolved);
 
     const mode = this.envOptions.mode ?? "local";
     const hostLabel =
@@ -84,11 +70,30 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
       platform: `${os.platform()} (${os.arch()})`,
       workspaceRoots: [resolved],
       activeRoot: resolved,
-      gitBranch,
-      gitDirtyCount,
+      isGitRepo: gitCtx.isGitRepo,
+      gitRepoRoot: gitCtx.repoRoot,
+      gitBranch: gitCtx.gitBranch,
+      gitDirtyCount: gitCtx.gitDirtyCount,
       ...(this.envOptions.sandboxId ? { sandboxId: this.envOptions.sandboxId } : {}),
       vncAvailable: false
     };
+  }
+
+  async createGitWorktree(options: CreateGitWorktreeOptions): Promise<SessionWorktreeInfo> {
+    const useTempDir = this.dbPath === ":memory:" && !this.dataDir;
+    return createLocalGitWorktree(options, {
+      dataDir: this.dataDir,
+      homeDir: this.homeDir,
+      useTempDir
+    });
+  }
+
+  async inspectGitWorktree(worktree: SessionWorktreeInfo): Promise<SessionWorktreeStatus> {
+    return inspectLocalGitWorktree(worktree);
+  }
+
+  async removeGitWorktree(options: RemoveGitWorktreeOptions): Promise<RemoveGitWorktreeResult> {
+    return removeLocalGitWorktree(options);
   }
 
   private getMemoryCandidates(workspaceRoot: string): MemoryFileCandidate[] {

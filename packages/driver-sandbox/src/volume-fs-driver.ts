@@ -30,6 +30,10 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
     this.rootPath = resolved;
   }
 
+  withRootPath(rootPath: string): IFileSystemDriver {
+    return new SandboxVolumeFsDriver(rootPath);
+  }
+
   private resolveSafe(targetPath: string): { abs: string; relPosix: string } {
     const normalizedInput = targetPath.replaceAll("\\", "/");
     let candidate: string;

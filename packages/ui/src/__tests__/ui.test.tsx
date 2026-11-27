@@ -2,6 +2,7 @@
 import React from "react";
 import { act, cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_WORKTREE_BRANCH_PREFIX } from "@tracking-harness/protocol";
 import type {
   ArtifactRecord,
   EnvironmentPreset,
@@ -15343,5 +15344,273 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
         workspaceRoot: "/repo/custom"
       })
     );
+  });
+
+  it("shows Code Worktree entry controls only in Code + Git repo and handles settings prefix & cleanup dialog (#105)", async () => {
+    const worktreeSession: SessionSummary = {
+      id: "sess-wt-ui",
+      title: "Worktree Feature Task",
+      status: "idle",
+      workbenchMode: "code",
+      permissionMode: "code",
+      workspaceRoot: "/worktrees/sess-wt-ui",
+      worktree: {
+        path: "/worktrees/sess-wt-ui",
+        branch: "feat/worktree-feature",
+        repoRoot: "/repo",
+        baseBranch: "main"
+      },
+      lastSeq: 0,
+      createdAt: "2026-11-27T00:00:00.000Z",
+      updatedAt: "2026-11-27T00:00:00.000Z"
+    };
+
+    const sessionList: SessionSummary[] = [worktreeSession];
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "settings.update") {
+        const cur = useHarnessStore.getState().settings!;
+        const nextCodePrefs = (params as { codePreferences?: HarnessSettings["codePreferences"] })
+          ?.codePreferences;
+        return {
+          ...cur,
+          codePreferences: {
+            worktreeBranchPrefix:
+              nextCodePrefs?.worktreeBranchPrefix ??
+              cur.codePreferences?.worktreeBranchPrefix ??
+              DEFAULT_WORKTREE_BRANCH_PREFIX,
+            defaultUseWorktree:
+              nextCodePrefs?.defaultUseWorktree ??
+              cur.codePreferences?.defaultUseWorktree ??
+              false
+          }
+        };
+      }
+      if (method === "session.list") {
+        return [...sessionList];
+      }
+      if (method === "session.create") {
+        const created: SessionSummary = {
+          ...worktreeSession,
+          id: "sess-wt-created",
+          title: String(params?.title ?? "新对话")
+        };
+        sessionList.unshift(created);
+        return created;
+      }
+      if (method === "session.get") {
+        return {
+          session: worktreeSession,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          environment: {
+            hostLabel: "This computer",
+            mode: "local",
+            platform: "win32",
+            workspaceRoots: [worktreeSession.worktree!.path],
+            activeRoot: worktreeSession.worktree!.path,
+            isGitRepo: true,
+            gitRepoRoot: "/repo",
+            gitBranch: worktreeSession.worktree!.branch,
+            gitDirtyCount: 2,
+            vncAvailable: false
+          }
+        };
+      }
+      if (method === "session.send") return { runId: "run-wt-1", accepted: true };
+      if (method === "session.worktreeStatus") {
+        return {
+          bound: true,
+          path: worktreeSession.worktree!.path,
+          branch: worktreeSession.worktree!.branch,
+          repoRoot: "/repo",
+          baseBranch: "main",
+          existsOnDisk: true,
+          registeredInGit: true,
+          dirty: true,
+          dirtyCount: 2,
+          unmergedCommits: 1,
+          mergeCommand: "git checkout main && git merge --no-ff feat/worktree-feature"
+        };
+      }
+      if (method === "session.delete") {
+        return { deleted: true, worktreeRemoved: true };
+      }
+      if (method === "workspace.env") {
+        return useHarnessStore.getState().environment;
+      }
+      if (method === "workspace.tree" || method === "skills.list" || method === "memories.list") {
+        return [];
+      }
+      if (method === "workspace.contextPreview") {
+        return { usedTokens: 200, totalTokens: 128000, usedPercent: 0, categories: [] };
+      }
+      return {};
+    });
+
+    const baseSettings: HarnessSettings = {
+      activeModelId: "prov-mock::mock-echo-agent",
+      providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-mock::mock-echo-agent",
+          providerId: "prov-mock",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock",
+          enabled: true,
+          reasoningEffort: "medium",
+          contextWindowTokens: 128000,
+          maxOutputTokens: 4096,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: [],
+      codePreferences: {
+        worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
+        defaultUseWorktree: false
+      }
+    };
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      workbenchMode: "code",
+      activeSessionId: null,
+      pendingSessionUseWorktree: false,
+      sessions: [worktreeSession],
+      settings: baseSettings,
+      environment: {
+        hostLabel: "This computer",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: ["/tmp/non-git"],
+        activeRoot: "/tmp/non-git",
+        isGitRepo: false,
+        vncAvailable: false
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 非 Git 目录时隐藏独立 Git Worktree 入口
+    expect(screen.queryByTestId("new-session-worktree-toggle-bar")).toBeNull();
+    expect(screen.queryByTestId("sidebar-new-worktree-session-btn")).toBeNull();
+
+    // 2. 挂载 Git 仓库且在 Cowork 模式下依然隐藏，切换至 Code 模式立即显示
+    await act(async () => {
+      useHarnessStore.setState({
+        workbenchMode: "cowork",
+        environment: {
+          hostLabel: "This computer",
+          mode: "local",
+          platform: "win32",
+          workspaceRoots: ["/repo"],
+          activeRoot: "/repo",
+          isGitRepo: true,
+          gitRepoRoot: "/repo",
+          gitBranch: "main",
+          vncAvailable: false
+        }
+      });
+    });
+    expect(screen.queryByTestId("new-session-worktree-toggle-bar")).toBeNull();
+
+    await act(async () => {
+      await useHarnessStore.getState().setWorkbenchMode("code");
+    });
+    expect(screen.getByTestId("new-session-worktree-toggle-bar")).toBeTruthy();
+    expect(screen.getByTestId("sidebar-new-worktree-session-btn")).toBeTruthy();
+
+    // 3. 在空会话欢迎卡片中开启开关并发送首条消息，传递 useWorktree: true
+    fireEvent.click(screen.getByTestId("new-session-worktree-toggle"));
+    await act(async () => {
+      await useHarnessStore.getState().sendMessage("Start parallel code task");
+    });
+    expect(call).toHaveBeenCalledWith(
+      "session.create",
+      expect.objectContaining({
+        workbenchMode: "code",
+        useWorktree: true
+      })
+    );
+
+    // 4. 在设置「代码工作台偏好」中校验非法前缀拦截并保存合法自定义前缀
+    await act(async () => {
+      useHarnessStore.getState().openSettings("code");
+    });
+    const prefixInput = screen.getByTestId("code-worktree-prefix-input");
+    fireEvent.change(prefixInput, { target: { value: "../bad" } });
+    expect(screen.getByTestId("code-worktree-prefix-error")).toBeTruthy();
+    expect((screen.getByTestId("save-code-preferences-btn") as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(prefixInput, { target: { value: "feat" } });
+    fireEvent.click(screen.getByTestId("code-default-worktree-toggle"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("save-code-preferences-btn"));
+    });
+    expect(call).toHaveBeenCalledWith("settings.update", {
+      codePreferences: {
+        worktreeBranchPrefix: "feat/",
+        defaultUseWorktree: true
+      }
+    });
+    // 关闭设置弹窗并选中 Worktree 会话，校验右侧栏 Worktree 卡片及删除确认安全守卫
+    await act(async () => {
+      useHarnessStore.getState().setModalOpen("settings", false);
+      await useHarnessStore.getState().selectSession(worktreeSession.id, true);
+    });
+    expect(screen.getByTestId("environment-worktree-card")).toBeTruthy();
+    expect(screen.getByTestId("environment-worktree-branch").textContent).toBe("feat/worktree-feature");
+    expect(screen.getByTestId("environment-worktree-path").textContent).toBe("/worktrees/sess-wt-ui");
+
+    // 触发删除 Worktree 会话 -> 弹窗显示 dirty 告警与合并命令并强制要求勾选风险确认
+    const sidebar = screen.getByLabelText("左侧导航栏");
+    fireEvent.click(within(sidebar).getByRole("button", { name: "对话操作：Worktree Feature Task" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("删除"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("worktree-cleanup-dialog")).toBeTruthy();
+      expect(screen.getByTestId("worktree-dirty-warning")).toBeTruthy();
+      expect(screen.getByTestId("worktree-unmerged-warning")).toBeTruthy();
+      expect(screen.getByTestId("worktree-merge-guide")).toBeTruthy();
+    });
+
+    const confirmBtn = screen.getByTestId("worktree-cleanup-confirm-btn") as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId("worktree-delete-branch-checkbox"));
+    fireEvent.click(screen.getByTestId("worktree-force-cleanup-checkbox"));
+    expect(confirmBtn.disabled).toBe(false);
+
+    await act(async () => {
+      fireEvent.click(confirmBtn);
+    });
+    expect(call).toHaveBeenCalledWith("session.delete", {
+      sessionId: worktreeSession.id,
+      removeWorktree: true,
+      forceRemoveWorktree: true,
+      deleteWorktreeBranch: true
+    });
   });
 });

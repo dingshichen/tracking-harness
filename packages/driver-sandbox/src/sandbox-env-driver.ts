@@ -1,28 +1,33 @@
-import { execFile } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import {
   collectMemoryFilesFromCandidates,
   collectSkillsFromDirectories,
+  createGitWorktree as createLocalGitWorktree,
+  detectGitContext,
+  inspectGitWorktree as inspectLocalGitWorktree,
   measureDirStats,
   measureSqliteDbBytes,
   readMemoryFileFromCandidates,
   readSkillFileFromDirectories,
+  removeGitWorktree as removeLocalGitWorktree,
   resolveScopedSkillDirectories,
   writeMemoryFileToCandidates,
   type MemoryFileCandidate,
   type ScopedSkillDirectory
 } from "@tracking-harness/driver-local";
 import type {
+  CreateGitWorktreeOptions,
   EnvironmentInfo,
   IEnvMetadataDriver,
   MemoryFileSummary,
+  RemoveGitWorktreeOptions,
+  RemoveGitWorktreeResult,
+  SessionWorktreeInfo,
+  SessionWorktreeStatus,
   SkillSummary,
   WorkspaceStorageStats
 } from "@tracking-harness/protocol";
-
-const execFileAsync = promisify(execFile);
 
 export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
   constructor(
@@ -34,23 +39,7 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
 
   async getEnvironmentInfo(activeRoot: string): Promise<EnvironmentInfo> {
     const resolved = path.resolve(activeRoot);
-    let gitBranch: string | undefined;
-    let gitDirtyCount: number | undefined;
-    try {
-      const { stdout: branchOut } = await execFileAsync(
-        "git",
-        ["rev-parse", "--abbrev-ref", "HEAD"],
-        { cwd: resolved, timeout: 3000 }
-      );
-      gitBranch = branchOut.trim() || undefined;
-      const { stdout: stOut } = await execFileAsync("git", ["status", "--porcelain"], {
-        cwd: resolved,
-        timeout: 3000
-      });
-      gitDirtyCount = stOut.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
-    } catch {
-      // 不是 git 仓库
-    }
+    const gitCtx = await detectGitContext(resolved);
 
     return {
       hostLabel: `Cloud Sandbox (${this.sandboxId})`,
@@ -58,11 +47,29 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
       platform: "linux-container",
       workspaceRoots: [resolved],
       activeRoot: resolved,
-      gitBranch,
-      gitDirtyCount,
+      isGitRepo: gitCtx.isGitRepo,
+      gitRepoRoot: gitCtx.repoRoot,
+      gitBranch: gitCtx.gitBranch,
+      gitDirtyCount: gitCtx.gitDirtyCount,
       sandboxId: this.sandboxId,
       vncAvailable: true
     };
+  }
+
+  async createGitWorktree(options: CreateGitWorktreeOptions): Promise<SessionWorktreeInfo> {
+    return createLocalGitWorktree(options, {
+      dataDir: this.dataDir,
+      homeDir: this.homeDir,
+      useTempDir: this.dbPath === ":memory:" && !this.dataDir
+    });
+  }
+
+  async inspectGitWorktree(worktree: SessionWorktreeInfo): Promise<SessionWorktreeStatus> {
+    return inspectLocalGitWorktree(worktree);
+  }
+
+  async removeGitWorktree(options: RemoveGitWorktreeOptions): Promise<RemoveGitWorktreeResult> {
+    return removeLocalGitWorktree(options);
   }
 
   private getSkillDirs(workspaceRoot: string): ScopedSkillDirectory[] {

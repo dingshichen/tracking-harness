@@ -32,6 +32,7 @@ import {
   type SessionSearchResponse,
   type SessionStatus,
   type SessionSummary,
+  type SessionWorktreeInfo,
   type StoreEntryRecord
 } from "@tracking-harness/protocol";
 
@@ -126,13 +127,14 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           isUnread: Boolean(session.isUnread),
           isPinned: Boolean(session.isPinned),
           isArchived: Boolean(session.isArchived),
-          groupId: session.groupId || undefined
+          groupId: session.groupId || undefined,
+          worktree: session.worktree ?? undefined
         };
         const createTx = this.db.transaction((item: SessionSummary) => {
           this.db
             .prepare(
-              `INSERT INTO sessions (id, title, status, workbench_mode, permission_mode, workspace_root, model_id, reasoning_effort, last_seq, is_unread, is_pinned, is_archived, group_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              `INSERT INTO sessions (id, title, status, workbench_mode, permission_mode, workspace_root, model_id, reasoning_effort, last_seq, is_unread, is_pinned, is_archived, group_id, worktree_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
             )
             .run(
               item.id,
@@ -148,6 +150,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
               item.isPinned ? 1 : 0,
               item.isArchived ? 1 : 0,
               item.groupId ?? null,
+              item.worktree ? JSON.stringify(item.worktree) : null,
               item.createdAt,
               item.updatedAt
             );
@@ -185,6 +188,8 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           patch.reasoningEffort === null
             ? undefined
             : (patch.reasoningEffort ?? existing.reasoningEffort);
+        const nextWorktree =
+          patch.worktree === null ? undefined : (patch.worktree ?? existing.worktree);
         const merged: SessionSummary = {
           ...existing,
           ...patch,
@@ -192,13 +197,14 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           isPinned: patch.isPinned ?? Boolean(existing.isPinned),
           isArchived: patch.isArchived ?? Boolean(existing.isArchived),
           groupId: nextGroupId,
-          reasoningEffort: nextReasoningEffort
+          reasoningEffort: nextReasoningEffort,
+          worktree: nextWorktree
         };
         const updateTx = this.db.transaction((item: SessionSummary, titleChanged: boolean) => {
           this.db
             .prepare(
               `UPDATE sessions
-               SET title = ?, status = ?, workbench_mode = ?, permission_mode = ?, workspace_root = ?, model_id = ?, reasoning_effort = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, updated_at = ?
+               SET title = ?, status = ?, workbench_mode = ?, permission_mode = ?, workspace_root = ?, model_id = ?, reasoning_effort = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, worktree_json = ?, updated_at = ?
                WHERE id = ?`
             )
             .run(
@@ -214,6 +220,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
               item.isPinned ? 1 : 0,
               item.isArchived ? 1 : 0,
               item.groupId ?? null,
+              item.worktree ? JSON.stringify(item.worktree) : null,
               item.updatedAt,
               sessionId
             );
@@ -501,6 +508,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         is_pinned INTEGER NOT NULL DEFAULT 0,
         is_archived INTEGER NOT NULL DEFAULT 0,
         group_id TEXT,
+        worktree_json TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -554,6 +562,9 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     }
     if (!cols.has("reasoning_effort")) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT;");
+    }
+    if (!cols.has("worktree_json")) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN worktree_json TEXT;");
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions (group_id);");
 
@@ -944,7 +955,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       d.title_text, d.body_text, d.matched_at,
       s.id, s.title, s.status, s.workbench_mode, s.permission_mode, s.workspace_root,
       s.model_id, s.reasoning_effort, s.last_seq, s.is_unread, s.is_pinned, s.is_archived, s.group_id,
-      s.created_at, s.updated_at
+      s.worktree_json, s.created_at, s.updated_at
     `;
 
     const candidateMap = new Map<number, SearchableSessionDoc>();
@@ -1035,6 +1046,7 @@ interface SessionRow {
   is_pinned?: number | null;
   is_archived?: number | null;
   group_id?: string | null;
+  worktree_json?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1063,7 +1075,26 @@ interface SearchJoinRow extends SessionRow {
   matched_at: string;
 }
 
+function parseSessionWorktree(raw?: string | null): SessionWorktreeInfo | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Partial<SessionWorktreeInfo> | null;
+    if (
+      parsed &&
+      typeof parsed.path === "string" &&
+      typeof parsed.branch === "string" &&
+      typeof parsed.repoRoot === "string"
+    ) {
+      return parsed as SessionWorktreeInfo;
+    }
+  } catch {
+    // 忽略历史或损坏 JSON
+  }
+  return undefined;
+}
+
 function rowToSession(row: SessionRow): SessionSummary {
+  const worktree = parseSessionWorktree(row.worktree_json);
   return {
     id: row.id,
     title: row.title,
@@ -1078,6 +1109,7 @@ function rowToSession(row: SessionRow): SessionSummary {
     isPinned: Boolean(row.is_pinned),
     isArchived: Boolean(row.is_archived),
     groupId: row.group_id ?? undefined,
+    ...(worktree ? { worktree } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };

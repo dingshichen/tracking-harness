@@ -5,6 +5,8 @@ import type {
   MemoryFileSummary,
   ReasoningEffort,
   RoutineDefinition,
+  SessionWorktreeInfo,
+  SessionWorktreeStatus,
   SkillSummary,
   WorkspaceStorageStats
 } from "./models.js";
@@ -127,6 +129,8 @@ export interface IFileSystemDriver {
   getRootPath(): string;
   /** 切换当前工作区根路径 */
   setRootPath(rootPath: string): Promise<void>;
+  /** 返回绑定到指定根路径的独立文件系统驱动实例（不修改当前共享驱动根路径） */
+  withRootPath?(rootPath: string): IFileSystemDriver;
   /** 列出指定目录下的文件与子目录条目 */
   lsInfo(dirPath: string): Promise<FileEntryInfo[]>;
   /** 读取文件内容，支持按行偏移与行数限制 */
@@ -282,6 +286,7 @@ export type SessionUpdatePatch = Partial<
 > & {
   groupId?: string | null;
   reasoningEffort?: ReasoningEffort | null;
+  worktree?: SessionWorktreeInfo | null;
 };
 
 /**
@@ -404,6 +409,30 @@ export interface IPersistenceDriver {
   close(): Promise<void>;
 }
 
+export interface CreateGitWorktreeOptions {
+  /** 当前工作区根目录（或链接 worktree 目录） */
+  workspaceRoot: string;
+  /** 关联会话 ID */
+  sessionId: string;
+  /** 会话标题（用于生成可读分支后缀） */
+  title?: string;
+  /** 默认分支前缀（如 th/） */
+  branchPrefix?: string;
+  /** 显式指定的分支名（可选） */
+  branchName?: string;
+}
+
+export interface RemoveGitWorktreeOptions {
+  worktree: SessionWorktreeInfo;
+  force?: boolean;
+  deleteBranch?: boolean;
+}
+
+export interface RemoveGitWorktreeResult {
+  removed: boolean;
+  branchDeleted: boolean;
+}
+
 /**
  * 运行环境元数据驱动接口，提供工作区信息、技能与记忆文件发现及存储统计。
  * @author ding.shichen
@@ -411,6 +440,12 @@ export interface IPersistenceDriver {
 export interface IEnvMetadataDriver {
   /** 获取指定工作区根路径的运行环境元数据 */
   getEnvironmentInfo(activeRoot: string): Promise<EnvironmentInfo>;
+  /** 为会话创建独立 Git Worktree */
+  createGitWorktree?(options: CreateGitWorktreeOptions): Promise<SessionWorktreeInfo>;
+  /** 检查会话绑定的 Git Worktree 实时状态与未提交/未合并情况 */
+  inspectGitWorktree?(worktree: SessionWorktreeInfo): Promise<SessionWorktreeStatus>;
+  /** 安全移除会话绑定的 Git Worktree */
+  removeGitWorktree?(options: RemoveGitWorktreeOptions): Promise<RemoveGitWorktreeResult>;
   /** 扫描并列出工作区内的可用技能（Skill） */
   listSkills(workspaceRoot: string): Promise<SkillSummary[]>;
   /** 读取指定虚拟技能路径下的文件内容 */

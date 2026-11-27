@@ -8,6 +8,7 @@ import {
   Code2,
   ExternalLink,
   Folder,
+  GitBranch,
   LogOut,
   MessageSquare,
   Moon,
@@ -22,7 +23,8 @@ import {
   Sun
 } from "lucide-react";
 import type { SessionSummary } from "@tracking-harness/protocol";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import { isEnvironmentGitRepo, useHarnessStore } from "../store/useHarnessStore.js";
+import { WorktreeCleanupDialog } from "./WorktreeCleanupDialog.js";
 import {
   formatPermissionModeLabel,
   formatSandboxStatusLabel,
@@ -176,6 +178,7 @@ export const LeftSidebar: React.FC = () => {
     openControlCenterPortal,
     logoutFromControlCenter,
     presets,
+    environment,
     showToast
   } = useHarnessStore();
 
@@ -191,6 +194,10 @@ export const LeftSidebar: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [deletingSession, setDeletingSession] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [worktreeDialog, setWorktreeDialog] = useState<{
+    session: SessionSummary;
+    mode: "delete" | "archive";
+  } | null>(null);
   const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
   const [groupNameInput, setGroupNameInput] = useState("");
   const gatewayRef = useRef<HTMLDivElement>(null);
@@ -271,15 +278,29 @@ export const LeftSidebar: React.FC = () => {
     ? `账户与工作区菜单：${accountDisplayName} · ${environmentSubLabel}`
     : `账户与网关菜单：${accountDisplayName} · ${environmentSubLabel}`;
 
+  const canUseWorktree = workbenchMode === "code" && isEnvironmentGitRepo(environment);
+
   const openGroupPrompt = (state: GroupDialogState) => {
     setGroupNameInput(state.initialName ?? "");
     setGroupDialog(state);
   };
 
   const requestDeleteSession = (item: SessionSummary) => {
+    if (item.worktree) {
+      setWorktreeDialog({ session: item, mode: "delete" });
+      return;
+    }
     setDeleteError(null);
     setDeletingSession(false);
     setDeleteTarget(item);
+  };
+
+  const requestArchiveToggle = (item: SessionSummary) => {
+    if (!item.isArchived && item.worktree) {
+      setWorktreeDialog({ session: item, mode: "archive" });
+      return;
+    }
+    void toggleSessionArchive(item.id);
   };
 
   /**
@@ -361,7 +382,7 @@ export const LeftSidebar: React.FC = () => {
         shortcut: "A",
         shortcutKey: "a",
         onSelect: () => {
-          void toggleSessionArchive(item.id);
+          requestArchiveToggle(item);
         }
       },
       {
@@ -425,7 +446,7 @@ export const LeftSidebar: React.FC = () => {
                   setRenamingSessionId(item.id);
                 } else if (k === "a") {
                   e.preventDefault();
-                  void toggleSessionArchive(item.id);
+                  requestArchiveToggle(item);
                 } else if (k === "d" || e.key === "Delete") {
                   e.preventDefault();
                   requestDeleteSession(item);
@@ -448,6 +469,18 @@ export const LeftSidebar: React.FC = () => {
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
                   style={{ backgroundColor: "var(--accent)" }}
                 />
+              )}
+              {item.worktree && (
+                <span
+                  className="inline-flex shrink-0"
+                  title={`独立 Git Worktree 分支：${item.worktree.branch}`}
+                >
+                  <GitBranch
+                    className="h-3 w-3"
+                    style={{ color: "var(--accent)" }}
+                    aria-label="独立 Git Worktree"
+                  />
+                </span>
               )}
               <span className="truncate">{displayTitle}</span>
             </button>
@@ -660,6 +693,23 @@ export const LeftSidebar: React.FC = () => {
               style={{ color: "var(--text-secondary)" }}
             >
               <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {canUseWorktree && (
+            <button
+              type="button"
+              data-testid="sidebar-new-worktree-session-btn"
+              aria-label="使用独立 Git Worktree 新建对话"
+              title="使用独立 Git Worktree 新建对话"
+              onClick={() => {
+                setNewPresetMenuOpen(false);
+                void createNewSession({ useWorktree: true });
+                showToast("已开启独立 Git Worktree 草稿会话");
+              }}
+              className="shrink-0 rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
+              style={{ color: "var(--accent)" }}
+            >
+              <GitBranch className="h-3.5 w-3.5" />
             </button>
           )}
           {newPresetMenuOpen && presets.length > 0 && (
@@ -1263,6 +1313,13 @@ export const LeftSidebar: React.FC = () => {
             </div>
           </div>
         </ModalBackdrop>
+      )}
+      {worktreeDialog && (
+        <WorktreeCleanupDialog
+          session={worktreeDialog.session}
+          mode={worktreeDialog.mode}
+          onClose={() => setWorktreeDialog(null)}
+        />
       )}
     </aside>
   );

@@ -308,6 +308,8 @@ export const EnvironmentInfoSchema = z.object({
   platform: z.string(),
   workspaceRoots: z.array(z.string()),
   activeRoot: z.string(),
+  isGitRepo: z.boolean().optional(),
+  gitRepoRoot: z.string().optional(),
   gitBranch: z.string().optional(),
   gitDirtyCount: z.number().int().nonnegative().optional(),
   sandboxId: z.string().optional(),
@@ -318,6 +320,176 @@ export const EnvironmentInfoSchema = z.object({
  * @author ding.shichen
  */
 export type EnvironmentInfo = z.infer<typeof EnvironmentInfoSchema>;
+
+/**
+ * Code 工作台独立 Git Worktree 默认分支前缀。
+ * @author ding.shichen
+ */
+export const DEFAULT_WORKTREE_BRANCH_PREFIX = "th/";
+
+const INVALID_BRANCH_PREFIX_CHARS_RE = /[\s~^:?*[\\@{}\u0000-\u001f\u007f]/;
+
+/**
+ * 规范化 Git Worktree 分支前缀：去除空白与非法字符，保证非空且以 `/` 结尾。
+ * @author ding.shichen
+ */
+export function normalizeWorktreeBranchPrefix(raw?: string | null): string {
+  const replaced = String(raw ?? "")
+    .trim()
+    .replaceAll("\\", "/")
+    .replace(/[\s~^:?*[\\@{}\u0000-\u001f\u007f]+/g, "")
+    .replace(/\.{2,}/g, ".")
+    .replace(/\/+/g, "/")
+    .replace(/^[/.\-]+/, "");
+
+  const segments = replaced
+    .split("/")
+    .map((seg) => seg.replace(/^\.+/, "").replace(/\.lock$/i, "").replace(/\.+$/, ""))
+    .filter(Boolean);
+
+  if (segments.length === 0) {
+    return DEFAULT_WORKTREE_BRANCH_PREFIX;
+  }
+
+  let candidate = `${segments.join("/")}/`;
+  if (candidate.length > 48) {
+    candidate = candidate.slice(0, 48).replace(/\/+$/, "");
+    if (!candidate) {
+      return DEFAULT_WORKTREE_BRANCH_PREFIX;
+    }
+    candidate = `${candidate}/`;
+  }
+  return candidate;
+}
+
+/**
+ * 校验用户输入的 Git Worktree 默认分支前缀是否符合 Git ref 命名规范。
+ * @author ding.shichen
+ */
+export function validateWorktreeBranchPrefix(raw: string): {
+  valid: boolean;
+  normalized: string;
+  error?: string;
+} {
+  const trimmed = raw.trim().replaceAll("\\", "/");
+  if (!trimmed) {
+    return { valid: true, normalized: DEFAULT_WORKTREE_BRANCH_PREFIX };
+  }
+  if (trimmed.length > 48) {
+    return {
+      valid: false,
+      normalized: normalizeWorktreeBranchPrefix(trimmed),
+      error: "分支前缀长度不能超过 48 个字符。"
+    };
+  }
+  if (INVALID_BRANCH_PREFIX_CHARS_RE.test(trimmed)) {
+    return {
+      valid: false,
+      normalized: normalizeWorktreeBranchPrefix(trimmed),
+      error: "分支前缀不能包含空格或 ~ ^ : ? * [ @ { \\ 等特殊字符。"
+    };
+  }
+  if (trimmed.includes("..") || trimmed.includes("//")) {
+    return {
+      valid: false,
+      normalized: normalizeWorktreeBranchPrefix(trimmed),
+      error: "分支前缀不能包含连续的 .. 或 //。"
+    };
+  }
+  if (trimmed.startsWith("/") || trimmed.startsWith("-")) {
+    return {
+      valid: false,
+      normalized: normalizeWorktreeBranchPrefix(trimmed),
+      error: "分支前缀不能以 / 或 - 开头。"
+    };
+  }
+  const cleanSegments = trimmed.replace(/\/+$/, "").split("/");
+  if (
+    trimmed.endsWith(".") ||
+    cleanSegments.some((seg) => !seg || seg.startsWith(".") || seg.endsWith(".") || seg.endsWith(".lock"))
+  ) {
+    return {
+      valid: false,
+      normalized: normalizeWorktreeBranchPrefix(trimmed),
+      error: "分支前缀片段不能为空，且不能以 . 开头/结尾或以 .lock 结尾。"
+    };
+  }
+  const normalized = trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
+  return { valid: true, normalized };
+}
+
+/**
+ * 会话绑定的独立 Git Worktree 元数据结构 Schema。
+ * @author ding.shichen
+ */
+export const SessionWorktreeInfoSchema = z.object({
+  path: z.string().min(1),
+  branch: z.string().min(1),
+  repoRoot: z.string().min(1),
+  baseBranch: z.string().optional(),
+  createdAt: z.string().optional()
+});
+/**
+ * 会话绑定的独立 Git Worktree 元数据类型。
+ * @author ding.shichen
+ */
+export type SessionWorktreeInfo = z.infer<typeof SessionWorktreeInfoSchema>;
+
+/**
+ * 会话绑定 Git Worktree 的实时状态检查结果 Schema（用于安全清理与合并引导）。
+ * @author ding.shichen
+ */
+export const SessionWorktreeStatusSchema = z.object({
+  hasWorktree: z.boolean(),
+  existsOnDisk: z.boolean(),
+  path: z.string().optional(),
+  branch: z.string().optional(),
+  repoRoot: z.string().optional(),
+  baseBranch: z.string().optional(),
+  dirty: z.boolean().default(false),
+  dirtyCount: z.number().int().nonnegative().default(0),
+  unmergedCommits: z.number().int().nonnegative().default(0),
+  mergeCommand: z.string().optional()
+});
+/**
+ * 会话绑定 Git Worktree 的实时状态检查结果类型。
+ * @author ding.shichen
+ */
+export type SessionWorktreeStatus = z.infer<typeof SessionWorktreeStatusSchema>;
+
+/**
+ * Code 工作台偏好配置数据结构 Schema。
+ * @author ding.shichen
+ */
+export const CodePreferencesSchema = z.object({
+  worktreeBranchPrefix: z
+    .string()
+    .default(DEFAULT_WORKTREE_BRANCH_PREFIX)
+    .transform((val) => normalizeWorktreeBranchPrefix(val)),
+  defaultUseWorktree: z.boolean().default(false)
+});
+/**
+ * Code 工作台偏好配置类型。
+ * @author ding.shichen
+ */
+export type CodePreferences = z.infer<typeof CodePreferencesSchema>;
+
+/**
+ * Code 工作台偏好配置部分更新 Schema（不注入默认值，防止部分更新覆盖已保存项）。
+ * @author ding.shichen
+ */
+export const CodePreferencesPatchSchema = z.object({
+  worktreeBranchPrefix: z
+    .string()
+    .transform((val) => normalizeWorktreeBranchPrefix(val))
+    .optional(),
+  defaultUseWorktree: z.boolean().optional()
+});
+/**
+ * Code 工作台偏好配置部分更新类型。
+ * @author ding.shichen
+ */
+export type CodePreferencesPatch = z.infer<typeof CodePreferencesPatchSchema>;
 
 /**
  * 工作区环境预设模板数据结构 Schema。
@@ -374,7 +546,8 @@ export const HarnessSettingsSchema = z.object({
   disabledSkillIds: z.array(z.string()).default([]),
   disabledMemoryPaths: z.array(z.string()).default([]),
   activeGatewayId: z.string().default("local-daemon"),
-  gateways: z.array(GatewayEndpointSchema).default([])
+  gateways: z.array(GatewayEndpointSchema).default([]),
+  codePreferences: CodePreferencesSchema.optional()
 });
 /**
  * Harness 全局配置类型。
@@ -401,7 +574,8 @@ export const HarnessSettingsPatchSchema = z.object({
   disabledSkillIds: z.array(z.string()).optional(),
   disabledMemoryPaths: z.array(z.string()).optional(),
   activeGatewayId: z.string().optional(),
-  gateways: z.array(GatewayEndpointSchema).optional()
+  gateways: z.array(GatewayEndpointSchema).optional(),
+  codePreferences: CodePreferencesPatchSchema.optional()
 });
 /**
  * Harness 全局配置部分更新类型。
@@ -571,9 +745,21 @@ export function resolveToolPermissionDecision(
  * @author ding.shichen
  */
 export function normalizeHarnessSettings(
-  raw?: Partial<HarnessSettings> | null,
+  raw?: (Omit<Partial<HarnessSettings>, "codePreferences"> & {
+    codePreferences?: Partial<CodePreferences> | null;
+  }) | null,
   defaults?: Partial<HarnessSettings>
 ): HarnessSettings {
+  const mergedCodePreferences = {
+    worktreeBranchPrefix: normalizeWorktreeBranchPrefix(
+      raw?.codePreferences?.worktreeBranchPrefix ??
+        defaults?.codePreferences?.worktreeBranchPrefix
+    ),
+    defaultUseWorktree:
+      raw?.codePreferences?.defaultUseWorktree ??
+      defaults?.codePreferences?.defaultUseWorktree ??
+      false
+  };
   return HarnessSettingsSchema.parse({
     ...defaults,
     ...raw,
@@ -588,7 +774,8 @@ export function normalizeHarnessSettings(
     disabledMemoryPaths: Array.from(
       new Set(raw?.disabledMemoryPaths ?? defaults?.disabledMemoryPaths ?? [])
     ),
-    gateways: raw?.gateways ?? defaults?.gateways ?? []
+    gateways: raw?.gateways ?? defaults?.gateways ?? [],
+    codePreferences: mergedCodePreferences
   });
 }
 

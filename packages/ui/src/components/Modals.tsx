@@ -46,6 +46,7 @@ import { CustomizeMemorySection, CustomizeSkillsSection } from "./CustomizeSecti
 import { SettingsMcpSection, SettingsPluginsSection } from "./SettingsMcpPluginsSections.js";
 import { PermissionSettingsSection } from "./PermissionSettingsSection.js";
 import { AccountUsageSection } from "./AccountUsageSection.js";
+import { CodePreferencesSection } from "./CodePreferencesSection.js";
 import {
   CustomModelEditorForm,
   ModelCapabilityBadges,
@@ -1779,6 +1780,8 @@ export const SettingsModal: React.FC = () => {
   const permissionsSectionRef = useRef<HTMLElement>(null);
   const permissionModeSelectRef = useRef<HTMLSelectElement>(null);
   const compactionSectionRef = useRef<HTMLElement>(null);
+  const codeSectionRef = useRef<HTMLElement>(null);
+  const codePrefixInputRef = useRef<HTMLInputElement>(null);
   const appearanceSectionRef = useRef<HTMLElement>(null);
   const thresholdSliderRef = useRef<HTMLInputElement>(null);
 
@@ -1817,6 +1820,10 @@ export const SettingsModal: React.FC = () => {
       clearSettingsFocusSection();
       compactionSectionRef.current?.scrollIntoView?.({ block: "nearest" });
       thresholdSliderRef.current?.focus();
+    } else if (settingsFocusSection === "code") {
+      clearSettingsFocusSection();
+      codeSectionRef.current?.scrollIntoView?.({ block: "nearest" });
+      codePrefixInputRef.current?.focus();
     } else if (settingsFocusSection === "appearance") {
       clearSettingsFocusSection();
       appearanceSectionRef.current?.scrollIntoView?.({ block: "nearest" });
@@ -2809,7 +2816,13 @@ export const SettingsModal: React.FC = () => {
           );
         })()}
 
-        {/* 2c. Appearance & Preferences Section */}
+        {/* 2c. Code Workbench Preferences Section */}
+        <CodePreferencesSection
+          sectionRef={codeSectionRef}
+          prefixInputRef={codePrefixInputRef}
+        />
+
+        {/* 2d. Appearance & Preferences Section */}
         <AppearancePreferencesSection sectionRef={appearanceSectionRef} />
 
         {/* 3. Remote Gateway / Control Center Connection Section */}
