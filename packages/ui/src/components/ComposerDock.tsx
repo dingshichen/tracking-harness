@@ -44,6 +44,10 @@ import {
 } from "../utils/context-metrics.js";
 import { arrayBufferToBase64 } from "../utils/file-encoding.js";
 import {
+  formatPermissionModeLabel,
+  formatReasoningEffortLabel
+} from "../utils/labels.js";
+import {
   buildEditableContextMenuItems,
   useOptionalContextMenu
 } from "./ContextMenu.js";
@@ -58,13 +62,13 @@ function flattenTreePaths(nodes: WorkspaceTreeNode[]): string[] {
 }
 
 const SLASH_COMMANDS = [
-  { cmd: "/new", desc: "Start a fresh conversation" },
-  { cmd: "/compact", desc: "Compact history into summary (/compact [focus])" },
-  { cmd: "/side ", desc: "Ask a zero-pollution Side Chat question (Ctrl+;)" },
-  { cmd: "/mode ask", desc: "Switch execution permission to Ask" },
-  { cmd: "/mode plan", desc: "Switch execution permission to Plan" },
-  { cmd: "/mode code", desc: "Switch execution permission to Code" },
-  { cmd: "/routines", desc: "Open background Routines manager" }
+  { cmd: "/new", desc: "开启新对话" },
+  { cmd: "/compact", desc: "压缩历史对话为摘要（/compact [焦点]）" },
+  { cmd: "/side ", desc: "发起零污染侧边对话提问（Ctrl+;）" },
+  { cmd: "/mode ask", desc: "切换执行权限为「询问」" },
+  { cmd: "/mode plan", desc: "切换执行权限为「规划」" },
+  { cmd: "/mode code", desc: "切换执行权限为「编码」" },
+  { cmd: "/routines", desc: "打开后台例行任务管理" }
 ];
 
 function isLocalSlashCommand(rawCmd: string): boolean {
@@ -197,12 +201,12 @@ export const ContextRingGauge: React.FC<{
     : `${Math.max(0, Number((100 - activePct).toFixed(1)))}%`;
 
   const inspectorToggleHint = rightInspectorOpen
-    ? "Click to collapse Context Inspector"
-    : "Click to open Context Inspector";
+    ? "点击收起上下文检视"
+    : "点击展开上下文检视";
 
   const label = metrics
-    ? `Context: ${allocatedText} allocated (${formatCompactTokens(metrics.allocatedTokens)} / ${formatCompactTokens(metrics.totalTokens)}) · Active ${formatCompactTokens(metrics.usedTokens)} (${activeText}) · Buffer ${formatCompactTokens(metrics.reservedTokens)} (${bufferText}) · Free ${formatCompactTokens(metrics.freeTokens)} (${freeText}) · ${inspectorToggleHint}`
-    : `Context ${activeText} used · ${inspectorToggleHint}`;
+    ? `上下文：已分配 ${allocatedText}（${formatCompactTokens(metrics.allocatedTokens)} / ${formatCompactTokens(metrics.totalTokens)}）· 活跃已用 ${formatCompactTokens(metrics.usedTokens)}（${activeText}）· 预留缓冲 ${formatCompactTokens(metrics.reservedTokens)}（${bufferText}）· 可用空间 ${formatCompactTokens(metrics.freeTokens)}（${freeText}）· ${inspectorToggleHint}`
+    : `上下文已用 ${activeText} · ${inspectorToggleHint}`;
 
   return (
     <button
@@ -267,26 +271,26 @@ export const ContextRingGauge: React.FC<{
           }}
         >
           <div className="mb-1.5 flex items-baseline justify-between font-semibold">
-            <span>Context Budget</span>
-            <span>{allocatedText} allocated</span>
+            <span>上下文预算</span>
+            <span>已分配 {allocatedText}</span>
           </div>
           <div className="space-y-0.5 text-[10.5px]" style={{ color: "var(--text-secondary)" }}>
             <div className="flex justify-between">
-              <span>Active used</span>
+              <span>活跃已用</span>
               <span>
-                {formatCompactTokens(metrics.usedTokens)} ({activeText})
+                {formatCompactTokens(metrics.usedTokens)}（{activeText}）
               </span>
             </div>
             <div className="flex justify-between">
-              <span>Autocompact buffer</span>
+              <span>自动压缩预留</span>
               <span>
-                {formatCompactTokens(metrics.reservedTokens)} ({bufferText})
+                {formatCompactTokens(metrics.reservedTokens)}（{bufferText}）
               </span>
             </div>
             <div className="flex justify-between">
-              <span>Free space</span>
+              <span>可用空间</span>
               <span>
-                {formatCompactTokens(metrics.freeTokens)} ({freeText})
+                {formatCompactTokens(metrics.freeTokens)}（{freeText}）
               </span>
             </div>
           </div>
@@ -405,13 +409,13 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         : "clarification");
   const awaitingNoticeText =
     awaitingKind === "approval"
-      ? "Waiting for your approval above before continuing. Slash commands (/) stay available."
+      ? "等待你在上方批准工具执行后继续。斜杠命令（/）仍可使用。"
       : awaitingKind === "takeover"
-        ? "Complete the browser takeover above before continuing. Slash commands (/) stay available."
-        : "Waiting for your clarification above before continuing. Slash commands (/) stay available.";
+        ? "请先在上方完成浏览器接管操作再继续。斜杠命令（/）仍可使用。"
+        : "等待你在上方回答澄清问题后继续。斜杠命令（/）仍可使用。";
   const composerPlaceholder = isAwaitingInterrupt
-    ? "Resolve the pending prompt above to continue..."
-    : "Type / for commands";
+    ? "请先处理上方的待确认提示..."
+    : "输入 / 查看快捷命令";
   const [modelWarning, setModelWarning] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);
@@ -484,7 +488,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       const groupKey = m.providerId ?? "__default__";
       const prov = m.providerId ? providerMap.get(m.providerId) : undefined;
       const baseName = prov?.name ?? m.providerName ?? m.provider;
-      const routeTag = m.managed ? "Gateway" : prov ? "Local Direct" : "";
+      const routeTag = m.managed ? "组织网关" : prov ? "本地直连" : "";
       const groupLabel = routeTag ? `${baseName} · ${routeTag}` : baseName;
       const bucket = groups.get(groupKey) ?? { label: groupLabel, models: [] };
       bucket.models.push(m);
@@ -538,14 +542,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         id: srv.id,
         kind: "toggle" as const,
         label: srv.name,
-        statusText: srv.enabled ? "On" : "Off",
+        statusText: srv.enabled ? "开启" : "关闭",
         enabled: srv.enabled,
         onSelect: () => void toggleMcpServer(srv.id, !srv.enabled)
       }));
       const settingsAction = {
         id: mcpList.length === 0 ? "__add-connector-settings__" : "__manage-connectors-settings__",
         kind: "action" as const,
-        label: mcpList.length === 0 ? "Add Connector in Settings" : "Manage Connectors in Settings",
+        label: mcpList.length === 0 ? "前往设置添加连接器" : "前往设置管理连接器",
         statusText: "",
         enabled: false,
         onSelect: () => {
@@ -560,14 +564,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         id: pl.id,
         kind: "toggle" as const,
         label: pl.name,
-        statusText: pl.enabled ? "Enabled" : "Disabled",
+        statusText: pl.enabled ? "已启用" : "已停用",
         enabled: pl.enabled,
         onSelect: () => void togglePlugin(pl.id, !pl.enabled)
       }));
       const manageAction = {
         id: "__manage-plugins-settings__",
         kind: "action" as const,
-        label: "Manage Plugins in Settings",
+        label: "前往设置管理插件",
         statusText: "",
         enabled: false,
         onSelect: () => {
@@ -748,7 +752,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         addPendingAttachment(ref, originSessionId);
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
-        failures.push(`${getItemName(item)} (${reason || "upload failed"})`);
+        failures.push(`${getItemName(item)}（${reason || "上传失败"}）`);
       } finally {
         setUploadingBySession((prev) => {
           const nextCount = Math.max(0, (prev[originKey] ?? 0) - 1);
@@ -763,7 +767,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       }
     }
     if (failures.length > 0 && useHarnessStore.getState().activeSessionId === originSessionId) {
-      setUploadError(`Failed to upload ${failures.join("; ")}`);
+      setUploadError(`上传失败：${failures.join("；")}`);
     }
   };
 
@@ -787,7 +791,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       } catch (err) {
         if (useHarnessStore.getState().activeSessionId === originSessionId) {
           const reason = err instanceof Error ? err.message : String(err);
-          setUploadError(`Failed to pick files: ${reason || "unknown error"}`);
+          setUploadError(`选择文件失败：${reason || "未知错误"}`);
         }
       }
       return;
@@ -817,11 +821,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         const dir = await platformBridge.pickFolder();
         if (dir) {
           await mountFolder(dir);
-          showToast(`Mounted folder: ${dir}`);
+          showToast(`已挂载文件夹：${dir}`);
         }
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
-        showToast(`Failed to mount folder: ${reason || "unknown error"}`);
+        showToast(`挂载文件夹失败：${reason || "未知错误"}`);
       }
       return;
     }
@@ -844,7 +848,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     if (mountingFolderRef.current) return;
     const trimmed = folderInput.trim();
     if (!trimmed) {
-      setFolderError("Please enter a workspace directory path.");
+      setFolderError("请输入工作区目录路径。");
       folderInputRef.current?.focus();
       return;
     }
@@ -856,11 +860,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       setFolderPromptOpen(false);
       setFolderInput("");
       setFolderError(null);
-      showToast(`Mounted folder: ${trimmed}`);
+      showToast(`已挂载文件夹：${trimmed}`);
       focusComposerInput();
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      setFolderError(reason || "Failed to mount workspace directory.");
+      setFolderError(reason || "挂载工作区目录失败。");
       folderInputRef.current?.focus();
     } finally {
       mountingFolderRef.current = false;
@@ -901,7 +905,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       const mode = trimmed.split(/\s+/)[1]!.toLowerCase() as PermissionMode;
       const allowedModes = effectiveCatalog?.policy?.allowedPermissionModes;
       if (allowedModes && !allowedModes.includes(mode)) {
-        showToast(`Permission mode "${mode}" is disabled by organization policy.`);
+        showToast(`权限模式「${formatPermissionModeLabel(mode)}」已被组织策略禁用。`);
         return true;
       }
       setComposerText("");
@@ -976,7 +980,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       }
       e.preventDefault();
       if (hasText || hasPendingAttachments) {
-        showToast("Resolve the pending prompt above to continue.");
+        showToast("请先处理上方的待确认提示后再继续。");
       }
       return "blocked";
     }
@@ -993,7 +997,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     if (visionUnsupported) {
       e.preventDefault();
       showToast(
-        `Model "${activeModel?.label ?? ""}" does not support image reading. Switch models or enable Vision in Settings.`
+        `当前模型「${activeModel?.label ?? ""}」不支持图像识别，请在设置中切换模型或开启读图能力。`
       );
       return "blocked";
     }
@@ -1227,7 +1231,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       <div
         ref={mainMenuRef}
         role="menu"
-        aria-label="Context extension menu"
+        aria-label="上下文扩展菜单"
         data-testid="composer-plus-menu"
         className="slim-scroll w-64 rounded-2xl p-1.5 text-xs"
         style={{
@@ -1256,7 +1260,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         >
           <span className="flex items-center gap-2">
             <ImagePlus className="h-3.5 w-3.5" />
-            <span>Add files or photos</span>
+            <span>添加文件或图片</span>
           </span>
           <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
             Ctrl+U
@@ -1276,7 +1280,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         >
           <span className="flex items-center gap-2">
             <FolderPlus className="h-3.5 w-3.5" />
-            <span>Add folder</span>
+            <span>添加文件夹</span>
           </span>
         </button>
 
@@ -1297,7 +1301,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         >
           <span className="flex items-center gap-2">
             <Slash className="h-3.5 w-3.5" />
-            <span>Slash commands</span>
+            <span>斜杠命令</span>
           </span>
         </button>
 
@@ -1315,7 +1319,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         >
           <span className="flex items-center gap-2">
             <Plug className="h-3.5 w-3.5" />
-            <span>Connectors</span>
+            <span>连接器</span>
           </span>
           <ChevronRight className="h-3.5 w-3.5" />
         </button>
@@ -1332,7 +1336,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         >
           <span className="flex items-center gap-2">
             <Puzzle className="h-3.5 w-3.5" />
-            <span>Plugins</span>
+            <span>插件</span>
           </span>
           <ChevronRight className="h-3.5 w-3.5" />
         </button>
@@ -1342,7 +1346,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         <div
           ref={subMenuRef}
           role="menu"
-          aria-label={subMenu === "connectors" ? "Connectors submenu" : "Plugins submenu"}
+          aria-label={subMenu === "connectors" ? "连接器子菜单" : "插件子菜单"}
           data-testid={`composer-plus-submenu-${subMenu}`}
           className="slim-scroll w-56 rounded-2xl p-1.5 text-xs"
           style={{
@@ -1365,12 +1369,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               return (
                 <div className="space-y-1.5 p-1">
                   <div className="px-2 pt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    No MCP connectors configured
+                    暂未配置 MCP 连接器
                   </div>
                   <button
                     type="button"
                     role="menuitem"
-                    aria-label="Add Connector in Settings"
+                    aria-label="前往设置添加连接器"
                     data-highlighted={isSubHighlighted ? "true" : "false"}
                     onMouseEnter={() => {
                       setSubMenuFocused(true);
@@ -1383,7 +1387,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     style={{ color: "var(--accent)" }}
                   >
                     <Plus className="h-3.5 w-3.5 shrink-0" />
-                    <span>Add Connector in Settings</span>
+                    <span>前往设置添加连接器</span>
                   </button>
                 </div>
               );
@@ -1395,12 +1399,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               return (
                 <div className="space-y-1.5 p-1">
                   <div className="px-2 pt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    No session plugins loaded
+                    当前会话未加载插件
                   </div>
                   <button
                     type="button"
                     role="menuitem"
-                    aria-label="Manage Plugins in Settings"
+                    aria-label="前往设置管理插件"
                     data-highlighted={isSubHighlighted ? "true" : "false"}
                     onMouseEnter={() => {
                       setSubMenuFocused(true);
@@ -1413,14 +1417,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     style={{ color: "var(--accent)" }}
                   >
                     <Settings className="h-3.5 w-3.5 shrink-0" />
-                    <span>Manage Plugins in Settings</span>
+                    <span>前往设置管理插件</span>
                   </button>
                 </div>
               );
             })()
           ) : activeSubMenuItems.length === 0 ? (
             <div className="px-2.5 py-2" style={{ color: "var(--text-muted)" }}>
-              No session plugins loaded
+              当前会话未加载插件
             </div>
           ) : (
             <div className="space-y-0.5">
@@ -1456,7 +1460,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     key={item.id}
                     type="button"
                     role="menuitem"
-                    aria-label={subMenu === "connectors" ? `Toggle connector ${item.label}` : undefined}
+                    aria-label={subMenu === "connectors" ? `切换连接器 ${item.label}` : undefined}
                     data-highlighted={isSubHighlighted ? "true" : "false"}
                     onMouseEnter={() => {
                       setSubMenuFocused(true);
@@ -1490,7 +1494,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         ref={fileInputRef}
         type="file"
         multiple
-        aria-label="Upload files or photos"
+        aria-label="上传文件或图片"
         className="hidden"
         onChange={(e) => void handleBrowserFileChange(e)}
       />
@@ -1511,7 +1515,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             style={{ backgroundColor: "var(--accent)", color: "#fff" }}
           >
             <Square className="h-3 w-3 fill-current" />
-            <span>Stop</span>
+            <span>停止</span>
           </button>
           <input
             type="text"
@@ -1543,13 +1547,13 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 setSteerInput("");
               }
             }}
-            placeholder="Steer active agent mid-flight without stopping..."
+            placeholder="在助手运行中直接输入补充指令，无需中止..."
             className="flex-1 bg-transparent text-xs outline-none"
           />
           <button
             type="button"
-            aria-label="Send steering update"
-            title="Send steering update"
+            aria-label="发送补充指令"
+            title="发送补充指令"
             disabled={!steerInput.trim()}
             onClick={() => {
               void steerRun(steerInput);
@@ -1600,8 +1604,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <span className="min-w-0 truncate">{att.name}</span>
               <button
                 type="button"
-                aria-label={`Remove ${att.name}`}
-                title={`Remove ${att.name}`}
+                aria-label={`移除 ${att.name}`}
+                title={`移除 ${att.name}`}
                 onClick={() => removePendingAttachment(att.id)}
               >
                 <X className="h-3 w-3" />
@@ -1622,7 +1626,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             >
               <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
               <span>
-                {uploadingCount === 1 ? "Uploading file..." : `Uploading ${uploadingCount} files...`}
+                {uploadingCount === 1 ? "正在上传文件..." : `正在上传 ${uploadingCount} 个文件...`}
               </span>
             </span>
           )}
@@ -1643,8 +1647,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <span className="min-w-0 break-words">{uploadError}</span>
           <button
             type="button"
-            aria-label="Dismiss upload error"
-            title="Dismiss upload error"
+            aria-label="关闭上传错误提示"
+            title="关闭上传错误提示"
             onClick={() => setUploadError(null)}
             className="shrink-0 rounded-md p-0.5 transition hover:bg-[var(--bg-hover)]"
           >
@@ -1682,7 +1686,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               type="text"
               autoFocus
               readOnly={mountingFolder}
-              aria-label="Workspace directory path"
+              aria-label="工作区目录路径"
               aria-invalid={Boolean(folderError)}
               aria-describedby={folderError ? "folder-mount-error" : undefined}
               value={folderInput}
@@ -1703,7 +1707,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                   void handleMountFolderSubmit();
                 }
               }}
-              placeholder="Enter local/container workspace directory path..."
+              placeholder="输入本地或容器内的工作区目录路径..."
               className="min-w-0 flex-1 bg-transparent outline-none"
               style={{ color: "var(--text-primary)" }}
             />
@@ -1716,13 +1720,13 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               style={{ backgroundColor: "var(--accent)" }}
             >
               {mountingFolder && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
-              <span>{mountingFolder ? "Mounting..." : "Mount"}</span>
+              <span>{mountingFolder ? "正在挂载..." : "挂载"}</span>
             </button>
             <button
               type="button"
               disabled={mountingFolder}
-              aria-label="Cancel folder mount"
-              title="Cancel (Esc)"
+              aria-label="取消挂载文件夹"
+              title="取消 (Esc)"
               onClick={closeFolderPrompt}
               className="shrink-0 rounded-md p-1 transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
               style={{ color: "var(--text-secondary)" }}
@@ -1760,7 +1764,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           }}
         >
           <span>
-            当前模型 <strong>{activeModel.label}</strong> 不支持读图 (Vision)，请切换支持读图的模型或在设置中开启读图能力。
+            当前模型 <strong>{activeModel.label}</strong> 不支持读图，请切换支持读图的模型或在设置中开启读图能力。
           </span>
           <div className="flex items-center gap-1.5">
             {visionModels[0] && (
@@ -1799,8 +1803,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         >
           <span>
             {authStatus === "authenticated" && executionMode === "cloud"
-              ? "No enabled organization model assigned. Ask an admin to publish a model or inspect Settings."
-              : "No enabled model configured. Add a provider and enable a model in Settings first."}
+              ? "当前尚未分配可用组织模型，请联系管理员发布模型或前往设置查看。"
+              : "暂未配置可用模型，请先在设置中添加供应商并启用模型。"}
           </span>
           <button
             type="button"
@@ -1811,7 +1815,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-white"
             style={{ backgroundColor: "var(--accent)" }}
           >
-            Open Settings
+            前往设置
           </button>
         </div>
       )}
@@ -1894,7 +1898,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         >
           <button
             type="button"
-            aria-label="Add context"
+            aria-label="添加上下文"
             onClick={() => {
               if (plusMenuOpen) {
                 closePlusMenu();
@@ -1976,13 +1980,13 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
           <button
             type="button"
-            aria-label="Send message"
+            aria-label="发送消息"
             title={
               isAwaitingInterrupt && !canRunSlashWhileAwaiting
-                ? "Resolve the pending prompt above to continue"
+                ? "请先处理上方的待确认提示后再继续"
                 : sendShortcut === "ctrl_enter"
-                  ? "Send message (Ctrl+Enter)"
-                  : "Send message (Enter)"
+                  ? "发送消息 (Ctrl+Enter)"
+                  : "发送消息 (Enter)"
             }
             disabled={sendDisabled}
             onClick={handleSendButtonClick}
@@ -2003,8 +2007,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           data-testid="composer-send-shortcut-hint"
           title={
             sendShortcut === "ctrl_enter"
-              ? "Send shortcut: Ctrl+Enter (Enter inserts newline)"
-              : "Send shortcut: Enter (Shift+Enter inserts newline)"
+              ? "发送快捷键：Ctrl+Enter（Enter 换行）"
+              : "发送快捷键：Enter（Shift+Enter 换行）"
           }
           className="font-code mr-auto hidden min-w-0 truncate text-[10px] sm:inline"
           style={{ color: "var(--text-muted)" }}
@@ -2014,16 +2018,16 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         {enabledModels.length === 0 ? (
           <button
             type="button"
-            aria-label="Configure Model in Settings"
+            aria-label="前往设置配置模型"
             onClick={() => setModalOpen("settings", true)}
             className="rounded-md px-1.5 py-0.5 transition hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--accent)" }}
           >
-            Configure Model in Settings
+            前往设置配置模型
           </button>
         ) : (
           <select
-            aria-label="Active Model"
+            aria-label="当前模型"
             value={activeModel?.id ?? ""}
             onChange={(e) => void setActiveModel(e.target.value)}
             className="bg-transparent outline-none hover:text-[var(--text-primary)]"
@@ -2034,7 +2038,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     {group.models.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.label}
-                        {m.supportsReasoning !== false ? ` · ${m.reasoningEffort}` : ""}
+                        {m.supportsReasoning !== false ? ` · ${formatReasoningEffortLabel(m.reasoningEffort)}` : ""}
                       </option>
                     ))}
                   </optgroup>
@@ -2042,7 +2046,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               : enabledModels.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.label}
-                    {m.supportsReasoning !== false ? ` · ${m.reasoningEffort}` : ""}
+                    {m.supportsReasoning !== false ? ` · ${formatReasoningEffortLabel(m.reasoningEffort)}` : ""}
                   </option>
                 ))}
           </select>
@@ -2050,9 +2054,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
         {activeModel && activeModel.supportsReasoning !== false && (
           <select
-            aria-label="Session Reasoning Effort"
+            aria-label="会话推理深度"
             data-testid="session-reasoning-select"
-            title="Session reasoning depth override (applies to current session only)"
+            title="覆盖当前会话的推理深度（仅对当前会话生效）"
             value={
               (activeSession
                 ? activeSession.reasoningEffort
@@ -2078,8 +2082,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                   : "var(--text-secondary)"
             }}
           >
-            <option value="">Default ({activeModel.reasoningEffort})</option>
-            <option value="off">Fast (Off)</option>
+            <option value="">默认（{formatReasoningEffortLabel(activeModel.reasoningEffort)}）</option>
+            <option value="off">关闭（快速）</option>
             {(activeModel.supportedReasoningEfforts?.length
               ? activeModel.supportedReasoningEfforts
               : (["low", "medium", "high", "xhigh"] as ReasoningEffort[])
@@ -2087,16 +2091,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               .filter((effort) => effort !== "off")
               .map((effort) => (
                 <option key={effort} value={effort}>
-                  {effort === "xhigh"
-                    ? "xhigh"
-                    : effort.charAt(0).toUpperCase() + effort.slice(1)}
+                  {formatReasoningEffortLabel(effort)}
                 </option>
               ))}
           </select>
         )}
 
         <select
-          aria-label="Execution Permission Mode"
+          aria-label="执行权限模式"
           value={
             activeSession?.permissionMode ??
             pendingSessionPermissionMode ??
@@ -2104,7 +2106,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             "auto"
           }
           onChange={(e) => void setPermissionMode(e.target.value as PermissionMode)}
-          className="rounded-md px-1.5 py-0.5 capitalize outline-none"
+          className="rounded-md px-1.5 py-0.5 outline-none"
           style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
         >
           {(["auto", "ask", "plan", "code"] as PermissionMode[]).map((mode) => {
@@ -2112,8 +2114,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             const disabled = Boolean(allowedModes && !allowedModes.includes(mode));
             return (
               <option key={mode} value={mode} disabled={disabled}>
-                {mode.charAt(0).toUpperCase() + mode.slice(1)}
-                {disabled ? " (Policy Locked)" : ""}
+                {formatPermissionModeLabel(mode)}
+                {disabled ? "（策略已锁定）" : ""}
               </option>
             );
           })}

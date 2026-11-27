@@ -17,6 +17,7 @@ import type {
   ModelConfig,
   ReasoningEffort
 } from "@tracking-harness/protocol";
+import { formatReasoningEffortLabel } from "../utils/labels.js";
 
 const ALL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh"];
 
@@ -72,7 +73,7 @@ export const ModelCatalogSyncBar: React.FC<{
     setNotice(null);
     try {
       await onSync();
-      setNotice("Catalog synced");
+      setNotice("目录已同步");
     } catch (err) {
       setNotice(err instanceof Error ? err.message : String(err));
     }
@@ -86,23 +87,23 @@ export const ModelCatalogSyncBar: React.FC<{
       <div className="flex items-center gap-2" style={{ color: "var(--text-secondary)" }}>
         <Database className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
         <span>
-          Known Models Catalog: <strong>{syncStatus?.totalModels || catalogCount}</strong>
+          已知模型目录：<strong>{syncStatus?.totalModels || catalogCount}</strong>
           {syncStatus?.lastSyncedAt
-            ? ` · Synced ${new Date(syncStatus.lastSyncedAt).toLocaleString()}`
-            : " · Built-in snapshot"}
+            ? ` · 同步于 ${new Date(syncStatus.lastSyncedAt).toLocaleString("zh-CN")}`
+            : " · 内置快照"}
           {notice ? ` · ${notice}` : ""}
         </span>
       </div>
       <button
         type="button"
-        aria-label="Sync Model Catalog"
+        aria-label="同步模型目录"
         disabled={syncing}
         onClick={() => void handleSyncClick()}
         className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
         style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
       >
         {syncing ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-        <span>{syncing ? "Syncing..." : "Sync Catalog"}</span>
+        <span>{syncing ? "正在同步..." : "同步目录"}</span>
       </button>
     </div>
   );
@@ -137,14 +138,14 @@ export const ModelCapabilityBadges: React.FC<{
         }}
       >
         {supportsVision && <Eye className="h-2.5 w-2.5" />}
-        <span>{supportsVision ? "Vision" : "Text"}</span>
+        <span>{supportsVision ? "支持读图" : "纯文本"}</span>
       </span>
       {contextWindowTokens && (
         <span
           className="font-code rounded px-1.5 py-0.5"
           style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
         >
-          ctx {Math.round(contextWindowTokens / 1000)}K
+          上下文 {Math.round(contextWindowTokens / 1000)}K
         </span>
       )}
       {maxOutputTokens && (
@@ -152,7 +153,7 @@ export const ModelCapabilityBadges: React.FC<{
           className="font-code rounded px-1.5 py-0.5"
           style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-muted)" }}
         >
-          out {Math.round(maxOutputTokens / 1000)}K
+          最大输出 {Math.round(maxOutputTokens / 1000)}K
         </span>
       )}
       {supportsReasoning && (
@@ -163,8 +164,8 @@ export const ModelCapabilityBadges: React.FC<{
           <Sparkles className="h-2.5 w-2.5" />
           <span>
             {supportedReasoningEfforts && supportedReasoningEfforts.length > 0
-              ? supportedReasoningEfforts.join("/")
-              : "Reasoning"}
+              ? supportedReasoningEfforts.map((eff) => formatReasoningEffortLabel(eff)).join("/")
+              : "支持推理"}
           </span>
         </span>
       )}
@@ -358,10 +359,10 @@ export const CustomModelEditorForm: React.FC<{
           type="text"
           aria-label={
             mode === "create"
-              ? `Add custom model for ${providerName}`
-              : `Edit model ID ${modelKey}`
+              ? `为 ${providerName} 添加自定义模型`
+              : `编辑模型 ID ${modelKey}`
           }
-          placeholder="Add model ID manually (e.g. gpt-4o, my-proxy/claude-sonnet)"
+          placeholder="手动输入模型 ID（例如 gpt-4o、my-proxy/claude-sonnet）"
           value={modelKey}
           disabled={mode === "edit"}
           onChange={(e) => setModelKey(e.target.value)}
@@ -382,7 +383,7 @@ export const CustomModelEditorForm: React.FC<{
             className="rounded-lg px-2 py-1 hover:bg-[var(--bg-hover)]"
             style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
           >
-            {advancedOpen ? "Hide Options" : "Link & Params"}
+            {advancedOpen ? "收起选项" : "关联目录与参数"}
           </button>
         )}
 
@@ -398,7 +399,7 @@ export const CustomModelEditorForm: React.FC<{
           }}
         >
           {mode === "create" && <Plus className="h-3 w-3" />}
-          <span>{mode === "edit" ? "Save" : "Add"}</span>
+          <span>{mode === "edit" ? "保存" : "添加"}</span>
         </button>
 
         {onCancel && (
@@ -408,7 +409,7 @@ export const CustomModelEditorForm: React.FC<{
             className="rounded-lg px-2 py-1 hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
           >
-            Cancel
+            取消
           </button>
         )}
       </div>
@@ -419,9 +420,9 @@ export const CustomModelEditorForm: React.FC<{
           style={{ backgroundColor: "var(--accent-soft)" }}
         >
           <span>
-            Matched known model: <strong>{recommendedMatch.name}</strong> (
-            {recommendedMatch.supportsVision ? "Vision" : "Text"} ·{" "}
-            {Math.round(recommendedMatch.contextWindowTokens / 1000)}K ctx)
+            已匹配已知模型：<strong>{recommendedMatch.name}</strong>（
+            {recommendedMatch.supportsVision ? "支持读图" : "纯文本"} · 上下文{" "}
+            {Math.round(recommendedMatch.contextWindowTokens / 1000)}K）
           </span>
           <button
             type="button"
@@ -429,7 +430,7 @@ export const CustomModelEditorForm: React.FC<{
             className="rounded px-2 py-0.5 font-medium text-white"
             style={{ backgroundColor: "var(--accent)" }}
           >
-            Link & Auto-Fill
+            关联并自动填充
           </button>
         </div>
       )}
@@ -438,13 +439,13 @@ export const CustomModelEditorForm: React.FC<{
         <div className="space-y-2 pt-1" style={{ borderTop: "1px solid var(--border-subtle)" }}>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <select
-              aria-label="Filter catalog vendor"
+              aria-label="按厂商筛选目录"
               value={vendorFilter}
               onChange={(e) => setVendorFilter(e.target.value)}
               className="rounded-lg px-2 py-1 outline-none"
               style={{ backgroundColor: "var(--bg-sidebar)" }}
             >
-              <option value="">All vendors ({catalog.length})</option>
+              <option value="">全部厂商（{catalog.length}）</option>
               {vendors.map((v) => (
                 <option key={v.id} value={v.id}>
                   {v.name}
@@ -453,15 +454,15 @@ export const CustomModelEditorForm: React.FC<{
             </select>
             <input
               type="text"
-              aria-label="Search known models"
-              placeholder="Search known model..."
+              aria-label="搜索已知模型"
+              placeholder="搜索已知模型..."
               value={catalogSearch}
               onChange={(e) => setCatalogSearch(e.target.value)}
               className="rounded-lg px-2 py-1 outline-none"
               style={{ backgroundColor: "var(--bg-sidebar)" }}
             />
             <select
-              aria-label={`Link known model for ${providerName}`}
+              aria-label={`为 ${providerName} 关联已知模型`}
               value={catalogModelId ?? ""}
               onChange={(e) => {
                 const id = e.target.value;
@@ -475,12 +476,12 @@ export const CustomModelEditorForm: React.FC<{
               className="rounded-lg px-2 py-1 outline-none"
               style={{ backgroundColor: "var(--bg-sidebar)" }}
             >
-              <option value="">No linked model (custom)</option>
+              <option value="">不关联已知模型（自定义）</option>
               {filteredCatalog.map((item) => (
                 <option key={item.id} value={item.id}>
-                  {item.vendorName} / {item.name} ({Math.round(item.contextWindowTokens / 1000)}K
-                  {item.supportsVision ? " · Vision" : ""}
-                  {item.supportsReasoning ? " · Reasoning" : ""})
+                  {item.vendorName} / {item.name}（{Math.round(item.contextWindowTokens / 1000)}K
+                  {item.supportsVision ? " · 支持读图" : ""}
+                  {item.supportsReasoning ? " · 支持推理" : ""}）
                 </option>
               ))}
             </select>
@@ -489,7 +490,7 @@ export const CustomModelEditorForm: React.FC<{
           {linkedCatalogEntry && (
             <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
               <span style={{ color: "var(--text-secondary)" }}>
-                Linked: <strong>{linkedCatalogEntry.name}</strong> ({linkedCatalogEntry.id})
+                已关联：<strong>{linkedCatalogEntry.name}</strong>（{linkedCatalogEntry.id}）
               </span>
               <div className="flex items-center gap-1.5">
                 <button
@@ -499,7 +500,7 @@ export const CustomModelEditorForm: React.FC<{
                   style={{ backgroundColor: "var(--bg-sidebar)" }}
                 >
                   <RotateCcw className="h-2.5 w-2.5" />
-                  <span>Reset</span>
+                  <span>重置</span>
                 </button>
                 <button
                   type="button"
@@ -508,7 +509,7 @@ export const CustomModelEditorForm: React.FC<{
                   style={{ backgroundColor: "var(--bg-sidebar)" }}
                 >
                   <Unlink className="h-2.5 w-2.5" />
-                  <span>Unlink</span>
+                  <span>取消关联</span>
                 </button>
               </div>
             </div>
@@ -517,12 +518,12 @@ export const CustomModelEditorForm: React.FC<{
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div>
               <label className="mb-0.5 block text-[10px]" style={{ color: "var(--text-muted)" }}>
-                Display Label
+                显示名称
               </label>
               <input
                 type="text"
-                aria-label="Model display label"
-                placeholder={modelKey || "Display name"}
+                aria-label="模型显示名称"
+                placeholder={modelKey || "显示名称"}
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
                 className="w-full rounded px-2 py-1 outline-none"
@@ -531,13 +532,13 @@ export const CustomModelEditorForm: React.FC<{
             </div>
             <div>
               <label className="mb-0.5 block text-[10px]" style={{ color: "var(--text-muted)" }}>
-                Max Context (Tokens)
+                最大上下文（Token）
               </label>
               <input
                 type="number"
                 min={1024}
                 step={1}
-                aria-label="Max context window tokens"
+                aria-label="最大上下文 Token 数"
                 value={contextWindowTokens}
                 onChange={(e) => setContextWindowTokens(Number(e.target.value))}
                 className="font-code w-full rounded px-2 py-1 outline-none"
@@ -546,13 +547,13 @@ export const CustomModelEditorForm: React.FC<{
             </div>
             <div>
               <label className="mb-0.5 block text-[10px]" style={{ color: "var(--text-muted)" }}>
-                Max Output (Tokens)
+                最大输出（Token）
               </label>
               <input
                 type="number"
                 min={256}
                 step={1}
-                aria-label="Max output tokens"
+                aria-label="最大输出 Token 数"
                 value={maxOutputTokens}
                 onChange={(e) => setMaxOutputTokens(Number(e.target.value))}
                 className="font-code w-full rounded px-2 py-1 outline-none"
@@ -565,18 +566,18 @@ export const CustomModelEditorForm: React.FC<{
             <label className="flex cursor-pointer items-center gap-1.5">
               <input
                 type="checkbox"
-                aria-label="Supports vision"
+                aria-label="支持读图"
                 checked={supportsVision}
                 onChange={(e) => setSupportsVision(e.target.checked)}
               />
               <Eye className="h-3 w-3" />
-              <span>Supports Vision (Image Reading)</span>
+              <span>支持读图（图像识别）</span>
             </label>
 
             <label className="flex cursor-pointer items-center gap-1.5">
               <input
                 type="checkbox"
-                aria-label="Supports reasoning"
+                aria-label="支持推理"
                 checked={supportsReasoning}
                 onChange={(e) => {
                   const checked = e.target.checked;
@@ -588,7 +589,7 @@ export const CustomModelEditorForm: React.FC<{
                 }}
               />
               <Sparkles className="h-3 w-3" />
-              <span>Supports Reasoning</span>
+              <span>支持推理</span>
             </label>
           </div>
 
@@ -598,7 +599,7 @@ export const CustomModelEditorForm: React.FC<{
               style={{ backgroundColor: "var(--bg-sidebar)" }}
             >
               <div className="flex flex-wrap items-center gap-1">
-                <span style={{ color: "var(--text-muted)" }}>Efforts:</span>
+                <span style={{ color: "var(--text-muted)" }}>推理档位：</span>
                 {ALL_EFFORTS.map((eff) => {
                   const active = supportedEfforts.includes(eff);
                   return (
@@ -613,15 +614,15 @@ export const CustomModelEditorForm: React.FC<{
                         color: active ? "#fff" : "var(--text-secondary)"
                       }}
                     >
-                      {eff}
+                      {formatReasoningEffortLabel(eff)}
                     </button>
                   );
                 })}
               </div>
               <div className="flex items-center gap-1">
-                <span style={{ color: "var(--text-muted)" }}>Default:</span>
+                <span style={{ color: "var(--text-muted)" }}>默认：</span>
                 <select
-                  aria-label="Default reasoning effort"
+                  aria-label="默认推理深度"
                   value={reasoningEffort}
                   onChange={(e) => setReasoningEffort(e.target.value as ReasoningEffort)}
                   className="rounded px-1.5 py-0.5 outline-none"
@@ -629,7 +630,7 @@ export const CustomModelEditorForm: React.FC<{
                 >
                   {(supportedEfforts.length > 0 ? supportedEfforts : ALL_EFFORTS).map((eff) => (
                     <option key={eff} value={eff}>
-                      {eff}
+                      {formatReasoningEffortLabel(eff)}
                     </option>
                   ))}
                 </select>

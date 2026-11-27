@@ -127,7 +127,7 @@ function sha256Fallback(data: Uint8Array): Uint8Array {
  */
 export function generateRandomBase64Url(byteLength = 32): string {
   if (!globalThis.crypto || typeof globalThis.crypto.getRandomValues !== "function") {
-    throw new Error("Browser crypto.getRandomValues is unavailable in this environment.");
+    throw new Error("当前运行环境不支持浏览器加密随机数接口（crypto.getRandomValues）。");
   }
   const bytes = new Uint8Array(byteLength);
   globalThis.crypto.getRandomValues(bytes);

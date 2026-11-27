@@ -125,7 +125,7 @@ export function useHarnessRuntime() {
       }
       const ok = await sendMessage(text);
       if (!ok) {
-        const errMsg = useHarnessStore.getState().sessionError?.message || "Failed to send message";
+        const errMsg = useHarnessStore.getState().sessionError?.message || "发送消息失败";
         throw new MessageNotSentError(errMsg);
       }
     },

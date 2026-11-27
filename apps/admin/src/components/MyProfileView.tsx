@@ -8,6 +8,7 @@ import type {
   OrgRole
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { formatOrgRoleLabel, formatPlatformRoleLabel, formatUserStatusLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge, formatDateTime, useBusyGuard } from "./AdminPrimitives.js";
 
 /**
@@ -162,7 +163,7 @@ export const MyProfileView: React.FC<{
   return (
     <div className="space-y-4" data-testid="portal-my-profile-view">
       <div>
-        <h1 className="font-editorial text-xl font-semibold">个人资料与安全 Profile & Security</h1>
+        <h1 className="font-editorial text-xl font-semibold">个人资料与安全</h1>
         <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
           管理您的个人信息、修改登录密码，并查看或远程下线您在桌面端、Web 端和中控门户的登录设备。
         </p>
@@ -189,11 +190,15 @@ export const MyProfileView: React.FC<{
                 <span className="text-sm font-semibold">{user.displayName}</span>
                 <StatusBadge
                   tone={orgRole === "member" ? "neutral" : "accent"}
-                  label={user.platformRole === "platform_admin" ? "platform_admin" : orgRole}
+                  label={
+                    user.platformRole === "platform_admin"
+                      ? formatPlatformRoleLabel(user.platformRole)
+                      : formatOrgRoleLabel(orgRole)
+                  }
                 />
                 <StatusBadge
                   tone={user.status === "active" ? "success" : "danger"}
-                  label={user.status}
+                  label={formatUserStatusLabel(user.status)}
                 />
               </div>
               <div className="font-code text-xs" style={{ color: "var(--text-secondary)" }}>
@@ -227,7 +232,7 @@ export const MyProfileView: React.FC<{
               >
                 {organizations.map((o) => (
                   <option key={o.orgId} value={o.orgId}>
-                    {o.orgName} ({o.role})
+                    {o.orgName}（{formatOrgRoleLabel(o.role)}）
                   </option>
                 ))}
               </select>

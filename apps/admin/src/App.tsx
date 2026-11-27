@@ -47,6 +47,7 @@ import { RuntimeView } from "./components/RuntimeView.js";
 import { parseSsoAuthorizeParams, SsoAuthorizeView } from "./components/SsoAuthorizeView.js";
 import { UsersView } from "./components/UsersView.js";
 import { WorkspacesView } from "./components/WorkspacesView.js";
+import { formatOrgRoleLabel } from "./utils/labels.js";
 
 export type AdminTabId =
   | "my-usage"
@@ -77,7 +78,7 @@ const PERSONAL_NAV_ITEMS: NavItem[] = [
 ];
 
 const ADMIN_NAV_ITEMS: NavItem[] = [
-  { id: "overview", section: "admin", label: "总览 Overview", icon: LayoutDashboard, allowedRoles: ["org_admin", "auditor"] },
+  { id: "overview", section: "admin", label: "总览", icon: LayoutDashboard, allowedRoles: ["org_admin", "auditor"] },
   { id: "users", section: "admin", label: "用户与角色", icon: Users, allowedRoles: ["org_admin", "auditor"] },
   { id: "workspaces", section: "admin", label: "工作区与沙箱", icon: Box, allowedRoles: ["org_admin", "auditor"] },
   { id: "providers", section: "admin", label: "供应商与模型", icon: Cpu, allowedRoles: ["org_admin", "auditor"] },
@@ -462,7 +463,7 @@ export const App: React.FC<{
       style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
     >
       <aside
-        aria-label="Admin Navigation Sidebar"
+        aria-label="中控导航栏"
         className="flex w-48 shrink-0 flex-col justify-between p-2.5 xl:w-64 xl:p-3"
         style={{ backgroundColor: "var(--bg-sidebar)", borderRight: "1px solid var(--border-subtle)" }}
       >
@@ -477,12 +478,12 @@ export const App: React.FC<{
             <div className="min-w-0">
               <div className="truncate text-xs font-semibold">Tracking Harness 中控中心</div>
               <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
-                {activeOrg?.name ?? "Organization"}
+                {activeOrg?.name ?? "未命名组织"}
               </div>
             </div>
           </div>
 
-          <nav aria-label="Control Center Sections" className="space-y-4">
+          <nav aria-label="中控台导航" className="space-y-4">
             <div className="space-y-1">
               <div
                 className="px-3 text-[10px] font-semibold uppercase tracking-wider"
@@ -524,13 +525,7 @@ export const App: React.FC<{
             <div className="pt-0.5">
               <StatusBadge
                 tone={canWrite ? "accent" : "neutral"}
-                label={
-                  canWrite
-                    ? effectiveRole
-                    : orgRole === "auditor"
-                      ? "auditor (只读)"
-                      : "member (普通成员)"
-                }
+                label={formatOrgRoleLabel(effectiveRole)}
               />
             </div>
           </div>

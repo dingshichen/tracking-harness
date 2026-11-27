@@ -25,7 +25,7 @@ const ScopeBadge: React.FC<{ scope?: AssetScope }> = ({ scope = "project" }) => 
           }
     }
   >
-    {scope === "global" ? "Global" : "Project"}
+    {scope === "global" ? "全局" : "项目"}
   </span>
 );
 
@@ -38,7 +38,7 @@ const StatusBadge: React.FC<{ enabled: boolean }> = ({ enabled }) => (
         : { backgroundColor: "var(--bg-elevated)", color: "var(--text-muted)" }
     }
   >
-    {enabled ? "Active" : "Off"}
+    {enabled ? "已启用" : "已关闭"}
   </span>
 );
 
@@ -77,15 +77,15 @@ const MEMORY_QUICK_TEMPLATES: Array<{
 }> = [
   {
     path: "/memories/AGENTS.md",
-    title: "Project AGENTS.md",
+    title: "项目 AGENTS.md",
     scope: "project",
-    template: "# AGENTS.md\n\n- Keep changes focused and verify with tests before finishing.\n"
+    template: "# AGENTS.md\n\n- 保持改动聚焦，并在结束前运行测试验证。\n"
   },
   {
     path: "/memories/MEMORY.md",
-    title: "Workspace Memory",
+    title: "工作区记忆",
     scope: "project",
-    template: "# Workspace Memory\n\nRecord durable repository notes and conventions here.\n"
+    template: "# 工作区记忆\n\n在此记录持久化的仓库说明与开发规范。\n"
   }
 ];
 
@@ -123,7 +123,7 @@ export const CustomizeSkillsSection: React.FC<{ modalOpen: boolean }> = ({ modal
       await toggleSkill(skill.id, skill.enabled === false);
     } catch (err) {
       setSkillError(
-        `Failed to toggle skill "${skill.name}": ${err instanceof Error ? err.message : String(err)}`
+        `切换 Skill「${skill.name}」状态失败：${err instanceof Error ? err.message : String(err)}`
       );
     } finally {
       setBusyIds((prev) => ({ ...prev, [skill.id]: false }));
@@ -146,7 +146,7 @@ export const CustomizeSkillsSection: React.FC<{ modalOpen: boolean }> = ({ modal
       setPreviewCache((prev) => ({ ...prev, [skill.id]: res.content }));
     } catch (err) {
       setSkillError(
-        `Failed to read SKILL.md for "${skill.name}": ${
+        `读取「${skill.name}」的 SKILL.md 失败：${
           err instanceof Error ? err.message : String(err)
         }`
       );
@@ -162,7 +162,7 @@ export const CustomizeSkillsSection: React.FC<{ modalOpen: boolean }> = ({ modal
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
           <span className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
-            {title} ({groupItems.length})
+            {title}（{groupItems.length}）
           </span>
           <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
             {hint}
@@ -194,7 +194,7 @@ export const CustomizeSkillsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                         className="font-code text-[10px]"
                         style={{ color: "var(--text-muted)" }}
                       >
-                        {sk.tokensEstimate} tok
+                        {sk.tokensEstimate} Token
                       </span>
                     </div>
                     <div className="mt-1 break-words text-[11px]" style={{ color: "var(--text-secondary)" }}>
@@ -205,7 +205,7 @@ export const CustomizeSkillsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                   <div className="flex shrink-0 items-center gap-2">
                     <button
                       type="button"
-                      aria-label={isExpanded ? `Hide SKILL.md for ${sk.name}` : `Preview SKILL.md for ${sk.name}`}
+                      aria-label={isExpanded ? `收起 ${sk.name} 的 SKILL.md` : `预览 ${sk.name} 的 SKILL.md`}
                       onClick={() => void handleTogglePreview(sk)}
                       className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
                       style={{
@@ -215,12 +215,12 @@ export const CustomizeSkillsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                       }}
                     >
                       {isExpanded ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                      <span>{isExpanded ? "Hide" : "Preview"}</span>
+                      <span>{isExpanded ? "收起" : "预览"}</span>
                     </button>
                     <ToggleSwitch
                       enabled={isEnabled}
                       disabled={isBusy}
-                      ariaLabel={`${isEnabled ? "Disable" : "Enable"} skill ${sk.name}`}
+                      ariaLabel={`${isEnabled ? "停用" : "启用"} Skill ${sk.name}`}
                       onToggle={() => void handleToggleSkill(sk)}
                     />
                   </div>
@@ -240,12 +240,12 @@ export const CustomizeSkillsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                       style={{ color: "var(--text-muted)" }}
                     >
                       <span className="font-code truncate">{sk.path}</span>
-                      <span>Read-only preview</span>
+                      <span>只读预览</span>
                     </div>
                     {isLoadingPreview ? (
                       <div className="flex items-center gap-1.5 py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Loading SKILL.md...</span>
+                        <span>正在加载 SKILL.md...</span>
                       </div>
                     ) : (
                       <pre
@@ -268,10 +268,10 @@ export const CustomizeSkillsSection: React.FC<{ modalOpen: boolean }> = ({ modal
   return (
     <section className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="font-semibold">Discovered Skills ({skills.length})</div>
+        <div className="font-semibold">已发现 Skills（{skills.length}）</div>
         {skills.length > 0 && (
           <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
-            {enabledSkills.length} enabled · {activeTokens} tok
+            已启用 {enabledSkills.length} 个 · {activeTokens} Token
           </div>
         )}
       </div>
@@ -288,19 +288,19 @@ export const CustomizeSkillsSection: React.FC<{ modalOpen: boolean }> = ({ modal
 
       {skills.length === 0 ? (
         <div style={{ color: "var(--text-muted)" }}>
-          Place <code>SKILL.md</code> folders under{" "}
-          <code>.tracking-harness/skills/</code>, <code>.agents/skills/</code>, or{" "}
-          <code>~/.agents/skills/</code>.
+          请将包含 <code>SKILL.md</code> 的目录放入{" "}
+          <code>.tracking-harness/skills/</code>、<code>.agents/skills/</code> 或{" "}
+          <code>~/.agents/skills/</code>。
         </div>
       ) : (
         <div className="space-y-3">
           {renderSkillGroup(
-            "Project Scope",
+            "项目级作用域",
             ".tracking-harness/skills · .agents/skills",
             projectSkills
           )}
           {renderSkillGroup(
-            "Global Scope",
+            "全局作用域",
             "~/.tracking-harness/skills · ~/.agents/skills",
             globalSkills
           )}
@@ -356,7 +356,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
       await toggleMemoryFile(mem.path, mem.enabled === false);
     } catch (err) {
       setMemoryError(
-        `Failed to toggle memory "${mem.title}": ${err instanceof Error ? err.message : String(err)}`
+        `切换记忆文件「${mem.title}」状态失败：${err instanceof Error ? err.message : String(err)}`
       );
     } finally {
       setBusyPaths((prev) => ({ ...prev, [mem.path]: false }));
@@ -380,7 +380,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
       setDraftContent(res.content);
     } catch (err) {
       setMemoryError(
-        `Failed to load "${mem.title}": ${err instanceof Error ? err.message : String(err)}`
+        `加载「${mem.title}」失败：${err instanceof Error ? err.message : String(err)}`
       );
       setActivePath(null);
     } finally {
@@ -411,7 +411,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
       setSaveSuccessPath(activePath);
     } catch (err) {
       setMemoryError(
-        `Failed to save "${activeTitle || activePath}": ${
+        `保存「${activeTitle || activePath}」失败：${
           err instanceof Error ? err.message : String(err)
         }`
       );
@@ -437,7 +437,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
           {editorMode === "view" && !loadingRead && (
             <button
               type="button"
-              aria-label={`Edit content for ${title}`}
+              aria-label={`编辑 ${title} 内容`}
               onClick={() => {
                 setDraftContent(loadedContent);
                 setEditorMode("edit");
@@ -450,12 +450,12 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
               }}
             >
               <Pencil className="h-3 w-3" />
-              <span>Edit</span>
+              <span>编辑</span>
             </button>
           )}
           <button
             type="button"
-            aria-label={`Close panel for ${title}`}
+            aria-label={`关闭 ${title} 面板`}
             onClick={() => setActivePath(null)}
             className="rounded-md p-1 hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-muted)" }}
@@ -468,13 +468,13 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
       {loadingRead ? (
         <div className="flex items-center gap-1.5 py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          <span>Loading memory file...</span>
+          <span>正在加载记忆文件...</span>
         </div>
       ) : editorMode === "edit" ? (
         <div className="space-y-2">
           <textarea
             rows={7}
-            aria-label={`Memory editor for ${title}`}
+            aria-label={`${title} 记忆编辑器`}
             value={draftContent}
             disabled={savingWrite}
             onChange={(e) => setDraftContent(e.target.value)}
@@ -487,7 +487,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-              {draftContent.length} chars · ~{estimateDraftTokens(draftContent)} tok
+              {draftContent.length} 字符 · 约 {estimateDraftTokens(draftContent)} Token
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -507,7 +507,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
                   border: "1px solid var(--border-subtle)"
                 }}
               >
-                Cancel
+                取消
               </button>
               <button
                 type="button"
@@ -517,7 +517,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
                 style={{ backgroundColor: "var(--accent)" }}
               >
                 {savingWrite ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
-                <span>{savingWrite ? "Saving..." : "Save Memory"}</span>
+                <span>{savingWrite ? "正在保存..." : "保存记忆"}</span>
               </button>
             </div>
           </div>
@@ -527,7 +527,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
           className="font-code slim-scroll max-h-56 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed"
           style={{ color: "var(--text-primary)" }}
         >
-          {loadedContent || "(Empty file)"}
+          {loadedContent || "（空文件）"}
         </pre>
       )}
     </div>
@@ -541,11 +541,11 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
   return (
     <section className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="font-semibold">Memory Files ({memories.length})</div>
+        <div className="font-semibold">记忆文件（{memories.length}）</div>
         <div className="flex flex-wrap items-center gap-2">
           {memories.length > 0 && (
             <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
-              {enabledMemories.length} enabled · {activeTokens} tok
+              已启用 {enabledMemories.length} 个 · {activeTokens} Token
             </span>
           )}
           {missingTemplates.map((tpl) => (
@@ -561,7 +561,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
               }}
             >
               <Plus className="h-3 w-3" />
-              <span>Create {tpl.path.split("/").pop()}</span>
+              <span>创建 {tpl.path.split("/").pop()}</span>
             </button>
           ))}
         </div>
@@ -588,7 +588,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
           }}
         >
           <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-          <span>Memory file saved ({saveSuccessPath}).</span>
+          <span>已保存记忆文件（{saveSuccessPath}）。</span>
         </div>
       )}
 
@@ -597,7 +597,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
       {memories.length === 0 ? (
         !activeTemplateCreation && (
           <div style={{ color: "var(--text-muted)" }}>
-            Create <code>AGENTS.md</code> in workspace root to inject persistent team memory.
+            在工作区根目录创建 <code>AGENTS.md</code> 即可注入持久化团队记忆。
           </div>
         )
       ) : (
@@ -627,7 +627,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
                         className="font-code text-[10px]"
                         style={{ color: "var(--text-muted)" }}
                       >
-                        {m.tokensEstimate} tok
+                        {m.tokensEstimate} Token
                       </span>
                     </div>
                     <div className="font-code mt-0.5 truncate text-[10px]" style={{ color: "var(--text-muted)" }}>
@@ -639,7 +639,7 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
                     <button
                       type="button"
                       aria-label={
-                        isOpen && editorMode === "view" ? `Hide ${m.title}` : `View ${m.title}`
+                        isOpen && editorMode === "view" ? `收起 ${m.title}` : `查看 ${m.title}`
                       }
                       onClick={() => void openMemoryPanel(m, "view")}
                       className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
@@ -654,11 +654,11 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
                       ) : (
                         <Eye className="h-3 w-3" />
                       )}
-                      <span>{isOpen && editorMode === "view" ? "Hide" : "View"}</span>
+                      <span>{isOpen && editorMode === "view" ? "收起" : "查看"}</span>
                     </button>
                     <button
                       type="button"
-                      aria-label={`Edit ${m.title}`}
+                      aria-label={`编辑 ${m.title}`}
                       onClick={() => void openMemoryPanel(m, "edit")}
                       className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
                       style={{
@@ -668,12 +668,12 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
                       }}
                     >
                       <Pencil className="h-3 w-3" />
-                      <span>Edit</span>
+                      <span>编辑</span>
                     </button>
                     <ToggleSwitch
                       enabled={isEnabled}
                       disabled={isBusy}
-                      ariaLabel={`${isEnabled ? "Disable" : "Enable"} memory ${m.title}`}
+                      ariaLabel={`${isEnabled ? "停用" : "启用"}记忆文件 ${m.title}`}
                       onToggle={() => void handleToggleMemory(m)}
                     />
                   </div>

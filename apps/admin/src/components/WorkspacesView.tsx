@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Activity, Play, RefreshCw, RotateCcw, Square, Trash2 } from "lucide-react";
 import type { WorkspaceSummary } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { formatSandboxStatusLabel } from "../utils/labels.js";
 import {
   InlineConfirmAction,
   PanelCard,
@@ -62,7 +63,7 @@ export const WorkspacesView: React.FC<{
     <div className="space-y-4" data-testid="admin-workspaces-view">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="font-editorial text-xl font-semibold">工作区与沙箱 Workspaces & Sandboxes</h1>
+          <h1 className="font-editorial text-xl font-semibold">工作区与沙箱</h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
             每工作区独立持久化卷（SQLite /data/harness.db），仅内部隔离网络鉴权接入，支持生命周期启停控制。
           </p>
@@ -129,7 +130,7 @@ export const WorkspacesView: React.FC<{
                         )}
                       </td>
                       <td className="py-2.5 pr-3">
-                        <StatusBadge tone={tone} label={ws.sandboxStatus} />
+                        <StatusBadge tone={tone} label={formatSandboxStatusLabel(ws.sandboxStatus)} />
                         {ws.lastError && (
                           <div className="mt-1 max-w-xs truncate text-[11px] text-red-500" title={ws.lastError}>
                             {ws.lastError}

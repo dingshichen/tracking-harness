@@ -7,6 +7,11 @@ import type {
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
+  formatOrgRoleLabel,
+  formatPlatformRoleLabel,
+  formatUserStatusLabel
+} from "../utils/labels.js";
+import {
   InlineConfirmAction,
   PanelCard,
   StatusBadge,
@@ -144,9 +149,9 @@ export const UsersView: React.FC<{
     <div className="space-y-4" data-testid="admin-users-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="font-editorial text-xl font-semibold">用户与组织成员 Users & RBAC</h1>
+          <h1 className="font-editorial text-xl font-semibold">用户与组织成员</h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-            禁用成员将即时吊销其所有 Access/Refresh 会话、断开长连接并停止运行中的云端沙箱。
+            禁用成员将即时吊销其所有访问与刷新会话、断开长连接并停止运行中的云端沙箱。
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -183,7 +188,7 @@ export const UsersView: React.FC<{
           <form onSubmit={(e) => void handleCreate(e)} className="grid grid-cols-1 gap-3 md:grid-cols-4">
             <input
               type="email"
-              aria-label="New User Email"
+              aria-label="新用户邮箱"
               placeholder="邮箱 (user@company.com)"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -193,7 +198,7 @@ export const UsersView: React.FC<{
             />
             <input
               type="text"
-              aria-label="New User Display Name"
+              aria-label="新用户显示名"
               placeholder="显示名"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
@@ -203,7 +208,7 @@ export const UsersView: React.FC<{
             />
             <input
               type="password"
-              aria-label="New User Password"
+              aria-label="新用户初始密码"
               placeholder="初始密码 (至少8位)"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -214,15 +219,15 @@ export const UsersView: React.FC<{
             />
             <div className="flex gap-2">
               <select
-                aria-label="New User Org Role"
+                aria-label="新用户组织角色"
                 value={orgRole}
                 onChange={(e) => setOrgRole(e.target.value as OrgRole)}
                 className="flex-1 rounded-xl px-2.5 py-2 text-xs outline-none"
                 style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
               >
-                <option value="member">member (普通成员)</option>
-                <option value="auditor">auditor (只读审计)</option>
-                <option value="org_admin">org_admin (组织管理员)</option>
+                <option value="member">普通成员</option>
+                <option value="auditor">审计员（只读）</option>
+                <option value="org_admin">组织管理员</option>
               </select>
               <button
                 type="submit"
@@ -267,31 +272,31 @@ export const UsersView: React.FC<{
                     <td className="py-2.5 pr-3">
                       {canWrite ? (
                         <select
-                          aria-label={`Role for ${u.email}`}
+                          aria-label={`${u.email} 组织角色`}
                           disabled={rowBusy}
                           value={u.orgRole}
                           onChange={(e) => void handleRoleChange(u, e.target.value as OrgRole)}
                           className="rounded-lg px-2 py-1 text-xs outline-none disabled:opacity-50"
                           style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
                         >
-                          <option value="member">member</option>
-                          <option value="auditor">auditor</option>
-                          <option value="org_admin">org_admin</option>
+                          <option value="member">普通成员</option>
+                          <option value="auditor">审计员（只读）</option>
+                          <option value="org_admin">组织管理员</option>
                         </select>
                       ) : (
-                        <StatusBadge tone="accent" label={u.orgRole} />
+                        <StatusBadge tone="accent" label={formatOrgRoleLabel(u.orgRole)} />
                       )}
                     </td>
                     <td className="py-2.5 pr-3">
                       <StatusBadge
                         tone={u.platformRole === "platform_admin" ? "accent" : "neutral"}
-                        label={u.platformRole}
+                        label={formatPlatformRoleLabel(u.platformRole)}
                       />
                     </td>
                     <td className="py-2.5 pr-3">
                       <StatusBadge
                         tone={u.userStatus === "active" ? "success" : "danger"}
-                        label={u.userStatus}
+                        label={formatUserStatusLabel(u.userStatus)}
                       />
                     </td>
                     <td className="py-2.5 pr-3 text-[11px]" style={{ color: "var(--text-secondary)" }}>

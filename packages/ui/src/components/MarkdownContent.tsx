@@ -120,14 +120,14 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = "", compa
         <span className="font-code lowercase">{language || "code"}</span>
         <button
           type="button"
-          aria-label={copied ? "Copied code" : "Copy code"}
-          title="Copy code"
+          aria-label={copied ? "已复制代码" : "复制代码"}
+          title="复制代码"
           onClick={() => void handleCopy()}
           className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-[var(--bg-hover)]"
           style={{ color: copied ? "var(--diff-add-fg)" : "var(--text-secondary)" }}
         >
           {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-          <span>{copied ? "Copied" : "Copy"}</span>
+          <span>{copied ? "已复制" : "复制"}</span>
         </button>
       </div>
       <pre
@@ -815,7 +815,7 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
                         checked={item.checked}
                         readOnly
                         tabIndex={-1}
-                        aria-label={item.checked ? "Completed task" : "Incomplete task"}
+                        aria-label={item.checked ? "已完成任务" : "未完成任务"}
                         className="h-3.5 w-3.5 translate-y-[2px] accent-[var(--accent)]"
                       />
                       <span>{renderInline(item.text, itemKey)}</span>

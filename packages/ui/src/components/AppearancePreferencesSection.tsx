@@ -14,9 +14,9 @@ const THEME_OPTIONS: ReadonlyArray<{
   label: string;
   Icon: React.FC<{ className?: string }>;
 }> = [
-  { id: "light", label: "Light", Icon: Sun },
-  { id: "dark", label: "Dark", Icon: Moon },
-  { id: "system", label: "System", Icon: Monitor }
+  { id: "light", label: "浅色", Icon: Sun },
+  { id: "dark", label: "深色", Icon: Moon },
+  { id: "system", label: "跟随系统", Icon: Monitor }
 ];
 
 const SEND_SHORTCUT_OPTIONS: ReadonlyArray<{
@@ -24,8 +24,8 @@ const SEND_SHORTCUT_OPTIONS: ReadonlyArray<{
   label: string;
   hint: string;
 }> = [
-  { id: "enter", label: "Enter", hint: "Enter sends · Shift+Enter newline" },
-  { id: "ctrl_enter", label: "Ctrl+Enter", hint: "Ctrl/Cmd+Enter sends · Enter newline" }
+  { id: "enter", label: "Enter", hint: "Enter 发送 · Shift+Enter 换行" },
+  { id: "ctrl_enter", label: "Ctrl+Enter", hint: "Ctrl/Cmd+Enter 发送 · Enter 换行" }
 ];
 
 /**
@@ -91,10 +91,10 @@ export const AppearancePreferencesSection: React.FC<{
       <div>
         <h3 className="flex items-center gap-1.5 text-sm font-semibold">
           <Palette className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-          <span>Appearance &amp; Preferences</span>
+          <span>外观与交互偏好</span>
         </h3>
         <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-          Configure theme mode, prose reading scale, message send shortcut, and background alerts.
+          配置主题外观、正文字号缩放、消息发送快捷键与后台任务提醒。
         </p>
       </div>
 
@@ -109,7 +109,7 @@ export const AppearancePreferencesSection: React.FC<{
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
-              Theme
+              主题模式
             </span>
             {themePreference === "system" && (
               <span
@@ -117,13 +117,13 @@ export const AppearancePreferencesSection: React.FC<{
                 className="font-code text-[10px]"
                 style={{ color: "var(--text-muted)" }}
               >
-                Using {theme}
+                当前：{theme === "dark" ? "深色" : "浅色"}
               </span>
             )}
           </div>
           <div
             role="radiogroup"
-            aria-label="Theme mode"
+            aria-label="主题模式"
             className="grid grid-cols-3 gap-1 rounded-lg p-1"
             style={{ backgroundColor: "var(--bg-elevated)" }}
           >
@@ -153,7 +153,7 @@ export const AppearancePreferencesSection: React.FC<{
             })}
           </div>
           <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
-            Follow system automatically tracks OS light/dark appearance changes.
+            跟随系统会在操作系统切换浅色/深色模式时自动同步界面主题。
           </p>
         </div>
 
@@ -168,7 +168,7 @@ export const AppearancePreferencesSection: React.FC<{
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-xs font-medium" style={{ color: "var(--text-primary)" }}>
               <Type className="h-3.5 w-3.5" style={{ color: "var(--text-secondary)" }} />
-              <span>Prose Font Size</span>
+              <span>正文字号大小</span>
             </span>
             <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
               {FONT_SIZE_PRESET_META.find((item) => item.id === fontSizePreset)?.pxLabel ?? "16px"}
@@ -176,7 +176,7 @@ export const AppearancePreferencesSection: React.FC<{
           </div>
           <div
             role="radiogroup"
-            aria-label="Prose font size"
+            aria-label="正文字号大小"
             className="grid grid-cols-4 gap-1 rounded-lg p-1"
             style={{ backgroundColor: "var(--bg-elevated)" }}
           >
@@ -206,7 +206,7 @@ export const AppearancePreferencesSection: React.FC<{
             })}
           </div>
           <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
-            Scales assistant prose, user bubbles, side chat, and Markdown artifacts.
+            同步缩放助手正文、用户气泡、侧边对话与 Markdown 产物字号。
           </p>
         </div>
       </div>
@@ -222,15 +222,15 @@ export const AppearancePreferencesSection: React.FC<{
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="flex items-center gap-1.5 text-xs font-medium" style={{ color: "var(--text-primary)" }}>
             <CornerDownLeft className="h-3.5 w-3.5" style={{ color: "var(--text-secondary)" }} />
-            <span>Send Message Shortcut</span>
+            <span>消息发送快捷键</span>
           </span>
           <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-            IME composition Enter protected
+            已启用中文 IME 输入法候选回车保护
           </span>
         </div>
         <div
           role="radiogroup"
-          aria-label="Send message shortcut"
+          aria-label="消息发送快捷键"
           className="grid grid-cols-1 gap-2 sm:grid-cols-2"
         >
           {SEND_SHORTCUT_OPTIONS.map((opt) => {
@@ -280,7 +280,7 @@ export const AppearancePreferencesSection: React.FC<{
             <div className="flex flex-wrap items-center gap-2">
               <Bell className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-secondary)" }} />
               <span className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
-                Task Status Notifications
+                任务状态通知
               </span>
               {!isDesktop && (
                 <span
@@ -298,17 +298,17 @@ export const AppearancePreferencesSection: React.FC<{
                   }}
                 >
                   {browserPermission === "granted"
-                    ? "Browser allowed"
+                    ? "浏览器已允许"
                     : browserPermission === "denied"
-                      ? "Blocked in browser"
+                      ? "浏览器已拦截"
                       : browserPermission === "default"
-                        ? "Permission needed"
-                        : "Browser API unavailable"}
+                        ? "需要授权"
+                        : "浏览器不支持通知 API"}
                 </span>
               )}
             </div>
             <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
-              Alert when the window is unfocused and an agent needs approval, clarification, browser takeover, completes, or fails.
+              当窗口失焦且助手需要审批、澄清、浏览器接管、执行完成或失败时发送提醒。
             </p>
             {!isDesktop && notificationsEnabled && browserPermission === "default" && (
               <button
@@ -318,7 +318,7 @@ export const AppearancePreferencesSection: React.FC<{
                 className="mt-1 rounded-md px-2 py-1 text-[10.5px] font-medium text-white transition hover:opacity-90"
                 style={{ backgroundColor: "var(--accent)" }}
               >
-                Allow Browser Notifications
+                允许浏览器通知
               </button>
             )}
           </div>
@@ -326,7 +326,7 @@ export const AppearancePreferencesSection: React.FC<{
             type="button"
             role="switch"
             aria-checked={notificationsEnabled}
-            aria-label="Enable async task notifications"
+            aria-label="开启异步任务状态通知"
             data-testid="setting-notifications-toggle"
             onClick={() => void handleToggleNotifications()}
             className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition"
@@ -358,7 +358,7 @@ export const AppearancePreferencesSection: React.FC<{
                   style={{ color: preventSleepActive ? "var(--accent)" : "var(--text-secondary)" }}
                 />
                 <span className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
-                  Prevent System Sleep While Running
+                  运行时防止系统休眠
                 </span>
                 {preventSleepActive && (
                   <span
@@ -369,19 +369,19 @@ export const AppearancePreferencesSection: React.FC<{
                       color: "var(--accent)"
                     }}
                   >
-                    Active now
+                    已激活
                   </span>
                 )}
               </div>
               <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
-                Keep this computer awake while a local agent task is running; automatically released once idle, paused, or aborted.
+                本地助手执行任务期间保持电脑唤醒；任务空闲、暂停或中止后自动释放。
               </p>
             </div>
             <button
               type="button"
               role="switch"
               aria-checked={preventSleepEnabled}
-              aria-label="Prevent system sleep while tasks run"
+              aria-label="运行任务期间防止系统休眠"
               data-testid="setting-prevent-sleep-toggle"
               onClick={() => setPreventSleepEnabled(!preventSleepEnabled)}
               className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition"

@@ -35,6 +35,7 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
   onEdit,
   onDelete
 }) => {
+  const subjectLabel = ariaSubject === "custom provider" ? "自定义供应商" : "供应商";
   return (
     <div
       data-testid="provider-card-header"
@@ -44,8 +45,8 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
         <div className="flex h-[26px] shrink-0 items-center gap-2">
           <button
             type="button"
-            aria-label={`${isExpanded ? "Collapse" : "Expand"} ${ariaSubject} ${provider.name}`}
-            title={isExpanded ? `Collapse ${ariaSubject}` : `Expand ${ariaSubject}`}
+            aria-label={`${isExpanded ? "收起" : "展开"}${subjectLabel} ${provider.name}`}
+            title={isExpanded ? `收起${subjectLabel}` : `展开${subjectLabel}`}
             onClick={onToggleExpand}
             className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
           >
@@ -58,7 +59,7 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
 
           <input
             type="checkbox"
-            aria-label={`Enable ${ariaSubject} ${provider.name}`}
+            aria-label={`启用${subjectLabel} ${provider.name}`}
             checked={provider.enabled !== false}
             onChange={(e) => onToggleEnabled(e.target.checked)}
           />
@@ -86,7 +87,7 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
             <span
               className="font-code max-w-full truncate rounded px-1.5 py-0.5 text-[10px]"
               style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
-              title={`API key resolved from process.env.${provider.apiKeyEnv}`}
+              title={`API Key 从环境变量 process.env.${provider.apiKeyEnv} 读取`}
             >
               env:{provider.apiKeyEnv}
             </span>
@@ -98,7 +99,7 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
               color: enabledCount > 0 ? "var(--accent)" : "var(--text-muted)"
             }}
           >
-            {enabledCount}/{totalCount} enabled
+            已启用 {enabledCount}/{totalCount}
           </span>
         </div>
       </div>
@@ -109,7 +110,7 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
       >
         <button
           type="button"
-          aria-label={`Fetch models for ${provider.name}`}
+          aria-label={`获取 ${provider.name} 模型列表`}
           disabled={isFetching}
           onClick={onFetchModels}
           className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50"
@@ -120,13 +121,13 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
           ) : (
             <RefreshCw className="h-3 w-3" />
           )}
-          <span>{isFetching ? "Fetching..." : "Fetch Models"}</span>
+          <span>{isFetching ? "正在获取..." : "获取模型列表"}</span>
         </button>
 
         <button
           type="button"
-          title={`Edit ${ariaSubject}`}
-          aria-label={`Edit ${ariaSubject} ${provider.name}`}
+          title={`编辑${subjectLabel}`}
+          aria-label={`编辑${subjectLabel} ${provider.name}`}
           onClick={onEdit}
           className="shrink-0 rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
         >
@@ -135,8 +136,8 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
 
         <button
           type="button"
-          title={`Delete ${ariaSubject}`}
-          aria-label={`Delete ${ariaSubject} ${provider.name}`}
+          title={`删除${subjectLabel}`}
+          aria-label={`删除${subjectLabel} ${provider.name}`}
           onClick={onDelete}
           className="shrink-0 rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
         >

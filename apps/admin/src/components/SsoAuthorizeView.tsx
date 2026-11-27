@@ -8,6 +8,7 @@ import type {
   SsoClientType
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { formatOrgRoleLabel, formatPlatformRoleLabel } from "../utils/labels.js";
 import { StatusBadge } from "./AdminPrimitives.js";
 
 export interface SsoAuthorizeParams {
@@ -253,7 +254,11 @@ export const SsoAuthorizeView: React.FC<{
             </div>
             <StatusBadge
               tone={displayRole === "member" ? "neutral" : "accent"}
-              label={user.platformRole === "platform_admin" ? "platform_admin" : displayRole}
+              label={
+                user.platformRole === "platform_admin"
+                  ? formatPlatformRoleLabel(user.platformRole)
+                  : formatOrgRoleLabel(displayRole)
+              }
             />
           </div>
 
@@ -278,7 +283,7 @@ export const SsoAuthorizeView: React.FC<{
               >
                 {organizations.map((org) => (
                   <option key={org.orgId} value={org.orgId}>
-                    {org.orgName} ({org.role})
+                    {org.orgName}（{formatOrgRoleLabel(org.role)}）
                   </option>
                 ))}
               </select>

@@ -29,6 +29,11 @@ import {
   formatContextPercent
 } from "../utils/context-metrics.js";
 import { formatTokenCount, formatUsageSourceLabel } from "../utils/token-usage.js";
+import {
+  formatContextCategoryLabel,
+  formatPermissionModeLabel,
+  formatWorkbenchModeLabel
+} from "../utils/labels.js";
 import { useOptionalContextMenu } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 
@@ -93,7 +98,7 @@ const CollapsibleAssetList: React.FC<CollapsibleAssetListProps> = ({
 
 function formatPresetRootTail(roots: readonly string[]): string {
   const first = roots.find((r) => Boolean(r && r.trim()));
-  if (!first) return "Default";
+  if (!first) return "默认";
   const segs = first.replaceAll("\\", "/").split("/").filter(Boolean);
   return segs.slice(-2).join(" · ") || first;
 }
@@ -233,10 +238,13 @@ export const RightInspector: React.FC<{
   const hostDisplayLabel = isCloudSandbox
     ? !rawHostLabel ||
       rawHostLabel === "This computer" ||
+      rawHostLabel === "本机" ||
       /^Cloud Sandbox\s*\(/i.test(rawHostLabel)
-      ? "Cloud Sandbox"
+      ? "云端沙箱"
       : rawHostLabel
-    : rawHostLabel || "This computer";
+    : !rawHostLabel || rawHostLabel === "This computer"
+      ? "本机"
+      : rawHostLabel;
   const hostDisplayTitle = isCloudSandbox
     ? [hostDisplayLabel, environment?.sandboxId ?? activeWorkspace?.id]
         .filter(Boolean)
@@ -248,8 +256,8 @@ export const RightInspector: React.FC<{
     ? activeWorkspace?.name?.trim() ||
       activeOrg?.name?.trim() ||
       rootSegments ||
-      "Cloud Workspace"
-    : rootSegments || "No workspace mounted";
+      "云端工作区"
+    : rootSegments || "未挂载工作目录";
   const workspaceDisplayTitle = isCloudSandbox
     ? [
         activeWorkspace?.name,
@@ -262,7 +270,7 @@ export const RightInspector: React.FC<{
   const defaultPresetName =
     isCloudSandbox && activeWorkspace?.name?.trim()
       ? activeWorkspace.name.trim()
-      : rootSegments || "Default Workspace";
+      : rootSegments || "默认工作区";
 
   const openPresetEditor = () => {
     setPresetError(null);
@@ -417,7 +425,7 @@ export const RightInspector: React.FC<{
 
   return (
     <aside
-      aria-label="Right Inspector Sidebar"
+      aria-label="右侧检查器"
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         ctxMenu.openContextMenu(e, [
@@ -460,7 +468,7 @@ export const RightInspector: React.FC<{
       >
         <button
           type="button"
-          title="Collapse inspector"
+          title="收起右侧检查器"
           onClick={toggleRightInspector}
           className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
           style={{ color: "var(--text-secondary)" }}
@@ -472,7 +480,7 @@ export const RightInspector: React.FC<{
         <div className="flex items-center gap-0.5">
           <button
             type="button"
-            title="Toggle Terminal (Ctrl+`)"
+            title="打开/关闭终端 (Ctrl+`)"
             aria-pressed={terminalActive}
             onClick={() => togglePanel("terminal")}
             className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
@@ -485,7 +493,7 @@ export const RightInspector: React.FC<{
           </button>
           <button
             type="button"
-            title="Toggle Diff Reviewer"
+            title="打开/关闭 Diff 审查"
             aria-pressed={diffActive}
             onClick={() => togglePanel("diff")}
             className="rounded-lg px-1.5 py-1 font-code text-xs font-medium transition hover:bg-[var(--bg-hover)]"
@@ -498,7 +506,7 @@ export const RightInspector: React.FC<{
           </button>
           <button
             type="button"
-            title="Toggle Built-in Browser / noVNC"
+            title="打开/关闭内置浏览器 / noVNC"
             aria-pressed={browserActive}
             onClick={() => togglePanel("browser")}
             className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
@@ -511,7 +519,7 @@ export const RightInspector: React.FC<{
           </button>
           <button
             type="button"
-            title="Toggle File Explorer"
+            title="打开/关闭文件浏览"
             aria-pressed={filesActive}
             onClick={() => togglePanel("files")}
             className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
@@ -524,7 +532,7 @@ export const RightInspector: React.FC<{
           </button>
           <button
             type="button"
-            title="More options / Settings"
+            title="更多选项与设置"
             onClick={() => setModalOpen("settings", true)}
             className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
@@ -543,9 +551,9 @@ export const RightInspector: React.FC<{
 
       <div className="slim-scroll flex-1 space-y-5 overflow-y-auto px-4 py-3 text-xs">
         {/* 2. Environment Section */}
-        <section aria-label="Environment">
+        <section aria-label="运行环境">
           <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-            Environment
+            运行环境
           </h3>
           <div className="flex items-center justify-between gap-2">
             <span
@@ -558,8 +566,8 @@ export const RightInspector: React.FC<{
             </span>
             <button
               type="button"
-              aria-label={presetEditorOpen ? "Cancel" : "Save"}
-              title={presetEditorOpen ? "Cancel preset naming" : "Save current environment as preset"}
+              aria-label={presetEditorOpen ? "取消" : "保存"}
+              title={presetEditorOpen ? "取消保存预设" : "将当前运行环境保存为预设"}
               onClick={() => {
                 if (presetEditorOpen) {
                   setPresetEditorOpen(false);
@@ -571,7 +579,7 @@ export const RightInspector: React.FC<{
               className="shrink-0 underline decoration-dotted underline-offset-2 transition hover:opacity-80"
               style={{ color: presetSavedNotice ? "var(--accent)" : "var(--text-secondary)" }}
             >
-              {presetEditorOpen ? "Cancel" : presetSavedNotice ? "Saved" : "Save"}
+              {presetEditorOpen ? "取消" : presetSavedNotice ? "已保存" : "保存"}
             </button>
           </div>
           <div
@@ -587,7 +595,7 @@ export const RightInspector: React.FC<{
               <span>git:{environment.gitBranch}</span>
               {typeof environment.gitDirtyCount === "number" && environment.gitDirtyCount > 0 && (
                 <span style={{ color: "var(--accent)" }}>
-                  ({environment.gitDirtyCount} changed)
+                  ({environment.gitDirtyCount} 项变更)
                 </span>
               )}
             </div>
@@ -606,8 +614,8 @@ export const RightInspector: React.FC<{
               <input
                 ref={presetInputRef}
                 type="text"
-                aria-label="Preset name"
-                placeholder="Preset name"
+                aria-label="预设名称"
+                placeholder="预设名称"
                 value={presetNameDraft}
                 disabled={presetSaving}
                 onChange={(e) => setPresetNameDraft(e.target.value)}
@@ -624,19 +632,19 @@ export const RightInspector: React.FC<{
               />
               <button
                 type="submit"
-                aria-label="Confirm save preset"
-                title="Confirm save preset"
+                aria-label="确认保存预设"
+                title="确认保存预设"
                 disabled={presetSaving}
                 className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-white transition disabled:opacity-50"
                 style={{ backgroundColor: "var(--accent)" }}
               >
                 <Check className="h-3 w-3" />
-                <span>{presetSaving ? "..." : "Confirm"}</span>
+                <span>{presetSaving ? "..." : "确认"}</span>
               </button>
               <button
                 type="button"
-                aria-label="Cancel preset naming"
-                title="Cancel (Esc)"
+                aria-label="取消保存预设"
+                title="取消 (Esc)"
                 disabled={presetSaving}
                 onClick={() => {
                   setPresetEditorOpen(false);
@@ -677,7 +685,7 @@ export const RightInspector: React.FC<{
                   <ChevronRight
                     className={`h-3 w-3 transition-transform ${presetsExpanded ? "rotate-90" : ""}`}
                   />
-                  <span>Presets</span>
+                  <span>环境预设</span>
                 </span>
                 <span
                   className="font-code rounded px-1.5 py-0.5 text-[10px]"
@@ -705,7 +713,7 @@ export const RightInspector: React.FC<{
                     const isBusy = busyPresetId === preset.id;
                     const isRenaming = renamingPresetId === preset.id;
                     const rootTail = formatPresetRootTail(preset.workspaceRoots);
-                    const titleText = `${preset.name} · ${preset.permissionMode} · ${preset.connectorIds.length} MCP · ${preset.workspaceRoots[0] || "Default"}`;
+                    const titleText = `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP · ${preset.workspaceRoots[0] || "默认"}`;
                     return (
                       <div
                         key={preset.id}
@@ -728,8 +736,8 @@ export const RightInspector: React.FC<{
                             <input
                               ref={renameInputRef}
                               type="text"
-                              aria-label="Rename preset input"
-                              placeholder="Preset name"
+                              aria-label="重命名预设输入框"
+                              placeholder="预设名称"
                               value={presetRenameDraft}
                               disabled={isBusy}
                               onChange={(e) => setPresetRenameDraft(e.target.value)}
@@ -749,8 +757,8 @@ export const RightInspector: React.FC<{
                             />
                             <button
                               type="submit"
-                              aria-label="Confirm rename preset"
-                              title="Confirm rename"
+                              aria-label="确认重命名预设"
+                              title="确认重命名"
                               disabled={isBusy}
                               className="shrink-0 rounded p-1 text-white transition disabled:opacity-50"
                               style={{ backgroundColor: "var(--accent)" }}
@@ -759,8 +767,8 @@ export const RightInspector: React.FC<{
                             </button>
                             <button
                               type="button"
-                              aria-label="Cancel preset rename"
-                              title="Cancel (Esc)"
+                              aria-label="取消重命名预设"
+                              title="取消 (Esc)"
                               disabled={isBusy}
                               onClick={() => {
                                 setRenamingPresetId(null);
@@ -776,7 +784,7 @@ export const RightInspector: React.FC<{
                           <>
                             <button
                               type="button"
-                              aria-label={`Apply preset ${preset.name}`}
+                              aria-label={`应用预设 ${preset.name}`}
                               aria-pressed={isActive}
                               title={titleText}
                               disabled={busyPresetId !== null}
@@ -789,7 +797,7 @@ export const RightInspector: React.FC<{
                                 </span>
                                 {isBusy ? (
                                   <span className="shrink-0 text-[10px]" style={{ color: "var(--text-muted)" }}>
-                                    Applying...
+                                    应用中...
                                   </span>
                                 ) : isActive ? (
                                   <span
@@ -799,7 +807,7 @@ export const RightInspector: React.FC<{
                                       color: "var(--accent)"
                                     }}
                                   >
-                                    Active
+                                    当前使用
                                   </span>
                                 ) : null}
                               </div>
@@ -807,7 +815,7 @@ export const RightInspector: React.FC<{
                                 className="mt-0.5 flex items-center gap-1.5 truncate text-[10px]"
                                 style={{ color: "var(--text-muted)" }}
                               >
-                                <span className="font-code shrink-0">{preset.permissionMode}</span>
+                                <span className="font-code shrink-0">{formatPermissionModeLabel(preset.permissionMode)}</span>
                                 <span>·</span>
                                 <span className="font-code shrink-0">{preset.connectorIds.length} MCP</span>
                                 <span>·</span>
@@ -816,8 +824,8 @@ export const RightInspector: React.FC<{
                             </button>
                             <button
                               type="button"
-                              aria-label={`Update preset ${preset.name}`}
-                              title={`Overwrite ${preset.name} with current environment`}
+                              aria-label={`更新预设 ${preset.name}`}
+                              title={`用当前环境覆盖预设 ${preset.name}`}
                               disabled={busyPresetId !== null}
                               onClick={() => void handleOverwritePreset(preset.id)}
                               className="shrink-0 rounded p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
@@ -827,8 +835,8 @@ export const RightInspector: React.FC<{
                             </button>
                             <button
                               type="button"
-                              aria-label={`Rename preset ${preset.name}`}
-                              title={`Rename preset ${preset.name}`}
+                              aria-label={`重命名预设 ${preset.name}`}
+                              title={`重命名预设 ${preset.name}`}
                               disabled={busyPresetId !== null}
                               onClick={() => openRenamePreset(preset)}
                               className="shrink-0 rounded p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
@@ -838,8 +846,8 @@ export const RightInspector: React.FC<{
                             </button>
                             <button
                               type="button"
-                              aria-label={`Delete preset ${preset.name}`}
-                              title={`Delete preset ${preset.name}`}
+                              aria-label={`删除预设 ${preset.name}`}
+                              title={`删除预设 ${preset.name}`}
                               disabled={busyPresetId !== null}
                               onClick={() => void handleDeletePreset(preset.id)}
                               className="shrink-0 rounded p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
@@ -859,10 +867,10 @@ export const RightInspector: React.FC<{
         </section>
 
         {/* 3. Whitebox Context Window Monitor */}
-        <section aria-label="Context Budget Monitor">
+        <section aria-label="上下文预算监控">
           <div className="mb-1 flex items-baseline justify-between gap-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-              Context
+              上下文
             </h3>
             <div className="font-code text-[11px]" style={{ color: "var(--text-secondary)" }}>
               <span
@@ -870,7 +878,7 @@ export const RightInspector: React.FC<{
                 className="font-semibold"
                 style={{ color: "var(--text-primary)" }}
               >
-                {formatContextPercent(metrics.allocatedPercent, metrics.allocatedTokens)} allocated
+                已分配 {formatContextPercent(metrics.allocatedPercent, metrics.allocatedTokens)}
               </span>{" "}
               · {formatCompactTokens(metrics.allocatedTokens)} / {formatCompactTokens(metrics.totalTokens)}
             </div>
@@ -882,11 +890,11 @@ export const RightInspector: React.FC<{
             style={{ color: "var(--text-secondary)" }}
           >
             <span>
-              Active {formatCompactTokens(metrics.usedTokens)} (
+              已用 {formatCompactTokens(metrics.usedTokens)} (
               {formatContextPercent(metrics.usedPercent, metrics.usedTokens)})
             </span>
             <span>
-              Buffer {formatCompactTokens(metrics.reservedTokens)} (
+              预留 {formatCompactTokens(metrics.reservedTokens)} (
               {formatContextPercent(metrics.reservedPercent, metrics.reservedTokens)})
             </span>
           </div>
@@ -900,7 +908,7 @@ export const RightInspector: React.FC<{
               className="font-code inline-flex min-w-0 items-center gap-1 truncate rounded px-1 py-0.5 transition hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-muted)" }}
             >
-              <span className="truncate">Auto-compact @ {thresholdPct}%</span>
+              <span className="truncate">自动压缩阈值 {thresholdPct}%</span>
             </button>
             <button
               type="button"
@@ -939,7 +947,7 @@ export const RightInspector: React.FC<{
                 backgroundColor: "var(--accent-soft)",
                 color: "var(--accent)"
               }}
-              title={lastCompaction.focus ? `Focus: ${lastCompaction.focus}` : undefined}
+              title={lastCompaction.focus ? `保留焦点：${lastCompaction.focus}` : undefined}
             >
               最近压缩 ({lastCompaction.trigger === "auto" ? "自动" : "手动"}):{" "}
               {formatCompactTokens(lastCompaction.beforeTokens)} →{" "}
@@ -971,7 +979,7 @@ export const RightInspector: React.FC<{
                       <div
                         key={cat.key}
                         data-context-segment={cat.key}
-                        title={`${cat.label}: ${formatCompactTokens(cat.tokens)} (${formatContextPercent(cat.percent, cat.tokens)})`}
+                        title={`${formatContextCategoryLabel(cat.key, cat.label)}: ${formatCompactTokens(cat.tokens)} (${formatContextPercent(cat.percent, cat.tokens)})`}
                         style={{
                           flexGrow: cat.tokens,
                           minWidth: "1px",
@@ -985,7 +993,7 @@ export const RightInspector: React.FC<{
                   <div
                     key={bufferCategory.key}
                     data-context-segment="autocompact_buffer"
-                    title={`Autocompact buffer (reserved): ${formatCompactTokens(bufferCategory.tokens)} (${formatContextPercent(bufferCategory.percent, bufferCategory.tokens)})`}
+                    title={`自动压缩预留缓冲区：${formatCompactTokens(bufferCategory.tokens)} (${formatContextPercent(bufferCategory.percent, bufferCategory.tokens)})`}
                     className="h-full min-w-0 flex-1"
                     style={{
                       backgroundColor: "rgba(168, 159, 145, 0.22)",
@@ -1005,7 +1013,7 @@ export const RightInspector: React.FC<{
           {/* 4-column structured breakdown table */}
           {categories.length === 0 ? (
             <div className="py-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-              Waiting for session context snapshot...
+              正在等待会话上下文快照...
             </div>
           ) : (
             <div className="space-y-1.5" data-testid="context-breakdown-table">
@@ -1037,7 +1045,7 @@ export const RightInspector: React.FC<{
                     }
                     style={{ color: "var(--text-secondary)" }}
                   >
-                    {cat.label}
+                    {formatContextCategoryLabel(cat.key, cat.label)}
                   </span>
                   <span className="font-code text-right text-[11px]" style={{ color: "var(--text-primary)" }}>
                     {formatCompactTokens(cat.tokens)}
@@ -1054,35 +1062,35 @@ export const RightInspector: React.FC<{
           <div className="mt-3 space-y-1 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
             <CollapsibleAssetList
               id="context-assets-mcp"
-              label="MCP tools"
+              label="MCP 工具"
               items={contextSnapshot?.mcpToolsList ?? []}
               expanded={mcpExpanded}
               onToggle={() => setMcpExpanded((v) => !v)}
               emptyHint={
                 <div className="space-y-1">
-                  <div>No active MCP tools. Enable connectors in Settings or +.</div>
+                  <div>暂无已激活的 MCP 工具，可在设置或 + 菜单中启用连接器。</div>
                   <button
                     type="button"
                     onClick={() => openSettings("mcp")}
                     className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80"
                     style={{ color: "var(--accent)" }}
                   >
-                    <span>Configure MCP in Settings</span>
+                    <span>前往设置配置 MCP</span>
                   </button>
                 </div>
               }
             />
             <CollapsibleAssetList
               id="context-assets-memory"
-              label="Memory files"
+              label="记忆文件"
               items={contextSnapshot?.memoryFilesList ?? []}
               expanded={memoryExpanded}
               onToggle={() => setMemoryExpanded((v) => !v)}
               emptyHint={
                 <div className="space-y-1">
                   <div>
-                    No memory files loaded. Add <code className="font-code">AGENTS.md</code> or{" "}
-                    <code className="font-code">.tracking-harness/MEMORY.md</code> in workspace.
+                    暂未加载记忆文件，可在工作区添加 <code className="font-code">AGENTS.md</code> 或{" "}
+                    <code className="font-code">.tracking-harness/MEMORY.md</code>。
                   </div>
                   <button
                     type="button"
@@ -1090,7 +1098,7 @@ export const RightInspector: React.FC<{
                     className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80"
                     style={{ color: "var(--accent)" }}
                   >
-                    <span>Open Customize</span>
+                    <span>打开自定义设置</span>
                   </button>
                 </div>
               }
@@ -1104,10 +1112,10 @@ export const RightInspector: React.FC<{
               emptyHint={
                 <div className="space-y-1">
                   <div>
-                    No skills loaded. Place <code className="font-code">SKILL.md</code> folders under{" "}
-                    <code className="font-code">.tracking-harness/skills/</code>,{" "}
-                    <code className="font-code">.agents/skills/</code>, or{" "}
-                    <code className="font-code">~/.agents/skills/</code>.
+                    暂未加载 Skills，请将 <code className="font-code">SKILL.md</code> 目录放置于{" "}
+                    <code className="font-code">.tracking-harness/skills/</code>、{" "}
+                    <code className="font-code">.agents/skills/</code> 或{" "}
+                    <code className="font-code">~/.agents/skills/</code>。
                   </div>
                   <button
                     type="button"
@@ -1115,7 +1123,7 @@ export const RightInspector: React.FC<{
                     className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80"
                     style={{ color: "var(--accent)" }}
                   >
-                    <span>Open Customize</span>
+                    <span>打开自定义设置</span>
                   </button>
                 </div>
               }
@@ -1125,27 +1133,27 @@ export const RightInspector: React.FC<{
 
         {/* 3.5. Session Token Usage Summary */}
         <section
-          aria-label="Session Token Usage"
+          aria-label="会话 Token 用量"
           className="space-y-2 pt-3"
           style={{ borderTop: "1px solid var(--border-subtle)" }}
         >
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-              Session Usage
+              会话用量
             </h3>
             <button
               type="button"
-              aria-label="Open Account and Usage Settings"
+              aria-label="打开账户与用量设置"
               onClick={() => openSettings("usage")}
               className="rounded px-1.5 py-0.5 text-[10.5px] font-medium transition hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--accent)" }}
             >
-              Quota &amp; Billing
+              配额与计费
             </button>
           </div>
           {!sessionUsage || (sessionUsage.totalTokens === 0 && sessionUsage.turns === 0) ? (
             <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-              No token usage recorded in this session yet.
+              当前会话暂无 Token 消耗记录。
             </div>
           ) : (
             <div
@@ -1158,16 +1166,16 @@ export const RightInspector: React.FC<{
             >
               <div className="flex items-baseline justify-between gap-2">
                 <span className="font-code text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
-                  {formatTokenCount(sessionUsage.totalTokens)} tok
+                  {formatTokenCount(sessionUsage.totalTokens)} Token
                 </span>
                 <span className="font-code text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                  {sessionUsage.turns} {sessionUsage.turns === 1 ? "turn" : "turns"}
+                  {sessionUsage.turns} 轮
                 </span>
               </div>
               <div className="font-code text-[10.5px]" style={{ color: "var(--text-secondary)" }}>
-                in {formatTokenCount(sessionUsage.inputTokens)} · out {formatTokenCount(sessionUsage.outputTokens)}
+                输入 {formatTokenCount(sessionUsage.inputTokens)} · 输出 {formatTokenCount(sessionUsage.outputTokens)}
                 {sessionUsage.cachedInputTokens > 0
-                  ? ` · cached ${formatTokenCount(sessionUsage.cachedInputTokens)}`
+                  ? ` · 缓存 ${formatTokenCount(sessionUsage.cachedInputTokens)}`
                   : ""}
               </div>
               <div className="flex flex-wrap gap-1 pt-0.5">
@@ -1185,7 +1193,7 @@ export const RightInspector: React.FC<{
                       }}
                     >
                       {formatUsageSourceLabel(src)}: {formatTokenCount(bucket.totalTokens)}
-                      {src === "local_direct" ? " (no USD)" : ""}
+                      {src === "local_direct" ? "（不计 USD）" : ""}
                     </span>
                   );
                 })}
@@ -1198,12 +1206,12 @@ export const RightInspector: React.FC<{
         <section className="pt-3" style={{ borderTop: "1px solid var(--border-subtle)" }}>
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-              Connectors
+              MCP 连接器
             </h3>
             <button
               type="button"
-              title="Manage MCP Connectors in Settings"
-              aria-label="Manage MCP Connectors in Settings"
+              title="在设置中管理 MCP 连接器"
+              aria-label="在设置中管理 MCP 连接器"
               onClick={() => openSettings("mcp")}
               className="rounded p-1 transition hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-muted)" }}
@@ -1220,10 +1228,10 @@ export const RightInspector: React.FC<{
                 color: "var(--text-muted)"
               }}
             >
-              <div>No connectors configured. Add MCP servers in Settings or +.</div>
+              <div>暂未配置连接器，请在设置或 + 菜单中添加 MCP 服务。</div>
               <button
                 type="button"
-                aria-label="Add MCP connector in Settings"
+                aria-label="在设置中添加 MCP 连接器"
                 onClick={() => openSettings("mcp")}
                 className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
                 style={{
@@ -1233,7 +1241,7 @@ export const RightInspector: React.FC<{
                 }}
               >
                 <Plus className="h-3 w-3" />
-                <span>Add MCP connector</span>
+                <span>添加 MCP 连接器</span>
               </button>
             </div>
           ) : (
@@ -1242,7 +1250,7 @@ export const RightInspector: React.FC<{
                 <button
                   key={srv.id}
                   type="button"
-                  aria-label={`Toggle connector ${srv.name}`}
+                  aria-label={`切换连接器 ${srv.name}`}
                   title={srv.description || srv.name}
                   onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
                   className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition hover:bg-[var(--bg-hover)]"
@@ -1265,7 +1273,7 @@ export const RightInspector: React.FC<{
                     className="shrink-0 text-[10px]"
                     style={{ color: srv.enabled ? "var(--accent)" : "var(--text-muted)" }}
                   >
-                    {srv.enabled ? "Active" : "Off"}
+                    {srv.enabled ? "已启用" : "关闭"}
                   </span>
                 </button>
               ))}

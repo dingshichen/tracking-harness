@@ -233,7 +233,7 @@ export class HarnessEngine {
       gateways: options.defaultSettings?.gateways ?? [
         {
           id: "local-daemon",
-          label: "Local Daemon",
+          label: "本地守护进程",
           type: "local-daemon",
           url: "http://127.0.0.1:14310",
           accountName: "forev"
@@ -973,7 +973,7 @@ export class HarnessEngine {
 
     const summary: SessionSummary = {
       id: createId("sess"),
-      title: input.title?.trim() || "New conversation",
+      title: input.title?.trim() || "新对话",
       status: "idle",
       workbenchMode: input.workbenchMode ?? "cowork",
       permissionMode: input.permissionMode ?? settings.permissionMode,
@@ -1187,9 +1187,7 @@ export class HarnessEngine {
       this.activeAbortControllers.has(sessionId) ||
       session.status === "running"
     ) {
-      throw new Error(
-        "A turn is already in progress. Wait for it to finish or stop it before sending a new message."
-      );
+      throw new Error("当前回合仍在运行，请等待完成或先停止后再发送新消息。");
     }
 
     if (!options.allowAwaitingInterrupt) {
@@ -1200,16 +1198,13 @@ export class HarnessEngine {
         session.status === "awaiting_approval" ||
         session.status === "awaiting_takeover"
       ) {
-        const kind =
-          pendingInterrupt?.kind ??
-          (session.status === "awaiting_approval"
-            ? "approval"
-            : session.status === "awaiting_takeover"
-              ? "takeover"
-              : "clarification");
-        throw new Error(
-          `Session is awaiting user ${kind}. Please resolve the pending prompt before sending a new message.`
-        );
+        const kindLabel =
+          pendingInterrupt?.kind === "approval" || session.status === "awaiting_approval"
+            ? "审批"
+            : pendingInterrupt?.kind === "takeover" || session.status === "awaiting_takeover"
+              ? "接管"
+              : "澄清";
+        throw new Error(`当前会话正在等待用户${kindLabel}，请先处理上方待确认项后再发送新消息。`);
       }
     }
 
@@ -1226,7 +1221,7 @@ export class HarnessEngine {
 
     if (imageAttachments.length > 0 && !modelConfig.supportsVision) {
       throw new Error(
-        `Model "${modelConfig.label}" does not support image reading (vision). Switch to a vision-capable model or enable vision support in Settings.`
+        `模型“${modelConfig.label}”不支持读图能力，请切换支持读图的模型或在设置中开启读图。`
       );
     }
 
@@ -1306,7 +1301,7 @@ export class HarnessEngine {
         });
       }
 
-      if (session.title === "New conversation") {
+      if (session.title === "新对话" || session.title === "New conversation") {
         const compactTitle = (
           input.content.trim() ||
           attachments.map((a) => a.name).join(", ")
@@ -1546,16 +1541,13 @@ export class HarnessEngine {
       session.status === "awaiting_approval" ||
       session.status === "awaiting_takeover"
     ) {
-      const kind =
-        pendingInterrupt?.kind ??
-        (session.status === "awaiting_approval"
-          ? "approval"
-          : session.status === "awaiting_takeover"
-            ? "takeover"
-            : "clarification");
-      throw new Error(
-        `Cannot compact session while awaiting user ${kind}. Please resolve the pending prompt first.`
-      );
+      const kindLabel =
+        pendingInterrupt?.kind === "approval" || session.status === "awaiting_approval"
+          ? "审批"
+          : pendingInterrupt?.kind === "takeover" || session.status === "awaiting_takeover"
+            ? "接管"
+            : "澄清";
+      throw new Error(`当前会话正在等待用户${kindLabel}，请先处理待确认项后再压缩上下文。`);
     }
 
     const settings = await this.getRawSettings();
@@ -1866,7 +1858,7 @@ export class HarnessEngine {
       this.activeAbortControllers.has(input.sessionId) ||
       sourceSession.status === "running"
     ) {
-      throw new Error("Cannot fork session while a turn is actively running.");
+      throw new Error("当前回合正在运行中，无法创建分支会话。");
     }
 
     await this.flushEmits(input.sessionId);
@@ -1927,9 +1919,9 @@ export class HarnessEngine {
 
     const forkedTitle =
       input.title?.trim() ||
-      (sourceSession.title.endsWith(" (Fork)")
+      (sourceSession.title.endsWith(" (分支)") || sourceSession.title.endsWith(" (Fork)")
         ? sourceSession.title
-        : `${sourceSession.title} (Fork)`).slice(0, 64);
+        : `${sourceSession.title} (分支)`).slice(0, 64);
 
     const now = nowIso();
     const newSession = await this.driver.persistence.sessions.create({
@@ -2065,7 +2057,7 @@ export class HarnessEngine {
       ).slice(0, 48);
       if (firstDerivedTitle && session.title === firstDerivedTitle) {
         await this.driver.persistence.sessions.update(input.sessionId, {
-          title: "New conversation",
+          title: "新对话",
           updatedAt: nowIso()
         });
       }
@@ -2944,18 +2936,14 @@ export class HarnessEngine {
   ): ResolvedModelExecutionTarget {
     const enabled = getEnabledModels(settings);
     if (enabled.length === 0) {
-      throw new Error(
-        "No enabled model configured. Please add a provider and enable a model in Settings."
-      );
+      throw new Error("未配置已启用的模型，请先在设置中添加供应商并启用模型。");
     }
     if (strictOverride && overrideId && !enabled.some((m) => m.id === overrideId)) {
-      throw new Error(`Requested model is not enabled or unavailable: ${overrideId}`);
+      throw new Error(`所选模型未启用或不可用：${overrideId}`);
     }
     const resolved = resolveEffectiveModelConfig(settings, overrideId || undefined);
     if (!resolved) {
-      throw new Error(
-        "No enabled model configured. Please add a provider and enable a model in Settings."
-      );
+      throw new Error("未配置已启用的模型，请先在设置中添加供应商并启用模型。");
     }
 
     if (resolved.provider === "mock") {

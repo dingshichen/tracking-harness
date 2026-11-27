@@ -2,6 +2,11 @@ import React, { useEffect, useState } from "react";
 import { Cpu, Play, Plus, RefreshCw, Shield, Square, Trash2 } from "lucide-react";
 import type { EffectiveCatalogResponse, WorkspaceSummary } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import {
+  formatPermissionModeLabel,
+  formatReasoningEffortLabel,
+  formatSandboxStatusLabel
+} from "../utils/labels.js";
 import { InlineConfirmAction, PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
 
 /**
@@ -77,7 +82,7 @@ export const MyResourcesView: React.FC<{
     <div className="space-y-4" data-testid="portal-my-resources-view">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="font-editorial text-xl font-semibold">我的工作区与模型 My Workspaces & Models</h1>
+          <h1 className="font-editorial text-xl font-semibold">我的工作区与模型</h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
             管理您名下的云端沙箱工作区，并查看当前组织为您授权的托管模型与安全策略。
           </p>
@@ -148,7 +153,7 @@ export const MyResourcesView: React.FC<{
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-medium">{ws.name}</span>
-                      <StatusBadge tone={tone} label={ws.sandboxStatus} />
+                      <StatusBadge tone={tone} label={formatSandboxStatusLabel(ws.sandboxStatus)} />
                     </div>
                     <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
                       {ws.id} · 最近活跃: {formatDateTime(ws.lastActiveAt)}
@@ -222,7 +227,7 @@ export const MyResourcesView: React.FC<{
                     </div>
                   </div>
                   <div className="font-code shrink-0 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    {Math.round(m.contextWindowTokens / 1000)}k · {m.reasoningEffort}
+                    {Math.round(m.contextWindowTokens / 1000)}K · 推理：{formatReasoningEffortLabel(m.reasoningEffort)}
                   </div>
                 </div>
               ))}
@@ -238,13 +243,13 @@ export const MyResourcesView: React.FC<{
                   <Shield className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
                   <span>默认权限模式</span>
                 </span>
-                <StatusBadge tone="accent" label={catalog.policy.defaultPermissionMode} />
+                <StatusBadge tone="accent" label={formatPermissionModeLabel(catalog.policy.defaultPermissionMode)} />
               </div>
               <div className="flex items-center justify-between rounded-xl px-3 py-2" style={{ backgroundColor: "var(--bg-sidebar)" }}>
                 <span style={{ color: "var(--text-secondary)" }}>允许权限模式</span>
                 <div className="flex flex-wrap gap-1">
                   {catalog.policy.allowedPermissionModes.map((mode) => (
-                    <StatusBadge key={mode} tone="neutral" label={mode} />
+                    <StatusBadge key={mode} tone="neutral" label={formatPermissionModeLabel(mode)} />
                   ))}
                 </div>
               </div>

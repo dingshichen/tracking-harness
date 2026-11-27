@@ -244,7 +244,7 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
 
     render(<TerminalPane />);
     await waitFor(() => expect(sockets).toHaveLength(1));
-    expect(screen.getByRole("status", { name: "Terminal connection: Connecting" })).toBeTruthy();
+    expect(screen.getByRole("status", { name: "终端连接：连接中" })).toBeTruthy();
     expect(terminalMocks.terminals[0]!.options.theme).toMatchObject({
       background: "#f3f1ea",
       foreground: "#1f1e1d"
@@ -255,7 +255,7 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
       sockets[0]!.readyState = MockWebSocket.OPEN;
       sockets[0]!.onopen?.();
     });
-    expect(screen.getByRole("status", { name: "Terminal connection: Connected" })).toBeTruthy();
+    expect(screen.getByRole("status", { name: "终端连接：已连接" })).toBeTruthy();
     expect(sockets[0]!.send).toHaveBeenCalledWith(JSON.stringify({ type: "resize", cols: 80, rows: 24 }));
 
     act(() => {
@@ -275,15 +275,15 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
       background: "#161513",
       foreground: "#eceae4"
     });
-    fireEvent.click(screen.getByRole("button", { name: "Clear terminal" }));
+    fireEvent.click(screen.getByRole("button", { name: "清空终端" }));
     expect(terminalMocks.terminals[0]!.clear).toHaveBeenCalledOnce();
 
-    const separator = screen.getByRole("separator", { name: "Resize terminal" });
+    const separator = screen.getByRole("separator", { name: "调整终端高度" });
     fireEvent.keyDown(separator, { key: "ArrowUp" });
-    expect(screen.getByRole("region", { name: "Terminal" }).style.height).toBe("256px");
+    expect(screen.getByRole("region", { name: "终端" }).style.height).toBe("256px");
     fireEvent.pointerDown(separator, { button: 0, clientY: 300, pointerId: 1 });
     fireEvent.pointerMove(separator, { clientY: 260 });
-    expect(screen.getByRole("region", { name: "Terminal" }).style.height).toBe("296px");
+    expect(screen.getByRole("region", { name: "终端" }).style.height).toBe("296px");
     fireEvent.pointerUp(separator, { pointerId: 1 });
     expect(document.body.style.cursor).toBe("");
 
@@ -291,7 +291,7 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
       sockets[0]!.readyState = 3;
       sockets[0]!.onclose?.();
     });
-    expect(screen.getByRole("status", { name: "Terminal connection: Disconnected" })).toBeTruthy();
+    expect(screen.getByRole("status", { name: "终端连接：已断开" })).toBeTruthy();
   });
 
   it("顶栏清屏按钮与右键清屏菜单均调用 clearTerminal 保留折行提示符前缀", async () => {
@@ -388,14 +388,14 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
     };
     termMock.write.mockImplementation((_data: string, cb?: () => void) => cb?.());
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear terminal" }));
+    fireEvent.click(screen.getByRole("button", { name: "清空终端" }));
     expect(termMock.clear).toHaveBeenCalledTimes(1);
     expect(termMock.write).toHaveBeenCalledTimes(1);
     expect(String(termMock.write.mock.calls[0]![0])).toContain(
       "PS C:\\Users\\forev\\AppData\\Local\\Temp\\th-autopilot-e2e-WCM02B\\workspace> "
     );
 
-    fireEvent.contextMenu(screen.getByRole("region", { name: "Terminal" }));
+    fireEvent.contextMenu(screen.getByRole("region", { name: "终端" }));
     const clearMenuItem = await screen.findByRole("menuitem", { name: "清屏" });
     fireEvent.click(clearMenuItem);
     expect(termMock.clear).toHaveBeenCalledTimes(2);
@@ -465,20 +465,20 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
       sockets[0]!.readyState = MockWebSocket.OPEN;
       sockets[0]!.onopen?.();
     });
-    expect(screen.getByRole("tab", { name: /Terminal 1/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /终端 1/ })).toBeTruthy();
 
     // 新建第二个终端标签
-    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    fireEvent.click(screen.getByRole("button", { name: "新建终端" }));
     await waitFor(() => expect(sockets).toHaveLength(2));
     expect(sockets[1]!.url).not.toBe(sockets[0]!.url);
-    expect(screen.getByRole("tab", { name: /Terminal 2/ }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByRole("status", { name: "Terminal connection: Connecting" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /终端 2/ }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("status", { name: "终端连接：连接中" })).toBeTruthy();
 
     act(() => {
       sockets[1]!.readyState = MockWebSocket.OPEN;
       sockets[1]!.onopen?.();
     });
-    expect(screen.getByRole("status", { name: "Terminal connection: Connected" })).toBeTruthy();
+    expect(screen.getByRole("status", { name: "终端连接：已连接" })).toBeTruthy();
 
     // 各标签独立写入输出且互不丢失，让 Terminal 1 断开后状态独立呈现
     act(() => {
@@ -490,20 +490,20 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
     expect(terminalMocks.terminals[0]!.write).toHaveBeenCalledWith("alpha-buffer-line\r\n");
     expect(terminalMocks.terminals[1]!.write).toHaveBeenCalledWith("beta-buffer-line\r\n");
     // 当前激活为 Terminal 2，仍为 Connected，而 Terminal 1 独立显示 Disconnected
-    expect(screen.getByRole("status", { name: "Terminal connection: Connected" })).toBeTruthy();
-    expect(screen.getByLabelText("Terminal 1: Disconnected")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "终端连接：已连接" })).toBeTruthy();
+    expect(screen.getByLabelText("终端 1: 已断开")).toBeTruthy();
 
     // 切换回 Terminal 1：不销毁 Terminal 2 的 WebSocket 与缓冲，且状态切换为 Disconnected
-    fireEvent.click(screen.getByRole("tab", { name: /Terminal 1/ }));
-    expect(screen.getByRole("status", { name: "Terminal connection: Disconnected" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: /终端 1/ }));
+    expect(screen.getByRole("status", { name: "终端连接：已断开" })).toBeTruthy();
     expect(sockets[1]!.close).not.toHaveBeenCalled();
 
     // 双击 Terminal 2 重命名（含 IME isComposing 保护）
-    fireEvent.doubleClick(screen.getByRole("tab", { name: /Terminal 2/ }));
-    const renameInput = screen.getByRole("textbox", { name: "Rename Terminal 2" });
+    fireEvent.doubleClick(screen.getByRole("tab", { name: /终端 2/ }));
+    const renameInput = screen.getByRole("textbox", { name: "重命名 终端 2" });
     fireEvent.change(renameInput, { target: { value: "Dev Server" } });
     fireEvent.keyDown(renameInput, { key: "Enter", keyCode: 229, isComposing: true });
-    expect(screen.queryByRole("textbox", { name: "Rename Terminal 2" })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "重命名 终端 2" })).toBeTruthy();
     fireEvent.keyDown(renameInput, { key: "Enter", isComposing: false });
     await waitFor(() => expect(screen.getByRole("tab", { name: /Dev Server/ })).toBeTruthy());
     expect(
@@ -515,12 +515,12 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
     ).toBe(true);
 
     // 关闭重命名后的终端标签 -> 触发 terminal.close 销毁后端 PTY
-    fireEvent.click(screen.getByRole("button", { name: "Close Dev Server" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭 Dev Server" }));
     await waitFor(() =>
       expect(rpcCalls.some((c) => c.method === "terminal.close")).toBe(true)
     );
     expect(screen.queryByRole("tab", { name: /Dev Server/ })).toBeNull();
-    expect(screen.getByRole("tab", { name: /Terminal 1/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /终端 1/ })).toBeTruthy();
   });
 });
 
@@ -604,7 +604,7 @@ describe("packages/ui Workbench", () => {
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
-    await screen.findByRole("region", { name: "Live Execution Plan" });
+    await screen.findByRole("region", { name: "实时执行计划" });
 
     act(() => {
       for (const event of events) {
@@ -635,13 +635,13 @@ describe("packages/ui Workbench", () => {
     expect(within(document.querySelector('[data-message-id="ast-file"]') as HTMLElement).getByText("/autopilot-e2e-note.md")).toBeTruthy();
 
     // 执行清单不属于消息滚动视口，滚到底部仍固定保留，可一键收起再展开。
-    const plan = screen.getByRole("region", { name: "Live Execution Plan" });
+    const plan = screen.getByRole("region", { name: "实时执行计划" });
     expect(plan.closest(".overflow-y-auto")).toBeNull();
-    const togglePlan = screen.getByRole("button", { name: "Collapse execution plan" });
-    expect(within(togglePlan).getByText("1/3 completed")).toBeTruthy();
+    const togglePlan = screen.getByRole("button", { name: "收起执行计划" });
+    expect(within(togglePlan).getByText("已完成 1/3")).toBeTruthy();
     fireEvent.click(togglePlan);
     expect(screen.queryByText("Inspect workspace structure")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Expand execution plan" }));
+    fireEvent.click(screen.getByRole("button", { name: "展开执行计划" }));
     expect(screen.getByText("Inspect workspace structure")).toBeTruthy();
   });
 
@@ -665,7 +665,7 @@ describe("packages/ui Workbench", () => {
       ],
       activeSessionId: "sess-ui-1",
       environment: {
-        hostLabel: "This computer",
+        hostLabel: "本机",
         mode: "local",
         platform: "win32",
         workspaceRoots: ["/repo"],
@@ -687,7 +687,7 @@ describe("packages/ui Workbench", () => {
         categories: [
           { key: "messages", label: "Messages", tokens: 80_000, percent: 8, color: "#C96442" },
           { key: "mcp_tools", label: "MCP tools", tokens: 67_200, percent: 6.7, color: "#5A8F7B" },
-          { key: "autocompact_buffer", label: "Autocompact buffer", tokens: 150_000, percent: 15, color: "#A89F91" },
+          { key: "autocompact_buffer", label: "自动压缩预留", tokens: 150_000, percent: 15, color: "#A89F91" },
           { key: "free_space", label: "Free space", tokens: 702_800, percent: 70.3, color: "#E4E1D8" }
         ],
         mcpToolsList: [{ id: "m1", name: "resolve-library-id", tokens: 400 }],
@@ -700,25 +700,25 @@ describe("packages/ui Workbench", () => {
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // 验证三栏工作台及 desktop-design.md 中的元素
-    expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
-    const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
+    expect(screen.getByLabelText("左侧导航栏")).toBeTruthy();
+    const rightInspector = screen.getByLabelText("右侧检查器");
     expect(rightInspector).toBeTruthy();
-    expect(screen.getByTestId("context-allocated-summary").textContent).toBe("29.7% allocated");
-    expect(within(rightInspector).getByText("Autocompact buffer")).toBeTruthy();
+    expect(screen.getByTestId("context-allocated-summary").textContent).toBe("已分配 29.7%");
+    expect(within(rightInspector).getByText("自动压缩预留")).toBeTruthy();
     expect(screen.getByText("git:main")).toBeTruthy();
 
     // isDesktop 为 true 时显示桌面端原生窗口控件
-    expect(screen.getByLabelText("Minimize")).toBeTruthy();
+    expect(screen.getByLabelText("最小化")).toBeTruthy();
 
     // 循环切换视图密度：normal -> verbose -> summary
-    const densityBtn = screen.getByTitle("Cycle View Density (Ctrl+O)");
+    const densityBtn = screen.getByTitle("切换视图密度 (Ctrl+O)");
     fireEvent.click(densityBtn);
     expect(useHarnessStore.getState().viewDensity).toBe("verbose");
 
     // 切换 Side Chat 抽屉
-    fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
-    expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
-    expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+    fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+    expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
+    expect(screen.queryByLabelText("右侧检查器")).toBeNull();
     expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[420px]");
   });
 
@@ -738,12 +738,12 @@ describe("packages/ui Workbench", () => {
         resizeLayout?.();
       });
       await waitFor(() => {
-        expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
-        expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+        expect(screen.queryByLabelText("左侧导航栏")).toBeNull();
+        expect(screen.queryByLabelText("右侧检查器")).toBeNull();
       });
       expect(screen.getByTestId("main-conversation-column")).toBeTruthy();
-      fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
-      expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+      fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+      expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
     } finally {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
     }
@@ -766,17 +766,17 @@ describe("packages/ui Workbench", () => {
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     act(() => useHarnessStore.getState().openDiff("diff-layout"));
-    expect(screen.getByLabelText("Diff Reviewer")).toBeTruthy();
-    expect(screen.queryByLabelText("Artifacts Preview Pane")).toBeNull();
+    expect(screen.getByLabelText("Diff 审查")).toBeTruthy();
+    expect(screen.queryByLabelText("产物预览")).toBeNull();
 
     act(() => useHarnessStore.getState().openArtifact("art-layout"));
-    await waitFor(() => expect(screen.queryByLabelText("Diff Reviewer")).toBeNull());
-    expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByLabelText("Diff 审查")).toBeNull());
+    expect(screen.getByLabelText("产物预览")).toBeTruthy();
     expect(useHarnessStore.getState().openPanels).not.toContain("diff");
 
     act(() => useHarnessStore.getState().togglePanel("browser"));
     expect(useHarnessStore.getState().activeArtifactId).toBeNull();
-    expect(screen.queryByLabelText("Artifacts Preview Pane")).toBeNull();
+    expect(screen.queryByLabelText("产物预览")).toBeNull();
   });
 
   it("dismisses overlays via Esc/outside click, moves + menu highlight with arrow keys, and Ctrl+U opens uploads", () => {
@@ -798,7 +798,7 @@ describe("packages/ui Workbench", () => {
       ],
       activeSessionId: "sess-ui-overlay",
       environment: {
-        hostLabel: "This computer",
+        hostLabel: "本机",
         mode: "local",
         platform: "win32",
         workspaceRoots: ["/repo"],
@@ -823,13 +823,13 @@ describe("packages/ui Workbench", () => {
 
     // 模态弹窗（ModalBackdrop 共用）：Esc 关闭
     act(() => useHarnessStore.getState().setModalOpen("search", true));
-    expect(screen.getByRole("dialog", { name: "Search Conversations" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "搜索对话" })).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(useHarnessStore.getState().searchModalOpen).toBe(false);
 
     // 模态弹窗：点击遮罩（弹窗外侧）关闭
     act(() => useHarnessStore.getState().setModalOpen("search", true));
-    fireEvent.mouseDown(screen.getByRole("dialog", { name: "Search Conversations" }).parentElement!);
+    fireEvent.mouseDown(screen.getByRole("dialog", { name: "搜索对话" }).parentElement!);
     expect(useHarnessStore.getState().searchModalOpen).toBe(false);
 
     // Side Chat 抽屉：Esc 关闭
@@ -838,20 +838,20 @@ describe("packages/ui Workbench", () => {
     expect(useHarnessStore.getState().sideChatOpen).toBe(false);
 
     // + 菜单：Esc 收起
-    const textarea = screen.getByPlaceholderText("Type / for commands");
-    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
-    expect(screen.getByText("Add folder")).toBeTruthy();
+    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令");
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    expect(screen.getByText("添加文件夹")).toBeTruthy();
     fireEvent.keyDown(textarea, { key: "Escape" });
-    expect(screen.queryByText("Add folder")).toBeNull();
+    expect(screen.queryByText("添加文件夹")).toBeNull();
 
     // + 菜单：方向键移动高亮（默认首项，ArrowDown 后为第二项 Add folder）
-    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
-    expect(screen.getByText("Add folder").closest("button")!.className.endsWith("bg-[var(--bg-hover)]")).toBe(true);
+    expect(screen.getByText("添加文件夹").closest("button")!.className.endsWith("bg-[var(--bg-hover)]")).toBe(true);
 
     // + 菜单：外部点击收起
     fireEvent.mouseDown(document.body);
-    expect(screen.queryByText("Add folder")).toBeNull();
+    expect(screen.queryByText("添加文件夹")).toBeNull();
 
     // Ctrl+U：阻止浏览器默认行为（fireEvent 返回 false 表示已 preventDefault）
     expect(fireEvent.keyDown(window, { key: "u", ctrlKey: true })).toBe(false);
@@ -930,45 +930,45 @@ describe("packages/ui Workbench", () => {
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // 1. 初始没有启用模型：聊天对话框不应列出硬编码模型
-    expect(screen.queryByLabelText("Active Model")).toBeNull();
-    const configureBtn = screen.getByLabelText("Configure Model in Settings");
+    expect(screen.queryByLabelText("当前模型")).toBeNull();
+    const configureBtn = screen.getByLabelText("前往设置配置模型");
     expect(configureBtn).toBeTruthy();
 
     // 2. 打开 Settings 弹窗，添加 provider 并点击 Save & Fetch Models
     fireEvent.click(configureBtn);
-    const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+    const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
 
-    fireEvent.change(within(dialog).getByLabelText("Provider Name"), {
+    fireEvent.change(within(dialog).getByLabelText("供应商名称"), {
       target: { value: "My OpenAI" }
     });
-    fireEvent.change(within(dialog).getByLabelText("Provider Base URL"), {
+    fireEvent.change(within(dialog).getByLabelText("供应商 Base URL"), {
       target: { value: "https://api.openai.com/v1" }
     });
-    fireEvent.change(within(dialog).getByLabelText("Provider API Key"), {
+    fireEvent.change(within(dialog).getByLabelText("供应商 API Key"), {
       target: { value: "sk-live-test" }
     });
-    fireEvent.click(within(dialog).getByText("Save & Fetch Models"));
+    fireEvent.click(within(dialog).getByText("保存并获取模型"));
 
     // 3. 获取的模型显示在 Settings 中（默认禁用），且仍不出现在聊天选择器中
     await waitFor(() => {
-      expect(within(dialog).getByLabelText("Enable model gpt-4o")).toBeTruthy();
-      expect(within(dialog).getByLabelText("Enable model gpt-4o-mini")).toBeTruthy();
+      expect(within(dialog).getByLabelText("启用模型 gpt-4o")).toBeTruthy();
+      expect(within(dialog).getByLabelText("启用模型 gpt-4o-mini")).toBeTruthy();
     });
-    expect(screen.queryByLabelText("Active Model")).toBeNull();
+    expect(screen.queryByLabelText("当前模型")).toBeNull();
 
     // 4. 仅启用 gpt-4o
-    fireEvent.click(within(dialog).getByLabelText("Enable model gpt-4o"));
+    fireEvent.click(within(dialog).getByLabelText("启用模型 gpt-4o"));
 
     await waitFor(() => {
-      const modelSelect = screen.getByLabelText("Active Model") as HTMLSelectElement;
+      const modelSelect = screen.getByLabelText("当前模型") as HTMLSelectElement;
       const optionLabels = Array.from(modelSelect.options).map((o) => o.text);
-      expect(optionLabels).toEqual(["GPT-4o · xhigh"]);
+      expect(optionLabels).toEqual(["GPT-4o · 极高"]);
     });
 
     // 5. 禁用 provider 后，其已启用模型会从聊天选择器中移除
-    fireEvent.click(within(dialog).getByLabelText("Enable provider My OpenAI"));
+    fireEvent.click(within(dialog).getByLabelText("启用供应商 My OpenAI"));
     await waitFor(() => {
-      expect(screen.queryByLabelText("Active Model")).toBeNull();
+      expect(screen.queryByLabelText("当前模型")).toBeNull();
     });
   });
 
@@ -1099,8 +1099,8 @@ describe("packages/ui Workbench", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const textarea = screen.getByPlaceholderText("Type / for commands") as HTMLTextAreaElement;
-    const sendButton = screen.getByLabelText("Send message");
+    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement;
+    const sendButton = screen.getByLabelText("发送消息");
 
     // 1. Send via clicking the Send button
     fireEvent.change(textarea, { target: { value: "Hello via click" } });
@@ -1129,7 +1129,7 @@ describe("packages/ui Workbench", () => {
 
     await waitFor(() => {
       expect(sidePrompts).toEqual(["quick check"]);
-      expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
+      expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
     });
     expect(sentMessages).toEqual(["Hello via click", "Hello via Enter"]);
     expect(textarea.value).toBe("");
@@ -1226,15 +1226,15 @@ describe("packages/ui Workbench", () => {
     expect(within(main).queryByText(/\*\*Deterministic Mock Agent\*\*/)).toBeNull();
 
     // Code block copy button
-    const copyCodeBtn = within(main).getByLabelText("Copy code");
+    const copyCodeBtn = within(main).getByLabelText("复制代码");
     fireEvent.click(copyCodeBtn);
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith("const ready = true;");
-      expect(within(main).getByLabelText("Copied code")).toBeTruthy();
+      expect(within(main).getByLabelText("已复制代码")).toBeTruthy();
     });
 
     // Artifacts Preview Pane Markdown checks
-    const artifactPane = screen.getByLabelText("Artifacts Preview Pane");
+    const artifactPane = screen.getByLabelText("产物预览");
     expect(within(artifactPane).getByRole("heading", { level: 1, name: "System Overview" })).toBeTruthy();
     expect(within(artifactPane).getByText("Verified").tagName).toBe("STRONG");
     expect(within(artifactPane).getByText("harness-core").tagName).toBe("CODE");
@@ -1278,8 +1278,8 @@ describe("packages/ui form state sync & feedback", () => {
     render(<CustomizeModal />);
     expect(screen.getByDisplayValue("Always answer in concise Chinese.")).toBeTruthy();
 
-    fireEvent.click(screen.getByText("Save Instructions"));
-    expect(await screen.findByText("Saved")).toBeTruthy();
+    fireEvent.click(screen.getByText("保存指令"));
+    expect(await screen.findByText("已保存")).toBeTruthy();
     expect(call).toHaveBeenCalledWith("settings.update", {
       systemInstructions: "Always answer in concise Chinese."
     });
@@ -1290,9 +1290,9 @@ describe("packages/ui form state sync & feedback", () => {
     useHarnessStore.setState({ routinesModalOpen: true, routines: [], upsertRoutine });
 
     render(<RoutinesModal />);
-    fireEvent.click(screen.getByText("Add Routine"));
+    fireEvent.click(screen.getByText("添加例行任务"));
 
-    expect(screen.getByText("Routine name and prompt are required.")).toBeTruthy();
+    expect(screen.getByText("例行任务名称与提示词不能为空。")).toBeTruthy();
     expect(upsertRoutine).not.toHaveBeenCalled();
   });
 
@@ -1301,22 +1301,22 @@ describe("packages/ui form state sync & feedback", () => {
     useHarnessStore.setState({ routinesModalOpen: true, routines: [], upsertRoutine });
 
     render(<RoutinesModal />);
-    fireEvent.change(screen.getByLabelText("Routine name"), {
+    fireEvent.change(screen.getByLabelText("例行任务名称"), {
       target: { value: "Invalid Cron Probe" }
     });
-    const cronInput = screen.getByLabelText("Cron expression");
+    const cronInput = screen.getByLabelText("Cron 表达式");
     fireEvent.change(cronInput, {
       target: { value: "not a cron at all" }
     });
-    fireEvent.change(screen.getByLabelText("Routine prompt"), {
+    fireEvent.change(screen.getByLabelText("例行任务提示词"), {
       target: { value: "Should be blocked" }
     });
-    fireEvent.click(screen.getByText("Add Routine"));
+    fireEvent.click(screen.getByText("添加例行任务"));
 
     const errorEl = screen.getByTestId("routine-cron-error");
     expect(errorEl.textContent).toContain("Invalid cron expression");
     expect(cronInput.getAttribute("aria-invalid")).toBe("true");
-    expect(screen.queryByText("Routine added.")).toBeNull();
+    expect(screen.queryByText("例行任务已添加。")).toBeNull();
     expect(upsertRoutine).not.toHaveBeenCalled();
   });
 
@@ -1325,17 +1325,17 @@ describe("packages/ui form state sync & feedback", () => {
     useHarnessStore.setState({ routinesModalOpen: true, routines: [], upsertRoutine });
 
     render(<RoutinesModal />);
-    fireEvent.change(screen.getByLabelText("Routine name"), {
+    fireEvent.change(screen.getByLabelText("例行任务名称"), {
       target: { value: "Recovered Routine" }
     });
-    const cronInput = screen.getByLabelText("Cron expression");
+    const cronInput = screen.getByLabelText("Cron 表达式");
     fireEvent.change(cronInput, {
       target: { value: "99 * * * *" }
     });
-    fireEvent.change(screen.getByLabelText("Routine prompt"), {
+    fireEvent.change(screen.getByLabelText("例行任务提示词"), {
       target: { value: "Run check" }
     });
-    fireEvent.click(screen.getByText("Add Routine"));
+    fireEvent.click(screen.getByText("添加例行任务"));
     expect(screen.getByTestId("routine-cron-error")).toBeTruthy();
     expect(upsertRoutine).not.toHaveBeenCalled();
 
@@ -1343,9 +1343,9 @@ describe("packages/ui form state sync & feedback", () => {
     expect(screen.queryByTestId("routine-cron-error")).toBeNull();
     expect(cronInput.getAttribute("aria-invalid")).toBe("false");
 
-    fireEvent.click(screen.getByText("Add Routine"));
+    fireEvent.click(screen.getByText("添加例行任务"));
     await waitFor(() => {
-      expect(screen.getByText("Routine added.")).toBeTruthy();
+      expect(screen.getByText("例行任务已添加。")).toBeTruthy();
     });
     expect(upsertRoutine).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1356,14 +1356,14 @@ describe("packages/ui form state sync & feedback", () => {
     );
 
     // 清空 Cron 作为手动例行任务也应放行并传 undefined
-    fireEvent.change(screen.getByLabelText("Routine name"), {
+    fireEvent.change(screen.getByLabelText("例行任务名称"), {
       target: { value: "Manual Routine" }
     });
     fireEvent.change(cronInput, { target: { value: "" } });
-    fireEvent.change(screen.getByLabelText("Routine prompt"), {
+    fireEvent.change(screen.getByLabelText("例行任务提示词"), {
       target: { value: "Manual run" }
     });
-    fireEvent.click(screen.getByText("Add Routine"));
+    fireEvent.click(screen.getByText("添加例行任务"));
     await waitFor(() => {
       expect(upsertRoutine).toHaveBeenCalledTimes(2);
     });
@@ -1383,17 +1383,17 @@ describe("packages/ui form state sync & feedback", () => {
     try {
       render(<RoutinesModal />);
       const getWebhookCheckbox = () =>
-        screen.getByLabelText("Enable Webhook Trigger") as HTMLInputElement;
+        screen.getByLabelText("启用 Webhook 触发") as HTMLInputElement;
 
       expect(getWebhookCheckbox().checked).toBe(false);
 
-      fireEvent.change(screen.getByLabelText("Routine name"), {
+      fireEvent.change(screen.getByLabelText("例行任务名称"), {
         target: { value: "Daily Summary" }
       });
-      fireEvent.change(screen.getByLabelText("Routine prompt"), {
+      fireEvent.change(screen.getByLabelText("例行任务提示词"), {
         target: { value: "Summarize commits" }
       });
-      fireEvent.click(screen.getByText("Add Routine"));
+      fireEvent.click(screen.getByText("添加例行任务"));
 
       await waitFor(() => {
         expect(upsertRoutine).toHaveBeenCalledTimes(1);
@@ -1409,7 +1409,7 @@ describe("packages/ui form state sync & feedback", () => {
       // 勾选后通过关闭按钮关闭再打开，应重置为未勾选
       fireEvent.click(getWebhookCheckbox());
       expect(getWebhookCheckbox().checked).toBe(true);
-      fireEvent.click(screen.getByLabelText("Close modal"));
+      fireEvent.click(screen.getByLabelText("关闭弹窗"));
       expect(useHarnessStore.getState().routinesModalOpen).toBe(false);
 
       act(() => {
@@ -1431,13 +1431,13 @@ describe("packages/ui form state sync & feedback", () => {
       // 显式勾选并提交后，payload 的 webhookEnabled 为 true 且表单复选框恢复默认关闭
       fireEvent.click(getWebhookCheckbox());
       expect(getWebhookCheckbox().checked).toBe(true);
-      fireEvent.change(screen.getByLabelText("Routine name"), {
+      fireEvent.change(screen.getByLabelText("例行任务名称"), {
         target: { value: "Webhook Release Watch" }
       });
-      fireEvent.change(screen.getByLabelText("Routine prompt"), {
+      fireEvent.change(screen.getByLabelText("例行任务提示词"), {
         target: { value: "Deploy preview on webhook" }
       });
-      fireEvent.click(screen.getByText("Add Routine"));
+      fireEvent.click(screen.getByText("添加例行任务"));
 
       await waitFor(() => {
         expect(upsertRoutine).toHaveBeenCalledTimes(2);
@@ -1487,19 +1487,19 @@ describe("packages/ui form state sync & feedback", () => {
     const offRow = within(screen.getByTestId("routine-item-r-cron-only"));
     expect(offRow.getByText("Cron Only Job")).toBeTruthy();
     expect(offRow.queryByTestId("routine-webhook-badge")).toBeNull();
-    expect(offRow.queryByText("webhook on")).toBeNull();
+    expect(offRow.queryByText("Webhook 已启用")).toBeNull();
     expect(offRow.getByTestId("routine-prompt-summary").textContent).toBe(
       "Run nightly lint and unit tests"
     );
-    expect(offRow.getByText("cron: 0 2 * * * · status: idle")).toBeTruthy();
+    expect(offRow.getByText("Cron：0 2 * * * · 状态：空闲")).toBeTruthy();
 
     const onRow = within(screen.getByTestId("routine-item-r-webhook-on"));
     expect(onRow.getByText("External Webhook Job")).toBeTruthy();
-    expect(onRow.getByTestId("routine-webhook-badge").textContent).toBe("webhook on");
+    expect(onRow.getByTestId("routine-webhook-badge").textContent).toBe("Webhook 已启用");
     expect(onRow.getByTestId("routine-prompt-summary").textContent).toBe(
       "Handle external CI dispatch"
     );
-    expect(onRow.getByText("cron: 0 9 * * * · status: success")).toBeTruthy();
+    expect(onRow.getByText("Cron：0 9 * * * · 状态：成功")).toBeTruthy();
   });
 
   it("Routines 弹窗支持启停切换、保留原 ID 编辑更新、Webhook URL 复制与报错告警 (#77)", async () => {
@@ -1550,33 +1550,33 @@ describe("packages/ui form state sync & feedback", () => {
       // 1) Webhook URL 展示与一键复制
       const expectedUrl = "http://127.0.0.1:17721/webhooks/rtn-edit-1?workspaceId=ws-prod";
       expect(row.getByTestId("routine-webhook-url").textContent).toBe(expectedUrl);
-      fireEvent.click(row.getByRole("button", { name: "Copy webhook URL for Release Gate" }));
+      fireEvent.click(row.getByRole("button", { name: "复制 Release Gate 的 Webhook URL" }));
       await waitFor(() => {
         expect(writeText).toHaveBeenCalledWith(expectedUrl);
-        expect(row.getByText("Copied")).toBeTruthy();
+        expect(row.getByText("已复制")).toBeTruthy();
       });
 
       // 2) 暂停与恢复切换即时调用 upsertRoutine 并展示 paused 徽章与弱化态
-      fireEvent.click(row.getByRole("button", { name: "Pause routine Release Gate" }));
+      fireEvent.click(row.getByRole("button", { name: "暂停例行任务 Release Gate" }));
       await waitFor(() => {
         expect(upsertRoutine).toHaveBeenCalledWith(
           expect.objectContaining({ id: "rtn-edit-1", enabled: false })
         );
-        expect(row.getByTestId("routine-paused-badge").textContent).toBe("paused");
+        expect(row.getByTestId("routine-paused-badge").textContent).toBe("已暂停");
         expect(screen.getByTestId("routine-item-rtn-edit-1").style.opacity).toBe("0.72");
       });
 
       // 3) 编辑模式：回填字段、修改名称与 Cron 并保留原 id 与 enabled: false 状态
-      fireEvent.click(row.getByRole("button", { name: "Edit routine Release Gate" }));
-      expect(screen.getByText("Edit Routine")).toBeTruthy();
-      expect((screen.getByLabelText("Routine name") as HTMLInputElement).value).toBe("Release Gate");
-      fireEvent.change(screen.getByLabelText("Routine name"), {
+      fireEvent.click(row.getByRole("button", { name: "编辑例行任务 Release Gate" }));
+      expect(screen.getByText("编辑例行任务")).toBeTruthy();
+      expect((screen.getByLabelText("例行任务名称") as HTMLInputElement).value).toBe("Release Gate");
+      fireEvent.change(screen.getByLabelText("例行任务名称"), {
         target: { value: "Release Gate v2" }
       });
-      fireEvent.change(screen.getByLabelText("Cron expression"), {
+      fireEvent.change(screen.getByLabelText("Cron 表达式"), {
         target: { value: "0 */4 * * *" }
       });
-      fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
       await waitFor(() => {
         expect(upsertRoutine).toHaveBeenLastCalledWith(
@@ -1588,23 +1588,23 @@ describe("packages/ui form state sync & feedback", () => {
             webhookEnabled: true
           })
         );
-        expect(screen.getByText("Routine updated.")).toBeTruthy();
+        expect(screen.getByText("例行任务已更新。")).toBeTruthy();
       });
 
       // 4) 编辑模式 Cancel 重置表单；恢复启用并检验操作失败时以 role="alert" 提示
       const updatedRow = within(screen.getByTestId("routine-item-rtn-edit-1"));
-      fireEvent.click(updatedRow.getByRole("button", { name: "Edit routine Release Gate v2" }));
-      expect(screen.getByText("Edit Routine")).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Cancel editing routine" }));
-      expect(screen.getByText("Create Routine")).toBeTruthy();
+      fireEvent.click(updatedRow.getByRole("button", { name: "编辑例行任务 Release Gate v2" }));
+      expect(screen.getByText("编辑例行任务")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "取消编辑例行任务" }));
+      expect(screen.getByText("创建例行任务")).toBeTruthy();
 
-      fireEvent.click(updatedRow.getByRole("button", { name: "Enable routine Release Gate v2" }));
+      fireEvent.click(updatedRow.getByRole("button", { name: "启用例行任务 Release Gate v2" }));
       await waitFor(() => {
         expect(updatedRow.queryByTestId("routine-paused-badge")).toBeNull();
       });
 
-      expect(updatedRow.getByRole("button", { name: "Delete routine Release Gate v2" })).toBeTruthy();
-      fireEvent.click(updatedRow.getByRole("button", { name: "Run routine Release Gate v2" }));
+      expect(updatedRow.getByRole("button", { name: "删除例行任务 Release Gate v2" })).toBeTruthy();
+      fireEvent.click(updatedRow.getByRole("button", { name: "运行例行任务 Release Gate v2" }));
       const alertBox = await screen.findByRole("alert");
       expect(alertBox.textContent).toContain("No enabled model configured");
     } finally {
@@ -1633,12 +1633,12 @@ describe("packages/ui form state sync & feedback", () => {
     });
 
     render(<SettingsModal />);
-    fireEvent.change(screen.getByPlaceholderText(/http:\/\/127\.0\.0\.1:14310 or/), {
+    fireEvent.change(screen.getByPlaceholderText(/http:\/\/127\.0\.0\.1:14310 或/), {
       target: { value: "http://127.0.0.1:19999" }
     });
-    fireEvent.click(screen.getByText("Connect"));
+    fireEvent.click(screen.getByText("连接"));
 
-    expect(await screen.findByText("Failed to connect: Failed to fetch")).toBeTruthy();
+    expect(await screen.findByText("连接失败：Failed to fetch")).toBeTruthy();
   });
 
   it("断线顶部状态条提供 Retry 按钮，以当前网关地址重新初始化", async () => {
@@ -1656,7 +1656,7 @@ describe("packages/ui form state sync & feedback", () => {
 
     render(<WorkbenchLayout platformBridge={bridge} />);
     init.mockClear();
-    fireEvent.click(screen.getByText("Retry"));
+    fireEvent.click(screen.getByText("重试"));
 
     expect(init).toHaveBeenCalledWith("http://127.0.0.1:19999");
   });
@@ -1778,7 +1778,7 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
     expect(within(menu).getByText("打开全局设置")).toBeTruthy();
 
     // 2. 输入框右键应展示中文编辑菜单并可执行全选/复制/清空
-    const textarea = screen.getByPlaceholderText("Type / for commands") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "Hello Context Menu" } });
     textarea.setSelectionRange(0, 5);
     const inputAllowed = fireEvent.contextMenu(textarea, { clientX: 300, clientY: 600 });
@@ -1918,7 +1918,7 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const sidebar = screen.getByLabelText("Left Sidebar");
+    const sidebar = screen.getByLabelText("左侧导航栏");
 
     // 1. 右键“需求讨论一”：检查与截图完全一致的中文菜单项与快捷键提示
     const row1 = sidebar.querySelector('[data-session-id="sess-1"]')!;
@@ -2093,7 +2093,7 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
-    const sidebar = screen.getByLabelText("Left Sidebar");
+    const sidebar = screen.getByLabelText("左侧导航栏");
 
     fireEvent.contextMenu(sidebar.querySelector('[data-session-id="sess-only"]')!, {
       clientX: 120,
@@ -2159,7 +2159,7 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
-    const sidebar = screen.getByLabelText("Left Sidebar");
+    const sidebar = screen.getByLabelText("左侧导航栏");
 
     fireEvent.contextMenu(sidebar.querySelector('[data-session-id="sess-fail"]')!, {
       clientX: 120,
@@ -2301,15 +2301,15 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
     const jsonRadio = screen.getByRole("radio", { name: /Structured JSON/ });
     expect(mdRadio.getAttribute("aria-checked")).toBe("false");
     expect(jsonRadio.getAttribute("aria-checked")).toBe("false");
-    expect(within(mdRadio).getByText("Recommended")).toBeTruthy();
+    expect(within(mdRadio).getByText("推荐")).toBeTruthy();
 
-    const continueBtn = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+    const continueBtn = screen.getByRole("button", { name: "继续" }) as HTMLButtonElement;
     expect(continueBtn.disabled).toBe(true);
     fireEvent.click(continueBtn);
     expect(submitClarification).not.toHaveBeenCalled();
 
     // 2. 纯空格输入依然禁用，按 Enter 不得提交
-    const customInput = screen.getByPlaceholderText("Or specify custom preference...");
+    const customInput = screen.getByPlaceholderText("或输入自定义偏好...");
     fireEvent.change(customInput, { target: { value: "   " } });
     expect(continueBtn.disabled).toBe(true);
     fireEvent.keyDown(customInput, { key: "Enter" });
@@ -2375,31 +2375,31 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
 
     render(<PendingInterruptCard platformBridge={bridge} />);
 
-    expect(screen.getByText("Select all that apply")).toBeTruthy();
-    expect(screen.getByText("0/2 answered")).toBeTruthy();
+    expect(screen.getByText("可多选")).toBeTruthy();
+    expect(screen.getByText("已回答 0/2")).toBeTruthy();
     const webCheckbox = screen.getByRole("checkbox", { name: "Web Workbench" });
     const desktopCheckbox = screen.getByRole("checkbox", { name: "Desktop Shell" });
-    const continueBtn = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+    const continueBtn = screen.getByRole("button", { name: "继续" }) as HTMLButtonElement;
 
     // 仅回答第 1 题时仍不能提交
     fireEvent.click(webCheckbox);
     expect(webCheckbox.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByText("1/2 answered")).toBeTruthy();
+    expect(screen.getByText("已回答 1/2")).toBeTruthy();
     expect(continueBtn.disabled).toBe(true);
 
     // 取消勾选后恢复 0/2
     fireEvent.click(webCheckbox);
     expect(webCheckbox.getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByText("0/2 answered")).toBeTruthy();
+    expect(screen.getByText("已回答 0/2")).toBeTruthy();
 
     // 勾选两项并填写自由文本，同时完成第 2 题后可提交
     fireEvent.click(webCheckbox);
     fireEvent.click(desktopCheckbox);
-    fireEvent.change(screen.getByPlaceholderText("Or specify custom preference..."), {
+    fireEvent.change(screen.getByPlaceholderText("或输入自定义偏好..."), {
       target: { value: "CLI" }
     });
     fireEvent.click(screen.getByRole("radio", { name: "Full" }));
-    expect(screen.getByText("2/2 answered")).toBeTruthy();
+    expect(screen.getByText("已回答 2/2")).toBeTruthy();
     expect(continueBtn.disabled).toBe(false);
 
     fireEvent.click(continueBtn);
@@ -2433,7 +2433,7 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
     render(<PendingInterruptCard platformBridge={bridge} />);
 
     fireEvent.click(screen.getByRole("radio", { name: "Markdown" }));
-    const input = screen.getByPlaceholderText("Or specify custom preference...") as HTMLInputElement;
+    const input = screen.getByPlaceholderText("或输入自定义偏好...") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "Old custom text" } });
     expect(input.value).toBe("Old custom text");
 
@@ -2459,8 +2459,8 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
 
     expect(screen.getByText("Second Step")).toBeTruthy();
     const nextRadio = screen.getByRole("radio", { name: "Markdown" });
-    const nextInput = screen.getByPlaceholderText("Or specify custom preference...") as HTMLInputElement;
-    const nextContinue = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+    const nextInput = screen.getByPlaceholderText("或输入自定义偏好...") as HTMLInputElement;
+    const nextContinue = screen.getByRole("button", { name: "继续" }) as HTMLButtonElement;
     expect(nextRadio.getAttribute("aria-checked")).toBe("false");
     expect(nextInput.value).toBe("");
     expect(nextContinue.disabled).toBe(true);
@@ -2498,8 +2498,8 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
 
     render(<PendingInterruptCard platformBridge={bridge} />);
 
-    const approveBtn = screen.getByRole("button", { name: "Approve Execution" }) as HTMLButtonElement;
-    const rejectBtn = screen.getByRole("button", { name: "Reject" }) as HTMLButtonElement;
+    const approveBtn = screen.getByRole("button", { name: "批准执行" }) as HTMLButtonElement;
+    const rejectBtn = screen.getByRole("button", { name: "拒绝" }) as HTMLButtonElement;
 
     // 1. 连续快速点击 Approve Execution，只发出一次 RPC 且两个按钮均进入禁用加载态
     fireEvent.click(approveBtn);
@@ -2549,9 +2549,9 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
     });
 
     const resumeBtn = screen.getByRole("button", {
-      name: "I Solved It — Resume Agent"
+      name: "已完成处理，继续执行"
     }) as HTMLButtonElement;
-    const abortBtn = screen.getByRole("button", { name: "Abort Task" }) as HTMLButtonElement;
+    const abortBtn = screen.getByRole("button", { name: "中止任务" }) as HTMLButtonElement;
 
     fireEvent.click(resumeBtn);
     fireEvent.click(resumeBtn);
@@ -2603,7 +2603,7 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
 
     render(<PendingInterruptCard platformBridge={bridge} />);
     const mdRadio = screen.getByRole("radio", { name: /Markdown Report/ }) as HTMLButtonElement;
-    const continueBtn = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+    const continueBtn = screen.getByRole("button", { name: "继续" }) as HTMLButtonElement;
 
     fireEvent.click(mdRadio);
     fireEvent.click(continueBtn);
@@ -2753,9 +2753,9 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     });
 
     const { rerender } = render(<DiffReviewerPane />);
-    const disabledButton = screen.getByRole("button", { name: "Wait for turn to finish" }) as HTMLButtonElement;
+    const disabledButton = screen.getByRole("button", { name: "回合结束后可提交" }) as HTMLButtonElement;
     expect(disabledButton.disabled).toBe(true);
-    expect(disabledButton.title).toBe("Wait for the current turn to finish before submitting comments");
+    expect(disabledButton.title).toBe("请等待当前回合结束后再提交批注");
     fireEvent.click(disabledButton);
     expect(call).not.toHaveBeenCalled();
 
@@ -2850,7 +2850,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(betaId).not.toBe(alphaId);
 
     const { unmount } = render(<DiffReviewerPane />);
-    let pane = screen.getByLabelText("Diff Reviewer");
+    let pane = screen.getByLabelText("Diff 审查");
 
     // 列表按文件分组：当前查看文件置顶并带归属标识，Submit 计数与全局批注一致
     let groups = Array.from(pane.querySelectorAll("[data-comment-group]"));
@@ -2860,20 +2860,20 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     ]);
     expect(groups[0]!.getAttribute("data-comment-group-active")).toBe("true");
     expect(groups[1]!.getAttribute("data-comment-group-active")).toBe("false");
-    expect(groups[0]!.textContent).toContain("Current file");
-    expect(groups[0]!.textContent).not.toContain("当前文件");
+    expect(groups[0]!.textContent).toContain("当前文件");
+    expect(groups[0]!.textContent).not.toContain("Current file");
     expect(
-      within(pane).getByRole("button", { name: "Submit 2 Comment(s)" })
+      within(pane).getByRole("button", { name: "提交 2 条批注" })
     ).toBeTruthy();
 
     fireEvent.click(
       within(pane).getByRole("button", {
-        name: "Delete inline comment on /alpha.md:1 (after)"
+        name: "删除 /alpha.md:1（变更后）的行内批注"
       })
     );
     expect(remainingComments()).toEqual(["/beta.md — KEEP: beta note must survive"]);
     expect(
-      within(pane).getByRole("button", { name: "Submit 1 Comment(s)" })
+      within(pane).getByRole("button", { name: "提交 1 条批注" })
     ).toBeTruthy();
 
     // probe1 镜像顺序：重置后先 alpha 后 beta，仍查看 alpha，删除他文件的 beta 批注
@@ -2886,7 +2886,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     });
     fireEvent.click(
       within(pane).getByRole("button", {
-        name: "Delete inline comment on /beta.md:1 (after)"
+        name: "删除 /beta.md:1（变更后）的行内批注"
       })
     );
     expect(remainingComments()).toEqual(["/alpha.md — KEEP: alpha note must survive"]);
@@ -2908,7 +2908,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     // beta 组两条同 target 批注（aria-label 相同）：点击第二条删除按钮只删第二条
     fireEvent.click(
       within(pane).getAllByRole("button", {
-        name: "Delete inline comment on /beta.md:1 (after)"
+        name: "删除 /beta.md:1（变更后）的行内批注"
       })[1]!
     );
     expect(remainingComments()).toEqual([
@@ -2917,7 +2917,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     ]);
     fireEvent.click(
       within(pane).getByRole("button", {
-        name: "Delete inline comment on /beta.md:1 (after)"
+        name: "删除 /beta.md:1（变更后）的行内批注"
       })
     );
     expect(remainingComments()).toEqual(["/alpha.md — KEEP: alpha note must survive"]);
@@ -2978,7 +2978,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     });
 
     render(<DiffReviewerPane />);
-    const pane = screen.getByLabelText("Diff Reviewer");
+    const pane = screen.getByLabelText("Diff 审查");
 
     // 1. 不得把元数据头作为代码行渲染
     expect(within(pane).queryByText(/Index: \/autopilot-e2e-note\.md/)).toBeNull();
@@ -3004,15 +3004,15 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
 
     // 4. 点击第 1 行并按 Escape 取消，不产生批注
     fireEvent.click(codeRows[0]!);
-    const inputEsc = within(pane).getByPlaceholderText("Inline comment on line 1...");
+    const inputEsc = within(pane).getByPlaceholderText("添加第 1 行的批注...");
     fireEvent.change(inputEsc, { target: { value: "Draft comment" } });
     fireEvent.keyDown(inputEsc, { key: "Escape" });
-    expect(within(pane).queryByPlaceholderText("Inline comment on line 1...")).toBeNull();
+    expect(within(pane).queryByPlaceholderText("添加第 1 行的批注...")).toBeNull();
     expect(useHarnessStore.getState().inlineComments).toHaveLength(0);
 
     // 5. 再次点击第 1 行并按 Enter 提交批注，目标行号必须为 1 + side: "after"
     fireEvent.click(codeRows[0]!);
-    const inputEnter = within(pane).getByPlaceholderText("Inline comment on line 1...");
+    const inputEnter = within(pane).getByPlaceholderText("添加第 1 行的批注...");
     fireEvent.change(inputEnter, { target: { value: "Verify heading format" } });
     fireEvent.keyDown(inputEnter, { key: "Enter" });
     expect(useHarnessStore.getState().inlineComments).toEqual([
@@ -3025,10 +3025,10 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     ]);
 
     // 6. 切换到 /src/demo.ts 并切到 Split 并排视图，分别验证删除行 (oldLine: 11, side: before) 与新增行 (newLine: 11, side: after)
-    fireEvent.change(within(pane).getByLabelText("Select diff file"), {
+    fireEvent.change(within(pane).getByLabelText("选择变更文件"), {
       target: { value: "diff-edit-2" }
     });
-    const splitBtn = within(pane).getByRole("button", { name: "Split" });
+    const splitBtn = within(pane).getByRole("button", { name: "并排" });
     fireEvent.click(splitBtn);
     expect(splitBtn.getAttribute("aria-pressed")).toBe("true");
     expect(pane.querySelector('[data-diff-view="split"]')).toBeTruthy();
@@ -3039,12 +3039,12 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(addCell.getAttribute("data-new-line")).toBe("11");
 
     fireEvent.click(delCell);
-    const delInput = within(pane).getByPlaceholderText("Inline comment on line 11...");
+    const delInput = within(pane).getByPlaceholderText("添加第 11 行的批注...");
     fireEvent.change(delInput, { target: { value: "Keep legacy fallback?" } });
     fireEvent.keyDown(delInput, { key: "Enter" });
 
     fireEvent.click(addCell);
-    const addInput = within(pane).getByPlaceholderText("Inline comment on line 11...");
+    const addInput = within(pane).getByPlaceholderText("添加第 11 行的批注...");
     fireEvent.change(addInput, { target: { value: "Export newName" } });
     fireEvent.keyDown(addInput, { key: "Enter" });
 
@@ -3094,7 +3094,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
       activeDiffId: "diff-long-line"
     });
     render(<DiffReviewerPane />);
-    const pane = screen.getByLabelText("Diff Reviewer");
+    const pane = screen.getByLabelText("Diff 审查");
 
     // happy-dom 不执行真实布局；以不可折行内容的宽度模拟浏览器 scrollWidth。
     // 这同时校验 Inline 不再以 flex-basis: 0% 裁切代码，Split 保留单元格独立滚动。
@@ -3125,7 +3125,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(inlineContainer.textContent).toContain(longLineTail);
     expect(pane.querySelector('[data-col="new-line"]')?.textContent).toBe("1");
 
-    fireEvent.click(within(pane).getByRole("button", { name: "Split" }));
+    fireEvent.click(within(pane).getByRole("button", { name: "并排" }));
     const splitCode = pane.querySelector('[data-split-side="right"][data-diff-line-kind="add"] [data-diff-code]')!;
     expect(splitCode.textContent).toContain(longLineTail);
     expect(splitCode.classList).toContain("slim-scroll");
@@ -3194,9 +3194,9 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     });
 
     const { rerender } = render(<DiffReviewerPane />);
-    const pane = screen.getByLabelText("Diff Reviewer");
+    const pane = screen.getByLabelText("Diff 审查");
     const header = pane.querySelector("header")!;
-    const fileSelect = within(header).getByLabelText("Select diff file") as HTMLSelectElement;
+    const fileSelect = within(header).getByLabelText("选择变更文件") as HTMLSelectElement;
     const submitBtn = within(header).getByTestId("submit-inline-comments");
 
     // 1. 文件选择器位于独立整行，不与 Submit 按钮并排挤压，且附带完整路径 title tooltip
@@ -3210,15 +3210,15 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     fireEvent.change(fileSelect, { target: { value: "diff-beta-38" } });
     expect(fileSelect.getAttribute("title")).toBe("/packages/ui/src/components/VeryLongComponentName.tsx");
     fireEvent.change(fileSelect, { target: { value: "diff-alpha-38" } });
-    expect(pane.textContent).toContain("Submit 2 Comment(s)");
-    expect(pane.textContent).toContain("Current file");
-    expect(pane.textContent).not.toContain("回合结束后可提交");
-    expect(pane.textContent).not.toContain("当前文件");
+    expect(pane.textContent).toContain("提交 2 条批注");
+    expect(pane.textContent).toContain("当前文件");
+    expect(pane.textContent).not.toContain("Wait for turn to finish");
+    expect(pane.textContent).not.toContain("Current file");
 
     useHarnessStore.setState({ activeSessionStatus: "running" });
     rerender(<DiffReviewerPane />);
-    expect(within(header).getByTestId("submit-inline-comments").textContent).toContain("Wait for turn to finish");
-    expect(pane.textContent).not.toContain("回合结束后可提交");
+    expect(within(header).getByTestId("submit-inline-comments").textContent).toContain("回合结束后可提交");
+    expect(pane.textContent).not.toContain("Wait for turn to finish");
 
     // 3. Inline 视图 Hunk 头文字与左侧行号+符号列均具备 sticky left-0 与不透明背景，横滑至行尾不滚出
     const inlineContainer = pane.querySelector('[data-diff-view="inline"]') as HTMLElement;
@@ -3296,7 +3296,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     });
 
     render(<DiffReviewerPane />);
-    const pane = screen.getByLabelText("Diff Reviewer");
+    const pane = screen.getByLabelText("Diff 审查");
     const list = pane.querySelector("[data-inline-comment-list]") as HTMLElement;
     expect(list).toBeTruthy();
     expect(list.classList).toContain("overflow-y-auto");
@@ -3320,17 +3320,17 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(firstItem.textContent).toContain(
       "/packages/ui/src/components/DiffReviewerPane.tsx:10"
     );
-    expect(firstItem.textContent).toContain("(after)");
+    expect(firstItem.textContent).toContain("（变更后）");
 
     const secondItem = items[1]!;
     const secondText = secondItem.querySelector("span[data-inline-comment-text]") as HTMLElement;
     expect(secondText.textContent).toBe(secondComment);
     expect(secondText.getAttribute("title")).toBe(secondComment);
-    expect(secondItem.textContent).toContain("(before)");
+    expect(secondItem.textContent).toContain("（变更前）");
 
     fireEvent.click(
       within(list).getByRole("button", {
-        name: "Delete inline comment on /packages/ui/src/components/DiffReviewerPane.tsx:10 (after)"
+        name: "删除 /packages/ui/src/components/DiffReviewerPane.tsx:10（变更后）的行内批注"
       })
     );
     expect(useHarnessStore.getState().inlineComments).toEqual([
@@ -3461,7 +3461,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
       ],
       activeSessionId: "sess-ctx-consistency",
       environment: {
-        hostLabel: "This computer",
+        hostLabel: "本机",
         mode: "local",
         platform: "win32",
         workspaceRoots: ["/repo"],
@@ -3487,7 +3487,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
           { key: "system_prompt", label: "System prompt", tokens: 203, percent: 0.02, color: "#8E7CC3" },
           { key: "skills", label: "Skills", tokens: 0, percent: 0, color: "#D19A45" },
           { key: "memory_files", label: "Memory files", tokens: 0, percent: 0, color: "#7C8B99" },
-          { key: "autocompact_buffer", label: "Autocompact buffer", tokens: 150_000, percent: 15, color: "#A89F91" },
+          { key: "autocompact_buffer", label: "自动压缩预留", tokens: 150_000, percent: 15, color: "#A89F91" },
           { key: "free_space", label: "Free space", tokens: 849_595, percent: 85, color: "#E4E1D8" }
         ],
         mcpToolsList: [],
@@ -3500,9 +3500,9 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // 1. 顶部汇总、子摘要、堆叠进度条与 Composer 环形指示器口径一致
-    expect(screen.getByTestId("context-allocated-summary").textContent).toBe("15% allocated");
-    expect(screen.getByTestId("context-sub-summary").textContent).toContain("Active 405 (<0.1%)");
-    expect(screen.getByTestId("context-sub-summary").textContent).toContain("Buffer 150k (15%)");
+    expect(screen.getByTestId("context-allocated-summary").textContent).toBe("已分配 15%");
+    expect(screen.getByTestId("context-sub-summary").textContent).toContain("已用 405 (<0.1%)");
+    expect(screen.getByTestId("context-sub-summary").textContent).toContain("预留 150k (15%)");
 
     const messagesRow = document.querySelector('[data-context-row="messages"]');
     expect(messagesRow?.textContent).toContain("<0.1%");
@@ -3515,12 +3515,12 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
 
     const ringGauge = screen.getByTestId("context-ring-gauge");
     expect(ringGauge.getAttribute("data-allocated-percent")).toBe("15");
-    expect(ringGauge.getAttribute("aria-label")).toContain("15% allocated");
-    expect(ringGauge.getAttribute("aria-label")).toContain("Active 405 (<0.1%)");
+    expect(ringGauge.getAttribute("aria-label")).toContain("已分配 15%");
+    expect(ringGauge.getAttribute("aria-label")).toContain("活跃已用 405（<0.1%）");
 
     // 2. 空资产清单按钮带 aria-expanded，点击后展示清晰的空态指引
-    const mcpBtn = screen.getByRole("button", { name: /MCP tools/i });
-    const memBtn = screen.getByRole("button", { name: /Memory files/i });
+    const mcpBtn = screen.getByRole("button", { name: /MCP 工具/ });
+    const memBtn = screen.getByRole("button", { name: /记忆文件/ });
     const skillsBtn = screen.getByRole("button", { name: /Skills/i });
 
     expect(mcpBtn.getAttribute("aria-expanded")).toBe("false");
@@ -3535,12 +3535,12 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(memBtn.getAttribute("aria-expanded")).toBe("true");
     expect(skillsBtn.getAttribute("aria-expanded")).toBe("true");
 
-    expect(screen.getByText(/No active MCP tools/i)).toBeTruthy();
+    expect(screen.getByText(/暂无已激活的 MCP 工具/)).toBeTruthy();
     const memoryPanel = document.getElementById("context-assets-memory")!;
     const skillsPanel = document.getElementById("context-assets-skills")!;
-    expect(within(memoryPanel).getByText(/No memory files loaded/i)).toBeTruthy();
+    expect(within(memoryPanel).getByText(/暂未加载记忆文件/)).toBeTruthy();
     expect(within(memoryPanel).getByText("AGENTS.md")).toBeTruthy();
-    expect(within(skillsPanel).getByText(/No skills loaded/i)).toBeTruthy();
+    expect(within(skillsPanel).getByText(/暂未加载 Skills/)).toBeTruthy();
     expect(within(skillsPanel).getByText(".tracking-harness/skills/")).toBeTruthy();
     expect(within(skillsPanel).getByText(".agents/skills/")).toBeTruthy();
     expect(within(skillsPanel).getByText("~/.agents/skills/")).toBeTruthy();
@@ -3622,7 +3622,7 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
       }
       if (method === "workspace.env") {
         return {
-          hostLabel: "This computer",
+          hostLabel: "本机",
           mode: "local",
           platform: "win32",
           workspaceRoots: ["/repo"],
@@ -3654,7 +3654,7 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
     expect(createCalls).toBe(0);
     expect(useHarnessStore.getState().activeSessionId).toBeNull();
     expect(useHarnessStore.getState().sessions).toHaveLength(0);
-    const sidebar = screen.getByLabelText("Left Sidebar");
+    const sidebar = screen.getByLabelText("左侧导航栏");
     expect(sidebar.querySelectorAll("[data-session-id]")).toHaveLength(0);
     expect(within(sidebar).getByText("暂无对话记录")).toBeTruthy();
 
@@ -3718,19 +3718,19 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // 1. 未配置模型时展示温和引导，点击一步直达 Settings
-    expect(screen.getByText("No model configured yet")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Set up a model in Settings" }));
+    expect(screen.getByText("暂未配置可用模型")).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("region", { name: "模型配置引导" })).getByRole("button", { name: "前往设置配置模型" }));
     expect(useHarnessStore.getState().settingsModalOpen).toBe(true);
-    expect(screen.getByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "设置 · 供应商与网关" })).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(useHarnessStore.getState().settingsModalOpen).toBe(false);
 
     // 2. 点击快捷提示卡片后直接填入 Composer 输入框并聚焦
-    const starterBtn = screen.getByRole("button", { name: /Map repository architecture/ });
+    const starterBtn = screen.getByRole("button", { name: /梳理仓库架构/ });
     fireEvent.click(starterBtn);
-    const textarea = screen.getByPlaceholderText("Type / for commands") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement;
     await waitFor(() => {
-      expect(textarea.value).toContain("Map out the architecture of this workspace");
+      expect(textarea.value).toContain("梳理当前工作区的整体架构");
       expect(document.activeElement).toBe(textarea);
     });
 
@@ -3762,8 +3762,8 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
       });
     });
 
-    expect(screen.queryByText("No model configured yet")).toBeNull();
-    expect(screen.getByRole("button", { name: /Review local Git changes/ })).toBeTruthy();
+    expect(screen.queryByText("暂未配置可用模型")).toBeNull();
+    expect(screen.getByRole("button", { name: /审查本地 Git 变更/ })).toBeTruthy();
   });
 
   it("无关滚动容器（如主聊天区切换会话重置 scrollTop）不会误关侧边栏右键菜单，滚动锚点祖先容器时正常关闭", async () => {
@@ -3792,7 +3792,7 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const sidebar = screen.getByLabelText("Left Sidebar");
+    const sidebar = screen.getByLabelText("左侧导航栏");
     const row = sidebar.querySelector('[data-session-id="sess-ctx-scroll-1"]') as HTMLElement;
     expect(row).toBeTruthy();
 
@@ -4112,37 +4112,37 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
       checkInitialFocus: (dialog: HTMLElement) => void;
     }> = [
       {
-        getTrigger: () => screen.getByRole("button", { name: "Search" }),
-        dialogName: "Search Conversations",
+        getTrigger: () => screen.getByRole("button", { name: "搜索" }),
+        dialogName: "搜索对话",
         checkInitialFocus: (dialog) => {
           expect(document.activeElement).toBe(
             within(dialog).getByPlaceholderText(
-              "Search conversations, messages, tools, or artifacts..."
+              "搜索对话标题、消息内容、工具输出或产物..."
             )
           );
         }
       },
       {
-        getTrigger: () => screen.getByRole("button", { name: "Customize" }),
-        dialogName: "Customize Instructions, Skills & Memory",
+        getTrigger: () => screen.getByRole("button", { name: "自定义" }),
+        dialogName: "自定义指令、Skills 与记忆",
         checkInitialFocus: (dialog) => {
           expect(document.activeElement).toBe(
-            within(dialog).getByPlaceholderText(/Define coding conventions/)
+            within(dialog).getByPlaceholderText(/定义编码规范/)
           );
         }
       },
       {
-        getTrigger: () => screen.getByRole("button", { name: "Routines" }),
-        dialogName: "Background Routines & Automations",
+        getTrigger: () => screen.getByRole("button", { name: "例行任务" }),
+        dialogName: "后台例行任务与自动化",
         checkInitialFocus: (dialog) => {
-          expect(document.activeElement).toBe(within(dialog).getByLabelText("Routine name"));
+          expect(document.activeElement).toBe(within(dialog).getByLabelText("例行任务名称"));
         }
       },
       {
-        getTrigger: () => screen.getByTitle("Settings"),
-        dialogName: "Settings · Providers & Gateway",
+        getTrigger: () => screen.getByTitle("设置"),
+        dialogName: "设置 · 供应商与网关",
         checkInitialFocus: (dialog) => {
-          expect(document.activeElement).toBe(within(dialog).getByLabelText("Provider Protocol"));
+          expect(document.activeElement).toBe(within(dialog).getByLabelText("供应商协议类型"));
         }
       }
     ];
@@ -4175,14 +4175,14 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
 
   it("Routines 弹窗圈定 Tab / Shift+Tab 循环并拦截 focusin 逃逸，右键菜单仍保持可交互", () => {
     const { container } = setupWorkbench();
-    const routinesBtn = screen.getByRole("button", { name: "Routines" });
+    const routinesBtn = screen.getByRole("button", { name: "例行任务" });
     routinesBtn.focus();
     fireEvent.click(routinesBtn);
 
-    const dialog = screen.getByRole("dialog", { name: "Background Routines & Automations" });
-    const closeBtn = within(dialog).getByRole("button", { name: "Close modal" });
-    const routineNameInput = within(dialog).getByLabelText("Routine name");
-    const addRoutineBtn = within(dialog).getByRole("button", { name: "Add Routine" });
+    const dialog = screen.getByRole("dialog", { name: "后台例行任务与自动化" });
+    const closeBtn = within(dialog).getByRole("button", { name: "关闭弹窗" });
+    const routineNameInput = within(dialog).getByLabelText("例行任务名称");
+    const addRoutineBtn = within(dialog).getByRole("button", { name: "添加例行任务" });
 
     expect(document.activeElement).toBe(routineNameInput);
 
@@ -4204,7 +4204,7 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
 
     // 即使外部尝试 focusin 到背景按钮，也必须被立刻拉回 dialog 内
     const browserToggle = container.querySelector(
-      'button[title="Toggle Built-in Browser / noVNC"]'
+      'button[title="打开/关闭内置浏览器 / noVNC"]'
     ) as HTMLElement;
     expect(browserToggle).toBeTruthy();
     fireEvent.focusIn(browserToggle);
@@ -4217,7 +4217,7 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
     // 先按 Esc 关闭右键菜单，弹窗仍保持打开；再按 Esc 才关闭弹窗
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Background Routines & Automations" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "后台例行任务与自动化" })).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -4253,7 +4253,7 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
       </React.StrictMode>
     );
 
-    const sidebar = screen.getByLabelText("Left Sidebar");
+    const sidebar = screen.getByLabelText("左侧导航栏");
     const sessionRowBtn = within(sidebar).getByRole("button", { name: "Delete Focus Guard" });
     sessionRowBtn.focus();
     // 使用键盘快捷键 d 触发删除确认弹窗
@@ -4294,15 +4294,15 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     const { container } = render(<BuiltInBrowserPane platformBridge={bridge} />);
 
-    const closeBtn = screen.getByRole("button", { name: "Close built-in browser" });
-    expect(closeBtn.getAttribute("title")).toBe("Close built-in browser");
+    const closeBtn = screen.getByRole("button", { name: "关闭内置浏览器" });
+    expect(closeBtn.getAttribute("title")).toBe("关闭内置浏览器");
 
-    const addressInput = screen.getByLabelText("Browser address") as HTMLInputElement;
+    const addressInput = screen.getByLabelText("浏览器地址") as HTMLInputElement;
     expect(addressInput.type).toBe("url");
     expect(addressInput.value).toBe("");
 
     // 默认空态不预先挂载 iframe，避免无条件请求外网
-    expect(screen.queryByTitle("Built-in Browser")).toBeNull();
+    expect(screen.queryByTitle("内置浏览器")).toBeNull();
 
     // 面板内所有按钮必须有可访问名称或文本
     const unlabeledButtons = Array.from(container.querySelectorAll("button")).filter((btn) => {
@@ -4315,8 +4315,8 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
 
     // 提交同源或合法 HTTP 地址可挂载并更新 iframe src，且 sandbox 仍保持严格隔离
     fireEvent.change(addressInput, { target: { value: "http://127.0.0.1:17723/preview" } });
-    fireEvent.click(screen.getByRole("button", { name: "Go" }));
-    const iframe = screen.getByTitle("Built-in Browser") as HTMLIFrameElement;
+    fireEvent.click(screen.getByRole("button", { name: "前往" }));
+    const iframe = screen.getByTitle("内置浏览器") as HTMLIFrameElement;
     const sandboxTokens = (iframe.getAttribute("sandbox") || "").split(/\s+/).filter(Boolean);
     expect(sandboxTokens).toContain("allow-scripts");
     expect(sandboxTokens).toContain("allow-forms");
@@ -4327,7 +4327,7 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     // 提交 javascript: 等不安全伪协议应被拦截，不更新 iframe src
     fireEvent.change(addressInput, { target: { value: "javascript:alert(1)" } });
     fireEvent.submit(addressInput.closest("form")!);
-    expect(screen.getByRole("alert").textContent).toContain("http:// or https://");
+    expect(screen.getByRole("alert").textContent).toContain("http:// 或 https://");
     expect(iframe.getAttribute("src")).toBe("http://127.0.0.1:17723/preview");
 
     // 点击关闭按钮应关闭 browser 面板
@@ -4345,26 +4345,26 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     const { container } = render(<BuiltInBrowserPane platformBridge={bridge} />);
 
-    const closeBtn = screen.getByRole("button", { name: /close .*browser/i });
-    expect(closeBtn.getAttribute("aria-label")).toBe("Close built-in browser");
-    expect(closeBtn.getAttribute("title")).toBe("Close built-in browser");
+    const closeBtn = screen.getByRole("button", { name: /关闭内置浏览器/ });
+    expect(closeBtn.getAttribute("aria-label")).toBe("关闭内置浏览器");
+    expect(closeBtn.getAttribute("title")).toBe("关闭内置浏览器");
 
-    const navForm = screen.getByRole("form", { name: "Browser navigation" });
+    const navForm = screen.getByRole("form", { name: "浏览器导航栏" });
     expect(navForm).toBeTruthy();
 
-    const addressInput = screen.getByRole("textbox", { name: /address/i }) as HTMLInputElement;
+    const addressInput = screen.getByRole("textbox", { name: /浏览器地址/ }) as HTMLInputElement;
     expect(addressInput.type).toBe("url");
     expect(addressInput.id).toBeTruthy();
-    expect(addressInput.getAttribute("aria-label")).toBe("Browser address");
+    expect(addressInput.getAttribute("aria-label")).toBe("浏览器地址");
     expect(addressInput.getAttribute("aria-invalid")).toBe("false");
     expect(addressInput.getAttribute("aria-describedby")).toBeNull();
 
     const linkedLabel = container.querySelector(`label[for="${addressInput.id}"]`);
-    expect(linkedLabel?.textContent?.trim()).toBe("Browser address");
+    expect(linkedLabel?.textContent?.trim()).toBe("浏览器地址");
 
     // 非法地址提交后应通过 aria-invalid 与 aria-describedby 关联错误提示
     fireEvent.change(addressInput, { target: { value: "not-a-url" } });
-    fireEvent.click(screen.getByRole("button", { name: "Go" }));
+    fireEvent.click(screen.getByRole("button", { name: "前往" }));
     const alert = screen.getByRole("alert");
     expect(alert.id).toBeTruthy();
     expect(addressInput.getAttribute("aria-invalid")).toBe("true");
@@ -4397,13 +4397,13 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
 
     // 2. 空态默认不向 example.com 发起请求，且刷新/返回空态按钮带可访问标签并处于禁用态
     expect(screen.getByTestId("browser-empty-state")).toBeTruthy();
-    expect(screen.queryByTitle("Built-in Browser")).toBeNull();
+    expect(screen.queryByTitle("内置浏览器")).toBeNull();
     expect(container.querySelector('iframe[src*="example.com"]')).toBeNull();
 
-    const reloadBtn = screen.getByRole("button", { name: "Reload page" }) as HTMLButtonElement;
-    const clearBtn = screen.getByRole("button", { name: "Return to start page" }) as HTMLButtonElement;
-    expect(reloadBtn.getAttribute("title")).toBe("Reload page");
-    expect(clearBtn.getAttribute("title")).toBe("Return to start page");
+    const reloadBtn = screen.getByRole("button", { name: "刷新页面" }) as HTMLButtonElement;
+    const clearBtn = screen.getByRole("button", { name: "返回起始页" }) as HTMLButtonElement;
+    expect(reloadBtn.getAttribute("title")).toBe("刷新页面");
+    expect(clearBtn.getAttribute("title")).toBe("返回起始页");
     expect(reloadBtn.disabled).toBe(true);
     expect(clearBtn.disabled).toBe(true);
 
@@ -4414,12 +4414,12 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     expect(presetBtn).toBeTruthy();
     fireEvent.click(presetBtn);
 
-    const addressInput = screen.getByLabelText("Browser address") as HTMLInputElement;
+    const addressInput = screen.getByLabelText("浏览器地址") as HTMLInputElement;
     expect(addressInput.value).toBe("http://127.0.0.1:3000");
     expect(reloadBtn.disabled).toBe(false);
     expect(clearBtn.disabled).toBe(false);
 
-    const firstIframe = screen.getByTitle("Built-in Browser") as HTMLIFrameElement;
+    const firstIframe = screen.getByTitle("内置浏览器") as HTMLIFrameElement;
     expect(firstIframe.getAttribute("src")).toBe("http://127.0.0.1:3000");
     expect(firstIframe.className).not.toContain("bg-white");
     expect(firstIframe.style.backgroundColor).toBe("var(--bg-canvas)");
@@ -4427,7 +4427,7 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
 
     // 4. 点击刷新按钮安全重载 iframe（通过 key 变更重新挂载，保持无 allow-same-origin 隔离）
     fireEvent.click(reloadBtn);
-    const reloadedIframe = screen.getByTitle("Built-in Browser") as HTMLIFrameElement;
+    const reloadedIframe = screen.getByTitle("内置浏览器") as HTMLIFrameElement;
     expect(reloadedIframe).not.toBe(firstIframe);
     expect(reloadedIframe.getAttribute("src")).toBe("http://127.0.0.1:3000");
     expect((reloadedIframe.getAttribute("sandbox") || "").split(/\s+/)).not.toContain(
@@ -4439,13 +4439,13 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
       useHarnessStore.setState({ theme: "light" });
     });
     expect(screen.getByTestId("browser-viewport-container").style.colorScheme).toBe("light");
-    expect((screen.getByTitle("Built-in Browser") as HTMLIFrameElement).style.colorScheme).toBe(
+    expect((screen.getByTitle("内置浏览器") as HTMLIFrameElement).style.colorScheme).toBe(
       "light"
     );
 
     // 6. 点击返回空态应卸载 iframe 并清空地址栏
     fireEvent.click(clearBtn);
-    expect(screen.queryByTitle("Built-in Browser")).toBeNull();
+    expect(screen.queryByTitle("内置浏览器")).toBeNull();
     expect(screen.getByTestId("browser-empty-state")).toBeTruthy();
     expect(addressInput.value).toBe("");
     expect(reloadBtn.disabled).toBe(true);
@@ -4540,8 +4540,8 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
       render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge()} />);
 
       // 1440×900 且右侧检查器打开时，短标题保持完整且顶栏允许折行避让右侧按钮
-      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
-      const artifactPane = screen.getByLabelText("Artifacts Preview Pane");
+      expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
+      const artifactPane = screen.getByLabelText("产物预览");
       const header = artifactPane.querySelector("header") as HTMLElement;
       expect(header.className).toContain("flex-wrap");
 
@@ -4566,11 +4566,11 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
       expect(longTitleEl.className).toContain("min-w-0");
 
       // 不改变 Preview / Code 切换行为
-      fireEvent.click(within(artifactPane).getByRole("button", { name: "Code" }));
+      fireEvent.click(within(artifactPane).getByRole("button", { name: "代码" }));
       expect(screen.getByTestId("artifacts-preview-body").querySelector("pre")?.textContent).toContain(
         "# Detailed Spec"
       );
-      fireEvent.click(within(artifactPane).getByRole("button", { name: "Preview" }));
+      fireEvent.click(within(artifactPane).getByRole("button", { name: "预览" }));
       expect(screen.getByTestId("artifacts-preview-body").querySelector("h1")?.textContent).toBe(
         "Detailed Spec"
       );
@@ -4602,10 +4602,10 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     });
     render(<BuiltInBrowserPane platformBridge={bridge} />);
 
-    expect(screen.getByText("Remote Takeover (noVNC)")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Close built-in browser" })).toBeTruthy();
-    expect(screen.queryByLabelText("Browser address")).toBeNull();
-    expect(screen.queryByTitle("Built-in Browser")).toBeNull();
+    expect(screen.getByText("远程接管 (noVNC)")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "关闭内置浏览器" })).toBeTruthy();
+    expect(screen.queryByLabelText("浏览器地址")).toBeNull();
+    expect(screen.queryByTitle("内置浏览器")).toBeNull();
     expect(renderTakeoverViewport).toHaveBeenCalledWith({
       vncUrl: "ws://127.0.0.1:6080/websockify"
     });
@@ -4656,9 +4656,9 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
         expect(groups).toHaveLength(1);
         expect(expectedContainer.contains(groups[0]!)).toBe(true);
 
-        const minBtns = screen.getAllByRole("button", { name: "Minimize" });
-        const maxBtns = screen.getAllByRole("button", { name: "Maximize" });
-        const closeBtns = screen.getAllByRole("button", { name: "Close" });
+        const minBtns = screen.getAllByRole("button", { name: "最小化" });
+        const maxBtns = screen.getAllByRole("button", { name: "最大化" });
+        const closeBtns = screen.getAllByRole("button", { name: "关闭窗口" });
         expect(minBtns).toHaveLength(1);
         expect(maxBtns).toHaveLength(1);
         expect(closeBtns).toHaveLength(1);
@@ -4672,51 +4672,51 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       };
 
       // 1. 默认展开状态：控件位于 RightInspector 顶栏
-      const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
+      const rightInspector = screen.getByLabelText("右侧检查器");
       expect(rightInspector.querySelector("[data-tauri-drag-region]")).toBeTruthy();
       assertSingleControlsAndClick(rightInspector, 1);
 
       // 2. 折叠右侧检查器：控件迁移至主工作区顶栏
-      fireEvent.click(screen.getByTitle("Collapse inspector"));
-      expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+      fireEvent.click(screen.getByTitle("收起右侧检查器"));
+      expect(screen.queryByLabelText("右侧检查器")).toBeNull();
       const mainHeader = document.querySelector("main > header") as HTMLElement;
       expect(mainHeader).toBeTruthy();
       expect(mainHeader.hasAttribute("data-tauri-drag-region")).toBe(true);
       assertSingleControlsAndClick(mainHeader, 2);
 
       // 3. 在折叠态下打开 Side Chat：控件迁移至 Side Chat 抽屉顶栏且保留拖拽属性与关闭按钮
-      fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
-      const sideDrawer = screen.getByLabelText("Side Chat Drawer");
+      fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+      const sideDrawer = screen.getByLabelText("侧边对话抽屉");
       const sideHeader = sideDrawer.querySelector("header") as HTMLElement;
       expect(sideHeader).toBeTruthy();
       expect(sideHeader.hasAttribute("data-tauri-drag-region")).toBe(true);
-      expect(within(sideHeader).getByRole("button", { name: "Close side chat" })).toBeTruthy();
+      expect(within(sideHeader).getByRole("button", { name: "收起侧边对话" })).toBeTruthy();
       assertSingleControlsAndClick(sideHeader, 3);
 
       // 关闭 Side Chat 后再展开右侧检查器，然后直接从展开态打开 Side Chat，仍仅一组控件
-      fireEvent.click(within(sideHeader).getByRole("button", { name: "Close side chat" }));
-      fireEvent.click(screen.getByTitle("Expand right inspector"));
-      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
-      fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
-      const sideHeaderReopened = screen.getByLabelText("Side Chat Drawer").querySelector("header") as HTMLElement;
+      fireEvent.click(within(sideHeader).getByRole("button", { name: "收起侧边对话" }));
+      fireEvent.click(screen.getByTitle("展开右侧检查器"));
+      expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
+      fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+      const sideHeaderReopened = screen.getByLabelText("侧边对话抽屉").querySelector("header") as HTMLElement;
       assertSingleControlsAndClick(sideHeaderReopened, 4);
 
       // 4. 1024px 紧凑屏自动折叠左右栏：关闭 Side Chat 后控件仍常驻主工作区顶栏
-      fireEvent.click(within(sideHeaderReopened).getByRole("button", { name: "Close side chat" }));
+      fireEvent.click(within(sideHeaderReopened).getByRole("button", { name: "收起侧边对话" }));
       act(() => {
         Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
         resizeLayout?.();
       });
       await waitFor(() => {
-        expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
-        expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+        expect(screen.queryByLabelText("左侧导航栏")).toBeNull();
+        expect(screen.queryByLabelText("右侧检查器")).toBeNull();
       });
       const compactMainHeader = document.querySelector("main > header") as HTMLElement;
       assertSingleControlsAndClick(compactMainHeader, 5);
 
       // 在 1024px 紧凑屏再次打开 Side Chat，主工作区不再重复渲染控件
-      fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
-      const compactSideHeader = screen.getByLabelText("Side Chat Drawer").querySelector("header") as HTMLElement;
+      fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+      const compactSideHeader = screen.getByLabelText("侧边对话抽屉").querySelector("header") as HTMLElement;
       assertSingleControlsAndClick(compactSideHeader, 6);
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
@@ -4738,16 +4738,16 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     expect(screen.queryByTestId("desktop-window-controls")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Minimize" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Maximize" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "最小化" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "最大化" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "关闭窗口" })).toBeNull();
 
     // 折叠右侧检查器
-    fireEvent.click(screen.getByTitle("Collapse inspector"));
+    fireEvent.click(screen.getByTitle("收起右侧检查器"));
     expect(screen.queryByTestId("desktop-window-controls")).toBeNull();
 
     // 打开 Side Chat
-    fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
+    fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
     expect(screen.queryByTestId("desktop-window-controls")).toBeNull();
   });
 
@@ -4776,64 +4776,64 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge({ isDesktop: false, platform: "web" })} />);
 
       // 1. 常规宽屏手动折叠左、右栏：顶栏内各自仅有 1 个带 aria-label 与 title 的展开按钮
-      fireEvent.click(screen.getByTitle("Collapse sidebar"));
-      fireEvent.click(screen.getByTitle("Collapse inspector"));
+      fireEvent.click(screen.getByTitle("收起左侧导航栏"));
+      fireEvent.click(screen.getByTitle("收起右侧检查器"));
       const mainHeader = document.querySelector("main > header") as HTMLElement;
       expect(mainHeader).toBeTruthy();
 
-      const wideLeftButtons = screen.getAllByRole("button", { name: "Expand left sidebar" });
-      const wideRightButtons = screen.getAllByRole("button", { name: "Expand right inspector" });
+      const wideLeftButtons = screen.getAllByRole("button", { name: "展开左侧导航栏" });
+      const wideRightButtons = screen.getAllByRole("button", { name: "展开右侧检查器" });
       expect(wideLeftButtons).toHaveLength(1);
       expect(wideRightButtons).toHaveLength(1);
       expect(mainHeader.contains(wideLeftButtons[0]!)).toBe(true);
       expect(mainHeader.contains(wideRightButtons[0]!)).toBe(true);
-      expect(wideLeftButtons[0]!.getAttribute("title")).toBe("Expand left sidebar");
-      expect(wideLeftButtons[0]!.getAttribute("aria-label")).toBe("Expand left sidebar");
-      expect(wideRightButtons[0]!.getAttribute("title")).toBe("Expand right inspector");
-      expect(wideRightButtons[0]!.getAttribute("aria-label")).toBe("Expand right inspector");
+      expect(wideLeftButtons[0]!.getAttribute("title")).toBe("展开左侧导航栏");
+      expect(wideLeftButtons[0]!.getAttribute("aria-label")).toBe("展开左侧导航栏");
+      expect(wideRightButtons[0]!.getAttribute("title")).toBe("展开右侧检查器");
+      expect(wideRightButtons[0]!.getAttribute("aria-label")).toBe("展开右侧检查器");
 
       // 重新展开后切到 1024px 紧凑屏触发自动收起
       fireEvent.click(wideLeftButtons[0]!);
       fireEvent.click(wideRightButtons[0]!);
-      expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
-      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+      expect(screen.getByLabelText("左侧导航栏")).toBeTruthy();
+      expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
 
       act(() => {
         Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
         resizeLayout?.();
       });
       await waitFor(() => {
-        expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
-        expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+        expect(screen.queryByLabelText("左侧导航栏")).toBeNull();
+        expect(screen.queryByLabelText("右侧检查器")).toBeNull();
       });
 
       // 2. 1024px 紧凑屏折叠态：有且仅有 1 个 Expand left sidebar 与 1 个 Expand right inspector，且均位于顶栏内
-      const compactLeftButtons = screen.getAllByRole("button", { name: "Expand left sidebar" });
-      const compactRightButtons = screen.getAllByRole("button", { name: "Expand right inspector" });
+      const compactLeftButtons = screen.getAllByRole("button", { name: "展开左侧导航栏" });
+      const compactRightButtons = screen.getAllByRole("button", { name: "展开右侧检查器" });
       expect(compactLeftButtons).toHaveLength(1);
       expect(compactRightButtons).toHaveLength(1);
       expect(mainHeader.contains(compactLeftButtons[0]!)).toBe(true);
       expect(mainHeader.contains(compactRightButtons[0]!)).toBe(true);
-      expect(compactLeftButtons[0]!.getAttribute("title")).toBe("Expand left sidebar");
-      expect(compactLeftButtons[0]!.getAttribute("aria-label")).toBe("Expand left sidebar");
-      expect(compactRightButtons[0]!.getAttribute("title")).toBe("Expand right inspector");
-      expect(compactRightButtons[0]!.getAttribute("aria-label")).toBe("Expand right inspector");
+      expect(compactLeftButtons[0]!.getAttribute("title")).toBe("展开左侧导航栏");
+      expect(compactLeftButtons[0]!.getAttribute("aria-label")).toBe("展开左侧导航栏");
+      expect(compactRightButtons[0]!.getAttribute("title")).toBe("展开右侧检查器");
+      expect(compactRightButtons[0]!.getAttribute("aria-label")).toBe("展开右侧检查器");
 
       // 3. 点击唯一按钮滑出覆盖式抽屉，并可通过遮罩或折叠按钮收起
       fireEvent.click(compactLeftButtons[0]!);
-      expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
-      const backdrop = screen.getByRole("button", { name: "Close compact navigation" });
-      expect(screen.queryAllByRole("button", { name: "Expand left sidebar" })).toHaveLength(0);
+      expect(screen.getByLabelText("左侧导航栏")).toBeTruthy();
+      const backdrop = screen.getByRole("button", { name: "关闭紧凑导航栏" });
+      expect(screen.queryAllByRole("button", { name: "展开左侧导航栏" })).toHaveLength(0);
 
       fireEvent.click(backdrop);
-      expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
-      expect(screen.getAllByRole("button", { name: "Expand left sidebar" })).toHaveLength(1);
+      expect(screen.queryByLabelText("左侧导航栏")).toBeNull();
+      expect(screen.getAllByRole("button", { name: "展开左侧导航栏" })).toHaveLength(1);
 
-      fireEvent.click(screen.getByRole("button", { name: "Expand left sidebar" }));
-      expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
-      fireEvent.click(screen.getByTitle("Collapse sidebar"));
-      expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
-      expect(screen.getAllByRole("button", { name: "Expand left sidebar" })).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "展开左侧导航栏" }));
+      expect(screen.getByLabelText("左侧导航栏")).toBeTruthy();
+      fireEvent.click(screen.getByTitle("收起左侧导航栏"));
+      expect(screen.queryByLabelText("左侧导航栏")).toBeNull();
+      expect(screen.getAllByRole("button", { name: "展开左侧导航栏" })).toHaveLength(1);
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
       Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
@@ -4878,7 +4878,7 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
 
       render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge({ isDesktop: true, platform: "windows" })} />);
 
-      const sideDrawerWide = screen.getByLabelText("Side Chat Drawer");
+      const sideDrawerWide = screen.getByLabelText("侧边对话抽屉");
       expect(sideDrawerWide.className).toContain("w-[360px]");
 
       // 切换至 1024px 紧凑视口，同时保留 Artifacts 与 Side Chat
@@ -4888,14 +4888,14 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       });
 
       await waitFor(() => {
-        expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
-        expect(screen.getByLabelText("Side Chat Drawer").className).toContain("w-[280px]");
+        expect(screen.queryByLabelText("左侧导航栏")).toBeNull();
+        expect(screen.getByLabelText("侧边对话抽屉").className).toContain("w-[280px]");
       });
 
-      const sideDrawerCompact = screen.getByLabelText("Side Chat Drawer");
+      const sideDrawerCompact = screen.getByLabelText("侧边对话抽屉");
       expect(sideDrawerCompact.querySelector("input")?.className).toContain("min-w-0");
 
-      const artifactPane = screen.getByLabelText("Artifacts Preview Pane");
+      const artifactPane = screen.getByLabelText("产物预览");
       expect(artifactPane.className).toContain("min-w-0");
       expect(artifactPane.className).not.toContain("min-w-[340px]");
       expect(artifactPane.querySelector("header")?.className).toContain("flex-wrap");
@@ -4927,13 +4927,13 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
         });
         useHarnessStore.getState().openDiff("diff-50");
       });
-      expect(screen.getByLabelText("Diff Reviewer").className).toContain("min-w-0");
-      expect(screen.getByLabelText("Diff Reviewer").className).not.toContain("min-w-[340px]");
+      expect(screen.getByLabelText("Diff 审查").className).toContain("min-w-0");
+      expect(screen.getByLabelText("Diff 审查").className).not.toContain("min-w-[340px]");
 
       act(() => {
         useHarnessStore.getState().togglePanel("browser");
       });
-      const browserPane = screen.getByLabelText("Built-in Browser");
+      const browserPane = screen.getByLabelText("内置浏览器");
       expect(browserPane.className).toContain("min-w-0");
       expect(browserPane.className).not.toContain("shrink-0");
     } finally {
@@ -5067,10 +5067,10 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     const conversationCol = screen.getByTestId("main-conversation-column");
-    const textarea = screen.getByPlaceholderText("Type / for commands");
+    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令");
 
     // 1. 打开 + 菜单：Portal 必须位于 document.body，不在带有 overflow-hidden 的 main-conversation-column 内
-    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     const plusMenu = screen.getByTestId("composer-plus-menu");
     expect(document.body.contains(plusMenu)).toBe(true);
     expect(conversationCol.contains(plusMenu)).toBe(false);
@@ -5085,7 +5085,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     expect(conversationCol.contains(connectorsSub)).toBe(false);
     const connectorItems = within(connectorsSub).getAllByRole("menuitem");
     expect(connectorItems[0]!.getAttribute("data-highlighted")).toBe("true");
-    expect(connectorItems[1]!.textContent).toContain("Off");
+    expect(connectorItems[1]!.textContent).toContain("关闭");
 
     // 3. 子菜单内 ArrowDown 移动到第二项并按 Enter 切换状态，应调用 mcp.toggle 且保持菜单开启
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
@@ -5094,7 +5094,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
 
     await waitFor(() => {
       expect(fakeClient.call).toHaveBeenCalledWith("mcp.toggle", { id: "mcp-2", enabled: true });
-      expect(within(connectorsSub).getAllByRole("menuitem")[1]!.textContent).toContain("On");
+      expect(within(connectorsSub).getAllByRole("menuitem")[1]!.textContent).toContain("开启");
     });
 
     // 在 Portal 子菜单内点击 mouseDown 不应被外部点击监听误收起
@@ -5104,7 +5104,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     // 4. 按 ArrowLeft 返回主菜单，主菜单保留高亮在 Connectors，再 ArrowDown 到 Plugins 并按 Enter 进入
     fireEvent.keyDown(textarea, { key: "ArrowLeft" });
     expect(screen.queryByTestId("composer-plus-submenu-connectors")).toBeNull();
-    expect(within(plusMenu).getByText("Connectors").closest("button")!.className).toContain("bg-[var(--bg-hover)]");
+    expect(within(plusMenu).getByText("连接器").closest("button")!.className).toContain("bg-[var(--bg-hover)]");
 
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     fireEvent.keyDown(textarea, { key: "Enter" });
@@ -5113,7 +5113,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     expect(conversationCol.contains(pluginsSub)).toBe(false);
     const pluginItems = within(pluginsSub).getAllByRole("menuitem");
     expect(pluginItems[0]!.getAttribute("data-highlighted")).toBe("true");
-    expect(pluginItems[1]!.textContent).toContain("Disabled");
+    expect(pluginItems[1]!.textContent).toContain("已停用");
 
     // 5. Plugins 子菜单内 ArrowDown -> Enter 切换启用状态，ArrowUp 回到首项
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
@@ -5125,7 +5125,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
           expect.objectContaining({ id: "plg-2", enabled: true })
         ])
       });
-      expect(within(pluginsSub).getAllByRole("menuitem")[1]!.textContent).toContain("Enabled");
+      expect(within(pluginsSub).getAllByRole("menuitem")[1]!.textContent).toContain("已启用");
     });
 
     fireEvent.keyDown(textarea, { key: "ArrowUp" });
@@ -5138,9 +5138,9 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     expect(useHarnessStore.getState().sideChatOpen).toBe(true);
 
     // 7. 鼠标 hover 再 click Connectors 不会因先触发 hover 而把子菜单关闭
-    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     const connectorsBtn = within(screen.getByTestId("composer-plus-menu")).getByRole("menuitem", {
-      name: /Connectors/
+      name: /连接器/
     });
     fireEvent.mouseEnter(connectorsBtn);
     fireEvent.click(connectorsBtn);
@@ -5176,21 +5176,21 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
-    const textarea = screen.getByPlaceholderText("Type / for commands");
+    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令");
 
-    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     fireEvent.keyDown(textarea, { key: "ArrowRight" });
-    expect(screen.getByText("No MCP connectors configured")).toBeTruthy();
+    expect(screen.getByText("暂未配置 MCP 连接器")).toBeTruthy();
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     fireEvent.keyDown(textarea, { key: "ArrowLeft" });
-    expect(screen.queryByText("No MCP connectors configured")).toBeNull();
+    expect(screen.queryByText("暂未配置 MCP 连接器")).toBeNull();
 
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(screen.getByText("No session plugins loaded")).toBeTruthy();
+    expect(screen.getByText("当前会话未加载插件")).toBeTruthy();
     fireEvent.keyDown(textarea, { key: "Escape" });
     expect(screen.queryByTestId("composer-plus-menu")).toBeNull();
   });
@@ -5298,40 +5298,40 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // 1. 从右侧检查器 CONNECTORS 空态快捷按钮直达
-    const inspector = screen.getByLabelText("Right Inspector Sidebar");
-    expect(within(inspector).getByText("No connectors configured. Add MCP servers in Settings or +.")).toBeTruthy();
-    fireEvent.click(within(inspector).getByRole("button", { name: "Add MCP connector in Settings" }));
+    const inspector = screen.getByLabelText("右侧检查器");
+    expect(within(inspector).getByText("暂未配置连接器，请在设置或 + 菜单中添加 MCP 服务。")).toBeTruthy();
+    fireEvent.click(within(inspector).getByRole("button", { name: "在设置中添加 MCP 连接器" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
-    const nameInput = within(dialog).getByLabelText("MCP Connector Name");
+    const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+    const nameInput = within(dialog).getByLabelText("MCP 连接器名称");
     expect(nameInput).toBeTruthy();
     expect(document.activeElement).toBe(nameInput);
 
     // 关闭弹窗，再验证 Composer + -> Connectors > 空态快捷按钮
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close modal" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭弹窗" }));
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "设置 · 供应商与网关" })).toBeNull();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /Connectors/ }));
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /连接器/ }));
     const connectorsSubmenu = screen.getByTestId("composer-plus-submenu-connectors");
-    expect(within(connectorsSubmenu).getByText("No MCP connectors configured")).toBeTruthy();
-    fireEvent.click(within(connectorsSubmenu).getByRole("menuitem", { name: "Add Connector in Settings" }));
+    expect(within(connectorsSubmenu).getByText("暂未配置 MCP 连接器")).toBeTruthy();
+    fireEvent.click(within(connectorsSubmenu).getByRole("menuitem", { name: "前往设置添加连接器" }));
 
-    const reopenedDialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
-    const reopenedNameInput = within(reopenedDialog).getByLabelText("MCP Connector Name");
+    const reopenedDialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+    const reopenedNameInput = within(reopenedDialog).getByLabelText("MCP 连接器名称");
     expect(document.activeElement).toBe(reopenedNameInput);
-    expect(screen.queryByText("No MCP connectors configured")).toBeNull();
+    expect(screen.queryByText("暂未配置 MCP 连接器")).toBeNull();
 
     // 3. 验证右侧栏 MCP tools 折叠清单空态同样提供跳转按钮
-    fireEvent.click(within(reopenedDialog).getByRole("button", { name: "Close modal" }));
+    fireEvent.click(within(reopenedDialog).getByRole("button", { name: "关闭弹窗" }));
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "设置 · 供应商与网关" })).toBeNull();
     });
-    fireEvent.click(within(inspector).getByRole("button", { name: /MCP tools/i }));
-    fireEvent.click(within(inspector).getByRole("button", { name: "Configure MCP in Settings" }));
-    expect(await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeTruthy();
+    fireEvent.click(within(inspector).getByRole("button", { name: /MCP 工具/ }));
+    fireEvent.click(within(inspector).getByRole("button", { name: "前往设置配置 MCP" }));
+    expect(await screen.findByRole("dialog", { name: "设置 · 供应商与网关" })).toBeTruthy();
   });
 
   it("Settings MCP 表单拦截空名称、stdio 缺 command 与非法 http(s) URL，不发送 settings.update", async () => {
@@ -5360,44 +5360,44 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     });
 
     render(<SettingsModal />);
-    fireEvent.click(screen.getByRole("button", { name: "Add Connector" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加连接器" }));
 
     // 空名称拦截
-    fireEvent.click(screen.getByRole("button", { name: "Save Connector" }));
-    expect(screen.getByTestId("mcp-form-error").textContent).toBe("Connector name is required.");
+    fireEvent.click(screen.getByRole("button", { name: "保存连接器" }));
+    expect(screen.getByTestId("mcp-form-error").textContent).toBe("连接器名称不能为空。");
     expect(call).not.toHaveBeenCalled();
 
     // stdio 缺 command 拦截
-    fireEvent.change(screen.getByLabelText("MCP Connector Name"), { target: { value: "Context7" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save Connector" }));
+    fireEvent.change(screen.getByLabelText("MCP 连接器名称"), { target: { value: "Context7" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存连接器" }));
     expect(screen.getByTestId("mcp-form-error").textContent).toBe(
-      "Command is required for stdio transport."
+      "Stdio 传输方式必须填写启动命令。"
     );
     expect(call).not.toHaveBeenCalled();
 
     // streamable_http 缺 URL / 非 http(s):// 拦截
-    fireEvent.change(screen.getByLabelText("MCP Transport"), {
+    fireEvent.change(screen.getByLabelText("MCP 传输方式"), {
       target: { value: "streamable_http" }
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save Connector" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存连接器" }));
     expect(screen.getByTestId("mcp-form-error").textContent).toBe(
-      "Server URL is required for HTTP/SSE transport."
+      "HTTP / SSE 传输方式必须填写服务器 URL。"
     );
 
-    fireEvent.change(screen.getByLabelText("MCP Server URL"), {
+    fireEvent.change(screen.getByLabelText("MCP 服务器 URL"), {
       target: { value: "ftp://invalid.local/mcp" }
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save Connector" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存连接器" }));
     expect(screen.getByTestId("mcp-form-error").textContent).toBe(
-      "Server URL must start with http:// or https://."
+      "服务器 URL 必须以 http:// 或 https:// 开头。"
     );
 
-    fireEvent.change(screen.getByLabelText("MCP Server URL"), {
+    fireEvent.change(screen.getByLabelText("MCP 服务器 URL"), {
       target: { value: "https://" }
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save Connector" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存连接器" }));
     expect(screen.getByTestId("mcp-form-error").textContent).toBe(
-      "Please enter a valid http(s):// URL."
+      "请输入有效的 http(s):// URL。"
     );
     expect(call).not.toHaveBeenCalled();
   });
@@ -5431,23 +5431,23 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // 1. 打开 Settings，添加 stdio MCP Server
-    fireEvent.click(screen.getByTitle("Settings"));
-    const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add Connector" }));
+    fireEvent.click(screen.getByTitle("设置"));
+    const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加连接器" }));
 
-    fireEvent.change(within(dialog).getByLabelText("MCP Connector Name"), {
+    fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
       target: { value: "Context7" }
     });
-    fireEvent.change(within(dialog).getByLabelText("MCP Description"), {
+    fireEvent.change(within(dialog).getByLabelText("MCP 描述"), {
       target: { value: "Docs lookup MCP" }
     });
-    fireEvent.change(within(dialog).getByLabelText("MCP Command"), {
+    fireEvent.change(within(dialog).getByLabelText("MCP 启动命令"), {
       target: { value: "npx" }
     });
-    fireEvent.change(within(dialog).getByLabelText("MCP Arguments"), {
+    fireEvent.change(within(dialog).getByLabelText("MCP 启动参数"), {
       target: { value: '-y @upstash/context7-mcp --root "D:\\My Docs"' }
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save Connector" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存连接器" }));
 
     await waitFor(() => {
       expect(getServerSettings().mcpServers).toHaveLength(1);
@@ -5463,33 +5463,33 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     });
 
     // 2. 再添加一个 streamable_http MCP Server，然后编辑为 sse
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add Connector" }));
-    fireEvent.change(within(dialog).getByLabelText("MCP Connector Name"), {
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加连接器" }));
+    fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
       target: { value: "Remote Docs" }
     });
-    fireEvent.change(within(dialog).getByLabelText("MCP Transport"), {
+    fireEvent.change(within(dialog).getByLabelText("MCP 传输方式"), {
       target: { value: "streamable_http" }
     });
-    fireEvent.change(within(dialog).getByLabelText("MCP Server URL"), {
+    fireEvent.change(within(dialog).getByLabelText("MCP 服务器 URL"), {
       target: { value: "https://mcp.example.com/mcp" }
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save Connector" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存连接器" }));
 
     await waitFor(() => {
       expect(getServerSettings().mcpServers).toHaveLength(2);
     });
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Edit connector Remote Docs" }));
-    fireEvent.change(within(dialog).getByLabelText("MCP Connector Name"), {
+    fireEvent.click(within(dialog).getByRole("button", { name: "编辑连接器 Remote Docs" }));
+    fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
       target: { value: "Remote Docs SSE" }
     });
-    fireEvent.change(within(dialog).getByLabelText("MCP Transport"), {
+    fireEvent.change(within(dialog).getByLabelText("MCP 传输方式"), {
       target: { value: "sse" }
     });
-    fireEvent.change(within(dialog).getByLabelText("MCP Server URL"), {
+    fireEvent.change(within(dialog).getByLabelText("MCP 服务器 URL"), {
       target: { value: "https://mcp.example.com/sse" }
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Update Connector" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "更新连接器" }));
 
     await waitFor(() => {
       const edited = getServerSettings().mcpServers.find((s) => s.id === "remote-docs");
@@ -5499,43 +5499,43 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     });
 
     // 关闭 Settings，验证右侧检查器与 + 菜单实时同步并支持一键启停
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close modal" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭弹窗" }));
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "设置 · 供应商与网关" })).toBeNull();
     });
 
-    const inspector = screen.getByLabelText("Right Inspector Sidebar");
-    const c7InspectorBtn = within(inspector).getByRole("button", { name: "Toggle connector Context7" });
-    expect(within(c7InspectorBtn).getByText("Active")).toBeTruthy();
+    const inspector = screen.getByLabelText("右侧检查器");
+    const c7InspectorBtn = within(inspector).getByRole("button", { name: "切换连接器 Context7" });
+    expect(within(c7InspectorBtn).getByText("已启用")).toBeTruthy();
 
     // 在右侧检查器停用 Context7
     fireEvent.click(c7InspectorBtn);
     await waitFor(() => {
-      expect(within(within(inspector).getByRole("button", { name: "Toggle connector Context7" })).getByText("Off")).toBeTruthy();
+      expect(within(within(inspector).getByRole("button", { name: "切换连接器 Context7" })).getByText("关闭")).toBeTruthy();
     });
     expect(call).toHaveBeenCalledWith("mcp.toggle", { id: "context7", enabled: false });
 
     // 打开 + -> Connectors > 子菜单确认同步为 Off，再点击切换回 On
-    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /Connectors/ }));
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /连接器/ }));
     const connectorsSubmenu = screen.getByTestId("composer-plus-submenu-connectors");
     const c7MenuBtn = within(connectorsSubmenu).getByRole("menuitem", {
-      name: "Toggle connector Context7"
+      name: "切换连接器 Context7"
     });
-    expect(within(c7MenuBtn).getByText("Off")).toBeTruthy();
+    expect(within(c7MenuBtn).getByText("关闭")).toBeTruthy();
     fireEvent.click(c7MenuBtn);
 
     await waitFor(() => {
       expect(
         within(
           within(screen.getByTestId("composer-plus-submenu-connectors")).getByRole("menuitem", {
-            name: "Toggle connector Context7"
+            name: "切换连接器 Context7"
           })
-        ).getByText("On")
+        ).getByText("开启")
       ).toBeTruthy();
       expect(
-        within(within(inspector).getByRole("button", { name: "Toggle connector Context7" })).getByText(
-          "Active"
+        within(within(inspector).getByRole("button", { name: "切换连接器 Context7" })).getByText(
+          "已启用"
         )
       ).toBeTruthy();
     });
@@ -5543,22 +5543,22 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     // 从 + -> Connectors > 点击 Manage Connectors in Settings 删除连接器并还原空态
     fireEvent.click(
       within(screen.getByTestId("composer-plus-submenu-connectors")).getByRole("menuitem", {
-        name: "Manage Connectors in Settings"
+        name: "前往设置管理连接器"
       })
     );
-    const reopened = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
-    fireEvent.click(within(reopened).getByRole("button", { name: "Delete connector Context7" }));
+    const reopened = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+    fireEvent.click(within(reopened).getByRole("button", { name: "删除连接器 Context7" }));
     await waitFor(() => {
       expect(getServerSettings().mcpServers).toHaveLength(1);
     });
-    fireEvent.click(within(reopened).getByRole("button", { name: "Delete connector Remote Docs SSE" }));
+    fireEvent.click(within(reopened).getByRole("button", { name: "删除连接器 Remote Docs SSE" }));
     await waitFor(() => {
       expect(getServerSettings().mcpServers).toHaveLength(0);
     });
 
-    fireEvent.click(within(reopened).getByRole("button", { name: "Close modal" }));
+    fireEvent.click(within(reopened).getByRole("button", { name: "关闭弹窗" }));
     await waitFor(() => {
-      expect(within(inspector).getByText("No connectors configured. Add MCP servers in Settings or +.")).toBeTruthy();
+      expect(within(inspector).getByText("暂未配置连接器，请在设置或 + 菜单中添加 MCP 服务。")).toBeTruthy();
     });
   });
 
@@ -5621,20 +5621,20 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
 
     try {
       render(<SettingsModal />);
-      const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+      const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
 
       // 1. 新增 Remote Docs，此时 settings.update 先落库触发卡片渲染，而后续 session.get 仍挂起
-      fireEvent.click(within(dialog).getByRole("button", { name: "Add Connector" }));
-      fireEvent.change(within(dialog).getByLabelText("MCP Connector Name"), {
+      fireEvent.click(within(dialog).getByRole("button", { name: "添加连接器" }));
+      fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
         target: { value: "Remote Docs" }
       });
-      fireEvent.change(within(dialog).getByLabelText("MCP Transport"), {
+      fireEvent.change(within(dialog).getByLabelText("MCP 传输方式"), {
         target: { value: "streamable_http" }
       });
-      fireEvent.change(within(dialog).getByLabelText("MCP Server URL"), {
+      fireEvent.change(within(dialog).getByLabelText("MCP 服务器 URL"), {
         target: { value: "https://mcp.example.com/mcp" }
       });
-      fireEvent.click(within(dialog).getByRole("button", { name: "Save Connector" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "保存连接器" }));
 
       await within(dialog).findByTestId("mcp-item-remote-docs");
       await waitFor(() => {
@@ -5642,14 +5642,14 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
       });
 
       // 2. 在上一次保存的 refreshBaselineContext 尚未完成时立即点开 Edit 并修改字段
-      fireEvent.click(within(dialog).getByRole("button", { name: "Edit connector Remote Docs" }));
-      fireEvent.change(within(dialog).getByLabelText("MCP Connector Name"), {
+      fireEvent.click(within(dialog).getByRole("button", { name: "编辑连接器 Remote Docs" }));
+      fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
         target: { value: "Remote Docs SSE" }
       });
-      fireEvent.change(within(dialog).getByLabelText("MCP Transport"), {
+      fireEvent.change(within(dialog).getByLabelText("MCP 传输方式"), {
         target: { value: "sse" }
       });
-      fireEvent.change(within(dialog).getByLabelText("MCP Server URL"), {
+      fireEvent.change(within(dialog).getByLabelText("MCP 服务器 URL"), {
         target: { value: "https://mcp.example.com/sse" }
       });
 
@@ -5659,9 +5659,9 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
         await Promise.resolve();
       });
 
-      const nameInput = within(dialog).getByLabelText("MCP Connector Name") as HTMLInputElement;
+      const nameInput = within(dialog).getByLabelText("MCP 连接器名称") as HTMLInputElement;
       expect(nameInput.value).toBe("Remote Docs SSE");
-      const updateBtn = within(dialog).getByRole("button", { name: "Update Connector" }) as HTMLButtonElement;
+      const updateBtn = within(dialog).getByRole("button", { name: "更新连接器" }) as HTMLButtonElement;
       expect(updateBtn.disabled).toBe(false);
 
       // 4. 点击 Update Connector 完成二次保存并释放第二次 session.get
@@ -5761,11 +5761,11 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const diffBtn = screen.getByTitle("Toggle Diff Reviewer");
-    const browserBtn = screen.getByTitle("Toggle Built-in Browser / noVNC");
-    const filesBtn = screen.getByTitle("Toggle File Explorer");
+    const diffBtn = screen.getByTitle("打开/关闭 Diff 审查");
+    const browserBtn = screen.getByTitle("打开/关闭内置浏览器 / noVNC");
+    const filesBtn = screen.getByTitle("打开/关闭文件浏览");
 
-    expect(screen.getByLabelText("Diff Reviewer")).toBeTruthy();
+    expect(screen.getByLabelText("Diff 审查")).toBeTruthy();
     expect(diffBtn.getAttribute("aria-pressed")).toBe("true");
     expect(browserBtn.getAttribute("aria-pressed")).toBe("false");
     expect(filesBtn.getAttribute("aria-pressed")).toBe("true");
@@ -5781,8 +5781,8 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
       });
     });
 
-    await waitFor(() => expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy());
-    expect(screen.queryByLabelText("Diff Reviewer")).toBeNull();
+    await waitFor(() => expect(screen.getByLabelText("产物预览")).toBeTruthy());
+    expect(screen.queryByLabelText("Diff 审查")).toBeNull();
     expect(useHarnessStore.getState().openPanels).toEqual(["files"]);
     expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
     expect(browserBtn.getAttribute("aria-pressed")).toBe("false");
@@ -5791,15 +5791,15 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
 
     // 单击 ± 一次即可直接关闭 Artifact 并切回 Diff Reviewer
     fireEvent.click(diffBtn);
-    expect(screen.queryByLabelText("Artifacts Preview Pane")).toBeNull();
-    expect(screen.getByLabelText("Diff Reviewer")).toBeTruthy();
+    expect(screen.queryByLabelText("产物预览")).toBeNull();
+    expect(screen.getByLabelText("Diff 审查")).toBeTruthy();
     expect(useHarnessStore.getState().activeArtifactId).toBeNull();
     expect(useHarnessStore.getState().openPanels).toEqual(["files", "diff"]);
     expect(diffBtn.getAttribute("aria-pressed")).toBe("true");
 
     // 切换到 Built-in Browser 后再收到新 artifact.emitted，同样清理 browser 且单击 🌐 一次即可切回
     fireEvent.click(browserBtn);
-    expect(screen.getByLabelText("Built-in Browser")).toBeTruthy();
+    expect(screen.getByLabelText("内置浏览器")).toBeTruthy();
     expect(browserBtn.getAttribute("aria-pressed")).toBe("true");
     expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
 
@@ -5813,16 +5813,16 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
       });
     });
 
-    await waitFor(() => expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy());
-    expect(screen.queryByLabelText("Built-in Browser")).toBeNull();
+    await waitFor(() => expect(screen.getByLabelText("产物预览")).toBeTruthy());
+    expect(screen.queryByLabelText("内置浏览器")).toBeNull();
     expect(useHarnessStore.getState().openPanels).toEqual(["files"]);
     expect(browserBtn.getAttribute("aria-pressed")).toBe("false");
     expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
     expect((browserBtn as HTMLButtonElement).style.backgroundColor).toBe("transparent");
 
     fireEvent.click(browserBtn);
-    expect(screen.queryByLabelText("Artifacts Preview Pane")).toBeNull();
-    expect(screen.getByLabelText("Built-in Browser")).toBeTruthy();
+    expect(screen.queryByLabelText("产物预览")).toBeNull();
+    expect(screen.getByLabelText("内置浏览器")).toBeTruthy();
     expect(useHarnessStore.getState().activeArtifactId).toBeNull();
     expect(useHarnessStore.getState().openPanels).toEqual(["files", "browser"]);
     expect(browserBtn.getAttribute("aria-pressed")).toBe("true");
@@ -5891,9 +5891,9 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const diffBtn = screen.getByTitle("Toggle Diff Reviewer");
-    const browserBtn = screen.getByTitle("Toggle Built-in Browser / noVNC");
-    const filesBtn = screen.getByTitle("Toggle File Explorer");
+    const diffBtn = screen.getByTitle("打开/关闭 Diff 审查");
+    const browserBtn = screen.getByTitle("打开/关闭内置浏览器 / noVNC");
+    const filesBtn = screen.getByTitle("打开/关闭文件浏览");
     expect(browserBtn.getAttribute("aria-pressed")).toBe("true");
 
     // 切换至含 Artifact 会话：自动展开 Artifact，同步剔除互斥的 browser，保留 files
@@ -5901,8 +5901,8 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
       await useHarnessStore.getState().selectSession(sWithArt.id, true);
     });
 
-    expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy();
-    expect(screen.queryByLabelText("Built-in Browser")).toBeNull();
+    expect(screen.getByLabelText("产物预览")).toBeTruthy();
+    expect(screen.queryByLabelText("内置浏览器")).toBeNull();
     expect(useHarnessStore.getState().activeArtifactId).toBe(art.artifactId);
     expect(useHarnessStore.getState().openPanels).toEqual(["files"]);
     expect(browserBtn.getAttribute("aria-pressed")).toBe("false");
@@ -5911,7 +5911,7 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
 
     // 单击 🌐 一次切回 Browser，再切换至无 Artifact 会话时应保留 Browser 打开态
     fireEvent.click(browserBtn);
-    expect(screen.getByLabelText("Built-in Browser")).toBeTruthy();
+    expect(screen.getByLabelText("内置浏览器")).toBeTruthy();
     expect(browserBtn.getAttribute("aria-pressed")).toBe("true");
 
     await act(async () => {
@@ -5919,7 +5919,7 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
     });
     expect(useHarnessStore.getState().activeArtifactId).toBeNull();
     expect(useHarnessStore.getState().openPanels).toEqual(["files", "browser"]);
-    expect(screen.getByLabelText("Built-in Browser")).toBeTruthy();
+    expect(screen.getByLabelText("内置浏览器")).toBeTruthy();
     expect(browserBtn.getAttribute("aria-pressed")).toBe("true");
 
     // 防御校验：即便外部异常状态同时存在 activeArtifactId 与 openPanels 中的 diff，按钮不假高亮且单击一次切回 Diff
@@ -5930,13 +5930,13 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
         openPanels: ["files", "diff"]
       });
     });
-    expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy();
+    expect(screen.getByLabelText("产物预览")).toBeTruthy();
     expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
     expect((diffBtn as HTMLButtonElement).style.backgroundColor).toBe("transparent");
 
     fireEvent.click(diffBtn);
-    expect(screen.queryByLabelText("Artifacts Preview Pane")).toBeNull();
-    expect(screen.getByLabelText("Diff Reviewer")).toBeTruthy();
+    expect(screen.queryByLabelText("产物预览")).toBeNull();
+    expect(screen.getByLabelText("Diff 审查")).toBeTruthy();
     expect(useHarnessStore.getState().activeArtifactId).toBeNull();
     expect(useHarnessStore.getState().openPanels).toEqual(["files", "diff"]);
     expect(diffBtn.getAttribute("aria-pressed")).toBe("true");
@@ -6033,7 +6033,7 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const fileInput = screen.getByLabelText("Upload files or photos") as HTMLInputElement;
+    const fileInput = screen.getByLabelText("上传文件或图片") as HTMLInputElement;
     const bigFile = new File([rawBytes], "large-screenshot.png", { type: "image/png" });
     Object.defineProperty(bigFile, "arrayBuffer", {
       value: async () => rawBytes.buffer
@@ -6042,7 +6042,7 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
     fireEvent.change(fileInput, { target: { files: [bigFile] } });
 
     const loadingBadge = await screen.findByTestId("composer-upload-loading");
-    expect(loadingBadge.textContent).toContain("Uploading file...");
+    expect(loadingBadge.textContent).toContain("正在上传文件...");
     await waitFor(() => {
       expect(uploadFile).toHaveBeenCalledTimes(1);
     });
@@ -6118,7 +6118,7 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
       const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
       render(<WorkbenchLayout platformBridge={bridge} />);
 
-      const fileInput = screen.getByLabelText("Upload files or photos") as HTMLInputElement;
+      const fileInput = screen.getByLabelText("上传文件或图片") as HTMLInputElement;
       const badReadFile = new File([new Uint8Array([1, 2])], "unreadable.bin", {
         type: "application/octet-stream"
       });
@@ -6157,7 +6157,7 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
       expect(useHarnessStore.getState().pendingAttachments[0]?.name).toBe("notes.txt");
       expect(screen.queryByTestId("composer-upload-loading")).toBeNull();
 
-      fireEvent.click(screen.getByRole("button", { name: "Dismiss upload error" }));
+      fireEvent.click(screen.getByRole("button", { name: "关闭上传错误提示" }));
       expect(screen.queryByTestId("composer-upload-error")).toBeNull();
       expect(unhandled).toHaveLength(0);
     } finally {
@@ -6211,10 +6211,10 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // 1. 通过 + -> Add folder 打开目录挂载条并自动聚焦输入框
-    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Add folder" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "添加文件夹" }));
 
-    const folderInput = screen.getByLabelText("Workspace directory path") as HTMLInputElement;
+    const folderInput = screen.getByLabelText("工作区目录路径") as HTMLInputElement;
     expect(document.activeElement).toBe(folderInput);
 
     // 2. IME 组合态按 Enter 不提交
@@ -6227,7 +6227,7 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
     expect(mountFolder).toHaveBeenCalledTimes(1);
     expect(mountFolder).toHaveBeenCalledWith("/invalid/workspace/path");
 
-    const mountBtn = screen.getByRole("button", { name: "Mounting..." }) as HTMLButtonElement;
+    const mountBtn = screen.getByRole("button", { name: "正在挂载..." }) as HTMLButtonElement;
     expect(mountBtn.disabled).toBe(true);
     fireEvent.click(mountBtn);
     fireEvent.keyDown(folderInput, { key: "Enter" });
@@ -6248,13 +6248,13 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
     // 5. 按 Escape 收起目录挂载条并归还焦点到主输入框
     fireEvent.keyDown(folderInput, { key: "Escape" });
     expect(screen.queryByTestId("folder-mount-bar")).toBeNull();
-    const composerTextarea = screen.getByPlaceholderText("Type / for commands");
+    const composerTextarea = screen.getByPlaceholderText("输入 / 查看快捷命令");
     expect(document.activeElement).toBe(composerTextarea);
 
     // 6. 再次打开并提交有效目录，成功后关闭输入条并弹出轻提示
-    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Add folder" }));
-    const reopenedInput = screen.getByLabelText("Workspace directory path") as HTMLInputElement;
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "添加文件夹" }));
+    const reopenedInput = screen.getByLabelText("工作区目录路径") as HTMLInputElement;
     expect(document.activeElement).toBe(reopenedInput);
     expect(screen.queryByTestId("folder-mount-error")).toBeNull();
 
@@ -6287,11 +6287,11 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
     const client = new HarnessRpcClient("http://127.0.0.1:14310");
     await expect(
       client.uploadFile({ name: "huge.png", contentBase64: "AAAA", mimeType: "image/png" })
-    ).rejects.toThrow("Upload failed (413): Request body is too large");
+    ).rejects.toThrow("文件上传失败 (413)：Request body is too large");
 
     await expect(
       client.uploadFile({ name: "retry.png", contentBase64: "AAAA", mimeType: "image/png" })
-    ).rejects.toThrow("Upload failed (504): Gateway timeout");
+    ).rejects.toThrow("文件上传失败 (504)：Gateway timeout");
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
@@ -6340,15 +6340,15 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
       };
       render(<WorkbenchLayout platformBridge={bridge} />);
 
-      fireEvent.click(screen.getByRole("button", { name: "Add context" }));
-      fireEvent.click(screen.getByRole("menuitem", { name: /Add files or photos/ }));
+      fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /添加文件或图片/ }));
 
       const errAlert = await screen.findByTestId("composer-upload-error");
       expect(errAlert.getAttribute("role")).toBe("alert");
       expect(errAlert.textContent).toContain("Native dialog cancelled abnormally");
 
-      fireEvent.click(screen.getByRole("button", { name: "Add context" }));
-      fireEvent.click(screen.getByRole("menuitem", { name: "Add folder" }));
+      fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "添加文件夹" }));
 
       await waitFor(() => {
         expect(mountFolder).toHaveBeenCalledWith("/protected/dir");
@@ -6623,19 +6623,19 @@ describe("packages/ui 会话切换 Diff 批注与待发附件草稿隔离 (#51)"
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // 在会话 A 添加一条正式批注 + 打开第二条未提交半成品编辑器 + 添加待发附件
-    const diffPane = screen.getByLabelText("Diff Reviewer");
-    const lineBtn = within(diffPane).getByRole("button", { name: /Comment on line 1/ });
+    const diffPane = screen.getByLabelText("Diff 审查");
+    const lineBtn = within(diffPane).getByRole("button", { name: /在第 1 行添加批注/ });
     fireEvent.click(lineBtn);
-    const editorInput = within(diffPane).getByLabelText("Inline comment on line 1");
+    const editorInput = within(diffPane).getByLabelText("第 1 行批注");
     fireEvent.change(editorInput, { target: { value: "Committed draft on A" } });
     fireEvent.keyDown(editorInput, { key: "Enter" });
 
-    expect(within(diffPane).getByRole("button", { name: "Submit 1 Comment(s)" })).toBeTruthy();
+    expect(within(diffPane).getByRole("button", { name: "提交 1 条批注" })).toBeTruthy();
     expect(within(diffPane).getByText("Committed draft on A")).toBeTruthy();
 
     // 重新点开第 1 行并键入半成品文字（不按 Enter）
     fireEvent.click(lineBtn);
-    const halfEditor = within(diffPane).getByLabelText("Inline comment on line 1") as HTMLInputElement;
+    const halfEditor = within(diffPane).getByLabelText("第 1 行批注") as HTMLInputElement;
     fireEvent.change(halfEditor, { target: { value: "Unfinished typing in A" } });
     expect(halfEditor.value).toBe("Unfinished typing in A");
 
@@ -6650,17 +6650,17 @@ describe("packages/ui 会话切换 Diff 批注与待发附件草稿隔离 (#51)"
     });
     expect(within(diffPane).queryByTestId("submit-inline-comments")).toBeNull();
     expect(within(diffPane).queryByText("Committed draft on A")).toBeNull();
-    expect(within(diffPane).queryByLabelText("Inline comment on line 1")).toBeNull();
-    expect(within(diffPane).getByText("No file edits recorded in this session yet.")).toBeTruthy();
+    expect(within(diffPane).queryByLabelText("第 1 行批注")).toBeNull();
+    expect(within(diffPane).getByText("当前会话暂未记录任何文件修改。")).toBeTruthy();
     expect(screen.queryByTestId("composer-attachments-bar")).toBeNull();
 
     // 切回会话 A：已添加批注与待发附件恢复，半成品输入框保持干净关闭态
     await act(async () => {
       await useHarnessStore.getState().selectSession(sessA.id, true);
     });
-    expect(within(diffPane).getByRole("button", { name: "Submit 1 Comment(s)" })).toBeTruthy();
+    expect(within(diffPane).getByRole("button", { name: "提交 1 条批注" })).toBeTruthy();
     expect(within(diffPane).getByText("Committed draft on A")).toBeTruthy();
-    expect(within(diffPane).queryByLabelText("Inline comment on line 1")).toBeNull();
+    expect(within(diffPane).queryByLabelText("第 1 行批注")).toBeNull();
     expect(within(screen.getByTestId("composer-attachments-bar")).getByText("a-spec.pdf")).toBeTruthy();
   });
 
@@ -6824,7 +6824,7 @@ describe("packages/ui 会话切换 Diff 批注与待发附件草稿隔离 (#51)"
     });
     const submitPromise = useHarnessStore.getState().submitInlineComments();
 
-    const fileInput = screen.getByLabelText("Upload files or photos") as HTMLInputElement;
+    const fileInput = screen.getByLabelText("上传文件或图片") as HTMLInputElement;
     const raw = new Uint8Array([1, 2, 3, 4]);
     const file = new File([raw], "race-from-a.txt", { type: "text/plain" });
     Object.defineProperty(file, "arrayBuffer", { value: async () => raw.buffer });
@@ -7156,7 +7156,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(within(alertCard).getByTestId("session-error-message").textContent).toBe("Invalid API key (401)");
 
     // 点击 Open Settings 非侵入式引导进入设置弹窗
-    fireEvent.click(within(alertCard).getByRole("button", { name: /Open Settings/i }));
+    fireEvent.click(within(alertCard).getByRole("button", { name: /打开设置/ }));
     expect(useHarnessStore.getState().settingsModalOpen).toBe(true);
     act(() => {
       useHarnessStore.getState().setModalOpen("settings", false);
@@ -7306,7 +7306,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
 
     expect(errCapsule.getAttribute("data-tool-status")).toBe("error");
     expect(errCapsule.style.borderColor).toBe("var(--diff-del-fg)");
-    expect(within(errCapsule).getByTestId("tool-call-failed-badge").textContent).toBe("Failed");
+    expect(within(errCapsule).getByTestId("tool-call-failed-badge").textContent).toBe("失败");
     expect((errCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-del-fg)");
 
     // 展开失败胶囊，断言输出区带错误态底色、边框与 .slim-scroll
@@ -7378,15 +7378,15 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(within(screen.getByTestId("session-error-card")).getByText("Gateway timeout (504)")).toBeTruthy();
 
     // 2. 通过 Composer UI 点击发送失败：输入文字与附件条均自动保留
-    const textarea = screen.getByPlaceholderText("Type / for commands") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "Retry sending with attachment" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledTimes(2);
     });
     await waitFor(() => {
-      expect((screen.getByPlaceholderText("Type / for commands") as HTMLTextAreaElement).value).toBe(
+      expect((screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement).value).toBe(
         "Retry sending with attachment"
       );
     });
@@ -7630,8 +7630,8 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
-    const sendButton = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
-    const textarea = screen.getByPlaceholderText("Type / for commands") as HTMLTextAreaElement;
+    const sendButton = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
+    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement;
 
     // 1. 无文本且无附件时按钮禁用
     expect(sendButton.disabled).toBe(true);
@@ -7643,7 +7643,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(sendButton.disabled).toBe(false);
     fireEvent.click(sendButton);
     expect(
-      screen.getByText("No enabled model configured. Add a provider and enable a model in Settings first.")
+      screen.getByText(/暂未配置(?:可用|已启用的)模型，请先在设置中添加供应商并启用模型。/)
     ).toBeTruthy();
     expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
 
@@ -7908,7 +7908,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
 
     expect(clarifyCapsule.getAttribute("data-tool-status")).toBe("awaiting-input");
     expect(within(clarifyCapsule).getByTestId("tool-call-awaiting-badge").textContent).toBe(
-      "Awaiting input"
+      "等待输入"
     );
     expect((clarifyCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--accent)");
     expect(screen.getByText("Clarify task scope")).toBeTruthy();
@@ -7935,7 +7935,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       ) as HTMLElement;
       expect(replayedCapsule.getAttribute("data-tool-status")).toBe("awaiting-input");
       expect(within(replayedCapsule).getByTestId("tool-call-awaiting-badge").textContent).toBe(
-        "Awaiting input"
+        "等待输入"
       );
       expect(screen.getByText("Clarify task scope")).toBeTruthy();
     }
@@ -8138,11 +8138,11 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
 
     // 1. 引导条与输入框占位符提示等待上方确认
     expect(screen.getByTestId("composer-interrupt-guard").textContent).toContain(
-      "Waiting for your clarification above before continuing"
+      "等待你在上方回答澄清问题后继续"
     );
     const textarea = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-    expect(textarea.placeholder).toBe("Resolve the pending prompt above to continue...");
-    const sendButton = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+    expect(textarea.placeholder).toBe("请先处理上方的待确认提示...");
+    const sendButton = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
 
     // 2. 输入普通消息或挂载附件时禁用发送按钮，按 Enter 也不会触发 session.send
     fireEvent.change(textarea, { target: { value: "Bypass clarification card" } });
@@ -8247,7 +8247,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
 
       const firstRender = render(<LoginView platformBridge={bridge} />);
       await waitFor(() => {
-        expect(screen.getByText("Sign in to Tracking Harness")).toBeTruthy();
+        expect(screen.getByText("登录 Tracking Harness")).toBeTruthy();
         expect(screen.getByRole("button", { name: /前往浏览器初始化并登录/ })).toBeTruthy();
       });
       expect(screen.queryByLabelText("Control Center URL")).toBeNull();
@@ -8278,7 +8278,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       useHarnessStore.setState({ ssoFlowState: "idle", ssoAuthorizeUrl: null });
       render(<LoginView platformBridge={{ ...bridge, isDesktop: true, platform: "windows" }} />);
       expect(screen.queryByLabelText("Control Center URL")).toBeNull();
-      expect(screen.getByText(/Desktop mode runs locally via Local Daemon/)).toBeTruthy();
+      expect(screen.getByText(/桌面端通过本地守护进程在本地运行/)).toBeTruthy();
     } finally {
       useHarnessStore.setState(realActions);
     }
@@ -8354,9 +8354,9 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       expect(card).toBeTruthy();
       expect(card?.hasAttribute("data-no-drag")).toBe(true);
 
-      fireEvent.click(within(header).getByRole("button", { name: "Minimize" }));
-      fireEvent.click(within(header).getByRole("button", { name: "Maximize" }));
-      fireEvent.click(within(header).getByRole("button", { name: "Close" }));
+      fireEvent.click(within(header).getByRole("button", { name: "最小化" }));
+      fireEvent.click(within(header).getByRole("button", { name: "最大化" }));
+      fireEvent.click(within(header).getByRole("button", { name: "关闭窗口" }));
       expect(minimizeWindow).toHaveBeenCalledTimes(1);
       expect(toggleMaximizeWindow).toHaveBeenCalledTimes(1);
       expect(closeWindow).toHaveBeenCalledTimes(1);
@@ -8751,20 +8751,20 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     expect(within(desktopSection).getByTestId("org-model-item-org-m-1")).toBeTruthy();
     expect(within(desktopSection).getByTestId("local-custom-providers-section")).toBeTruthy();
 
-    fireEvent.click(within(desktopSection).getByRole("button", { name: "Add Custom Provider" }));
-    fireEvent.change(within(desktopSection).getByLabelText("Custom Provider Protocol"), {
+    fireEvent.click(within(desktopSection).getByRole("button", { name: "添加自定义供应商" }));
+    fireEvent.change(within(desktopSection).getByLabelText("自定义供应商协议类型"), {
       target: { value: "deepseek" }
     });
-    fireEvent.change(within(desktopSection).getByLabelText("Custom Provider Name"), {
+    fireEvent.change(within(desktopSection).getByLabelText("自定义供应商名称"), {
       target: { value: "My Local DeepSeek" }
     });
-    fireEvent.change(within(desktopSection).getByLabelText("Custom Provider Base URL"), {
+    fireEvent.change(within(desktopSection).getByLabelText("自定义供应商 Base URL"), {
       target: { value: "http://127.0.0.1:11434/v1" }
     });
-    fireEvent.change(within(desktopSection).getByLabelText("Custom Provider API Key"), {
+    fireEvent.change(within(desktopSection).getByLabelText("自定义供应商 API Key"), {
       target: { value: "sk-local-key-7890" }
     });
-    fireEvent.click(within(desktopSection).getByRole("button", { name: "Save & Fetch Models" }));
+    fireEvent.click(within(desktopSection).getByRole("button", { name: "保存并获取模型" }));
 
     await waitFor(() => {
       expect(upsertProvider).toHaveBeenCalledWith(
@@ -8861,7 +8861,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     fireEvent.click(webTrigger);
 
     expect(screen.getByText("dev@company.com · Engineering")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Local Daemon" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "本地守护进程" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Cloud Sandbox B/ }));
     expect(selectWorkspace).toHaveBeenCalledWith("ws-2");
 
@@ -8894,12 +8894,12 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       </ContextMenuProvider>
     );
     const desktopTrigger = screen.getByRole("button", { name: /Dev User/ });
-    expect(within(desktopTrigger).getByText(/Local Daemon/)).toBeTruthy();
+    expect(within(desktopTrigger).getByText(/本地守护进程/)).toBeTruthy();
     fireEvent.click(desktopTrigger);
 
     expect(screen.queryByText("Workspaces")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Cloud Sandbox" })).toBeNull();
-    expect(screen.getByText("Local Runtime")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "云端沙箱" })).toBeNull();
+    expect(screen.getByText("本地运行时")).toBeTruthy();
     expect(screen.getByText("http://127.0.0.1:14310")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /账号与用量/ }));
@@ -8916,7 +8916,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     expect(openPortalSpy).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: /Dev User/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Sign out/ }));
+    fireEvent.click(screen.getByRole("button", { name: /退出登录/ }));
     expect(logoutFromControlCenter).toHaveBeenCalledTimes(1);
   });
 
@@ -9152,8 +9152,8 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const sideInput = screen.getByRole("textbox", { name: "Ask side question" }) as HTMLInputElement;
-    const sendBtn = screen.getByRole("button", { name: "Send side question" }) as HTMLButtonElement;
+    const sideInput = screen.getByRole("textbox", { name: "输入侧边追问" }) as HTMLInputElement;
+    const sendBtn = screen.getByRole("button", { name: "发送侧边追问" }) as HTMLButtonElement;
 
     // 1. 在会话 A 发起第一次 Side Chat，请求在途中
     fireEvent.change(sideInput, { target: { value: "Question from A" } });
@@ -9268,18 +9268,18 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
       </ContextMenuProvider>
     );
 
-    const sideDrawer = screen.getByLabelText("Side Chat Drawer");
+    const sideDrawer = screen.getByLabelText("侧边对话抽屉");
     expect(
       within(sideDrawer).getByText(
-        "No enabled model configured. Add a provider and enable a model in Settings first."
+        /暂未配置(?:可用|已启用的)模型，请先在设置中添加供应商并启用模型。/
       )
     ).toBeTruthy();
 
     const sideInput = within(sideDrawer).getByRole("textbox", {
-      name: "Ask side question"
+      name: "输入侧边追问"
     }) as HTMLInputElement;
     fireEvent.change(sideInput, { target: { value: "Verify without model" } });
-    fireEvent.click(within(sideDrawer).getByRole("button", { name: "Send side question" }));
+    fireEvent.click(within(sideDrawer).getByRole("button", { name: "发送侧边追问" }));
 
     await act(async () => {
       await useHarnessStore.getState().sendSideChat("Direct store call without model");
@@ -9296,12 +9296,12 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
     });
     expect(
       within(sideDrawer).getByText(
-        "No enabled organization model assigned. Ask an admin to publish a model or inspect Settings."
+        "当前暂未分配可用的组织模型，请联系管理员发布模型或打开设置查看。"
       )
     ).toBeTruthy();
 
     // 点击 Open Settings 直达设置弹窗并聚焦到供应商分区
-    fireEvent.click(within(sideDrawer).getByRole("button", { name: "Open Settings" }));
+    fireEvent.click(within(sideDrawer).getByRole("button", { name: "打开设置" }));
     expect(useHarnessStore.getState().settingsModalOpen).toBe(true);
     expect(useHarnessStore.getState().settingsFocusSection).toBe("providers");
   });
@@ -9351,7 +9351,7 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
     );
 
     // 初始空态时不显示清空按钮
-    expect(screen.queryByRole("button", { name: "Clear side chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "清空侧边对话" })).toBeNull();
 
     const listEl = screen.getByTestId("side-chat-messages");
     let mockScrollHeight = 600;
@@ -9381,7 +9381,7 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
       value: scrollToSpy
     });
 
-    const sideInput = screen.getByRole("textbox", { name: "Ask side question" }) as HTMLInputElement;
+    const sideInput = screen.getByRole("textbox", { name: "输入侧边追问" }) as HTMLInputElement;
 
     // 1. IME isComposing 期间按 Enter 不触发提交
     fireEvent.change(sideInput, { target: { value: "ceshi" } });
@@ -9442,12 +9442,12 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
       expect(useHarnessStore.getState().sideChatLoading).toBe(true);
     });
 
-    const clearBtn = screen.getByRole("button", { name: "Clear side chat" });
+    const clearBtn = screen.getByRole("button", { name: "清空侧边对话" });
     fireEvent.click(clearBtn);
 
     expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
     expect(useHarnessStore.getState().sideChatLoading).toBe(false);
-    expect(screen.queryByRole("button", { name: "Clear side chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "清空侧边对话" })).toBeNull();
 
     await act(async () => {
       resolveInFlight?.({ sideChatId: "stale-cleared", answer: "Should be discarded" });
@@ -9494,7 +9494,7 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
         freePercent: 85,
         categories: [
           { key: "messages", label: "Messages", tokens: 405, percent: 0.04, color: "#C96442" },
-          { key: "autocompact_buffer", label: "Autocompact buffer", tokens: 150_000, percent: 15, color: "#A89F91" },
+          { key: "autocompact_buffer", label: "自动压缩预留", tokens: 150_000, percent: 15, color: "#A89F91" },
           { key: "free_space", label: "Free space", tokens: 849_595, percent: 85, color: "#E4E1D8" }
         ],
         mcpToolsList: [],
@@ -9507,41 +9507,41 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // 情形 A：sideChatOpen=true 且 rightInspectorOpen=false
-    expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
-    expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+    expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
+    expect(screen.queryByLabelText("右侧检查器")).toBeNull();
     const ring = screen.getByTestId("context-ring-gauge");
-    expect(ring.getAttribute("aria-label")).toContain("Click to open Context Inspector");
-    expect(ring.textContent).toContain("Click to open Context Inspector");
+    expect(ring.getAttribute("aria-label")).toContain("点击展开上下文检视");
+    expect(ring.textContent).toContain("点击展开上下文检视");
 
     // 1. 点击顶栏 Expand right inspector 应单次点击关闭 Side Chat 并立即展示 RightInspector
-    fireEvent.click(screen.getByRole("button", { name: "Expand right inspector" }));
-    expect(screen.queryByLabelText("Side Chat Drawer")).toBeNull();
-    expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "展开右侧检查器" }));
+    expect(screen.queryByLabelText("侧边对话抽屉")).toBeNull();
+    expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
     expect(useHarnessStore.getState().sideChatOpen).toBe(false);
     expect(useHarnessStore.getState().rightInspectorOpen).toBe(true);
-    expect(ring.getAttribute("aria-label")).toContain("Click to collapse Context Inspector");
-    expect(ring.textContent).toContain("Click to collapse Context Inspector");
+    expect(ring.getAttribute("aria-label")).toContain("点击收起上下文检视");
+    expect(ring.textContent).toContain("点击收起上下文检视");
 
     // 情形 B：从检查器展开态打开 Side Chat（sideChatOpen=true 且 rightInspectorOpen=true）
-    fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
-    expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
-    expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
-    expect(ring.getAttribute("aria-label")).toContain("Click to open Context Inspector");
-    expect(ring.textContent).toContain("Click to open Context Inspector");
-    expect(screen.getByRole("button", { name: "Expand right inspector" })).toBeTruthy();
+    fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+    expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
+    expect(screen.queryByLabelText("右侧检查器")).toBeNull();
+    expect(ring.getAttribute("aria-label")).toContain("点击展开上下文检视");
+    expect(ring.textContent).toContain("点击展开上下文检视");
+    expect(screen.getByRole("button", { name: "展开右侧检查器" })).toBeTruthy();
 
     // 2. 点击底部 ContextRingGauge 应单次点击关闭 Side Chat 并立即展示 RightInspector
     fireEvent.click(ring);
-    expect(screen.queryByLabelText("Side Chat Drawer")).toBeNull();
-    expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
-    expect(ring.getAttribute("aria-label")).toContain("Click to collapse Context Inspector");
+    expect(screen.queryByLabelText("侧边对话抽屉")).toBeNull();
+    expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
+    expect(ring.getAttribute("aria-label")).toContain("点击收起上下文检视");
 
     // 3. 再次打开 Side Chat 后点击左侧栏 Toggle inspector panel，同样一次生效
-    fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
-    expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
-    fireEvent.click(screen.getByTitle("Toggle inspector panel"));
-    expect(screen.queryByLabelText("Side Chat Drawer")).toBeNull();
-    expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+    fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+    expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
+    fireEvent.click(screen.getByTitle("打开/关闭右侧检查器"));
+    expect(screen.queryByLabelText("侧边对话抽屉")).toBeNull();
+    expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
   });
 
   it("1024px 紧凑屏展开 RightInspector 使用固定覆盖抽屉并支持遮罩与 Esc 关闭且保留分屏与窗口控件 (#69)", async () => {
@@ -9588,30 +9588,30 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
         resizeLayout?.();
       });
       await waitFor(() => {
-        expect(screen.queryByLabelText("Left Sidebar")).toBeNull();
-        expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+        expect(screen.queryByLabelText("左侧导航栏")).toBeNull();
+        expect(screen.queryByLabelText("右侧检查器")).toBeNull();
       });
 
       // 打开 Side Chat，再直接点击 Expand right inspector -> 立即切换为 RightInspector 固定覆盖抽屉
-      fireEvent.click(screen.getByTitle("Open Side Chat (Ctrl+;)"));
-      expect(screen.getByLabelText("Side Chat Drawer")).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Expand right inspector" }));
-      expect(screen.queryByLabelText("Side Chat Drawer")).toBeNull();
+      fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+      expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "展开右侧检查器" }));
+      expect(screen.queryByLabelText("侧边对话抽屉")).toBeNull();
 
-      const inspector = screen.getByLabelText("Right Inspector Sidebar");
+      const inspector = screen.getByLabelText("右侧检查器");
       const drawerWrapper = inspector.parentElement as HTMLElement;
       expect(drawerWrapper.className).toContain("fixed");
       expect(drawerWrapper.className).toContain("inset-y-0");
       expect(drawerWrapper.className).toContain("right-0");
       expect(drawerWrapper.className).toContain("z-50");
 
-      const backdrop = screen.getByRole("button", { name: "Close compact inspector" });
+      const backdrop = screen.getByRole("button", { name: "关闭紧凑检查器" });
       expect(backdrop.className).toContain("fixed");
       expect(backdrop.className).toContain("inset-0");
       expect(backdrop.className).toContain("z-40");
 
       // 主对话列与 Artifacts 分屏保留，桌面窗口控件唯一留在 RightInspector 顶栏
-      expect(screen.getByLabelText("Artifacts Preview Pane")).toBeTruthy();
+      expect(screen.getByLabelText("产物预览")).toBeTruthy();
       expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[420px]");
       const controlsInInspector = screen.getAllByTestId("desktop-window-controls");
       expect(controlsInInspector).toHaveLength(1);
@@ -9619,24 +9619,24 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
 
       // 若模态弹窗打开时按 Esc 优先关闭弹窗而非收起检查器
       act(() => useHarnessStore.getState().setModalOpen("settings", true));
-      expect(screen.getByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "设置 · 供应商与网关" })).toBeTruthy();
       fireEvent.keyDown(window, { key: "Escape" });
-      expect(screen.queryByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeNull();
-      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: "设置 · 供应商与网关" })).toBeNull();
+      expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
 
       // 无弹窗时按 Esc 应关闭紧凑检查器抽屉并把窗口控件归还主顶栏
       fireEvent.keyDown(window, { key: "Escape" });
-      expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+      expect(screen.queryByLabelText("右侧检查器")).toBeNull();
       const mainHeader = document.querySelector("main > header") as HTMLElement;
       const controlsInHeader = screen.getAllByTestId("desktop-window-controls");
       expect(controlsInHeader).toHaveLength(1);
       expect(mainHeader.contains(controlsInHeader[0]!)).toBe(true);
 
       // 再次展开并通过点击遮罩关闭
-      fireEvent.click(screen.getByRole("button", { name: "Expand right inspector" }));
-      expect(screen.getByLabelText("Right Inspector Sidebar")).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Close compact inspector" }));
-      expect(screen.queryByLabelText("Right Inspector Sidebar")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "展开右侧检查器" }));
+      expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "关闭紧凑检查器" }));
+      expect(screen.queryByLabelText("右侧检查器")).toBeNull();
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
       Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
@@ -9723,7 +9723,7 @@ describe("packages/ui RightInspector Environment presets (#70)", () => {
         if (method === "workspace.tree") return [];
         if (method === "workspace.env") {
           return {
-            hostLabel: "This computer",
+            hostLabel: "本机",
             mode: "local",
             platform: "win32",
             workspaceRoots: [currentRoot],
@@ -9741,7 +9741,7 @@ describe("packages/ui RightInspector Environment presets (#70)", () => {
             diffs: [],
             artifacts: [],
             environment: {
-              hostLabel: "This computer",
+              hostLabel: "本机",
               mode: "local",
               platform: "win32",
               workspaceRoots: [currentRoot],
@@ -9772,7 +9772,7 @@ describe("packages/ui RightInspector Environment presets (#70)", () => {
           currentRoot = rootPath;
           currentSession = { ...currentSession, workspaceRoot: rootPath };
           return {
-            hostLabel: "This computer",
+            hostLabel: "本机",
             mode: "local",
             platform: "win32",
             workspaceRoots: [currentRoot],
@@ -9819,7 +9819,7 @@ describe("packages/ui RightInspector Environment presets (#70)", () => {
       rightInspectorOpen: true,
       sideChatOpen: false,
       environment: {
-        hostLabel: "This computer",
+        hostLabel: "本机",
         mode: "local",
         platform: "win32",
         workspaceRoots: [currentRoot],
@@ -9832,26 +9832,26 @@ describe("packages/ui RightInspector Environment presets (#70)", () => {
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
-    const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
+    const rightInspector = screen.getByLabelText("右侧检查器");
 
     // 1. 点击 Save 弹出可编辑名称输入框并默认回填目录名，Esc 取消不保存
-    fireEvent.click(within(rightInspector).getByRole("button", { name: "Save" }));
-    const nameInput = within(rightInspector).getByLabelText("Preset name") as HTMLInputElement;
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "保存" }));
+    const nameInput = within(rightInspector).getByLabelText("预设名称") as HTMLInputElement;
     expect(nameInput.value).toBe("repo · alpha");
     fireEvent.keyDown(nameInput, { key: "Escape" });
-    expect(within(rightInspector).queryByLabelText("Preset name")).toBeNull();
+    expect(within(rightInspector).queryByLabelText("预设名称")).toBeNull();
     expect(within(rightInspector).queryByTestId("environment-presets-list")).toBeNull();
 
     // 2. 再次点击 Save 并输入自定义名称，Enter 确认保存后立即展示在预设列表
-    fireEvent.click(within(rightInspector).getByRole("button", { name: "Save" }));
-    const nameInput2 = within(rightInspector).getByLabelText("Preset name") as HTMLInputElement;
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "保存" }));
+    const nameInput2 = within(rightInspector).getByLabelText("预设名称") as HTMLInputElement;
     fireEvent.change(nameInput2, { target: { value: "Alpha Review" } });
     fireEvent.submit(within(rightInspector).getByTestId("env-preset-save-form"));
 
     await waitFor(() => {
       expect(within(rightInspector).getByTestId("environment-presets-list")).toBeTruthy();
     });
-    expect(within(rightInspector).getByRole("button", { name: "Apply preset Alpha Review" })).toBeTruthy();
+    expect(within(rightInspector).getByRole("button", { name: "应用预设 Alpha Review" })).toBeTruthy();
     const firstPresetId = useHarnessStore.getState().presets[0]!.id;
     expect(within(rightInspector).getByTestId(`env-preset-item-${firstPresetId}`).getAttribute("data-preset-active")).toBe("true");
 
@@ -9862,12 +9862,12 @@ describe("packages/ui RightInspector Environment presets (#70)", () => {
       await useHarnessStore.getState().toggleMcpServer("context7", false);
       await useHarnessStore.getState().toggleMcpServer("github", true);
     });
-    fireEvent.click(within(rightInspector).getByRole("button", { name: "Save" }));
-    fireEvent.change(within(rightInspector).getByLabelText("Preset name"), { target: { value: "Beta Audit" } });
-    fireEvent.click(within(rightInspector).getByRole("button", { name: "Confirm save preset" }));
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "保存" }));
+    fireEvent.change(within(rightInspector).getByLabelText("预设名称"), { target: { value: "Beta Audit" } });
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "确认保存预设" }));
 
     await waitFor(() => {
-      expect(within(rightInspector).getByRole("button", { name: "Apply preset Beta Audit" })).toBeTruthy();
+      expect(within(rightInspector).getByRole("button", { name: "应用预设 Beta Audit" })).toBeTruthy();
     });
 
     // 4. 模拟页面刷新：重新加载 preset.list 仍可持久化回显
@@ -9876,15 +9876,15 @@ describe("packages/ui RightInspector Environment presets (#70)", () => {
       const loadedPresets = await fakeClient.call("preset.list");
       useHarnessStore.setState({ presets: loadedPresets as EnvironmentPreset[] });
     });
-    expect(within(rightInspector).getByRole("button", { name: "Apply preset Alpha Review" })).toBeTruthy();
-    expect(within(rightInspector).getByRole("button", { name: "Apply preset Beta Audit" })).toBeTruthy();
+    expect(within(rightInspector).getByRole("button", { name: "应用预设 Alpha Review" })).toBeTruthy();
+    expect(within(rightInspector).getByRole("button", { name: "应用预设 Beta Audit" })).toBeTruthy();
 
     // 5. 一键应用 Alpha Review 应恢复工作区目录、权限模式与连接器开关并高亮激活态
-    fireEvent.click(within(rightInspector).getByRole("button", { name: "Apply preset Alpha Review" }));
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "应用预设 Alpha Review" }));
     await waitFor(() => {
       expect(useHarnessStore.getState().activePresetId).toBe(firstPresetId);
       expect(
-        (within(rightInspector).getByRole("button", { name: "Apply preset Beta Audit" }) as HTMLButtonElement)
+        (within(rightInspector).getByRole("button", { name: "应用预设 Beta Audit" }) as HTMLButtonElement)
           .disabled
       ).toBe(false);
     });
@@ -9896,17 +9896,17 @@ describe("packages/ui RightInspector Environment presets (#70)", () => {
 
     // 6. 应用失败（例如目录失效）时应在面板展示明确错误而非静默吞没
     failNextMount = true;
-    fireEvent.click(within(rightInspector).getByRole("button", { name: "Apply preset Beta Audit" }));
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "应用预设 Beta Audit" }));
     await waitFor(() => {
       expect(within(rightInspector).getByTestId("env-preset-error").textContent).toContain("Directory not found");
     });
 
     // 7. 删除两个预设并验证关闭列表
-    fireEvent.click(within(rightInspector).getByRole("button", { name: "Delete preset Beta Audit" }));
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "删除预设 Beta Audit" }));
     await waitFor(() => {
-      expect(within(rightInspector).queryByRole("button", { name: "Apply preset Beta Audit" })).toBeNull();
+      expect(within(rightInspector).queryByRole("button", { name: "应用预设 Beta Audit" })).toBeNull();
     });
-    fireEvent.click(within(rightInspector).getByRole("button", { name: "Delete preset Alpha Review" }));
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "删除预设 Alpha Review" }));
     await waitFor(() => {
       expect(within(rightInspector).queryByTestId("environment-presets-list")).toBeNull();
     });
@@ -9995,7 +9995,7 @@ describe("packages/ui Artifact 跨回合版本递增与切换回溯 (#75)", () =
     expect(pills).toEqual(["Architecture Summary (v1)", "Architecture Summary (v2)"]);
 
     // 2. Artifacts 顶栏下拉框默认选中最新版本 v2，且选项互不重复
-    const versionSelect = screen.getByLabelText("Artifact Version") as HTMLSelectElement;
+    const versionSelect = screen.getByLabelText("产物版本") as HTMLSelectElement;
     const optionTexts = Array.from(versionSelect.options).map((o) => o.textContent?.trim());
     expect(optionTexts).toEqual(["v1", "v2"]);
     expect(versionSelect.value).toBe("art-v2-75");
@@ -10008,7 +10008,7 @@ describe("packages/ui Artifact 跨回合版本递增与切换回溯 (#75)", () =
     expect(versionSelect.value).toBe("art-v1-75");
     expect(previewBody.textContent).toContain("first draft content");
 
-    fireEvent.click(screen.getByRole("button", { name: "Code" }));
+    fireEvent.click(screen.getByRole("button", { name: "代码" }));
     expect(previewBody.textContent).toContain("- Version: first draft content");
 
     // 切回 v2 的 Code 视图也同步更新
@@ -10040,7 +10040,7 @@ describe("packages/ui Artifact 跨回合版本递增与切换回溯 (#75)", () =
     });
 
     render(<ArtifactsPane />);
-    const versionSelect = screen.getByLabelText("Artifact Version") as HTMLSelectElement;
+    const versionSelect = screen.getByLabelText("产物版本") as HTMLSelectElement;
     const labels = Array.from(versionSelect.options).map((o) => o.textContent?.trim());
     expect(labels).toEqual(["v1 (markdown)", "v1 (html)"]);
   });
@@ -10125,22 +10125,22 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
 
       const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
       render(<WorkbenchLayout platformBridge={bridge} />);
-      const textarea = screen.getByPlaceholderText("Type / for commands");
+      const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令");
 
-      fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+      fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
       fireEvent.keyDown(textarea, { key: "ArrowRight" });
 
       const sub = screen.getByTestId("composer-plus-submenu-connectors");
-      const addItem = within(sub).getByRole("menuitem", { name: "Add Connector in Settings" });
+      const addItem = within(sub).getByRole("menuitem", { name: "前往设置添加连接器" });
       expect(addItem.getAttribute("data-highlighted")).toBe("true");
       expect(scrollIntoViewMock).toHaveBeenCalled();
 
       fireEvent.keyDown(textarea, { key: "Enter" });
-      const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
-      expect(within(dialog).getByLabelText("MCP Connector Name")).toBe(document.activeElement);
+      const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+      expect(within(dialog).getByLabelText("MCP 连接器名称")).toBe(document.activeElement);
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;
     }
@@ -10179,9 +10179,9 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
 
       const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
       render(<WorkbenchLayout platformBridge={bridge} />);
-      const textarea = screen.getByPlaceholderText("Type / for commands");
+      const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令");
 
-      fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+      fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
@@ -10190,7 +10190,7 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
       const sub = screen.getByTestId("composer-plus-submenu-connectors");
       const items = within(sub).getAllByRole("menuitem");
       expect(items).toHaveLength(3);
-      expect(items[2]!.textContent).toContain("Manage Connectors in Settings");
+      expect(items[2]!.textContent).toContain("前往设置管理连接器");
 
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
@@ -10203,8 +10203,8 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
       expect(items[2]!.getAttribute("data-highlighted")).toBe("true");
 
       fireEvent.keyDown(textarea, { key: "Enter" });
-      const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
-      expect(within(dialog).getByRole("button", { name: "Add Connector" })).toBe(document.activeElement);
+      const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+      expect(within(dialog).getByRole("button", { name: "添加连接器" })).toBe(document.activeElement);
       expect(within(dialog).getByTestId("settings-mcp-section")).toBeTruthy();
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;
@@ -10249,7 +10249,7 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
   };
 
   const baseEnv = {
-    hostLabel: "This computer",
+    hostLabel: "本机",
     mode: "local" as const,
     platform: "win32",
     workspaceRoots: ["/repo"],
@@ -10519,7 +10519,7 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
     });
     expect(useHarnessStore.getState().authStatus).toBe("checking");
     expect(screen.queryByRole("button", { name: "New" })).toBeNull();
-    expect(screen.getByText("Verifying Control Center session...")).toBeTruthy();
+    expect(screen.getByText("正在校验中控中心登录状态...")).toBeTruthy();
 
     resolveSessionList([daemonSession]);
     await waitFor(() => {
@@ -10527,7 +10527,7 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
       expect(useHarnessStore.getState().connected).toBe(true);
       expect(useHarnessStore.getState().activeSessionId).toBe(daemonSession.id);
     });
-    expect(screen.getByLabelText("Left Sidebar")).toBeTruthy();
+    expect(screen.getByLabelText("左侧导航栏")).toBeTruthy();
   });
 });
 
@@ -10708,7 +10708,7 @@ describe("模型目录关联填充、动态推理强度与读图拦截", () => {
     // 1. 当前模型不支持读图但待发送附件有图片 -> 展示拦截提示并禁用发送按钮
     const warning = screen.getByTestId("vision-unsupported-warning");
     expect(warning.textContent).toContain("Text Only DeepSeek");
-    const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+    const sendBtn = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
     expect(sendBtn.disabled).toBe(true);
 
     // 2. 点击「切换为 GPT-4o Vision」后警告消失且恢复可发送
@@ -10723,22 +10723,22 @@ describe("模型目录关联填充、动态推理强度与读图拦截", () => {
       useHarnessStore.getState().setModalOpen("settings", true);
     });
     expect(screen.queryByLabelText("Reasoning effort for deepseek-chat")).toBeNull();
-    const gpt4oEffortSelect = screen.getByLabelText("Reasoning effort for gpt-4o") as HTMLSelectElement;
+    const gpt4oEffortSelect = screen.getByLabelText("gpt-4o 推理深度") as HTMLSelectElement;
     const effortOptionValues = Array.from(gpt4oEffortSelect.options).map((o) => o.value);
     expect(effortOptionValues).toEqual(["low", "high"]);
 
     // 4. 在新增自定义模型处输入模型 ID 并关联知名模型 + 手动修改上下文后保存
-    fireEvent.click(screen.getByRole("button", { name: "Link & Params" }));
-    fireEvent.change(screen.getByLabelText("Add custom model for My Proxy"), {
+    fireEvent.click(screen.getByRole("button", { name: "关联目录与参数" }));
+    fireEvent.change(screen.getByLabelText("为 My Proxy 添加自定义模型"), {
       target: { value: "relay/sonnet-custom" }
     });
-    fireEvent.change(screen.getByLabelText("Link known model for My Proxy"), {
+    fireEvent.change(screen.getByLabelText("为 My Proxy 关联已知模型"), {
       target: { value: "anthropic/claude-sonnet-4-5" }
     });
-    const ctxInput = screen.getByLabelText("Max context window tokens") as HTMLInputElement;
+    const ctxInput = screen.getByLabelText("最大上下文 Token 数") as HTMLInputElement;
     expect(ctxInput.value).toBe("200000");
     fireEvent.change(ctxInput, { target: { value: "256000" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
 
     await waitFor(() => {
       const saved = useHarnessStore
@@ -10838,7 +10838,7 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
       categories: [
         { key: "messages" as const, label: "Messages", tokens: 60_000, percent: 60, color: "#C96442" },
         { key: "system_prompt" as const, label: "System prompt", tokens: 4_000, percent: 4, color: "#7B6AA8" },
-        { key: "autocompact_buffer" as const, label: "Autocompact buffer", tokens: 15_000, percent: 15, color: "#A8A49B" },
+        { key: "autocompact_buffer" as const, label: "自动压缩预留", tokens: 15_000, percent: 15, color: "#A8A49B" },
         { key: "free_space" as const, label: "Free space", tokens: 21_000, percent: 21, color: "#E6E4DD" }
       ],
       mcpToolsList: [],
@@ -10868,7 +10868,7 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
           { key: "system_prompt", label: "System prompt", tokens: 4_000, percent: 4, color: "#7B6AA8" },
           {
             key: "autocompact_buffer",
-            label: "Autocompact buffer",
+            label: "自动压缩预留",
             tokens: Math.round(100_000 * nextBufRatio),
             percent: Math.round(nextBufRatio * 100),
             color: "#A8A49B"
@@ -10937,7 +10937,7 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
               { key: "system_prompt", label: "System prompt", tokens: 4_000, percent: 4, color: "#7B6AA8" },
               {
                 key: "autocompact_buffer",
-                label: "Autocompact buffer",
+                label: "自动压缩预留",
                 tokens: bufTokens,
                 percent: Math.round(currentSettings.autocompactBufferRatio * 100),
                 color: "#A8A49B"
@@ -11030,7 +11030,7 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // 1. RightInspector 显示 Auto-compact @ 82% 与 立即压缩按钮
-    expect(screen.getByTestId("context-threshold-link").textContent).toContain("Auto-compact @ 82%");
+    expect(screen.getByTestId("context-threshold-link").textContent).toContain("自动压缩阈值 82%");
     const compactBtn = screen.getByTestId("compact-context-btn") as HTMLButtonElement;
     expect(compactBtn.disabled).toBe(false);
 
@@ -11057,7 +11057,7 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
     });
     expect(sendSpy).not.toHaveBeenCalled();
     expect(composerInput.value).toBe("");
-    expect(screen.getByTestId("chat-compaction-banner").textContent).toContain("focus: Keep TS contracts");
+    expect(screen.getByTestId("chat-compaction-banner").textContent).toContain("保留焦点：Keep TS contracts");
 
     // 4. 点击 Auto-compact @ 82% 快捷入口打开 Settings 并聚焦 Context Compaction 区域
     fireEvent.click(screen.getByTestId("context-threshold-link"));
@@ -11066,10 +11066,10 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
 
     // 5. 验证输入框越界自动钳位（threshold < 40 -> 40, buffer > 30 -> 30），随后保存合理值并实时回传 RightInspector
     const thresholdNumberInput = screen.getByLabelText(
-      "Autocompact Threshold Value (%)"
+      "自动压缩阈值数值（%）"
     ) as HTMLInputElement;
     const bufferNumberInput = screen.getByLabelText(
-      "Autocompact Buffer Value (%)"
+      "自动压缩预留缓冲数值（%）"
     ) as HTMLInputElement;
 
     fireEvent.change(thresholdNumberInput, { target: { value: "20" } });
@@ -11086,17 +11086,17 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
 
     await waitFor(() => {
       expect(screen.getByTestId("compaction-settings-feedback").textContent).toContain(
-        "auto-compact at 65%, buffer 22%"
+        "达到 65% 时自动压缩，预留缓冲 22%"
       );
     });
-    expect(screen.getByTestId("context-threshold-link").textContent).toContain("Auto-compact @ 65%");
-    expect(screen.getByTestId("context-sub-summary").textContent).toContain("Buffer 22k (22%)");
+    expect(screen.getByTestId("context-threshold-link").textContent).toContain("自动压缩阈值 65%");
+    expect(screen.getByTestId("context-sub-summary").textContent).toContain("预留 22k (22%)");
 
     // 6. 点击 Reset Defaults 恢复 82% / 15%
-    fireEvent.click(screen.getByRole("button", { name: "Reset Defaults" }));
+    fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
     await waitFor(() => {
-      expect(screen.getByTestId("context-threshold-link").textContent).toContain("Auto-compact @ 82%");
-      expect(screen.getByTestId("context-sub-summary").textContent).toContain("Buffer 15k (15%)");
+      expect(screen.getByTestId("context-threshold-link").textContent).toContain("自动压缩阈值 82%");
+      expect(screen.getByTestId("context-sub-summary").textContent).toContain("预留 15k (15%)");
     });
   });
 });
@@ -11230,7 +11230,7 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     render(<WorkbenchLayout platformBridge={webBridge} />);
 
     // 打开 Settings：Web 端应隐藏 Desktop 防休眠选项，但显示外观与偏好分区
-    fireEvent.click(screen.getByTitle("Settings"));
+    fireEvent.click(screen.getByTitle("设置"));
     const appearanceSection = await screen.findByTestId("settings-appearance-section");
     expect(within(appearanceSection).queryByTestId("desktop-prevent-sleep-row")).toBeNull();
 
@@ -11259,8 +11259,8 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     expect(saved.fontSizePreset).toBe("lg");
 
     // 保留左侧栏快捷切换主题按钮并可切回浅色
-    fireEvent.click(screen.getByRole("button", { name: "Close modal" }));
-    fireEvent.click(screen.getByTitle("Switch to light theme"));
+    fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
+    fireEvent.click(screen.getByTitle("切换到浅色主题"));
     expect(useHarnessStore.getState().theme).toBe("light");
     expect(useHarnessStore.getState().themePreference).toBe("light");
   });
@@ -11314,10 +11314,10 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     await waitFor(() => expect(sentContents).toEqual(["你好"]));
 
     // 3. 在 Settings 切换发送键为 Ctrl+Enter：普通 Enter 不发送，Ctrl+Enter 正常发送（且组词期间仍拦截）
-    fireEvent.click(screen.getByTitle("Settings"));
+    fireEvent.click(screen.getByTitle("设置"));
     const appearanceSection = await screen.findByTestId("settings-appearance-section");
     fireEvent.click(within(appearanceSection).getByTestId("send-shortcut-option-ctrl_enter"));
-    fireEvent.click(screen.getByRole("button", { name: "Close modal" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
 
     expect(screen.getByTestId("composer-send-shortcut-hint").textContent).toContain("Ctrl+Enter");
     expect(textarea.getAttribute("data-send-shortcut")).toBe("ctrl_enter");
@@ -11445,8 +11445,8 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
       });
     });
     await waitFor(() => expect(browserNotifications).toHaveLength(2));
-    expect(browserNotifications[0]!.title).toContain("Approval Required");
-    expect(browserNotifications[1]!.title).toContain("Task Failed");
+    expect(browserNotifications[0]!.title).toContain("需要工具审批");
+    expect(browserNotifications[1]!.title).toContain("任务执行失败");
 
     // 关闭通知开关后不再触发
     useHarnessStore.getState().setNotificationsEnabled(false);
@@ -11486,7 +11486,7 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     render(<WorkbenchLayout platformBridge={desktopBridge} />);
 
     // Settings 弹窗在 Desktop 端显示防休眠开关
-    fireEvent.click(screen.getByTitle("Settings"));
+    fireEvent.click(screen.getByTitle("设置"));
     expect(await screen.findByTestId("desktop-prevent-sleep-row")).toBeTruthy();
 
     // 任务启动 -> 激活防休眠
@@ -11516,7 +11516,7 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     expect(preventSleepSpy).toHaveBeenLastCalledWith(false, undefined);
     await waitFor(() => expect(desktopNotifySpy).toHaveBeenCalledTimes(1));
     expect(desktopNotifySpy.mock.calls[0]![0]).toMatchObject({
-      title: expect.stringContaining("Clarification Needed"),
+      title: expect.stringContaining("需要你补充信息"),
       body: expect.stringContaining("Pick framework")
     });
 
@@ -11743,31 +11743,31 @@ describe("Customize Skills & Memory (#98)", () => {
     );
 
     // 1. 验证按作用域分组展示与初始 Context Monitor Token 数值
-    expect(screen.getByText("Project Scope (1)")).toBeTruthy();
-    expect(screen.getByText("Global Scope (1)")).toBeTruthy();
+    expect(screen.getByText("项目级作用域（1）")).toBeTruthy();
+    expect(screen.getByText("全局作用域（1）")).toBeTruthy();
     const skillsRow = document.querySelector('[data-context-row="skills"]') as HTMLElement;
     const memRow = document.querySelector('[data-context-row="memory_files"]') as HTMLElement;
     expect(skillsRow.textContent).toContain("200");
     expect(memRow.textContent).toContain("200");
 
     // 2. 预览 SKILL.md 内容
-    fireEvent.click(screen.getByRole("button", { name: "Preview SKILL.md for proj-alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "预览 proj-alpha 的 SKILL.md" }));
     const previewBox = await screen.findByTestId("skill-preview-proj-alpha");
     expect(previewBox.textContent).toContain("# Alpha Skill Guide");
 
     // 3. 禁用 proj-alpha 后，右侧 Context Monitor Skills Token 从 200 降至 80
-    fireEvent.click(screen.getByRole("switch", { name: "Disable skill proj-alpha" }));
+    fireEvent.click(screen.getByRole("switch", { name: "停用 Skill proj-alpha" }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("skills.toggle", { id: "proj-alpha", enabled: false });
       expect(skillsRow.textContent).toContain("80");
     });
 
     // 4. 在线编辑保存 Project AGENTS.md 后，列表与 Context Monitor Memory Token 同步更新
-    fireEvent.click(screen.getByRole("button", { name: "Edit Project AGENTS.md" }));
-    const editor = (await screen.findByLabelText("Memory editor for Project AGENTS.md")) as HTMLTextAreaElement;
+    fireEvent.click(screen.getByRole("button", { name: "编辑 Project AGENTS.md" }));
+    const editor = (await screen.findByLabelText("Project AGENTS.md 记忆编辑器")) as HTMLTextAreaElement;
     const nextContent = "# Project Rules\n" + "Detailed architecture directive. ".repeat(16);
     fireEvent.change(editor, { target: { value: nextContent } });
-    fireEvent.click(screen.getByRole("button", { name: "Save Memory" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存记忆" }));
 
     const expectedUpdatedTok = Math.ceil(nextContent.length / 4);
     await waitFor(() => {
@@ -11776,13 +11776,13 @@ describe("Customize Skills & Memory (#98)", () => {
         content: nextContent
       });
       expect(screen.getByTestId("memory-item-/memories/AGENTS.md").textContent).toContain(
-        `${expectedUpdatedTok} tok`
+        `${expectedUpdatedTok} Token`
       );
       expect(memRow.textContent).toContain(String(expectedUpdatedTok + 50));
     });
 
     // 5. 禁用 Project AGENTS.md 后，Context Monitor Memory Token 即时回落至 50
-    fireEvent.click(screen.getByRole("switch", { name: "Disable memory Project AGENTS.md" }));
+    fireEvent.click(screen.getByRole("switch", { name: "停用记忆文件 Project AGENTS.md" }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("memories.toggle", {
         path: "/memories/AGENTS.md",
@@ -12055,7 +12055,7 @@ describe("Customize Skills & Memory (#98)", () => {
 
     // 1. Ctrl+K 打开 SearchModal，空关键词不请求 session.search
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    const dialog = screen.getByRole("dialog", { name: "Search Conversations" });
+    const dialog = screen.getByRole("dialog", { name: "搜索对话" });
     expect(dialog).toBeTruthy();
     expect(call).not.toHaveBeenCalledWith("session.search", expect.anything());
 
@@ -12085,7 +12085,7 @@ describe("Customize Skills & Memory (#98)", () => {
     });
 
     // 3. 切换 scope=messages 过滤，并确保 XSS 字符串按纯文本安全转义渲染
-    fireEvent.click(within(dialog).getByRole("button", { name: "Messages" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "消息" }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith(
         "session.search",
@@ -12099,7 +12099,7 @@ describe("Customize Skills & Memory (#98)", () => {
     });
 
     // 4. 切回 All，等待 Artifact 命中卡片更新后点击，应关闭弹窗、打开命中的 v1 Artifact 并高亮宿主消息
-    fireEvent.click(within(dialog).getByRole("button", { name: "All" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "全部" }));
     await within(dialog).findByText("FTS5 Design Spec");
     const artResultCard = within(dialog).getByTestId("search-result-sess-search-1");
     fireEvent.click(artResultCard.querySelector("button")!);
@@ -12839,21 +12839,21 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
     expect(screen.getByTestId("mcp-sandbox-policy-banner")).toBeTruthy();
 
     // 1. 打开模板目录并从组织推荐目录一键预填 (@author ding.shichen)
-    fireEvent.click(screen.getByRole("button", { name: "Browse MCP Templates" }));
+    fireEvent.click(screen.getByRole("button", { name: "浏览 MCP 模板" }));
     const tplPanel = screen.getByTestId("mcp-templates-panel");
     expect(within(tplPanel).getByTestId("org-mcp-template-org-gh-1")).toBeTruthy();
     expect(within(tplPanel).getByTestId("builtin-mcp-template-tpl-context7")).toBeTruthy();
-    fireEvent.click(within(tplPanel).getByRole("button", { name: "Use org template Org GitHub MCP" }));
+    fireEvent.click(within(tplPanel).getByRole("button", { name: "使用组织模板 Org GitHub MCP" }));
 
-    expect((screen.getByLabelText("MCP Connector Name") as HTMLInputElement).value).toBe("Org GitHub MCP");
-    expect((screen.getByLabelText("Env key 1") as HTMLInputElement).value).toBe("GITHUB_PERSONAL_ACCESS_TOKEN");
+    expect((screen.getByLabelText("MCP 连接器名称") as HTMLInputElement).value).toBe("Org GitHub MCP");
+    expect((screen.getByLabelText("环境变量名 1") as HTMLInputElement).value).toBe("GITHUB_PERSONAL_ACCESS_TOKEN");
 
     // 2. 填写敏感 env 并追加普通明文 env，验证后者不被误标为 secret；表单内执行实时连通性测试 (@author ding.shichen)
-    fireEvent.change(screen.getByLabelText("Env value 1"), { target: { value: "ghp_member_secret_abcd" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add MCP env variable" }));
-    fireEvent.change(screen.getByLabelText("Env key 2"), { target: { value: "PUBLIC_MODE" } });
-    fireEvent.change(screen.getByLabelText("Env value 2"), { target: { value: "debug" } });
-    expect((screen.getByLabelText("Env value 2") as HTMLInputElement).type).toBe("text");
+    fireEvent.change(screen.getByLabelText("环境变量值 1"), { target: { value: "ghp_member_secret_abcd" } });
+    fireEvent.click(screen.getByRole("button", { name: "添加 MCP 环境变量" }));
+    fireEvent.change(screen.getByLabelText("环境变量名 2"), { target: { value: "PUBLIC_MODE" } });
+    fireEvent.change(screen.getByLabelText("环境变量值 2"), { target: { value: "debug" } });
+    expect((screen.getByLabelText("环境变量值 2") as HTMLInputElement).type).toBe("text");
     fireEvent.click(screen.getByTestId("mcp-test-connection-btn"));
 
     await waitFor(() => {
@@ -12863,27 +12863,27 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
           server: expect.objectContaining({ name: "Org GitHub MCP" })
         })
       );
-      expect(screen.getByTestId("mcp-test-result").textContent).toContain("3 tool");
+      expect(screen.getByTestId("mcp-test-result").textContent).toContain("3 个工具");
     });
 
     // 3. 保存后编辑连接器，验证服务端掩码回显及用户改写掩码占位时自动清理旧占位符 (@author ding.shichen)
-    fireEvent.click(screen.getByRole("button", { name: "Save Connector" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存连接器" }));
     await waitFor(() => {
       expect(screen.getByTestId("mcp-item-org-github-mcp")).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit connector Org GitHub MCP" }));
-    const maskedValInput = screen.getByLabelText("Env value 1") as HTMLInputElement;
+    fireEvent.click(screen.getByRole("button", { name: "编辑连接器 Org GitHub MCP" }));
+    const maskedValInput = screen.getByLabelText("环境变量值 1") as HTMLInputElement;
     expect(maskedValInput.value).toBe("ghp_••••abcd");
-    expect((screen.getByLabelText("Env value 2") as HTMLInputElement).value).toBe("debug");
+    expect((screen.getByLabelText("环境变量值 2") as HTMLInputElement).value).toBe("debug");
     fireEvent.change(maskedValInput, { target: { value: "ghp_••••abcdX" } });
-    expect((screen.getByLabelText("Env value 1") as HTMLInputElement).value).toBe("X");
-    fireEvent.click(within(screen.getByTestId("settings-mcp-section")).getAllByRole("button", { name: "Cancel" })[0]!);
+    expect((screen.getByLabelText("环境变量值 1") as HTMLInputElement).value).toBe("X");
+    fireEvent.click(within(screen.getByTestId("settings-mcp-section")).getAllByRole("button", { name: "取消" })[0]!);
 
     // 4. 卡片级快捷测试按钮更新 toolCount (@author ding.shichen)
-    fireEvent.click(screen.getByRole("button", { name: "Test connector Org GitHub MCP" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试连接器 Org GitHub MCP" }));
     await waitFor(() => {
-      expect(screen.getByTestId("mcp-tool-count-org-github-mcp").textContent).toContain("3 tool");
+      expect(screen.getByTestId("mcp-tool-count-org-github-mcp").textContent).toContain("3 个工具");
     });
   });
 
@@ -12964,10 +12964,10 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // 1. 从 Composer + -> Plugins -> Manage Plugins in Settings 打开设置并直接聚焦到 Plugins 分区 (@author ding.shichen)
-    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
-    fireEvent.click(within(screen.getByTestId("composer-plus-menu")).getByRole("menuitem", { name: /Plugins/ }));
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    fireEvent.click(within(screen.getByTestId("composer-plus-menu")).getByRole("menuitem", { name: /插件/ }));
     const pluginsSub = screen.getByTestId("composer-plus-submenu-plugins");
-    fireEvent.click(within(pluginsSub).getByRole("menuitem", { name: "Manage Plugins in Settings" }));
+    fireEvent.click(within(pluginsSub).getByRole("menuitem", { name: "前往设置管理插件" }));
 
     await waitFor(() => {
       expect(screen.getByTestId("settings-plugins-section")).toBeTruthy();
@@ -12975,11 +12975,11 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
     });
 
     // 2. 新建插件关联 docs-helper Skill 与 Docs MCP，保存后刷新 skills.list (@author ding.shichen)
-    fireEvent.change(screen.getByLabelText("Plugin Name"), { target: { value: "Docs Suite" } });
-    fireEvent.change(screen.getByLabelText("Plugin Description"), { target: { value: "Docs Skill + MCP" } });
-    fireEvent.click(screen.getByLabelText("Include skill docs-helper"));
-    fireEvent.click(screen.getByLabelText("Include connector Docs MCP"));
-    fireEvent.click(screen.getByRole("button", { name: "Save Plugin" }));
+    fireEvent.change(screen.getByLabelText("插件名称"), { target: { value: "Docs Suite" } });
+    fireEvent.change(screen.getByLabelText("插件描述"), { target: { value: "Docs Skill + MCP" } });
+    fireEvent.click(screen.getByLabelText("包含 Skill docs-helper"));
+    fireEvent.click(screen.getByLabelText("包含连接器 Docs MCP"));
+    fireEvent.click(screen.getByRole("button", { name: "保存插件" }));
 
     await waitFor(() => {
       expect(screen.getByTestId("plugin-item-docs-suite")).toBeTruthy();
@@ -13000,12 +13000,12 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
     });
 
     // 3. 切换停用与删除插件 (@author ding.shichen)
-    fireEvent.click(screen.getByLabelText("Enable plugin Docs Suite"));
+    fireEvent.click(screen.getByLabelText("启用插件 Docs Suite"));
     await waitFor(() => {
       expect(useHarnessStore.getState().settings?.mcpServers[0]?.enabled).toBe(false);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Delete plugin Docs Suite" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除插件 Docs Suite" }));
     await waitFor(() => {
       expect(screen.queryByTestId("plugin-item-docs-suite")).toBeNull();
     });
@@ -13083,23 +13083,23 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
     const section = screen.getByTestId("control-center-providers-section");
 
     // 1. 新增时切换到 Env Var (apiKeyEnv)，非法变量名应提示错误并拦截保存
-    fireEvent.click(within(section).getByRole("button", { name: "Add Custom Provider" }));
-    fireEvent.click(within(section).getByRole("radio", { name: /Env Var/i }));
-    fireEvent.change(within(section).getByLabelText("Custom Provider API Key Env"), {
+    fireEvent.click(within(section).getByRole("button", { name: "添加自定义供应商" }));
+    fireEvent.click(within(section).getByRole("radio", { name: /环境变量（apiKeyEnv）/ }));
+    fireEvent.change(within(section).getByLabelText("自定义供应商环境变量名"), {
       target: { value: "123-INVALID" }
     });
-    fireEvent.click(within(section).getByRole("button", { name: "Save Provider" }));
-    expect(within(section).getByText(/cannot start with a digit/i)).toBeTruthy();
+    fireEvent.click(within(section).getByRole("button", { name: "保存供应商" }));
+    expect(within(section).getByText(/不能以数字开头/)).toBeTruthy();
     expect(upsertProvider).not.toHaveBeenCalled();
 
     // 2. 填写合法环境变量名后保存，提交 apiKey: undefined 与 apiKeyEnv
-    fireEvent.change(within(section).getByLabelText("Custom Provider Name"), {
+    fireEvent.change(within(section).getByLabelText("自定义供应商名称"), {
       target: { value: "Env OpenAI" }
     });
-    fireEvent.change(within(section).getByLabelText("Custom Provider API Key Env"), {
+    fireEvent.change(within(section).getByLabelText("自定义供应商环境变量名"), {
       target: { value: "OPENAI_LOCAL_KEY" }
     });
-    fireEvent.click(within(section).getByRole("button", { name: "Save & Fetch Models" }));
+    fireEvent.click(within(section).getByRole("button", { name: "保存并获取模型" }));
 
     await waitFor(() => {
       expect(upsertProvider).toHaveBeenCalledWith(
@@ -13116,12 +13116,12 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
     });
 
     // 3. 将已有明文 key 供应商切换为 apiKeyEnv 时，必须显式清零旧明文 apiKey
-    fireEvent.click(within(section).getByRole("button", { name: "Edit custom provider Legacy Direct OpenAI" }));
-    fireEvent.click(within(section).getByRole("radio", { name: /Env Var/i }));
-    fireEvent.change(within(section).getByLabelText("Custom Provider API Key Env"), {
+    fireEvent.click(within(section).getByRole("button", { name: "编辑自定义供应商 Legacy Direct OpenAI" }));
+    fireEvent.click(within(section).getByRole("radio", { name: /环境变量（apiKeyEnv）/ }));
+    fireEvent.change(within(section).getByLabelText("自定义供应商环境变量名"), {
       target: { value: "MIGRATED_ENV_KEY" }
     });
-    fireEvent.click(within(section).getByRole("button", { name: "Save Provider" }));
+    fireEvent.click(within(section).getByRole("button", { name: "保存供应商" }));
 
     await waitFor(() => {
       expect(upsertProvider).toHaveBeenLastCalledWith(
@@ -13170,18 +13170,18 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
     });
 
     render(<SettingsModal />);
-    const dialog = screen.getByRole("dialog", { name: "Settings · Providers & Gateway" });
-    fireEvent.change(within(dialog).getByLabelText("Provider Protocol"), {
+    const dialog = screen.getByRole("dialog", { name: "设置 · 供应商与网关" });
+    fireEvent.change(within(dialog).getByLabelText("供应商协议类型"), {
       target: { value: "deepseek" }
     });
-    fireEvent.change(within(dialog).getByLabelText("Provider Name"), {
+    fireEvent.change(within(dialog).getByLabelText("供应商名称"), {
       target: { value: "Local DeepSeek Env" }
     });
-    fireEvent.click(within(dialog).getByRole("radio", { name: /Env Var/i }));
-    fireEvent.change(within(dialog).getByLabelText("Provider API Key Env"), {
+    fireEvent.click(within(dialog).getByRole("radio", { name: /环境变量（apiKeyEnv）/ }));
+    fireEvent.change(within(dialog).getByLabelText("供应商环境变量名"), {
       target: { value: "DEEPSEEK_API_KEY" }
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save Provider" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存供应商" }));
 
     await waitFor(() => {
       expect(within(dialog).getByText("env:DEEPSEEK_API_KEY")).toBeTruthy();
@@ -13292,7 +13292,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
             diffs: [],
             artifacts: [],
             environment: {
-              hostLabel: "This computer",
+              hostLabel: "本机",
               mode: "local",
               platform: "win32",
               workspaceRoots: [sess.workspaceRoot],
@@ -13310,7 +13310,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
           const cur = sessionsMap.get(sessionId);
           if (cur) sessionsMap.set(sessionId, { ...cur, workspaceRoot: rootPath });
           return {
-            hostLabel: "This computer",
+            hostLabel: "本机",
             mode: "local",
             platform: "win32",
             workspaceRoots: [currentRoot],
@@ -13344,7 +13344,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
         }
         if (method === "workspace.env") {
           return {
-            hostLabel: "This computer",
+            hostLabel: "本机",
             mode: "local",
             platform: "win32",
             workspaceRoots: [currentRoot],
@@ -13393,7 +13393,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
       presets: serverPresets,
       activePresetId: null,
       environment: {
-        hostLabel: "This computer",
+        hostLabel: "本机",
         mode: "local",
         platform: "win32",
         workspaceRoots: [currentRoot],
@@ -13406,23 +13406,23 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
-    const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
-    const leftSidebar = screen.getByLabelText("Left Sidebar");
+    const rightInspector = screen.getByLabelText("右侧检查器");
+    const leftSidebar = screen.getByLabelText("左侧导航栏");
 
     // 1. 重命名已有预设（含重名校验与成功提交保留原 ID 和环境配置）
-    fireEvent.click(within(rightInspector).getByRole("button", { name: "Rename preset Alpha Env" }));
-    const renameInput = within(rightInspector).getByLabelText("Rename preset input") as HTMLInputElement;
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "重命名预设 Alpha Env" }));
+    const renameInput = within(rightInspector).getByLabelText("重命名预设输入框") as HTMLInputElement;
     expect(renameInput.value).toBe("Alpha Env");
     fireEvent.change(renameInput, { target: { value: "Beta Env" } });
     fireEvent.submit(within(rightInspector).getByTestId("env-preset-rename-form-preset-alpha-1"));
     await waitFor(() => {
-      expect(within(rightInspector).getByTestId("env-preset-error").textContent).toContain("already exists");
+      expect(within(rightInspector).getByTestId("env-preset-error").textContent).toContain("已存在同名的环境预设");
     });
 
     fireEvent.change(renameInput, { target: { value: "Alpha Renamed" } });
-    fireEvent.click(within(rightInspector).getByRole("button", { name: "Confirm rename preset" }));
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "确认重命名预设" }));
     await waitFor(() => {
-      expect(within(rightInspector).getByRole("button", { name: "Apply preset Alpha Renamed" })).toBeTruthy();
+      expect(within(rightInspector).getByRole("button", { name: "应用预设 Alpha Renamed" })).toBeTruthy();
     });
     expect(serverPresets.find((p) => p.id === "preset-alpha-1")?.name).toBe("Alpha Renamed");
 
@@ -13433,7 +13433,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
       await useHarnessStore.getState().toggleMcpServer("context7", false);
       await useHarnessStore.getState().toggleMcpServer("github", true);
     });
-    fireEvent.click(within(rightInspector).getByRole("button", { name: "Update preset Alpha Renamed" }));
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "更新预设 Alpha Renamed" }));
     await waitFor(() => {
       const updated = serverPresets.find((p) => p.id === "preset-alpha-1");
       expect(updated?.workspaceRoots).toEqual(["/repo/gamma"]);
@@ -13442,9 +13442,9 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
     });
 
     // 3. 通过左侧栏 New 下拉入口按预设 Beta Env 进入草稿态（暂不落库创建会话）
-    fireEvent.click(within(leftSidebar).getByRole("button", { name: "New session from preset" }));
-    const presetMenu = within(leftSidebar).getByRole("menu", { name: "New session presets" });
-    fireEvent.click(within(presetMenu).getByRole("menuitem", { name: "New session with preset Beta Env" }));
+    fireEvent.click(within(leftSidebar).getByRole("button", { name: "从环境预设新建对话" }));
+    const presetMenu = within(leftSidebar).getByRole("menu", { name: "新建对话预设列表" });
+    fireEvent.click(within(presetMenu).getByRole("menuitem", { name: "使用预设 Beta Env 新建对话" }));
 
     await waitFor(() => {
       const state = useHarnessStore.getState();
@@ -13456,8 +13456,8 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
     });
 
     // 4. 在新空会话欢迎页直接点击预设芯片切换预设 Alpha Renamed，仍保持草稿态不建会话
-    const welcomePresets = screen.getByRole("region", { name: "Environment presets for new session" });
-    fireEvent.click(within(welcomePresets).getByRole("button", { name: "Use preset Alpha Renamed" }));
+    const welcomePresets = screen.getByRole("region", { name: "新会话环境预设" });
+    fireEvent.click(within(welcomePresets).getByRole("button", { name: "使用预设 Alpha Renamed" }));
     await waitFor(() => {
       expect(useHarnessStore.getState().activePresetId).toBe("preset-alpha-1");
       expect(useHarnessStore.getState().environment?.activeRoot).toBe("/repo/gamma");
@@ -13559,17 +13559,17 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
 
     try {
       render(<ArtifactsPane />);
-      const pane = screen.getByLabelText("Artifacts Preview Pane");
+      const pane = screen.getByLabelText("产物预览");
 
       // Preview 模式语言徽章应展示 python 而非通用 code
       expect(within(pane).getByText("python")).toBeTruthy();
 
       // 点击 Export artifact 必须生成 .py 扩展名而非 .md
-      fireEvent.click(within(pane).getByRole("button", { name: "Export artifact" }));
+      fireEvent.click(within(pane).getByRole("button", { name: "导出产物" }));
       expect(capturedDownloadName).toBe("Data_Pipeline.py");
 
       // 点击 Save to workspace 必须调用 workspace.writeFile 并刷新文件树
-      fireEvent.click(within(pane).getByRole("button", { name: "Save to workspace" }));
+      fireEvent.click(within(pane).getByRole("button", { name: "保存到工作区" }));
       await waitFor(() => {
         expect(call).toHaveBeenCalledWith("workspace.writeFile", {
           path: "Data_Pipeline.py",
@@ -13703,13 +13703,13 @@ describe("Issue #115: 全局 Toast 安全区定位与非遮挡回归", () => {
 
       const header = document.querySelector("main > header") as HTMLElement;
       const composerDock = screen.getByTestId("composer-dock");
-      const activeModelSelect = screen.getByLabelText("Active Model");
-      const permissionSelect = screen.getByLabelText("Execution Permission Mode");
+      const activeModelSelect = screen.getByLabelText("当前模型");
+      const permissionSelect = screen.getByLabelText("执行权限模式");
       const contextRing = screen.getByTestId("context-ring-gauge");
       const windowControls = screen.getByTestId("desktop-window-controls");
-      const leftSidebar = screen.getByLabelText("Left Sidebar");
-      const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
-      const terminalPane = screen.getByLabelText("Terminal");
+      const leftSidebar = screen.getByLabelText("左侧导航栏");
+      const rightInspector = screen.getByLabelText("右侧检查器");
+      const terminalPane = screen.getByLabelText("终端");
 
       expect(header.className).toContain("h-11");
       expect(composerDock.contains(activeModelSelect)).toBe(true);
@@ -14192,9 +14192,9 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // 1. 主对话单条消息 Token 与右侧栏 Session Usage 区分来源展示
-    expect(screen.getByTestId("message-token-usage").textContent).toContain("Org Gateway");
-    expect(screen.getByTestId("message-token-usage").textContent).toContain("1.2k tok");
-    expect(screen.getByTestId("session-usage-summary").textContent).toContain("Org Gateway: 1.2k");
+    expect(screen.getByTestId("message-token-usage").textContent).toContain("组织网关");
+    expect(screen.getByTestId("message-token-usage").textContent).toContain("1.2k Token");
+    expect(screen.getByTestId("session-usage-summary").textContent).toContain("组织网关: 1.2k");
 
     // 模拟新增一轮 Local Direct usage.recorded 事件，累加到会话汇总
     act(() => {
@@ -14217,14 +14217,14 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
         }
       });
     });
-    expect(screen.getByTestId("session-usage-summary").textContent).toContain("1.5k tok");
-    expect(screen.getByTestId("session-usage-summary").textContent).toContain("Local Direct: 300 (no USD)");
+    expect(screen.getByTestId("session-usage-summary").textContent).toContain("1.5k Token");
+    expect(screen.getByTestId("session-usage-summary").textContent).toContain("本地直连: 300（不计 USD）");
 
     // 2. 通过左侧栏账户菜单进入「账户与个人用量」面板
     fireEvent.click(screen.getByRole("button", { name: /Usage Tester/i }));
     fireEvent.click(screen.getByTestId("sidebar-account-usage-btn"));
 
-    const dialog = await screen.findByRole("dialog", { name: "Settings · Providers & Gateway" });
+    const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
     expect(within(dialog).getByTestId("account-usage-section")).toBeTruthy();
     await waitFor(() => {
       expect(getMeSpy).toHaveBeenCalled();
@@ -14233,11 +14233,11 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
 
     // 验证配额、桌面端 Local Usage 汇总 KPI 与下方明细表一致、无明文令牌泄漏
     expect(within(dialog).getByTestId("kpi-local-or-session").textContent).toBe("900");
-    expect(within(dialog).getByTestId("kpi-local-or-session-meta").textContent).toContain("2 turns");
-    expect(within(dialog).getByTestId("kpi-local-source-split").textContent).toContain("Direct 900 · Mock 0");
-    expect(within(dialog).getByTestId("quota-card-monthly-org").textContent).toContain("15% used");
+    expect(within(dialog).getByTestId("kpi-local-or-session-meta").textContent).toContain("2 轮");
+    expect(within(dialog).getByTestId("kpi-local-source-split").textContent).toContain("直连 900 · Mock 0");
+    expect(within(dialog).getByTestId("quota-card-monthly-org").textContent).toContain("已用 15%");
     expect(within(dialog).getByTestId("local-direct-usage-card").textContent).toContain("Local Llama");
-    expect(within(dialog).getByTestId("local-direct-usage-card").textContent).toContain("No USD billing");
+    expect(within(dialog).getByTestId("local-direct-usage-card").textContent).toContain("不计 USD 费用");
     expect(dialog.textContent).not.toContain("jwt-initial-secret");
     expect(dialog.textContent).not.toContain("rt-initial-secret");
 
@@ -14249,9 +14249,9 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     });
 
     // 4. 修改显示名称
-    fireEvent.click(within(dialog).getByRole("button", { name: "Edit display name" }));
-    fireEvent.change(within(dialog).getByLabelText("Display Name"), { target: { value: "Renamed Tester" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save Display Name" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "编辑显示名称" }));
+    fireEvent.change(within(dialog).getByLabelText("显示名称"), { target: { value: "Renamed Tester" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存显示名称" }));
     await waitFor(() => {
       expect(updateProfileSpy).toHaveBeenCalledWith({ displayName: "Renamed Tester" });
       expect(within(dialog).getByTestId("account-display-name").textContent).toBe("Renamed Tester");
@@ -14259,14 +14259,14 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
 
     // 5. 吊销非当前设备会话
     expect(within(dialog).queryByRole("button", { name: "Revoke session auth-sess-current" })).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Revoke session auth-sess-remote" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "吊销会话 auth-sess-remote" }));
     await waitFor(() => {
       expect(revokeSpy).toHaveBeenCalledWith("auth-sess-remote");
       expect(within(dialog).queryByTestId("auth-session-auth-sess-remote")).toBeNull();
     });
 
     // 6. 切换组织调用 refreshWithToken(..., "org-2")
-    fireEvent.change(within(dialog).getByLabelText("Active Organization"), { target: { value: "org-2" } });
+    fireEvent.change(within(dialog).getByLabelText("当前组织"), { target: { value: "org-2" } });
     await waitFor(() => {
       expect(refreshSpy).toHaveBeenCalledWith("rt-initial-secret", "org-2");
     });
@@ -14369,11 +14369,11 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     });
 
     const { rerender } = render(<AccountUsageSection />);
-    expect(screen.getByText("Local Usage (Desktop)")).toBeTruthy();
+    expect(screen.getByText("本地用量（桌面端）")).toBeTruthy();
     expect(screen.getByTestId("kpi-local-or-session").textContent).toBe("40.4k");
     expect(screen.getByTestId("kpi-local-or-session").className).toContain("tabular-nums");
-    expect(screen.getByTestId("kpi-local-or-session-meta").textContent).toBe("13 turns · No USD");
-    expect(screen.getByTestId("kpi-local-source-split").textContent).toBe("Direct 0 · Mock 40.4k");
+    expect(screen.getByTestId("kpi-local-or-session-meta").textContent).toBe("13 轮 · 不计 USD");
+    expect(screen.getByTestId("kpi-local-source-split").textContent).toBe("直连 0 · Mock 40.4k");
     const breakdownCard = screen.getByTestId("local-direct-usage-card");
     expect(breakdownCard.textContent).toContain("Mock Reasoning E2E 103");
     expect(breakdownCard.textContent).not.toContain("GPT-5 Org");
@@ -14430,8 +14430,8 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     });
     rerender(<AccountUsageSection />);
     expect(screen.getByTestId("kpi-local-or-session").textContent).toBe("41.7k");
-    expect(screen.getByTestId("kpi-local-or-session-meta").textContent).toBe("15 turns · No USD");
-    expect(screen.getByTestId("kpi-local-source-split").textContent).toBe("Direct 1.3k · Mock 40.4k");
+    expect(screen.getByTestId("kpi-local-or-session-meta").textContent).toBe("15 轮 · 不计 USD");
+    expect(screen.getByTestId("kpi-local-source-split").textContent).toBe("直连 1.3k · Mock 40.4k");
 
     cleanup();
 
@@ -14516,7 +14516,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       settings: settingsPayload
     });
     render(<SettingsModal />);
-    const modalDialog = screen.getByRole("dialog", { name: "Settings · Providers & Gateway" });
+    const modalDialog = screen.getByRole("dialog", { name: "设置 · 供应商与网关" });
     const modalHeader = within(modalDialog).getByTestId("provider-card-header");
     const modalMeta = within(modalDialog).getByTestId("provider-card-meta");
     const modalActions = within(modalDialog).getByTestId("provider-card-actions");
@@ -14616,7 +14616,7 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
       activeSessionId: "sess-cloud-124",
       environment: {
         // 即使历史/降级驱动回传 This computer，Web 云端模式也不得暴露本机宿主标签
-        hostLabel: "This computer",
+        hostLabel: "本机",
         mode: "local",
         platform: "win32 (x64)",
         workspaceRoots: ["C:\\Users\\demo\\AppData\\Local\\Temp\\th-cp-sandboxes\\ws_d2bd560b7b964a08"],
@@ -14635,23 +14635,23 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
     });
     render(<WorkbenchLayout platformBridge={webBridge} />);
 
-    const leftSidebar = screen.getByLabelText("Left Sidebar");
+    const leftSidebar = screen.getByLabelText("左侧导航栏");
     const accountTrigger = within(leftSidebar).getByTestId("sidebar-account-trigger");
     expect(accountTrigger.getAttribute("title")).toBe(
       "E2E Admin · Default Workspace (E2E Organization)"
     );
     expect(accountTrigger.getAttribute("aria-label")).toBe(
-      "Account & workspace menu: E2E Admin · Default Workspace"
+      "账户与工作区菜单：E2E Admin · Default Workspace"
     );
     expect(within(accountTrigger).getByTestId("sidebar-account-name").textContent).toBe("E2E Admin");
     expect(within(accountTrigger).getByTestId("sidebar-environment-label").textContent).toBe(
       "Default Workspace"
     );
 
-    const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
-    expect(within(rightInspector).queryByText(/This computer/i)).toBeNull();
+    const rightInspector = screen.getByLabelText("右侧检查器");
+    expect(within(rightInspector).queryByText(/本机/)).toBeNull();
     expect(within(rightInspector).getByTestId("environment-host-label").textContent).toBe(
-      "Cloud Sandbox"
+      "云端沙箱"
     );
     expect(within(rightInspector).getByTestId("environment-host-label").getAttribute("title")).toContain(
       "local-sbx-ws_d2bd560b7b964a08"
@@ -14711,7 +14711,7 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
       ],
       activeSessionId: "sess-local-124",
       environment: {
-        hostLabel: "This computer",
+        hostLabel: "本机",
         mode: "local",
         platform: "win32 (x64)",
         workspaceRoots: ["/repo/tracking_harness"],
@@ -14732,22 +14732,22 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
     });
     render(<WorkbenchLayout platformBridge={desktopBridge} />);
 
-    const leftSidebar = screen.getByLabelText("Left Sidebar");
+    const leftSidebar = screen.getByLabelText("左侧导航栏");
     const accountTrigger = within(leftSidebar).getByTestId("sidebar-account-trigger");
     expect(accountTrigger.getAttribute("title")).toBe(
-      "E2E Admin · Local Daemon (E2E Organization)"
+      "E2E Admin · 本地守护进程 (E2E Organization)"
     );
     expect(accountTrigger.getAttribute("aria-label")).toBe(
-      "Account & workspace menu: E2E Admin · Local Daemon"
+      "账户与工作区菜单：E2E Admin · 本地守护进程"
     );
     expect(within(accountTrigger).getByTestId("sidebar-account-name").textContent).toBe("E2E Admin");
     expect(within(accountTrigger).getByTestId("sidebar-environment-label").textContent).toBe(
-      "Local Daemon"
+      "本地守护进程"
     );
 
-    const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
+    const rightInspector = screen.getByLabelText("右侧检查器");
     expect(within(rightInspector).getByTestId("environment-host-label").textContent).toBe(
-      "This computer"
+      "本机"
     );
     const wsLabel = within(rightInspector).getByTestId("environment-workspace-label");
     expect(wsLabel.textContent).toBe("repo · tracking_harness");
@@ -14900,8 +14900,8 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const sidebar = screen.getByLabelText("Left Sidebar");
-    const newBtn = within(sidebar).getByRole("button", { name: "New" });
+    const sidebar = screen.getByLabelText("左侧导航栏");
+    const newBtn = within(sidebar).getByRole("button", { name: "新建对话" });
 
     // 连续点击两次 New，均不得调用 session.create，侧边栏不新增 New conversation
     fireEvent.click(newBtn);
@@ -14918,7 +14918,7 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     // 输入首条消息并发送后才创建对话记录，并以消息内容为标题
     const textarea = screen.getByTestId("composer-input") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "帮我排查登录问题" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
 
     await waitFor(() => {
       expect(call.mock.calls.filter(([m]) => m === "session.create")).toHaveLength(1);
@@ -15027,7 +15027,7 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const sidebar = screen.getByLabelText("Left Sidebar");
+    const sidebar = screen.getByLabelText("左侧导航栏");
     fireEvent.contextMenu(within(sidebar).getByText("研发任务"), { clientX: 80, clientY: 160 });
     fireEvent.click(within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("在此分组中新建对话"));
 

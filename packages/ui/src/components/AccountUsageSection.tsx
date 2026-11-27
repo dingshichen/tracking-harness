@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { MyQuotaStatusItem } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { formatLlmLogStatusLabel, formatOrgRoleLabel } from "../utils/labels.js";
 import {
   formatTokenCount,
   formatUsageDateTime,
@@ -23,9 +24,9 @@ import {
 } from "../utils/token-usage.js";
 
 const RANGE_OPTIONS: Array<{ value: "today" | "7d" | "30d"; label: string }> = [
-  { value: "today", label: "Today" },
-  { value: "7d", label: "7 Days" },
-  { value: "30d", label: "30 Days" }
+  { value: "today", label: "今日" },
+  { value: "7d", label: "近 7 天" },
+  { value: "30d", label: "近 30 天" }
 ];
 
 function computeUsagePercent(used: number, max: number | null | undefined): number {
@@ -46,19 +47,6 @@ function getUserInitials(name?: string | null, email?: string | null): string {
     return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
   }
   return source.slice(0, 2).toUpperCase();
-}
-
-function formatRoleLabel(role: string | null | undefined): string {
-  switch (role) {
-    case "org_admin":
-      return "Org Admin";
-    case "auditor":
-      return "Auditor";
-    case "member":
-      return "Member";
-    default:
-      return role || "Member";
-  }
 }
 
 /**
@@ -109,7 +97,7 @@ export const AccountUsageSection: React.FC = () => {
     e.preventDefault();
     const trimmed = nameDraft.trim();
     if (!trimmed) {
-      setNameError("Display name cannot be empty.");
+      setNameError("显示名称不能为空。");
       return;
     }
     setNameSaving(true);
@@ -175,12 +163,12 @@ export const AccountUsageSection: React.FC = () => {
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-semibold">
-            <span>{quota.period === "daily" ? "Daily Quota" : "Monthly Quota"}</span>
+            <span>{quota.period === "daily" ? "每日配额" : "每月配额"}</span>
             <span
               className="rounded px-1.5 py-0.5 text-[10px] font-medium"
               style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
             >
-              {quota.targetType === "org" ? "Organization" : "Personal"}
+              {quota.targetType === "org" ? "组织" : "个人"}
             </span>
           </div>
           <span
@@ -191,14 +179,14 @@ export const AccountUsageSection: React.FC = () => {
               color: utilPct >= 95 ? "rgb(239 68 68)" : "var(--accent)"
             }}
           >
-            {utilPct}% used
+            已用 {utilPct}%
           </span>
         </div>
 
         {hasCostLimit && (
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span style={{ color: "var(--text-secondary)" }}>Cost Budget</span>
+              <span style={{ color: "var(--text-secondary)" }}>费用预算</span>
               <span className="font-code" style={{ color: "var(--text-primary)" }}>
                 {formatUsdAmount(quota.usedCostUsd)} / {formatUsdAmount(maxCost)}
               </span>
@@ -216,7 +204,7 @@ export const AccountUsageSection: React.FC = () => {
               />
             </div>
             <div className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-              Remaining {formatUsdAmount(Math.max(0, maxCost - quota.usedCostUsd))}
+              剩余 {formatUsdAmount(Math.max(0, maxCost - quota.usedCostUsd))}
             </div>
           </div>
         )}
@@ -224,7 +212,7 @@ export const AccountUsageSection: React.FC = () => {
         {hasTokenLimit && (
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span style={{ color: "var(--text-secondary)" }}>Token Budget</span>
+              <span style={{ color: "var(--text-secondary)" }}>Token 预算</span>
               <span className="font-code" style={{ color: "var(--text-primary)" }}>
                 {formatTokenCount(quota.usedTokens)} / {formatTokenCount(maxTokens)}
               </span>
@@ -242,14 +230,14 @@ export const AccountUsageSection: React.FC = () => {
               />
             </div>
             <div className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-              Remaining {Math.max(0, maxTokens - quota.usedTokens).toLocaleString()} tok
+              剩余 {Math.max(0, maxTokens - quota.usedTokens).toLocaleString("zh-CN")} Token
             </div>
           </div>
         )}
 
         {!hasCostLimit && !hasTokenLimit && (
           <div className="font-code text-[11px]" style={{ color: "var(--text-secondary)" }}>
-            Used {quota.usedTokens.toLocaleString()} tok · {formatUsdAmount(quota.usedCostUsd)} (Unlimited)
+            已用 {quota.usedTokens.toLocaleString("zh-CN")} Token · {formatUsdAmount(quota.usedCostUsd)}（不限额度）
           </div>
         )}
       </div>
@@ -282,7 +270,7 @@ export const AccountUsageSection: React.FC = () => {
                 <form onSubmit={(e) => void handleSaveName(e)} className="flex flex-wrap items-center gap-1.5">
                   <input
                     type="text"
-                    aria-label="Display Name"
+                    aria-label="显示名称"
                     value={nameDraft}
                     onChange={(e) => setNameDraft(e.target.value)}
                     disabled={nameSaving}
@@ -295,17 +283,17 @@ export const AccountUsageSection: React.FC = () => {
                   />
                   <button
                     type="submit"
-                    aria-label="Save Display Name"
+                    aria-label="保存显示名称"
                     disabled={nameSaving}
                     className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-white disabled:opacity-60"
                     style={{ backgroundColor: "var(--accent)" }}
                   >
                     {nameSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-                    <span>Save</span>
+                    <span>保存</span>
                   </button>
                   <button
                     type="button"
-                    aria-label="Cancel Display Name Edit"
+                    aria-label="取消修改显示名称"
                     disabled={nameSaving}
                     onClick={() => {
                       setEditingName(false);
@@ -321,12 +309,12 @@ export const AccountUsageSection: React.FC = () => {
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <span data-testid="account-display-name" className="truncate text-sm font-semibold">
-                    {currentUser?.displayName || currentUser?.email || "Authenticated User"}
+                    {currentUser?.displayName || currentUser?.email || "已登录用户"}
                   </span>
                   <button
                     type="button"
-                    aria-label="Edit display name"
-                    title="Edit display name"
+                    aria-label="编辑显示名称"
+                    title="编辑显示名称"
                     onClick={() => {
                       setNameError(null);
                       setNameDraft(currentUser?.displayName ?? "");
@@ -341,7 +329,7 @@ export const AccountUsageSection: React.FC = () => {
                     className="rounded px-1.5 py-0.5 text-[10px] font-medium"
                     style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
                   >
-                    {formatRoleLabel(orgRole)}
+                    {formatOrgRoleLabel(orgRole ?? "member")}
                   </span>
                 </div>
               )}
@@ -368,7 +356,7 @@ export const AccountUsageSection: React.FC = () => {
               }}
             >
               <ExternalLink className="h-3 w-3" />
-              <span>Control Center Portal</span>
+              <span>中控门户</span>
             </button>
             <button
               type="button"
@@ -384,7 +372,7 @@ export const AccountUsageSection: React.FC = () => {
               }}
             >
               <LogOut className="h-3 w-3" />
-              <span>Sign Out</span>
+              <span>退出登录</span>
             </button>
           </div>
         </div>
@@ -395,12 +383,12 @@ export const AccountUsageSection: React.FC = () => {
         >
           <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
             <Building2 className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-            <span>Active Organization</span>
+            <span>当前组织</span>
           </div>
           {organizations.length > 1 ? (
             <div className="flex items-center gap-2">
               <select
-                aria-label="Active Organization"
+                aria-label="当前组织"
                 data-testid="account-org-select"
                 value={activeOrg?.id ?? ""}
                 disabled={orgSwitching}
@@ -414,7 +402,7 @@ export const AccountUsageSection: React.FC = () => {
               >
                 {organizations.map((org) => (
                   <option key={org.orgId} value={org.orgId}>
-                    {org.orgName} ({formatRoleLabel(org.role)})
+                    {org.orgName}（{formatOrgRoleLabel(org.role)}）
                   </option>
                 ))}
               </select>
@@ -430,7 +418,7 @@ export const AccountUsageSection: React.FC = () => {
                 border: "1px solid var(--border-subtle)"
               }}
             >
-              {activeOrg?.name || "Default Organization"}
+              {activeOrg?.name || "默认组织"}
             </div>
           )}
         </div>
@@ -445,16 +433,16 @@ export const AccountUsageSection: React.FC = () => {
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold">Personal Quotas & Usage</h3>
+            <h3 className="text-sm font-semibold">个人配额与用量</h3>
             <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-              Gateway consumption is metered by Control Center quotas. Local custom providers track tokens only without USD pricing.
+              网关调用计入中控台配额；本地自定义供应商仅统计 Token，不计入美元费用。
             </p>
           </div>
           <div className="flex items-center gap-1.5">
             <div
               className="inline-flex rounded-lg p-0.5"
               role="group"
-              aria-label="Usage Time Range"
+              aria-label="用量统计时间范围"
               style={{
                 backgroundColor: "var(--bg-sidebar)",
                 border: "1px solid var(--border-subtle)"
@@ -484,8 +472,8 @@ export const AccountUsageSection: React.FC = () => {
             </div>
             <button
               type="button"
-              aria-label="Refresh usage and quota"
-              title="Refresh usage and quota"
+              aria-label="刷新用量与配额"
+              title="刷新用量与配额"
               disabled={accountUsageLoading}
               onClick={() => void loadAccountUsageData(myUsageRange)}
               className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-60"
@@ -516,7 +504,7 @@ export const AccountUsageSection: React.FC = () => {
               color: "var(--text-muted)"
             }}
           >
-            No explicit quota limits are configured for your membership in this organization.
+            当前组织暂未对你的成员身份设置显式配额上限。
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -531,17 +519,17 @@ export const AccountUsageSection: React.FC = () => {
             style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
           >
             <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-              Org Gateway Tokens
+              组织网关 Token
             </div>
             <div
               data-testid="kpi-org-tokens"
               className="font-code mt-1 text-base font-semibold tabular-nums"
-              title={`${(totals?.orgTokens ?? 0).toLocaleString()} tokens`}
+              title={`${(totals?.orgTokens ?? 0).toLocaleString("zh-CN")} Token`}
             >
               {formatTokenCount(totals?.orgTokens ?? 0)}
             </div>
             <div className="font-code mt-0.5 text-[10px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
-              {(totals?.requests ?? 0).toLocaleString()} requests
+              {(totals?.requests ?? 0).toLocaleString("zh-CN")} 次请求
             </div>
           </div>
 
@@ -550,13 +538,13 @@ export const AccountUsageSection: React.FC = () => {
             style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
           >
             <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-              Org Gateway Cost
+              组织网关费用
             </div>
             <div data-testid="kpi-org-cost" className="font-code mt-1 text-base font-semibold tabular-nums">
               {formatUsdAmount(totals?.orgCostUsd ?? 0)}
             </div>
             <div className="font-code mt-0.5 text-[10px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
-              in {formatTokenCount(totals?.inputTokens ?? 0)} / out {formatTokenCount(totals?.outputTokens ?? 0)}
+              输入 {formatTokenCount(totals?.inputTokens ?? 0)} / 输出 {formatTokenCount(totals?.outputTokens ?? 0)}
             </div>
           </div>
 
@@ -565,13 +553,13 @@ export const AccountUsageSection: React.FC = () => {
             style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
           >
             <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-              BYOK via Gateway
+              网关 BYOK 代理
             </div>
             <div className="font-code mt-1 text-base font-semibold tabular-nums">
               {formatTokenCount(totals?.personalByokTokens ?? 0)}
             </div>
             <div className="font-code mt-0.5 text-[10px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
-              Est. {formatUsdAmount(totals?.personalByokCostUsd ?? 0)}
+              预估 {formatUsdAmount(totals?.personalByokCostUsd ?? 0)}
             </div>
           </div>
 
@@ -580,15 +568,15 @@ export const AccountUsageSection: React.FC = () => {
             style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
           >
             <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-              {executionMode === "local-daemon" ? "Local Usage (Desktop)" : "Current Session"}
+              {executionMode === "local-daemon" ? "本地用量（桌面端）" : "当前会话"}
             </div>
             <div
               data-testid="kpi-local-or-session"
               className="font-code mt-1 text-base font-semibold tabular-nums"
               title={
                 executionMode === "local-daemon"
-                  ? `${localOverview.totalTokens.toLocaleString()} tokens (${localOverview.turns.toLocaleString()} turns)`
-                  : `${(sessionUsage?.totalTokens ?? 0).toLocaleString()} tokens`
+                  ? `${localOverview.totalTokens.toLocaleString("zh-CN")} Token（${localOverview.turns.toLocaleString("zh-CN")} 轮）`
+                  : `${(sessionUsage?.totalTokens ?? 0).toLocaleString("zh-CN")} Token`
               }
             >
               {executionMode === "local-daemon"
@@ -601,8 +589,8 @@ export const AccountUsageSection: React.FC = () => {
               style={{ color: "var(--text-secondary)" }}
             >
               {executionMode === "local-daemon"
-                ? `${localOverview.turns.toLocaleString()} turns · No USD`
-                : `${(sessionUsage?.turns ?? 0).toLocaleString()} turns`}
+                ? `${localOverview.turns.toLocaleString("zh-CN")} 轮 · 不计 USD`
+                : `${(sessionUsage?.turns ?? 0).toLocaleString("zh-CN")} 轮`}
             </div>
             {executionMode === "local-daemon" &&
               (localOverview.directTokens > 0 || localOverview.mockTokens > 0) && (
@@ -611,7 +599,7 @@ export const AccountUsageSection: React.FC = () => {
                   className="font-code mt-0.5 text-[10px] tabular-nums"
                   style={{ color: "var(--text-muted)" }}
                 >
-                  Direct {formatTokenCount(localOverview.directTokens)} · Mock{" "}
+                  直连 {formatTokenCount(localOverview.directTokens)} · Mock{" "}
                   {formatTokenCount(localOverview.mockTokens)}
                 </div>
               )}
@@ -624,24 +612,24 @@ export const AccountUsageSection: React.FC = () => {
           style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
         >
           <div className="flex items-center justify-between gap-2">
-            <h4 className="text-xs font-semibold">Gateway Model Breakdown</h4>
+            <h4 className="text-xs font-semibold">网关模型明细</h4>
             <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-              {gatewayModels.length} {gatewayModels.length === 1 ? "model" : "models"}
+              {gatewayModels.length} 个模型
             </span>
           </div>
           {gatewayModels.length === 0 ? (
             <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-              No gateway model requests recorded for this range.
+              该时间范围内暂无网关模型请求记录。
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-[11px]">
                 <thead>
                   <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
-                    <th className="py-1.5 pr-2 font-medium">Model</th>
-                    <th className="py-1.5 pr-2 text-right font-medium">Requests</th>
-                    <th className="py-1.5 pr-2 text-right font-medium">Tokens</th>
-                    <th className="py-1.5 text-right font-medium">Est. Cost</th>
+                    <th className="py-1.5 pr-2 font-medium">模型</th>
+                    <th className="py-1.5 pr-2 text-right font-medium">请求数</th>
+                    <th className="py-1.5 pr-2 text-right font-medium">Token</th>
+                    <th className="py-1.5 text-right font-medium">预估费用</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -661,7 +649,7 @@ export const AccountUsageSection: React.FC = () => {
                         )}
                       </td>
                       <td className="font-code py-1.5 pr-2 text-right" style={{ color: "var(--text-secondary)" }}>
-                        {item.requests.toLocaleString()}
+                        {item.requests.toLocaleString("zh-CN")}
                       </td>
                       <td className="font-code py-1.5 pr-2 text-right" style={{ color: "var(--text-primary)" }}>
                         {formatTokenCount(item.totalTokens)}
@@ -687,26 +675,26 @@ export const AccountUsageSection: React.FC = () => {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Laptop className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                <h4 className="text-xs font-semibold">Desktop Local Provider Breakdown</h4>
+                <h4 className="text-xs font-semibold">桌面端本地供应商明细</h4>
               </div>
               <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-                Token metrics only · No USD billing
+                仅统计 Token · 不计 USD 费用
               </span>
             </div>
             {localModels.length === 0 ? (
               <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                No local direct or mock provider turns recorded on this device for this range.
+                该时间范围内当前设备无本地直连或 Mock 供应商对话记录。
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left text-[11px]">
                   <thead>
                     <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
-                      <th className="py-1.5 pr-2 font-medium">Model</th>
-                      <th className="py-1.5 pr-2 font-medium">Source</th>
-                      <th className="py-1.5 pr-2 text-right font-medium">Turns</th>
-                      <th className="py-1.5 pr-2 text-right font-medium">Tokens</th>
-                      <th className="py-1.5 text-right font-medium">Cost</th>
+                      <th className="py-1.5 pr-2 font-medium">模型</th>
+                      <th className="py-1.5 pr-2 font-medium">来源</th>
+                      <th className="py-1.5 pr-2 text-right font-medium">轮次</th>
+                      <th className="py-1.5 pr-2 text-right font-medium">Token</th>
+                      <th className="py-1.5 text-right font-medium">费用</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -720,7 +708,7 @@ export const AccountUsageSection: React.FC = () => {
                             {item.modelLabel || item.modelKey}
                           </div>
                           <div className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-                            in {formatTokenCount(item.inputTokens)} / out {formatTokenCount(item.outputTokens)}
+                            输入 {formatTokenCount(item.inputTokens)} / 输出 {formatTokenCount(item.outputTokens)}
                           </div>
                         </td>
                         <td className="py-1.5 pr-2">
@@ -732,13 +720,13 @@ export const AccountUsageSection: React.FC = () => {
                           </span>
                         </td>
                         <td className="font-code py-1.5 pr-2 text-right" style={{ color: "var(--text-secondary)" }}>
-                          {item.turns.toLocaleString()}
+                          {item.turns.toLocaleString("zh-CN")}
                         </td>
                         <td className="font-code py-1.5 pr-2 text-right" style={{ color: "var(--text-primary)" }}>
                           {formatTokenCount(item.totalTokens)}
                         </td>
                         <td className="py-1.5 text-right text-[10px]" style={{ color: "var(--text-muted)" }}>
-                          N/A
+                          不适用
                         </td>
                       </tr>
                     ))}
@@ -755,26 +743,26 @@ export const AccountUsageSection: React.FC = () => {
           style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
         >
           <div className="flex items-center justify-between gap-2">
-            <h4 className="text-xs font-semibold">Recent Gateway Requests</h4>
+            <h4 className="text-xs font-semibold">最近网关请求</h4>
             <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-              Latest {myUsageLogs.length}
+              最近 {myUsageLogs.length} 条
             </span>
           </div>
           {myUsageLogs.length === 0 ? (
             <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-              No gateway request logs found for this time window.
+              该时间窗口内暂无网关请求日志。
             </div>
           ) : (
             <div className="max-h-52 overflow-y-auto overflow-x-auto">
               <table className="w-full border-collapse text-left text-[11px]">
                 <thead>
                   <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
-                    <th className="py-1.5 pr-2 font-medium">Time</th>
-                    <th className="py-1.5 pr-2 font-medium">Model</th>
-                    <th className="py-1.5 pr-2 font-medium">Billing</th>
-                    <th className="py-1.5 pr-2 text-right font-medium">Tokens</th>
-                    <th className="py-1.5 pr-2 text-right font-medium">Cost</th>
-                    <th className="py-1.5 text-right font-medium">Status</th>
+                    <th className="py-1.5 pr-2 font-medium">时间</th>
+                    <th className="py-1.5 pr-2 font-medium">模型</th>
+                    <th className="py-1.5 pr-2 font-medium">计费来源</th>
+                    <th className="py-1.5 pr-2 text-right font-medium">Token</th>
+                    <th className="py-1.5 pr-2 text-right font-medium">费用</th>
+                    <th className="py-1.5 text-right font-medium">状态</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -795,7 +783,7 @@ export const AccountUsageSection: React.FC = () => {
                             color: log.billingSource === "org" ? "var(--accent)" : "var(--text-secondary)"
                           }}
                         >
-                          {log.billingSource === "org" ? "Org Gateway" : "BYOK Proxy"}
+                          {log.billingSource === "org" ? "组织模型" : "个人 BYOK"}
                         </span>
                       </td>
                       <td className="font-code py-1.5 pr-2 text-right" style={{ color: "var(--text-primary)" }}>
@@ -814,7 +802,7 @@ export const AccountUsageSection: React.FC = () => {
                                 : "rgb(239 68 68)"
                           }}
                         >
-                          {log.status}
+                          {formatLlmLogStatusLabel(log.status)}
                         </span>
                       </td>
                     </tr>
@@ -834,10 +822,10 @@ export const AccountUsageSection: React.FC = () => {
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <Shield className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-            <h4 className="text-xs font-semibold">Active Device Sessions</h4>
+            <h4 className="text-xs font-semibold">活跃设备会话</h4>
           </div>
           <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-            {myAuthSessions.length} active
+            {myAuthSessions.length} 个活跃
           </span>
         </div>
 
@@ -849,7 +837,7 @@ export const AccountUsageSection: React.FC = () => {
 
         {myAuthSessions.length === 0 ? (
           <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-            No active refresh sessions reported.
+            暂无活跃登录刷新会话。
           </div>
         ) : (
           <div className="space-y-2">
@@ -872,25 +860,25 @@ export const AccountUsageSection: React.FC = () => {
                         className="truncate text-[11px] font-medium"
                         title={sess.userAgent ?? sess.deviceLabel}
                       >
-                        {sess.deviceLabel || sess.userAgent || "Authenticated Session"}
+                        {sess.deviceLabel || sess.userAgent || "已登录会话"}
                       </span>
                       {isCurrent && (
                         <span
                           className="rounded px-1.5 py-0.5 text-[10px] font-medium"
                           style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
                         >
-                          Current Device
+                          当前设备
                         </span>
                       )}
                     </div>
                     <div className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-                      IP: {sess.ipAddress || "—"} · Last seen: {formatUsageDateTime(sess.lastSeenAt || sess.createdAt)} · Expires: {formatUsageDateTime(sess.expiresAt)}
+                      IP：{sess.ipAddress || "—"} · 最近活跃：{formatUsageDateTime(sess.lastSeenAt || sess.createdAt)} · 过期时间：{formatUsageDateTime(sess.expiresAt)}
                     </div>
                   </div>
                   {!isCurrent && (
                     <button
                       type="button"
-                      aria-label={`Revoke session ${sess.id}`}
+                      aria-label={`吊销会话 ${sess.id}`}
                       disabled={isBusy}
                       onClick={() => void handleRevokeSession(sess.id)}
                       className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-red-500 hover:bg-red-500/10 disabled:opacity-50"
@@ -901,7 +889,7 @@ export const AccountUsageSection: React.FC = () => {
                       ) : (
                         <Trash2 className="h-3 w-3" />
                       )}
-                      <span>Revoke</span>
+                      <span>吊销</span>
                     </button>
                   )}
                 </div>

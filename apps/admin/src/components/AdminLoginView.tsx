@@ -30,8 +30,8 @@ export const AdminLoginView: React.FC<{
   const [initialized, setInitialized] = useState<boolean | null>(null);
   const [checking, setChecking] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
-  const [orgName, setOrgName] = useState("Default Organization");
-  const [displayName, setDisplayName] = useState("Admin");
+  const [orgName, setOrgName] = useState("默认组织");
+  const [displayName, setDisplayName] = useState("管理员");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -75,15 +75,15 @@ export const AdminLoginView: React.FC<{
       const tokens =
         initialized === false
           ? await client.bootstrapAdmin({
-              orgName: orgName.trim() || "Default Organization",
-              displayName: displayName.trim() || "Admin",
+              orgName: orgName.trim() || "默认组织",
+              displayName: displayName.trim() || "管理员",
               email: email.trim(),
               password
             })
           : await client.login({
               email: email.trim(),
               password,
-              deviceLabel: "Control Center Portal"
+              deviceLabel: "中控门户"
             });
       onAuthenticated(tokens);
     } catch (err) {
@@ -170,7 +170,7 @@ export const AdminLoginView: React.FC<{
                 <input
                   id="admin-org-name"
                   type="text"
-                  aria-label="Organization Name"
+                  aria-label="组织名称"
                   value={orgName}
                   onChange={(e) => setOrgName(e.target.value)}
                   className="w-full rounded-xl px-3 py-2 text-xs outline-none"
@@ -191,7 +191,7 @@ export const AdminLoginView: React.FC<{
                 <input
                   id="admin-display-name"
                   type="text"
-                  aria-label="Admin Display Name"
+                  aria-label="管理员名称"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   className="w-full rounded-xl px-3 py-2 text-xs outline-none"
@@ -215,7 +215,7 @@ export const AdminLoginView: React.FC<{
             <input
               id="admin-email"
               type="email"
-              aria-label="Email"
+              aria-label="邮箱"
               placeholder="admin@company.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -238,7 +238,7 @@ export const AdminLoginView: React.FC<{
             <input
               id="admin-password"
               type="password"
-              aria-label="Password"
+              aria-label="密码"
               placeholder={initialized === false ? "至少 8 位字符" : "输入账号密码"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
