@@ -291,6 +291,11 @@ describe("protocol state machine & schemas", () => {
       const check = validateCronExpression(invalidExpr);
       expect(check.valid).toBe(false);
       expect(check.error).toBeTruthy();
+      if (invalidExpr.trim()) {
+        expect(check.error).toContain("Invalid cron expression");
+        expect(check.error).toContain("0 9 * * *");
+        expect(check.error).not.toMatch(/configuration entry|illegal characters|CronPattern/i);
+      }
 
       const parsed = RpcMethodSchemas["routine.upsert"].params.safeParse({
         id: "rtn_bad",

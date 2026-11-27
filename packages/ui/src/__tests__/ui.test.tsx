@@ -1320,7 +1320,8 @@ describe("packages/ui form state sync & feedback", () => {
     useHarnessStore.setState({ routinesModalOpen: true, routines: [], upsertRoutine });
 
     render(<RoutinesModal />);
-    fireEvent.change(screen.getByLabelText("例行任务名称"), {
+    const nameInput = screen.getByLabelText("例行任务名称");
+    fireEvent.change(nameInput, {
       target: { value: "Invalid Cron Probe" }
     });
     const cronInput = screen.getByLabelText("Cron 表达式");
@@ -1334,9 +1335,21 @@ describe("packages/ui form state sync & feedback", () => {
 
     const errorEl = screen.getByTestId("routine-cron-error");
     expect(errorEl.textContent).toContain("Invalid cron expression");
+    expect(errorEl.textContent).toContain("0 9 * * *");
+    expect(errorEl.textContent).not.toMatch(/configuration entry|illegal characters|CronPattern/i);
+    // 错误提示需放在两列输入行下方并占满表单宽度，避免挤在右半列破坏两列对齐
+    expect(nameInput.parentElement).toBe(cronInput.parentElement);
+    expect(nameInput.parentElement?.className).toContain("grid-cols-2");
+    expect(errorEl.closest(".grid-cols-2")).toBeNull();
+    expect(errorEl.className).toContain("w-full");
     expect(cronInput.getAttribute("aria-invalid")).toBe("true");
     expect(screen.queryByText("例行任务已添加。")).toBeNull();
     expect(upsertRoutine).not.toHaveBeenCalled();
+
+    // 修正为合法 Cron 后应立即清除行内错误
+    fireEvent.change(cronInput, { target: { value: "0 9 * * *" } });
+    expect(screen.queryByTestId("routine-cron-error")).toBeNull();
+    expect(cronInput.getAttribute("aria-invalid")).toBe("false");
   });
 
   it("Routines 修正非法 Cron 或清空为手动触发后可正常保存", async () => {
@@ -3921,6 +3934,7 @@ describe("packages/ui 对话代码块与 Verbose 工具参数长行可见横滑�
   const realInit = useHarnessStore.getState().init;
 
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
     useHarnessStore.setState({
       init: realInit,
@@ -5274,6 +5288,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
   }
 
   afterEach(async () => {
+    cleanup();
     await new Promise((r) => setTimeout(r, 0));
     useHarnessStore.setState({
       client: realClient,
@@ -5712,6 +5727,7 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
   const realClient = useHarnessStore.getState().client;
 
   afterEach(() => {
+    cleanup();
     useHarnessStore.setState({
       client: realClient,
       init: REAL_INIT,
@@ -9162,6 +9178,7 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
   });
 
   afterEach(() => {
+    cleanup();
     useHarnessStore.setState({
       client: realClient,
       init: REAL_INIT,
@@ -10345,6 +10362,7 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
   };
 
   afterEach(async () => {
+    cleanup();
     localStorage.removeItem(PREFS_KEY);
     vi.spyOn(ControlCenterClient.prototype, "logout").mockResolvedValue(undefined);
     await useHarnessStore.getState().logoutFromControlCenter().catch(() => {});
@@ -10622,6 +10640,7 @@ describe("模型目录关联填充、动态推理强度与读图拦截", () => {
   const realClient = useHarnessStore.getState().client;
 
   afterEach(() => {
+    cleanup();
     useHarnessStore.setState({
       client: realClient,
       init: REAL_INIT,
@@ -10848,6 +10867,7 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
   const realSendMessage = useHarnessStore.getState().sendMessage;
 
   afterEach(() => {
+    cleanup();
     useHarnessStore.setState({
       client: realClient,
       init: REAL_INIT,
@@ -11566,6 +11586,7 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     });
 
     useHarnessStore.setState({
+      init: vi.fn(async () => {}),
       notificationsEnabled: true,
       preventSleepEnabled: true,
       activeSessionStatus: "idle"

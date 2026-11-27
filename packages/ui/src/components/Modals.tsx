@@ -1127,11 +1127,14 @@ export const CustomizeModal: React.FC = () => {
   );
 };
 
+const ROUTINE_CRON_ERROR_MESSAGE =
+  "Invalid cron expression. Use 5 fields (e.g. 0 9 * * *), or leave blank for manual trigger.";
+
 function validateRoutineCronField(rawCron: string): string | null {
   const trimmed = rawCron.trim();
   if (!trimmed) return null;
   const result = validateCronExpression(trimmed);
-  return result.valid ? null : (result.error ?? "Cron 表达式格式无效。");
+  return result.valid ? null : ROUTINE_CRON_ERROR_MESSAGE;
 }
 
 export const RoutinesModal: React.FC = () => {
@@ -1352,25 +1355,25 @@ export const RoutinesModal: React.FC = () => {
               </span>
             )}
           </div>
-          <div className="grid grid-cols-2 items-start gap-2">
-            <input
-              ref={nameInputRef}
-              type="text"
-              aria-label="例行任务名称"
-              placeholder="任务名称（例如：每日总结）"
-              value={name}
-              disabled={savingForm}
-              onChange={(e) => {
-                setName(e.target.value);
-                if (feedback) setFeedback(null);
-              }}
-              className="w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)"
-              }}
-            />
-            <div className="flex flex-col gap-1">
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 items-stretch gap-2">
+              <input
+                ref={nameInputRef}
+                type="text"
+                aria-label="例行任务名称"
+                placeholder="任务名称（例如：每日总结）"
+                value={name}
+                disabled={savingForm}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (feedback) setFeedback(null);
+                }}
+                className="w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  border: "1px solid var(--border-subtle)"
+                }}
+              />
               <input
                 type="text"
                 aria-label="Cron 表达式"
@@ -1394,18 +1397,18 @@ export const RoutinesModal: React.FC = () => {
                   border: cronError ? "1px solid var(--diff-del-fg)" : "1px solid var(--border-subtle)"
                 }}
               />
-              {cronError && (
-                <p
-                  id="routine-cron-error"
-                  role="alert"
-                  data-testid="routine-cron-error"
-                  className="text-[11px] leading-snug"
-                  style={{ color: "var(--diff-del-fg)" }}
-                >
-                  {cronError}
-                </p>
-              )}
             </div>
+            {cronError && (
+              <p
+                id="routine-cron-error"
+                role="alert"
+                data-testid="routine-cron-error"
+                className="w-full break-words text-[11px] leading-snug"
+                style={{ color: "var(--diff-del-fg)" }}
+              >
+                {cronError}
+              </p>
+            )}
           </div>
           <textarea
             rows={2}
