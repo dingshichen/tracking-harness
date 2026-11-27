@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import { Eye, MessageSquareDashed, PanelLeftOpen, PanelRightOpen } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
@@ -47,6 +47,10 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     openPanels,
     togglePanel,
     sideChatOpen,
+    searchModalOpen,
+    customizeModalOpen,
+    routinesModalOpen,
+    settingsModalOpen,
     setModalOpen,
     activeArtifactId,
     workbenchMode,
@@ -216,6 +220,16 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   }, [authStatus, requiresCcAuth]);
   const compactWorkspace = viewportWidth <= 1200;
   const rightInspectorVisible = rightInspectorOpen && !sideChatOpen;
+  const [domModalOpen, setDomModalOpen] = useState(false);
+  useLayoutEffect(() => {
+    setDomModalOpen(Boolean(document.querySelector('[data-modal-backdrop="true"]')));
+  }, [toastMessage, searchModalOpen, customizeModalOpen, routinesModalOpen, settingsModalOpen]);
+  const hasOpenModal =
+    searchModalOpen ||
+    customizeModalOpen ||
+    routinesModalOpen ||
+    settingsModalOpen ||
+    domModalOpen;
   const previousCompactWorkspace = useRef(compactWorkspace);
 
   useEffect(() => {
@@ -241,7 +255,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <button
             type="button"
             aria-label="Close compact navigation"
-            className="fixed inset-0 z-40 cursor-default"
+            className="fixed inset-0 z-40 cursor-default bg-black/25 backdrop-blur-[1px] transition-opacity"
             onClick={toggleLeftSidebar}
           />
           <div className="fixed inset-y-0 left-0 z-50 shadow-2xl">
@@ -379,7 +393,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
             <button
               type="button"
               aria-label="Close compact inspector"
-              className="fixed inset-0 z-40 cursor-default"
+              className="fixed inset-0 z-40 cursor-default bg-black/25 backdrop-blur-[1px] transition-opacity"
               onClick={() => setRightInspectorOpen(false)}
             />
             <div className="fixed inset-y-0 right-0 z-50 shadow-2xl">
@@ -402,7 +416,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           role="status"
           aria-live="polite"
           data-testid="workbench-toast"
-          className="pointer-events-none fixed top-14 left-1/2 z-[100] max-w-[min(25rem,calc(100vw-2rem))] -translate-x-1/2 truncate rounded-full px-4 py-1.5 text-center text-xs font-medium xl:max-w-[min(32rem,calc(100vw-2rem))]"
+          data-toast-placement={hasOpenModal ? "modal-top" : "workbench"}
+          className={`pointer-events-none fixed ${hasOpenModal ? "top-2.5" : "top-14"} left-1/2 z-[100] max-w-[min(25rem,calc(100vw-2rem))] -translate-x-1/2 truncate rounded-full px-4 py-1.5 text-center text-xs font-medium xl:max-w-[min(32rem,calc(100vw-2rem))]`}
           style={{
             backgroundColor: "var(--bg-elevated)",
             border: "1px solid var(--border-strong)",
