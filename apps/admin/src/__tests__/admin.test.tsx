@@ -2388,4 +2388,106 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(screen.queryByTestId("add-web-tool-provider-btn")).toBeNull();
     expect(screen.queryByTestId("save-web-tools-config-btn")).toBeNull();
   });
+
+  it("renders ProvidersModelsView loading/empty guide cards, supports Escape close with aria-expanded and success notice, enforces auditor isolation, and keeps sidebar brand readable (#146)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-146-providers"
+    });
+
+    const providerList: ControlProviderSummary[] = [];
+    const createProviderSpy = vi.fn(async (input) => {
+      const created: ControlProviderSummary = {
+        id: "prov-new-146",
+        orgId: "org-1",
+        ownerUserId: null,
+        scope: "org",
+        name: input.name,
+        type: input.type,
+        baseUrl: input.baseUrl ?? null,
+        apiKeyMasked: "sk-****1460",
+        hasApiKey: true,
+        enabled: true,
+        createdAt: now,
+        updatedAt: now
+      };
+      providerList.push(created);
+      return created;
+    });
+
+    const adminClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listProviders: vi.fn(async () => [...providerList]),
+      listModels: vi.fn(async () => []),
+      createProvider: createProviderSpy
+    });
+
+    render(<App initialClient={adminClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    // 验证侧栏品牌区完整拆行展示与 title 提示，不将 Tracking Harness 与 中控中心 挤成单行截断
+    const brand = screen.getByTestId("admin-sidebar-brand");
+    expect(brand.getAttribute("title")).toBe("Tracking Harness 中控中心");
+    expect(within(brand).getByText("Tracking Harness")).toBeTruthy();
+    expect(within(brand).getByText("中控中心")).toBeTruthy();
+
+    // 切换到「供应商与模型」验证空态引导卡片
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
+    const emptyCard = await screen.findByTestId("admin-providers-empty");
+    expect(within(emptyCard).getByText("尚未配置任何组织供应商")).toBeTruthy();
+
+    const headerAddBtn = screen.getByTestId("admin-providers-add-btn");
+    expect(headerAddBtn.getAttribute("aria-expanded")).toBe("false");
+
+    // 点击空态内联新增按钮展开表单，再按 Escape 收起
+    fireEvent.click(within(emptyCard).getByTestId("admin-providers-empty-add-btn"));
+    expect(headerAddBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("添加组织级模型供应商")).toBeTruthy();
+    expect(screen.queryByTestId("admin-providers-empty")).toBeNull();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByText("添加组织级模型供应商")).toBeNull();
+      expect(headerAddBtn.getAttribute("aria-expanded")).toBe("false");
+    });
+
+    // 再次展开表单并创建供应商，验证成功提示条
+    fireEvent.click(headerAddBtn);
+    fireEvent.change(screen.getByLabelText("组织供应商名称"), {
+      target: { value: "企业 OpenAI 主线路" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存供应商" }));
+
+    await waitFor(() => {
+      expect(createProviderSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("admin-providers-action-notice").textContent).toContain(
+        "已添加组织供应商「企业 OpenAI 主线路」"
+      );
+      expect(screen.getByTestId("admin-provider-card-prov-new-146")).toBeTruthy();
+    });
+
+    // 验证只读审计员在空态下仅见只读提示且不渲染任何写操作按钮
+    cleanup();
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-auditor-146-providers"
+    });
+    const auditorClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
+      listProviders: vi.fn(async () => []),
+      listModels: vi.fn(async () => [])
+    });
+    render(<App initialClient={auditorClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
+    const auditorEmpty = await screen.findByTestId("admin-providers-empty");
+    expect(within(auditorEmpty).getByText(/请联系组织管理员添加并发布可用模型/)).toBeTruthy();
+    expect(screen.queryByTestId("admin-providers-add-btn")).toBeNull();
+    expect(screen.queryByTestId("admin-providers-empty-add-btn")).toBeNull();
+    expect(screen.queryByRole("button", { name: /新增组织供应商/ })).toBeNull();
+  });
 });

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Database, KeyRound, Pencil, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ChevronRight, Database, KeyRound, Pencil, Plus, RefreshCw, Trash2, X, Zap } from "lucide-react";
 import type {
   ControlModelSummary,
   ControlModelUpsertInput,
@@ -60,6 +60,7 @@ export const ProvidersModelsView: React.FC<{
   const [catalogSyncStatus, setCatalogSyncStatus] = useState<ModelCatalogSyncStatus | null>(null);
   const [syncingCatalog, setSyncingCatalog] = useState(false);
   const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null);
   const [confirmDeleteModelId, setConfirmDeleteModelId] = useState<string | null>(null);
@@ -95,11 +96,25 @@ export const ProvidersModelsView: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (!formOpen || !canWrite) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setFormOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [formOpen, canWrite]);
+
   const handleCreateProvider = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite) return;
     setSavingProvider(true);
     setError(null);
+    setActionNotice(null);
     try {
       const created = await client.createProvider({
         name: pName.trim() || `组织 ${formatProviderTypeLabel(pType)}`,
@@ -116,6 +131,7 @@ export const ProvidersModelsView: React.FC<{
       setPEnv("");
       setExpanded((prev) => ({ ...prev, [created.id]: true }));
       await load();
+      setActionNotice(`已添加组织供应商「${created.name}」`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -126,6 +142,7 @@ export const ProvidersModelsView: React.FC<{
   const handleCheck = async (providerId: string) => {
     await providerBusy.run(providerId, async () => {
       setError(null);
+      setActionNotice(null);
       try {
         const res = await client.checkProvider(providerId);
         setCheckResults((prev) => ({ ...prev, [providerId]: res }));
@@ -138,6 +155,7 @@ export const ProvidersModelsView: React.FC<{
   const handleFetchModels = async (providerId: string) => {
     await providerBusy.run(providerId, async () => {
       setError(null);
+      setActionNotice(null);
       try {
         const res = await client.fetchProviderModels({ providerId });
         setDiscoveredByProvider((prev) => ({ ...prev, [providerId]: res.models }));
@@ -150,12 +168,15 @@ export const ProvidersModelsView: React.FC<{
 
   const handleDeleteProvider = async (providerId: string) => {
     if (!canWrite) return;
+    const targetName = providers.find((p) => p.id === providerId)?.name ?? providerId;
     await providerBusy.run(providerId, async () => {
       setError(null);
+      setActionNotice(null);
       try {
         await client.deleteProvider(providerId);
         setConfirmDeleteProviderId((prev) => (prev === providerId ? null : prev));
         await load();
+        setActionNotice(`已删除组织供应商「${targetName}」`);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -167,6 +188,7 @@ export const ProvidersModelsView: React.FC<{
     setSyncingCatalog(true);
     setError(null);
     setCatalogNotice(null);
+    setActionNotice(null);
     try {
       const res = await client.syncModelCatalog();
       setCatalogSyncStatus(res.syncStatus);
@@ -185,6 +207,7 @@ export const ProvidersModelsView: React.FC<{
   const handlePublishDiscoveredModel = async (providerId: string, dm: DiscoveredModel) => {
     if (!canWrite) return;
     setError(null);
+    setActionNotice(null);
     try {
       const supportsReasoning = dm.supportsReasoning ?? false;
       const supportedEfforts = supportsReasoning ? (dm.supportedReasoningEfforts ?? []) : [];
@@ -208,6 +231,7 @@ export const ProvidersModelsView: React.FC<{
         visibility: "org_all"
       });
       await load();
+      setActionNotice(`已发布模型「${dm.label || dm.model}」到组织目录`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -216,10 +240,17 @@ export const ProvidersModelsView: React.FC<{
   const handleSaveModelMetadata = async (input: ControlModelUpsertInput) => {
     if (!canWrite) return;
     setError(null);
+    setActionNotice(null);
     try {
+      const isEdit = Boolean(input.id);
       await client.upsertModel(input);
       setEditingModelId(null);
       await load();
+      setActionNotice(
+        isEdit
+          ? `已更新模型「${input.label || input.modelKey}」参数`
+          : `已发布模型「${input.label || input.modelKey}」到组织目录`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -233,6 +264,7 @@ export const ProvidersModelsView: React.FC<{
     if (!canWrite) return;
     await modelBusy.run(m.id, async () => {
       setError(null);
+      setActionNotice(null);
       try {
         await client.upsertModel({
           id: m.id,
@@ -256,6 +288,7 @@ export const ProvidersModelsView: React.FC<{
           grantedUserIds: grantedUserIds ?? m.grantedUserIds
         });
         await load();
+        setActionNotice(`已更新模型「${m.label}」可见范围`);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -266,13 +299,15 @@ export const ProvidersModelsView: React.FC<{
     if (!canWrite) return;
     await modelBusy.run(m.id, async () => {
       setError(null);
+      setActionNotice(null);
       try {
+        const nextEnabled = !m.enabled;
         await client.upsertModel({
           id: m.id,
           providerId: m.providerId,
           modelKey: m.modelKey,
           label: m.label,
-          enabled: !m.enabled,
+          enabled: nextEnabled,
           catalogModelId: m.catalogModelId ?? null,
           supportsVision: m.supportsVision,
           supportsReasoning: m.supportsReasoning,
@@ -289,6 +324,7 @@ export const ProvidersModelsView: React.FC<{
           grantedUserIds: m.grantedUserIds
         });
         await load();
+        setActionNotice(`已${nextEnabled ? "启用" : "停用"}模型「${m.label}」`);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -297,13 +333,16 @@ export const ProvidersModelsView: React.FC<{
 
   const handleDeleteModel = async (modelId: string) => {
     if (!canWrite) return;
+    const targetName = models.find((m) => m.id === modelId)?.label ?? modelId;
     await modelBusy.run(modelId, async () => {
       setError(null);
+      setActionNotice(null);
       try {
         await client.deleteModel(modelId);
         setConfirmDeleteModelId((prev) => (prev === modelId ? null : prev));
         if (editingModelId === modelId) setEditingModelId(null);
         await load();
+        setActionNotice(`已移除模型「${targetName}」`);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -356,6 +395,9 @@ export const ProvidersModelsView: React.FC<{
           {canWrite && (
             <button
               type="button"
+              data-testid="admin-providers-add-btn"
+              aria-expanded={formOpen}
+              aria-controls="admin-create-provider-form"
               onClick={() => setFormOpen((v) => !v)}
               className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
             >
@@ -375,6 +417,31 @@ export const ProvidersModelsView: React.FC<{
         </div>
       )}
 
+      {actionNotice && (
+        <div
+          role="status"
+          data-testid="admin-providers-action-notice"
+          className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+          style={{
+            backgroundColor: "var(--status-success-bg)",
+            color: "var(--status-success-fg)"
+          }}
+        >
+          <span className="flex items-center gap-1.5">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            <span>{actionNotice}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="关闭操作提示"
+            onClick={() => setActionNotice(null)}
+            className="rounded p-0.5 hover:bg-black/10"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {error && (
         <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
           {error}
@@ -382,7 +449,8 @@ export const ProvidersModelsView: React.FC<{
       )}
 
       {formOpen && canWrite && (
-        <PanelCard title="添加组织级模型供应商">
+        <div id="admin-create-provider-form">
+          <PanelCard title="添加组织级模型供应商">
           <form onSubmit={(e) => void handleCreateProvider(e)} className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div>
               <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
@@ -479,10 +547,49 @@ export const ProvidersModelsView: React.FC<{
             </div>
           </form>
         </PanelCard>
+        </div>
       )}
 
-      <div className="space-y-3">
-        {providers.map((prov) => {
+      {loading && providers.length === 0 ? (
+        <PanelCard data-testid="admin-providers-loading">
+          <div className="flex items-center justify-center gap-2 py-8 text-xs" style={{ color: "var(--text-muted)" }}>
+            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+            <span>正在加载组织供应商与模型目录...</span>
+          </div>
+        </PanelCard>
+      ) : providers.length === 0 && !formOpen ? (
+        <PanelCard data-testid="admin-providers-empty">
+          <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+            <div
+              className="flex h-10 w-10 items-center justify-center rounded-2xl"
+              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+            >
+              <KeyRound className="h-5 w-5" />
+            </div>
+            <div className="max-w-md space-y-1">
+              <div className="text-sm font-semibold">尚未配置任何组织供应商</div>
+              <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                {canWrite
+                  ? "配置组织级模型供应商后，可检测上游连通性、拉取模型列表并按全员或指定成员范围发布到工作台使用。"
+                  : "当前组织尚未配置任何模型供应商，请联系组织管理员添加并发布可用模型。"}
+              </p>
+            </div>
+            {canWrite && (
+              <button
+                type="button"
+                data-testid="admin-providers-empty-add-btn"
+                onClick={() => setFormOpen(true)}
+                className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新增组织供应商</span>
+              </button>
+            )}
+          </div>
+        </PanelCard>
+      ) : (
+        <div className="space-y-3">
+          {providers.map((prov) => {
           const isExp = expanded[prov.id] ?? true;
           const provModels = models.filter((m) => m.providerId === prov.id);
           const check = checkResults[prov.id];
@@ -771,7 +878,8 @@ export const ProvidersModelsView: React.FC<{
             </PanelCard>
           );
         })}
-      </div>
+        </div>
+      )}
     </div>
   );
 };
