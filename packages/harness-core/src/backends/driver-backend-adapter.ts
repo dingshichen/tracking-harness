@@ -170,6 +170,15 @@ export interface SkillsBackendSource {
   readSkillFile: (relativePath: string) => Promise<string | null>;
 }
 
+/**
+ * 归一化技能文件内容，剥离 UTF-8 BOM 并将 CRLF / CR 统一转换为 LF，避免 YAML frontmatter 解析异常。
+ *
+ * @author ding.shichen
+ */
+function normalizeSkillContent(content: string): string {
+  return content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+}
+
 function globToRegExp(pattern: string): RegExp {
   const escaped = pattern
     .replace(/[.+^${}()|[\]\\]/g, "\\$&")
@@ -230,10 +239,11 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
   async read(filePath: string, offset = 0, limit = 500): Promise<ReadResult> {
     try {
       const normalized = normalizePosixPath(filePath);
-      const text = await this.source.readSkillFile(normalized);
-      if (text === null) {
+      const rawText = await this.source.readSkillFile(normalized);
+      if (rawText === null) {
         return { error: `Skill file not found: ${normalized}` };
       }
+      const text = normalizeSkillContent(rawText);
       const allLines = text.split("\n");
       const sliced = allLines.slice(offset, offset + limit);
       return {
@@ -250,10 +260,11 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
   async readRaw(filePath: string): Promise<ReadRawResult> {
     try {
       const normalized = normalizePosixPath(filePath);
-      const text = await this.source.readSkillFile(normalized);
-      if (text === null) {
+      const rawText = await this.source.readSkillFile(normalized);
+      if (rawText === null) {
         return { error: `Skill file not found: ${normalized}` };
       }
+      const text = normalizeSkillContent(rawText);
       const now = new Date().toISOString();
       const data: FileData = {
         content: text,
@@ -272,10 +283,11 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
       paths.map(async (rawPath): Promise<FileDownloadResponse> => {
         try {
           const normalized = normalizePosixPath(rawPath);
-          const text = await this.source.readSkillFile(normalized);
-          if (text === null) {
+          const rawText = await this.source.readSkillFile(normalized);
+          if (rawText === null) {
             return { path: rawPath, content: null, error: "file_not_found" };
           }
+          const text = normalizeSkillContent(rawText);
           return {
             path: rawPath,
             content: this.encoder.encode(text),
@@ -323,8 +335,9 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
         if (targetSeg && skill.id !== targetSeg) continue;
         const virtualPath = `/${skill.id}/SKILL.md`;
         if (globRegex && !globRegex.test(virtualPath)) continue;
-        const content = await this.source.readSkillFile(virtualPath);
-        if (!content) continue;
+        const rawContent = await this.source.readSkillFile(virtualPath);
+        if (!rawContent) continue;
+        const content = normalizeSkillContent(rawContent);
 
         const lines = content.split("\n");
         for (let idx = 0; idx < lines.length; idx++) {

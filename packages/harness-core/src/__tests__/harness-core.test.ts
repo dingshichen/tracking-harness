@@ -3280,4 +3280,175 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     expect(cleanupRes.session.worktree).toBeUndefined();
     expect(cleanupRes.session.workspaceRoot).toBe("/workspace");
   });
+
+  it("normalizes BOM and CRLF in SkillVirtualBackend so deepagents loads quoted YAML fields cleanly", async () => {
+    const reactSkillCrlfBom =
+      "\uFEFF" +
+      [
+        "---",
+        "name: vercel-react-best-practices",
+        "description: React and Next.js performance optimization guidelines.",
+        "license: MIT",
+        "metadata:",
+        "  author: vercel",
+        '  version: "1.0.0"',
+        "---",
+        "",
+        "# Vercel React Best Practices",
+        "Use async waterfalls elimination."
+      ].join("\r\n");
+
+    const vueSkillCrlf = [
+      "---",
+      "name: vue-best-practices",
+      "description: Vue 3 TypeScript and component best practices.",
+      "metadata:",
+      "  author: antfu",
+      '  version: "18.0.0"',
+      "---",
+      "",
+      "# Vue Best Practices",
+      "Prefer Composition API."
+    ].join("\r\n");
+
+    const skillDocs = new Map<string, string>([
+      ["vercel-react-best-practices", reactSkillCrlfBom],
+      ["vue-best-practices", vueSkillCrlf]
+    ]);
+    const skillSummaries: SkillSummary[] = [
+      {
+        id: "vercel-react-best-practices",
+        name: "vercel-react-best-practices",
+        description: "React and Next.js performance optimization guidelines.",
+        path: "/skills/vercel-react-best-practices/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: Math.ceil(reactSkillCrlfBom.length / 4)
+      },
+      {
+        id: "vue-best-practices",
+        name: "vue-best-practices",
+        description: "Vue 3 TypeScript and component best practices.",
+        path: "/skills/vue-best-practices/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: Math.ceil(vueSkillCrlf.length / 4)
+      }
+    ];
+
+    const readSkillFile = async (_wsRoot: string, relPath: string) => {
+      const normalized = relPath.replace(/^\/+/, "").replace(/^skills\//, "");
+      const parts = normalized.split("/").filter(Boolean);
+      if (parts[1] === "SKILL.md" && parts[0]) {
+        return skillDocs.get(parts[0]) ?? null;
+      }
+      return null;
+    };
+
+    const standalone = new SkillVirtualBackend({
+      listSkills: async () => skillSummaries,
+      readSkillFile: (relPath) => readSkillFile("/workspace", relPath)
+    });
+
+    const dl = await standalone.downloadFiles([
+      "/vercel-react-best-practices/SKILL.md",
+      "/vue-best-practices/SKILL.md"
+    ]);
+    for (const item of dl) {
+      expect(item.error).toBeNull();
+      const decoded = new TextDecoder().decode(item.content ?? new Uint8Array());
+      expect(decoded.startsWith("---\n")).toBe(true);
+      expect(decoded).not.toContain("\uFEFF");
+      expect(decoded).not.toContain("\r");
+    }
+
+    const readRes = await standalone.read("/vercel-react-best-practices/SKILL.md");
+    expect(readRes.error).toBeUndefined();
+    expect(readRes.content).not.toContain("\uFEFF");
+    expect(readRes.content).not.toContain("\r");
+
+    const rawRes = await standalone.readRaw("/vue-best-practices/SKILL.md");
+    expect(rawRes.error).toBeUndefined();
+    expect(rawRes.data?.content).not.toContain("\r");
+
+    const grepRes = await standalone.grep('version: "1\\.0\\.0"', "/");
+    expect(grepRes.matches).toHaveLength(1);
+    expect(grepRes.matches?.[0]?.text).not.toContain("\r");
+
+    const baseDriver = createInMemoryDriver();
+    const driver: IHarnessDriver = {
+      ...baseDriver,
+      env: {
+        ...baseDriver.env,
+        listSkills: async () => skillSummaries,
+        readSkillFile
+      }
+    };
+
+    const capturedSystemPrompts: string[] = [];
+    const recordSystemPrompt = (messages: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[0]) => {
+      const systemContent = messages
+        .filter((m) => m.getType() === "system")
+        .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+        .join("\n");
+      capturedSystemPrompts.push(systemContent);
+    };
+
+    class SkillYamlProbeModel extends DeterministicMockChatModel {
+      override bindTools(...args: Parameters<DeterministicMockChatModel["bindTools"]>) {
+        const baseBound = super.bindTools(...args);
+        const clone = new SkillYamlProbeModel({ modelName: this.modelName });
+        Object.assign(clone, baseBound);
+        return clone;
+      }
+
+      override async _generate(
+        messages: Parameters<DeterministicMockChatModel["_generate"]>[0],
+        options: Parameters<DeterministicMockChatModel["_generate"]>[1],
+        runManager?: Parameters<DeterministicMockChatModel["_generate"]>[2]
+      ) {
+        recordSystemPrompt(messages);
+        return super._generate(messages, options, runManager);
+      }
+
+      override async *_streamResponseChunks(
+        messages: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[0],
+        options: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[1],
+        runManager?: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[2]
+      ) {
+        recordSystemPrompt(messages);
+        yield* super._streamResponseChunks(messages, options, runManager);
+      }
+    }
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const engine = new HarnessEngine({
+        driver,
+        modelFactoryOptions: {
+          mockModelFactory: (cfg) => new SkillYamlProbeModel({ modelName: cfg.model })
+        }
+      });
+      await enableMockProviderAndModel(engine);
+
+      const session = await engine.createSession({ title: "CRLF Skill YAML Verification" });
+      await engine.sendMessage({ sessionId: session.id, content: "Verify CRLF skills" });
+      await waitForStatus(engine, session.id, "idle");
+
+      const allWarnErrorMessages = [
+        ...warnSpy.mock.calls.map((args) => args.map(String).join(" ")),
+        ...errorSpy.mock.calls.map((args) => args.map(String).join(" "))
+      ];
+      expect(allWarnErrorMessages.some((msg) => msg.includes("Invalid YAML in"))).toBe(false);
+
+      expect(capturedSystemPrompts.length).toBeGreaterThan(0);
+      expect(capturedSystemPrompts[0]).toContain("vercel-react-best-practices");
+      expect(capturedSystemPrompts[0]).toContain("vue-best-practices");
+    } finally {
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
 });

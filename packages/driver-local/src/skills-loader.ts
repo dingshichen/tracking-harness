@@ -37,13 +37,22 @@ function unquoteYamlScalar(value: string): string {
 }
 
 /**
+ * 归一化 SKILL.md 文本：剥离 UTF-8 BOM 并统一将 CRLF / CR 换行转换为 LF。
+ *
+ * @author ding.shichen
+ */
+export function normalizeSkillText(content: string): string {
+  return content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+}
+
+/**
  * 解析 SKILL.md 的 YAML Frontmatter，兼容单行与 `>` / `>-` / `|` / `|-` 多行折叠/字面块标量。
  *
  * @author ding.shichen
  */
 export function parseSkillFrontmatter(content: string): ParsedSkillFrontmatter {
-  const normalized = content.replace(/\r\n/g, "\n");
-  const fmMatch = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+  const normalized = normalizeSkillText(content);
+  const fmMatch = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
   if (!fmMatch) {
     const descMatch = normalized.match(/description:\s*(.+)/i);
     const nameMatch = normalized.match(/^name:\s*(.+)$/im);
@@ -294,7 +303,8 @@ export async function readSkillFileFromDirectories(
       return null;
     }
 
-    return await fs.readFile(realTarget, "utf8").catch(() => null);
+    const content = await fs.readFile(realTarget, "utf8").catch(() => null);
+    return content === null ? null : normalizeSkillText(content);
   }
 
   return null;

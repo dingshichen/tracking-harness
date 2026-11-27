@@ -9,6 +9,8 @@ import {
   createLocalDriver,
   detectGitContext,
   inspectGitWorktree,
+  normalizeSkillText,
+  parseSkillFrontmatter,
   removeGitWorktree
 } from "../index.js";
 
@@ -1065,6 +1067,62 @@ describe("driver-local", () => {
     } finally {
       await driverReopened?.close().catch(() => {});
       await driver.close().catch(() => {});
+    }
+  });
+
+  it("reads SKILL.md with UTF-8 BOM and CRLF line endings normalized to LF", async () => {
+    const wsDir = await makeTempWorkspace();
+    const homeDir = await makeTempWorkspace();
+    const skillDir = path.join(wsDir, ".agents", "skills", "vercel-react-best-practices");
+    await fs.mkdir(skillDir, { recursive: true });
+
+    const crlfWithBom =
+      "\uFEFF" +
+      [
+        "---",
+        "name: vercel-react-best-practices",
+        "description: React and Next.js performance optimization guidelines.",
+        "license: MIT",
+        "metadata:",
+        "  author: vercel",
+        '  version: "1.0.0"',
+        "---",
+        "",
+        "# Vercel React Best Practices",
+        "Line 1"
+      ].join("\r\n");
+
+    await fs.writeFile(path.join(skillDir, "SKILL.md"), crlfWithBom, "utf8");
+
+    expect(normalizeSkillText("\uFEFFa\r\nb\rc\n")).toBe("a\nb\nc\n");
+    expect(parseSkillFrontmatter(crlfWithBom)).toEqual({
+      name: "vercel-react-best-practices",
+      description: "React and Next.js performance optimization guidelines."
+    });
+
+    const driver = createLocalDriver({
+      workspaceRoot: wsDir,
+      dbPath: ":memory:",
+      homeDir,
+      enableBrowser: false
+    });
+
+    try {
+      const skills = await driver.env.listSkills(wsDir);
+      const found = skills.find((s) => s.id === "vercel-react-best-practices");
+      expect(found?.description).toBe("React and Next.js performance optimization guidelines.");
+
+      const content = await driver.env.readSkillFile?.(
+        wsDir,
+        "/skills/vercel-react-best-practices/SKILL.md"
+      );
+      expect(content).not.toBeNull();
+      expect(content?.startsWith("---\n")).toBe(true);
+      expect(content).not.toContain("\uFEFF");
+      expect(content).not.toContain("\r");
+      expect(content).toContain('  version: "1.0.0"\n---');
+    } finally {
+      await driver.close();
     }
   });
 });
