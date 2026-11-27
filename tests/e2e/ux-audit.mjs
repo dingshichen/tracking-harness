@@ -310,6 +310,86 @@ async function closeAnyModal(page) {
   }
 }
 
+/**
+ * Issue #145：校验多面板并存时 Diff 审查顶栏标题与「内联 / 并排」切换按钮单行展示且无纵排折字。
+ * @author ding.shichen
+ */
+async function assertDiffHeaderSingleLine(page, contextLabel) {
+  const check = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const pane = document.querySelector('section[aria-label="Diff 审查"]');
+    const titleEl = pane?.querySelector('[data-testid="diff-pane-title"]');
+    const modeGroup = pane?.querySelector('[role="group"][aria-label="Diff 视图模式"]');
+    const buttons = modeGroup ? Array.from(modeGroup.querySelectorAll("button")) : [];
+    const inlineBtn = buttons.find((btn) => (btn.textContent || "").trim() === "内联");
+    const splitBtn = buttons.find((btn) => (btn.textContent || "").trim() === "并排");
+    const conversation = document.querySelector('[data-testid="main-conversation-column"]');
+
+    const box = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return {
+        left: Math.round(r.left),
+        right: Math.round(r.right),
+        top: Math.round(r.top),
+        bottom: Math.round(r.bottom),
+        width: Math.round(r.width),
+        height: Math.round(r.height)
+      };
+    };
+
+    const paneRect = box(pane);
+    const titleRect = box(titleEl);
+    const inlineRect = box(inlineBtn);
+    const splitRect = box(splitBtn);
+    const conversationRect = box(conversation);
+
+    return {
+      found: Boolean(pane && titleEl && inlineBtn && splitBtn),
+      horizontalOverflowPx: Math.max(0, doc.scrollWidth - doc.clientWidth),
+      conversationWidthPx: conversationRect?.width ?? 0,
+      paneRect,
+      titleRect,
+      titleText: (titleEl?.textContent || "").trim(),
+      titleWhiteSpace: titleEl ? getComputedStyle(titleEl).whiteSpace : "",
+      inlineRect,
+      inlineWhiteSpace: inlineBtn ? getComputedStyle(inlineBtn).whiteSpace : "",
+      splitRect,
+      splitWhiteSpace: splitBtn ? getComputedStyle(splitBtn).whiteSpace : ""
+    };
+  });
+
+  if (
+    !check.found ||
+    check.horizontalOverflowPx > 0 ||
+    check.conversationWidthPx < 420 ||
+    !check.paneRect ||
+    check.paneRect.width < 260 ||
+    !check.titleRect ||
+    check.titleRect.width <= 0 ||
+    check.titleRect.height <= 0 ||
+    check.titleRect.height > 32 ||
+    check.titleWhiteSpace !== "nowrap" ||
+    check.titleText !== "Diff 审查" ||
+    check.titleRect.left < check.paneRect.left - 1 ||
+    check.titleRect.right > check.paneRect.right + 1 ||
+    !check.inlineRect ||
+    !check.splitRect ||
+    check.inlineWhiteSpace !== "nowrap" ||
+    check.splitWhiteSpace !== "nowrap" ||
+    check.inlineRect.height <= 0 ||
+    check.inlineRect.height > 30 ||
+    check.splitRect.height <= 0 ||
+    check.splitRect.height > 30 ||
+    check.inlineRect.right > check.paneRect.right + 1 ||
+    check.splitRect.right > check.paneRect.right + 1 ||
+    Math.abs(check.inlineRect.top - check.splitRect.top) > 2
+  ) {
+    throw new Error(`${contextLabel}: Diff 审查顶栏单行/宽度校验失败: ${JSON.stringify(check)}`);
+  }
+  return check;
+}
+
 async function sendPrompt(page, text) {
   await closeAnyModal(page);
   const input = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
@@ -2891,10 +2971,39 @@ async function main() {
 
       await page.locator('button[title="切换到深色主题"]').click();
       await page.keyboard.press("Control+`");
-      await page.locator('button[title="打开/关闭 Diff 审查"]').click();
-      await page.waitForTimeout(400);
-
+      await page.waitForTimeout(250);
+      // Issue #145：验证 1440px 统一工作台多面板下同时请求 Files + Diff + RightInspector / SideChatDrawer 时，
+      // 自动按优先级收敛左侧导航栏，保全 FileTreePane 与 Diff 审查（>= 260px）共存且顶栏单行不折字、标题不消失
+      const filesPane = page.locator('section[aria-label="文件浏览"]');
       const diffPane = page.locator('section[aria-label="Diff 审查"]');
+      const leftNav = page.locator('aside[aria-label="左侧导航栏"]');
+      if (!(await filesPane.isVisible().catch(() => false))) {
+        await page.locator('button[title="打开/关闭文件浏览"]').click();
+        await filesPane.waitFor({ state: "visible", timeout: 5_000 });
+      }
+      await page.locator('button[title="打开/关闭 Diff 审查"]').click();
+      await diffPane.waitFor({ state: "visible", timeout: 8_000 });
+      await leftNav.waitFor({ state: "hidden", timeout: 5_000 });
+      await filesPane.waitFor({ state: "visible", timeout: 3_000 });
+      await page.waitForTimeout(250);
+      const codeDiffHeaderCheck = await assertDiffHeaderSingleLine(page, "07-code-files-diff-1440");
+
+      await page.locator('button[title="打开侧边对话 (Ctrl+;)"]').click();
+      const sideDrawer07 = page.locator('aside[aria-label="侧边对话抽屉"]');
+      await sideDrawer07.waitFor({ state: "visible", timeout: 5_000 });
+      await filesPane.waitFor({ state: "visible", timeout: 3_000 });
+      await page.waitForTimeout(250);
+      const sideChatDiffHeaderCheck = await assertDiffHeaderSingleLine(page, "07-diff-sidechat-1440");
+      const diffSideChatScreenshot = await snap(page, "07e-diff-sidechat-multipanel.png");
+
+      // 收起侧边对话并关闭 Files 后，左侧导航栏自动恢复内联展示，保持后续场景状态一致
+      await sideDrawer07.locator('button[aria-label="收起侧边对话"]').click();
+      await sideDrawer07.waitFor({ state: "hidden", timeout: 3_000 });
+      await page.locator('button[title="打开/关闭文件浏览"]').click();
+      await filesPane.waitFor({ state: "hidden", timeout: 3_000 });
+      await leftNav.waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(250);
+
       await diffPane.waitFor({ state: "visible", timeout: 8_000 });
 
       const readLongLineScroll = async (mode) => diffPane.locator(`[data-diff-view="${mode}"]`).evaluate((container, { mode: viewMode, tail }) => {
@@ -3396,9 +3505,10 @@ async function main() {
       await diffPane.getByRole("button", { name: "内联", exact: true }).click();
       await page.waitForTimeout(300);
 
+      const finalDiffHeaderCheck = await assertDiffHeaderSingleLine(page, "07-final-diff");
       const telemetry = await collectDomTelemetry(page);
       const finalScreenshot = await snap(page, "07-diff-and-code-workbench.png");
-      return { screenshot, finalScreenshot, crossFileScreenshot, longCommentScreenshot, runningTelemetry, telemetry, diffChecks, runningHeaderAndSticky, crossFileHeaderAndSticky, mutexChecks, crossFileChecks, scopedPills, liveTodo };
+      return { screenshot, finalScreenshot, diffSideChatScreenshot, crossFileScreenshot, longCommentScreenshot, runningTelemetry, telemetry, diffChecks, codeDiffHeaderCheck, sideChatDiffHeaderCheck, finalDiffHeaderCheck, runningHeaderAndSticky, crossFileHeaderAndSticky, mutexChecks, crossFileChecks, scopedPills, liveTodo };
     });
 
     // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O) + FileTree 自动同步刷新
@@ -3884,11 +3994,112 @@ async function main() {
 
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "09-compact-1024.png");
+
+      // Issue #145：1024x768 紧凑视口下同时打开文件浏览与 Diff 审查并切至空会话欢迎页，确认图标与标题完整可见不被顶部裁切
+      const closeTerminalBtn = page.locator('section[aria-label="终端"] button[aria-label="关闭终端"]');
+      if (await closeTerminalBtn.isVisible().catch(() => false)) {
+        await closeTerminalBtn.click();
+        await page.locator('section[aria-label="终端"]').waitFor({ state: "hidden", timeout: 5_000 });
+      }
+      await expandLeftBtn.click();
+      const compactLeftNav = page.locator('aside[aria-label="左侧导航栏"]');
+      await compactLeftNav.waitFor({ state: "visible", timeout: 5_000 });
+      await compactLeftNav.locator('button:has-text("新建对话")').click();
+      const closeLeftOverlay = page.locator('button[aria-label="关闭紧凑导航栏"]');
+      if (await closeLeftOverlay.isVisible().catch(() => false)) {
+        await closeLeftOverlay.click();
+      }
+      await compactLeftNav.waitFor({ state: "hidden", timeout: 5_000 });
+
+      await expandRightBtn.click();
+      const compactInspector = page.locator('aside[aria-label="右侧检查器"]');
+      await compactInspector.waitFor({ state: "visible", timeout: 5_000 });
+      const compactFilesBtn = compactInspector.locator('button[title="打开/关闭文件浏览"]');
+      const compactDiffBtn = compactInspector.locator('button[title="打开/关闭 Diff 审查"]');
+      if ((await compactFilesBtn.getAttribute("aria-pressed")) !== "true") {
+        await compactFilesBtn.click();
+      }
+      if ((await compactDiffBtn.getAttribute("aria-pressed")) !== "true") {
+        await compactDiffBtn.click();
+      }
+      await page.locator('button[aria-label="关闭紧凑检查器"]').click();
+      await compactInspector.waitFor({ state: "hidden", timeout: 5_000 });
+      await page.waitForTimeout(300);
+
+      await page.locator('section[aria-label="文件浏览"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('section[aria-label="Diff 审查"]').waitFor({ state: "visible", timeout: 5_000 });
+      const compactEmptyDiffHeaderCheck = await assertDiffHeaderSingleLine(
+        page,
+        "09-compact-1024-empty-welcome-diff"
+      );
+
+      const assertWelcomeTopVisible = async (label) => {
+        const welcomeCheck = await page.evaluate(() => {
+          const mainCol = document.querySelector('[data-testid="main-conversation-column"]');
+          const viewport = mainCol?.querySelector(".overflow-y-auto");
+          const welcome = document.querySelector('[data-testid="empty-session-welcome"]');
+          const icon = document.querySelector('[data-testid="empty-session-welcome-icon"]');
+          const heading = welcome?.querySelector("h1");
+          const vRect = viewport?.getBoundingClientRect();
+          const iRect = icon?.getBoundingClientRect();
+          const hRect = heading?.getBoundingClientRect();
+          return {
+            found: Boolean(viewport && welcome && icon && heading),
+            scrollTop: viewport ? Math.round(viewport.scrollTop) : -1,
+            headingText: (heading?.textContent || "").trim(),
+            viewportRect: vRect
+              ? { top: Math.round(vRect.top), bottom: Math.round(vRect.bottom), height: Math.round(vRect.height) }
+              : null,
+            iconRect: iRect
+              ? { top: Math.round(iRect.top), bottom: Math.round(iRect.bottom), height: Math.round(iRect.height) }
+              : null,
+            headingRect: hRect
+              ? { top: Math.round(hRect.top), bottom: Math.round(hRect.bottom), height: Math.round(hRect.height) }
+              : null,
+            iconVisible: Boolean(vRect && iRect && iRect.top >= vRect.top - 1 && iRect.bottom <= vRect.bottom + 1),
+            headingVisible: Boolean(
+              vRect && iRect && hRect && hRect.top >= iRect.bottom - 1 && hRect.bottom <= vRect.bottom + 1
+            )
+          };
+        });
+        if (
+          !welcomeCheck.found ||
+          welcomeCheck.scrollTop !== 0 ||
+          welcomeCheck.headingText !== "今天想一起完成什么？" ||
+          !welcomeCheck.iconVisible ||
+          !welcomeCheck.headingVisible
+        ) {
+          throw new Error(`${label}: 1024x768 空会话欢迎页顶部可见性校验失败: ${JSON.stringify(welcomeCheck)}`);
+        }
+        return welcomeCheck;
+      };
+
+      const compactEmptyWelcomeCheck = await assertWelcomeTopVisible("09-compact-1024-empty-welcome");
+      const emptyWelcomeScreenshot = await snap(page, "09c-compact-1024-empty-welcome.png");
+
+      // 叠加终端进一步压缩主视口高度，确认欢迎页顶部仍不溢出裁切且 scrollTop 保持 0
+      await page.keyboard.press("Control+`");
+      await page.locator('section[aria-label="终端"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(250);
+      const compactEmptyWelcomeWithTerminalCheck = await assertWelcomeTopVisible(
+        "09-compact-1024-empty-welcome-with-terminal"
+      );
+      await page.keyboard.press("Control+`");
+      await page.locator('section[aria-label="终端"]').waitFor({ state: "hidden", timeout: 5_000 });
+
+      // 清理临时开启的文件与 Diff 面板
+      await page.locator('section[aria-label="Diff 审查"] button[aria-label="关闭 Diff 审查"]').click();
+      await page.locator('section[aria-label="文件浏览"] button[aria-label="关闭文件浏览"]').click();
+
       return {
         screenshot,
+        emptyWelcomeScreenshot,
         verboseScrolledScreenshot,
         telemetry,
         verboseLongLineChecks,
+        compactEmptyDiffHeaderCheck,
+        compactEmptyWelcomeCheck,
+        compactEmptyWelcomeWithTerminalCheck,
         compactToggleCheck: { expandLeftCount, expandRightCount, headerBox, leftToggleBox, rightToggleBox }
       };
     });

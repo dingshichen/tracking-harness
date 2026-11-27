@@ -32,6 +32,99 @@ import { SideChatDrawer } from "./SideChatDrawer.js";
 import { TerminalPane } from "./TerminalPane.js";
 import { WorktreeCleanupDialog } from "./WorktreeCleanupDialog.js";
 
+export const WORKBENCH_LAYOUT_WIDTHS = {
+  leftSidebar: 264,
+  rightInspector: 308,
+  sideChatWide: 360,
+  sideChatCompact: 280,
+  fileTree: 288,
+  minConversation: 420,
+  minRightSplit: 260
+} as const;
+
+export interface WorkspacePaneLayoutInput {
+  viewportWidth: number;
+  compactWorkspace: boolean;
+  leftSidebarOpen: boolean;
+  rightInspectorOpen: boolean;
+  sideChatOpen: boolean;
+  showFiles: boolean;
+  hasRightSplit: boolean;
+}
+
+export interface WorkspacePaneLayoutResult {
+  renderLeftSidebarInline: boolean;
+  renderRightInspectorInline: boolean;
+  renderFilesPane: boolean;
+  availableMainWidthPx: number;
+}
+
+/**
+ * 协调多面板并发时的水平宽度预算：
+ * 优先保障主对话列（>= 420px）与右侧主分屏面板（Artifact / Diff / Browser >= 260px）的可用宽度，
+ * 在空间不足时依次按优先级自动收敛 FileTreePane 与非紧凑屏左侧栏，避免压窄 Diff 顶栏折字或标题消失。
+ *
+ * @author ding.shichen
+ */
+export function resolveWorkspacePaneLayout(
+  input: WorkspacePaneLayoutInput
+): WorkspacePaneLayoutResult {
+  const {
+    viewportWidth,
+    compactWorkspace,
+    leftSidebarOpen,
+    rightInspectorOpen,
+    sideChatOpen,
+    showFiles,
+    hasRightSplit
+  } = input;
+
+  let renderLeftSidebarInline = !compactWorkspace && leftSidebarOpen;
+  const renderRightInspectorInline =
+    !compactWorkspace && !sideChatOpen && rightInspectorOpen;
+
+  const sideChatWidth = sideChatOpen
+    ? compactWorkspace
+      ? WORKBENCH_LAYOUT_WIDTHS.sideChatCompact
+      : WORKBENCH_LAYOUT_WIDTHS.sideChatWide
+    : 0;
+
+  const computeMainWidth = (leftInline: boolean) =>
+    viewportWidth -
+    (leftInline ? WORKBENCH_LAYOUT_WIDTHS.leftSidebar : 0) -
+    (renderRightInspectorInline ? WORKBENCH_LAYOUT_WIDTHS.rightInspector : 0) -
+    sideChatWidth;
+
+  let availableMainWidthPx = computeMainWidth(renderLeftSidebarInline);
+
+  const effectiveShowFiles = showFiles && !(compactWorkspace && sideChatOpen);
+  const requiredCoreMainWidth =
+    WORKBENCH_LAYOUT_WIDTHS.minConversation +
+    (hasRightSplit ? WORKBENCH_LAYOUT_WIDTHS.minRightSplit : 0);
+  const requiredTargetWidth =
+    requiredCoreMainWidth +
+    (effectiveShowFiles ? WORKBENCH_LAYOUT_WIDTHS.fileTree : 0);
+
+  // 优先收敛左侧导航栏（保留顶栏展开按钮供按需呼出），保全已显式打开的文件树与右侧分屏面板
+  if (renderLeftSidebarInline && availableMainWidthPx < requiredTargetWidth) {
+    renderLeftSidebarInline = false;
+    availableMainWidthPx = computeMainWidth(false);
+  }
+
+  // 收起左侧栏后若仍不足以同时容纳主对话区、右侧分屏面板与文件树，则自动收敛文件树
+  const requiredWithFilesWidth =
+    requiredCoreMainWidth + WORKBENCH_LAYOUT_WIDTHS.fileTree;
+  const renderFilesPane =
+    effectiveShowFiles && availableMainWidthPx >= requiredWithFilesWidth;
+
+  return {
+    renderLeftSidebarInline,
+    renderRightInspectorInline,
+    renderFilesPane,
+    availableMainWidthPx
+  };
+}
+
 const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   platformBridge
 }) => {
@@ -59,6 +152,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeArtifactId,
     sessions,
     activeSessionId,
+    artifacts,
     connected,
     connectionError,
     client,
@@ -229,6 +323,30 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   }, [authStatus, requiresCcAuth]);
   const compactWorkspace = viewportWidth <= 1200;
   const rightInspectorVisible = rightInspectorOpen && !sideChatOpen;
+  const hasRightSplit = (showArtifact && artifacts.length > 0) || showDiff || showBrowser;
+  const { renderLeftSidebarInline, renderFilesPane } = resolveWorkspacePaneLayout({
+    viewportWidth,
+    compactWorkspace,
+    leftSidebarOpen,
+    rightInspectorOpen,
+    sideChatOpen,
+    showFiles,
+    hasRightSplit
+  });
+  const leftSidebarDeferredByWidth =
+    !compactWorkspace && leftSidebarOpen && !renderLeftSidebarInline;
+  const [deferredLeftOverlayOpen, setDeferredLeftOverlayOpen] = useState(false);
+  const leftSidebarVisibleAnywhere =
+    renderLeftSidebarInline ||
+    (compactWorkspace && leftSidebarOpen) ||
+    (leftSidebarDeferredByWidth && deferredLeftOverlayOpen);
+
+  useEffect(() => {
+    if (!leftSidebarDeferredByWidth) {
+      setDeferredLeftOverlayOpen(false);
+    }
+  }, [leftSidebarDeferredByWidth]);
+
   const [domModalOpen, setDomModalOpen] = useState(false);
   useLayoutEffect(() => {
     setDomModalOpen(Boolean(document.querySelector('[data-modal-backdrop="true"]')));
@@ -259,14 +377,21 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       className="flex h-screen w-screen overflow-hidden"
       style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
     >
-      {!compactWorkspace && <LeftSidebar />}
-      {compactWorkspace && leftSidebarOpen && (
+      {renderLeftSidebarInline && <LeftSidebar />}
+      {((compactWorkspace && leftSidebarOpen) ||
+        (leftSidebarDeferredByWidth && deferredLeftOverlayOpen)) && (
         <>
           <button
             type="button"
             aria-label="关闭紧凑导航栏"
             className="fixed inset-0 z-40 cursor-default bg-black/25 backdrop-blur-[1px] transition-opacity"
-            onClick={toggleLeftSidebar}
+            onClick={() => {
+              if (compactWorkspace) {
+                toggleLeftSidebar();
+              } else {
+                setDeferredLeftOverlayOpen(false);
+              }
+            }}
           />
           <div className="fixed inset-y-0 left-0 z-50 shadow-2xl">
             <LeftSidebar />
@@ -283,12 +408,18 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           style={{ borderBottom: "1px solid var(--border-subtle)" }}
         >
           <div className="flex items-center gap-2">
-            {!leftSidebarOpen && (
+            {!leftSidebarVisibleAnywhere && (
               <button
                 type="button"
                 title="展开左侧导航栏"
                 aria-label="展开左侧导航栏"
-                onClick={toggleLeftSidebar}
+                onClick={() => {
+                  if (leftSidebarDeferredByWidth) {
+                    setDeferredLeftOverlayOpen(true);
+                  } else {
+                    toggleLeftSidebar();
+                  }
+                }}
                 className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
               >
                 <PanelLeftOpen className="h-4 w-4" />
@@ -377,7 +508,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
         {/* Elastic Multi-Panel Workspace Area */}
         <div ref={workspaceRef} className="flex min-h-0 flex-1 overflow-hidden">
-          {showFiles && !(compactWorkspace && sideChatOpen) && <FileTreePane />}
+          {renderFilesPane && <FileTreePane />}
 
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -413,12 +544,19 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               onClick={() => setRightInspectorOpen(false)}
             />
             <div className="fixed inset-y-0 right-0 z-50 shadow-2xl">
-              <RightInspector platformBridge={platformBridge} compact />
+              <RightInspector
+                platformBridge={platformBridge}
+                compact
+                filesPaneVisible={renderFilesPane}
+              />
             </div>
           </>
         )
       ) : (
-        <RightInspector platformBridge={platformBridge} />
+        <RightInspector
+          platformBridge={platformBridge}
+          filesPaneVisible={renderFilesPane}
+        />
       )}
 
       {/* Modals */}
