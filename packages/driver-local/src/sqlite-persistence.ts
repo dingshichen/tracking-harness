@@ -1024,7 +1024,9 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
   }
 
   async close(): Promise<void> {
-    this.db.close();
+    if (this.db.open) {
+      this.db.close();
+    }
   }
 }
 
