@@ -114,7 +114,8 @@ function createTestDriver(): IHarnessDriver {
         reasoningEffort:
           patch.reasoningEffort === null
             ? undefined
-            : (patch.reasoningEffort ?? prev.reasoningEffort)
+            : (patch.reasoningEffort ?? prev.reasoningEffort),
+        worktree: patch.worktree === null ? undefined : (patch.worktree ?? prev.worktree)
       };
       sessions.set(id, next);
       return next;
