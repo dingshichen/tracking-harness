@@ -7,6 +7,7 @@ import type {
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
+  InlineConfirmAction,
   PanelCard,
   StatusBadge,
   formatBytes,
@@ -289,39 +290,20 @@ export const RuntimeView: React.FC<{
                               <span>归档</span>
                             </button>
                           )}
-                          {confirmDeleteSessionId === s.id ? (
-                            <div className="flex items-center gap-1" data-testid={`delete-confirm-${s.id}`}>
-                              <button
-                                type="button"
-                                disabled={busySessionId === s.id}
-                                aria-label={`确认删除会话 ${s.title}`}
-                                onClick={() => void handleSessionAction(s.id, "delete")}
-                                className="flex items-center gap-1 rounded-lg bg-red-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-red-700 disabled:opacity-50"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                                <span>确认删除</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busySessionId === s.id}
-                                onClick={() => setConfirmDeleteSessionId(null)}
-                                className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                              >
-                                取消
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={busySessionId === s.id}
-                              aria-label={`删除会话 ${s.title}`}
-                              onClick={() => setConfirmDeleteSessionId(s.id)}
-                              className="flex items-center gap-1 rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500 hover:bg-red-500/20 disabled:opacity-50"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                              <span>删除</span>
-                            </button>
-                          )}
+                          <InlineConfirmAction
+                            confirming={confirmDeleteSessionId === s.id}
+                            busy={busySessionId === s.id}
+                            triggerLabel="删除"
+                            triggerAriaLabel={`删除会话 ${s.title}`}
+                            triggerIcon={<Trash2 className="h-3 w-3" />}
+                            confirmLabel="确认删除"
+                            confirmAriaLabel={`确认删除会话 ${s.title}`}
+                            confirmIcon={<Trash2 className="h-3 w-3" />}
+                            testId={`delete-confirm-${s.id}`}
+                            onRequestConfirm={() => setConfirmDeleteSessionId(s.id)}
+                            onConfirm={() => void handleSessionAction(s.id, "delete")}
+                            onCancel={() => setConfirmDeleteSessionId(null)}
+                          />
                         </>
                       )}
                     </div>

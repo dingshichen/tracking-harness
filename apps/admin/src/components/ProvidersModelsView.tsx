@@ -13,7 +13,7 @@ import type {
   ProviderCheckResult
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
+import { InlineConfirmAction, PanelCard, StatusBadge, useBusyGuard } from "./AdminPrimitives.js";
 import { ModelMetadataEditor } from "./ModelMetadataEditor.js";
 
 const PROVIDER_TYPES: Array<{ id: LlmProviderId; label: string; placeholderUrl: string }> = [
@@ -55,6 +55,10 @@ export const ProvidersModelsView: React.FC<{
   const [syncingCatalog, setSyncingCatalog] = useState(false);
   const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
+  const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null);
+  const [confirmDeleteModelId, setConfirmDeleteModelId] = useState<string | null>(null);
+  const providerBusy = useBusyGuard();
+  const modelBusy = useBusyGuard();
 
   const load = async () => {
     setLoading(true);
@@ -114,24 +118,42 @@ export const ProvidersModelsView: React.FC<{
   };
 
   const handleCheck = async (providerId: string) => {
-    setError(null);
-    try {
-      const res = await client.checkProvider(providerId);
-      setCheckResults((prev) => ({ ...prev, [providerId]: res }));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    await providerBusy.run(providerId, async () => {
+      setError(null);
+      try {
+        const res = await client.checkProvider(providerId);
+        setCheckResults((prev) => ({ ...prev, [providerId]: res }));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   const handleFetchModels = async (providerId: string) => {
-    setError(null);
-    try {
-      const res = await client.fetchProviderModels({ providerId });
-      setDiscoveredByProvider((prev) => ({ ...prev, [providerId]: res.models }));
-      setExpanded((prev) => ({ ...prev, [providerId]: true }));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    await providerBusy.run(providerId, async () => {
+      setError(null);
+      try {
+        const res = await client.fetchProviderModels({ providerId });
+        setDiscoveredByProvider((prev) => ({ ...prev, [providerId]: res.models }));
+        setExpanded((prev) => ({ ...prev, [providerId]: true }));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleDeleteProvider = async (providerId: string) => {
+    if (!canWrite) return;
+    await providerBusy.run(providerId, async () => {
+      setError(null);
+      try {
+        await client.deleteProvider(providerId);
+        setConfirmDeleteProviderId((prev) => (prev === providerId ? null : prev));
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   const handleSyncCatalog = async () => {
@@ -201,62 +223,83 @@ export const ProvidersModelsView: React.FC<{
     grantedUserIds?: string[]
   ) => {
     if (!canWrite) return;
-    try {
-      await client.upsertModel({
-        id: m.id,
-        providerId: m.providerId,
-        modelKey: m.modelKey,
-        label: m.label,
-        enabled: m.enabled,
-        catalogModelId: m.catalogModelId ?? null,
-        supportsVision: m.supportsVision,
-        supportsReasoning: m.supportsReasoning,
-        supportedReasoningEfforts: m.supportedReasoningEfforts,
-        reasoningEffort: m.reasoningEffort,
-        contextWindowTokens: m.contextWindowTokens,
-        maxOutputTokens: m.maxOutputTokens,
-        temperature: m.temperature,
-        fallbackModelIds: m.fallbackModelIds,
-        inputPricePerMtok: m.inputPricePerMtok,
-        outputPricePerMtok: m.outputPricePerMtok,
-        currency: m.currency,
-        visibility,
-        grantedUserIds: grantedUserIds ?? m.grantedUserIds
-      });
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    await modelBusy.run(m.id, async () => {
+      setError(null);
+      try {
+        await client.upsertModel({
+          id: m.id,
+          providerId: m.providerId,
+          modelKey: m.modelKey,
+          label: m.label,
+          enabled: m.enabled,
+          catalogModelId: m.catalogModelId ?? null,
+          supportsVision: m.supportsVision,
+          supportsReasoning: m.supportsReasoning,
+          supportedReasoningEfforts: m.supportedReasoningEfforts,
+          reasoningEffort: m.reasoningEffort,
+          contextWindowTokens: m.contextWindowTokens,
+          maxOutputTokens: m.maxOutputTokens,
+          temperature: m.temperature,
+          fallbackModelIds: m.fallbackModelIds,
+          inputPricePerMtok: m.inputPricePerMtok,
+          outputPricePerMtok: m.outputPricePerMtok,
+          currency: m.currency,
+          visibility,
+          grantedUserIds: grantedUserIds ?? m.grantedUserIds
+        });
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   const handleToggleModelEnabled = async (m: ControlModelSummary) => {
     if (!canWrite) return;
-    try {
-      await client.upsertModel({
-        id: m.id,
-        providerId: m.providerId,
-        modelKey: m.modelKey,
-        label: m.label,
-        enabled: !m.enabled,
-        catalogModelId: m.catalogModelId ?? null,
-        supportsVision: m.supportsVision,
-        supportsReasoning: m.supportsReasoning,
-        supportedReasoningEfforts: m.supportedReasoningEfforts,
-        reasoningEffort: m.reasoningEffort,
-        contextWindowTokens: m.contextWindowTokens,
-        maxOutputTokens: m.maxOutputTokens,
-        temperature: m.temperature,
-        fallbackModelIds: m.fallbackModelIds,
-        inputPricePerMtok: m.inputPricePerMtok,
-        outputPricePerMtok: m.outputPricePerMtok,
-        currency: m.currency,
-        visibility: m.visibility,
-        grantedUserIds: m.grantedUserIds
-      });
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    await modelBusy.run(m.id, async () => {
+      setError(null);
+      try {
+        await client.upsertModel({
+          id: m.id,
+          providerId: m.providerId,
+          modelKey: m.modelKey,
+          label: m.label,
+          enabled: !m.enabled,
+          catalogModelId: m.catalogModelId ?? null,
+          supportsVision: m.supportsVision,
+          supportsReasoning: m.supportsReasoning,
+          supportedReasoningEfforts: m.supportedReasoningEfforts,
+          reasoningEffort: m.reasoningEffort,
+          contextWindowTokens: m.contextWindowTokens,
+          maxOutputTokens: m.maxOutputTokens,
+          temperature: m.temperature,
+          fallbackModelIds: m.fallbackModelIds,
+          inputPricePerMtok: m.inputPricePerMtok,
+          outputPricePerMtok: m.outputPricePerMtok,
+          currency: m.currency,
+          visibility: m.visibility,
+          grantedUserIds: m.grantedUserIds
+        });
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleDeleteModel = async (modelId: string) => {
+    if (!canWrite) return;
+    await modelBusy.run(modelId, async () => {
+      setError(null);
+      try {
+        await client.deleteModel(modelId);
+        setConfirmDeleteModelId((prev) => (prev === modelId ? null : prev));
+        if (editingModelId === modelId) setEditingModelId(null);
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   return (
@@ -436,39 +479,46 @@ export const ProvidersModelsView: React.FC<{
           const provModels = models.filter((m) => m.providerId === prov.id);
           const check = checkResults[prov.id];
           const discovered = discoveredByProvider[prov.id] ?? [];
+          const provBusy = providerBusy.isBusy(prov.id);
 
           return (
             <PanelCard
               key={prov.id}
+              data-testid={`admin-provider-card-${prov.id}`}
               actions={
                 canWrite ? (
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      disabled={provBusy}
                       onClick={() => void handleCheck(prov.id)}
-                      className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                      className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
                     >
                       <Zap className="h-3 w-3" />
                       <span>测速</span>
                     </button>
                     <button
                       type="button"
+                      disabled={provBusy}
                       onClick={() => void handleFetchModels(prov.id)}
-                      className="rounded-lg bg-[var(--bg-sidebar)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                      className="rounded-lg bg-[var(--bg-sidebar)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
                     >
                       拉取模型
                     </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await client.deleteProvider(prov.id);
-                        await load();
-                      }}
-                      className="rounded-lg bg-red-500/10 p-1.5 text-red-500 hover:bg-red-500/20"
-                      aria-label={`Delete provider ${prov.name}`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <InlineConfirmAction
+                      confirming={confirmDeleteProviderId === prov.id}
+                      busy={provBusy}
+                      triggerAriaLabel={`删除供应商 ${prov.name}`}
+                      triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
+                      triggerClassName="rounded-lg bg-red-500/10 p-1.5 text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+                      confirmLabel="确认删除"
+                      confirmAriaLabel={`确认删除供应商 ${prov.name}`}
+                      confirmIcon={<Trash2 className="h-3 w-3" />}
+                      testId={`provider-delete-confirm-${prov.id}`}
+                      onRequestConfirm={() => setConfirmDeleteProviderId(prov.id)}
+                      onConfirm={() => void handleDeleteProvider(prov.id)}
+                      onCancel={() => setConfirmDeleteProviderId(null)}
+                    />
                   </div>
                 ) : undefined
               }
@@ -539,9 +589,11 @@ export const ProvidersModelsView: React.FC<{
                     <div className="space-y-2">
                       {provModels.map((m) => {
                         const isEditing = editingModelId === m.id;
+                        const modBusy = modelBusy.isBusy(m.id);
                         return (
                           <div
                             key={m.id}
+                            data-testid={`admin-model-row-${m.id}`}
                             className="space-y-2 rounded-xl px-3 py-2 text-xs"
                             style={{ backgroundColor: "var(--bg-sidebar)" }}
                           >
@@ -587,19 +639,21 @@ export const ProvidersModelsView: React.FC<{
                                   <>
                                     <button
                                       type="button"
+                                      disabled={modBusy}
                                       onClick={() => setEditingModelId(isEditing ? null : m.id)}
-                                      className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                                      className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
                                     >
                                       <Pencil className="h-3 w-3" />
                                       <span>{isEditing ? "收起编辑" : "编辑参数"}</span>
                                     </button>
                                     <select
                                       aria-label={`Visibility for ${m.modelKey}`}
+                                      disabled={modBusy}
                                       value={m.visibility}
                                       onChange={(e) =>
                                         void handleUpdateModelVisibility(m, e.target.value as ModelVisibility)
                                       }
-                                      className="rounded-lg px-2 py-1 text-[11px] outline-none"
+                                      className="rounded-lg px-2 py-1 text-[11px] outline-none disabled:opacity-50"
                                       style={{ backgroundColor: "var(--bg-elevated)" }}
                                     >
                                       <option value="org_all">全员可用</option>
@@ -610,6 +664,7 @@ export const ProvidersModelsView: React.FC<{
                                       <select
                                         multiple
                                         aria-label={`Granted users for ${m.modelKey}`}
+                                        disabled={modBusy}
                                         value={m.grantedUserIds ?? []}
                                         onChange={(e) => {
                                           const selected = Array.from(e.target.selectedOptions).map(
@@ -617,7 +672,7 @@ export const ProvidersModelsView: React.FC<{
                                           );
                                           void handleUpdateModelVisibility(m, "selected_users", selected);
                                         }}
-                                        className="h-14 rounded-lg px-2 py-1 text-[11px] outline-none"
+                                        className="h-14 rounded-lg px-2 py-1 text-[11px] outline-none disabled:opacity-50"
                                         style={{ backgroundColor: "var(--bg-elevated)" }}
                                       >
                                         {members.map((mem) => (
@@ -630,21 +685,26 @@ export const ProvidersModelsView: React.FC<{
 
                                     <button
                                       type="button"
+                                      disabled={modBusy}
                                       onClick={() => void handleToggleModelEnabled(m)}
-                                      className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                                      className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
                                     >
                                       {m.enabled ? "停用" : "启用"}
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        await client.deleteModel(m.id);
-                                        await load();
-                                      }}
-                                      className="rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500 hover:bg-red-500/20"
-                                    >
-                                      移除
-                                    </button>
+                                    <InlineConfirmAction
+                                      confirming={confirmDeleteModelId === m.id}
+                                      busy={modBusy}
+                                      triggerLabel="移除"
+                                      triggerAriaLabel={`移除模型 ${m.label}`}
+                                      triggerClassName="whitespace-nowrap rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+                                      confirmLabel="确认删除"
+                                      confirmAriaLabel={`确认删除模型 ${m.label}`}
+                                      confirmIcon={<Trash2 className="h-3 w-3" />}
+                                      testId={`model-delete-confirm-${m.id}`}
+                                      onRequestConfirm={() => setConfirmDeleteModelId(m.id)}
+                                      onConfirm={() => void handleDeleteModel(m.id)}
+                                      onCancel={() => setConfirmDeleteModelId(null)}
+                                    />
                                   </>
                                 )}
                               </div>

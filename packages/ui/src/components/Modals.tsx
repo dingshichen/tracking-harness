@@ -4,8 +4,6 @@ import {
   Archive,
   Bot,
   Check,
-  ChevronDown,
-  ChevronRight,
   Copy,
   FileText,
   Loader2,
@@ -47,6 +45,7 @@ import { AppearancePreferencesSection } from "./AppearancePreferencesSection.js"
 import { CustomizeMemorySection, CustomizeSkillsSection } from "./CustomizeSections.js";
 import { SettingsMcpSection, SettingsPluginsSection } from "./SettingsMcpPluginsSections.js";
 import { PermissionSettingsSection } from "./PermissionSettingsSection.js";
+import { AccountUsageSection } from "./AccountUsageSection.js";
 import {
   CustomModelEditorForm,
   ModelCapabilityBadges,
@@ -57,6 +56,7 @@ import {
   resolveProviderCredentialsPayload,
   type ProviderKeySource
 } from "./ProviderKeySourceField.js";
+import { ProviderCardHeader } from "./ProviderCardHeader.js";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -1728,6 +1728,7 @@ export const SettingsModal: React.FC = () => {
     controlCenterUrl,
     executionMode,
     platformBridge,
+    loadAccountUsageData,
     setServerUrl,
     setActiveModel,
     upsertProvider,
@@ -1741,6 +1742,7 @@ export const SettingsModal: React.FC = () => {
     updateSettings
   } = useHarnessStore();
   const isControlCenterMode = authStatus === "authenticated" && Boolean(currentUser);
+  const [activeTab, setActiveTab] = useState<"providers" | "account">("providers");
 
   const [gatewayInput, setGatewayInput] = useState("");
   const [formOpen, setFormOpen] = useState(false);
@@ -1780,10 +1782,23 @@ export const SettingsModal: React.FC = () => {
     text: string;
   } | null>(null);
 
-  // 组件常驻挂载，弹窗关闭时重置反馈信息，从外部入口跳转时自动滚动并聚焦到对应分区
+  // 组件常驻挂载，弹窗关闭时重置标签页与反馈信息，从外部入口跳转时切换到对应标签或滚动聚焦到对应分区
   useEffect(() => {
     if (!settingsModalOpen) {
+      setActiveTab("providers");
       setCompactionFeedback(null);
+      return;
+    }
+    if (settingsFocusSection === "account" || settingsFocusSection === "usage") {
+      if (isControlCenterMode) {
+        setActiveTab("account");
+        void loadAccountUsageData();
+      }
+      clearSettingsFocusSection();
+      return;
+    }
+    if (settingsFocusSection && activeTab !== "providers") {
+      setActiveTab("providers");
       return;
     }
     if (settingsFocusSection === "permissions") {
@@ -1798,8 +1813,18 @@ export const SettingsModal: React.FC = () => {
       clearSettingsFocusSection();
       appearanceSectionRef.current?.scrollIntoView?.({ block: "nearest" });
       appearanceSectionRef.current?.focus();
+    } else if (settingsFocusSection === "providers" || settingsFocusSection === "gateway") {
+      setActiveTab("providers");
+      clearSettingsFocusSection();
     }
-  }, [settingsModalOpen, settingsFocusSection, clearSettingsFocusSection]);
+  }, [
+    settingsModalOpen,
+    settingsFocusSection,
+    activeTab,
+    isControlCenterMode,
+    clearSettingsFocusSection,
+    loadAccountUsageData
+  ]);
 
   useEffect(() => {
     if (!settings) return;
@@ -1965,6 +1990,56 @@ export const SettingsModal: React.FC = () => {
       onClose={() => setModalOpen("settings", false)}
     >
       <div className="space-y-5">
+        {isControlCenterMode && (
+          <div
+            role="tablist"
+            aria-label="Settings Sections"
+            className="inline-flex rounded-xl p-1"
+            style={{
+              backgroundColor: "var(--bg-sidebar)",
+              border: "1px solid var(--border-subtle)"
+            }}
+          >
+            <button
+              type="button"
+              role="tab"
+              data-testid="settings-tab-providers"
+              aria-selected={activeTab === "providers"}
+              onClick={() => setActiveTab("providers")}
+              className="rounded-lg px-3 py-1.5 text-xs font-medium transition"
+              style={
+                activeTab === "providers"
+                  ? { backgroundColor: "var(--bg-elevated)", color: "var(--text-primary)" }
+                  : { color: "var(--text-secondary)" }
+              }
+            >
+              Providers &amp; Connectors
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="settings-tab-account"
+              aria-selected={activeTab === "account"}
+              onClick={() => {
+                setActiveTab("account");
+                void loadAccountUsageData();
+              }}
+              className="rounded-lg px-3 py-1.5 text-xs font-medium transition"
+              style={
+                activeTab === "account"
+                  ? { backgroundColor: "var(--bg-elevated)", color: "var(--text-primary)" }
+                  : { color: "var(--text-secondary)" }
+              }
+            >
+              Account &amp; Usage
+            </button>
+          </div>
+        )}
+
+        {isControlCenterMode && activeTab === "account" ? (
+          <AccountUsageSection />
+        ) : (
+          <>
         {/* 1. Model Providers Section (Control Center Managed + BYOK vs Local Standalone) */}
         {isControlCenterMode ? (
           <ControlCenterProvidersSection />
@@ -2180,114 +2255,32 @@ export const SettingsModal: React.FC = () => {
                   }}
                 >
                   {/* Provider Header */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <button
-                        type="button"
-                        aria-label={
-                          isExpanded
-                            ? `Collapse provider ${prov.name}`
-                            : `Expand provider ${prov.name}`
-                        }
-                        title={isExpanded ? "Collapse provider" : "Expand provider"}
-                        onClick={() =>
-                          setExpandedProviders((prev) => ({
-                            ...prev,
-                            [prov.id]: !isExpanded
-                          }))
-                        }
-                        className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
-                      >
-                        {isExpanded ? (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-
-                      <input
-                        type="checkbox"
-                        aria-label={`Enable provider ${prov.name}`}
-                        checked={prov.enabled !== false}
-                        onChange={(e) => void toggleProviderEnabled(prov.id, e.target.checked)}
-                      />
-
-                      <span className="truncate font-semibold">{prov.name}</span>
-
-                      <span
-                        className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                        style={{
-                          backgroundColor: "var(--bg-elevated)",
-                          color: "var(--text-secondary)"
-                        }}
-                      >
-                        {PROVIDER_TYPE_META[prov.type].label}
-                      </span>
-                      {prov.apiKeyEnv && (
-                        <span
-                          className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
-                          title={`API key resolved from process.env.${prov.apiKeyEnv}`}
-                        >
-                          env:{prov.apiKeyEnv}
-                        </span>
-                      )}
-
-                      <span
-                        className="font-code text-[11px]"
-                        style={{
-                          color: enabledCount > 0 ? "var(--accent)" : "var(--text-muted)"
-                        }}
-                      >
-                        {enabledCount}/{provModels.length} enabled
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        aria-label={`Fetch models for ${prov.name}`}
-                        disabled={isFetching}
-                        onClick={() => void handleFetchModels(prov.id)}
-                        className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50"
-                        style={{ backgroundColor: "var(--accent)" }}
-                      >
-                        {isFetching ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <RefreshCw className="h-3 w-3" />
-                        )}
-                        <span>{isFetching ? "Fetching..." : "Fetch Models"}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        title="Edit provider"
-                        aria-label={`Edit provider ${prov.name}`}
-                        onClick={() => openEditForm(prov)}
-                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-
-                      <button
-                        type="button"
-                        title="Delete provider"
-                        aria-label={`Delete provider ${prov.name}`}
-                        onClick={() => {
-                          if (editingProviderId === prov.id) resetForm();
-                          void deleteProvider(prov.id);
-                        }}
-                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
+                  <ProviderCardHeader
+                    provider={prov}
+                    protocolLabel={PROVIDER_TYPE_META[prov.type].label}
+                    enabledCount={enabledCount}
+                    totalCount={provModels.length}
+                    isExpanded={isExpanded}
+                    isFetching={isFetching}
+                    ariaSubject="provider"
+                    onToggleExpand={() =>
+                      setExpandedProviders((prev) => ({
+                        ...prev,
+                        [prov.id]: !isExpanded
+                      }))
+                    }
+                    onToggleEnabled={(enabled) => void toggleProviderEnabled(prov.id, enabled)}
+                    onFetchModels={() => void handleFetchModels(prov.id)}
+                    onEdit={() => openEditForm(prov)}
+                    onDelete={() => {
+                      if (editingProviderId === prov.id) resetForm();
+                      void deleteProvider(prov.id);
+                    }}
+                  />
 
                   {prov.baseUrl && (
                     <div
-                      className="font-code mt-1 truncate pl-6 text-[11px]"
+                      className="font-code mt-1.5 truncate pl-6 text-[11px]"
                       style={{ color: "var(--text-muted)" }}
                     >
                       {prov.baseUrl}
@@ -2886,6 +2879,8 @@ export const SettingsModal: React.FC = () => {
             </div>
           )}
         </section>
+        )}
+          </>
         )}
       </div>
     </ModalBackdrop>

@@ -9,7 +9,7 @@ import {
   type OrgMcpCatalogItem
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
+import { InlineConfirmAction, PanelCard, StatusBadge, useBusyGuard } from "./AdminPrimitives.js";
 
 interface KvDraftRow {
   key: string;
@@ -116,6 +116,8 @@ export const McpCatalogView: React.FC<{
   const [headerRows, setHeaderRows] = useState<KvDraftRow[]>([]);
   const [enabled, setEnabled] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const itemBusy = useBusyGuard();
 
   const load = async () => {
     setLoading(true);
@@ -231,39 +233,44 @@ export const McpCatalogView: React.FC<{
 
   const handleToggleItem = async (item: OrgMcpCatalogItem) => {
     if (!canWrite) return;
-    setError(null);
-    try {
-      await client.upsertOrgMcpCatalogItem({
-        id: item.id,
-        name: item.name,
-        description: item.description,
-        category: item.category,
-        transport: item.transport,
-        command: item.command ?? undefined,
-        args: item.args,
-        env: item.env,
-        secretEnvKeys: item.secretEnvKeys,
-        url: item.url ?? undefined,
-        headers: item.headers,
-        secretHeaderKeys: item.secretHeaderKeys,
-        enabled: !item.enabled
-      });
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    await itemBusy.run(item.id, async () => {
+      setError(null);
+      try {
+        await client.upsertOrgMcpCatalogItem({
+          id: item.id,
+          name: item.name,
+          description: item.description,
+          category: item.category,
+          transport: item.transport,
+          command: item.command ?? undefined,
+          args: item.args,
+          env: item.env,
+          secretEnvKeys: item.secretEnvKeys,
+          url: item.url ?? undefined,
+          headers: item.headers,
+          secretHeaderKeys: item.secretHeaderKeys,
+          enabled: !item.enabled
+        });
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   const handleDelete = async (item: OrgMcpCatalogItem) => {
     if (!canWrite) return;
-    setError(null);
-    try {
-      await client.deleteOrgMcpCatalogItem(item.id);
-      if (editingId === item.id) resetForm();
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    await itemBusy.run(item.id, async () => {
+      setError(null);
+      try {
+        await client.deleteOrgMcpCatalogItem(item.id);
+        setConfirmDeleteId((prev) => (prev === item.id ? null : prev));
+        if (editingId === item.id) resetForm();
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   const activeRows = transport === "stdio" ? envRows : headerRows;
@@ -602,6 +609,7 @@ export const McpCatalogView: React.FC<{
                   : (item.url ?? "");
               const envCount = Object.keys(item.env).length;
               const headerCount = Object.keys(item.headers).length;
+              const rowBusy = itemBusy.isBusy(item.id);
               return (
                 <div
                   key={item.id}
@@ -634,8 +642,9 @@ export const McpCatalogView: React.FC<{
                     <div className="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
+                        disabled={rowBusy}
                         onClick={() => void handleToggleItem(item)}
-                        className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                        className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
                         style={{ border: "1px solid var(--border-subtle)" }}
                       >
                         {item.enabled ? "停用" : "启用"}
@@ -643,21 +652,27 @@ export const McpCatalogView: React.FC<{
                       <button
                         type="button"
                         title="编辑"
+                        disabled={rowBusy}
                         aria-label={`编辑 MCP ${item.name}`}
                         onClick={() => openEditForm(item)}
-                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-50"
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        title="删除"
-                        aria-label={`删除 MCP ${item.name}`}
-                        onClick={() => void handleDelete(item)}
-                        className="rounded-lg p-1.5 hover:bg-red-500/10 hover:text-red-500"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <InlineConfirmAction
+                        confirming={confirmDeleteId === item.id}
+                        busy={rowBusy}
+                        triggerAriaLabel={`删除 MCP ${item.name}`}
+                        triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
+                        triggerClassName="rounded-lg bg-red-500/10 p-1.5 text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+                        confirmLabel="确认删除"
+                        confirmAriaLabel={`确认删除 MCP ${item.name}`}
+                        confirmIcon={<Trash2 className="h-3 w-3" />}
+                        testId={`mcp-delete-confirm-${item.id}`}
+                        onRequestConfirm={() => setConfirmDeleteId(item.id)}
+                        onConfirm={() => void handleDelete(item)}
+                        onCancel={() => setConfirmDeleteId(null)}
+                      />
                     </div>
                   )}
                 </div>

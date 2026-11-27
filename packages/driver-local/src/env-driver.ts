@@ -31,11 +31,18 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+export interface LocalEnvMetadataOptions {
+  hostLabel?: string;
+  mode?: "local" | "sandbox";
+  sandboxId?: string;
+}
+
 export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
   constructor(
     private readonly homeDir: string = os.homedir(),
     private readonly dbPath?: string,
-    private readonly dataDir?: string
+    private readonly dataDir?: string,
+    private readonly envOptions: LocalEnvMetadataOptions = {}
   ) {}
 
   async getEnvironmentInfo(activeRoot: string): Promise<EnvironmentInfo> {
@@ -62,14 +69,24 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
       // 不是 git 仓库
     }
 
+    const mode = this.envOptions.mode ?? "local";
+    const hostLabel =
+      this.envOptions.hostLabel ??
+      (mode === "sandbox"
+        ? this.envOptions.sandboxId
+          ? `Cloud Sandbox (${this.envOptions.sandboxId})`
+          : "Cloud Sandbox"
+        : "This computer");
+
     return {
-      hostLabel: "This computer",
-      mode: "local",
+      hostLabel,
+      mode,
       platform: `${os.platform()} (${os.arch()})`,
       workspaceRoots: [resolved],
       activeRoot: resolved,
       gitBranch,
       gitDirtyCount,
+      ...(this.envOptions.sandboxId ? { sandboxId: this.envOptions.sandboxId } : {}),
       vncAvailable: false
     };
   }

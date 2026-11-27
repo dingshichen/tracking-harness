@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { KeyRound, Laptop, Loader2, LogOut, RefreshCw, Save } from "lucide-react";
 import type {
   AuthSessionSummary,
@@ -8,7 +8,7 @@ import type {
   OrgRole
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
+import { PanelCard, StatusBadge, formatDateTime, useBusyGuard } from "./AdminPrimitives.js";
 
 /**
  * 面向所有登录用户的个人资料编辑、修改密码、组织切换与全端登录设备管理视图。
@@ -46,8 +46,10 @@ export const MyProfileView: React.FC<{
 
   const [sessions, setSessions] = useState<AuthSessionSummary[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(true);
-  const [revokingId, setRevokingId] = useState<string | null>(null);
   const [switchingOrg, setSwitchingOrg] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const switchingOrgRef = useRef(false);
+  const sessionBusy = useBusyGuard();
 
   useEffect(() => {
     setDisplayName(user.displayName);
@@ -131,12 +133,29 @@ export const MyProfileView: React.FC<{
   };
 
   const handleRevokeSession = async (sessionId: string) => {
-    setRevokingId(sessionId);
+    await sessionBusy.run(sessionId, async () => {
+      setError(null);
+      try {
+        await client.revokeMySession(sessionId);
+        await loadSessions();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleOrganizationChange = async (nextOrgId: string) => {
+    if (!nextOrgId || nextOrgId === activeOrg.id || switchingOrgRef.current) return;
+    switchingOrgRef.current = true;
+    setSwitchingOrg(true);
+    setError(null);
     try {
-      await client.revokeMySession(sessionId);
-      await loadSessions();
+      await onSwitchOrganization(nextOrgId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setRevokingId(null);
+      switchingOrgRef.current = false;
+      setSwitchingOrg(false);
     }
   };
 
@@ -148,6 +167,12 @@ export const MyProfileView: React.FC<{
           管理您的个人信息、修改登录密码，并查看或远程下线您在桌面端、Web 端和中控门户的登录设备。
         </p>
       </div>
+
+      {error && (
+        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+          {error}
+        </div>
+      )}
 
       {/* 账号概览 */}
       <PanelCard title="账号概览">
@@ -193,15 +218,8 @@ export const MyProfileView: React.FC<{
                 id="profile-active-org"
                 disabled={switchingOrg}
                 value={activeOrg.id}
-                onChange={async (e) => {
-                  setSwitchingOrg(true);
-                  try {
-                    await onSwitchOrganization(e.target.value);
-                  } finally {
-                    setSwitchingOrg(false);
-                  }
-                }}
-                className="w-full rounded-xl px-3 py-2 text-xs outline-none"
+                onChange={(e) => void handleOrganizationChange(e.target.value)}
+                className="w-full rounded-xl px-3 py-2 text-xs outline-none disabled:opacity-50"
                 style={{
                   backgroundColor: "var(--bg-composer)",
                   border: "1px solid var(--border-subtle)"
@@ -449,7 +467,7 @@ export const MyProfileView: React.FC<{
                   {!isRevoked && !isCurrent && (
                     <button
                       type="button"
-                      disabled={revokingId === s.id}
+                      disabled={sessionBusy.isBusy(s.id)}
                       onClick={() => void handleRevokeSession(s.id)}
                       className="flex items-center gap-1 rounded-lg bg-red-500/10 px-2.5 py-1 text-[11px] text-red-500 hover:bg-red-500/20 disabled:opacity-50"
                     >

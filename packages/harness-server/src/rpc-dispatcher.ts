@@ -293,7 +293,6 @@ async function executeRpcMethod(
       const deleted = await driver.persistence.settings.deletePreset(p.id);
       return { deleted };
     }
-
     case "terminal.list": {
       const p = params as { sessionId: string };
       return deps.ptyManager?.list(p.sessionId) ?? [];
@@ -323,6 +322,10 @@ async function executeRpcMethod(
       const p = params as { sessionId: string; terminalId: string };
       const closed = deps.ptyManager ? deps.ptyManager.close(p.sessionId, p.terminalId) : false;
       return { closed };
+    }
+    case "usage.localSummary": {
+      const p = (params as { range?: "today" | "7d" | "30d" } | undefined) ?? {};
+      return engine.getLocalUsageSummary(p.range ?? "30d");
     }
   }
 }

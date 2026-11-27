@@ -2,7 +2,13 @@ import React, { useEffect, useState } from "react";
 import { Activity, Play, RefreshCw, RotateCcw, Square, Trash2 } from "lucide-react";
 import type { WorkspaceSummary } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
+import {
+  InlineConfirmAction,
+  PanelCard,
+  StatusBadge,
+  formatDateTime,
+  useBusyGuard
+} from "./AdminPrimitives.js";
 
 /**
  * 工作区与沙箱容器生命周期管理视图：支持查看所属人、状态与唤醒/停止/重启/删除，并一键跳转到运行数据巡检。
@@ -15,7 +21,8 @@ export const WorkspacesView: React.FC<{
 }> = ({ client, canWrite, onInspectRuntime }) => {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const workspaceBusy = useBusyGuard();
   const [error, setError] = useState<string | null>(null);
 
   const load = async () => {
@@ -35,18 +42,20 @@ export const WorkspacesView: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const act = async (id: string, action: () => Promise<unknown>) => {
+  const act = async (id: string, action: () => Promise<unknown>, clearConfirm = false) => {
     if (!canWrite) return;
-    setBusyId(id);
-    setError(null);
-    try {
-      await action();
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
+    await workspaceBusy.run(id, async () => {
+      setError(null);
+      try {
+        await action();
+        if (clearConfirm) {
+          setConfirmDeleteId((prev) => (prev === id ? null : prev));
+        }
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   return (
@@ -94,7 +103,7 @@ export const WorkspacesView: React.FC<{
               </thead>
               <tbody>
                 {workspaces.map((ws) => {
-                  const busy = busyId === ws.id;
+                  const busy = workspaceBusy.isBusy(ws.id);
                   const tone =
                     ws.sandboxStatus === "running"
                       ? "success"
@@ -104,7 +113,7 @@ export const WorkspacesView: React.FC<{
                           ? "danger"
                           : "neutral";
                   return (
-                    <tr key={ws.id} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                    <tr key={ws.id} data-testid={`admin-workspace-row-${ws.id}`} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
                       <td className="py-2.5 pr-3">
                         <div className="font-medium">{ws.name}</div>
                         <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
@@ -147,7 +156,7 @@ export const WorkspacesView: React.FC<{
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void act(ws.id, () => client.wakeWorkspace(ws.id))}
-                                  className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] text-green-600 hover:bg-green-500/10"
+                                  className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] text-green-600 hover:bg-green-500/10 disabled:opacity-50"
                                 >
                                   <Play className="h-3 w-3" />
                                   <span>唤醒</span>
@@ -158,7 +167,7 @@ export const WorkspacesView: React.FC<{
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void act(ws.id, () => client.stopWorkspace(ws.id))}
-                                  className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] text-amber-600 hover:bg-amber-500/10"
+                                  className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] text-amber-600 hover:bg-amber-500/10 disabled:opacity-50"
                                 >
                                   <Square className="h-3 w-3" />
                                   <span>停止</span>
@@ -168,20 +177,25 @@ export const WorkspacesView: React.FC<{
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void act(ws.id, () => client.restartWorkspace(ws.id))}
-                                className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                                className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
                               >
                                 <RotateCcw className="h-3 w-3" />
                                 <span>重启</span>
                               </button>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => void act(ws.id, () => client.deleteWorkspace(ws.id))}
-                                className="flex items-center gap-1 rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500 hover:bg-red-500/20"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                                <span>删除</span>
-                              </button>
+                              <InlineConfirmAction
+                                confirming={confirmDeleteId === ws.id}
+                                busy={busy}
+                                triggerLabel="删除"
+                                triggerAriaLabel={`删除工作区 ${ws.name}`}
+                                triggerIcon={<Trash2 className="h-3 w-3" />}
+                                confirmLabel="确认删除"
+                                confirmAriaLabel={`确认删除工作区 ${ws.name}`}
+                                confirmIcon={<Trash2 className="h-3 w-3" />}
+                                testId={`workspace-delete-confirm-${ws.id}`}
+                                onRequestConfirm={() => setConfirmDeleteId(ws.id)}
+                                onConfirm={() => void act(ws.id, () => client.deleteWorkspace(ws.id), true)}
+                                onCancel={() => setConfirmDeleteId(null)}
+                              />
                             </>
                           )}
                         </div>

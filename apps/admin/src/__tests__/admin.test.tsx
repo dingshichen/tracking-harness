@@ -6,6 +6,7 @@ import {
   DEFAULT_MCP_SECURITY_POLICY,
   type AdminOverviewStats,
   type AuditLogRecord,
+  type AuthSessionSummary,
   type AuthTokensResponse,
   type ControlModelSummary,
   type ControlProviderSummary,
@@ -1518,5 +1519,698 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
     const quotasRefreshBtn = screen.getByRole("button", { name: "刷新配额与用量" });
     expect(quotasRefreshBtn.style.backgroundColor).toBe("");
     expect(quotasRefreshBtn.className).toContain("hover:bg-[var(--bg-hover)]");
+  });
+});
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与错误反馈 (#123)", () => {
+  afterEach(() => {
+    cleanup();
+    savePersistedAdminSession(null);
+  });
+
+  it("enforces two-step inline confirm, busy lock against double-click, and role='alert' error feedback across admin destructive actions", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-123"
+    });
+
+    const userSessions: AuthSessionSummary[] = [
+      {
+        id: "sess-u-1",
+        userId: "u-member",
+        activeOrgId: "org-1",
+        deviceLabel: "Desktop (macOS)",
+        ipAddress: "10.0.0.12",
+        createdAt: now,
+        lastSeenAt: now,
+        expiresAt: now
+      }
+    ];
+
+    let wsDef: ReturnType<typeof createDeferred<{ deleted: boolean }>> | null = null;
+    const deleteWorkspaceSpy = vi.fn(async () => {
+      if (wsDef) return wsDef.promise;
+      return { deleted: true };
+    });
+
+    let provDef: ReturnType<typeof createDeferred<{ deleted: boolean }>> | null = null;
+    const deleteProviderSpy = vi.fn(async () => {
+      if (provDef) return provDef.promise;
+      return { deleted: true };
+    });
+
+    let modDef: ReturnType<typeof createDeferred<{ deleted: boolean }>> | null = null;
+    const deleteModelSpy = vi.fn(async () => {
+      if (modDef) return modDef.promise;
+      return { deleted: true };
+    });
+
+    let quotaDef: ReturnType<typeof createDeferred<{ deleted: boolean }>> | null = null;
+    const deleteQuotaSpy = vi.fn(async () => {
+      if (quotaDef) return quotaDef.promise;
+      return { deleted: true };
+    });
+
+    let memberDef: ReturnType<typeof createDeferred<OrgMemberSummary>> | null = null;
+    const updateMemberSpy = vi.fn(async () => {
+      if (memberDef) return memberDef.promise;
+      return {
+        id: "mem-2",
+        orgId: "org-1",
+        userId: "u-member",
+        email: "member@acme.dev",
+        displayName: "Carl Member",
+        platformRole: "user" as const,
+        orgRole: "member" as const,
+        userStatus: "disabled" as const,
+        memberStatus: "active" as const,
+        createdAt: now
+      };
+    });
+
+    let revokeDef: ReturnType<typeof createDeferred<{ revoked: boolean }>> | null = null;
+    const revokeSessionSpy = vi.fn(async () => {
+      if (revokeDef) return revokeDef.promise;
+      return { revoked: true };
+    });
+
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      deleteWorkspace: deleteWorkspaceSpy,
+      deleteProvider: deleteProviderSpy,
+      deleteModel: deleteModelSpy,
+      deleteQuota: deleteQuotaSpy,
+      updateMember: updateMemberSpy,
+      listUserSessions: vi.fn(async () => userSessions),
+      revokeSession: revokeSessionSpy
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    const nav = screen.getByLabelText("Control Center Sections");
+
+    // 1) WorkspacesView: 删除工作区两步确认、取消复位、挂起期间按钮禁用防双击、失败显 alert、成功执行
+    fireEvent.click(within(nav).getByText("工作区与沙箱"));
+    const wsRow = await screen.findByTestId("admin-workspace-row-ws-1");
+    fireEvent.click(within(wsRow).getByRole("button", { name: "删除工作区 Default Workspace" }));
+    expect(deleteWorkspaceSpy).not.toHaveBeenCalled();
+    expect(within(wsRow).getByTestId("workspace-delete-confirm-ws-1")).toBeTruthy();
+
+    fireEvent.click(within(wsRow).getByRole("button", { name: "取消" }));
+    expect(within(wsRow).queryByTestId("workspace-delete-confirm-ws-1")).toBeNull();
+    expect(deleteWorkspaceSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(within(wsRow).getByRole("button", { name: "删除工作区 Default Workspace" }));
+    wsDef = createDeferred<{ deleted: boolean }>();
+    const wsConfirmBtn = within(wsRow).getByRole("button", { name: "确认删除工作区 Default Workspace" }) as HTMLButtonElement;
+    const wsCancelBtn = within(wsRow).getByRole("button", { name: "取消" }) as HTMLButtonElement;
+    const wsStopBtn = within(wsRow).getByRole("button", { name: "停止" }) as HTMLButtonElement;
+    fireEvent.click(wsConfirmBtn);
+    fireEvent.click(wsConfirmBtn);
+    expect(deleteWorkspaceSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(wsConfirmBtn.disabled).toBe(true);
+      expect(wsCancelBtn.disabled).toBe(true);
+      expect(wsStopBtn.disabled).toBe(true);
+    });
+    wsDef.reject(new Error("Workspace volume busy"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Workspace volume busy");
+      expect(wsConfirmBtn.disabled).toBe(false);
+    });
+    wsDef = null;
+    fireEvent.click(wsConfirmBtn);
+    await waitFor(() => {
+      expect(deleteWorkspaceSpy).toHaveBeenCalledTimes(2);
+      expect(deleteWorkspaceSpy).toHaveBeenLastCalledWith("ws-1");
+    });
+
+    // 2) ProvidersModelsView: 移除模型 & 删除供应商两步确认、防双击、失败显 alert
+    fireEvent.click(within(nav).getByText("供应商与模型"));
+    const modelRow = await screen.findByTestId("admin-model-row-m-1");
+    fireEvent.click(within(modelRow).getByRole("button", { name: "移除模型 GPT-4o Enterprise" }));
+    expect(deleteModelSpy).not.toHaveBeenCalled();
+    expect(within(modelRow).getByTestId("model-delete-confirm-m-1")).toBeTruthy();
+    fireEvent.click(within(modelRow).getByRole("button", { name: "取消" }));
+    expect(within(modelRow).queryByTestId("model-delete-confirm-m-1")).toBeNull();
+
+    fireEvent.click(within(modelRow).getByRole("button", { name: "移除模型 GPT-4o Enterprise" }));
+    modDef = createDeferred<{ deleted: boolean }>();
+    const modConfirmBtn = within(modelRow).getByRole("button", { name: "确认删除模型 GPT-4o Enterprise" }) as HTMLButtonElement;
+    fireEvent.click(modConfirmBtn);
+    fireEvent.click(modConfirmBtn);
+    expect(deleteModelSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(modConfirmBtn.disabled).toBe(true);
+      expect((within(modelRow).getByRole("button", { name: "停用" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+    modDef.reject(new Error("Model delete denied"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Model delete denied");
+      expect(modConfirmBtn.disabled).toBe(false);
+    });
+    modDef = null;
+    fireEvent.click(modConfirmBtn);
+    await waitFor(() => {
+      expect(deleteModelSpy).toHaveBeenCalledTimes(2);
+      expect(deleteModelSpy).toHaveBeenLastCalledWith("m-1");
+    });
+
+    const provCard = screen.getByTestId("admin-provider-card-prov-org-1");
+    fireEvent.click(within(provCard).getByRole("button", { name: "删除供应商 Enterprise OpenAI" }));
+    expect(deleteProviderSpy).not.toHaveBeenCalled();
+    expect(within(provCard).getByTestId("provider-delete-confirm-prov-org-1")).toBeTruthy();
+    fireEvent.click(within(provCard).getByRole("button", { name: "取消" }));
+    expect(within(provCard).queryByTestId("provider-delete-confirm-prov-org-1")).toBeNull();
+
+    fireEvent.click(within(provCard).getByRole("button", { name: "删除供应商 Enterprise OpenAI" }));
+    provDef = createDeferred<{ deleted: boolean }>();
+    const provConfirmBtn = within(provCard).getByRole("button", { name: "确认删除供应商 Enterprise OpenAI" }) as HTMLButtonElement;
+    fireEvent.click(provConfirmBtn);
+    fireEvent.click(provConfirmBtn);
+    expect(deleteProviderSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(provConfirmBtn.disabled).toBe(true);
+      expect((within(provCard).getByRole("button", { name: "测速" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+    provDef.reject(new Error("Provider still has active models"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Provider still has active models");
+      expect(provConfirmBtn.disabled).toBe(false);
+    });
+    provDef = null;
+    fireEvent.click(provConfirmBtn);
+    await waitFor(() => {
+      expect(deleteProviderSpy).toHaveBeenCalledTimes(2);
+      expect(deleteProviderSpy).toHaveBeenLastCalledWith("prov-org-1");
+    });
+
+    // 3) QuotasUsageView: 删除配额规则两步确认、防双击、失败显 alert
+    fireEvent.click(within(nav).getByText("配额与用量"));
+    const quotaRow = await screen.findByTestId("admin-quota-row-q-1");
+    fireEvent.click(within(quotaRow).getByRole("button", { name: "删除配额规则 Acme Corp (monthly)" }));
+    expect(deleteQuotaSpy).not.toHaveBeenCalled();
+    expect(within(quotaRow).getByTestId("quota-delete-confirm-q-1")).toBeTruthy();
+    fireEvent.click(within(quotaRow).getByRole("button", { name: "取消" }));
+    expect(within(quotaRow).queryByTestId("quota-delete-confirm-q-1")).toBeNull();
+
+    fireEvent.click(within(quotaRow).getByRole("button", { name: "删除配额规则 Acme Corp (monthly)" }));
+    quotaDef = createDeferred<{ deleted: boolean }>();
+    const quotaConfirmBtn = within(quotaRow).getByRole("button", { name: "确认删除配额规则 Acme Corp (monthly)" }) as HTMLButtonElement;
+    fireEvent.click(quotaConfirmBtn);
+    fireEvent.click(quotaConfirmBtn);
+    expect(deleteQuotaSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(quotaConfirmBtn.disabled).toBe(true);
+    });
+    quotaDef.reject(new Error("Quota rule delete failed"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Quota rule delete failed");
+      expect(quotaConfirmBtn.disabled).toBe(false);
+    });
+    quotaDef = null;
+    fireEvent.click(quotaConfirmBtn);
+    await waitFor(() => {
+      expect(deleteQuotaSpy).toHaveBeenCalledTimes(2);
+      expect(deleteQuotaSpy).toHaveBeenLastCalledWith("q-1");
+    });
+
+    // 4) UsersView: 禁用成员 & 强踢吊销在线会话两步确认、防双击、失败显 alert
+    fireEvent.click(within(nav).getByText("用户与角色"));
+    const userRow = await screen.findByTestId("admin-user-row-u-member");
+    fireEvent.click(within(userRow).getByRole("button", { name: "禁用成员 Carl Member" }));
+    expect(updateMemberSpy).not.toHaveBeenCalled();
+    expect(within(userRow).getByTestId("user-disable-confirm-u-member")).toBeTruthy();
+    fireEvent.click(within(userRow).getByRole("button", { name: "取消" }));
+    expect(within(userRow).queryByTestId("user-disable-confirm-u-member")).toBeNull();
+
+    fireEvent.click(within(userRow).getByRole("button", { name: "禁用成员 Carl Member" }));
+    memberDef = createDeferred<OrgMemberSummary>();
+    const disableConfirmBtn = within(userRow).getByRole("button", { name: "确认禁用成员 Carl Member" }) as HTMLButtonElement;
+    fireEvent.click(disableConfirmBtn);
+    fireEvent.click(disableConfirmBtn);
+    expect(updateMemberSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(disableConfirmBtn.disabled).toBe(true);
+      expect((within(userRow).getByLabelText("Role for member@acme.dev") as HTMLSelectElement).disabled).toBe(true);
+    });
+    memberDef.reject(new Error("Cannot disable member right now"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Cannot disable member right now");
+      expect(disableConfirmBtn.disabled).toBe(false);
+    });
+    memberDef = null;
+    fireEvent.click(disableConfirmBtn);
+    await waitFor(() => {
+      expect(updateMemberSpy).toHaveBeenCalledTimes(2);
+      expect(updateMemberSpy).toHaveBeenLastCalledWith("u-member", { status: "disabled" });
+    });
+
+    // 强踢吊销在线会话
+    fireEvent.click(within(userRow).getByRole("button", { name: "在线会话" }));
+    const sessionRow = await screen.findByTestId("admin-user-session-row-sess-u-1");
+    fireEvent.click(within(sessionRow).getByRole("button", { name: "强踢吊销会话 Desktop (macOS)" }));
+    expect(revokeSessionSpy).not.toHaveBeenCalled();
+    expect(within(sessionRow).getByTestId("session-revoke-confirm-sess-u-1")).toBeTruthy();
+    fireEvent.click(within(sessionRow).getByRole("button", { name: "取消" }));
+    expect(within(sessionRow).queryByTestId("session-revoke-confirm-sess-u-1")).toBeNull();
+
+    fireEvent.click(within(sessionRow).getByRole("button", { name: "强踢吊销会话 Desktop (macOS)" }));
+    revokeDef = createDeferred<{ revoked: boolean }>();
+    const revokeConfirmBtn = within(sessionRow).getByRole("button", { name: "确认吊销会话 Desktop (macOS)" }) as HTMLButtonElement;
+    fireEvent.click(revokeConfirmBtn);
+    fireEvent.click(revokeConfirmBtn);
+    expect(revokeSessionSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(revokeConfirmBtn.disabled).toBe(true);
+    });
+    revokeDef.reject(new Error("Session revoke upstream timeout"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Session revoke upstream timeout");
+      expect(revokeConfirmBtn.disabled).toBe(false);
+    });
+    revokeDef = null;
+    fireEvent.click(revokeConfirmBtn);
+    await waitFor(() => {
+      expect(revokeSessionSpy).toHaveBeenCalledTimes(2);
+      expect(revokeSessionSpy).toHaveBeenLastCalledWith("sess-u-1");
+    });
+  });
+
+  it("handles errors via role='alert' and prevents duplicate clicks on MyProfileView session revoke and org switch (#123)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-member-123"
+    });
+
+    const multiOrgTokens: AuthTokensResponse = {
+      ...makeTokens("member"),
+      organizations: [
+        { orgId: "org-1", orgSlug: "acme", orgName: "Acme Corp", role: "member" },
+        { orgId: "org-2", orgSlug: "beta", orgName: "Beta Lab", role: "member" }
+      ]
+    };
+
+    const switchDef = createDeferred<AuthTokensResponse>();
+    const refreshWithTokenSpy = vi
+      .fn()
+      .mockResolvedValueOnce(multiOrgTokens)
+      .mockImplementationOnce(async () => switchDef.promise);
+
+    const revokeDef = createDeferred<{ revoked: boolean }>();
+    const revokeMySessionSpy = vi.fn(async () => revokeDef.promise);
+
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: refreshWithTokenSpy as AdminControlCenterClient["refreshWithToken"],
+      getMe: vi.fn(async () => ({
+        user: multiOrgTokens.user,
+        activeOrg: multiOrgTokens.activeOrg,
+        orgRole: "member" as const,
+        organizations: multiOrgTokens.organizations,
+        currentSessionId: "sess-portal"
+      })),
+      getMyUsage: vi.fn(async () => ({
+        dashboard: {
+          range: "30d" as const,
+          from: now,
+          to: now,
+          totals: {
+            requests: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            costUsd: 0,
+            orgCostUsd: 0,
+            personalByokCostUsd: 0,
+            orgTokens: 0,
+            personalByokTokens: 0
+          },
+          byUser: [],
+          byModel: [],
+          byWorkspace: [],
+          byDay: []
+        },
+        logs: []
+      })),
+      getMyQuotas: vi.fn(async () => []),
+      listMySessions: vi.fn(async () => [
+        {
+          id: "sess-portal",
+          userId: "u-member",
+          activeOrgId: "org-1",
+          deviceLabel: "Control Center Portal",
+          ipAddress: "127.0.0.1",
+          createdAt: now,
+          lastSeenAt: now,
+          expiresAt: now
+        },
+        {
+          id: "sess-desktop",
+          userId: "u-member",
+          activeOrgId: "org-1",
+          deviceLabel: "Desktop (Windows)",
+          ipAddress: "127.0.0.1",
+          createdAt: now,
+          lastSeenAt: now,
+          expiresAt: now
+        }
+      ]),
+      revokeMySession: revokeMySessionSpy
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("portal-my-usage-view")).toBeTruthy();
+    });
+
+    const nav = screen.getByLabelText("Control Center Sections");
+    fireEvent.click(within(nav).getByText("个人资料与安全"));
+    await waitFor(() => {
+      expect(screen.getByTestId("portal-my-profile-view")).toBeTruthy();
+    });
+
+    // 组织切换挂起锁定与报错显示 role="alert"
+    const orgSelect = screen.getByLabelText("当前激活组织") as HTMLSelectElement;
+    fireEvent.change(orgSelect, { target: { value: "org-2" } });
+    fireEvent.change(orgSelect, { target: { value: "org-2" } });
+    expect(refreshWithTokenSpy).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(orgSelect.disabled).toBe(true);
+    });
+    switchDef.reject(new Error("Switch organization forbidden"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Switch organization forbidden");
+      expect(orgSelect.disabled).toBe(false);
+    });
+
+    // 远程下线会话挂起锁定与报错显示 role="alert"
+    const desktopRow = screen.getByTestId("my-session-row-sess-desktop");
+    const revokeBtn = within(desktopRow).getByRole("button", { name: "下线" }) as HTMLButtonElement;
+    fireEvent.click(revokeBtn);
+    fireEvent.click(revokeBtn);
+    expect(revokeMySessionSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(revokeBtn.disabled).toBe(true);
+    });
+    revokeDef.reject(new Error("Remote session revoke error"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Remote session revoke error");
+      expect(revokeBtn.disabled).toBe(false);
+    });
+  });
+
+  it("hides all destructive action triggers and confirmation controls across admin views for auditor role (#123)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-auditor-123"
+    });
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
+      listUserSessions: vi.fn(async () => [
+        {
+          id: "sess-u-1",
+          userId: "u-member",
+          activeOrgId: "org-1",
+          deviceLabel: "Desktop (macOS)",
+          ipAddress: "10.0.0.12",
+          createdAt: now,
+          lastSeenAt: now,
+          expiresAt: now
+        }
+      ])
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    const nav = screen.getByLabelText("Control Center Sections");
+
+    fireEvent.click(within(nav).getByText("工作区与沙箱"));
+    await screen.findByTestId("admin-workspace-row-ws-1");
+    expect(screen.queryByRole("button", { name: /删除工作区/ })).toBeNull();
+    expect(screen.queryByTestId("workspace-delete-confirm-ws-1")).toBeNull();
+
+    fireEvent.click(within(nav).getByText("供应商与模型"));
+    await screen.findByTestId("admin-provider-card-prov-org-1");
+    expect(screen.queryByRole("button", { name: /删除供应商/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /移除模型/ })).toBeNull();
+
+    fireEvent.click(within(nav).getByText("配额与用量"));
+    await screen.findByTestId("admin-quota-row-q-1");
+    expect(screen.queryByRole("button", { name: /删除配额规则/ })).toBeNull();
+
+    fireEvent.click(within(nav).getByText("用户与角色"));
+    const userRow = await screen.findByTestId("admin-user-row-u-member");
+    expect(screen.queryByRole("button", { name: /禁用成员/ })).toBeNull();
+    fireEvent.click(within(userRow).getByRole("button", { name: "在线会话" }));
+    await screen.findByTestId("admin-user-session-row-sess-u-1");
+    expect(screen.queryByRole("button", { name: /强踢吊销会话/ })).toBeNull();
+  });
+});
+
+describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高危操作二次确认 (#135)", () => {
+  afterEach(() => {
+    cleanup();
+    savePersistedAdminSession(null);
+  });
+
+  it("tracks PolicyView dirty state, discards changes, clears savedNotice on subsequent edits, and links default mode with allowed modes", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-135-policy"
+    });
+
+    const initialOrg: OrganizationSummary = {
+      ...makeOrg(),
+      defaultPermissionMode: "auto",
+      allowedPermissionModes: ["ask", "plan", "auto"],
+      deniedTools: ["delete"],
+      mcpPolicy: { ...DEFAULT_MCP_SECURITY_POLICY }
+    };
+    const updateOrgSpy = vi.fn(async (patch: Partial<OrganizationSummary>) => ({
+      ...initialOrg,
+      ...patch,
+      deniedTools: patch.deniedTools ?? initialOrg.deniedTools,
+      mcpPolicy: patch.mcpPolicy ?? initialOrg.mcpPolicy
+    }));
+
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      getOrganization: vi.fn(async () => initialOrg),
+      updateOrganization: updateOrgSpy as AdminControlCenterClient["updateOrganization"]
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const nav = screen.getByLabelText("Control Center Sections");
+    fireEvent.click(within(nav).getByText("安全策略"));
+    const policyView = await screen.findByTestId("admin-policy-view");
+    const saveBar = await within(policyView).findByTestId("policy-save-bar");
+    const saveBtn = within(saveBar).getByRole("button", { name: "保存组织策略" }) as HTMLButtonElement;
+
+    // 1. 初始干净态：保存栏位于表单上方，无未保存提示、无放弃按钮、保存按钮禁用
+    expect(saveBtn.disabled).toBe(true);
+    expect(within(saveBar).queryByTestId("policy-unsaved-notice")).toBeNull();
+    expect(within(saveBar).queryByTestId("policy-discard-btn")).toBeNull();
+    expect(within(saveBar).queryByTestId("policy-saved-notice")).toBeNull();
+
+    // 2. 点击快捷添加禁用工具后：立即进入未保存变更态并可放弃修改回滚
+    fireEvent.click(within(policyView).getByRole("button", { name: "+ execute" }));
+    expect(within(saveBar).getByTestId("policy-unsaved-notice")).toBeTruthy();
+    expect(saveBtn.disabled).toBe(false);
+    const discardBtn = within(saveBar).getByTestId("policy-discard-btn");
+    fireEvent.click(discardBtn);
+    expect(within(saveBar).queryByTestId("policy-unsaved-notice")).toBeNull();
+    expect(within(within(policyView).getByTestId("policy-denied-tools-list")).queryByText("execute")).toBeNull();
+    expect(saveBtn.disabled).toBe(true);
+
+    // 3. 取消勾选当前默认模式 auto，验证默认权限模式下拉框仅剩允许项并自动联动切换
+    const defaultSelect = within(policyView).getByLabelText("默认权限模式") as HTMLSelectElement;
+    expect(Array.from(defaultSelect.options).map((o) => o.value)).toEqual(["ask", "plan", "auto"]);
+    expect(defaultSelect.value).toBe("auto");
+
+    fireEvent.click(within(policyView).getByRole("button", { name: "✓ auto" }));
+    expect(Array.from(defaultSelect.options).map((o) => o.value)).toEqual(["ask", "plan"]);
+    expect(defaultSelect.value).toBe("ask");
+
+    // 4. 修改 MCP 策略并保存，验证成功提示出现且脏态归零
+    fireEvent.change(within(policyView).getByLabelText("Stdio 允许命令白名单"), {
+      target: { value: "npx, uvx" }
+    });
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(updateOrgSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          defaultPermissionMode: "ask",
+          allowedPermissionModes: ["ask", "plan"],
+          mcpPolicy: expect.objectContaining({
+            allowedStdioCommands: ["npx", "uvx"]
+          })
+        })
+      );
+      expect(within(saveBar).getByTestId("policy-saved-notice")).toBeTruthy();
+    });
+    expect(within(saveBar).queryByTestId("policy-unsaved-notice")).toBeNull();
+    expect(saveBtn.disabled).toBe(true);
+
+    // 5. 保存后发生任何二次修改，必须立即清除过期成功提示并重新展示未保存提示
+    fireEvent.click(within(policyView).getByRole("button", { name: "+ browser_*" }));
+    expect(within(saveBar).queryByTestId("policy-saved-notice")).toBeNull();
+    expect(within(saveBar).getByTestId("policy-unsaved-notice")).toBeTruthy();
+    expect(saveBtn.disabled).toBe(false);
+  });
+
+  it("enforces inline two-step confirm, Escape cancellation, busy lock, and auditor isolation on McpCatalogView and InlineConfirmAction (#135)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-135-mcp"
+    });
+
+    const catalogItems: OrgMcpCatalogItem[] = [
+      {
+        id: "org_mcp_ctx7",
+        orgId: "org-1",
+        name: "Context7 Docs",
+        description: "Documentation retrieval MCP",
+        category: "docs",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@upstash/context7-mcp"],
+        env: {},
+        secretEnvKeys: [],
+        url: null,
+        headers: {},
+        secretHeaderKeys: [],
+        enabled: true,
+        createdAt: now,
+        updatedAt: now
+      }
+    ];
+    let delDef: ReturnType<typeof createDeferred<{ deleted: boolean }>> | null = null;
+    const deleteMcpSpy = vi.fn(async () => {
+      if (delDef) return delDef.promise;
+      catalogItems.splice(0, catalogItems.length);
+      return { deleted: true };
+    });
+
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listOrgMcpCatalog: vi.fn(async () => [...catalogItems]),
+      deleteOrgMcpCatalogItem: deleteMcpSpy
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    const nav = screen.getByLabelText("Control Center Sections");
+
+    // 先验证 WorkspacesView 的 Escape 取消确认态
+    fireEvent.click(within(nav).getByText("工作区与沙箱"));
+    const wsRow = await screen.findByTestId("admin-workspace-row-ws-1");
+    fireEvent.click(within(wsRow).getByRole("button", { name: "删除工作区 Default Workspace" }));
+    expect(within(wsRow).getByTestId("workspace-delete-confirm-ws-1")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(within(wsRow).queryByTestId("workspace-delete-confirm-ws-1")).toBeNull();
+
+    // 验证 McpCatalogView 两步确认、Escape 取消、按钮取消、并发锁与错误重试
+    fireEvent.click(within(nav).getByText("MCP 目录"));
+    const mcpCard = await screen.findByTestId("admin-mcp-catalog-item-org_mcp_ctx7");
+    fireEvent.click(within(mcpCard).getByRole("button", { name: "删除 MCP Context7 Docs" }));
+    expect(deleteMcpSpy).not.toHaveBeenCalled();
+    expect(within(mcpCard).getByTestId("mcp-delete-confirm-org_mcp_ctx7")).toBeTruthy();
+
+    // 按 Escape 取消确认态
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(within(mcpCard).queryByTestId("mcp-delete-confirm-org_mcp_ctx7")).toBeNull();
+    expect(deleteMcpSpy).not.toHaveBeenCalled();
+
+    // 再次进入确认态后点击「取消」
+    fireEvent.click(within(mcpCard).getByRole("button", { name: "删除 MCP Context7 Docs" }));
+    fireEvent.click(within(mcpCard).getByRole("button", { name: "取消" }));
+    expect(within(mcpCard).queryByTestId("mcp-delete-confirm-org_mcp_ctx7")).toBeNull();
+
+    // 再次进入确认态并执行删除（挂起期间防双击 + 禁止 Escape 提前取消 + 失败显示 alert）
+    fireEvent.click(within(mcpCard).getByRole("button", { name: "删除 MCP Context7 Docs" }));
+    delDef = createDeferred<{ deleted: boolean }>();
+    const confirmBtn = within(mcpCard).getByRole("button", { name: "确认删除 MCP Context7 Docs" }) as HTMLButtonElement;
+    fireEvent.click(confirmBtn);
+    fireEvent.click(confirmBtn);
+    expect(deleteMcpSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(confirmBtn.disabled).toBe(true);
+      expect((within(mcpCard).getByRole("button", { name: "停用" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(within(mcpCard).getByTestId("mcp-delete-confirm-org_mcp_ctx7")).toBeTruthy();
+
+    delDef.reject(new Error("MCP catalog item delete failed"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("MCP catalog item delete failed");
+      expect(confirmBtn.disabled).toBe(false);
+    });
+
+    delDef = null;
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(deleteMcpSpy).toHaveBeenCalledTimes(2);
+      expect(deleteMcpSpy).toHaveBeenLastCalledWith("org_mcp_ctx7");
+      expect(screen.queryByTestId("admin-mcp-catalog-item-org_mcp_ctx7")).toBeNull();
+    });
+
+    // 验证 auditor 只读角色下 MCP 目录删除触发与确认控件隐藏
+    cleanup();
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-auditor-135-mcp"
+    });
+    const auditorMcpItems: OrgMcpCatalogItem[] = [
+      {
+        id: "org_mcp_ctx7",
+        orgId: "org-1",
+        name: "Context7 Docs",
+        description: "Documentation retrieval MCP",
+        category: "docs",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@upstash/context7-mcp"],
+        env: {},
+        secretEnvKeys: [],
+        url: null,
+        headers: {},
+        secretHeaderKeys: [],
+        enabled: true,
+        createdAt: now,
+        updatedAt: now
+      }
+    ];
+    const auditorClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
+      listOrgMcpCatalog: vi.fn(async () => auditorMcpItems)
+    });
+    render(<App initialClient={auditorClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByLabelText("Control Center Sections")).getByText("MCP 目录"));
+    await screen.findByTestId("admin-mcp-catalog-item-org_mcp_ctx7");
+    expect(screen.queryByRole("button", { name: /删除 MCP / })).toBeNull();
+    expect(screen.queryByTestId("mcp-delete-confirm-org_mcp_ctx7")).toBeNull();
   });
 });

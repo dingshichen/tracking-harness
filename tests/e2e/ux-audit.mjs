@@ -641,8 +641,54 @@ async function main() {
       if (webWindowControls !== 0) {
         throw new Error(`Web 模式下不应渲染桌面窗口控制按钮，实际发现 ${webWindowControls} 个`);
       }
+
+      // Issue #124: Web 云沙箱模式下 LeftSidebar 双行底栏完整可读且配 title，RightInspector 不得误标 This computer
+      const webIdentityCheck = await page.evaluate((wsId) => {
+        const trigger = document.querySelector('aside[aria-label="Left Sidebar"] [data-testid="sidebar-account-trigger"]');
+        const nameEl = document.querySelector('[data-testid="sidebar-account-name"]');
+        const envEl = document.querySelector('[data-testid="sidebar-environment-label"]');
+        const inspector = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
+        const hostEl = document.querySelector('[data-testid="environment-host-label"]');
+        const wsEl = document.querySelector('[data-testid="environment-workspace-label"]');
+        const nameRect = nameEl?.getBoundingClientRect();
+        const envRect = envEl?.getBoundingClientRect();
+        return {
+          triggerFound: Boolean(trigger),
+          triggerTitle: trigger?.getAttribute("title") ?? "",
+          triggerAriaLabel: trigger?.getAttribute("aria-label") ?? "",
+          accountText: nameEl?.textContent?.trim() ?? "",
+          accountTruncated: Boolean(nameEl && nameEl.scrollWidth > nameEl.clientWidth + 1),
+          envText: envEl?.textContent?.trim() ?? "",
+          envTruncated: Boolean(envEl && envEl.scrollWidth > envEl.clientWidth + 1),
+          stackedVertically: Boolean(nameRect && envRect && envRect.top >= nameRect.bottom - 1),
+          inspectorHasThisComputer: Boolean(inspector?.textContent?.includes("This computer")),
+          hostLabelText: hostEl?.textContent?.trim() ?? "",
+          hostLabelTitle: hostEl?.getAttribute("title") ?? "",
+          workspaceLabelText: wsEl?.textContent?.trim() ?? "",
+          workspaceLabelTitle: wsEl?.getAttribute("title") ?? "",
+          titleHasWsId: Boolean(wsId && wsEl?.getAttribute("title")?.includes(wsId))
+        };
+      }, e2eAuth.workspaceId);
+      if (
+        !webIdentityCheck.triggerFound ||
+        !webIdentityCheck.triggerTitle.includes("E2E Admin") ||
+        !webIdentityCheck.triggerTitle.includes("Default Workspace") ||
+        !webIdentityCheck.triggerAriaLabel.includes("E2E Admin") ||
+        webIdentityCheck.accountText !== "E2E Admin" ||
+        webIdentityCheck.accountTruncated ||
+        webIdentityCheck.envText !== "Default Workspace" ||
+        webIdentityCheck.envTruncated ||
+        !webIdentityCheck.stackedVertically ||
+        webIdentityCheck.inspectorHasThisComputer ||
+        !webIdentityCheck.hostLabelText.includes("Cloud Sandbox") ||
+        webIdentityCheck.workspaceLabelText !== "Default Workspace" ||
+        !webIdentityCheck.titleHasWsId
+      ) {
+        throw new Error(`Web 云沙箱底栏或右侧环境身份校验失败 (#124): ${JSON.stringify(webIdentityCheck)}`);
+      }
+
       const screenshot = await snap(page, "01-web-light-1440.png");
-      return { screenshot, telemetry, initialSessionCount, starterPromptCount };
+      return { screenshot, telemetry, initialSessionCount, starterPromptCount, webIdentityCheck };
     });
 
     // 2. 深色模式切换（1440x900）
@@ -1278,10 +1324,87 @@ async function main() {
       return { screenshot };
     });
 
+    // 3f. Web 工作台「账户与用量」标签页（资料/组织/配额/用量/设备会话）与深浅双主题校验 (#96)
+    await runScenario(scenarios, "03f-settings-account-usage", async () => {
+      try {
+        await page.locator('button[title="Settings"]').click();
+        const dialog = page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="settings-tab-account"]').click();
+        await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        await dialog.locator('[data-testid="account-display-name"]').waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="kpi-org-tokens"]').waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="usage-range-7d"]').click();
+        await dialog.locator('[data-testid="usage-range-30d"]').click();
+
+        const accountText = await dialog.innerText();
+        if (!accountText.includes(e2eCredentials.email) || accountText.includes(e2eAuth.accessToken)) {
+          throw new Error(`账户与用量看板内容异常或疑似泄露令牌: ${accountText.slice(0, 300)}`);
+        }
+        const sessionCardsCount = await dialog.locator('[data-testid^="auth-session-"]').count();
+        if (sessionCardsCount < 1) {
+          throw new Error("活跃设备会话列表不应为空");
+        }
+
+        const dialogTelemetry = await collectDomTelemetry(page);
+        if (dialogTelemetry.horizontalOverflowPx > 0 || dialogTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`03f 浅色模式遥测异常: ${JSON.stringify(dialogTelemetry)}`);
+        }
+        const lightScreenshot = await snap(page, "03f-settings-account-usage-light.png");
+
+        await closeAnyModal(page);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.waitForTimeout(200);
+
+        await page.locator('button[title="Settings"]').click();
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="settings-tab-account"]').click();
+        await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
+        await page.waitForTimeout(200);
+
+        const darkDialogTelemetry = await collectDomTelemetry(page);
+        if (
+          !darkDialogTelemetry.darkTheme ||
+          darkDialogTelemetry.horizontalOverflowPx > 0 ||
+          darkDialogTelemetry.unlabeledVisibleButtonsCount > 0
+        ) {
+          throw new Error(`03f 深色模式遥测异常: ${JSON.stringify(darkDialogTelemetry)}`);
+        }
+        const darkScreenshot = await snap(page, "03f-settings-account-usage-dark.png");
+
+        await closeAnyModal(page);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click();
+          await page.waitForTimeout(150);
+        }
+        const telemetry = await collectDomTelemetry(page);
+        return {
+          lightScreenshot,
+          darkScreenshot,
+          sessionCardsCount,
+          telemetry,
+          dialogTelemetry,
+          darkDialogTelemetry
+        };
+      } finally {
+        await closeAnyModal(page).catch(() => {});
+        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+      }
+    });
+
     // 4. 流式对话 + Composer 扩展浮层
     await runScenario(scenarios, "04-chat-streaming-composer", async () => {
       await sendPrompt(page, "Hello Tracking Harness, summarize current workspace design.");
       await page.locator('text=Deterministic Mock Agent').first().waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('[data-testid="message-token-usage"]').first().waitFor({ state: "visible", timeout: 8_000 });
+      await page.locator('[data-testid="session-usage-summary"]').waitFor({ state: "visible", timeout: 8_000 });
 
       const composerAndMarkdown = await page.evaluate(() => {
         const textarea = document.querySelector('textarea[placeholder="Type / for commands"]');
@@ -1294,7 +1417,9 @@ async function main() {
           composerValue: textarea instanceof HTMLTextAreaElement ? textarea.value : null,
           composerFocused: textarea === document.activeElement,
           hasBoldMockAgent: strongTexts.includes("Deterministic Mock Agent"),
-          hasRawAsterisks: mainText.includes("**Deterministic Mock Agent**")
+          hasRawAsterisks: mainText.includes("**Deterministic Mock Agent**"),
+          msgUsageText: document.querySelector('[data-testid="message-token-usage"]')?.textContent ?? "",
+          sessUsageText: document.querySelector('[data-testid="session-usage-summary"]')?.textContent ?? ""
         };
       });
       if (composerAndMarkdown.composerValue !== "") {
@@ -1305,6 +1430,9 @@ async function main() {
       }
       if (!composerAndMarkdown.hasBoldMockAgent || composerAndMarkdown.hasRawAsterisks) {
         throw new Error(`Assistant 回复未正确渲染 Markdown 粗体: ${JSON.stringify(composerAndMarkdown)}`);
+      }
+      if (!composerAndMarkdown.msgUsageText.includes("tok") || !composerAndMarkdown.sessUsageText.includes("tok")) {
+        throw new Error(`会话或消息级 Token 用量未展示: ${JSON.stringify(composerAndMarkdown)}`);
       }
 
       const contextConsistency = await page.evaluate(() => {
@@ -5592,8 +5720,47 @@ async function main() {
           `恢复含 Artifact 的会话时右侧按钮不应假高亮: ${JSON.stringify({ diffPressed11, browserPressed11 })}`
         );
       }
+
+      // Issue #124: Desktop Local Daemon 模式下 LeftSidebar 底栏双行完整可读，RightInspector 保留 This computer
+      const desktopIdentityCheck = await desktopPage.evaluate(() => {
+        const trigger = document.querySelector('aside[aria-label="Left Sidebar"] [data-testid="sidebar-account-trigger"]');
+        const nameEl = document.querySelector('[data-testid="sidebar-account-name"]');
+        const envEl = document.querySelector('[data-testid="sidebar-environment-label"]');
+        const hostEl = document.querySelector('[data-testid="environment-host-label"]');
+        const wsEl = document.querySelector('[data-testid="environment-workspace-label"]');
+        const nameRect = nameEl?.getBoundingClientRect();
+        const envRect = envEl?.getBoundingClientRect();
+        return {
+          triggerFound: Boolean(trigger),
+          triggerTitle: trigger?.getAttribute("title") ?? "",
+          triggerAriaLabel: trigger?.getAttribute("aria-label") ?? "",
+          accountText: nameEl?.textContent?.trim() ?? "",
+          accountTruncated: Boolean(nameEl && nameEl.scrollWidth > nameEl.clientWidth + 1),
+          envText: envEl?.textContent?.trim() ?? "",
+          envTruncated: Boolean(envEl && envEl.scrollWidth > envEl.clientWidth + 1),
+          stackedVertically: Boolean(nameRect && envRect && envRect.top >= nameRect.bottom - 1),
+          hostLabelText: hostEl?.textContent?.trim() ?? "",
+          workspaceLabelTitle: wsEl?.getAttribute("title") ?? ""
+        };
+      });
+      if (
+        !desktopIdentityCheck.triggerFound ||
+        !desktopIdentityCheck.triggerTitle.includes("E2E Admin") ||
+        !desktopIdentityCheck.triggerTitle.includes("Local Daemon") ||
+        !desktopIdentityCheck.triggerAriaLabel.includes("E2E Admin") ||
+        desktopIdentityCheck.accountText !== "E2E Admin" ||
+        desktopIdentityCheck.accountTruncated ||
+        desktopIdentityCheck.envText !== "Local Daemon" ||
+        desktopIdentityCheck.envTruncated ||
+        !desktopIdentityCheck.stackedVertically ||
+        desktopIdentityCheck.hostLabelText !== "This computer" ||
+        !desktopIdentityCheck.workspaceLabelTitle
+      ) {
+        throw new Error(`Desktop 底栏或右侧环境身份校验失败 (#124): ${JSON.stringify(desktopIdentityCheck)}`);
+      }
+
       const screenshot = await snap(desktopPage, "11-desktop-renderer-1440.png");
-      return { screenshot, telemetry, scopedPills, liveTodo, bottomVisibleBeforeReload, replayScopedPills, replayLiveTodo, bottomVisibleAfterReload };
+      return { screenshot, telemetry, scopedPills, liveTodo, bottomVisibleBeforeReload, replayScopedPills, replayLiveTodo, bottomVisibleAfterReload, desktopIdentityCheck };
     });
 
     // 12. Desktop 渲染器中文右键菜单与会话管理 E2E 验证（深色主题截图对标）
@@ -6641,8 +6808,56 @@ async function main() {
           throw new Error("apiKeyEnv 供应商配置中意外包含明文环境变量值");
         }
 
+        // 验证带 env:* 徽章时操作栏稳定保持右上角对齐，不整体挤落至第二行左侧
+        const localHeaderBox = await localProvCard.locator('[data-testid="provider-card-header"]').boundingBox();
+        const localActionsBox = await localProvCard.locator('[data-testid="provider-card-actions"]').boundingBox();
+        const envHeaderBox = await envProvCard.locator('[data-testid="provider-card-header"]').boundingBox();
+        const envActionsBox = await envProvCard.locator('[data-testid="provider-card-actions"]').boundingBox();
+        if (!localHeaderBox || !localActionsBox || !envHeaderBox || !envActionsBox) {
+          throw new Error("无法获取本地供应商卡片头部或操作栏边界框");
+        }
+        if (Math.abs(envActionsBox.y - envHeaderBox.y) > 10) {
+          throw new Error(`Local Env Stub 操作栏未锚定头部首行右上角: headerY=${envHeaderBox.y}, actionsY=${envActionsBox.y}`);
+        }
+        if (
+          Math.abs(
+            envActionsBox.x + envActionsBox.width - (localActionsBox.x + localActionsBox.width)
+          ) > 6
+        ) {
+          throw new Error(
+            `Local Env Stub 操作栏右边缘未与 Local Direct Stub 对齐: envRight=${envActionsBox.x + envActionsBox.width}, localRight=${localActionsBox.x + localActionsBox.width}`
+          );
+        }
+
         const screenshot = await snap(desktopPage, "15c-desktop-local-custom-provider.png");
+
+        // 1024px 紧凑视口下也应无水平溢出且操作栏仍保持右侧锚定
+        await desktopPage.setViewportSize({ width: 1024, height: 768 });
+        await desktopPage.waitForTimeout(120);
+        const compactTelemetry15c = await collectDomTelemetry(desktopPage);
+        if (compactTelemetry15c.horizontalOverflowPx > 0) {
+          throw new Error(`15c 1024px 紧凑视口下本地供应商弹窗存在水平溢出: ${JSON.stringify(compactTelemetry15c)}`);
+        }
+        const envCompactHeaderBox = await envProvCard.locator('[data-testid="provider-card-header"]').boundingBox();
+        const envCompactActionsBox = await envProvCard.locator('[data-testid="provider-card-actions"]').boundingBox();
+        if (
+          !envCompactHeaderBox ||
+          !envCompactActionsBox ||
+          Math.abs(envCompactActionsBox.y - envCompactHeaderBox.y) > 10
+        ) {
+          throw new Error("1024px 紧凑视口下 Local Env Stub 操作栏未保持右上角首行对齐");
+        }
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await desktopPage.waitForTimeout(120);
+
         await closeAnyModal(desktopPage);
+        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          const expandBtn = desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true });
+          if (await expandBtn.isVisible().catch(() => false)) {
+            await expandBtn.click();
+            await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+          }
+        }
 
         // 新建会话并发送消息，验证请求经 apiKeyEnv 直接命中本地直连上游而非中控网关
         const beforeCount15c = await desktopPage
@@ -6679,6 +6894,10 @@ async function main() {
         const telemetry = await collectDomTelemetry(desktopPage);
         return { screenshot, telemetry, directHitsCount: directHits.length };
       } finally {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click().catch(() => {});
+        }
         await fetch(`${serverUrl}/rpc`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -7947,6 +8166,73 @@ async function main() {
       }
     });
 
+    // 15l. Desktop 端账户与本地直连用量统计分区校验 (#96)
+    await runScenario(scenarios, "15l-desktop-account-local-usage", async () => {
+      try {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await desktopPage.waitForTimeout(150);
+        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
+          const expandBtn = desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true });
+          if (await expandBtn.isVisible().catch(() => false)) {
+            await expandBtn.click();
+          }
+        }
+        const accountBtn = desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Local Daemon")');
+        await accountBtn.waitFor({ state: "visible", timeout: 5_000 });
+        await accountBtn.click();
+        const openAccountUsageBtn = desktopPage.locator('[data-testid="sidebar-account-usage-btn"]');
+        await openAccountUsageBtn.waitFor({ state: "visible", timeout: 5_000 });
+        await openAccountUsageBtn.click();
+
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
+        await dialog.locator('[data-testid="local-direct-usage-card"]').waitFor({ state: "visible", timeout: 8_000 });
+        const localRowCount = await dialog.locator('[data-testid="local-direct-usage-card"] tbody tr').count();
+        const localCardText = await dialog.locator('[data-testid="local-direct-usage-card"]').innerText();
+        if (!localCardText.includes("No USD billing") || localRowCount < 1) {
+          throw new Error(`Desktop 本地供应商用量分区内容异常 (rows=${localRowCount}): ${localCardText}`);
+        }
+        // 校验顶部第 4 张本地 KPI 卡片与下方明细表口径严格一致（绝不显示 0 / 0 turns）
+        const kpiLocalValue = (await dialog.locator('[data-testid="kpi-local-or-session"]').innerText()).trim();
+        const kpiLocalMeta = (await dialog.locator('[data-testid="kpi-local-or-session-meta"]').innerText()).trim();
+        const kpiSplitText = (await dialog.locator('[data-testid="kpi-local-source-split"]').innerText()).trim();
+        const tableTurnCells = await dialog.locator('[data-testid="local-direct-usage-card"] tbody tr td:nth-child(3)').allInnerTexts();
+        const expectedTurns = tableTurnCells.reduce((acc, txt) => acc + (Number(txt.replace(/,/g, "").trim()) || 0), 0);
+        if (kpiLocalValue === "0" || expectedTurns <= 0) {
+          throw new Error(`15l 本地汇总 KPI 与明细表矛盾: kpi=${kpiLocalValue}, expectedTurns=${expectedTurns}`);
+        }
+        if (!kpiLocalMeta.includes(`${expectedTurns.toLocaleString()} turns`)) {
+          throw new Error(`15l 本地汇总 KPI turns 与明细表不一致: meta="${kpiLocalMeta}", expectedTurns=${expectedTurns}`);
+        }
+        if (!kpiSplitText.includes("Direct") || !kpiSplitText.includes("Mock")) {
+          throw new Error(`15l 本地汇总 KPI 缺少 Direct/Mock 拆分副文案: split="${kpiSplitText}"`);
+        }
+        const dialogTelemetry = await collectDomTelemetry(desktopPage);
+        if (dialogTelemetry.horizontalOverflowPx > 0 || dialogTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15l 桌面账户与用量看板遥测异常: ${JSON.stringify(dialogTelemetry)}`);
+        }
+        const screenshot = await snap(desktopPage, "15l-desktop-account-local-usage.png");
+
+        // 1024px 紧凑视口无水平溢出检查
+        await desktopPage.setViewportSize({ width: 1024, height: 768 });
+        await desktopPage.waitForTimeout(120);
+        const compactTelemetry15l = await collectDomTelemetry(desktopPage);
+        if (compactTelemetry15l.horizontalOverflowPx > 0) {
+          throw new Error(`15l 1024px 紧凑视口下账户用量看板存在水平溢出: ${JSON.stringify(compactTelemetry15l)}`);
+        }
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+
+        await closeAnyModal(desktopPage);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+        const telemetry = await collectDomTelemetry(desktopPage);
+        return { screenshot, telemetry, dialogTelemetry, localCardText, kpiLocalValue, kpiLocalMeta, kpiSplitText };
+      } finally {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await closeAnyModal(desktopPage).catch(() => {});
+      }
+    });
+
     await desktopCtx.close();
 
     // 16. Control Center 中控管理控制台端到端校验 (apps/admin)
@@ -8068,21 +8354,86 @@ async function main() {
           return t;
         };
 
+        const assertInlineConfirmFlow = async (label, triggerLocator, confirmContainerSelector, confirmBtnName) => {
+          await triggerLocator.first().waitFor({ state: "visible", timeout: 10_000 });
+          await triggerLocator.first().click();
+          const confirmBox = adminPage.locator(confirmContainerSelector).first();
+          await confirmBox.waitFor({ state: "visible", timeout: 5_000 });
+          const confirmBtn = confirmBox.getByRole("button", { name: confirmBtnName });
+          const cancelBtn = confirmBox.getByRole("button", { name: "取消" });
+          if (!(await confirmBtn.isVisible()) || !(await cancelBtn.isVisible())) {
+            throw new Error(`${label} 二次确认控件未同时展示确认与取消按钮`);
+          }
+          await assertAdminViewTelemetry(`${label} Confirm`);
+          return {
+            confirmBox,
+            cancel: async () => {
+              await cancelBtn.click();
+              await confirmBox.waitFor({ state: "hidden", timeout: 5_000 });
+            }
+          };
+        };
+
         await nav.getByText("用户与角色").click();
         await adminPage.locator('[data-testid="admin-users-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid^="admin-user-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
         await assertAdminViewTelemetry("Users");
+        const usersDisableConfirm = await assertInlineConfirmFlow(
+          "Users Disable",
+          adminPage.locator('button[aria-label^="禁用成员 "]'),
+          '[data-testid^="user-disable-confirm-"]',
+          /确认禁用/
+        );
+        await usersDisableConfirm.cancel();
+        await adminPage.locator('[data-testid^="admin-user-row-"] button:has-text("在线会话")').first().click();
+        await adminPage.locator('[data-testid^="admin-user-session-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
+        if ((await adminPage.locator('button[aria-label^="强踢吊销会话 "]').count()) > 0) {
+          const sessionConfirm = await assertInlineConfirmFlow(
+            "Users Session Revoke",
+            adminPage.locator('button[aria-label^="强踢吊销会话 "]'),
+            '[data-testid^="session-revoke-confirm-"]',
+            /确认吊销/
+          );
+          await sessionConfirm.cancel();
+        }
 
         await nav.getByText("工作区与沙箱").click();
         await adminPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid^="admin-workspace-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
         await assertAdminViewTelemetry("Workspaces");
+        const wsDeleteConfirm = await assertInlineConfirmFlow(
+          "Workspaces Delete",
+          adminPage.locator('button[aria-label^="删除工作区 "]'),
+          '[data-testid^="workspace-delete-confirm-"]',
+          /确认删除/
+        );
+        await wsDeleteConfirm.cancel();
 
         await nav.getByText("供应商与模型").click();
         await adminPage.locator('[data-testid="admin-providers-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid^="admin-provider-card-"]').first().waitFor({ state: "visible", timeout: 10_000 });
         await assertAdminViewTelemetry("Providers");
+        const provDeleteConfirm = await assertInlineConfirmFlow(
+          "Providers Delete",
+          adminPage.locator('button[aria-label^="删除供应商 "]'),
+          '[data-testid^="provider-delete-confirm-"]',
+          /确认删除/
+        );
+        await provDeleteConfirm.cancel();
+        if ((await adminPage.locator('button[aria-label^="移除模型 "]').count()) > 0) {
+          const modelDeleteConfirm = await assertInlineConfirmFlow(
+            "Models Delete",
+            adminPage.locator('button[aria-label^="移除模型 "]'),
+            '[data-testid^="model-delete-confirm-"]',
+            /确认删除/
+          );
+          await modelDeleteConfirm.cancel();
+        }
 
         await nav.getByText("配额与用量").click();
         await adminPage.locator('[data-testid="admin-quotas-usage-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await assertSingleActiveNav("配额与用量");
+        await adminPage.locator('button[aria-label="刷新配额与用量"] svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
         const quotaFormCheck = await adminPage.evaluate(() => {
           const form = document.querySelector('[data-testid="quota-create-form"]');
           if (!form) return { found: false };
@@ -8111,14 +8462,76 @@ async function main() {
         }
         await assertAdminViewTelemetry("Quotas");
         const providersQuotasShot = await snap(adminPage, "16c-admin-providers-quotas.png");
+        let destructiveConfirmShot = null;
+        if ((await adminPage.locator('button[aria-label^="删除配额规则 "]').count()) > 0) {
+          const quotaConfirm = await assertInlineConfirmFlow(
+            "Quotas Delete",
+            adminPage.locator('button[aria-label^="删除配额规则 "]'),
+            '[data-testid^="quota-delete-confirm-"]',
+            /确认删除/
+          );
+          destructiveConfirmShot = await snap(adminPage, "16i-admin-destructive-confirm.png");
+          await quotaConfirm.cancel();
+        } else {
+          await adminPage.locator("#quota-max-cost-usd").fill("500");
+          await adminPage.locator('[data-testid="quota-create-form"] button[type="submit"]').click();
+          const createdQuotaDelBtn = adminPage.locator('button[aria-label^="删除配额规则 "]').first();
+          await createdQuotaDelBtn.waitFor({ state: "visible", timeout: 8_000 });
+          const quotaConfirm = await assertInlineConfirmFlow(
+            "Quotas Delete",
+            adminPage.locator('button[aria-label^="删除配额规则 "]'),
+            '[data-testid^="quota-delete-confirm-"]',
+            /确认删除/
+          );
+          destructiveConfirmShot = await snap(adminPage, "16i-admin-destructive-confirm.png");
+          await quotaConfirm.cancel();
+          await createdQuotaDelBtn.click();
+          const confirmQuotaDel = adminPage.locator('[data-testid^="quota-delete-confirm-"]').first();
+          await confirmQuotaDel.getByRole("button", { name: /确认删除/ }).click();
+          await confirmQuotaDel.waitFor({ state: "detached", timeout: 5_000 });
+        }
 
         await nav.getByText("安全策略").click();
         await adminPage.locator('[data-testid="admin-policy-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="admin-mcp-policy-card"]').waitFor({ state: "visible", timeout: 5_000 });
+        await adminPage.locator('[data-testid="policy-save-bar"]').waitFor({ state: "visible", timeout: 5_000 });
+        const savePolicyBtn = adminPage.getByRole("button", { name: "保存组织策略" });
+        const savePolicyBox = await savePolicyBtn.boundingBox();
+        if (!savePolicyBox || savePolicyBox.y < 0 || savePolicyBox.y + savePolicyBox.height > 900) {
+          throw new Error(`安全策略页「保存组织策略」按钮未在 1440x900 首屏可见 (#135): ${JSON.stringify(savePolicyBox)}`);
+        }
         await assertAdminViewTelemetry("Policy");
         const policyMcpShot = await snap(adminPage, "16e2-admin-policy-mcp-light.png");
 
-        // #102 验证组织 MCP 目录创建、模板预填与密钥掩码回显
+        // #135 验证页面滚动到底部时保存栏保持粘性可达、默认权限模式联动与放弃修改回滚
+        await adminPage.locator("main").evaluate((el) => {
+          el.scrollTop = el.scrollHeight;
+        });
+        const stickySaveBox = await savePolicyBtn.boundingBox();
+        if (!stickySaveBox || stickySaveBox.y < 0 || stickySaveBox.y + stickySaveBox.height > 900) {
+          throw new Error(`安全策略页滚动后粘性保存栏未保持在视口内 (#135): ${JSON.stringify(stickySaveBox)}`);
+        }
+        const defaultModeSelect = adminPage.locator('select[aria-label="默认权限模式"]');
+        const initialDefaultMode = await defaultModeSelect.inputValue();
+        const activeModeBtn = adminPage
+          .locator('[data-testid="admin-policy-view"]')
+          .getByRole("button", { name: `✓ ${initialDefaultMode}`, exact: true });
+        await activeModeBtn.click();
+        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
+        const linkedOptions = await defaultModeSelect.locator("option").allTextContents();
+        if (linkedOptions.includes(initialDefaultMode) || (await defaultModeSelect.inputValue()) === initialDefaultMode) {
+          throw new Error(`取消允许当前默认模式后下拉框未联动切换 (#135): options=${JSON.stringify(linkedOptions)}`);
+        }
+        await adminPage.locator('[data-testid="policy-discard-btn"]').click();
+        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
+        if ((await defaultModeSelect.inputValue()) !== initialDefaultMode) {
+          throw new Error("点击「放弃修改」后未恢复默认权限模式 (#135)");
+        }
+        await adminPage.locator("main").evaluate((el) => {
+          el.scrollTop = 0;
+        });
+
+        // #102 验证组织 MCP 目录创建、模板预填、密钥掩码回显与两步确认删除 (#135)
         await nav.getByText("MCP 目录").click();
         await adminPage.locator('[data-testid="admin-mcp-catalog-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.getByRole("button", { name: "发布推荐 MCP" }).click();
@@ -8134,21 +8547,37 @@ async function main() {
         }
         await assertAdminViewTelemetry("McpCatalog");
         const mcpCatalogShot = await snap(adminPage, "16e1-admin-mcp-catalog-light.png");
+        const mcpDeleteConfirm = await assertInlineConfirmFlow(
+          "McpCatalog Delete",
+          adminPage.locator('button[aria-label="删除 MCP E2E Org GitHub"]'),
+          '[data-testid^="mcp-delete-confirm-"]',
+          /确认删除/
+        );
+        await adminPage.keyboard.press("Escape");
+        await mcpDeleteConfirm.confirmBox.waitFor({ state: "hidden", timeout: 5_000 });
         await adminPage.locator('button[aria-label="删除 MCP E2E Org GitHub"]').click();
+        const confirmMcpDel = adminPage.locator('[data-testid^="mcp-delete-confirm-"]').first();
+        await confirmMcpDel.getByRole("button", { name: /确认删除/ }).click();
         await orgMcpCard.waitFor({ state: "detached", timeout: 5_000 });
 
-        // #103 验证组织禁用工具黑名单保存、截图与 /api/me/catalog 同步
+        // #103 & #135 验证组织禁用工具黑名单保存、二次编辑清除成功提示与 /api/me/catalog 同步
         await nav.getByText("安全策略").click();
         await adminPage.locator('[data-testid="admin-policy-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="policy-denied-tools-input"]').fill("execute, mcp__danger_*");
         await adminPage.locator('[data-testid="policy-denied-tools-add-btn"]').click();
+        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
         const policyList = adminPage.locator('[data-testid="policy-denied-tools-list"]');
         await policyList.getByText("execute", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await policyList.getByText("mcp__danger_*", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await adminPage.getByRole("button", { name: "保存组织策略" }).click();
-        await adminPage.getByText("已保存策略并同步生效").waitFor({ state: "visible", timeout: 8_000 });
+        await adminPage.locator('[data-testid="policy-saved-notice"]').waitFor({ state: "visible", timeout: 8_000 });
         await assertAdminViewTelemetry("Policy");
         await snap(adminPage, "16h-admin-policy-denied-tools.png");
+        await adminPage.getByRole("button", { name: "+ browser_*" }).click();
+        await adminPage.locator('[data-testid="policy-saved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
+        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
+        await adminPage.locator('[data-testid="policy-discard-btn"]').click();
+        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
 
         // 校验 /api/me/catalog 与 我的工作区与模型 视图实时同步展示组织禁用工具 (#103)
         const meCatalogRes = await fetch(`${controlPlaneUrl}/api/me/catalog`, {
@@ -8409,6 +8838,7 @@ async function main() {
           loginShot,
           screenshot: overviewShot,
           providersQuotasShot,
+          destructiveConfirmShot,
           mcpCatalogShot,
           policyMcpShot,
           runtimeShot,
@@ -8597,18 +9027,58 @@ async function main() {
       }
       await nav.getByText("用户与角色").click();
       await rbacPage.locator('[data-testid="admin-users-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await rbacPage.locator('[data-testid^="admin-user-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
       if ((await rbacPage.locator('button:has-text("新建用户")').count()) !== 0) {
         throw new Error("auditor 角色在用户管理页不应看到“新建用户”写按钮");
       }
+      if (
+        (await rbacPage.locator('button[aria-label^="禁用成员 "], [data-testid^="user-disable-confirm-"]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在用户管理页不应看到成员禁用或二次确认控件 (#123)");
+      }
+      await rbacPage.locator('[data-testid^="admin-user-row-"] button:has-text("在线会话")').first().click();
+      await rbacPage.locator('[data-testid^="admin-user-session-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
+      if (
+        (await rbacPage.locator('button[aria-label^="强踢吊销会话 "], [data-testid^="session-revoke-confirm-"]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在用户会话面板不应看到强踢吊销或确认控件 (#123)");
+      }
+      await nav.getByText("工作区与沙箱").click();
+      await rbacPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await rbacPage.locator('[data-testid^="admin-workspace-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
+      if (
+        (await rbacPage.locator('button[aria-label^="删除工作区 "], [data-testid^="workspace-delete-confirm-"]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在工作区页不应看到删除或二次确认控件 (#123)");
+      }
       await nav.getByText("供应商与模型").click();
       await rbacPage.locator('[data-testid="admin-providers-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await rbacPage.locator('[data-testid^="admin-provider-card-"]').first().waitFor({ state: "visible", timeout: 10_000 });
       if ((await rbacPage.locator('button:has-text("新增组织供应商")').count()) !== 0) {
         throw new Error("auditor 角色在供应商管理页不应看到“新增组织供应商”写按钮");
+      }
+      if (
+        (await rbacPage.locator('button[aria-label^="删除供应商 "], button[aria-label^="移除模型 "]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在供应商与模型页不应看到删除/移除写按钮 (#123)");
+      }
+      await nav.getByText("配额与用量").click();
+      await rbacPage.locator('[data-testid="admin-quotas-usage-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await rbacPage.locator('button[aria-label="刷新配额与用量"] svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
+      if (
+        (await rbacPage.locator('button[aria-label^="删除配额规则 "], [data-testid^="quota-delete-confirm-"]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在配额页不应看到删除配额或确认控件 (#123)");
       }
       await nav.getByText("MCP 目录").click();
       await rbacPage.locator('[data-testid="admin-mcp-catalog-view"]').waitFor({ state: "visible", timeout: 10_000 });
       if ((await rbacPage.locator('button:has-text("发布推荐 MCP")').count()) !== 0) {
         throw new Error("auditor 角色在 MCP 目录页不应看到“发布推荐 MCP”写按钮");
+      }
+      if (
+        (await rbacPage.locator('button[aria-label^="删除 MCP "], [data-testid^="mcp-delete-confirm-"]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在 MCP 目录页不应看到删除或确认控件 (#135)");
       }
       const auditorTelemetry = await collectDomTelemetry(rbacPage);
       if (auditorTelemetry.horizontalOverflowPx > 0 || auditorTelemetry.unlabeledVisibleButtonsCount > 0) {

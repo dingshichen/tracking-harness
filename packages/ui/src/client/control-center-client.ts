@@ -2,15 +2,19 @@ import type {
   AuthBootstrapRequest,
   AuthLoginRequest,
   AuthMeResponse,
+  AuthSessionSummary,
   AuthStatusResponse,
   AuthTokensResponse,
+  AuthUser,
   EffectiveCatalogResponse,
   LlmProviderId,
   ManagedRuntimeContext,
   ModelCatalogListQuery,
   ModelCatalogMatchResult,
   ModelCatalogResponse,
+  MyQuotaStatusItem,
   SsoExchangeRequest,
+  UpdateMyProfileInput,
   UsageDashboardStats,
   UsageLogRecord,
   WorkspaceSummary,
@@ -283,6 +287,28 @@ export class ControlCenterClient {
     range: "today" | "7d" | "30d" = "30d"
   ): Promise<{ dashboard: UsageDashboardStats; logs: UsageLogRecord[] }> {
     return this.request(`/api/me/usage?range=${range}`);
+  }
+
+  async getMyQuotas(): Promise<MyQuotaStatusItem[]> {
+    return this.request<MyQuotaStatusItem[]>("/api/me/quotas");
+  }
+
+  async listMySessions(): Promise<AuthSessionSummary[]> {
+    return this.request<AuthSessionSummary[]>("/api/auth/sessions");
+  }
+
+  async revokeMySession(sessionId: string): Promise<{ revoked: boolean }> {
+    return this.request<{ revoked: boolean }>(
+      `/api/auth/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" }
+    );
+  }
+
+  async updateMyProfile(input: UpdateMyProfileInput): Promise<AuthUser> {
+    return this.request<AuthUser>("/api/me/profile", {
+      method: "PATCH",
+      body: JSON.stringify(input)
+    });
   }
 
   async listModelCatalog(params?: ModelCatalogListQuery): Promise<ModelCatalogResponse> {

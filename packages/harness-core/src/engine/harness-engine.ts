@@ -47,6 +47,7 @@ import {
   type IHarnessDriver,
   type InlineDiffComment,
   type LlmProviderId,
+  type LocalUsageSummary,
   type ManagedRuntimeContext,
   type McpSecurityPolicy,
   type McpServerConfig,
@@ -71,6 +72,8 @@ import {
   type SessionSummary,
   type SkillSummary,
   type TodoItem,
+  type TokenUsageSource,
+  type TokenUsageSummary,
   type ToolCategory,
   type ToolPermissionRules,
   type TurnCheckpoint,
@@ -120,7 +123,15 @@ import {
   queryModelCatalog
 } from "../models/model-catalog-sync.js";
 import { createId, nowIso } from "../utils/id.js";
-import { estimateMessagesTokens, extractTextContent } from "../utils/tokens.js";
+import {
+  aggregateTokenUsageFromEvents,
+  applyTokenUsageToSessionSummary,
+  createEmptySessionUsageSummary,
+  estimateMessagesTokens,
+  extractTextContent,
+  TurnUsageTracker,
+  type RawTokenCounts
+} from "../utils/tokens.js";
 import { syncSettingsForPluginTransition } from "./plugin-utils.js";
 
 export interface HarnessEngineOptions {
@@ -192,6 +203,7 @@ export class HarnessEngine {
   private readonly routineRunIds = new Set<string>();
   private readonly allowLocalCustomProviders: boolean;
   private readonly mcpSecurityPolicy?: McpSecurityPolicy;
+  private localUsageWriteQueue: Promise<void> = Promise.resolve();
 
   constructor(options: HarnessEngineOptions) {
     this.driver = options.driver;
@@ -1463,8 +1475,10 @@ export class HarnessEngine {
 
     let fullAnswer = "";
     const runId = createId("side");
+    const usageTracker = new TurnUsageTracker();
     const stream = await model.stream(contextMessages);
     for await (const chunk of stream) {
+      usageTracker.recordStreamChunk(chunk, { run_id: runId });
       const piece = extractTextContent(chunk.content);
       if (piece) {
         fullAnswer += piece;
@@ -1475,6 +1489,15 @@ export class HarnessEngine {
           done: false
         });
       }
+    }
+    const sideCounts = usageTracker.summarize();
+    if (sideCounts.totalTokens > 0) {
+      const sideUsage = this.buildTurnTokenUsageSummary(sideCounts, target);
+      await this.emitEvent(input.sessionId, runId, {
+        type: "usage.recorded",
+        usage: sideUsage
+      });
+      await this.recordLocalUsage(sideUsage).catch(() => {});
     }
     await this.emitEvent(input.sessionId, runId, {
       type: "sidechat.delta",
@@ -2185,6 +2208,7 @@ export class HarnessEngine {
       let accumulatedText = "";
       let accumulatedReasoning = "";
       const toolStartTimes = new Map<string, number>();
+      const usageTracker = new TurnUsageTracker();
       let sawInterrupt = false;
       let emittedAssistantMessage = false;
 
@@ -2197,11 +2221,12 @@ export class HarnessEngine {
             const [mode, payload] = rawChunk as [string, unknown];
 
             if (mode === "messages" && Array.isArray(payload)) {
-              const [msgChunk] = payload as [BaseMessage | undefined, unknown];
+              const [msgChunk, msgMeta] = payload as [BaseMessage | undefined, unknown];
               if (!msgChunk) continue;
 
               const msgType = msgChunk.getType?.() ?? "";
               if (msgType === "ai" || msgType === "AIMessageChunk") {
+                usageTracker.recordStreamChunk(msgChunk, msgMeta);
                 const reasoningPiece =
                   typeof msgChunk.additional_kwargs?.reasoning_content === "string"
                     ? msgChunk.additional_kwargs.reasoning_content
@@ -2256,23 +2281,32 @@ export class HarnessEngine {
             } else if (mode === "updates" && payload && typeof payload === "object") {
               const updatesObj = payload as Record<string, unknown>;
 
-              // 检查节点更新中是否包含 todos 或 __interrupt__
+              // 检查节点更新中是否包含 todos 或 __interrupt__ 或最后新增的 AI 消息用量兜底
               for (const nodeVal of Object.values(updatesObj)) {
-                if (nodeVal && typeof nodeVal === "object" && "todos" in nodeVal) {
-                  const rawTodos = (nodeVal as { todos?: Array<{ content: string; status: string }> }).todos;
-                  if (Array.isArray(rawTodos)) {
-                    const mapped: TodoItem[] = rawTodos.map((t, i) => ({
-                      id: `todo_${i}`,
-                      content: t.content,
-                      status:
-                        t.status === "completed" || t.status === "in_progress" || t.status === "cancelled"
-                          ? t.status
-                          : "pending"
-                    }));
-                    await this.emitEvent(sessionId, runId, {
-                      type: "todo.updated",
-                      items: mapped
-                    });
+                if (nodeVal && typeof nodeVal === "object") {
+                  if ("messages" in nodeVal && Array.isArray((nodeVal as { messages?: unknown[] }).messages)) {
+                    const nodeMsgs = (nodeVal as { messages: BaseMessage[] }).messages;
+                    const lastMsg = nodeMsgs[nodeMsgs.length - 1];
+                    if (lastMsg && (lastMsg.getType?.() === "ai" || lastMsg.getType?.() === "AIMessage")) {
+                      usageTracker.recordUpdateMessage(lastMsg);
+                    }
+                  }
+                  if ("todos" in nodeVal) {
+                    const rawTodos = (nodeVal as { todos?: Array<{ content: string; status: string }> }).todos;
+                    if (Array.isArray(rawTodos)) {
+                      const mapped: TodoItem[] = rawTodos.map((t, i) => ({
+                        id: `todo_${i}`,
+                        content: t.content,
+                        status:
+                          t.status === "completed" || t.status === "in_progress" || t.status === "cancelled"
+                            ? t.status
+                            : "pending"
+                      }));
+                      await this.emitEvent(sessionId, runId, {
+                        type: "todo.updated",
+                        items: mapped
+                      });
+                    }
                   }
                 }
               }
@@ -2292,6 +2326,13 @@ export class HarnessEngine {
         return;
       }
 
+      const rawUsage = usageTracker.summarize();
+      const turnUsage =
+        rawUsage.totalTokens > 0 ? this.buildTurnTokenUsageSummary(rawUsage, modelTarget) : undefined;
+      if (turnUsage) {
+        await this.recordLocalUsage(turnUsage).catch(() => {});
+      }
+
       // 触发结构化中断挂起等待用户决策时，工具与当前助手消息均未完结，不得提前发射 message.completed
       if (!sawInterrupt && (accumulatedText.trim() || accumulatedReasoning.trim())) {
         emittedAssistantMessage = true;
@@ -2299,7 +2340,14 @@ export class HarnessEngine {
           type: "message.completed",
           messageId: assistantMessageId,
           content: accumulatedText,
-          reasoning: accumulatedReasoning || undefined
+          reasoning: accumulatedReasoning || undefined,
+          ...(turnUsage ? { usage: turnUsage } : {})
+        });
+      } else if (turnUsage) {
+        await this.emitEvent(sessionId, runId, {
+          type: "usage.recorded",
+          messageId: assistantMessageId,
+          usage: turnUsage
         });
       }
 
@@ -3307,6 +3355,138 @@ export class HarnessEngine {
   private async flushEmits(sessionId: string): Promise<void> {
     await (this.emitQueues.get(sessionId) ?? Promise.resolve());
   }
+
+  private resolveTokenUsageSource(target: ResolvedModelExecutionTarget): TokenUsageSource {
+    if (target.config.provider === "mock") return "mock";
+    return target.viaControlPlaneGateway ? "org_gateway" : "local_direct";
+  }
+
+  private buildTurnTokenUsageSummary(
+    counts: RawTokenCounts,
+    target: ResolvedModelExecutionTarget
+  ): TokenUsageSummary {
+    return {
+      inputTokens: counts.inputTokens,
+      outputTokens: counts.outputTokens,
+      cachedInputTokens: counts.cachedInputTokens,
+      reasoningTokens: counts.reasoningTokens,
+      totalTokens: counts.totalTokens,
+      source: this.resolveTokenUsageSource(target),
+      providerType: target.config.provider,
+      modelId: target.config.id,
+      modelKey: target.config.model,
+      modelLabel: target.config.label || target.config.model
+    };
+  }
+
+  /**
+   * 按 UTC 日分桶将本地运行模型的 Token 消耗（绝不含密钥或敏感正文）持久化到 kvStore，
+   * 供 Desktop 本地直连自定义供应商与跨会话汇总查询。
+   * @author ding.shichen
+   */
+  private recordLocalUsage(usage: TokenUsageSummary): Promise<void> {
+    if (usage.totalTokens <= 0) return Promise.resolve();
+    const task = this.localUsageWriteQueue.then(async () => {
+      const dateKey = new Date().toISOString().slice(0, 10);
+      const ns = ["usage", "daily_v1"];
+      const existing = await this.driver.persistence.kvStore.get(ns, dateKey).catch(() => null);
+      const prevEntries = Array.isArray(existing?.value?.entries)
+        ? (existing.value.entries as Array<TokenUsageSummary & { turns?: number }>)
+        : [];
+
+      const modelKey = usage.modelKey || usage.modelId || "unknown-model";
+      const modelLabel = usage.modelLabel || modelKey;
+      let matched = false;
+      const nextEntries = prevEntries.map((entry) => {
+        if (
+          entry.source === usage.source &&
+          (entry.modelKey || entry.modelId) === modelKey &&
+          entry.providerType === usage.providerType
+        ) {
+          matched = true;
+          return {
+            ...entry,
+            modelLabel,
+            inputTokens: (entry.inputTokens ?? 0) + usage.inputTokens,
+            outputTokens: (entry.outputTokens ?? 0) + usage.outputTokens,
+            cachedInputTokens: (entry.cachedInputTokens ?? 0) + usage.cachedInputTokens,
+            reasoningTokens: (entry.reasoningTokens ?? 0) + usage.reasoningTokens,
+            totalTokens: (entry.totalTokens ?? 0) + usage.totalTokens,
+            turns: (entry.turns ?? 1) + 1
+          };
+        }
+        return entry;
+      });
+      if (!matched) {
+        nextEntries.push({
+          ...usage,
+          modelKey,
+          modelLabel,
+          turns: 1
+        });
+      }
+
+      await this.driver.persistence.kvStore.put(ns, dateKey, {
+        date: dateKey,
+        entries: nextEntries
+      });
+    });
+    this.localUsageWriteQueue = task.then(
+      () => undefined,
+      () => undefined
+    );
+    return task;
+  }
+
+  /**
+   * 汇总本机守护进程 / 沙箱近期（today / 7d / 30d）各来源口径的模型 Token 用量，
+   * 与中控网关 `/api/me/usage` 互相补充且不混算商业计费金额。
+   * @author ding.shichen
+   */
+  async getLocalUsageSummary(
+    range: "today" | "7d" | "30d" = "30d"
+  ): Promise<LocalUsageSummary> {
+    await this.localUsageWriteQueue;
+    const now = new Date();
+    const todayKey = now.toISOString().slice(0, 10);
+    const daysBack = range === "today" ? 0 : range === "7d" ? 6 : 29;
+    const fromDate = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - daysBack, 0, 0, 0, 0)
+    );
+    const fromKey = fromDate.toISOString().slice(0, 10);
+
+    const records = await this.driver.persistence.kvStore
+      .list(["usage", "daily_v1"], 120, 0)
+      .catch(() => []);
+
+    let agg = createEmptySessionUsageSummary();
+    for (const rec of records) {
+      const dateKey = typeof rec.value?.date === "string" ? rec.value.date : rec.key;
+      if (dateKey < fromKey || dateKey > todayKey) continue;
+      const entries = Array.isArray(rec.value?.entries)
+        ? (rec.value.entries as Array<TokenUsageSummary & { turns?: number }>)
+        : [];
+      for (const entry of entries) {
+        agg = applyTokenUsageToSessionSummary(agg, entry, Math.max(1, entry.turns ?? 1));
+      }
+    }
+
+    return {
+      range,
+      from: fromDate.toISOString(),
+      to: now.toISOString(),
+      totals: {
+        inputTokens: agg.inputTokens,
+        outputTokens: agg.outputTokens,
+        cachedInputTokens: agg.cachedInputTokens,
+        reasoningTokens: agg.reasoningTokens,
+        totalTokens: agg.totalTokens,
+        turns: agg.turns
+      },
+      bySource: agg.bySource,
+      byModel: agg.byModel
+    };
+  }
 }
 
 function resolveEffectiveEvents(events: readonly HarnessEventEnvelope[]): HarnessEventEnvelope[] {
@@ -3487,7 +3667,8 @@ function reconstructSessionDetail(
     artifacts,
     checkpoints,
     context,
-    environment
+    environment,
+    usage: aggregateTokenUsageFromEvents(events)
   };
 }
 

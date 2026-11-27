@@ -23,6 +23,10 @@ export interface LocalDriverOptions {
   homeDir?: string;
   enableBrowser?: boolean;
   headlessBrowser?: boolean;
+  /** 覆盖宿主标识与运行环境模式（供中控 local-process 云端沙箱复用时标识云端身份）。 */
+  hostLabel?: string;
+  environmentMode?: "local" | "sandbox";
+  sandboxId?: string;
 }
 
 export function createLocalDriver(options: LocalDriverOptions = {}): IHarnessDriver {
@@ -37,7 +41,11 @@ export function createLocalDriver(options: LocalDriverOptions = {}): IHarnessDri
   const fs = new LocalFileSystemDriver(workspaceRoot);
   const shell = new LocalShellDriver(workspaceRoot);
   const persistence = new SqlitePersistenceDriver(dbPath);
-  const env = new LocalEnvMetadataDriver(options.homeDir, dbPath, dataDir);
+  const env = new LocalEnvMetadataDriver(options.homeDir, dbPath, dataDir, {
+    hostLabel: options.hostLabel,
+    mode: options.environmentMode,
+    sandboxId: options.sandboxId
+  });
   const browser =
     options.enableBrowser === false
       ? undefined

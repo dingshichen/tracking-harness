@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Cpu, Play, Plus, RefreshCw, Shield, Square, Trash2 } from "lucide-react";
 import type { EffectiveCatalogResponse, WorkspaceSummary } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
+import { InlineConfirmAction, PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
 
 /**
  * 面向所有登录用户的「我的云端工作区与可用组织模型」自助视图。
@@ -176,35 +176,20 @@ export const MyResourcesView: React.FC<{
                         <span>停止</span>
                       </button>
                     )}
-                    {confirmDeleteId === ws.id ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void act(ws.id, () => client.deleteMyWorkspace(ws.id))}
-                          className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-700"
-                        >
-                          确认删除
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                        >
-                          取消
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => setConfirmDeleteId(ws.id)}
-                        className="flex items-center gap-1 rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500 hover:bg-red-500/20"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        <span>删除</span>
-                      </button>
-                    )}
+                    <InlineConfirmAction
+                      confirming={confirmDeleteId === ws.id}
+                      busy={busy}
+                      triggerLabel="删除"
+                      triggerAriaLabel={`删除工作区 ${ws.name}`}
+                      triggerIcon={<Trash2 className="h-3 w-3" />}
+                      confirmLabel="确认删除"
+                      confirmAriaLabel={`确认删除工作区 ${ws.name}`}
+                      confirmIcon={<Trash2 className="h-3 w-3" />}
+                      testId={`my-workspace-delete-confirm-${ws.id}`}
+                      onRequestConfirm={() => setConfirmDeleteId(ws.id)}
+                      onConfirm={() => void act(ws.id, () => client.deleteMyWorkspace(ws.id))}
+                      onCancel={() => setConfirmDeleteId(null)}
+                    />
                   </div>
                 </div>
               );

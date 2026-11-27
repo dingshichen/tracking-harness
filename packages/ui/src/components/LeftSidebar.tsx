@@ -154,6 +154,7 @@ export const LeftSidebar: React.FC = () => {
     navigateBack,
     navigateForward,
     setModalOpen,
+    openSettings,
     settings,
     theme,
     toggleTheme,
@@ -250,6 +251,20 @@ export const LeftSidebar: React.FC = () => {
     settings?.gateways?.find((g) => g.id === settings.activeGatewayId) ??
     settings?.gateways?.[0];
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
+  const accountDisplayName = currentUser
+    ? currentUser.displayName
+    : (activeGateway?.accountName ?? "forev");
+  const environmentSubLabel = currentUser
+    ? executionMode === "local-daemon"
+      ? "Local Daemon"
+      : (activeWorkspace?.name ?? activeOrg?.name ?? "Workspace")
+    : (activeGateway?.label ?? "Gateway");
+  const accountTriggerTitle = currentUser
+    ? `${accountDisplayName} · ${environmentSubLabel}${activeOrg?.name ? ` (${activeOrg.name})` : ""}`
+    : `${accountDisplayName} · ${environmentSubLabel}`;
+  const accountTriggerAriaLabel = currentUser
+    ? `Account & workspace menu: ${accountDisplayName} · ${environmentSubLabel}`
+    : `Account & gateway menu: ${accountDisplayName} · ${environmentSubLabel}`;
 
   const openGroupPrompt = (state: GroupDialogState) => {
     setGroupNameInput(state.initialName ?? "");
@@ -902,30 +917,40 @@ export const LeftSidebar: React.FC = () => {
       {/* 4. Sticky Account & Gateway Footer */}
       <div
         ref={gatewayRef}
-        className="relative flex items-center justify-between px-3 py-2.5"
+        className="relative flex items-center justify-between gap-1 px-2.5 py-2"
         style={{ borderTop: "1px solid var(--border-subtle)" }}
       >
         <button
           type="button"
+          data-testid="sidebar-account-trigger"
+          title={accountTriggerTitle}
+          aria-label={accountTriggerAriaLabel}
+          aria-expanded={gatewayOpen}
+          aria-haspopup="menu"
           onClick={() => setGatewayOpen((v) => !v)}
-          className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-xs transition hover:bg-[var(--bg-hover)]"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-[var(--bg-hover)]"
         >
           <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
-          <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
-            {currentUser ? currentUser.displayName : (activeGateway?.accountName ?? "forev")}
-          </span>
-          <span className="truncate" style={{ color: "var(--text-muted)" }}>
-            ·{" "}
-            {currentUser
-              ? executionMode === "local-daemon"
-                ? "Local Daemon"
-                : (activeWorkspace?.name ?? activeOrg?.name ?? "Workspace")
-              : (activeGateway?.label ?? "Gateway")}
+          <span className="flex min-w-0 flex-1 flex-col leading-tight">
+            <span
+              data-testid="sidebar-account-name"
+              className="truncate text-xs font-medium"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {accountDisplayName}
+            </span>
+            <span
+              data-testid="sidebar-environment-label"
+              className="truncate text-[11px]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {environmentSubLabel}
+            </span>
           </span>
           <ChevronDown className="h-3 w-3 shrink-0" style={{ color: "var(--text-muted)" }} />
         </button>
 
-        <div className="flex items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
@@ -948,7 +973,7 @@ export const LeftSidebar: React.FC = () => {
 
         {gatewayOpen && (
           <div
-            className="absolute bottom-12 left-3 z-30 w-68 rounded-xl p-2"
+            className="absolute bottom-full left-2.5 z-30 mb-1.5 w-68 rounded-xl p-2"
             style={{
               backgroundColor: "var(--bg-elevated)",
               border: "1px solid var(--border-strong)",
@@ -1043,6 +1068,19 @@ export const LeftSidebar: React.FC = () => {
                 )}
 
                 <div className="space-y-0.5 pt-1" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                  <button
+                    type="button"
+                    data-testid="sidebar-account-usage-btn"
+                    onClick={() => {
+                      setGatewayOpen(false);
+                      openSettings("account");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                    <span>账户与个人用量</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {

@@ -28,6 +28,7 @@ import {
   formatCompactTokens,
   formatContextPercent
 } from "../utils/context-metrics.js";
+import { formatTokenCount, formatUsageSourceLabel } from "../utils/token-usage.js";
 import { useOptionalContextMenu } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 
@@ -138,9 +139,14 @@ export const RightInspector: React.FC<{
     activeSessionStatus,
     pendingInterrupt,
     messages,
+    sessionUsage,
     settings,
     sessions,
     activeSessionId,
+    executionMode,
+    workspaces,
+    activeWorkspaceId,
+    activeOrg,
     compactSession,
     presets,
     activePresetId,
@@ -210,10 +216,53 @@ export const RightInspector: React.FC<{
     .slice(-2)
     .join(" · ");
 
+  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
+  const isDesktopRuntime =
+    executionMode === "local-daemon" ||
+    platformBridge.runtimeMode === "local-daemon" ||
+    (platformBridge.isDesktop && platformBridge.runtimeMode !== "cloud");
+  const isCloudSandbox =
+    environment?.mode === "sandbox" ||
+    (!isDesktopRuntime && executionMode === "cloud");
+  const rawHostLabel = environment?.hostLabel?.trim() ?? "";
+  const hostDisplayLabel = isCloudSandbox
+    ? !rawHostLabel ||
+      rawHostLabel === "This computer" ||
+      /^Cloud Sandbox\s*\(/i.test(rawHostLabel)
+      ? "Cloud Sandbox"
+      : rawHostLabel
+    : rawHostLabel || "This computer";
+  const hostDisplayTitle = isCloudSandbox
+    ? [hostDisplayLabel, environment?.sandboxId ?? activeWorkspace?.id]
+        .filter(Boolean)
+        .join(" · ")
+    : environment?.platform
+      ? `${hostDisplayLabel} · ${environment.platform}`
+      : hostDisplayLabel;
+  const workspaceDisplayLabel = isCloudSandbox
+    ? activeWorkspace?.name?.trim() ||
+      activeOrg?.name?.trim() ||
+      rootSegments ||
+      "Cloud Workspace"
+    : rootSegments || "No workspace mounted";
+  const workspaceDisplayTitle = isCloudSandbox
+    ? [
+        activeWorkspace?.name,
+        activeWorkspace?.id ?? environment?.sandboxId,
+        environment?.activeRoot
+      ]
+        .filter(Boolean)
+        .join(" · ") || undefined
+    : environment?.activeRoot;
+  const defaultPresetName =
+    isCloudSandbox && activeWorkspace?.name?.trim()
+      ? activeWorkspace.name.trim()
+      : rootSegments || "Default Workspace";
+
   const openPresetEditor = () => {
     setPresetError(null);
     setRenamingPresetId(null);
-    setPresetNameDraft(rootSegments || "Default Workspace");
+    setPresetNameDraft(defaultPresetName);
     setPresetEditorOpen(true);
     window.requestAnimationFrame(() => {
       presetInputRef.current?.focus();
@@ -224,7 +273,7 @@ export const RightInspector: React.FC<{
   const handleConfirmSavePreset = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (presetSaving) return;
-    const targetName = presetNameDraft.trim() || rootSegments || "Default Workspace";
+    const targetName = presetNameDraft.trim() || defaultPresetName;
     setPresetSaving(true);
     setPresetError(null);
     try {
@@ -494,8 +543,13 @@ export const RightInspector: React.FC<{
             Environment
           </h3>
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
-              {environment?.hostLabel ?? "This computer"}
+            <span
+              data-testid="environment-host-label"
+              className="truncate font-medium"
+              style={{ color: "var(--text-primary)" }}
+              title={hostDisplayTitle}
+            >
+              {hostDisplayLabel}
             </span>
             <button
               type="button"
@@ -515,8 +569,13 @@ export const RightInspector: React.FC<{
               {presetEditorOpen ? "Cancel" : presetSavedNotice ? "Saved" : "Save"}
             </button>
           </div>
-          <div className="mt-1.5 truncate" style={{ color: "var(--text-secondary)" }} title={environment?.activeRoot}>
-            {rootSegments || "No workspace mounted"}
+          <div
+            data-testid="environment-workspace-label"
+            className="mt-1.5 truncate"
+            style={{ color: "var(--text-secondary)" }}
+            title={workspaceDisplayTitle}
+          >
+            {workspaceDisplayLabel}
           </div>
           {environment?.gitBranch && (
             <div className="mt-1 flex items-center gap-2 font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
@@ -1057,6 +1116,77 @@ export const RightInspector: React.FC<{
               }
             />
           </div>
+        </section>
+
+        {/* 3.5. Session Token Usage Summary */}
+        <section
+          aria-label="Session Token Usage"
+          className="space-y-2 pt-3"
+          style={{ borderTop: "1px solid var(--border-subtle)" }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+              Session Usage
+            </h3>
+            <button
+              type="button"
+              aria-label="Open Account and Usage Settings"
+              onClick={() => openSettings("usage")}
+              className="rounded px-1.5 py-0.5 text-[10.5px] font-medium transition hover:bg-[var(--bg-hover)]"
+              style={{ color: "var(--accent)" }}
+            >
+              Quota &amp; Billing
+            </button>
+          </div>
+          {!sessionUsage || (sessionUsage.totalTokens === 0 && sessionUsage.turns === 0) ? (
+            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              No token usage recorded in this session yet.
+            </div>
+          ) : (
+            <div
+              data-testid="session-usage-summary"
+              className="space-y-1.5 rounded-xl p-2.5"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px solid var(--border-subtle)"
+              }}
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="font-code text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
+                  {formatTokenCount(sessionUsage.totalTokens)} tok
+                </span>
+                <span className="font-code text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                  {sessionUsage.turns} {sessionUsage.turns === 1 ? "turn" : "turns"}
+                </span>
+              </div>
+              <div className="font-code text-[10.5px]" style={{ color: "var(--text-secondary)" }}>
+                in {formatTokenCount(sessionUsage.inputTokens)} · out {formatTokenCount(sessionUsage.outputTokens)}
+                {sessionUsage.cachedInputTokens > 0
+                  ? ` · cached ${formatTokenCount(sessionUsage.cachedInputTokens)}`
+                  : ""}
+              </div>
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {(["org_gateway", "local_direct", "mock", "unknown"] as const).map((src) => {
+                  const bucket = sessionUsage.bySource[src];
+                  if (!bucket || (bucket.totalTokens === 0 && bucket.turns === 0)) return null;
+                  return (
+                    <span
+                      key={src}
+                      data-usage-source={src}
+                      className="font-code rounded px-1.5 py-0.5 text-[10px]"
+                      style={{
+                        backgroundColor: src === "org_gateway" ? "var(--accent-soft)" : "var(--bg-sidebar)",
+                        color: src === "org_gateway" ? "var(--accent)" : "var(--text-secondary)"
+                      }}
+                    >
+                      {formatUsageSourceLabel(src)}: {formatTokenCount(bucket.totalTokens)}
+                      {src === "local_direct" ? " (no USD)" : ""}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* 4. Connectors Section */}

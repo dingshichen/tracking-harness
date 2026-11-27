@@ -6,7 +6,13 @@ import type {
   OrgRole
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
+import {
+  InlineConfirmAction,
+  PanelCard,
+  StatusBadge,
+  formatDateTime,
+  useBusyGuard
+} from "./AdminPrimitives.js";
 
 /**
  * 用户与登录会话治理视图：新增用户、角色调整、立即启停用户（吊销会话及停止沙箱）、活跃登录终端管理。
@@ -30,6 +36,10 @@ export const UsersView: React.FC<{
   const [selectedUser, setSelectedUser] = useState<OrgMemberSummary | null>(null);
   const [sessions, setSessions] = useState<AuthSessionSummary[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [confirmDisableUserId, setConfirmDisableUserId] = useState<string | null>(null);
+  const [confirmRevokeSessionId, setConfirmRevokeSessionId] = useState<string | null>(null);
+  const userBusy = useBusyGuard();
+  const sessionBusy = useBusyGuard();
 
   const load = async () => {
     setLoading(true);
@@ -51,6 +61,7 @@ export const UsersView: React.FC<{
 
   const openSessions = async (member: OrgMemberSummary) => {
     setSelectedUser(member);
+    setConfirmRevokeSessionId(null);
     setSessionsLoading(true);
     try {
       const list = await client.listUserSessions(member.userId);
@@ -90,32 +101,43 @@ export const UsersView: React.FC<{
   const handleToggleStatus = async (member: OrgMemberSummary) => {
     if (!canWrite) return;
     const nextStatus = member.userStatus === "active" ? "disabled" : "active";
-    try {
-      await client.updateMember(member.userId, { status: nextStatus });
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    await userBusy.run(member.userId, async () => {
+      setError(null);
+      try {
+        await client.updateMember(member.userId, { status: nextStatus });
+        setConfirmDisableUserId((prev) => (prev === member.userId ? null : prev));
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   const handleRoleChange = async (member: OrgMemberSummary, role: OrgRole) => {
     if (!canWrite) return;
-    try {
-      await client.updateMember(member.userId, { orgRole: role });
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    await userBusy.run(member.userId, async () => {
+      setError(null);
+      try {
+        await client.updateMember(member.userId, { orgRole: role });
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   const handleRevokeSession = async (sessionId: string) => {
     if (!canWrite || !selectedUser) return;
-    try {
-      await client.revokeSession(sessionId);
-      await openSessions(selectedUser);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    await sessionBusy.run(sessionId, async () => {
+      setError(null);
+      try {
+        await client.revokeSession(sessionId);
+        setConfirmRevokeSessionId((prev) => (prev === sessionId ? null : prev));
+        await openSessions(selectedUser);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   return (
@@ -228,81 +250,105 @@ export const UsersView: React.FC<{
               </tr>
             </thead>
             <tbody>
-              {users.map((u) => (
-                <tr key={u.id} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                  <td className="py-2.5 pr-3">
-                    <div className="font-medium">{u.displayName}</div>
-                    <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      {u.email}
-                    </div>
-                  </td>
-                  <td className="py-2.5 pr-3">
-                    {canWrite ? (
-                      <select
-                        aria-label={`Role for ${u.email}`}
-                        value={u.orgRole}
-                        onChange={(e) => void handleRoleChange(u, e.target.value as OrgRole)}
-                        className="rounded-lg px-2 py-1 text-xs outline-none"
-                        style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
-                      >
-                        <option value="member">member</option>
-                        <option value="auditor">auditor</option>
-                        <option value="org_admin">org_admin</option>
-                      </select>
-                    ) : (
-                      <StatusBadge tone="accent" label={u.orgRole} />
-                    )}
-                  </td>
-                  <td className="py-2.5 pr-3">
-                    <StatusBadge
-                      tone={u.platformRole === "platform_admin" ? "accent" : "neutral"}
-                      label={u.platformRole}
-                    />
-                  </td>
-                  <td className="py-2.5 pr-3">
-                    <StatusBadge
-                      tone={u.userStatus === "active" ? "success" : "danger"}
-                      label={u.userStatus}
-                    />
-                  </td>
-                  <td className="py-2.5 pr-3 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    {formatDateTime(u.lastLoginAt)}
-                  </td>
-                  <td className="py-2.5">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void openSessions(u)}
-                        className="rounded-lg bg-[var(--bg-sidebar)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                      >
-                        在线会话
-                      </button>
-                      {canWrite && (
+              {users.map((u) => {
+                const rowBusy = userBusy.isBusy(u.userId);
+                return (
+                  <tr
+                    key={u.id}
+                    data-testid={`admin-user-row-${u.userId}`}
+                    style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                  >
+                    <td className="py-2.5 pr-3">
+                      <div className="font-medium">{u.displayName}</div>
+                      <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        {u.email}
+                      </div>
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      {canWrite ? (
+                        <select
+                          aria-label={`Role for ${u.email}`}
+                          disabled={rowBusy}
+                          value={u.orgRole}
+                          onChange={(e) => void handleRoleChange(u, e.target.value as OrgRole)}
+                          className="rounded-lg px-2 py-1 text-xs outline-none disabled:opacity-50"
+                          style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+                        >
+                          <option value="member">member</option>
+                          <option value="auditor">auditor</option>
+                          <option value="org_admin">org_admin</option>
+                        </select>
+                      ) : (
+                        <StatusBadge tone="accent" label={u.orgRole} />
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      <StatusBadge
+                        tone={u.platformRole === "platform_admin" ? "accent" : "neutral"}
+                        label={u.platformRole}
+                      />
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      <StatusBadge
+                        tone={u.userStatus === "active" ? "success" : "danger"}
+                        label={u.userStatus}
+                      />
+                    </td>
+                    <td className="py-2.5 pr-3 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      {formatDateTime(u.lastLoginAt)}
+                    </td>
+                    <td className="py-2.5">
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => void handleToggleStatus(u)}
-                          className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                          style={{
-                            color: u.userStatus === "active" ? "var(--status-danger-fg)" : "var(--status-success-fg)"
-                          }}
+                          onClick={() => void openSessions(u)}
+                          className="rounded-lg bg-[var(--bg-sidebar)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
                         >
-                          {u.userStatus === "active" ? (
-                            <>
-                              <UserX className="h-3 w-3" />
-                              <span>禁用</span>
-                            </>
+                          在线会话
+                        </button>
+                        {canWrite && (
+                          u.userStatus === "active" ? (
+                            <InlineConfirmAction
+                              confirming={confirmDisableUserId === u.userId}
+                              busy={rowBusy}
+                              triggerLabel="禁用"
+                              triggerAriaLabel={`禁用成员 ${u.displayName}`}
+                              triggerIcon={<UserX className="h-3 w-3" />}
+                              triggerClassName="flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                              triggerStyle={{
+                                backgroundColor: "var(--bg-sidebar)",
+                                color: "var(--status-danger-fg)"
+                              }}
+                              confirmLabel="确认禁用"
+                              confirmAriaLabel={`确认禁用成员 ${u.displayName}`}
+                              confirmIcon={<UserX className="h-3 w-3" />}
+                              testId={`user-disable-confirm-${u.userId}`}
+                              onRequestConfirm={() => setConfirmDisableUserId(u.userId)}
+                              onConfirm={() => void handleToggleStatus(u)}
+                              onCancel={() => setConfirmDisableUserId(null)}
+                            />
                           ) : (
-                            <>
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              aria-label={`启用成员 ${u.displayName}`}
+                              onClick={() => void handleToggleStatus(u)}
+                              className="flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                              style={{
+                                backgroundColor: "var(--bg-sidebar)",
+                                color: "var(--status-success-fg)"
+                              }}
+                            >
                               <UserCheck className="h-3 w-3" />
                               <span>启用</span>
-                            </>
-                          )}
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                            </button>
+                          )
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -334,6 +380,7 @@ export const UsersView: React.FC<{
               {sessions.map((s) => (
                 <div
                   key={s.id}
+                  data-testid={`admin-user-session-row-${s.id}`}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
                   style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
                 >
@@ -351,14 +398,21 @@ export const UsersView: React.FC<{
                     </div>
                   </div>
                   {canWrite && !s.revokedAt && (
-                    <button
-                      type="button"
-                      onClick={() => void handleRevokeSession(s.id)}
-                      className="flex items-center gap-1 rounded-lg bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-500 hover:bg-red-500/20"
-                    >
-                      <ShieldAlert className="h-3 w-3" />
-                      <span>强踢吊销</span>
-                    </button>
+                    <InlineConfirmAction
+                      confirming={confirmRevokeSessionId === s.id}
+                      busy={sessionBusy.isBusy(s.id)}
+                      triggerLabel="强踢吊销"
+                      triggerAriaLabel={`强踢吊销会话 ${s.deviceLabel}`}
+                      triggerIcon={<ShieldAlert className="h-3 w-3" />}
+                      triggerClassName="flex items-center gap-1 whitespace-nowrap rounded-lg bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+                      confirmLabel="确认吊销"
+                      confirmAriaLabel={`确认吊销会话 ${s.deviceLabel}`}
+                      confirmIcon={<ShieldAlert className="h-3 w-3" />}
+                      testId={`session-revoke-confirm-${s.id}`}
+                      onRequestConfirm={() => setConfirmRevokeSessionId(s.id)}
+                      onConfirm={() => void handleRevokeSession(s.id)}
+                      onCancel={() => setConfirmRevokeSessionId(null)}
+                    />
                   )}
                 </div>
               ))}
