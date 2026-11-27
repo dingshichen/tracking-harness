@@ -68,6 +68,8 @@ import {
   type SearchableSessionDoc,
   type SessionDetail,
   type SessionGroup,
+  type SessionGroupReference,
+  type SessionGroupUpdatePatch,
   type SessionSearchParams,
   type SessionSearchResponse,
   type SessionStatus,
@@ -132,6 +134,7 @@ import {
   applyTokenUsageToSessionSummary,
   createEmptySessionUsageSummary,
   estimateMessagesTokens,
+  estimateTextTokens,
   extractTextContent,
   TurnUsageTracker,
   type RawTokenCounts
@@ -1106,13 +1109,22 @@ export class HarnessEngine {
         throw new Error(`Session group not found: ${input.groupId}`);
       }
     }
-    return this.driver.persistence.sessions.update(input.sessionId, {
+    const groupChanged =
+      input.groupId !== undefined && (input.groupId || undefined) !== session.groupId;
+    const updated = await this.driver.persistence.sessions.update(input.sessionId, {
       ...(nextTitle !== undefined ? { title: nextTitle } : {}),
       ...(input.isUnread !== undefined ? { isUnread: input.isUnread } : {}),
       ...(input.isPinned !== undefined ? { isPinned: input.isPinned } : {}),
       ...(input.isArchived !== undefined ? { isArchived: input.isArchived } : {}),
       ...(input.groupId !== undefined ? { groupId: input.groupId } : {})
     });
+    if (groupChanged) {
+      this.activeAgents.delete(input.sessionId);
+      if (updated.lastSeq > 0) {
+        await this.refreshSingleSessionContextSnapshot(updated, await this.getRawSettings());
+      }
+    }
+    return updated;
   }
 
   /**
@@ -1265,16 +1277,37 @@ export class HarnessEngine {
     return this.driver.persistence.sessionGroups.list();
   }
 
-  async createSessionGroup(name: string): Promise<SessionGroup> {
-    const trimmed = name.trim();
+  async createSessionGroup(
+    input:
+      | string
+      | {
+          name: string;
+          description?: string;
+          systemInstructions?: string;
+          references?: SessionGroupReference[];
+        }
+  ): Promise<SessionGroup> {
+    const rawName = typeof input === "string" ? input : input.name;
+    const trimmed = rawName.trim();
     if (!trimmed) {
       throw new Error("Session group name cannot be empty");
     }
     const existing = await this.driver.persistence.sessionGroups.list();
     const now = nowIso();
+    const description =
+      typeof input === "string" ? undefined : input.description?.trim() || undefined;
+    const systemInstructions =
+      typeof input === "string" ? undefined : input.systemInstructions?.trim() || undefined;
+    const references =
+      typeof input === "string"
+        ? undefined
+        : this.normalizeSessionGroupReferences(input.references);
     const group: SessionGroup = {
       id: createId("grp"),
       name: trimmed,
+      ...(description ? { description } : {}),
+      ...(systemInstructions ? { systemInstructions } : {}),
+      ...(references && references.length > 0 ? { references } : {}),
       sortOrder: existing.length,
       createdAt: now,
       updatedAt: now
@@ -1287,12 +1320,74 @@ export class HarnessEngine {
     if (!trimmed) {
       throw new Error("Session group name cannot be empty");
     }
-    return this.driver.persistence.sessionGroups.rename(groupId, trimmed);
+    const updated = await this.driver.persistence.sessionGroups.rename(groupId, trimmed);
+    this.activeAgents.clear();
+    return updated;
+  }
+
+  /**
+   * 更新分组级轻量 Project 配置（名称、简介、专属指令与关联参考资料），并同步刷新受影响会话的上下文快照。
+   * @author ding.shichen
+   */
+  async updateSessionGroup(input: {
+    groupId: string;
+    name?: string;
+    description?: string;
+    systemInstructions?: string;
+    references?: SessionGroupReference[];
+  }): Promise<SessionGroup> {
+    const patch: SessionGroupUpdatePatch = {
+      updatedAt: nowIso()
+    };
+    if (input.name !== undefined) {
+      const trimmed = input.name.trim();
+      if (!trimmed) {
+        throw new Error("Session group name cannot be empty");
+      }
+      patch.name = trimmed;
+    }
+    if (input.description !== undefined) {
+      patch.description = input.description.trim();
+    }
+    if (input.systemInstructions !== undefined) {
+      patch.systemInstructions = input.systemInstructions.trim();
+    }
+    if (input.references !== undefined) {
+      patch.references = this.normalizeSessionGroupReferences(input.references);
+    }
+    const updated = await this.driver.persistence.sessionGroups.update(input.groupId, patch);
+    this.activeAgents.clear();
+    await this.refreshSessionContextSnapshots(await this.getRawSettings());
+    return updated;
   }
 
   async deleteSessionGroup(groupId: string): Promise<{ deleted: boolean }> {
     const deleted = await this.driver.persistence.sessionGroups.delete(groupId);
+    if (deleted) {
+      this.activeAgents.clear();
+      await this.refreshSessionContextSnapshots(await this.getRawSettings());
+    }
     return { deleted };
+  }
+
+  private normalizeSessionGroupReferences(
+    raw?: readonly SessionGroupReference[]
+  ): SessionGroupReference[] {
+    if (!raw || raw.length === 0) return [];
+    const seen = new Set<string>();
+    const out: SessionGroupReference[] = [];
+    for (const item of raw) {
+      const cleanPath = item.path.replaceAll("\\", "/").trim();
+      if (!cleanPath || seen.has(cleanPath)) continue;
+      seen.add(cleanPath);
+      out.push({
+        id: item.id?.trim() || createId("ref"),
+        path: cleanPath,
+        ...(item.label?.trim() ? { label: item.label.trim() } : {}),
+        ...(item.note?.trim() ? { note: item.note.trim() } : {})
+      });
+    }
+    return out;
   }
 
   async getSessionDetail(sessionId: string, afterSeq = 0): Promise<SessionDetail> {
@@ -2712,10 +2807,11 @@ export class HarnessEngine {
     );
     await this.flushEmits(session.id);
     const allowedMcpServers = this.getAllowedMcpServers(settings);
-    const [mcpToolset, { skills, memoryFiles }, existingEvents] = await Promise.all([
+    const [mcpToolset, { skills, memoryFiles }, existingEvents, groupCtx] = await Promise.all([
       this.mcpManager.loadEnabledTools(allowedMcpServers),
       this.loadActiveSkillsAndMemories(session.workspaceRoot, settings),
-      this.driver.persistence.events.readAfter(session.id, 0)
+      this.driver.persistence.events.readAfter(session.id, 0),
+      this.resolveSessionGroupContext(session.groupId, session.workspaceRoot)
     ]);
     for (const srv of allowedMcpServers) {
       if (mcpToolset.serverAssets[srv.id] !== undefined) {
@@ -2745,7 +2841,10 @@ export class HarnessEngine {
       (this.driver.persistence.checkpointer as BaseCheckpointSaver | undefined) ??
       this.fallbackCheckpointer;
 
-    const systemPrompt = this.buildSystemPrompt(settings);
+    const systemPrompt = this.buildSystemPrompt(settings, groupCtx, { includeReferences: true });
+    const telemetrySystemPromptText = this.buildSystemPrompt(settings, groupCtx, {
+      includeReferences: false
+    });
 
     const permissions: FilesystemPermission[] =
       session.permissionMode === "plan"
@@ -2808,10 +2907,13 @@ export class HarnessEngine {
       totalTokens: modelConfig.contextWindowTokens,
       autocompactThresholdRatio: settings.autocompactThresholdRatio,
       autocompactBufferRatio: settings.autocompactBufferRatio,
-      systemPromptText: systemPrompt,
+      systemPromptText: telemetrySystemPromptText,
       mcpAssets: mcpToolset.assets,
       skills,
       memoryFiles,
+      groupName: groupCtx.group?.name,
+      groupInstructionsActive: Boolean(groupCtx.instructions),
+      groupReferences: groupCtx.referenceAssets,
       systemToolDefsText: this.getActiveSystemToolDefsText()
     };
     const staticOverheadTokens = computeStaticContextTokens(telemetryBaseOptions);
@@ -2977,14 +3079,127 @@ export class HarnessEngine {
       : DEFAULT_SYSTEM_TOOL_DEFS_TEXT;
   }
 
-  private buildSystemPrompt(settings: HarnessSettings): string {
+  private async resolveSessionGroupContext(
+    groupId: string | undefined,
+    workspaceRoot: string
+  ): Promise<{
+    group: SessionGroup | null;
+    instructions: string;
+    referencesPromptBlock: string;
+    referenceAssets: ContextAssetItem[];
+  }> {
+    if (!groupId) {
+      return { group: null, instructions: "", referencesPromptBlock: "", referenceAssets: [] };
+    }
+    const group = await this.driver.persistence.sessionGroups.get(groupId);
+    if (!group) {
+      return { group: null, instructions: "", referencesPromptBlock: "", referenceAssets: [] };
+    }
+
+    const instructions = group.systemInstructions?.trim() ?? "";
+    const references = group.references ?? [];
+    if (references.length === 0) {
+      return { group, instructions, referencesPromptBlock: "", referenceAssets: [] };
+    }
+
+    const MAX_PER_FILE_CHARS = 24_576;
+    const MAX_TOTAL_CHARS = 65_536;
+    let remainingBudget = MAX_TOTAL_CHARS;
+    const sessionFs = this.resolveFsForRoot(workspaceRoot);
+    const sections: string[] = [];
+    const referenceAssets: ContextAssetItem[] = [];
+
+    for (const ref of references) {
+      const rawPath = ref.path.replaceAll("\\", "/").trim();
+      const displayName = ref.label?.trim() || rawPath;
+      const segments = rawPath.split("/").filter(Boolean);
+      const isUnsafe =
+        !rawPath ||
+        rawPath.includes("\0") ||
+        /^[A-Za-z]:/.test(rawPath) ||
+        segments.some((seg) => seg === "." || seg === "..");
+
+      if (isUnsafe) {
+        const msg = `[Reference skipped due to invalid path: ${rawPath}]`;
+        sections.push(`### ${displayName} (${rawPath})\n${msg}`);
+        referenceAssets.push({
+          id: ref.id,
+          name: displayName,
+          source: rawPath,
+          tokens: estimateTextTokens(msg)
+        });
+        continue;
+      }
+
+      if (remainingBudget <= 0) {
+        const msg = `[Reference omitted: total project reference budget reached]`;
+        sections.push(`### ${displayName} (${rawPath})\n${msg}`);
+        continue;
+      }
+
+      try {
+        const rawFile = await sessionFs.readRaw(rawPath);
+        const fullText = rawFile.content.join("\n");
+        const cap = Math.min(MAX_PER_FILE_CHARS, remainingBudget);
+        const truncated = fullText.length > cap;
+        const snippet = truncated
+          ? `${fullText.slice(0, cap)}\n...[truncated ${fullText.length - cap} chars]`
+          : fullText;
+        remainingBudget -= Math.min(fullText.length, cap);
+        const noteLine = ref.note?.trim() ? `Note: ${ref.note.trim()}\n` : "";
+        sections.push(`### ${displayName} (${rawPath})\n${noteLine}${snippet}`);
+        referenceAssets.push({
+          id: ref.id,
+          name: displayName,
+          source: rawPath,
+          tokens: estimateTextTokens(snippet)
+        });
+      } catch {
+        const msg = `[Reference file unreadable or missing in workspace: ${rawPath}]`;
+        sections.push(`### ${displayName} (${rawPath})\n${msg}`);
+        referenceAssets.push({
+          id: ref.id,
+          name: displayName,
+          source: rawPath,
+          tokens: estimateTextTokens(msg)
+        });
+      }
+    }
+
+    return {
+      group,
+      instructions,
+      referencesPromptBlock: sections.join("\n\n"),
+      referenceAssets
+    };
+  }
+
+  private buildSystemPrompt(
+    settings: HarnessSettings,
+    groupCtx?: {
+      group: SessionGroup | null;
+      instructions: string;
+      referencesPromptBlock: string;
+    },
+    options?: { includeReferences?: boolean }
+  ): string {
     const orgPrefix = this.managedContext?.managed
       ? this.managedContext.policy?.systemInstructionsPrefix?.trim()
       : "";
+    const groupInstructions =
+      groupCtx?.group && groupCtx.instructions
+        ? `\n\n[Project Instructions: ${groupCtx.group.name}]\n${groupCtx.instructions}`
+        : "";
+    const groupRefs =
+      options?.includeReferences !== false && groupCtx?.group && groupCtx.referencesPromptBlock
+        ? `\n\n[Project Reference Materials: ${groupCtx.group.name}]\n${groupCtx.referencesPromptBlock}`
+        : "";
     return [
       DEFAULT_SYSTEM_PROMPT,
       orgPrefix ? `\n\n[Organization Policy Instructions]\n${orgPrefix}` : "",
-      settings.systemInstructions ? `\n\n[User Custom Instructions]\n${settings.systemInstructions}` : ""
+      groupInstructions,
+      settings.systemInstructions ? `\n\n[User Custom Instructions]\n${settings.systemInstructions}` : "",
+      groupRefs
     ].join("");
   }
 
@@ -3028,6 +3243,7 @@ export class HarnessEngine {
   async getBaselineContextPreview(input: {
     modelId?: string;
     workspaceRoot?: string;
+    groupId?: string;
   } = {}): Promise<ContextSnapshot> {
     const settings = await this.getRawSettings();
     const resolvedModel = resolveEffectiveModelConfig(
@@ -3035,20 +3251,23 @@ export class HarnessEngine {
       input.modelId || undefined
     );
     const workspaceRoot = input.workspaceRoot || this.driver.fs.getRootPath();
-    const { skills, memoryFiles } = await this.loadActiveSkillsAndMemories(
-      workspaceRoot,
-      settings
-    );
+    const [{ skills, memoryFiles }, groupCtx] = await Promise.all([
+      this.loadActiveSkillsAndMemories(workspaceRoot, settings),
+      this.resolveSessionGroupContext(input.groupId, workspaceRoot)
+    ]);
     const mcpAssets = this.resolveCachedMcpAssetsForSettings(settings);
 
     return buildContextSnapshot(0, {
       totalTokens: resolvedModel?.contextWindowTokens ?? 1_000_000,
       autocompactThresholdRatio: settings.autocompactThresholdRatio,
       autocompactBufferRatio: settings.autocompactBufferRatio,
-      systemPromptText: this.buildSystemPrompt(settings),
+      systemPromptText: this.buildSystemPrompt(settings, groupCtx, { includeReferences: false }),
       mcpAssets,
       skills,
       memoryFiles,
+      groupName: groupCtx.group?.name,
+      groupInstructionsActive: Boolean(groupCtx.instructions),
+      groupReferences: groupCtx.referenceAssets,
       systemToolDefsText: this.getActiveSystemToolDefsText()
     });
   }
@@ -3060,12 +3279,13 @@ export class HarnessEngine {
   private async buildBaselineContextSnapshot(session: SessionSummary): Promise<ContextSnapshot> {
     return this.getBaselineContextPreview({
       modelId: session.modelId,
-      workspaceRoot: session.workspaceRoot
+      workspaceRoot: session.workspaceRoot,
+      groupId: session.groupId
     });
   }
 
   /**
-   * 当全局设置（如压缩阈值、Buffer 比例、系统提示词、技能/记忆/MCP/插件开关或模型）变化后，
+   * 当全局设置（如压缩阈值、Buffer 比例、系统提示词、技能/记忆/MCP/插件开关或模型）或分组配置变化后，
    * 根据会话已有的最新快照重算白盒上下文指标并保证遥测同步。
    * @author ding.shichen
    */
@@ -3075,10 +3295,10 @@ export class HarnessEngine {
     previous: ContextSnapshot
   ): Promise<ContextSnapshot> {
     const resolvedModel = resolveEffectiveModelConfig(settings, session.modelId || undefined);
-    const { skills, memoryFiles } = await this.loadActiveSkillsAndMemories(
-      session.workspaceRoot,
-      settings
-    );
+    const [{ skills, memoryFiles }, groupCtx] = await Promise.all([
+      this.loadActiveSkillsAndMemories(session.workspaceRoot, settings),
+      this.resolveSessionGroupContext(session.groupId, session.workspaceRoot)
+    ]);
     const messagesTokens =
       previous.categories.find((c) => c.key === "messages")?.tokens ?? 0;
     const mcpAssets = this.resolveCachedMcpAssetsForSettings(settings, previous.mcpToolsList);
@@ -3087,10 +3307,13 @@ export class HarnessEngine {
       totalTokens: resolvedModel?.contextWindowTokens ?? previous.totalTokens,
       autocompactThresholdRatio: settings.autocompactThresholdRatio,
       autocompactBufferRatio: settings.autocompactBufferRatio,
-      systemPromptText: this.buildSystemPrompt(settings),
+      systemPromptText: this.buildSystemPrompt(settings, groupCtx, { includeReferences: false }),
       mcpAssets,
       skills,
       memoryFiles,
+      groupName: groupCtx.group?.name,
+      groupInstructionsActive: Boolean(groupCtx.instructions),
+      groupReferences: groupCtx.referenceAssets,
       systemToolDefsText: this.getActiveSystemToolDefsText()
     });
   }
@@ -3104,6 +3327,8 @@ export class HarnessEngine {
     const assetListChanged = (a: ContextAssetItem[], b: ContextAssetItem[]) =>
       a.length !== b.length ||
       a.some((item, idx) => item.id !== b[idx]?.id || item.tokens !== b[idx]?.tokens);
+    const catTokens = (snap: ContextSnapshot, key: ContextSnapshot["categories"][number]["key"]) =>
+      snap.categories.find((c) => c.key === key)?.tokens ?? 0;
     const changed =
       previous.autocompactThresholdRatio !== next.autocompactThresholdRatio ||
       previous.thresholdTokens !== next.thresholdTokens ||
@@ -3111,38 +3336,48 @@ export class HarnessEngine {
       previous.reservedPercent !== next.reservedPercent ||
       previous.totalTokens !== next.totalTokens ||
       previous.usedTokens !== next.usedTokens ||
+      catTokens(previous, "system_prompt") !== catTokens(next, "system_prompt") ||
+      catTokens(previous, "memory_files") !== catTokens(next, "memory_files") ||
       assetListChanged(previous.mcpToolsList ?? [], next.mcpToolsList ?? []) ||
       assetListChanged(previous.skillsList ?? [], next.skillsList ?? []) ||
-      assetListChanged(previous.memoryFilesList ?? [], next.memoryFilesList ?? []);
+      assetListChanged(previous.memoryFilesList ?? [], next.memoryFilesList ?? []) ||
+      assetListChanged(previous.groupReferencesList ?? [], next.groupReferencesList ?? []);
     return changed ? next : previous;
+  }
+
+  private async refreshSingleSessionContextSnapshot(
+    session: SessionSummary,
+    settings: HarnessSettings
+  ): Promise<void> {
+    if (session.isArchived || session.status === "running" || session.lastSeq <= 0) {
+      return;
+    }
+    const events = await this.driver.persistence.events.readAfter(session.id, 0);
+    let latestSnapshot: ContextSnapshot | undefined;
+    for (const env of events) {
+      if (env.event.type === "context.snapshot") {
+        latestSnapshot = env.event.snapshot;
+      }
+    }
+    if (!latestSnapshot) return;
+    const next = await this.recomputeContextSnapshotIfNeeded(
+      session,
+      settings,
+      latestSnapshot
+    );
+    if (next !== latestSnapshot) {
+      await this.emitEvent(session.id, "telemetry", {
+        type: "context.snapshot",
+        snapshot: next
+      });
+      await this.flushEmits(session.id);
+    }
   }
 
   private async refreshSessionContextSnapshots(settings: HarnessSettings): Promise<void> {
     const sessions = await this.driver.persistence.sessions.list();
     for (const session of sessions) {
-      if (session.isArchived || session.status === "running" || session.lastSeq <= 0) {
-        continue;
-      }
-      const events = await this.driver.persistence.events.readAfter(session.id, 0);
-      let latestSnapshot: ContextSnapshot | undefined;
-      for (const env of events) {
-        if (env.event.type === "context.snapshot") {
-          latestSnapshot = env.event.snapshot;
-        }
-      }
-      if (!latestSnapshot) continue;
-      const next = await this.recomputeContextSnapshotIfNeeded(
-        session,
-        settings,
-        latestSnapshot
-      );
-      if (next !== latestSnapshot) {
-        await this.emitEvent(session.id, "telemetry", {
-          type: "context.snapshot",
-          snapshot: next
-        });
-        await this.flushEmits(session.id);
-      }
+      await this.refreshSingleSessionContextSnapshot(session, settings);
     }
   }
 

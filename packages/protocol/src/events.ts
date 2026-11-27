@@ -173,7 +173,8 @@ export const ContextSnapshotSchema = z.object({
   categories: z.array(ContextCategoryUsageSchema),
   mcpToolsList: z.array(ContextAssetItemSchema).default([]),
   memoryFilesList: z.array(ContextAssetItemSchema).default([]),
-  skillsList: z.array(ContextAssetItemSchema).default([])
+  skillsList: z.array(ContextAssetItemSchema).default([]),
+  groupReferencesList: z.array(ContextAssetItemSchema).optional()
 });
 /**
  * 会话上下文窗口占用快照类型。

@@ -176,6 +176,7 @@ export const RightInspector: React.FC<{
   const ctxMenu = useOptionalContextMenu();
   const [mcpExpanded, setMcpExpanded] = useState(false);
   const [memoryExpanded, setMemoryExpanded] = useState(false);
+  const [groupRefsExpanded, setGroupRefsExpanded] = useState(true);
   const [skillsExpanded, setSkillsExpanded] = useState(false);
   const [presetsExpanded, setPresetsExpanded] = useState(true);
   const [presetEditorOpen, setPresetEditorOpen] = useState(false);
@@ -1287,6 +1288,16 @@ export const RightInspector: React.FC<{
                 </div>
               }
             />
+            {(contextSnapshot?.groupReferencesList?.length ?? 0) > 0 && (
+              <CollapsibleAssetList
+                id="context-assets-group-refs"
+                label="分组参考资料"
+                items={contextSnapshot?.groupReferencesList ?? []}
+                expanded={groupRefsExpanded}
+                onToggle={() => setGroupRefsExpanded((v) => !v)}
+                emptyHint={<span>当前分组未关联参考资料</span>}
+              />
+            )}
             <CollapsibleAssetList
               id="context-assets-skills"
               label="Skills"

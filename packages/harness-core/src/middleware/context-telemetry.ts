@@ -17,18 +17,26 @@ export interface ContextTelemetryOptions {
   mcpAssets: ContextAssetItem[];
   skills: SkillSummary[];
   memoryFiles: MemoryFileSummary[];
+  groupName?: string;
+  groupInstructionsActive?: boolean;
+  groupReferences?: ContextAssetItem[];
   systemToolDefsText: string;
   emit: (event: HarnessEvent) => void;
 }
 
 /**
- * 计算系统提示词、内置工具、MCP、Skills 与 Memory 文件的静态基线上下文占用。
+ * 计算系统提示词、内置工具、MCP、Skills、Memory 与分组参考资料的静态基线上下文占用。
  * @author ding.shichen
  */
 export function computeStaticContextTokens(
   options: Pick<
     ContextTelemetryOptions,
-    "systemPromptText" | "mcpAssets" | "skills" | "memoryFiles" | "systemToolDefsText"
+    | "systemPromptText"
+    | "mcpAssets"
+    | "skills"
+    | "memoryFiles"
+    | "groupReferences"
+    | "systemToolDefsText"
   >
 ): number {
   const systemPromptTokens = estimateTextTokens(options.systemPromptText);
@@ -36,7 +44,8 @@ export function computeStaticContextTokens(
   const mcpTokens = options.mcpAssets.reduce((acc, item) => acc + item.tokens, 0);
   const skillsTokens = options.skills.reduce((acc, s) => acc + s.tokensEstimate, 0);
   const memoryTokens = options.memoryFiles.reduce((acc, m) => acc + m.tokensEstimate, 0);
-  return systemPromptTokens + systemToolsTokens + mcpTokens + skillsTokens + memoryTokens;
+  const groupRefsTokens = (options.groupReferences ?? []).reduce((acc, r) => acc + r.tokens, 0);
+  return systemPromptTokens + systemToolsTokens + mcpTokens + skillsTokens + memoryTokens + groupRefsTokens;
 }
 
 export function buildContextSnapshot(
@@ -50,7 +59,10 @@ export function buildContextSnapshot(
   const systemToolsTokens = estimateTextTokens(options.systemToolDefsText);
   const mcpTokens = options.mcpAssets.reduce((acc, item) => acc + item.tokens, 0);
   const skillsTokens = options.skills.reduce((acc, s) => acc + s.tokensEstimate, 0);
-  const memoryTokens = options.memoryFiles.reduce((acc, m) => acc + m.tokensEstimate, 0);
+  const groupReferences = options.groupReferences ?? [];
+  const groupRefsTokens = groupReferences.reduce((acc, r) => acc + r.tokens, 0);
+  const memoryTokens =
+    options.memoryFiles.reduce((acc, m) => acc + m.tokensEstimate, 0) + groupRefsTokens;
   const autocompactTokens = Math.round(total * options.autocompactBufferRatio);
 
   const usedWithoutBuffer =
@@ -109,7 +121,9 @@ export function buildContextSnapshot(
       tokens: systemPromptTokens,
       percent: pct(systemPromptTokens),
       color: "#8E7CC3",
-      detail: "核心运行时提示词与用户自定义指令"
+      detail: options.groupInstructionsActive
+        ? `核心运行时提示词、分组「${options.groupName ?? "当前分组"}」专属指令与用户全局指令`
+        : "核心运行时提示词与用户自定义指令"
     },
     {
       key: "skills",
@@ -125,7 +139,10 @@ export function buildContextSnapshot(
       tokens: memoryTokens,
       percent: pct(memoryTokens),
       color: "#7C8B99",
-      detail: `${options.memoryFiles.length} 条持久化 AGENTS.md / 记忆条目`
+      detail:
+        groupReferences.length > 0
+          ? `${options.memoryFiles.length} 条记忆条目与 ${groupReferences.length} 条分组参考资料`
+          : `${options.memoryFiles.length} 条持久化 AGENTS.md / 记忆条目`
     },
     {
       key: "autocompact_buffer",
@@ -170,7 +187,8 @@ export function buildContextSnapshot(
       name: s.name,
       source: s.path,
       tokens: s.tokensEstimate
-    }))
+    })),
+    groupReferencesList: groupReferences
   };
 }
 
