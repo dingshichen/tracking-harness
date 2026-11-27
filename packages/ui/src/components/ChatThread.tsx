@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   MessagePrimitive,
@@ -2154,10 +2154,12 @@ const EmptySessionWelcome: React.FC = () => {
 
   return (
     <div
+      data-testid="empty-session-welcome"
       data-draft-new-session={activeSessionId === null ? "true" : "false"}
-      className="mx-auto flex min-h-full w-full max-w-[640px] flex-col items-center justify-center py-4 text-center"
+      className="mx-auto flex w-full max-w-[640px] flex-col items-center py-4 text-center"
     >
       <div
+        data-testid="empty-session-welcome-icon"
         className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl"
         style={{ backgroundColor: "var(--accent-soft)" }}
       >
@@ -2339,11 +2341,27 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const forkSession = useHarnessStore((s) => s.forkSession);
   const ctxMenu = useOptionalContextMenu();
   const threadRootRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
   const [actionDialog, setActionDialog] = useState<MessageActionDialogState | null>(null);
+  const isEmptyThread = messages.length === 0;
 
   useEffect(() => {
     setActionDialog(null);
   }, [activeSessionId]);
+
+  // 空会话首次渲染或从已有消息切换至空会话时始终重置到顶部，防止残留滚动位裁切欢迎页图标与标题
+  useLayoutEffect(() => {
+    if (!isEmptyThread) return;
+    const resetTop = () => {
+      if (viewportRef.current) {
+        viewportRef.current.scrollTop = 0;
+      }
+    };
+    resetTop();
+    if (typeof requestAnimationFrame !== "function") return;
+    const rafId = requestAnimationFrame(resetTop);
+    return () => cancelAnimationFrame(rafId);
+  }, [isEmptyThread, activeSessionId]);
 
   const openEditConfirm = useCallback(
     ({
@@ -2640,10 +2658,16 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
       }}
       className="flex h-full flex-col overflow-hidden"
     >
-      <ThreadPrimitive.Viewport className="slim-scroll flex-1 overflow-y-auto px-6 py-6">
-        {messages.length === 0 ? (
+      <ThreadPrimitive.Viewport
+        ref={viewportRef}
+        autoScroll={!isEmptyThread}
+        scrollToBottomOnInitialize={!isEmptyThread}
+        scrollToBottomOnThreadSwitch={!isEmptyThread}
+        className="slim-scroll flex-1 overflow-y-auto px-6 py-6"
+      >
+        {isEmptyThread ? (
           <div className="mx-auto flex min-h-full w-full max-w-[740px] flex-col">
-            <div className="flex flex-1 items-center justify-center">
+            <div data-testid="empty-session-welcome-wrapper" className="my-auto w-full">
               <EmptySessionWelcome />
             </div>
             <SessionErrorCard />

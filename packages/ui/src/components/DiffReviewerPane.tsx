@@ -301,20 +301,25 @@ export const DiffReviewerPane: React.FC = () => {
         style={{ borderBottom: "1px solid var(--border-subtle)" }}
       >
         <div className="flex items-start justify-between gap-2">
-          <span className="shrink-0 font-semibold leading-6">Diff 审查</span>
+          <span
+            data-testid="diff-pane-title"
+            className="shrink-0 whitespace-nowrap font-semibold leading-6"
+          >
+            Diff 审查
+          </span>
 
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1.5">
             <div
               role="group"
               aria-label="Diff 视图模式"
-              className="flex rounded-lg p-0.5 text-[11px]"
+              className="flex shrink-0 items-center whitespace-nowrap rounded-lg p-0.5 text-[11px]"
               style={{ backgroundColor: "var(--bg-hover)" }}
             >
               <button
                 type="button"
                 aria-pressed={viewMode === "inline"}
                 onClick={() => setViewMode("inline")}
-                className="rounded-md px-2 py-0.5 transition"
+                className="shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 transition"
                 style={{
                   backgroundColor: viewMode === "inline" ? "var(--bg-elevated)" : "transparent",
                   color: viewMode === "inline" ? "var(--text-primary)" : "var(--text-secondary)"
@@ -326,7 +331,7 @@ export const DiffReviewerPane: React.FC = () => {
                 type="button"
                 aria-pressed={viewMode === "split"}
                 onClick={() => setViewMode("split")}
-                className="rounded-md px-2 py-0.5 transition"
+                className="shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 transition"
                 style={{
                   backgroundColor: viewMode === "split" ? "var(--bg-elevated)" : "transparent",
                   color: viewMode === "split" ? "var(--text-primary)" : "var(--text-secondary)"
@@ -365,7 +370,7 @@ export const DiffReviewerPane: React.FC = () => {
             title="关闭 Diff 审查"
             aria-label="关闭 Diff 审查"
             onClick={() => togglePanel("diff")}
-            className="shrink-0 rounded p-1 hover:bg-[var(--bg-hover)]"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-[var(--bg-hover)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
