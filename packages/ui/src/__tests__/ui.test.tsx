@@ -14568,4 +14568,114 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
     expect(wsLabel.textContent).toBe("repo · tracking_harness");
     expect(wsLabel.getAttribute("title")).toBe("/repo/tracking_harness");
   });
+
+  it("打开模态框时清理残留 Toast 且弹窗态 Toast 定位在 top-2.5 不压盖弹窗，紧凑抽屉遮罩暗化且 Side Chat 标题精简不截断 (#137)", async () => {
+    let resizeLayout: (() => void) | undefined;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const originalWidth = window.innerWidth;
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) {
+        resizeLayout = callback;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        searchModalOpen: false,
+        customizeModalOpen: false,
+        routinesModalOpen: false,
+        settingsModalOpen: false,
+        toastMessage: null,
+        sessions: [],
+        settings: null
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      // 1. 无弹窗时显示后台 Toast 位于 top-14 安全区；打开 Settings 弹窗自动清理残留 Toast
+      act(() => {
+        useHarnessStore.getState().showToast("Mounted folder: /tmp/ws");
+      });
+      const workbenchToast = await screen.findByTestId("workbench-toast");
+      expect(workbenchToast.className).toContain("top-14");
+      expect(workbenchToast.getAttribute("data-toast-placement")).toBe("workbench");
+
+      act(() => {
+        useHarnessStore.getState().setModalOpen("settings", true);
+      });
+      expect(screen.getByRole("dialog", { name: "Settings · Providers & Gateway" })).toBeTruthy();
+      expect(screen.queryByTestId("workbench-toast")).toBeNull();
+
+      // 2. 弹窗打开期间新触发的 Toast 定位在 top-2.5（modal-top）高于弹窗顶边，关闭弹窗后恢复 top-14
+      act(() => {
+        useHarnessStore.getState().showToast("已复制到剪贴板");
+      });
+      const modalToast = await screen.findByTestId("workbench-toast");
+      expect(modalToast.getAttribute("data-toast-placement")).toBe("modal-top");
+      expect(modalToast.className).toContain("top-2.5");
+      expect(modalToast.className).not.toContain("top-14");
+
+      act(() => {
+        useHarnessStore.getState().setModalOpen("settings", false);
+      });
+      const restoredToast = await screen.findByTestId("workbench-toast");
+      expect(restoredToast.getAttribute("data-toast-placement")).toBe("workbench");
+      expect(restoredToast.className).toContain("top-14");
+
+      // 切到常规屏打开 Side Chat 校验完整标题与新关闭图标
+      act(() => {
+        useHarnessStore.getState().setModalOpen("sideChat", true);
+      });
+      const desktopSideTitle = screen.getByTestId("side-chat-title");
+      expect(desktopSideTitle.textContent).toBe("Side Chat (Isolated · Ctrl+;)");
+      const desktopSideClose = screen.getByRole("button", { name: "Close side chat" });
+      expect(desktopSideClose.getAttribute("data-icon")).toBe("panel-right-close");
+
+      // 3. 切到 1024px 紧凑屏：检查 Side Chat 精简标题、完整 tooltip 及左右抽屉遮罩半透明暗化
+      act(() => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+        resizeLayout?.();
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("side-chat-title").textContent).toBe("Side Chat");
+      });
+      const compactSideTitle = screen.getByTestId("side-chat-title");
+      expect(compactSideTitle.parentElement?.getAttribute("title")).toBe("Side Chat (Isolated · Ctrl+;)");
+
+      // 关闭 Side Chat，分别打开紧凑左侧栏与右侧检查器验证遮罩暗化类
+      fireEvent.click(screen.getByRole("button", { name: "Close side chat" }));
+      fireEvent.click(screen.getByRole("button", { name: "Expand left sidebar" }));
+      const navBackdrop = screen.getByRole("button", { name: "Close compact navigation" });
+      expect(navBackdrop.className).toContain("bg-black/25");
+      expect(navBackdrop.className).toContain("backdrop-blur-[1px]");
+      fireEvent.click(navBackdrop);
+
+      fireEvent.click(screen.getByRole("button", { name: "Expand right inspector" }));
+      const inspectorBackdrop = screen.getByRole("button", { name: "Close compact inspector" });
+      expect(inspectorBackdrop.className).toContain("bg-black/25");
+      expect(inspectorBackdrop.className).toContain("backdrop-blur-[1px]");
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+      act(() => {
+        useHarnessStore.setState({
+          searchModalOpen: false,
+          customizeModalOpen: false,
+          routinesModalOpen: false,
+          settingsModalOpen: false,
+          sideChatOpen: false,
+          toastMessage: null
+        });
+      });
+    }
+  });
 });
