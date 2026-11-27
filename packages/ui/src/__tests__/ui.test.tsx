@@ -31,6 +31,7 @@ import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { FileTreePane } from "../components/FileTreePane.js";
 import { ArtifactsPane } from "../components/ArtifactsPane.js";
 import { BuiltInBrowserPane } from "../components/BuiltInBrowserPane.js";
+import { AccountUsageSection } from "../components/AccountUsageSection.js";
 import { ControlCenterProvidersSection } from "../components/ControlCenterSettingsSection.js";
 import { LeftSidebar } from "../components/LeftSidebar.js";
 import { RightInspector } from "../components/RightInspector.js";
@@ -14045,7 +14046,10 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       expect(within(dialog).getByTestId("kpi-org-tokens").textContent).toBe("4.8k");
     });
 
-    // 验证配额、桌面端 Local Direct 区分、无明文令牌泄漏
+    // 验证配额、桌面端 Local Usage 汇总 KPI 与下方明细表一致、无明文令牌泄漏
+    expect(within(dialog).getByTestId("kpi-local-or-session").textContent).toBe("900");
+    expect(within(dialog).getByTestId("kpi-local-or-session-meta").textContent).toContain("2 turns");
+    expect(within(dialog).getByTestId("kpi-local-source-split").textContent).toContain("Direct 900 · Mock 0");
     expect(within(dialog).getByTestId("quota-card-monthly-org").textContent).toContain("15% used");
     expect(within(dialog).getByTestId("local-direct-usage-card").textContent).toContain("Local Llama");
     expect(within(dialog).getByTestId("local-direct-usage-card").textContent).toContain("No USD billing");
@@ -14082,6 +14086,260 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       expect(refreshSpy).toHaveBeenCalledWith("rt-initial-secret", "org-2");
     });
     expect(dialog.textContent).not.toContain("rt-org-2-hidden");
+  });
+
+  it("Issue #136: Desktop 仅有 Mock 或混合本地用量时顶部 KPI 与下方明细一致，且供应商带 env:* 徽章时操作栏保持右上角固定结构", () => {
+    const now = new Date().toISOString();
+    useHarnessStore.setState({
+      executionMode: "local-daemon",
+      currentUser: {
+        id: "u-136",
+        email: "desktop136@acme.dev",
+        displayName: "Desktop Tester",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      activeOrg: {
+        id: "org-1",
+        slug: "org-1",
+        name: "Acme Alpha",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["code", "ask", "plan", "auto"],
+        maxSandboxes: 5,
+        maxRunningSandboxes: 2,
+        sandboxImage: "img",
+        systemInstructionsPrefix: "",
+        createdAt: now,
+        updatedAt: now
+      },
+      orgRole: "member",
+      organizations: [{ orgId: "org-1", orgSlug: "org-1", orgName: "Acme Alpha", role: "member" }],
+      myUsageDashboard: {
+        range: "30d",
+        from: now,
+        to: now,
+        totals: {
+          requests: 1,
+          inputTokens: 100,
+          outputTokens: 50,
+          totalTokens: 150,
+          costUsd: 0.01,
+          orgCostUsd: 0.01,
+          personalByokCostUsd: 0,
+          orgTokens: 150,
+          personalByokTokens: 0
+        },
+        byUser: [],
+        byModel: [],
+        byWorkspace: [],
+        byDay: []
+      },
+      localUsageSummary: {
+        range: "30d",
+        from: now,
+        to: now,
+        totals: {
+          inputTokens: 28_100,
+          outputTokens: 12_450,
+          cachedInputTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 40_550,
+          turns: 14
+        },
+        bySource: {
+          org_gateway: { inputTokens: 100, outputTokens: 50, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 150, turns: 1 },
+          local_direct: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+          mock: { inputTokens: 28_000, outputTokens: 12_400, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 40_400, turns: 13 },
+          unknown: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 }
+        },
+        byModel: [
+          {
+            modelKey: "gpt-5-org",
+            modelLabel: "GPT-5 Org",
+            source: "org_gateway",
+            providerType: "openai",
+            inputTokens: 100,
+            outputTokens: 50,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 150,
+            turns: 1
+          },
+          {
+            modelKey: "mock-reasoning-103",
+            modelLabel: "Mock Reasoning E2E 103",
+            source: "mock",
+            providerType: "mock",
+            inputTokens: 28_000,
+            outputTokens: 12_400,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 40_400,
+            turns: 13
+          }
+        ]
+      }
+    });
+
+    const { rerender } = render(<AccountUsageSection />);
+    expect(screen.getByText("Local Usage (Desktop)")).toBeTruthy();
+    expect(screen.getByTestId("kpi-local-or-session").textContent).toBe("40.4k");
+    expect(screen.getByTestId("kpi-local-or-session").className).toContain("tabular-nums");
+    expect(screen.getByTestId("kpi-local-or-session-meta").textContent).toBe("13 turns · No USD");
+    expect(screen.getByTestId("kpi-local-source-split").textContent).toBe("Direct 0 · Mock 40.4k");
+    const breakdownCard = screen.getByTestId("local-direct-usage-card");
+    expect(breakdownCard.textContent).toContain("Mock Reasoning E2E 103");
+    expect(breakdownCard.textContent).not.toContain("GPT-5 Org");
+
+    // 混合 local_direct + mock 时，顶部 KPI 与明细表应保持累加一致
+    act(() => {
+      useHarnessStore.setState({
+        localUsageSummary: {
+          range: "30d",
+          from: now,
+          to: now,
+          totals: {
+            inputTokens: 29_000,
+            outputTokens: 12_700,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 41_700,
+            turns: 15
+          },
+          bySource: {
+            org_gateway: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+            local_direct: { inputTokens: 1000, outputTokens: 300, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 1300, turns: 2 },
+            mock: { inputTokens: 28_000, outputTokens: 12_400, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 40_400, turns: 13 },
+            unknown: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 }
+          },
+          byModel: [
+            {
+              modelKey: "mock-reasoning-103",
+              modelLabel: "Mock Reasoning E2E 103",
+              source: "mock",
+              providerType: "mock",
+              inputTokens: 28_000,
+              outputTokens: 12_400,
+              cachedInputTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: 40_400,
+              turns: 13
+            },
+            {
+              modelKey: "local-direct-e2e",
+              modelLabel: "Local Direct Stub",
+              source: "local_direct",
+              providerType: "openai",
+              inputTokens: 1000,
+              outputTokens: 300,
+              cachedInputTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: 1300,
+              turns: 2
+            }
+          ]
+        }
+      });
+    });
+    rerender(<AccountUsageSection />);
+    expect(screen.getByTestId("kpi-local-or-session").textContent).toBe("41.7k");
+    expect(screen.getByTestId("kpi-local-or-session-meta").textContent).toBe("15 turns · No USD");
+    expect(screen.getByTestId("kpi-local-source-split").textContent).toBe("Direct 1.3k · Mock 40.4k");
+
+    cleanup();
+
+    // 验证 ControlCenterProvidersSection 与非中控 SettingsModal 带 env:* 徽章时的卡片头部操作栏结构
+    const envProvider = {
+      id: "prov-env-136",
+      name: "Local Env Stub",
+      type: "openai" as const,
+      baseUrl: "http://127.0.0.1:52677/v1",
+      apiKeyEnv: "TH_E2E_LOCAL_API_KEY",
+      enabled: true,
+      scope: "local" as const,
+      managed: false
+    };
+    const settingsPayload: HarnessSettings = {
+      activeModelId: "prov-env-136::m1",
+      providers: [envProvider],
+      models: [
+        {
+          id: "prov-env-136::m1",
+          providerId: "prov-env-136",
+          provider: "openai",
+          model: "desktop-direct-e2e",
+          label: "desktop-direct-e2e",
+          enabled: true,
+          supportsVision: false,
+          supportsReasoning: false,
+          supportedReasoningEfforts: [],
+          reasoningEffort: "low",
+          contextWindowTokens: 64_000,
+          maxOutputTokens: 4096,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ],
+      systemInstructions: "",
+      permissionMode: "auto",
+      toolPermissionRules: { allow: [], ask: [], deny: [] },
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local",
+      gateways: []
+    };
+
+    useHarnessStore.setState({
+      executionMode: "local-daemon",
+      authStatus: "authenticated",
+      settings: settingsPayload,
+      effectiveCatalog: {
+        models: [],
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["code", "ask", "plan", "auto"],
+          systemInstructionsPrefix: ""
+        }
+      }
+    });
+
+    render(<ControlCenterProvidersSection />);
+    const ccCard = screen.getByTestId("local-provider-prov-env-136");
+    const ccHeader = within(ccCard).getByTestId("provider-card-header");
+    const ccMeta = within(ccCard).getByTestId("provider-card-meta");
+    const ccActions = within(ccCard).getByTestId("provider-card-actions");
+    expect(ccHeader.className).not.toContain("flex-wrap");
+    expect(ccHeader.className).toContain("items-start");
+    expect(ccMeta.className).toContain("flex-1");
+    expect(ccMeta.className).toContain("flex-wrap");
+    expect(ccActions.className).toContain("ml-auto");
+    expect(ccActions.className).toContain("shrink-0");
+    expect(within(ccCard).getByText("env:TH_E2E_LOCAL_API_KEY")).toBeTruthy();
+
+    cleanup();
+
+    useHarnessStore.setState({
+      authStatus: "unauthenticated",
+      currentUser: null,
+      settingsModalOpen: true,
+      settings: settingsPayload
+    });
+    render(<SettingsModal />);
+    const modalDialog = screen.getByRole("dialog", { name: "Settings · Providers & Gateway" });
+    const modalHeader = within(modalDialog).getByTestId("provider-card-header");
+    const modalMeta = within(modalDialog).getByTestId("provider-card-meta");
+    const modalActions = within(modalDialog).getByTestId("provider-card-actions");
+    expect(modalHeader.className).not.toContain("flex-wrap");
+    expect(modalMeta.className).toContain("flex-1");
+    expect(modalMeta.className).toContain("flex-wrap");
+    expect(modalActions.className).toContain("ml-auto");
+    expect(modalActions.className).toContain("shrink-0");
   });
 });
 

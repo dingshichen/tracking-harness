@@ -18,7 +18,8 @@ import {
   formatTokenCount,
   formatUsageDateTime,
   formatUsageSourceLabel,
-  formatUsdAmount
+  formatUsdAmount,
+  summarizeLocalUsage
 } from "../utils/token-usage.js";
 
 const RANGE_OPTIONS: Array<{ value: "today" | "7d" | "30d"; label: string }> = [
@@ -149,9 +150,9 @@ export const AccountUsageSection: React.FC = () => {
   };
 
   const totals = myUsageDashboard?.totals;
-  const localDirectTotals = localUsageSummary?.bySource.local_direct;
+  const localOverview = summarizeLocalUsage(localUsageSummary);
   const gatewayModels = myUsageDashboard?.byModel ?? [];
-  const localModels = localUsageSummary?.byModel ?? [];
+  const localModels = localOverview.localModels;
 
   const renderQuotaCard = (quota: MyQuotaStatusItem) => {
     const maxCost = quota.maxCostUsd ?? null;
@@ -534,12 +535,12 @@ export const AccountUsageSection: React.FC = () => {
             </div>
             <div
               data-testid="kpi-org-tokens"
-              className="font-code mt-1 text-base font-semibold"
+              className="font-code mt-1 text-base font-semibold tabular-nums"
               title={`${(totals?.orgTokens ?? 0).toLocaleString()} tokens`}
             >
               {formatTokenCount(totals?.orgTokens ?? 0)}
             </div>
-            <div className="font-code mt-0.5 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+            <div className="font-code mt-0.5 text-[10px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
               {(totals?.requests ?? 0).toLocaleString()} requests
             </div>
           </div>
@@ -551,10 +552,10 @@ export const AccountUsageSection: React.FC = () => {
             <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
               Org Gateway Cost
             </div>
-            <div data-testid="kpi-org-cost" className="font-code mt-1 text-base font-semibold">
+            <div data-testid="kpi-org-cost" className="font-code mt-1 text-base font-semibold tabular-nums">
               {formatUsdAmount(totals?.orgCostUsd ?? 0)}
             </div>
-            <div className="font-code mt-0.5 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+            <div className="font-code mt-0.5 text-[10px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
               in {formatTokenCount(totals?.inputTokens ?? 0)} / out {formatTokenCount(totals?.outputTokens ?? 0)}
             </div>
           </div>
@@ -566,10 +567,10 @@ export const AccountUsageSection: React.FC = () => {
             <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
               BYOK via Gateway
             </div>
-            <div className="font-code mt-1 text-base font-semibold">
+            <div className="font-code mt-1 text-base font-semibold tabular-nums">
               {formatTokenCount(totals?.personalByokTokens ?? 0)}
             </div>
-            <div className="font-code mt-0.5 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+            <div className="font-code mt-0.5 text-[10px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
               Est. {formatUsdAmount(totals?.personalByokCostUsd ?? 0)}
             </div>
           </div>
@@ -579,18 +580,41 @@ export const AccountUsageSection: React.FC = () => {
             style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
           >
             <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-              {executionMode === "local-daemon" ? "Local Direct (Desktop)" : "Current Session"}
+              {executionMode === "local-daemon" ? "Local Usage (Desktop)" : "Current Session"}
             </div>
-            <div data-testid="kpi-local-or-session" className="font-code mt-1 text-base font-semibold">
+            <div
+              data-testid="kpi-local-or-session"
+              className="font-code mt-1 text-base font-semibold tabular-nums"
+              title={
+                executionMode === "local-daemon"
+                  ? `${localOverview.totalTokens.toLocaleString()} tokens (${localOverview.turns.toLocaleString()} turns)`
+                  : `${(sessionUsage?.totalTokens ?? 0).toLocaleString()} tokens`
+              }
+            >
               {executionMode === "local-daemon"
-                ? formatTokenCount(localDirectTotals?.totalTokens ?? 0)
+                ? formatTokenCount(localOverview.totalTokens)
                 : formatTokenCount(sessionUsage?.totalTokens ?? 0)}
             </div>
-            <div className="font-code mt-0.5 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+            <div
+              data-testid="kpi-local-or-session-meta"
+              className="font-code mt-0.5 text-[10px] tabular-nums"
+              style={{ color: "var(--text-secondary)" }}
+            >
               {executionMode === "local-daemon"
-                ? `No USD pricing · ${localDirectTotals?.turns ?? 0} turns`
-                : `${sessionUsage?.turns ?? 0} turns`}
+                ? `${localOverview.turns.toLocaleString()} turns · No USD`
+                : `${(sessionUsage?.turns ?? 0).toLocaleString()} turns`}
             </div>
+            {executionMode === "local-daemon" &&
+              (localOverview.directTokens > 0 || localOverview.mockTokens > 0) && (
+                <div
+                  data-testid="kpi-local-source-split"
+                  className="font-code mt-0.5 text-[10px] tabular-nums"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Direct {formatTokenCount(localOverview.directTokens)} · Mock{" "}
+                  {formatTokenCount(localOverview.mockTokens)}
+                </div>
+              )}
           </div>
         </div>
 
