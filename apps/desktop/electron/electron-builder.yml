@@ -5,8 +5,11 @@ directories:
 files:
   - dist/**/*
   - dist-electron/**/*
+  - src-tauri/icons/icon.png
+  - src-tauri/icons/icon.ico
   - package.json
 linux:
+  icon: src-tauri/icons/icon.png
   target:
     - AppImage
     - deb

@@ -41,6 +41,12 @@ async function ensureLocalDaemon(): Promise<void> {
 }
 
 function createWindow(): void {
+  const windowIconPath = path.resolve(
+    __dirname,
+    process.platform === "win32"
+      ? "../src-tauri/icons/icon.ico"
+      : "../src-tauri/icons/icon.png"
+  );
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
@@ -49,6 +55,7 @@ function createWindow(): void {
     frame: false,
     titleBarStyle: "hidden",
     backgroundColor: "#1c1b19",
+    icon: windowIconPath,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,

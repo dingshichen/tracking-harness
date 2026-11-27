@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <defs>
+    <!-- 底座黑曜石暖炭对角渐变 -->
+    <linearGradient id="baseBg" x1="120" y1="88" x2="904" y2="936" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2E2A27" />
+      <stop offset="52%" stop-color="#1E1C1A" />
+      <stop offset="100%" stop-color="#13110F" />
+    </linearGradient>
+
+    <!-- 右上暖陶土环境光晕 -->
+    <radialGradient id="warmGlowTopRight" cx="72%" cy="28%" r="68%" gradientUnits="objectBoundingBox">
+      <stop offset="0%" stop-color="#D97757" stop-opacity="0.28" />
+      <stop offset="48%" stop-color="#C96442" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#C96442" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- 左下暖铜微弱反光 -->
+    <radialGradient id="copperGlowBottomLeft" cx="22%" cy="80%" r="55%" gradientUnits="objectBoundingBox">
+      <stop offset="0%" stop-color="#B85635" stop-opacity="0.13" />
+      <stop offset="100%" stop-color="#B85635" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- 顶部纸感微高光 -->
+    <linearGradient id="topSheen" x1="512" y1="88" x2="512" y2="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAF9F5" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#FAF9F5" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- 精密内倒角描边渐变 -->
+    <linearGradient id="bevelStroke" x1="120" y1="88" x2="904" y2="936" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF7EE" stop-opacity="0.30" />
+      <stop offset="48%" stop-color="#FFF7EE" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#D97757" stop-opacity="0.20" />
+    </linearGradient>
+
+    <!-- 双轨驾驭环陶土金属渐变 -->
+    <linearGradient id="orbitGradTop" x1="285" y1="285" x2="613" y2="613" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F6BE9E" />
+      <stop offset="55%" stop-color="#D97757" />
+      <stop offset="100%" stop-color="#B85635" />
+    </linearGradient>
+    <linearGradient id="orbitGradBottom" x1="411" y1="411" x2="739" y2="739" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EE9C78" />
+      <stop offset="55%" stop-color="#C96442" />
+      <stop offset="100%" stop-color="#9E4224" />
+    </linearGradient>
+
+    <!-- 追踪锚点圆珠渐变 -->
+    <radialGradient id="beadGrad" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFF7EE" />
+      <stop offset="45%" stop-color="#F09B7E" />
+      <stop offset="100%" stop-color="#B85635" />
+    </radialGradient>
+
+    <!-- 主星徽基底渐变 -->
+    <linearGradient id="primaryStarGrad" x1="340" y1="360" x2="660" y2="688" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF2E6" />
+      <stop offset="46%" stop-color="#E68664" />
+      <stop offset="100%" stop-color="#B8502E" />
+    </linearGradient>
+
+    <!-- 主星徽核心柔光 -->
+    <radialGradient id="starCoreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFDF9" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#FFFDF9" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- 副星渐变 -->
+    <linearGradient id="companionStarGrad" x1="635" y1="280" x2="742" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF8F0" />
+      <stop offset="55%" stop-color="#F2A482" />
+      <stop offset="100%" stop-color="#D97757" />
+    </linearGradient>
+
+    <!-- 底座裁剪路径 -->
+    <clipPath id="baseClip">
+      <rect x="88" y="88" width="848" height="848" rx="196" />
+    </clipPath>
+
+    <!-- 底座环境投影（确保不超过 1024 viewBox 边界） -->
+    <filter id="baseShadow" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="12" stdDeviation="18" flood-color="#0B0A08" flood-opacity="0.46" />
+    </filter>
+
+    <!-- 主星与轨道柔和辉光 -->
+    <filter id="sparkGlow" x="200" y="200" width="624" height="624" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="8" stdDeviation="14" flood-color="#0C0A08" flood-opacity="0.45" />
+    </filter>
+  </defs>
+
+  <!-- 1. 底座阴影与黑曜石暖炭圆角容器 -->
+  <g filter="url(#baseShadow)">
+    <rect x="88" y="88" width="848" height="848" rx="196" fill="url(#baseBg)" />
+  </g>
+
+  <!-- 2. 底座内部光影、精密追踪坐标细环与内倒角 -->
+  <g clip-path="url(#baseClip)">
+    <rect x="88" y="88" width="848" height="848" fill="url(#warmGlowTopRight)" />
+    <rect x="88" y="88" width="848" height="848" fill="url(#copperGlowBottomLeft)" />
+    <rect x="88" y="88" width="848" height="432" fill="url(#topSheen)" />
+
+    <!-- 低对比度同心追踪坐标环与四向微刻度 -->
+    <circle cx="512" cy="512" r="322" stroke="#FAF9F5" stroke-opacity="0.07" stroke-width="2" />
+    <g stroke="#FAF9F5" stroke-opacity="0.11" stroke-width="2.5" stroke-linecap="round">
+      <line x1="512" y1="176" x2="512" y2="204" />
+      <line x1="512" y1="820" x2="512" y2="848" />
+      <line x1="176" y1="512" x2="204" y2="512" />
+      <line x1="820" y1="512" x2="848" y2="512" />
+    </g>
+
+    <!-- 3. 双轨驾驭环（Harness Tracking Orbit，圆心 512,512 半径 248） -->
+    <g filter="url(#sparkGlow)">
+      <!-- 左上弧：156° -> 294° (-66°) -->
+      <path
+        d="M 285.45 612.86 A 248 248 0 0 1 612.86 285.45"
+        stroke="url(#orbitGradTop)"
+        stroke-width="26"
+        stroke-linecap="round"
+      />
+      <!-- 右下弧：-24° -> 114° -->
+      <path
+        d="M 738.55 411.14 A 248 248 0 0 1 411.14 738.55"
+        stroke="url(#orbitGradBottom)"
+        stroke-width="26"
+        stroke-linecap="round"
+      />
+      <!-- 左下轨道追踪锚点圆珠 (135°, r=248 -> 336.64, 687.36) -->
+      <circle cx="336.64" cy="687.36" r="20" fill="url(#beadGrad)" />
+      <circle cx="336.64" cy="687.36" r="20" stroke="#FFF7EE" stroke-opacity="0.32" stroke-width="1.5" />
+    </g>
+
+    <!-- 4. 核心四芒星徽（中心 500, 524，外径 196） -->
+    <g filter="url(#sparkGlow)">
+      <!-- 主星底座路径 -->
+      <path
+        d="M 500 328 C 513.72 445.6 578.4 510.28 696 524 C 578.4 537.72 513.72 602.4 500 720 C 486.28 602.4 421.6 537.72 304 524 C 421.6 510.28 486.28 445.6 500 328 Z"
+        fill="url(#primaryStarGrad)"
+      />
+      <!-- 左上高光切面 -->
+      <path
+        d="M 500 328 C 486.28 445.6 421.6 510.28 304 524 L 500 524 Z"
+        fill="#FFF9F2"
+        fill-opacity="0.40"
+      />
+      <!-- 右上次高光切面 -->
+      <path
+        d="M 500 328 C 513.72 445.6 578.4 510.28 696 524 L 500 524 Z"
+        fill="#FFF3E6"
+        fill-opacity="0.16"
+      />
+      <!-- 右下立体暗面 -->
+      <path
+        d="M 696 524 C 578.4 537.72 513.72 602.4 500 720 L 500 524 Z"
+        fill="#5D200E"
+        fill-opacity="0.22"
+      />
+      <!-- 星核柔光 -->
+      <circle cx="500" cy="524" r="56" fill="url(#starCoreGlow)" />
+    </g>
+
+    <!-- 5. 右上伴轨副星（中心 688, 336，外径 78） -->
+    <g filter="url(#sparkGlow)">
+      <path
+        d="M 688 258 C 693.46 304.8 719.2 330.54 766 336 C 719.2 341.46 693.46 367.2 688 414 C 682.54 367.2 656.8 341.46 610 336 C 656.8 330.54 682.54 304.8 688 258 Z"
+        fill="url(#companionStarGrad)"
+      />
+      <path
+        d="M 688 258 C 682.54 304.8 656.8 330.54 610 336 L 688 336 Z"
+        fill="#FFFFFF"
+        fill-opacity="0.34"
+      />
+    </g>
+  </g>
+
+  <!-- 6. 底座精密内倒角高光描边 -->
+  <rect
+    x="89.25"
+    y="89.25"
+    width="845.5"
+    height="845.5"
+    rx="194.75"
+    stroke="url(#bevelStroke)"
+    stroke-width="2.5"
+  />
+</svg>
