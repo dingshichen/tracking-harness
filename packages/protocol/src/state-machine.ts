@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ReasoningEffortSchema } from "./models.js";
+import { ReasoningEffortSchema, SessionWorktreeInfoSchema } from "./models.js";
 
 /**
  * 会话状态枚举 Schema，定义会话在生命周期内可能处于的所有状态。
@@ -95,6 +95,7 @@ export const SessionSummarySchema = z.object({
   isPinned: z.boolean().optional(),
   isArchived: z.boolean().optional(),
   groupId: z.string().optional(),
+  worktree: SessionWorktreeInfoSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string()
 });

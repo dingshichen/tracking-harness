@@ -19,6 +19,7 @@ import {
   PermissionModeSchema,
   ReasoningEffortSchema,
   RoutineDefinitionSchema,
+  SessionWorktreeStatusSchema,
   SkillSummarySchema,
   TerminalIdSchema,
   TerminalSessionSummarySchema,
@@ -164,7 +165,9 @@ export const RpcMethodSchemas = {
       permissionMode: PermissionModeSchema.optional(),
       modelId: z.string().optional(),
       reasoningEffort: ReasoningEffortSchema.optional(),
-      groupId: z.string().optional()
+      groupId: z.string().optional(),
+      useWorktree: z.boolean().optional(),
+      worktreeBranch: z.string().trim().min(1).max(120).optional()
     }),
     result: SessionSummarySchema
   },
@@ -181,9 +184,34 @@ export const RpcMethodSchemas = {
   },
   "session.delete": {
     params: z.object({
-      sessionId: z.string()
+      sessionId: z.string(),
+      removeWorktree: z.boolean().optional(),
+      forceRemoveWorktree: z.boolean().optional(),
+      deleteWorktreeBranch: z.boolean().optional()
     }),
-    result: z.object({ deleted: z.boolean() })
+    result: z.object({
+      deleted: z.boolean(),
+      worktreeRemoved: z.boolean().optional(),
+      worktreeError: z.string().optional()
+    })
+  },
+  "session.worktreeStatus": {
+    params: z.object({
+      sessionId: z.string().min(1)
+    }),
+    result: SessionWorktreeStatusSchema
+  },
+  "session.cleanupWorktree": {
+    params: z.object({
+      sessionId: z.string().min(1),
+      force: z.boolean().default(false),
+      deleteBranch: z.boolean().default(false)
+    }),
+    result: z.object({
+      removed: z.boolean(),
+      branchDeleted: z.boolean().default(false),
+      session: SessionSummarySchema
+    })
   },
   "sessionGroup.list": {
     params: z.object({}).optional(),
@@ -405,6 +433,7 @@ export const RpcMethodSchemas = {
   },
   "workspace.tree": {
     params: z.object({
+      sessionId: z.string().optional(),
       rootPath: z.string().optional(),
       maxDepth: z.number().int().positive().max(8).default(3)
     }),
@@ -412,6 +441,7 @@ export const RpcMethodSchemas = {
   },
   "workspace.readFile": {
     params: z.object({
+      sessionId: z.string().optional(),
       path: z.string(),
       offset: z.number().int().nonnegative().optional(),
       limit: z.number().int().positive().optional()
@@ -423,6 +453,7 @@ export const RpcMethodSchemas = {
   },
   "workspace.writeFile": {
     params: z.object({
+      sessionId: z.string().optional(),
       path: z.string().trim().min(1),
       content: z.string()
     }),

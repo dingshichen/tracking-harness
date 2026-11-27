@@ -41,6 +41,10 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
     this.rootPath = resolved;
   }
 
+  withRootPath(rootPath: string): IFileSystemDriver {
+    return new LocalFileSystemDriver(rootPath);
+  }
+
   private resolveSafe(targetPath: string): { abs: string; relPosix: string } {
     const normalizedInput = targetPath.replaceAll("\\", "/");
     let candidate: string;

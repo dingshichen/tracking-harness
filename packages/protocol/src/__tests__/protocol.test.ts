@@ -4,6 +4,10 @@ import {
   AuthMeResponseSchema,
   AuthStatusResponseSchema,
   BUILTIN_MCP_TEMPLATES,
+  CodePreferencesPatchSchema,
+  CodePreferencesSchema,
+  DEFAULT_WORKTREE_BRANCH_PREFIX,
+  EnvironmentInfoSchema,
   canTransitionSessionStatus,
   ChangeMyPasswordInputSchema,
   DEFAULT_MCP_SECURITY_POLICY,
@@ -35,6 +39,8 @@ import {
   SessionSearchParamsSchema,
   SessionSearchResponseSchema,
   SessionSummarySchema,
+  SessionWorktreeInfoSchema,
+  SessionWorktreeStatusSchema,
   SkillSummarySchema,
   SsoAuthorizeRequestSchema,
   SsoAuthorizeResponseSchema,
@@ -46,8 +52,10 @@ import {
   buildFtsMatchExpression,
   buildSearchSnippet,
   findHighlightRanges,
+  normalizeWorktreeBranchPrefix,
   prepareFtsIndexText,
   validateCronExpression,
+  validateWorktreeBranchPrefix,
   WsTicketRequestSchema
 } from "../index.js";
 
@@ -1050,5 +1058,122 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
       decision: "allow",
       source: "mode-default"
     });
+  });
+
+  it("validates Code Worktree branch prefixes, codePreferences patch semantics, and worktree RPC schemas (#105)", () => {
+    expect(DEFAULT_WORKTREE_BRANCH_PREFIX).toBe("th/");
+    expect(normalizeWorktreeBranchPrefix("feat")).toBe("feat/");
+    expect(normalizeWorktreeBranchPrefix("  work/sub// ")).toBe("work/sub/");
+    expect(normalizeWorktreeBranchPrefix("")).toBe("th/");
+
+    expect(validateWorktreeBranchPrefix("feat")).toEqual({
+      valid: true,
+      normalized: "feat/"
+    });
+    for (const bad of ["../bad", ".hidden", "bad space", "bad..dot", "bad.lock/", "a".repeat(49)]) {
+      expect(validateWorktreeBranchPrefix(bad).valid).toBe(false);
+    }
+
+    const defaults = normalizeHarnessSettings({});
+    expect(defaults.codePreferences).toEqual({
+      worktreeBranchPrefix: "th/",
+      defaultUseWorktree: false
+    });
+
+    const fullPrefs = CodePreferencesSchema.parse({});
+    expect(fullPrefs).toEqual({
+      worktreeBranchPrefix: "th/",
+      defaultUseWorktree: false
+    });
+
+    // 部分更新仅修改前缀时，不可默认覆盖 defaultUseWorktree
+    const partialPatch = HarnessSettingsPatchSchema.parse({
+      codePreferences: { worktreeBranchPrefix: "code" }
+    });
+    expect(partialPatch.codePreferences).toEqual({
+      worktreeBranchPrefix: "code/"
+    });
+    expect(partialPatch.codePreferences?.defaultUseWorktree).toBeUndefined();
+    expect(CodePreferencesPatchSchema.parse({ defaultUseWorktree: true })).toEqual({
+      defaultUseWorktree: true
+    });
+
+    const envInfo = EnvironmentInfoSchema.parse({
+      hostLabel: "This computer",
+      mode: "local",
+      platform: "win32",
+      workspaceRoots: ["/repo"],
+      activeRoot: "/repo",
+      isGitRepo: true,
+      gitRepoRoot: "/repo",
+      gitBranch: "main"
+    });
+    expect(envInfo.isGitRepo).toBe(true);
+    expect(envInfo.gitRepoRoot).toBe("/repo");
+
+    const worktreeMeta = SessionWorktreeInfoSchema.parse({
+      path: "/worktrees/issue-105",
+      branch: "th/session-abc",
+      repoRoot: "/repo",
+      baseBranch: "main"
+    });
+    const wtSession = SessionSummarySchema.parse({
+      id: "sess_wt_1",
+      title: "Worktree Session",
+      status: "idle",
+      workbenchMode: "code",
+      workspaceRoot: worktreeMeta.path,
+      worktree: worktreeMeta,
+      createdAt: "2026-11-27T00:00:00.000Z",
+      updatedAt: "2026-11-27T00:00:00.000Z"
+    });
+    expect(wtSession.worktree?.branch).toBe("th/session-abc");
+
+    const createReq = RpcMethodSchemas["session.create"].params.parse({
+      workbenchMode: "code",
+      useWorktree: true,
+      worktreeBranch: "feat/custom"
+    });
+    expect(createReq.useWorktree).toBe(true);
+
+    const statusRes = SessionWorktreeStatusSchema.parse({
+      hasWorktree: true,
+      existsOnDisk: true,
+      path: worktreeMeta.path,
+      branch: worktreeMeta.branch,
+      repoRoot: worktreeMeta.repoRoot,
+      baseBranch: "main",
+      dirty: true,
+      dirtyCount: 2,
+      unmergedCommits: 1,
+      mergeCommand: "git checkout main && git merge --no-ff th/session-abc"
+    });
+    expect(statusRes.dirtyCount).toBe(2);
+
+    const deleteParams = RpcMethodSchemas["session.delete"].params.parse({
+      sessionId: "sess_wt_1",
+      removeWorktree: true,
+      forceRemoveWorktree: true,
+      deleteWorktreeBranch: true
+    });
+    expect(deleteParams.forceRemoveWorktree).toBe(true);
+    expect(
+      RpcMethodSchemas["session.cleanupWorktree"].params.parse({
+        sessionId: "sess_wt_1",
+        force: false,
+        deleteBranch: false
+      })
+    ).toEqual({
+      sessionId: "sess_wt_1",
+      force: false,
+      deleteBranch: false
+    });
+    expect(
+      RpcMethodSchemas["workspace.writeFile"].params.parse({
+        sessionId: "sess_wt_1",
+        path: "a.ts",
+        content: "x"
+      }).sessionId
+    ).toBe("sess_wt_1");
   });
 });

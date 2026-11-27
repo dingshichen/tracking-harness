@@ -7,8 +7,10 @@
  * @author ding.shichen
  */
 
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -8358,6 +8360,446 @@ async function main() {
       } finally {
         await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
         await closeAnyModal(desktopPage).catch(() => {});
+      }
+    });
+
+    // 15m. Code 模式会话独立 Git Worktree 全流程闭环校验 (#105)
+    await runScenario(scenarios, "15m-code-git-worktree", async () => {
+      const rpcCall = async (method, params = {}) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: `15m-${method}-${Date.now()}`, method, params })
+        });
+        return res.json();
+      };
+
+      const runGit = (cwd, gitArgs) =>
+        execFileSync("git", gitArgs, { cwd, encoding: "utf8", windowsHide: true }).trim();
+
+      const waitSessionIdle = async (sessionId) => {
+        const deadline = Date.now() + 15_000;
+        while (Date.now() < deadline) {
+          const det = (await rpcCall("session.get", { sessionId }))?.result;
+          if (det?.session?.status === "idle") return det;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        return (await rpcCall("session.get", { sessionId }))?.result;
+      };
+
+      const ensureLeftSidebar = async () => {
+        await desktopPage
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const nav = desktopPage.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await nav.isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
+        }
+        await nav.waitFor({ state: "visible", timeout: 10_000 });
+        return nav;
+      };
+
+      const ensureRightInspector = async () => {
+        const right = desktopPage.locator('aside[aria-label="右侧检查器"]');
+        if (!(await right.isVisible().catch(() => false))) {
+          await desktopPage.locator('button[title="展开右侧检查器"]').click();
+        }
+        await right.waitFor({ state: "visible", timeout: 10_000 });
+        return right;
+      };
+
+      const ensureTheme = async (target) => {
+        await ensureLeftSidebar();
+        const isDark = await desktopPage.evaluate(() => document.documentElement.classList.contains("dark"));
+        if ((target === "dark") !== isDark) {
+          await desktopPage
+            .locator(`button[title="${target === "dark" ? "切换到深色主题" : "切换到浅色主题"}"]`)
+            .click();
+        }
+        await desktopPage.waitForFunction(
+          (want) => document.documentElement.classList.contains("dark") === (want === "dark"),
+          target,
+          { timeout: 5_000 }
+        );
+      };
+
+      const origSettings = (await rpcCall("settings.get"))?.result;
+      const origEnv = (await rpcCall("workspace.env"))?.result;
+      const origRoot = origEnv?.activeRoot;
+      const tempGitRepo = fs.mkdtempSync(path.join(os.tmpdir(), "th-e2e-git-wt-"));
+      const createdSessionIds = [];
+      let s1Worktree = null;
+      let s2Worktree = null;
+
+      try {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await ensureTheme("light");
+        const nav = await ensureLeftSidebar();
+        await ensureRightInspector();
+
+        // 确保使用 auto 权限与可用 Mock 模型（免人工审批阻塞工具写盘）
+        const hasEnabledModel =
+          Boolean(origSettings?.activeModelId) &&
+          (origSettings?.models ?? []).some((m) => m.id === origSettings.activeModelId && m.enabled !== false);
+        if (!hasEnabledModel) {
+          await rpcCall("settings.update", {
+            permissionMode: "auto",
+            codePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false },
+            activeModelId: "prov-mock-105::mock-echo-agent",
+            providers: [
+              ...(origSettings?.providers ?? []).filter((p) => p.id !== "prov-mock-105"),
+              { id: "prov-mock-105", name: "Mock Worktree 105", type: "mock", enabled: true }
+            ],
+            models: [
+              ...(origSettings?.models ?? []).filter((m) => m.id !== "prov-mock-105::mock-echo-agent"),
+              {
+                id: "prov-mock-105::mock-echo-agent",
+                providerId: "prov-mock-105",
+                provider: "mock",
+                model: "mock-echo-agent",
+                label: "Mock Worktree 105",
+                enabled: true,
+                reasoningEffort: "medium",
+                contextWindowTokens: 128000,
+                maxOutputTokens: 4096,
+                temperature: 0.2,
+                fallbackModels: []
+              }
+            ]
+          });
+        } else {
+          await rpcCall("settings.update", {
+            permissionMode: "auto",
+            codePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+          });
+        }
+
+        // 1) 非 Git 目录（默认 E2E 临时工作区）下，即使切到 Code 模式也必须隐藏 Worktree 创建入口
+        await nav.getByRole("button", { name: "新建对话", exact: true }).click();
+        await desktopPage.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 5_000 });
+        await nav.locator('button[role="tab"][title="代码工作台模式 (</>)"]').click();
+        await desktopPage.waitForTimeout(150);
+        const nonGitBarCount = await desktopPage.locator('[data-testid="new-session-worktree-toggle-bar"]').count();
+        const nonGitSidebarBtnCount = await desktopPage.locator('[data-testid="sidebar-new-worktree-session-btn"]').count();
+        if (nonGitBarCount !== 0 || nonGitSidebarBtnCount !== 0) {
+          throw new Error(`15m 非 Git 工作区不应显示 Worktree 入口: bar=${nonGitBarCount}, btn=${nonGitSidebarBtnCount}`);
+        }
+
+        // 2) 初始化并挂载真实 Git 仓库后刷新并选中 Git 锚点会话，校验 Cowork 隐藏 / Code 显示
+        runGit(tempGitRepo, ["init"]);
+        runGit(tempGitRepo, ["config", "user.name", "E2E Git Bot"]);
+        runGit(tempGitRepo, ["config", "user.email", "e2e-git@example.com"]);
+        fs.writeFileSync(path.join(tempGitRepo, "README.md"), "# E2E Git Worktree Repo\n", "utf8");
+        runGit(tempGitRepo, ["add", "README.md"]);
+        runGit(tempGitRepo, ["commit", "-m", "chore: initial commit"]);
+        runGit(tempGitRepo, ["branch", "-M", "main"]);
+
+        const anchorRes = await rpcCall("session.create", {
+          title: "Git Repo Anchor 105",
+          workspaceRoot: tempGitRepo,
+          workbenchMode: "code"
+        });
+        const anchorSession = anchorRes?.result;
+        if (!anchorSession?.id) {
+          throw new Error(`15m 无法创建 Git 锚点会话: ${JSON.stringify(anchorRes)}`);
+        }
+        createdSessionIds.push(anchorSession.id);
+
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await desktopPage.locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]').first().waitFor({ state: "visible", timeout: 15_000 });
+        const navGit = await ensureLeftSidebar();
+        await ensureRightInspector();
+        const anchorRowBtn = navGit.locator(`[data-session-id="${anchorSession.id}"] button`).first();
+        await anchorRowBtn.waitFor({ state: "visible", timeout: 8_000 });
+        await anchorRowBtn.click();
+        await desktopPage.waitForFunction(
+          () => Boolean(document.querySelector('aside[aria-label="右侧检查器"]')?.textContent?.includes("git:main")),
+          undefined,
+          { timeout: 8_000 }
+        );
+
+        await navGit.getByRole("button", { name: "新建对话", exact: true }).click();
+        await desktopPage.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        await navGit.locator('button[role="tab"][title="对话协作模式"]').click();
+        await desktopPage.waitForTimeout(150);
+        if ((await desktopPage.locator('[data-testid="new-session-worktree-toggle-bar"]').count()) !== 0) {
+          throw new Error("15m Cowork 模式下不应显示独立 Git Worktree 入口");
+        }
+
+        await navGit.locator('button[role="tab"][title="代码工作台模式 (</>)"]').click();
+        const toggleBar = desktopPage.locator('[data-testid="new-session-worktree-toggle-bar"]');
+        await toggleBar.waitFor({ state: "visible", timeout: 5_000 });
+        await desktopPage.locator('[data-testid="sidebar-new-worktree-session-btn"]').waitFor({ state: "visible", timeout: 5_000 });
+
+        // 3) 点击“修改前缀”打开 Settings「代码工作台偏好」，校验非法拦截与合法保存
+        await toggleBar.getByRole("button", { name: "修改前缀", exact: true }).click();
+        const settingsDialog = desktopPage.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+        await settingsDialog.waitFor({ state: "visible", timeout: 5_000 });
+        const codeSection = settingsDialog.locator('[data-testid="settings-code-preferences-section"]');
+        await codeSection.waitFor({ state: "visible", timeout: 5_000 });
+        await codeSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
+
+        const prefixInput = codeSection.locator('[data-testid="code-worktree-prefix-input"]');
+        await prefixInput.fill("../oops");
+        await codeSection.locator('[data-testid="code-worktree-prefix-error"]').waitFor({ state: "visible", timeout: 3_000 });
+        const saveCodeBtn = codeSection.locator('[data-testid="save-code-preferences-btn"]');
+        if (!(await saveCodeBtn.isDisabled())) {
+          throw new Error("15m 非法 Worktree 前缀时保存按钮必须禁用");
+        }
+        await prefixInput.fill("feat/");
+        await saveCodeBtn.click();
+        await desktopPage.waitForFunction(
+          () => {
+            const btn = document.querySelector('[data-testid="save-code-preferences-btn"]');
+            return document.querySelector('[data-testid="code-worktree-prefix-error"]') === null && Boolean(btn?.hasAttribute("disabled"));
+          },
+          undefined,
+          { timeout: 8_000 }
+        );
+        const settingsTelemetry = await collectDomTelemetry(desktopPage);
+        if (settingsTelemetry.horizontalOverflowPx > 0 || settingsTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15m Settings 代码偏好遥测异常: ${JSON.stringify(settingsTelemetry)}`);
+        }
+        const settingsShot = await snap(desktopPage, "15m-code-preferences-settings.png");
+        await closeAnyModal(desktopPage);
+        await settingsDialog.waitFor({ state: "hidden", timeout: 3_000 });
+
+        // 4) 开启 Worktree 开关创建并行会话 S1 并写 /shared.txt，校验 RightInspector 与 PTY cwd
+        const switchBtn = desktopPage.locator('[data-testid="new-session-worktree-toggle"]');
+        if ((await switchBtn.getAttribute("aria-checked")) !== "true") {
+          await switchBtn.click();
+        }
+        await sendPrompt(desktopPage, "[write:/shared.txt] alpha from worktree 1");
+        await desktopPage
+          .locator('[data-message-role="assistant"]')
+          .filter({ has: desktopPage.locator('[data-tool-name="write_file"]') })
+          .locator('[data-pill-kind="diff"]')
+          .first()
+          .waitFor({ state: "attached", timeout: 15_000 });
+
+        const listAfterS1 = (await rpcCall("session.list"))?.result ?? [];
+        const s1 = listAfterS1.find(
+          (item) => item.worktree?.branch?.startsWith("feat/") && item.title?.includes("alpha from worktree 1")
+        );
+        if (!s1 || !s1.worktree) {
+          throw new Error(`15m 未能找到带 feat/ 前缀的会话 S1: ${JSON.stringify(listAfterS1.slice(0, 3))}`);
+        }
+        createdSessionIds.push(s1.id);
+        s1Worktree = s1.worktree;
+        await waitSessionIdle(s1.id);
+
+        const rightInspector = await ensureRightInspector();
+        const wtCard = rightInspector.locator('[data-testid="environment-worktree-card"]');
+        await wtCard.waitFor({ state: "visible", timeout: 8_000 });
+        const uiBranch = (await wtCard.locator('[data-testid="environment-worktree-branch"]').innerText()).trim();
+        const uiPath = (await wtCard.locator('[data-testid="environment-worktree-path"]').innerText()).trim();
+        if (uiBranch !== s1.worktree.branch || uiPath !== s1.worktree.path) {
+          throw new Error(`15m RightInspector Worktree 信息不匹配: ui=(${uiBranch}, ${uiPath}), expected=(${s1.worktree.branch}, ${s1.worktree.path})`);
+        }
+
+        // 打开终端（若 Code 模式已自动展开则直接复用），确认 S1 的 PTY cwd 指向 s1.worktree.path
+        const termSection = desktopPage.locator('section[aria-label="终端"]');
+        if (!(await termSection.isVisible().catch(() => false))) {
+          await desktopPage.keyboard.press("Control+`");
+        }
+        await termSection.waitFor({ state: "visible", timeout: 8_000 });
+        let s1Ptys = [];
+        const ptyDeadline = Date.now() + 8_000;
+        while (Date.now() < ptyDeadline) {
+          s1Ptys = (await rpcCall("terminal.list", { sessionId: s1.id }))?.result ?? [];
+          if (s1Ptys.length > 0) break;
+          await desktopPage.waitForTimeout(150);
+        }
+        if (
+          s1Ptys.length === 0 ||
+          path.resolve(s1Ptys[0].cwd).toLowerCase() !== path.resolve(s1.worktree.path).toLowerCase()
+        ) {
+          throw new Error(`15m S1 终端 cwd 未绑定到独立 Worktree: ${JSON.stringify(s1Ptys)}`);
+        }
+
+        const activeTelemetry = await collectDomTelemetry(desktopPage);
+        if (activeTelemetry.horizontalOverflowPx > 0 || activeTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15m Worktree 激活工作台遥测异常: ${JSON.stringify(activeTelemetry)}`);
+        }
+        const activeShot = await snap(desktopPage, "15m-code-worktree-active.png");
+
+        // 关闭终端面板，避免遮挡后续 Diff 审查
+        const closeTermBtn1 = termSection.locator('button[title="关闭终端"], button[aria-label="关闭终端"]').first();
+        if (await closeTermBtn1.isVisible().catch(() => false)) {
+          await closeTermBtn1.click();
+        } else {
+          await desktopPage.keyboard.press("Control+`");
+        }
+        await termSection.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
+
+        // 5) 点击侧边栏快捷入口再建并行 Worktree 会话 S2 并写入同一相对路径 /shared.txt
+        await navGit.locator('[data-testid="sidebar-new-worktree-session-btn"]').click();
+        await desktopPage.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 5_000 });
+        await sendPrompt(desktopPage, "[write:/shared.txt] beta from worktree 2");
+        await desktopPage
+          .locator('[data-message-role="assistant"]')
+          .filter({ has: desktopPage.locator('[data-tool-name="write_file"]') })
+          .locator('[data-pill-kind="diff"]')
+          .first()
+          .waitFor({ state: "attached", timeout: 15_000 });
+
+        const listAfterS2 = (await rpcCall("session.list"))?.result ?? [];
+        const s2 = listAfterS2.find(
+          (item) => item.id !== s1.id && item.worktree?.branch?.startsWith("feat/") && item.title?.includes("beta from worktree 2")
+        );
+        if (!s2 || !s2.worktree) {
+          throw new Error(`15m 未能找到并行 Worktree 会话 S2: ${JSON.stringify(listAfterS2.slice(0, 4))}`);
+        }
+        createdSessionIds.push(s2.id);
+        s2Worktree = s2.worktree;
+        await waitSessionIdle(s2.id);
+
+        if (path.resolve(s1.worktree.path) === path.resolve(s2.worktree.path)) {
+          throw new Error("15m 并行 Worktree 会话目录发生碰撞");
+        }
+        const s1Content = fs.readFileSync(path.join(s1.worktree.path, "shared.txt"), "utf8");
+        const s2Content = fs.readFileSync(path.join(s2.worktree.path, "shared.txt"), "utf8");
+        if (
+          !s1Content.includes("alpha from worktree 1") ||
+          !s2Content.includes("beta from worktree 2") ||
+          fs.existsSync(path.join(tempGitRepo, "shared.txt"))
+        ) {
+          throw new Error(`15m 两会话文件隔离校验失败: s1=${s1Content}, s2=${s2Content}`);
+        }
+
+        // 打开 Diff Reviewer，确认 S2 显示 beta、切回 S1 显示 alpha
+        const diffToggle = desktopPage.locator('button[title="打开/关闭 Diff 审查"]');
+        await diffToggle.click();
+        const diffPane = desktopPage.locator('section[aria-label="Diff 审查"]');
+        await diffPane.waitFor({ state: "visible", timeout: 5_000 });
+        await diffPane.locator('text=beta from worktree 2').first().waitFor({ state: "visible", timeout: 5_000 });
+
+        await navGit.locator(`[data-session-id="${s1.id}"] button`).first().click();
+        await diffPane.locator('text=alpha from worktree 1').first().waitFor({ state: "visible", timeout: 8_000 });
+        await diffToggle.click();
+        await diffPane.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
+
+        // 6) 删除 S1 触发 Worktree 安全清理弹窗：校验 dirty 阻断、合并引导与强制清理
+        await navGit.locator(`[data-session-id="${s1.id}"] button`).first().click({ button: "right" });
+        const ctxMenu1 = desktopPage.locator('div[role="menu"][aria-label="上下文菜单"]');
+        await ctxMenu1.waitFor({ state: "visible", timeout: 5_000 });
+        await ctxMenu1.locator('button[role="menuitem"]', { hasText: "删除" }).first().click();
+
+        const cleanupDialog = desktopPage.locator('[data-testid="worktree-cleanup-dialog"]');
+        await cleanupDialog.waitFor({ state: "visible", timeout: 5_000 });
+        await cleanupDialog.locator('[data-testid="worktree-dirty-warning"]').waitFor({ state: "visible", timeout: 8_000 });
+        await cleanupDialog.locator('[data-testid="worktree-merge-guide"]').waitFor({ state: "visible", timeout: 5_000 });
+        const confirmCleanupBtn = cleanupDialog.locator('[data-testid="worktree-cleanup-confirm-btn"]');
+        if (!(await confirmCleanupBtn.isDisabled())) {
+          throw new Error("15m Worktree 存在未提交变更时，未勾选风险确认前确认按钮必须禁用");
+        }
+        await cleanupDialog.locator('[data-testid="worktree-delete-branch-checkbox"]').check();
+        await cleanupDialog.locator('[data-testid="worktree-force-cleanup-checkbox"]').check();
+        await desktopPage.waitForTimeout(220);
+        const cleanupShot = await snap(desktopPage, "15m-code-worktree-cleanup-dialog.png");
+
+        // 在深色 + 1024px 视口检查弹窗零溢出且确认弹窗在响应式断点切换时不被卸载
+        await desktopPage.setViewportSize({ width: 1024, height: 768 });
+        await desktopPage.waitForTimeout(120);
+        await cleanupDialog.waitFor({ state: "visible", timeout: 3_000 });
+        const dialogCompactTelemetry = await collectDomTelemetry(desktopPage);
+        if (dialogCompactTelemetry.horizontalOverflowPx > 0 || dialogCompactTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15m 1024px Worktree 清理弹窗遥测异常: ${JSON.stringify(dialogCompactTelemetry)}`);
+        }
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await confirmCleanupBtn.waitFor({ state: "visible", timeout: 3_000 });
+
+        await confirmCleanupBtn.click();
+        await cleanupDialog.waitFor({ state: "hidden", timeout: 12_000 });
+
+        // 7) 归档 S2 并勾选清理与删分支，确认两处磁盘目录与 git worktree list 均零残留
+        await ensureLeftSidebar();
+        await navGit.locator(`[data-session-id="${s2.id}"] button`).first().click({ button: "right" });
+        const ctxMenu2 = desktopPage.locator('div[role="menu"][aria-label="上下文菜单"]');
+        await ctxMenu2.waitFor({ state: "visible", timeout: 5_000 });
+        await ctxMenu2.locator('button[role="menuitem"]', { hasText: "归档" }).first().click();
+
+        await cleanupDialog.waitFor({ state: "visible", timeout: 5_000 });
+        await cleanupDialog.locator('[data-testid="worktree-dirty-warning"]').waitFor({ state: "visible", timeout: 8_000 });
+        await cleanupDialog.locator('[data-testid="worktree-delete-branch-checkbox"]').check();
+        await cleanupDialog.locator('[data-testid="worktree-force-cleanup-checkbox"]').check();
+        await confirmCleanupBtn.click();
+        await cleanupDialog.waitFor({ state: "hidden", timeout: 12_000 });
+
+        if (fs.existsSync(s1.worktree.path) || fs.existsSync(s2.worktree.path)) {
+          throw new Error(`15m 确认清理后磁盘仍存在残留 Worktree 目录: s1=${fs.existsSync(s1.worktree.path)}, s2=${fs.existsSync(s2.worktree.path)}`);
+        }
+        const wtPorcelain = runGit(tempGitRepo, ["worktree", "list", "--porcelain"]);
+        if (wtPorcelain.includes(s1.id) || wtPorcelain.includes(s2.id)) {
+          throw new Error(`15m git worktree list 仍存在残留条目: ${wtPorcelain}`);
+        }
+        const remainingFeatBranches = runGit(tempGitRepo, ["branch", "--list", "feat/*"]);
+        if (remainingFeatBranches) {
+          throw new Error(`15m 勾选删分支后仍存在 feat/* 分支: ${remainingFeatBranches}`);
+        }
+
+        // 深色主题验证整体工作台无异常
+        await ensureTheme("dark");
+        const darkTelemetry = await collectDomTelemetry(desktopPage);
+        if (!darkTelemetry.darkTheme || darkTelemetry.horizontalOverflowPx > 0 || darkTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15m 深色主题遥测异常: ${JSON.stringify(darkTelemetry)}`);
+        }
+        await ensureTheme("light");
+
+        return {
+          settingsShot,
+          activeShot,
+          cleanupShot,
+          telemetry: activeTelemetry,
+          settingsTelemetry,
+          dialogCompactTelemetry,
+          darkTelemetry,
+          s1Branch: s1.worktree.branch,
+          s2Branch: s2.worktree.branch
+        };
+      } finally {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await closeAnyModal(desktopPage).catch(() => {});
+        const closeTerm = desktopPage.locator('section[aria-label="终端"] button[title="关闭终端"], section[aria-label="终端"] button[aria-label="关闭终端"]').first();
+        if (await closeTerm.isVisible().catch(() => false)) {
+          await closeTerm.click().catch(() => {});
+        }
+        const lightBtn = desktopPage.locator('button[title="切换到浅色主题"]');
+        if (await lightBtn.isVisible().catch(() => false)) {
+          await lightBtn.click().catch(() => {});
+        }
+        for (const sid of createdSessionIds) {
+          await rpcCall("session.delete", {
+            sessionId: sid,
+            removeWorktree: true,
+            forceRemoveWorktree: true,
+            deleteWorktreeBranch: true
+          }).catch(() => {});
+        }
+        if (s1Worktree?.path && fs.existsSync(s1Worktree.path)) {
+          fs.rmSync(s1Worktree.path, { recursive: true, force: true });
+        }
+        if (s2Worktree?.path && fs.existsSync(s2Worktree.path)) {
+          fs.rmSync(s2Worktree.path, { recursive: true, force: true });
+        }
+        if (origSettings) {
+          await rpcCall("settings.update", {
+            permissionMode: origSettings.permissionMode ?? "auto",
+            activeModelId: origSettings.activeModelId ?? "",
+            providers: origSettings.providers ?? [],
+            models: origSettings.models ?? [],
+            codePreferences: origSettings.codePreferences ?? {
+              worktreeBranchPrefix: "th/",
+              defaultUseWorktree: false
+            }
+          }).catch(() => {});
+        }
+        if (origRoot) {
+          await rpcCall("workspace.mount", { rootPath: origRoot }).catch(() => {});
+        }
+        fs.rmSync(tempGitRepo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
       }
     });
 

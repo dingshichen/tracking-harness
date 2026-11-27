@@ -28,6 +28,8 @@ import type {
   SessionGroup,
   SessionStatus,
   SessionSummary,
+  SessionWorktreeInfo,
+  SessionWorktreeStatus,
   SkillSummary,
   StoreEntryRecord,
   WorkspaceTreeNode,
@@ -196,11 +198,14 @@ function createInMemoryDriver(): IHarnessDriver & { files: Map<string, string> }
         patch.reasoningEffort === null
           ? undefined
           : (patch.reasoningEffort ?? prev.reasoningEffort);
+      const nextWorktree =
+        patch.worktree === null ? undefined : (patch.worktree ?? prev.worktree);
       const next = {
         ...prev,
         ...patch,
         groupId: nextGroupId,
-        reasoningEffort: nextReasoningEffort
+        reasoningEffort: nextReasoningEffort,
+        worktree: nextWorktree
       };
       sessionMap.set(id, next);
       return next;
@@ -3055,5 +3060,230 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     expect(preview.categories).toHaveLength(8);
     expect(preview.usedTokens).toBeGreaterThanOrEqual(0);
     expect(preview.totalTokens).toBeGreaterThan(0);
+  });
+
+  it("isolates parallel Code Worktree sessions across FS, diffs, fork, and safe cleanup (#105)", async () => {
+    const baseDriver = createInMemoryDriver();
+    const filesByRoot = new Map<string, Map<string, string>>([
+      ["/workspace", new Map<string, string>([["/README.md", "# Base Repo\n"]])]
+    ]);
+    const worktrees = new Map<string, SessionWorktreeInfo>();
+    const dirtyRoots = new Map<string, number>();
+
+    const makeFsForRoot = (root: string): IFileSystemDriver => {
+      let currentRoot = root;
+      const getFiles = () => {
+        let bucket = filesByRoot.get(currentRoot);
+        if (!bucket) {
+          bucket = new Map<string, string>([["/README.md", "# Base Repo\n"]]);
+          filesByRoot.set(currentRoot, bucket);
+        }
+        return bucket;
+      };
+      const fsDriver: IFileSystemDriver = {
+        id: `mem-fs:${root}`,
+        getRootPath: () => currentRoot,
+        setRootPath: async (p) => {
+          currentRoot = p;
+        },
+        withRootPath: (p) => makeFsForRoot(p),
+        lsInfo: async (dirPath) => {
+          const prefix = dirPath.endsWith("/") ? dirPath : `${dirPath}/`;
+          return Array.from(getFiles().entries())
+            .filter(([k]) => k.startsWith(prefix === "//" ? "/" : prefix))
+            .map(([k, v]) => ({
+              path: k,
+              name: k.split("/").pop() ?? k,
+              isDir: false,
+              size: v.length
+            }));
+        },
+        read: async (filePath) => {
+          const v = getFiles().get(filePath);
+          if (v === undefined) throw new Error(`File not found: ${filePath}`);
+          return v;
+        },
+        readRaw: async (filePath) => {
+          const v = getFiles().get(filePath);
+          if (v === undefined) throw new Error(`File not found: ${filePath}`);
+          const now = new Date().toISOString();
+          return { content: v.split("\n"), createdAt: now, modifiedAt: now };
+        },
+        write: async (filePath, content) => {
+          getFiles().set(filePath, content);
+          dirtyRoots.set(currentRoot, (dirtyRoots.get(currentRoot) ?? 0) + 1);
+          return { path: filePath };
+        },
+        edit: async (filePath, oldString, newString) => {
+          const bucket = getFiles();
+          const prev = bucket.get(filePath);
+          if (prev === undefined) return { error: `File not found: ${filePath}` };
+          if (!prev.includes(oldString)) return { error: "oldString not found" };
+          bucket.set(filePath, prev.replace(oldString, newString));
+          dirtyRoots.set(currentRoot, (dirtyRoots.get(currentRoot) ?? 0) + 1);
+          return { path: filePath, occurrences: 1 };
+        },
+        globInfo: async () => [],
+        grepRaw: async () => [],
+        exists: async (filePath) => getFiles().has(filePath),
+        delete: async (filePath) => {
+          getFiles().delete(filePath);
+          return { path: filePath };
+        },
+        tree: async () =>
+          Array.from(getFiles().keys()).map((p) => ({
+            name: p.slice(1),
+            path: p,
+            kind: "file"
+          }))
+      };
+      return fsDriver;
+    };
+
+    const sharedFs = makeFsForRoot("/workspace");
+    const driver: IHarnessDriver = {
+      ...baseDriver,
+      fs: sharedFs,
+      env: {
+        getEnvironmentInfo: async (activeRoot): Promise<EnvironmentInfo> => ({
+          hostLabel: "In-Memory Worktree Host",
+          mode: "local",
+          platform: "test",
+          workspaceRoots: ["/workspace"],
+          activeRoot,
+          isGitRepo: true,
+          gitRepoRoot: "/workspace",
+          gitBranch: worktrees.get(activeRoot)?.branch ?? "main",
+          gitDirtyCount: dirtyRoots.get(activeRoot) ?? 0,
+          vncAvailable: true
+        }),
+        listSkills: async () => [],
+        listMemoryFiles: async () => [],
+        createGitWorktree: async (opts) => {
+          const prefix = opts.branchPrefix ?? "th/";
+          const branch = opts.branchName ?? `${prefix}${opts.sessionId}`;
+          const wtPath = `/worktrees/${opts.sessionId}`;
+          const info: SessionWorktreeInfo = {
+            path: wtPath,
+            branch,
+            repoRoot: opts.workspaceRoot,
+            baseBranch: "main",
+            createdAt: new Date().toISOString()
+          };
+          worktrees.set(wtPath, info);
+          filesByRoot.set(wtPath, new Map(filesByRoot.get(opts.workspaceRoot) ?? []));
+          return info;
+        },
+        inspectGitWorktree: async (wt): Promise<SessionWorktreeStatus> => {
+          const dirtyCount = dirtyRoots.get(wt.path) ?? 0;
+          return {
+            hasWorktree: true,
+            existsOnDisk: filesByRoot.has(wt.path),
+            path: wt.path,
+            branch: wt.branch,
+            repoRoot: wt.repoRoot,
+            baseBranch: wt.baseBranch,
+            dirty: dirtyCount > 0,
+            dirtyCount,
+            unmergedCommits: 0,
+            mergeCommand: `git checkout main && git merge --no-ff ${wt.branch}`
+          };
+        },
+        removeGitWorktree: async (opts) => {
+          const wt = opts.worktree;
+          const dirtyCount = dirtyRoots.get(wt.path) ?? 0;
+          if (dirtyCount > 0 && !opts.force) {
+            return {
+              removed: false,
+              branchDeleted: false,
+              error: `Worktree 存在 ${dirtyCount} 项未提交变更`
+            };
+          }
+          worktrees.delete(wt.path);
+          filesByRoot.delete(wt.path);
+          dirtyRoots.delete(wt.path);
+          return { removed: true, branchDeleted: Boolean(opts.deleteBranch) };
+        }
+      }
+    };
+
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+    await engine.updateSettings({
+      codePreferences: { worktreeBranchPrefix: "feat/", defaultUseWorktree: false }
+    });
+
+    // 非 Code 模式开启 useWorktree 时必须明确拦截
+    await expect(
+      engine.createSession({ workbenchMode: "cowork", useWorktree: true, title: "Cowork Blocked" })
+    ).rejects.toThrow(/仅代码工作台模式/);
+
+    const s1 = await engine.createSession({
+      title: "Worker Alpha",
+      workbenchMode: "code",
+      useWorktree: true
+    });
+    const s2 = await engine.createSession({
+      title: "Worker Beta",
+      workbenchMode: "code",
+      useWorktree: true
+    });
+
+    expect(s1.worktree?.branch.startsWith("feat/")).toBe(true);
+    expect(s2.worktree?.branch.startsWith("feat/")).toBe(true);
+    expect(s1.workspaceRoot).toBe(`/worktrees/${s1.id}`);
+    expect(s2.workspaceRoot).toBe(`/worktrees/${s2.id}`);
+    // 创建 worktree 会话不能污染共享主仓库 rootPath
+    expect(sharedFs.getRootPath()).toBe("/workspace");
+
+    await Promise.all([
+      engine.sendMessage({ sessionId: s1.id, content: "[write:/shared.txt] alpha content" }),
+      engine.sendMessage({ sessionId: s2.id, content: "[write:/shared.txt] beta content" })
+    ]);
+    await waitForStatus(engine, s1.id, "idle");
+    await waitForStatus(engine, s2.id, "idle");
+
+    expect(filesByRoot.get(s1.workspaceRoot)?.get("/shared.txt")).toContain("alpha content");
+    expect(filesByRoot.get(s2.workspaceRoot)?.get("/shared.txt")).toContain("beta content");
+    expect(filesByRoot.get("/workspace")?.has("/shared.txt")).toBe(false);
+
+    const d1 = await engine.getSessionDetail(s1.id);
+    const d2 = await engine.getSessionDetail(s2.id);
+    expect(d1.diffs.some((d) => d.filePath === "/shared.txt")).toBe(true);
+    expect(d2.diffs.some((d) => d.filePath === "/shared.txt")).toBe(true);
+
+    // fork 继承主仓库 repoRoot，不继承原 worktree 专属所有权
+    const forked = await engine.forkSession({ sessionId: s2.id });
+    expect(forked.session.worktree).toBeUndefined();
+    expect(forked.session.workspaceRoot).toBe("/workspace");
+
+    // 存在未提交变更时安全删除守卫先拦截，勾选强制后彻底删除
+    await expect(
+      engine.deleteSession(s1.id, {
+        removeWorktree: true,
+        forceRemoveWorktree: false
+      })
+    ).rejects.toThrow(/未提交/);
+    expect(await driver.persistence.sessions.get(s1.id)).not.toBeNull();
+
+    const forcedDelete = await engine.deleteSession(s1.id, {
+      removeWorktree: true,
+      forceRemoveWorktree: true,
+      deleteWorktreeBranch: true
+    });
+    expect(forcedDelete.deleted).toBe(true);
+    expect(forcedDelete.worktreeRemoved).toBe(true);
+    expect(filesByRoot.has(`/worktrees/${s1.id}`)).toBe(false);
+
+    // 主动清理仍存在的会话 worktree 后，会话保留且 workspaceRoot 还原至主仓库
+    const cleanupRes = await engine.cleanupSessionWorktree({
+      sessionId: s2.id,
+      force: true,
+      deleteBranch: true
+    });
+    expect(cleanupRes.removed).toBe(true);
+    expect(cleanupRes.branchDeleted).toBe(true);
+    expect(cleanupRes.session.worktree).toBeUndefined();
+    expect(cleanupRes.session.workspaceRoot).toBe("/workspace");
   });
 });

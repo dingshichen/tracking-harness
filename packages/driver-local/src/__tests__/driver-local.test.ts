@@ -1,8 +1,23 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { createLocalDriver } from "../index.js";
+import {
+  createGitWorktree,
+  createLocalDriver,
+  detectGitContext,
+  inspectGitWorktree,
+  removeGitWorktree
+} from "../index.js";
+
+const execFileAsync = promisify(execFile);
+
+async function runGit(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync("git", args, { cwd, windowsHide: true });
+  return stdout.trim();
+}
 
 const tempDirs: string[] = [];
 
@@ -885,6 +900,157 @@ describe("driver-local", () => {
     } finally {
       await localDriver.close();
       await sandboxDriver.close();
+    }
+  });
+
+  it("manages isolated Git Worktrees lifecycle, persistence, dirty guards, and cleanup (#105)", async () => {
+    const nonGitRoot = await makeTempWorkspace();
+    const repoRoot = await makeTempWorkspace();
+    const dataDir = await makeTempWorkspace();
+
+    await runGit(repoRoot, ["init"]);
+    await runGit(repoRoot, ["config", "user.name", "Test Bot"]);
+    await runGit(repoRoot, ["config", "user.email", "test@example.com"]);
+    await fs.writeFile(path.join(repoRoot, "README.md"), "# Base Repo\n", "utf8");
+    await runGit(repoRoot, ["add", "README.md"]);
+    await runGit(repoRoot, ["commit", "-m", "init"]);
+    await runGit(repoRoot, ["branch", "-M", "main"]);
+    const subDir = path.join(repoRoot, "packages", "app");
+    await fs.mkdir(subDir, { recursive: true });
+    // 不保留 untracked 文件干扰 clean 判断
+    await fs.rm(path.join(repoRoot, "packages"), { recursive: true, force: true });
+
+    const driver = createLocalDriver({
+      workspaceRoot: repoRoot,
+      dbPath: path.join(dataDir, "harness-wt.db"),
+      enableBrowser: false
+    });
+
+    let driverReopened: ReturnType<typeof createLocalDriver> | null = null;
+    try {
+      const nonGitEnv = await driver.env.getEnvironmentInfo(nonGitRoot);
+      expect(nonGitEnv.isGitRepo).toBe(false);
+      expect(nonGitEnv.gitRepoRoot).toBeUndefined();
+
+      const repoEnv = await driver.env.getEnvironmentInfo(repoRoot);
+      expect(repoEnv.isGitRepo).toBe(true);
+      expect(repoEnv.gitRepoRoot?.toLowerCase()).toBe(repoRoot.toLowerCase());
+      expect(repoEnv.gitBranch).toBe("main");
+
+      // 创建两个独立 Git Worktree，确保目录位于主仓库外且分支前缀生效
+      const wt1 = await createGitWorktree(
+        {
+          workspaceRoot: repoRoot,
+          sessionId: "sess-wt-alpha",
+          title: "Alpha Feature",
+          branchPrefix: "feat"
+        },
+        { dataDir }
+      );
+      const wt2 = await createGitWorktree(
+        {
+          workspaceRoot: repoRoot,
+          sessionId: "sess-wt-beta",
+          title: "Beta Feature",
+          branchPrefix: "feat/"
+        },
+        { dataDir }
+      );
+      expect(wt1.branch.startsWith("feat/")).toBe(true);
+      expect(wt2.branch.startsWith("feat/")).toBe(true);
+      expect(wt1.path).not.toBe(wt2.path);
+      expect(wt1.path.startsWith(dataDir)).toBe(true);
+      expect(wt1.baseBranch).toBe("main");
+
+      // SQLite 持久化与清除 worktree_json
+      const now = new Date().toISOString();
+      await driver.persistence.sessions.create({
+        id: "sess-wt-alpha",
+        title: "Alpha Feature",
+        status: "idle",
+        workbenchMode: "code",
+        permissionMode: "code",
+        workspaceRoot: wt1.path,
+        worktree: wt1,
+        lastSeq: 0,
+        createdAt: now,
+        updatedAt: now
+      });
+      await driver.close();
+
+      driverReopened = createLocalDriver({
+        workspaceRoot: repoRoot,
+        dbPath: path.join(dataDir, "harness-wt.db"),
+        enableBrowser: false
+      });
+      const persisted = await driverReopened.persistence.sessions.get("sess-wt-alpha");
+      expect(persisted?.worktree?.branch).toBe(wt1.branch);
+      expect(persisted?.worktree?.path).toBe(wt1.path);
+
+      // FS 多根隔离：wt1 与 wt2 写入同一相对路径互不干扰，且主仓库不受影响
+      const wt1Fs = driverReopened.fs.withRootPath!(wt1.path);
+      const wt2Fs = driverReopened.fs.withRootPath!(wt2.path);
+      await wt1Fs.write("/shared.txt", "from wt1\n");
+      await wt2Fs.write("/shared.txt", "from wt2\n");
+      expect(await wt1Fs.read("/shared.txt")).toBe("from wt1\n");
+      expect(await wt2Fs.read("/shared.txt")).toBe("from wt2\n");
+      await expect(driverReopened.fs.read("/shared.txt")).rejects.toThrow();
+
+      // dirty + 未合并提交检测及安全删除守卫
+      const dirtyStatus = await inspectGitWorktree(wt1);
+      expect(dirtyStatus.existsOnDisk).toBe(true);
+      expect(dirtyStatus.dirty).toBe(true);
+      expect(dirtyStatus.dirtyCount).toBeGreaterThanOrEqual(1);
+
+      await expect(
+        removeGitWorktree({
+          worktree: wt1,
+          force: false,
+          deleteBranch: false
+        })
+      ).rejects.toThrow(/未提交/);
+
+      await runGit(wt1.path, ["add", "shared.txt"]);
+      await runGit(wt1.path, ["commit", "-m", "feat: commit alpha"]);
+      const unmergedStatus = await inspectGitWorktree(wt1);
+      expect(unmergedStatus.dirty).toBe(false);
+      expect(unmergedStatus.unmergedCommits).toBe(1);
+      expect(unmergedStatus.mergeCommand).toContain(`git merge --no-ff ${wt1.branch}`);
+
+      await fs.writeFile(path.join(wt1.path, "uncommitted.tmp"), "wip\n", "utf8");
+      const forcedRemove1 = await removeGitWorktree({
+        worktree: wt1,
+        force: true,
+        deleteBranch: true
+      });
+      expect(forcedRemove1.removed).toBe(true);
+      expect(forcedRemove1.branchDeleted).toBe(true);
+
+      const forcedRemove2 = await removeGitWorktree({
+        worktree: wt2,
+        force: true,
+        deleteBranch: true
+      });
+      expect(forcedRemove2.removed).toBe(true);
+      expect(forcedRemove2.branchDeleted).toBe(true);
+
+      // 磁盘与 git worktree list 零残留
+      await expect(fs.access(wt1.path)).rejects.toThrow();
+      await expect(fs.access(wt2.path)).rejects.toThrow();
+      const wtList = await runGit(repoRoot, ["worktree", "list", "--porcelain"]);
+      expect(wtList).not.toContain("sess-wt-alpha");
+      expect(wtList).not.toContain("sess-wt-beta");
+      expect((await detectGitContext(repoRoot)).isGitRepo).toBe(true);
+
+      const cleared = await driverReopened.persistence.sessions.update("sess-wt-alpha", {
+        workspaceRoot: repoRoot,
+        worktree: null,
+        updatedAt: new Date().toISOString()
+      });
+      expect(cleared.worktree).toBeUndefined();
+    } finally {
+      await driverReopened?.close().catch(() => {});
+      await driver.close().catch(() => {});
     }
   });
 });

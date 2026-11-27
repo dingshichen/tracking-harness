@@ -1,13 +1,17 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { createLocalDriver } from "@tracking-harness/driver-local";
 import { HarnessEngine } from "@tracking-harness/harness-core";
 import type { HarnessEventEnvelope, JsonRpcResponse, PtyHandle } from "@tracking-harness/protocol";
 import { createHarnessServer } from "../index.js";
+
+const execFileAsync = promisify(execFile);
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -1470,4 +1474,167 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     expect(previewRes.error).toBeUndefined();
     expect((previewRes.result as { categories: unknown[] }).categories).toHaveLength(8);
   }, 15_000);
+
+  it("isolates Code Git Worktree FS, upload, PTY cwd, status check, and safe cleanup over HTTP RPC (#105)", async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-wt-"));
+    const repoDir = path.join(baseDir, "repo");
+    const dataDir = path.join(baseDir, "data");
+    await fs.mkdir(repoDir, { recursive: true });
+    await fs.mkdir(dataDir, { recursive: true });
+
+    const runGit = async (cwd: string, args: string[]) => {
+      const { stdout } = await execFileAsync("git", args, { cwd, windowsHide: true });
+      return stdout.trim();
+    };
+
+    await runGit(repoDir, ["init"]);
+    await runGit(repoDir, ["config", "user.name", "Test Server"]);
+    await runGit(repoDir, ["config", "user.email", "srv@example.com"]);
+    await fs.writeFile(path.join(repoDir, "README.md"), "# Server Worktree Repo\n", "utf8");
+    await runGit(repoDir, ["add", "README.md"]);
+    await runGit(repoDir, ["commit", "-m", "init"]);
+    await runGit(repoDir, ["branch", "-M", "main"]);
+
+    const driver = createLocalDriver({
+      workspaceRoot: repoDir,
+      dbPath: path.join(dataDir, "harness.db"),
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await driver.close().catch(() => {});
+      await fs.rm(baseDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
+
+    const rpc = async (method: string, params: unknown) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    await rpc("settings.update", {
+      codePreferences: { worktreeBranchPrefix: "code-wt/", defaultUseWorktree: false }
+    });
+
+    const wt1Res = await rpc("session.create", {
+      title: "RPC Alpha",
+      workbenchMode: "code",
+      useWorktree: true
+    });
+    expect(wt1Res.error).toBeUndefined();
+    const s1 = wt1Res.result as {
+      id: string;
+      workspaceRoot: string;
+      worktree?: { path: string; branch: string; repoRoot: string; baseBranch?: string };
+    };
+    expect(s1.worktree).toBeDefined();
+    expect(s1.worktree!.branch.startsWith("code-wt/")).toBe(true);
+    expect(s1.workspaceRoot).toBe(s1.worktree!.path);
+
+    const regularRes = await rpc("session.create", {
+      title: "RPC Regular",
+      workbenchMode: "code",
+      useWorktree: false
+    });
+    const sReg = regularRes.result as { id: string; workspaceRoot: string; worktree?: unknown };
+    expect(sReg.worktree).toBeUndefined();
+    expect(sReg.workspaceRoot).toBe(repoDir);
+
+    // 1. sessionId 路由 workspace FS 与 POST /upload 至独立 Worktree
+    const writeWt = await rpc("workspace.writeFile", {
+      sessionId: s1.id,
+      path: "isolated.ts",
+      content: "export const isolated = true;\n"
+    });
+    expect(writeWt.error).toBeUndefined();
+    const readWt = await rpc("workspace.readFile", { sessionId: s1.id, path: "isolated.ts" });
+    expect((readWt.result as { content: string }).content).toContain("isolated = true");
+    const readMain = await rpc("workspace.readFile", { path: "isolated.ts" });
+    expect(readMain.error).toBeDefined();
+
+    const uploadRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sessionId: s1.id,
+        name: "wt-note.txt",
+        mimeType: "text/plain",
+        contentBase64: Buffer.from("upload-in-worktree", "utf8").toString("base64")
+      })
+    });
+    expect(uploadRes.ok).toBe(true);
+    const uploadedAtt = (await uploadRes.json()) as { path: string };
+    expect(await fs.readFile(path.join(s1.worktree!.path, uploadedAtt.path), "utf8")).toBe(
+      "upload-in-worktree"
+    );
+
+    // 2. PTY 终端 cwd 绑定到各自的 worktree 与主仓库
+    const ptyWtRes = await rpc("terminal.create", { sessionId: s1.id, cols: 80, rows: 24 });
+    const ptyRegRes = await rpc("terminal.create", { sessionId: sReg.id, cols: 80, rows: 24 });
+    expect(ptyWtRes.error).toBeUndefined();
+    expect(ptyRegRes.error).toBeUndefined();
+    const ptyWt = ptyWtRes.result as { terminalId: string; cwd: string };
+    const ptyReg = ptyRegRes.result as { terminalId: string; cwd: string };
+    expect(path.resolve(ptyWt.cwd).toLowerCase()).toBe(path.resolve(s1.worktree!.path).toLowerCase());
+    expect(path.resolve(ptyReg.cwd).toLowerCase()).toBe(path.resolve(repoDir).toLowerCase());
+    await rpc("terminal.close", { sessionId: s1.id, terminalId: ptyWt.terminalId });
+    await rpc("terminal.close", { sessionId: sReg.id, terminalId: ptyReg.terminalId });
+
+    // 3. dirty 状态检查、非强制拦截与强制清理删除
+    const statusRes = await rpc("session.worktreeStatus", { sessionId: s1.id });
+    expect((statusRes.result as { dirty: boolean; dirtyCount: number }).dirty).toBe(true);
+
+    const blockedDel = await rpc("session.delete", {
+      sessionId: s1.id,
+      removeWorktree: true,
+      forceRemoveWorktree: false
+    });
+    expect(blockedDel.error?.code).toBe(-32000);
+    expect(blockedDel.error?.message).toContain("未提交");
+
+    const forcedDel = await rpc("session.delete", {
+      sessionId: s1.id,
+      removeWorktree: true,
+      forceRemoveWorktree: true,
+      deleteWorktreeBranch: true
+    });
+    expect(forcedDel.result).toEqual({ deleted: true, worktreeRemoved: true });
+    await expect(fs.access(s1.worktree!.path)).rejects.toThrow();
+
+    // 4. session.cleanupWorktree 主动解绑第二个 worktree 会话
+    const wt2Res = await rpc("session.create", {
+      title: "RPC Beta",
+      workbenchMode: "code",
+      useWorktree: true
+    });
+    const s2 = wt2Res.result as {
+      id: string;
+      worktree: { path: string; branch: string };
+    };
+    const cleanupRes = await rpc("session.cleanupWorktree", {
+      sessionId: s2.id,
+      force: true,
+      deleteBranch: true
+    });
+    const cleaned = cleanupRes.result as {
+      removed: boolean;
+      branchDeleted: boolean;
+      session: { workspaceRoot: string; worktree?: unknown };
+    };
+    expect(cleaned.removed).toBe(true);
+    expect(cleaned.branchDeleted).toBe(true);
+    expect(cleaned.session.worktree).toBeUndefined();
+    expect(cleaned.session.workspaceRoot).toBe(repoDir);
+    await expect(fs.access(s2.worktree.path)).rejects.toThrow();
+
+    const listPorcelain = await runGit(repoDir, ["worktree", "list", "--porcelain"]);
+    expect(listPorcelain).not.toContain(s1.id);
+    expect(listPorcelain).not.toContain(s2.id);
+  }, 20_000);
 });

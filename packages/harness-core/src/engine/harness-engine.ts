@@ -44,6 +44,8 @@ import {
   type HarnessEvent,
   type HarnessEventEnvelope,
   type HarnessSettings,
+  type HarnessSettingsPatch,
+  type IFileSystemDriver,
   type IHarnessDriver,
   type InlineDiffComment,
   type LlmProviderId,
@@ -70,6 +72,8 @@ import {
   type SessionSearchResponse,
   type SessionStatus,
   type SessionSummary,
+  type SessionWorktreeInfo,
+  type SessionWorktreeStatus,
   type SkillSummary,
   type TodoItem,
   type TokenUsageSource,
@@ -436,7 +440,7 @@ export class HarnessEngine {
     return this.redactSettingsForClient(await this.getRawSettings());
   }
 
-  async updateSettings(patch: Partial<HarnessSettings>): Promise<HarnessSettings> {
+  async updateSettings(patch: HarnessSettingsPatch): Promise<HarnessSettings> {
     const savedRaw = await this.driver.persistence.settings.get();
     const current = savedRaw
       ? normalizeHarnessSettings(savedRaw, this.defaultSettings)
@@ -466,7 +470,7 @@ export class HarnessEngine {
       };
     };
 
-    const sanitizedPatch: Partial<HarnessSettings> =
+    const sanitizedPatch: HarnessSettingsPatch =
       isManaged && !allowLocalCustom
         ? {
             ...patch,
@@ -535,6 +539,11 @@ export class HarnessEngine {
       }
     }
 
+    const mergedCodePreferences = {
+      ...current.codePreferences,
+      ...sanitizedPatch.codePreferences
+    };
+
     const merged = normalizeHarnessSettings(
       {
         ...current,
@@ -547,7 +556,8 @@ export class HarnessEngine {
         mcpServers: nextMcpServers,
         plugins: nextPlugins,
         disabledSkillIds: nextDisabledSkillIds,
-        gateways: sanitizedPatch.gateways ?? current.gateways
+        gateways: sanitizedPatch.gateways ?? current.gateways,
+        codePreferences: mergedCodePreferences
       },
       this.defaultSettings
     );
@@ -945,6 +955,17 @@ export class HarnessEngine {
     };
   }
 
+  private resolveFsForRoot(workspaceRoot?: string): IFileSystemDriver {
+    if (
+      workspaceRoot &&
+      workspaceRoot !== this.driver.fs.getRootPath() &&
+      this.driver.fs.withRootPath
+    ) {
+      return this.driver.fs.withRootPath(workspaceRoot);
+    }
+    return this.driver.fs;
+  }
+
   async createSession(input: {
     title?: string;
     workspaceRoot?: string;
@@ -953,13 +974,14 @@ export class HarnessEngine {
     modelId?: string;
     reasoningEffort?: ReasoningEffort;
     groupId?: string;
+    useWorktree?: boolean;
+    worktreeBranch?: string;
   } = {}): Promise<SessionSummary> {
     const settings = await this.getRawSettings();
     const now = nowIso();
-    const workspaceRoot = input.workspaceRoot ?? this.driver.fs.getRootPath();
-    if (workspaceRoot && workspaceRoot !== this.driver.fs.getRootPath()) {
-      await this.driver.fs.setRootPath(workspaceRoot);
-    }
+    const workbenchMode = input.workbenchMode ?? "cowork";
+    const baseWorkspaceRoot = input.workspaceRoot ?? this.driver.fs.getRootPath();
+
     if (input.groupId) {
       const group = await this.driver.persistence.sessionGroups.get(input.groupId);
       if (!group) {
@@ -971,13 +993,37 @@ export class HarnessEngine {
       this.assertPermissionModeAllowed(input.permissionMode);
     }
 
+    const sessionId = createId("sess");
+    let worktreeInfo: SessionWorktreeInfo | undefined;
+    let resolvedWorkspaceRoot = baseWorkspaceRoot;
+
+    if (input.useWorktree) {
+      if (workbenchMode !== "code") {
+        throw new Error("仅代码工作台模式支持创建独立 Git Worktree 会话。");
+      }
+      if (!this.driver.env.createGitWorktree) {
+        throw new Error("当前运行驱动不支持创建独立 Git Worktree。");
+      }
+      worktreeInfo = await this.driver.env.createGitWorktree({
+        workspaceRoot: baseWorkspaceRoot,
+        sessionId,
+        title: input.title?.trim(),
+        branchPrefix: settings.codePreferences?.worktreeBranchPrefix,
+        branchName: input.worktreeBranch
+      });
+      resolvedWorkspaceRoot = worktreeInfo.path;
+    } else if (baseWorkspaceRoot && baseWorkspaceRoot !== this.driver.fs.getRootPath()) {
+      await this.driver.fs.setRootPath(baseWorkspaceRoot);
+      resolvedWorkspaceRoot = this.driver.fs.getRootPath();
+    }
+
     const summary: SessionSummary = {
-      id: createId("sess"),
+      id: sessionId,
       title: input.title?.trim() || "新对话",
       status: "idle",
-      workbenchMode: input.workbenchMode ?? "cowork",
+      workbenchMode,
       permissionMode: input.permissionMode ?? settings.permissionMode,
-      workspaceRoot: this.driver.fs.getRootPath(),
+      workspaceRoot: resolvedWorkspaceRoot,
       modelId: (input.modelId || settings.activeModelId) || undefined,
       ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
       lastSeq: 0,
@@ -985,10 +1031,20 @@ export class HarnessEngine {
       isPinned: false,
       isArchived: false,
       groupId: input.groupId,
+      ...(worktreeInfo ? { worktree: worktreeInfo } : {}),
       createdAt: now,
       updatedAt: now
     };
-    return this.driver.persistence.sessions.create(summary);
+    try {
+      return await this.driver.persistence.sessions.create(summary);
+    } catch (err) {
+      if (worktreeInfo && this.driver.env.removeGitWorktree) {
+        await this.driver.env
+          .removeGitWorktree({ worktree: worktreeInfo, force: true, deleteBranch: true })
+          .catch(() => {});
+      }
+      throw err;
+    }
   }
 
   async listSessions(): Promise<SessionSummary[]> {
@@ -1060,10 +1116,117 @@ export class HarnessEngine {
   }
 
   /**
-   * 中止并彻底删除会话及其关联事件和检查点状态。
+   * 检查指定会话绑定的独立 Git Worktree 实时状态与未提交/未合并情况。
    * @author ding.shichen
    */
-  async deleteSession(sessionId: string): Promise<{ deleted: boolean }> {
+  async getSessionWorktreeStatus(sessionId: string): Promise<SessionWorktreeStatus> {
+    const session = await this.driver.persistence.sessions.get(sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+    if (!session.worktree) {
+      return {
+        hasWorktree: false,
+        existsOnDisk: false,
+        dirty: false,
+        dirtyCount: 0,
+        unmergedCommits: 0
+      };
+    }
+    if (!this.driver.env.inspectGitWorktree) {
+      return {
+        hasWorktree: true,
+        existsOnDisk: false,
+        path: session.worktree.path,
+        branch: session.worktree.branch,
+        repoRoot: session.worktree.repoRoot,
+        baseBranch: session.worktree.baseBranch,
+        dirty: false,
+        dirtyCount: 0,
+        unmergedCommits: 0
+      };
+    }
+    return this.driver.env.inspectGitWorktree(session.worktree);
+  }
+
+  /**
+   * 安全清理会话绑定的独立 Git Worktree，并将该会话还原绑定至主仓库根目录。
+   * @author ding.shichen
+   */
+  async cleanupSessionWorktree(input: {
+    sessionId: string;
+    force?: boolean;
+    deleteBranch?: boolean;
+  }): Promise<{ removed: boolean; branchDeleted: boolean; session: SessionSummary }> {
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+    if (
+      this.startingRuns.has(input.sessionId) ||
+      this.activeAbortControllers.has(input.sessionId) ||
+      session.status === "running"
+    ) {
+      throw new Error("当前会话正在运行中，请等待完成或先停止后再清理 Git Worktree。");
+    }
+    if (!session.worktree) {
+      return { removed: false, branchDeleted: false, session };
+    }
+    if (!this.driver.env.removeGitWorktree) {
+      throw new Error("当前运行驱动不支持清理 Git Worktree。");
+    }
+
+    const worktree = session.worktree;
+    const removeRes = await this.driver.env.removeGitWorktree({
+      worktree,
+      force: Boolean(input.force),
+      deleteBranch: Boolean(input.deleteBranch)
+    });
+
+    this.activeAgents.delete(input.sessionId);
+    const updated = await this.driver.persistence.sessions.update(input.sessionId, {
+      workspaceRoot: worktree.repoRoot,
+      worktree: null,
+      updatedAt: nowIso()
+    });
+    return {
+      removed: removeRes.removed,
+      branchDeleted: removeRes.branchDeleted,
+      session: updated
+    };
+  }
+
+  /**
+   * 中止并彻底删除会话及其关联事件和检查点状态，可选安全清理关联 Git Worktree。
+   * @author ding.shichen
+   */
+  async deleteSession(
+    sessionId: string,
+    options: {
+      removeWorktree?: boolean;
+      forceRemoveWorktree?: boolean;
+      deleteWorktreeBranch?: boolean;
+    } = {}
+  ): Promise<{ deleted: boolean; worktreeRemoved?: boolean; worktreeError?: string }> {
+    const existing = await this.driver.persistence.sessions.get(sessionId);
+    const shouldRemoveWorktree = Boolean(
+      options.removeWorktree && existing?.worktree && this.driver.env.removeGitWorktree
+    );
+
+    if (
+      shouldRemoveWorktree &&
+      existing?.worktree &&
+      !options.forceRemoveWorktree &&
+      this.driver.env.inspectGitWorktree
+    ) {
+      const status = await this.driver.env.inspectGitWorktree(existing.worktree);
+      if (status.existsOnDisk && status.dirty) {
+        throw new Error(
+          `Worktree 存在 ${status.dirtyCount} 项未提交变更，请先提交、合并或勾选强制清理后再移除。`
+        );
+      }
+    }
+
     this.deletedSessionIds.add(sessionId);
     const controller = this.activeAbortControllers.get(sessionId);
     if (controller) {
@@ -1075,8 +1238,27 @@ export class HarnessEngine {
     this.pendingInterrupts.delete(sessionId);
     await this.flushEmits(sessionId);
     this.emitQueues.delete(sessionId);
+
+    let worktreeRemoved: boolean | undefined;
+    if (shouldRemoveWorktree && existing?.worktree && this.driver.env.removeGitWorktree) {
+      try {
+        const res = await this.driver.env.removeGitWorktree({
+          worktree: existing.worktree,
+          force: Boolean(options.forceRemoveWorktree),
+          deleteBranch: Boolean(options.deleteWorktreeBranch)
+        });
+        worktreeRemoved = res.removed;
+      } catch (err) {
+        this.deletedSessionIds.delete(sessionId);
+        throw err;
+      }
+    }
+
     const deleted = await this.driver.persistence.sessions.delete(sessionId);
-    return { deleted };
+    return {
+      deleted,
+      ...(worktreeRemoved !== undefined ? { worktreeRemoved } : {})
+    };
   }
 
   async listSessionGroups(): Promise<SessionGroup[]> {
@@ -1164,8 +1346,11 @@ export class HarnessEngine {
     await this.driver.fs.setRootPath(rootPath);
     const resolvedRoot = this.driver.fs.getRootPath();
     if (sessionId) {
+      const existing = await this.driver.persistence.sessions.get(sessionId);
+      const keepWorktree = existing?.worktree && existing.worktree.path === resolvedRoot;
       await this.driver.persistence.sessions.update(sessionId, {
         workspaceRoot: resolvedRoot,
+        ...(existing?.worktree && !keepWorktree ? { worktree: null } : {}),
         updatedAt: nowIso()
       });
       this.activeAgents.delete(sessionId);
@@ -1215,7 +1400,8 @@ export class HarnessEngine {
     modelConfig: ModelConfig,
     messageId: string,
     content: string,
-    attachments: AttachmentRef[]
+    attachments: AttachmentRef[],
+    workspaceRoot?: string
   ): Promise<HumanMessage> {
     const imageAttachments = attachments.filter((a) => a.kind === "image");
 
@@ -1228,8 +1414,12 @@ export class HarnessEngine {
     const imageParts: Array<{ type: "image_url"; image_url: { url: string } }> = [];
     if (imageAttachments.length > 0 && modelConfig.supportsVision) {
       const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+      const sessionFs = this.resolveFsForRoot(workspaceRoot);
       for (const att of imageAttachments) {
-        const raw = await this.driver.fs.readRaw(att.path).catch(() => null);
+        let raw = await sessionFs.readRaw(att.path).catch(() => null);
+        if (!raw && sessionFs !== this.driver.fs) {
+          raw = await this.driver.fs.readRaw(att.path).catch(() => null);
+        }
         if (!raw) continue;
         const joined = raw.content.join("\n");
         const matched = joined.match(/^\[base64:([^\]]+)\]\r?\n([\s\S]+)$/);
@@ -1289,7 +1479,8 @@ export class HarnessEngine {
         modelConfig,
         messageId,
         input.content,
-        attachments
+        attachments,
+        session.workspaceRoot
       );
 
       if (input.modelId || input.permissionMode || input.reasoningEffort !== undefined) {
@@ -1685,7 +1876,8 @@ export class HarnessEngine {
         modelConfig,
         newMessageId,
         input.content,
-        attachments
+        attachments,
+        session.workspaceRoot
       );
 
       const cutoffSeq = targetIdx > 0 ? events[targetIdx - 1]!.seq : 0;
@@ -1695,7 +1887,11 @@ export class HarnessEngine {
 
       let restoredFiles: string[] = [];
       if (input.restoreFiles) {
-        const restoreRes = await this.restoreDiffFilesAfterSeq(events, cutoffSeq);
+        const restoreRes = await this.restoreDiffFilesAfterSeq(
+          events,
+          cutoffSeq,
+          session.workspaceRoot
+        );
         restoredFiles = restoreRes.restoredFiles;
       }
 
@@ -1793,7 +1989,8 @@ export class HarnessEngine {
         modelConfig,
         userEnv.event.messageId,
         userEnv.event.content,
-        attachments
+        attachments,
+        session.workspaceRoot
       );
 
       const keptBeforeUser = events.slice(0, userIdx);
@@ -1803,7 +2000,11 @@ export class HarnessEngine {
 
       let restoredFiles: string[] = [];
       if (input.restoreFiles) {
-        const restoreRes = await this.restoreDiffFilesAfterSeq(events, cutoffSeq);
+        const restoreRes = await this.restoreDiffFilesAfterSeq(
+          events,
+          cutoffSeq,
+          session.workspaceRoot
+        );
         restoredFiles = restoreRes.restoredFiles;
       }
 
@@ -1930,7 +2131,9 @@ export class HarnessEngine {
       status: "idle",
       workbenchMode: sourceSession.workbenchMode,
       permissionMode: sourceSession.permissionMode,
-      workspaceRoot: sourceSession.workspaceRoot,
+      workspaceRoot: sourceSession.worktree
+        ? sourceSession.worktree.repoRoot
+        : sourceSession.workspaceRoot,
       modelId: sourceSession.modelId,
       lastSeq: 0,
       isUnread: false,
@@ -2034,7 +2237,11 @@ export class HarnessEngine {
     let restoredFiles: string[] = [];
     let failedFiles: Array<{ filePath: string; error: string }> = [];
     if (input.restoreFiles) {
-      const restoreRes = await this.restoreDiffFilesAfterSeq(events, cutoffSeq);
+      const restoreRes = await this.restoreDiffFilesAfterSeq(
+        events,
+        cutoffSeq,
+        session.workspaceRoot
+      );
       restoredFiles = restoreRes.restoredFiles;
       failedFiles = restoreRes.failedFiles;
     }
@@ -2613,6 +2820,7 @@ export class HarnessEngine {
     const staticOverheadTokens = computeStaticContextTokens(telemetryBaseOptions);
 
     const workspaceRoot = session.workspaceRoot;
+    const sessionFs = this.resolveFsForRoot(workspaceRoot);
     const activeSkillIds = new Set(skills.map((s) => s.id));
     const activeMemoryPaths = new Set(memoryFiles.map((m) => m.path));
     const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
@@ -2699,7 +2907,7 @@ export class HarnessEngine {
       }),
       createClarifyingCardMiddleware(),
       createSteeringMiddleware(session.id, this.steeringMailbox, emitForRun),
-      createDiffTrackerMiddleware(this.driver.fs, emitForRun),
+      createDiffTrackerMiddleware(sessionFs, emitForRun),
       createBrowserTakeoverMiddleware(this.driver.browser),
       createArtifactEmitterMiddleware(emitForRun, initialArtifactVersions),
       createContextTelemetryMiddleware({
@@ -2725,7 +2933,7 @@ export class HarnessEngine {
       tools: mcpToolset.tools,
       systemPrompt,
       backend: createHarnessCompositeBackend(
-        this.driver.fs,
+        sessionFs,
         this.driver.shell,
         this.storeAdapter,
         skillsSource,
@@ -3074,11 +3282,13 @@ export class HarnessEngine {
 
   private async restoreDiffFilesAfterSeq(
     events: readonly HarnessEventEnvelope[],
-    cutoffSeq: number
+    cutoffSeq: number,
+    workspaceRoot?: string
   ): Promise<{
     restoredFiles: string[];
     failedFiles: Array<{ filePath: string; error: string }>;
   }> {
+    const fsDriver = this.resolveFsForRoot(workspaceRoot);
     const earliestDiffByFile = new Map<string, FileDiffRecord>();
     for (const env of events) {
       if (env.seq <= cutoffSeq || env.event.type !== "diff.recorded") continue;
@@ -3094,15 +3304,15 @@ export class HarnessEngine {
     for (const [filePath, diff] of earliestDiffByFile.entries()) {
       try {
         if (diff.existedBefore === false) {
-          if (this.driver.fs.delete) {
-            const res = await this.driver.fs.delete(filePath);
+          if (fsDriver.delete) {
+            const res = await fsDriver.delete(filePath);
             if (res.error) {
               failedFiles.push({ filePath, error: res.error });
             } else {
               restoredFiles.push(filePath);
             }
           } else {
-            const res = await this.driver.fs.write(filePath, "");
+            const res = await fsDriver.write(filePath, "");
             if (res.error) {
               failedFiles.push({ filePath, error: res.error });
             } else {
@@ -3113,7 +3323,7 @@ export class HarnessEngine {
         }
 
         if (diff.beforeContent !== undefined) {
-          const res = await this.driver.fs.write(filePath, diff.beforeContent);
+          const res = await fsDriver.write(filePath, diff.beforeContent);
           if (res.error) {
             failedFiles.push({ filePath, error: res.error });
           } else {

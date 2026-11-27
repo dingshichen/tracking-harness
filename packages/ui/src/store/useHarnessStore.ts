@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import {
+  DEFAULT_WORKTREE_BRANCH_PREFIX,
   getEnabledModels,
   type ArtifactRecord,
   type AttachmentRef,
@@ -18,6 +19,7 @@ import {
   type FileDiffRecord,
   type HarnessEventEnvelope,
   type HarnessSettings,
+  type HarnessSettingsPatch,
   type InlineDiffComment,
   type LlmProviderId,
   type LocalUsageSummary,
@@ -46,6 +48,7 @@ import {
   type SessionStatus,
   type SessionSummary,
   type SessionUsageSummary,
+  type SessionWorktreeStatus,
   type SkillSummary,
   type SsoExchangeRequest,
   type TodoItem,
@@ -209,12 +212,23 @@ export function resolveRightPaneVisibility(
   };
 }
 
+/**
+ * 判断运行环境是否处于 Git 仓库（兼容未透传 isGitRepo 的旧后端回退检测 gitBranch）。
+ * @author ding.shichen
+ */
+export function isEnvironmentGitRepo(env?: EnvironmentInfo | null): boolean {
+  if (!env) return false;
+  if (typeof env.isGitRepo === "boolean") return env.isGitRepo;
+  return Boolean(env.gitBranch);
+}
+
 export type SettingsSection =
   | "providers"
   | "permissions"
   | "mcp"
   | "plugins"
   | "compaction"
+  | "code"
   | "appearance"
   | "gateway"
   | "account"
@@ -285,6 +299,11 @@ export interface PendingSearchLocateState extends SessionLocateTarget {
   seq: number;
 }
 
+export interface WorktreeCleanupModalState {
+  session: SessionSummary;
+  mode: "delete" | "archive" | "cleanup";
+}
+
 export interface HarnessUiState {
   client: HarnessRpcClient;
   controlCenterClient: ControlCenterClient;
@@ -343,6 +362,7 @@ export interface HarnessUiState {
   routinesModalOpen: boolean;
   settingsModalOpen: boolean;
   settingsFocusSection: SettingsSection | null;
+  worktreeCleanupModal: WorktreeCleanupModalState | null;
 
   // 历史记录导航（< >）
   navHistory: string[];
@@ -359,6 +379,7 @@ export interface HarnessUiState {
   pendingSessionGroupId: string | null;
   pendingSessionPermissionMode: PermissionMode | null;
   pendingSessionWorkspaceRoot: string | null;
+  pendingSessionUseWorktree: boolean;
   messages: UiChatMessage[];
   pendingAttachments: AttachmentRef[];
   pendingComposerInsertion: { text: string; mode: "append" | "replace"; seq: number } | null;
@@ -457,8 +478,18 @@ export interface HarnessUiState {
   ) => void;
   openSettings: (section?: SettingsSection) => void;
   clearSettingsFocusSection: () => void;
+  openWorktreeCleanupModal: (
+    session: SessionSummary,
+    mode: "delete" | "archive" | "cleanup"
+  ) => void;
+  closeWorktreeCleanupModal: () => void;
 
-  createNewSession: (options?: { groupId?: string; presetId?: string }) => Promise<void>;
+  createNewSession: (options?: {
+    groupId?: string;
+    presetId?: string;
+    useWorktree?: boolean;
+  }) => Promise<void>;
+  setPendingSessionUseWorktree: (enabled: boolean) => void;
   selectSession: (
     sessionId: string,
     pushHistory?: boolean,
@@ -471,8 +502,28 @@ export interface HarnessUiState {
   toggleSessionPin: (sessionId: string) => Promise<void>;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   moveSessionToGroup: (sessionId: string, groupId: string | null) => Promise<void>;
-  toggleSessionArchive: (sessionId: string) => Promise<void>;
-  deleteSession: (sessionId: string) => Promise<boolean>;
+  toggleSessionArchive: (
+    sessionId: string,
+    options?: {
+      cleanupWorktree?: boolean;
+      forceCleanupWorktree?: boolean;
+      deleteWorktreeBranch?: boolean;
+    }
+  ) => Promise<void>;
+  deleteSession: (
+    sessionId: string,
+    options?: {
+      removeWorktree?: boolean;
+      forceRemoveWorktree?: boolean;
+      deleteWorktreeBranch?: boolean;
+    }
+  ) => Promise<boolean>;
+  getSessionWorktreeStatus: (sessionId: string) => Promise<SessionWorktreeStatus>;
+  cleanupSessionWorktree: (input: {
+    sessionId: string;
+    force?: boolean;
+    deleteBranch?: boolean;
+  }) => Promise<{ removed: boolean; branchDeleted: boolean }>;
   createSessionGroup: (name: string, assignSessionId?: string) => Promise<SessionGroup | null>;
   renameSessionGroup: (groupId: string, name: string) => Promise<void>;
   deleteSessionGroup: (groupId: string) => Promise<void>;
@@ -557,7 +608,7 @@ export interface HarnessUiState {
   upsertRoutine: (routine: RoutineDefinition) => Promise<void>;
   deleteRoutine: (id: string) => Promise<void>;
   triggerRoutine: (id: string) => Promise<void>;
-  updateSettings: (patch: Partial<HarnessSettings>) => Promise<void>;
+  updateSettings: (patch: HarnessSettingsPatch) => Promise<void>;
   upsertProvider: (provider: ProviderConfig) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   toggleProviderEnabled: (providerId: string, enabled: boolean) => Promise<void>;
@@ -670,6 +721,7 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   pendingSessionGroupId: null as string | null,
   pendingSessionPermissionMode: null as PermissionMode | null,
   pendingSessionWorkspaceRoot: null as string | null,
+  pendingSessionUseWorktree: false,
   messages: [] as UiChatMessage[],
   pendingAttachments: [] as AttachmentRef[],
   todos: [] as TodoItem[],
@@ -790,10 +842,12 @@ async function materializeDraftSession(
       client,
       workbenchMode,
       settings,
+      environment,
       pendingSessionReasoningEffort,
       pendingSessionGroupId,
       pendingSessionPermissionMode,
       pendingSessionWorkspaceRoot,
+      pendingSessionUseWorktree,
       activePresetId,
       pendingAttachments,
       inlineComments
@@ -812,7 +866,10 @@ async function materializeDraftSession(
       reasoningEffort: pendingSessionReasoningEffort ?? undefined,
       ...(pendingSessionGroupId ? { groupId: pendingSessionGroupId } : {}),
       ...(pendingSessionWorkspaceRoot ? { workspaceRoot: pendingSessionWorkspaceRoot } : {}),
-      ...(pendingSessionPermissionMode ? { permissionMode: pendingSessionPermissionMode } : {})
+      ...(pendingSessionPermissionMode ? { permissionMode: pendingSessionPermissionMode } : {}),
+      ...(workbenchMode === "code" && pendingSessionUseWorktree && isEnvironmentGitRepo(environment)
+        ? { useWorktree: true }
+        : {})
     });
     if (startEpoch !== serverEpoch) return null;
 
@@ -830,6 +887,7 @@ async function materializeDraftSession(
       pendingSessionGroupId: null,
       pendingSessionPermissionMode: null,
       pendingSessionWorkspaceRoot: null,
+      pendingSessionUseWorktree: false,
       sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)],
       sessionDrafts: writeSessionDraft(s.sessionDrafts, created.id, {
         inlineComments: draftInlineComments,
@@ -1706,6 +1764,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   routinesModalOpen: false,
   settingsModalOpen: false,
   settingsFocusSection: null,
+  worktreeCleanupModal: null,
 
   navHistory: [],
   navCursor: -1,
@@ -1720,6 +1779,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   pendingSessionGroupId: null,
   pendingSessionPermissionMode: null,
   pendingSessionWorkspaceRoot: null,
+  pendingSessionUseWorktree: false,
   messages: [],
   pendingAttachments: [],
   pendingComposerInsertion: null,
@@ -2819,7 +2879,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({
       workbenchMode: mode,
       openPanels:
-        mode === "code" && s.openPanels.length === 0 ? ["files", "terminal"] : s.openPanels
+        mode === "code" && s.openPanels.length === 0 ? ["files", "terminal"] : s.openPanels,
+      ...(!activeSessionId
+        ? {
+            pendingSessionUseWorktree:
+              mode === "code" && isEnvironmentGitRepo(s.environment)
+                ? Boolean(s.settings?.codePreferences?.defaultUseWorktree)
+                : false
+          }
+        : {})
     }));
     if (activeSessionId) {
       const updated = await client.call("session.updateMode", {
@@ -3183,6 +3251,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   clearSettingsFocusSection: () => set({ settingsFocusSection: null }),
 
+  openWorktreeCleanupModal: (session, mode) =>
+    set({ worktreeCleanupModal: { session, mode } }),
+
+  closeWorktreeCleanupModal: () => set({ worktreeCleanupModal: null }),
+
+  setPendingSessionUseWorktree: (enabled: boolean) => set({ pendingSessionUseWorktree: enabled }),
+
   createNewSession: async (options) => {
     const startEpoch = serverEpoch;
     sessionActionSeq += 1;
@@ -3194,7 +3269,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       highlightMessageTimer = null;
     }
 
-    const { client, presets } = get();
+    const { client, presets, sessions, activeSessionId, workbenchMode, environment, settings } =
+      get();
+    const prevActiveSession = activeSessionId
+      ? sessions.find((item) => item.id === activeSessionId)
+      : undefined;
+    const prevHadWorktree = Boolean(prevActiveSession?.worktree);
     const preset = options?.presetId
       ? presets.find((p) => p.id === options.presetId)
       : undefined;
@@ -3202,7 +3282,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       throw new Error("未找到指定的环境预设。");
     }
     const targetRoot = preset?.workspaceRoots.find((r) => Boolean(r && r.trim())) ?? null;
-    const prevRoot = get().environment?.activeRoot ?? "";
+    const prevRoot = environment?.activeRoot ?? "";
+    const defaultUseWorktree =
+      workbenchMode === "code" && isEnvironmentGitRepo(environment)
+        ? (options?.useWorktree ?? Boolean(settings?.codePreferences?.defaultUseWorktree))
+        : false;
 
     set((s) => ({
       sessionDrafts: s.activeSessionId
@@ -3215,6 +3299,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       pendingSessionGroupId: options?.groupId ?? null,
       pendingSessionPermissionMode: preset?.permissionMode ?? null,
       pendingSessionWorkspaceRoot: targetRoot,
+      pendingSessionUseWorktree: defaultUseWorktree,
       activePresetId: preset?.id ?? null
     }));
 
@@ -3236,7 +3321,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           environment: mountedEnv,
           workspaceTree: tree,
           skills,
-          memories
+          memories,
+          pendingSessionUseWorktree:
+            workbenchMode === "code" && isEnvironmentGitRepo(mountedEnv)
+              ? (options?.useWorktree ?? Boolean(settings?.codePreferences?.defaultUseWorktree))
+              : false
         });
       }
       await syncPresetMcpConnectors(get, set, preset);
@@ -3247,6 +3336,26 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         pendingSessionWorkspaceRoot: targetRoot
       });
       get().showToast(`已按环境预设「${preset.name}」新建对话`);
+    } else if (prevHadWorktree) {
+      try {
+        const [baseEnv, baseTree] = await Promise.all([
+          client.call("workspace.env"),
+          client.call("workspace.tree", { maxDepth: 3 })
+        ]);
+        if (startEpoch === serverEpoch && get().activeSessionId === null) {
+          set((s) => ({
+            environment: baseEnv,
+            workspaceTree: Array.isArray(baseTree) ? baseTree : s.workspaceTree,
+            pendingSessionUseWorktree:
+              s.workbenchMode === "code" && isEnvironmentGitRepo(baseEnv)
+                ? (options?.useWorktree ??
+                  Boolean(s.settings?.codePreferences?.defaultUseWorktree))
+                : false
+          }));
+        }
+      } catch {
+        // 忽略离线或测试 mock 环境下的基础工作区还原失败
+      }
     }
 
     if (startEpoch === serverEpoch && get().activeSessionId === null) {
@@ -3266,8 +3375,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     clearActiveSubscription();
     notifiedInterruptForRun.delete(sessionId);
 
+    const prevActiveSession = get().sessions.find((s) => s.id === get().activeSessionId);
+    const prevWorktreePath = prevActiveSession?.worktree?.path;
     const detail: SessionDetail = await client.call("session.get", { sessionId });
     if (reqSeq !== selectSessionSeq || startEpoch !== serverEpoch) return;
+    const nextWorktreePath = detail.session.worktree?.path;
 
     const { navHistory, navCursor } = get();
     const built = buildMessagesFromEvents(detail.events, detail.session.status);
@@ -3338,6 +3450,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         pendingSessionGroupId: null,
         pendingSessionPermissionMode: null,
         pendingSessionWorkspaceRoot: null,
+        pendingSessionUseWorktree: false,
         workbenchMode: detail.session.workbenchMode,
         messages: built.messages,
         pendingAttachments: targetDraft.pendingAttachments,
@@ -3366,11 +3479,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         sideChatModelWarning: false,
         navHistory: nextHistory,
         navCursor: nextCursor,
-        sessions: wasUnread
-          ? s.sessions.map((item) => (item.id === sessionId ? { ...item, isUnread: false } : item))
-          : s.sessions
+        sessions: s.sessions.map((item) => {
+          if (item.id !== sessionId) return item;
+          const nextItem = wasUnread ? { ...item, isUnread: false } : item;
+          if (detail.session.worktree !== item.worktree) {
+            return { ...nextItem, worktree: detail.session.worktree };
+          }
+          return nextItem;
+        })
       };
     });
+
+    if (prevWorktreePath !== nextWorktreePath) {
+      void get().refreshWorkspaceTree();
+    }
 
     if (wasUnread) {
       void client.call("session.update", { sessionId, isUnread: false }).catch(() => {});
@@ -3468,16 +3590,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
   },
 
-  toggleSessionArchive: async (sessionId: string) => {
+  toggleSessionArchive: async (
+    sessionId: string,
+    options?: {
+      cleanupWorktree?: boolean;
+      forceCleanupWorktree?: boolean;
+      deleteWorktreeBranch?: boolean;
+    }
+  ) => {
     const { client, sessions, activeSessionId, showToast } = get();
     const target = sessions.find((s) => s.id === sessionId);
     if (!target) return;
     const nextArchived = !target.isArchived;
+    if (nextArchived && options?.cleanupWorktree && target.worktree) {
+      await get().cleanupSessionWorktree({
+        sessionId,
+        force: options.forceCleanupWorktree,
+        deleteBranch: options.deleteWorktreeBranch
+      });
+    }
     const updated = await client.call("session.update", {
       sessionId,
       isArchived: nextArchived
     });
-    const nextSessions = sessions.map((item) => (item.id === sessionId ? updated : item));
+    const nextSessions = get().sessions.map((item) => (item.id === sessionId ? updated : item));
     set({ sessions: nextSessions });
     showToast(nextArchived ? "已归档对话" : "已取消归档");
 
@@ -3497,20 +3633,69 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             pendingAttachments: s.pendingAttachments
           })
         }));
+        if (target.worktree) {
+          void Promise.all([
+            client.call("workspace.env"),
+            client.call("workspace.tree", { maxDepth: 3 })
+          ])
+            .then(([baseEnv, baseTree]) => {
+              if (get().activeSessionId === null) {
+                set((s) => ({
+                  environment: baseEnv,
+                  workspaceTree: Array.isArray(baseTree) ? baseTree : s.workspaceTree
+                }));
+              }
+            })
+            .catch(() => {});
+        }
         void refreshBaselineContext(get, set);
       }
     }
   },
 
-  deleteSession: async (sessionId: string): Promise<boolean> => {
+  deleteSession: async (
+    sessionId: string,
+    options?: {
+      removeWorktree?: boolean;
+      forceRemoveWorktree?: boolean;
+      deleteWorktreeBranch?: boolean;
+    }
+  ): Promise<boolean> => {
     const startEpoch = serverEpoch;
     sessionActionSeq += 1;
-    const { client, showToast } = get();
+    const { client, showToast, sessions } = get();
+    const targetSession = sessions.find((item) => item.id === sessionId);
+    const hasWorktreeOpts =
+      options !== undefined &&
+      (options.removeWorktree !== undefined ||
+        options.forceRemoveWorktree !== undefined ||
+        options.deleteWorktreeBranch !== undefined);
+    let deleteRes:
+      | { deleted?: boolean; worktreeRemoved?: boolean; worktreeError?: string }
+      | undefined;
     try {
-      await client.call("session.delete", { sessionId });
+      deleteRes = await client.call(
+        "session.delete",
+        hasWorktreeOpts
+          ? {
+              sessionId,
+              removeWorktree: options?.removeWorktree ?? false,
+              forceRemoveWorktree: options?.forceRemoveWorktree ?? false,
+              deleteWorktreeBranch: options?.deleteWorktreeBranch ?? false
+            }
+          : { sessionId }
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       showToast(`删除对话失败：${msg}`);
+      return false;
+    }
+    if (deleteRes && deleteRes.deleted === false) {
+      showToast(
+        deleteRes.worktreeError
+          ? `删除对话失败：${deleteRes.worktreeError}`
+          : "删除对话失败"
+      );
       return false;
     }
     if (startEpoch !== serverEpoch) return false;
@@ -3553,7 +3738,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       activeTerminalIdBySession: omitSessionKey(s.activeTerminalIdBySession, sessionId),
       ...(deletingActive ? EMPTY_ACTIVE_SESSION_STATE : {})
     }));
-    showToast("已删除对话");
+    showToast(
+      deleteRes?.worktreeRemoved ? "已删除对话并清理独立 Git Worktree" : "已删除对话"
+    );
 
     if (deletingActive) {
       const fallback =
@@ -3565,10 +3752,56 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           // 回退会话加载失败时保持空画布，避免已删除会话残留
         }
       } else {
+        if (targetSession?.worktree) {
+          void Promise.all([
+            client.call("workspace.env"),
+            client.call("workspace.tree", { maxDepth: 3 })
+          ])
+            .then(([baseEnv, baseTree]) => {
+              if (get().activeSessionId === null) {
+                set((s) => ({
+                  environment: baseEnv,
+                  workspaceTree: Array.isArray(baseTree) ? baseTree : s.workspaceTree
+                }));
+              }
+            })
+            .catch(() => {});
+        }
         void refreshBaselineContext(get, set);
       }
     }
     return true;
+  },
+
+  getSessionWorktreeStatus: async (sessionId: string) => {
+    return get().client.call("session.worktreeStatus", { sessionId });
+  },
+
+  cleanupSessionWorktree: async ({ sessionId, force = false, deleteBranch = false }) => {
+    const { client, activeSessionId, showToast } = get();
+    const res = await client.call("session.cleanupWorktree", {
+      sessionId,
+      force,
+      deleteBranch
+    });
+    set((s) => ({
+      sessions: s.sessions.map((item) => (item.id === sessionId ? res.session : item))
+    }));
+    if (activeSessionId === sessionId) {
+      try {
+        const env = await client.call("workspace.env", { sessionId });
+        if (get().activeSessionId === sessionId) {
+          set({ environment: env });
+        }
+      } catch {
+        // 忽略离线或测试简化 mock 环境下的环境查询异常
+      }
+      await get().refreshWorkspaceTree();
+    }
+    if (res.removed) {
+      showToast(res.branchDeleted ? "已清理独立 Git Worktree 并删除分支" : "已清理独立 Git Worktree");
+    }
+    return { removed: res.removed, branchDeleted: res.branchDeleted };
   },
 
   createSessionGroup: async (name: string, assignSessionId?: string) => {
@@ -4315,7 +4548,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       memories,
       activePresetId: null,
       ...(s.activeSessionId === null
-        ? { pendingSessionWorkspaceRoot: env.activeRoot || rootPath }
+        ? {
+            pendingSessionWorkspaceRoot: env.activeRoot || rootPath,
+            pendingSessionUseWorktree:
+              s.workbenchMode === "code" && isEnvironmentGitRepo(env)
+                ? Boolean(s.settings?.codePreferences?.defaultUseWorktree)
+                : false
+          }
         : {})
     }));
     await refreshBaselineContext(get, set);
@@ -4594,13 +4833,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   saveArtifactToWorkspace: async (artifact: ArtifactRecord, targetPath?: string) => {
-    const { client, showToast } = get();
+    const { client, activeSessionId, sessions, showToast } = get();
+    const activeSession = sessions.find((s) => s.id === activeSessionId);
     const pathToSave = targetPath?.trim() || resolveArtifactWorkspacePath(artifact);
     try {
-      const res = await client.call("workspace.writeFile", {
-        path: pathToSave,
-        content: artifact.content
-      });
+      const res = await client.call(
+        "workspace.writeFile",
+        activeSession?.worktree
+          ? { sessionId: activeSession.id, path: pathToSave, content: artifact.content }
+          : { path: pathToSave, content: artifact.content }
+      );
       await get().refreshWorkspaceTree();
       showToast(`已保存到工作区：${res.path}`);
       return res.path;
@@ -4636,7 +4878,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     await get().selectSession(res.sessionId, true);
   },
 
-  updateSettings: async (patch: Partial<HarnessSettings>) => {
+  updateSettings: async (patch: HarnessSettingsPatch) => {
     const { client } = get();
     const saved = await client.call("settings.update", patch);
     set({ settings: saved });
@@ -5006,10 +5248,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   refreshWorkspaceTree: async () => {
-    const { client } = get();
+    const { client, activeSessionId, sessions } = get();
     if (!client || typeof client.call !== "function") return;
     try {
-      const tree = await client.call("workspace.tree", { maxDepth: 3 });
+      const activeSession = sessions.find((s) => s.id === activeSessionId);
+      const tree = await client.call(
+        "workspace.tree",
+        activeSession?.worktree ? { sessionId: activeSession.id, maxDepth: 3 } : { maxDepth: 3 }
+      );
       if (Array.isArray(tree)) {
         set({ workspaceTree: tree });
       }
@@ -5449,6 +5695,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     if (ev.type === "tool.completed" && !ev.isError && FILE_MUTATING_TOOLS.has(ev.toolName)) {
       scheduleWorkspaceTreeRefresh(get);
+    }
+    if (ev.type === "session.status" && ev.status === "idle") {
+      const curState = get();
+      const targetSession = curState.sessions.find((s) => s.id === env.sessionId);
+      if (targetSession?.worktree && curState.activeSessionId === env.sessionId) {
+        void curState.client
+          .call("workspace.env", { sessionId: env.sessionId })
+          .then((nextEnv) => {
+            if (useHarnessStore.getState().activeSessionId === env.sessionId) {
+              useHarnessStore.setState({ environment: nextEnv });
+            }
+          })
+          .catch(() => {});
+      }
     }
     if (ev.type === "takeover.requested") {
       const currentInterrupt = get().pendingInterrupt;

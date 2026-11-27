@@ -1,6 +1,7 @@
 import {
   JsonRpcRequestSchema,
   RpcMethodSchemas,
+  type IFileSystemDriver,
   type IHarnessDriver,
   type JsonRpcRequest,
   type JsonRpcResponse,
@@ -8,6 +9,16 @@ import {
 } from "@tracking-harness/protocol";
 import type { HarnessEngine } from "@tracking-harness/harness-core";
 import type { PtyManager } from "./pty-manager.js";
+
+async function resolveRpcFs(driver: IHarnessDriver, sessionId?: string): Promise<IFileSystemDriver> {
+  if (sessionId) {
+    const session = await driver.persistence.sessions.get(sessionId);
+    if (session && session.workspaceRoot !== driver.fs.getRootPath() && driver.fs.withRootPath) {
+      return driver.fs.withRootPath(session.workspaceRoot);
+    }
+  }
+  return driver.fs;
+}
 
 export interface RpcDispatcherDeps {
   engine: HarnessEngine;
@@ -95,9 +106,43 @@ async function executeRpcMethod(
     case "session.update":
       return engine.updateSession(params as Parameters<HarnessEngine["updateSession"]>[0]);
     case "session.delete": {
-      const p = params as { sessionId: string };
+      const p = params as {
+        sessionId: string;
+        removeWorktree?: boolean;
+        forceRemoveWorktree?: boolean;
+        deleteWorktreeBranch?: boolean;
+      };
+      if (p.removeWorktree && !p.forceRemoveWorktree) {
+        const status = await engine.getSessionWorktreeStatus(p.sessionId);
+        if (status.hasWorktree && status.existsOnDisk && status.dirty) {
+          throw new Error(
+            `Worktree 存在 ${status.dirtyCount} 项未提交变更，请先提交、合并或勾选强制清理后再移除。`
+          );
+        }
+      }
       deps.ptyManager?.closeSession(p.sessionId);
-      return engine.deleteSession(p.sessionId);
+      return engine.deleteSession(p.sessionId, {
+        removeWorktree: p.removeWorktree,
+        forceRemoveWorktree: p.forceRemoveWorktree,
+        deleteWorktreeBranch: p.deleteWorktreeBranch
+      });
+    }
+    case "session.worktreeStatus": {
+      const p = params as { sessionId: string };
+      return engine.getSessionWorktreeStatus(p.sessionId);
+    }
+    case "session.cleanupWorktree": {
+      const p = params as { sessionId: string; force: boolean; deleteBranch: boolean };
+      if (!p.force) {
+        const status = await engine.getSessionWorktreeStatus(p.sessionId);
+        if (status.hasWorktree && status.existsOnDisk && status.dirty) {
+          throw new Error(
+            `Worktree 存在 ${status.dirtyCount} 项未提交变更，请先提交、合并或勾选强制清理后再移除。`
+          );
+        }
+      }
+      deps.ptyManager?.closeSession(p.sessionId);
+      return engine.cleanupSessionWorktree(p);
     }
     case "sessionGroup.list":
       return engine.listSessionGroups();
@@ -170,17 +215,20 @@ async function executeRpcMethod(
       return engine.getBaselineContextPreview(p);
     }
     case "workspace.tree": {
-      const p = params as { rootPath?: string; maxDepth?: number };
-      return driver.fs.tree(p.rootPath ?? "/", p.maxDepth ?? 3);
+      const p = params as { sessionId?: string; rootPath?: string; maxDepth?: number };
+      const fsDriver = await resolveRpcFs(driver, p.sessionId);
+      return fsDriver.tree(p.rootPath ?? "/", p.maxDepth ?? 3);
     }
     case "workspace.readFile": {
-      const p = params as { path: string; offset?: number; limit?: number };
-      const content = await driver.fs.read(p.path, p.offset, p.limit);
+      const p = params as { sessionId?: string; path: string; offset?: number; limit?: number };
+      const fsDriver = await resolveRpcFs(driver, p.sessionId);
+      const content = await fsDriver.read(p.path, p.offset, p.limit);
       return { path: p.path, content };
     }
     case "workspace.writeFile": {
-      const p = params as { path: string; content: string };
-      const result = await driver.fs.write(p.path, p.content);
+      const p = params as { sessionId?: string; path: string; content: string };
+      const fsDriver = await resolveRpcFs(driver, p.sessionId);
+      const result = await fsDriver.write(p.path, p.content);
       if (result.error || !result.path) {
         throw new Error(result.error ?? `Failed to write workspace file: ${p.path}`);
       }

@@ -118,20 +118,29 @@ const TreeNodeItem: React.FC<{
 };
 
 export const FileTreePane: React.FC = () => {
-  const { workspaceTree, refreshWorkspaceTree, togglePanel, client } = useHarnessStore();
+  const { workspaceTree, activeSessionId, sessions, refreshWorkspaceTree, togglePanel, client } =
+    useHarnessStore();
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState<string>("");
   const ctxMenu = useOptionalContextMenu();
+  const activeSession = sessions.find((s) => s.id === activeSessionId);
+  const worktreeSessionId = activeSession?.worktree ? activeSession.id : undefined;
 
-  // 每次展开打开文件浏览器时主动拉取最新目录树，确保 Agent 刚创建或修改的文件立即可见
+  // 每次展开打开文件浏览器或切换 Worktree 会话时主动拉取最新目录树
   useEffect(() => {
+    setPreviewPath(null);
     void refreshWorkspaceTree();
-  }, [refreshWorkspaceTree]);
+  }, [refreshWorkspaceTree, activeSessionId, activeSession?.worktree?.path]);
 
   const handleSelectFile = async (filePath: string) => {
     setPreviewPath(filePath);
     try {
-      const res = await client.call("workspace.readFile", { path: filePath, limit: 200 });
+      const res = await client.call(
+        "workspace.readFile",
+        worktreeSessionId
+          ? { sessionId: worktreeSessionId, path: filePath, limit: 200 }
+          : { path: filePath, limit: 200 }
+      );
       setPreviewText(res.content);
     } catch (err) {
       setPreviewText(err instanceof Error ? err.message : String(err));

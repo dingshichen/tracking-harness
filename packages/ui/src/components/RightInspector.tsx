@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronRight,
+  Copy,
   Folder,
+  GitBranch,
   Globe,
   Loader2,
   Minimize2,
@@ -34,7 +36,7 @@ import {
   formatPermissionModeLabel,
   formatWorkbenchModeLabel
 } from "../utils/labels.js";
-import { useOptionalContextMenu } from "./ContextMenu.js";
+import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 
 interface CollapsibleAssetListProps {
@@ -164,6 +166,7 @@ export const RightInspector: React.FC<{
     toggleMcpServer,
     setModalOpen,
     openSettings,
+    openWorktreeCleanupModal,
     refreshWorkspaceTree,
     showToast
   } = useHarnessStore();
@@ -181,17 +184,44 @@ export const RightInspector: React.FC<{
   const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
   const [presetError, setPresetError] = useState<string | null>(null);
   const [presetSavedNotice, setPresetSavedNotice] = useState(false);
+  const [copiedWorktreeField, setCopiedWorktreeField] = useState<"branch" | "path" | "merge" | null>(null);
   const presetInputRef = useRef<HTMLInputElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const savedNoticeTimerRef = useRef<number | null>(null);
+  const copyWorktreeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (savedNoticeTimerRef.current !== null) {
         window.clearTimeout(savedNoticeTimerRef.current);
       }
+      if (copyWorktreeTimerRef.current !== null) {
+        window.clearTimeout(copyWorktreeTimerRef.current);
+      }
     };
   }, []);
+
+  const handleCopyWorktreeText = async (
+    field: "branch" | "path" | "merge",
+    value: string
+  ) => {
+    const ok = await copyTextToClipboard(value);
+    if (!ok) {
+      showToast("复制失败，请手动选中复制");
+      return;
+    }
+    setCopiedWorktreeField(field);
+    if (copyWorktreeTimerRef.current !== null) {
+      window.clearTimeout(copyWorktreeTimerRef.current);
+    }
+    copyWorktreeTimerRef.current = window.setTimeout(() => {
+      setCopiedWorktreeField(null);
+      copyWorktreeTimerRef.current = null;
+    }, 1500);
+    if (field === "merge") {
+      showToast("已复制合并命令");
+    }
+  };
 
   const enabledConnectorIds = useMemo(
     () => new Set((settings?.mcpServers ?? []).filter((s) => s.enabled).map((s) => s.id)),
@@ -598,6 +628,145 @@ export const RightInspector: React.FC<{
                   ({environment.gitDirtyCount} 项变更)
                 </span>
               )}
+            </div>
+          )}
+
+          {activeSession?.worktree && (
+            <div
+              data-testid="environment-worktree-card"
+              className="mt-2.5 rounded-xl p-2.5"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px solid var(--border-strong)"
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div
+                  className="flex items-center gap-1.5 text-[11.5px] font-medium"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  <GitBranch className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+                  <span>独立 Git Worktree</span>
+                </div>
+                <span
+                  className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px]"
+                  style={{
+                    backgroundColor:
+                      (environment?.gitDirtyCount ?? 0) > 0
+                        ? "var(--accent-soft)"
+                        : "var(--bg-hover)",
+                    color:
+                      (environment?.gitDirtyCount ?? 0) > 0
+                        ? "var(--accent)"
+                        : "var(--text-muted)"
+                  }}
+                >
+                  {(environment?.gitDirtyCount ?? 0) > 0
+                    ? `${environment?.gitDirtyCount} 项未提交`
+                    : "工作区干净"}
+                </span>
+              </div>
+              <div className="mt-2 space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span
+                    data-testid="environment-worktree-branch"
+                    className="truncate font-code"
+                    style={{ color: "var(--text-primary)" }}
+                    title={activeSession.worktree.branch}
+                  >
+                    {activeSession.worktree.branch}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="复制 Worktree 分支名"
+                    title="复制分支名"
+                    onClick={() =>
+                      void handleCopyWorktreeText("branch", activeSession.worktree!.branch)
+                    }
+                    className="shrink-0 rounded p-0.5 transition hover:bg-[var(--bg-hover)]"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {copiedWorktreeField === "branch" ? (
+                      <Check className="h-3 w-3" style={{ color: "var(--accent)" }} />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                  </button>
+                </div>
+                {activeSession.worktree.baseBranch && (
+                  <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                    基线分支：{activeSession.worktree.baseBranch}
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-1.5">
+                  <span
+                    data-testid="environment-worktree-path"
+                    className="truncate font-code text-[10.5px]"
+                    style={{ color: "var(--text-secondary)" }}
+                    title={activeSession.worktree.path}
+                  >
+                    {activeSession.worktree.path}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="复制 Worktree 目录路径"
+                    title="复制目录路径"
+                    onClick={() =>
+                      void handleCopyWorktreeText("path", activeSession.worktree!.path)
+                    }
+                    className="shrink-0 rounded p-0.5 transition hover:bg-[var(--bg-hover)]"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {copiedWorktreeField === "path" ? (
+                      <Check className="h-3 w-3" style={{ color: "var(--accent)" }} />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                  </button>
+                </div>
+              </div>
+              <div className="mt-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="worktree-copy-merge-btn"
+                  onClick={() => {
+                    const wt = activeSession.worktree!;
+                    const cmd = wt.baseBranch
+                      ? `git checkout ${wt.baseBranch} && git merge --no-ff ${wt.branch}`
+                      : `git merge --no-ff ${wt.branch}`;
+                    void handleCopyWorktreeText("merge", cmd);
+                  }}
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10.5px] transition hover:bg-[var(--bg-hover)]"
+                  style={{
+                    border: "1px solid var(--border-subtle)",
+                    color: "var(--text-secondary)"
+                  }}
+                >
+                  {copiedWorktreeField === "merge" ? (
+                    <Check className="h-3 w-3" style={{ color: "var(--accent)" }} />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>{copiedWorktreeField === "merge" ? "已复制命令" : "复制合并命令"}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="worktree-cleanup-trigger-btn"
+                  onClick={() => {
+                    if (activeSession) {
+                      openWorktreeCleanupModal(activeSession, "cleanup");
+                    }
+                  }}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10.5px] transition hover:bg-[var(--bg-hover)]"
+                  style={{
+                    border: "1px solid var(--border-subtle)",
+                    color: "var(--text-secondary)"
+                  }}
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>安全清理</span>
+                </button>
+              </div>
             </div>
           )}
 
