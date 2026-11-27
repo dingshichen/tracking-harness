@@ -12,6 +12,13 @@ export interface CronValidationResult {
 }
 
 /**
+ * Cron 表达式格式无效时的用户可操作错误提示（不暴露底层解析库报错原文）。
+ * @author ding.shichen
+ */
+export const INVALID_CRON_EXPRESSION_MESSAGE =
+  "Invalid cron expression. Use a 5-field format (e.g. 0 9 * * *) or a standard alias like @daily.";
+
+/**
  * 校验 Cron 表达式是否符合 croner 解析规范（支持 5/6/7 段表达式与 @daily 等标准别名）。
  * @author ding.shichen
  */
@@ -27,12 +34,10 @@ export function validateCronExpression(expression: string): CronValidationResult
   try {
     new CronPattern(trimmed);
     return { valid: true };
-  } catch (err) {
-    const raw = err instanceof Error ? err.message : String(err);
-    const cleaned = raw.replace(/^CronPattern:\s*/i, "").replace(/\.$/, "");
+  } catch {
     return {
       valid: false,
-      error: `Invalid cron expression: ${cleaned} (e.g. "0 9 * * *").`
+      error: INVALID_CRON_EXPRESSION_MESSAGE
     };
   }
 }

@@ -395,7 +395,7 @@ async function assertLiveTodoDocked(page) {
     const container = el.parentElement;
     return {
       outsideMessageViewport: !el.closest(".overflow-y-auto"),
-      hasProgress: /已完成\s+\d+\/\d+/.test(el.textContent || ""),
+      hasProgress: /已完成\s*\d+\/\d+/.test(el.textContent || ""),
       nextToComposer: container?.nextElementSibling?.querySelector('textarea[placeholder="输入 / 查看快捷命令"]') !== null
     };
   });
@@ -663,7 +663,7 @@ async function main() {
           envText: envEl?.textContent?.trim() ?? "",
           envTruncated: Boolean(envEl && envEl.scrollWidth > envEl.clientWidth + 1),
           stackedVertically: Boolean(nameRect && envRect && envRect.top >= nameRect.bottom - 1),
-          inspectorHasThisComputer: Boolean(inspector?.textContent?.includes("本机")),
+          inspectorHasThisComputer: Boolean(inspector?.textContent?.includes("本机") || inspector?.textContent?.includes("This computer")),
           hostLabelText: hostEl?.textContent?.trim() ?? "",
           hostLabelTitle: hostEl?.getAttribute("title") ?? "",
           workspaceLabelText: wsEl?.textContent?.trim() ?? "",
@@ -755,12 +755,12 @@ async function main() {
       await sideGuideDrawer.locator('button[aria-label="收起侧边对话"]').click();
       await sideGuideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
 
-      await page.locator('button[aria-label="前往设置配置模型"]').first().click();
+      await page.locator('[data-welcome-model-setup] button[aria-label="前往设置配置模型"]').click();
       await page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]').waitFor({ state: "visible" });
 
       // Web 云端模式严禁出现自定义供应商入口
       const customSectionCount = await page.locator('[data-testid="local-custom-providers-section"]').count();
-      const addCustomBtnCount = await page.locator('button:has-text("添加自定义供应商"), button:has-text("添加个人供应商")').count();
+      const addCustomBtnCount = await page.locator('button:has-text("添加自定义供应商"), button:has-text("添加个人供应商"), button:has-text("Add Custom Provider"), button:has-text("Add Personal Provider")').count();
       if (customSectionCount !== 0 || addCustomBtnCount !== 0) {
         throw new Error(`Web 云端模式不应渲染自定义供应商入口: ${JSON.stringify({ customSectionCount, addCustomBtnCount })}`);
       }
@@ -1170,7 +1170,7 @@ async function main() {
           await testResultBox.waitFor({ state: "visible", timeout: 10_000 });
           const testResultText = (await testResultBox.textContent()) || "";
           if (!testResultText.includes("1 个工具")) {
-            throw new Error(`#102 MCP 表单内连通测试未返回 1 个工具: ${testResultText}`);
+            throw new Error(`#102 MCP 表单内连通测试未返回 1 tool: ${testResultText}`);
           }
           await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
           const stubCard = dialog.locator('[data-testid="mcp-item-stub-live-e2e"]');
@@ -2695,7 +2695,7 @@ async function main() {
 
         const mdOption = page.locator('button[role="radio"]:has-text("Markdown Report")');
         const jsonOption = page.locator('button[role="radio"]:has-text("Structured JSON")');
-        const continueBtn = page.locator('button:has-text("继续")');
+        const continueBtn = page.getByRole("button", { name: "继续", exact: true });
 
         // 未选任何选项且无自定义输入时，必须禁止提交且不得发出 RPC
         const mdCheckedBefore = await mdOption.getAttribute("aria-checked");
@@ -3027,13 +3027,13 @@ async function main() {
           throw new Error(`${contextLabel}: 文件选择器 title tooltip 异常 (${result.selectTitle} !== ${expectedTitle})`);
         }
         if (result.paneText.includes("Wait for turn to finish") || result.paneText.includes("Current file")) {
-          throw new Error(`${contextLabel}: Diff 审查面板存在残留英文文案: ${JSON.stringify({ submitText: result.submitText, activeGroupText: result.activeGroupText })}`);
+          throw new Error(`${contextLabel}: Diff 审查面板存在未中文化的英文文案: ${JSON.stringify({ submitText: result.submitText, activeGroupText: result.activeGroupText })}`);
         }
         if (expectedSubmitText && !result.submitText?.includes(expectedSubmitText)) {
           throw new Error(`${contextLabel}: 提交按钮文案异常 (${result.submitText} !includes ${expectedSubmitText})`);
         }
         if (expectCurrentFileBadge && !result.activeGroupText?.includes("当前文件")) {
-          throw new Error(`${contextLabel}: 活跃文件批注组缺少 "Current file" 标识: ${result.activeGroupText}`);
+          throw new Error(`${contextLabel}: 活跃文件批注组缺少 "当前文件" 标识: ${result.activeGroupText}`);
         }
         if (expectStickyScrolled) {
           if (result.scrollLeft <= 0) {
@@ -3127,7 +3127,7 @@ async function main() {
       await commentInput.fill("Verify real line 1");
       await commentInput.press("Enter");
       await diffPane.getByText("/autopilot-e2e-note.md:1").waitFor({ state: "visible", timeout: 3_000 });
-      await diffPane.locator('button[aria-label$="的行内批注"]').first().click();
+      await diffPane.locator('button[title="删除行内批注"]').first().click();
       await firstCodeRow.click();
       await commentInput.fill("running 期间应保留这条审查意见");
       await commentInput.press("Enter");
@@ -3295,8 +3295,8 @@ async function main() {
         { timeout: 20_000 }
       );
       // 清空 mutex 探测遗留批注，保证跨文件计数从干净现场开始
-      while ((await diffPane.locator('button[aria-label$="的行内批注"]').count()) > 0) {
-        await diffPane.locator('button[aria-label$="的行内批注"]').first().click();
+      while ((await diffPane.locator('button[title="删除行内批注"]').count()) > 0) {
+        await diffPane.locator('button[title="删除行内批注"]').first().click();
       }
       const fileSelect = diffPane.locator('select[aria-label="选择变更文件"]');
       const betaOptionValue = await fileSelect.locator('option:has-text("/autopilot-e2e-beta.md")').getAttribute("value");
@@ -3339,7 +3339,7 @@ async function main() {
       }
 
       // probe1 镜像顺序：清空后先 alpha KEEP 再 beta DELETE，查看 alpha 时删除 beta 那条
-      await diffPane.locator('button[aria-label$="的行内批注"]').first().click();
+      await diffPane.locator('button[title="删除行内批注"]').first().click();
       await fileSelect.selectOption(alphaOptionValue);
       await addFirstLineComment("KEEP: alpha note must survive");
       await fileSelect.selectOption(betaOptionValue);
@@ -3376,8 +3376,8 @@ async function main() {
       const longCommentScreenshot = await snap(page, "07d-diff-long-comment-wrap.png");
 
       // 恢复单文件现场：清空批注并切回 note 文件，后续 Split 行号断言不受影响
-      while ((await diffPane.locator('button[aria-label$="的行内批注"]').count()) > 0) {
-        await diffPane.locator('button[aria-label$="的行内批注"]').first().click();
+      while ((await diffPane.locator('button[title="删除行内批注"]').count()) > 0) {
+        await diffPane.locator('button[title="删除行内批注"]').first().click();
       }
       await fileSelect.selectOption(alphaOptionValue);
       await page.waitForTimeout(200);
@@ -3732,7 +3732,7 @@ async function main() {
       }
 
       // 8e. Issue #69 (情形 B)：Side Chat 打开且 rightInspectorOpen=true 时，ContextRingGauge 提示需按实际可见态展示
-      // "点击展开上下文检视"，且单击 ContextRingGauge / LeftSidebar 开关 / 顶栏展开按钮均立即关闭 Side Chat 并切回 RightInspector
+      // "Click to open Context Inspector"，且单击 ContextRingGauge / LeftSidebar 开关 / 顶栏展开按钮均立即关闭 Side Chat 并切回 RightInspector
       const ringGauge = page.getByTestId("context-ring-gauge");
       const ringLabelWhileSideChat = (await ringGauge.getAttribute("aria-label")) ?? "";
       if (
@@ -3906,7 +3906,7 @@ async function main() {
             document
               .querySelector('[data-testid="context-ring-gauge"]')
               ?.getAttribute("aria-label")
-              ?.startsWith("上下文"),
+              ?.startsWith("上下文："),
           undefined,
           { timeout: 15_000 }
         );
@@ -3940,8 +3940,8 @@ async function main() {
         }
 
         // 1) 未勾选 Webhook 创建一条 Routine：列表无 webhook on 标记且有提示词摘要
-        await dialog.locator('input[placeholder*="每日总结"]').fill("E2E Morning Check");
-        await dialog.locator('textarea[placeholder*="后台助手自动执行"]').fill("Check repository health");
+        await dialog.locator('input[aria-label="例行任务名称"]').fill("E2E Morning Check");
+        await dialog.locator('textarea[aria-label="例行任务提示词"]').fill("Check repository health");
         await dialog.locator('button:has-text("添加例行任务")').click();
         const morningRow = dialog.locator('[data-testid^="routine-item-"]', { hasText: "E2E Morning Check" });
         await morningRow.waitFor({ state: "visible", timeout: 8_000 });
@@ -3955,8 +3955,8 @@ async function main() {
 
         // 2) 显式勾选 Webhook 再创建一条 Routine：列表显示 webhook on 标记、Webhook URL 与提示词摘要，且表单重置为未勾选
         await webhookCheckbox.check();
-        await dialog.locator('input[placeholder*="每日总结"]').fill("E2E Webhook Triggered");
-        await dialog.locator('textarea[placeholder*="后台助手自动执行"]').fill("Trigger CI check on external POST");
+        await dialog.locator('input[aria-label="例行任务名称"]').fill("E2E Webhook Triggered");
+        await dialog.locator('textarea[aria-label="例行任务提示词"]').fill("Trigger CI check on external POST");
         await dialog.locator('button:has-text("添加例行任务")').click();
         const webhookRow = dialog.locator('[data-testid^="routine-item-"]', { hasText: "E2E Webhook Triggered" });
         await webhookRow.waitFor({ state: "visible", timeout: 8_000 });
@@ -4003,7 +4003,7 @@ async function main() {
 
         // 4) 编辑 E2E Morning Check 并校验同 ID 原地更新 (#77)
         await morningRow.getByRole("button", { name: "编辑例行任务 E2E Morning Check" }).click();
-        await dialog.locator('textarea[placeholder*="后台助手自动执行"]').fill("Check repository health daily");
+        await dialog.locator('textarea[aria-label="例行任务提示词"]').fill("Check repository health daily");
         await dialog.getByRole("button", { name: "保存修改" }).click();
         await morningRow
           .locator('[data-testid="routine-prompt-summary"]', { hasText: "Check repository health daily" })
@@ -4131,20 +4131,54 @@ async function main() {
           throw new Error("非法 Cron 场景打开 Routines 弹窗时，Enable Webhook Trigger 应默认不勾选");
         }
 
-        await dialog.locator('input[placeholder*="每日总结"]').fill("Invalid Cron Probe");
-        const cronInput = dialog.locator('input[placeholder*="Cron 表达式"]');
+        await dialog.locator('input[aria-label="例行任务名称"]').fill("Invalid Cron Probe");
+        const cronInput = dialog.locator('input[aria-label="Cron 表达式"]');
         await cronInput.fill("not a cron at all");
-        await dialog.locator('textarea[placeholder*="后台助手自动执行"]').fill("Should be blocked");
+        await dialog.locator('textarea[aria-label="例行任务提示词"]').fill("Should be blocked");
         await dialog.locator('button:has-text("添加例行任务")').click();
 
         const cronErr = dialog.locator('[data-testid="routine-cron-error"]');
         await cronErr.waitFor({ state: "visible", timeout: 5_000 });
         const cronErrText = (await cronErr.textContent()) || "";
-        if (!cronErrText.includes("Invalid cron expression")) {
+        if (!cronErrText.includes("Invalid cron expression") || !cronErrText.includes("0 9 * * *")) {
           throw new Error(`非法 Cron 错误提示内容异常: ${cronErrText}`);
         }
+        if (/configuration entry|illegal characters|CronPattern/i.test(cronErrText)) {
+          throw new Error(`非法 Cron 错误提示不得直接暴露底层 croner 原文: ${cronErrText}`);
+        }
+        const layoutCheck = await dialog.evaluate((dlg) => {
+          const nameEl = dlg.querySelector('input[aria-label="例行任务名称"]');
+          const cronEl = dlg.querySelector('input[aria-label="Cron 表达式"]');
+          const promptEl = dlg.querySelector('textarea[aria-label="例行任务提示词"]');
+          const errEl = dlg.querySelector('[data-testid="routine-cron-error"]');
+          if (!nameEl || !cronEl || !promptEl || !errEl) return null;
+          const nameRect = nameEl.getBoundingClientRect();
+          const cronRect = cronEl.getBoundingClientRect();
+          const promptRect = promptEl.getBoundingClientRect();
+          const errRect = errEl.getBoundingClientRect();
+          return {
+            topAligned: Math.abs(nameRect.top - cronRect.top) <= 1,
+            heightAligned: Math.abs(nameRect.height - cronRect.height) <= 1,
+            cronWidth: Math.round(cronRect.width),
+            promptWidth: Math.round(promptRect.width),
+            errWidth: Math.round(errRect.width),
+            errOverflowsX: errEl.scrollWidth > errEl.clientWidth + 1,
+            insideHalfGrid: Boolean(errEl.closest(".grid-cols-2"))
+          };
+        });
+        if (
+          !layoutCheck ||
+          !layoutCheck.topAligned ||
+          !layoutCheck.heightAligned ||
+          layoutCheck.insideHalfGrid ||
+          layoutCheck.errOverflowsX ||
+          layoutCheck.errWidth < layoutCheck.promptWidth - 2 ||
+          layoutCheck.errWidth <= layoutCheck.cronWidth + 20
+        ) {
+          throw new Error(`非法 Cron 错误提示布局未占满表单宽度或破坏两列对齐: ${JSON.stringify(layoutCheck)}`);
+        }
         if ((await dialog.locator("text=例行任务已添加。").count()) > 0) {
-          throw new Error("非法 Cron 提交后不应展示 例行任务已添加。");
+          throw new Error("非法 Cron 提交后不应展示 Routine added.");
         }
         if ((await dialog.locator("text=Invalid Cron Probe").count()) > 0) {
           throw new Error("非法 Cron 提交后不应将任务加入列表");
@@ -4695,7 +4729,7 @@ async function main() {
             document
               .querySelector('[data-testid="context-ring-gauge"]')
               ?.getAttribute("aria-label")
-              ?.startsWith("上下文"),
+              ?.startsWith("上下文："),
           undefined,
           { timeout: 15_000 }
         );
@@ -4968,8 +5002,8 @@ async function main() {
           await diffToggle.click();
           await diffPane.waitFor({ state: "visible", timeout: 5_000 });
         }
-        while ((await diffPane.locator('button[aria-label$="的行内批注"]').count()) > 0) {
-          await diffPane.locator('button[aria-label$="的行内批注"]').first().click();
+        while ((await diffPane.locator('button[title="删除行内批注"]').count()) > 0) {
+          await diffPane.locator('button[title="删除行内批注"]').first().click();
         }
         const draftCommentText = "Session A draft comment must not leak to B";
         const firstCodeRow = diffPane.locator('[data-diff-line-kind][data-new-line="1"]').first();
@@ -5177,8 +5211,8 @@ async function main() {
           await diffToggle.click();
           await diffPane.waitFor({ state: "visible", timeout: 5_000 });
         }
-        while ((await diffPane.locator('button[aria-label$="的行内批注"]').count()) > 0) {
-          await diffPane.locator('button[aria-label$="的行内批注"]').first().click();
+        while ((await diffPane.locator('button[title="删除行内批注"]').count()) > 0) {
+          await diffPane.locator('button[title="删除行内批注"]').first().click();
         }
         await diffToggle.click();
         await diffPane.waitFor({ state: "hidden", timeout: 3_000 });
@@ -5290,7 +5324,7 @@ async function main() {
           await errCapsule.locator('[data-testid="tool-call-failed-badge"]').textContent()
         )?.trim();
         if (failedBadgeText !== "失败") {
-          throw new Error(`失败工具胶囊缺少 失败 状态标识，实际: ${failedBadgeText}`);
+          throw new Error(`失败工具胶囊缺少 Failed 状态标识，实际: ${failedBadgeText}`);
         }
 
         // 展开失败工具胶囊，断言错误输出区可见且具备 .slim-scroll
@@ -6611,7 +6645,7 @@ async function main() {
         await attachBar.getByText(longDocName, { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
         await attachBar.getByText("ui-mockup-diagram.png", { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
         if ((await textarea.inputValue()) !== "" || (await sendBtn.isDisabled())) {
-          throw new Error("仅挂载附件且输入框为空时 Send message 按钮应可用");
+          throw new Error("仅挂载附件且输入框为空时发送消息按钮应可用");
         }
         await sendBtn.click();
         await desktopPage.waitForFunction(
@@ -6814,7 +6848,7 @@ async function main() {
           await modelCheckbox.click();
         }
         const localProvCard = dialog.locator('[data-testid^="local-provider-"]', { hasText: "Local Direct Stub" }).first();
-        const useBtn = localProvCard.locator('button:has-text("使用")');
+        const useBtn = localProvCard.getByRole("button", { name: "使用", exact: true });
         await useBtn.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
         if (await useBtn.isVisible().catch(() => false)) {
           await useBtn.click();
@@ -6841,7 +6875,7 @@ async function main() {
         if (!(await envModelCheckbox.isChecked())) {
           await envModelCheckbox.click();
         }
-        const envUseBtn = envProvCard.locator('button:has-text("使用")');
+        const envUseBtn = envProvCard.getByRole("button", { name: "使用", exact: true });
         await envUseBtn.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
         if (await envUseBtn.isVisible().catch(() => false)) {
           await envUseBtn.click();
@@ -7006,7 +7040,7 @@ async function main() {
             document
               .querySelector('[data-testid="context-ring-gauge"]')
               ?.getAttribute("aria-label")
-              ?.startsWith("上下文"),
+              ?.startsWith("上下文："),
           undefined,
           { timeout: 15_000 }
         );
@@ -7069,7 +7103,7 @@ async function main() {
             const ctxReady = document
               .querySelector('[data-testid="context-ring-gauge"]')
               ?.getAttribute("aria-label")
-              ?.startsWith("上下文");
+              ?.startsWith("上下文：");
             const sel = document.querySelector('select[aria-label="执行权限模式"]');
             return Boolean(ctxReady && sel && sel.value === "plan");
           },
@@ -7236,7 +7270,7 @@ async function main() {
             document
               .querySelector('[data-testid="context-ring-gauge"]')
               ?.getAttribute("aria-label")
-              ?.startsWith("上下文"),
+              ?.startsWith("上下文："),
           undefined,
           { timeout: 15_000 }
         );
@@ -7270,7 +7304,7 @@ async function main() {
               document
                 .querySelector('[data-testid="context-ring-gauge"]')
                 ?.getAttribute("aria-label")
-                ?.startsWith("上下文")
+                ?.startsWith("上下文：")
             ),
           beforeCount15eSkills,
           { timeout: 10_000 }
@@ -7396,7 +7430,7 @@ async function main() {
             document
               .querySelector('[data-testid="context-ring-gauge"]')
               ?.getAttribute("aria-label")
-              ?.startsWith("上下文"),
+              ?.startsWith("上下文："),
           undefined,
           { timeout: 15_000 }
         );
@@ -7460,7 +7494,7 @@ async function main() {
 
         // 选择澄清项并继续执行直至回合结束，验证任务完成后再次激活/释放防休眠与完成通知
         await desktopPage.locator('button[role="radio"]:has-text("Markdown Report")').click();
-        await desktopPage.locator('button:has-text("继续")').click();
+        await desktopPage.getByRole("button", { name: "继续", exact: true }).click();
         await desktopPage.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
         await desktopPage
           .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
@@ -7559,7 +7593,7 @@ async function main() {
             document
               .querySelector('[data-testid="context-ring-gauge"]')
               ?.getAttribute("aria-label")
-              ?.startsWith("上下文"),
+              ?.startsWith("上下文："),
           undefined,
           { timeout: 15_000 }
         );
@@ -7916,7 +7950,7 @@ async function main() {
             document
               .querySelector('[data-testid="context-ring-gauge"]')
               ?.getAttribute("aria-label")
-              ?.startsWith("上下文"),
+              ?.startsWith("上下文："),
           undefined,
           { timeout: 15_000 }
         );
@@ -8048,7 +8082,7 @@ async function main() {
             document
               .querySelector('[data-testid="context-ring-gauge"]')
               ?.getAttribute("aria-label")
-              ?.startsWith("上下文"),
+              ?.startsWith("上下文："),
           undefined,
           { timeout: 15_000 }
         );
@@ -9050,14 +9084,14 @@ async function main() {
         const defaultModeSelect = adminPage.locator('select[aria-label="默认权限模式"]');
         const initialDefaultMode = await defaultModeSelect.inputValue();
         const modeLabelMap = { auto: "自动", ask: "询问", plan: "规划", code: "编码" };
-        const initialDefaultLabel = modeLabelMap[initialDefaultMode] ?? initialDefaultMode;
+        const initialDefaultModeLabel = modeLabelMap[initialDefaultMode] ?? initialDefaultMode;
         const activeModeBtn = adminPage
           .locator('[data-testid="admin-policy-view"]')
-          .getByRole("button", { name: `✓ ${initialDefaultLabel}`, exact: true });
+          .getByRole("button", { name: `✓ ${initialDefaultModeLabel}`, exact: true });
         await activeModeBtn.click();
         await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
         const linkedOptions = await defaultModeSelect.locator("option").allTextContents();
-        if (linkedOptions.includes(initialDefaultLabel) || (await defaultModeSelect.inputValue()) === initialDefaultMode) {
+        if (linkedOptions.includes(initialDefaultModeLabel) || (await defaultModeSelect.inputValue()) === initialDefaultMode) {
           throw new Error(`取消允许当前默认模式后下拉框未联动切换 (#135): options=${JSON.stringify(linkedOptions)}`);
         }
         await adminPage.locator('[data-testid="policy-discard-btn"]').click();
@@ -9178,13 +9212,13 @@ async function main() {
           throw new Error("未启用 Webhook 的 Routine 应显示 Webhook 未启用 徽章");
         }
         if ((await morningAdminRow.locator('button:has-text("轮换 Webhook 密钥")').count()) !== 0) {
-          throw new Error("未启用 Webhook 的 Routine 不应暴露 轮换 Webhook 密钥 按钮");
+          throw new Error("未启用 Webhook 的 Routine 不应暴露 轮换 Webhook Secret 按钮");
         }
         if ((await webhookAdminRow.getByText("Webhook 已启用", { exact: true }).count()) === 0) {
           throw new Error("已启用 Webhook 的 Routine 应显示 Webhook 已启用 徽章");
         }
         if ((await webhookAdminRow.locator('button:has-text("轮换 Webhook 密钥")').count()) === 0) {
-          throw new Error("已启用 Webhook 的 Routine 应展示 轮换 Webhook 密钥 按钮");
+          throw new Error("已启用 Webhook 的 Routine 应展示 轮换 Webhook Secret 按钮");
         }
 
         const morningRoutineTestId = (await morningAdminRow.getAttribute("data-testid")) || "";
@@ -9484,7 +9518,7 @@ async function main() {
       await rbacPage.locator('[data-testid="portal-my-usage-view"]').waitFor({ state: "visible", timeout: 15_000 });
       const memberNav = rbacPage.locator('nav[aria-label="中控台导航"]');
       if ((await memberNav.getByText("总览").count()) !== 0) {
-        throw new Error("普通 member 不应看到“总览 Overview”组织管理导航项");
+        throw new Error("普通成员不应看到「总览」组织管理导航项");
       }
 
       const assertRbacBadgeSingleLine = async (expectedRoleLabel) => {
