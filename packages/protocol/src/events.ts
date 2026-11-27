@@ -189,6 +189,7 @@ export const ToolCategorySchema = z.enum([
   "filesystem",
   "shell",
   "browser",
+  "web",
   "mcp",
   "planning",
   "subagent",

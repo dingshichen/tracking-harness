@@ -27,6 +27,8 @@ import type {
   OrgMcpCatalogItem,
   OrgMcpCatalogUpsertInput,
   OrgMemberSummary,
+  OrgWebToolsSettings,
+  OrgWebToolsSettingsPatch,
   PermissionMode,
   ProviderCheckResult,
   QuotaRule,
@@ -39,6 +41,11 @@ import type {
   UsageDashboardStats,
   UsageLogRecord,
   AuthUser,
+  WebToolProviderCheckResult,
+  WebToolProviderSummary,
+  WebToolProviderUpsertInput,
+  WebToolUsageLogRecord,
+  WebToolUsageStats,
   WorkspaceRuntimeDetail,
   WorkspaceSummary
 } from "@tracking-harness/protocol";
@@ -705,6 +712,72 @@ export class AdminControlCenterClient {
       {
         method: "GET"
       }
+    );
+  }
+
+  // --- 联网工具治理 ---
+  getWebToolsConfig(): Promise<OrgWebToolsSettings> {
+    return this.rawRequest<OrgWebToolsSettings>("/api/admin/web-tools/config", { method: "GET" });
+  }
+
+  updateWebToolsConfig(patch: OrgWebToolsSettingsPatch): Promise<OrgWebToolsSettings> {
+    return this.rawRequest<OrgWebToolsSettings>("/api/admin/web-tools/config", {
+      method: "PATCH",
+      body: JSON.stringify(patch)
+    });
+  }
+
+  listWebToolProviders(): Promise<WebToolProviderSummary[]> {
+    return this.rawRequest<WebToolProviderSummary[]>("/api/admin/web-tools/providers", {
+      method: "GET"
+    });
+  }
+
+  createWebToolProvider(input: WebToolProviderUpsertInput): Promise<WebToolProviderSummary> {
+    return this.rawRequest<WebToolProviderSummary>("/api/admin/web-tools/providers", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  updateWebToolProvider(
+    providerId: string,
+    patch: Partial<WebToolProviderUpsertInput>
+  ): Promise<WebToolProviderSummary> {
+    return this.rawRequest<WebToolProviderSummary>(
+      `/api/admin/web-tools/providers/${encodeURIComponent(providerId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch)
+      }
+    );
+  }
+
+  deleteWebToolProvider(providerId: string): Promise<{ deleted: boolean }> {
+    return this.rawRequest<{ deleted: boolean }>(
+      `/api/admin/web-tools/providers/${encodeURIComponent(providerId)}`,
+      { method: "DELETE" }
+    );
+  }
+
+  checkWebToolProvider(providerId: string): Promise<WebToolProviderCheckResult> {
+    return this.rawRequest<WebToolProviderCheckResult>(
+      `/api/admin/web-tools/providers/${encodeURIComponent(providerId)}/check`,
+      { method: "POST" }
+    );
+  }
+
+  getWebToolUsage(params?: {
+    range?: "today" | "7d" | "30d";
+    limit?: number;
+  }): Promise<{ stats: WebToolUsageStats; logs: WebToolUsageLogRecord[] }> {
+    const qs = new URLSearchParams();
+    if (params?.range) qs.set("range", params.range);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.rawRequest<{ stats: WebToolUsageStats; logs: WebToolUsageLogRecord[] }>(
+      `/api/admin/web-tools/usage${suffix}`,
+      { method: "GET" }
     );
   }
 }

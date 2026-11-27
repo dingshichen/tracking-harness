@@ -10,6 +10,10 @@ import {
   WorkspaceStorageStatsSchema
 } from "./models.js";
 import { SessionSummarySchema } from "./state-machine.js";
+import {
+  ManagedWebToolsRuntimeConfigSchema,
+  OrgWebToolsSettingsSchema
+} from "./web-tools.js";
 
 /**
  * 平台级用户角色枚举 Schema（平台管理员 / 普通用户）。
@@ -146,6 +150,7 @@ export const OrganizationSummarySchema = z.object({
   sandboxImage: z.string(),
   systemInstructionsPrefix: z.string(),
   mcpPolicy: McpSecurityPolicySchema.optional(),
+  webToolsConfig: OrgWebToolsSettingsSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string()
 });
@@ -614,7 +619,8 @@ export const EffectiveCatalogResponseSchema = z.object({
   models: z.array(EffectiveModelCatalogItemSchema),
   policy: OrgPolicyConfigSchema,
   defaultModelId: z.string().optional(),
-  mcpCatalog: z.array(OrgMcpCatalogItemSchema).optional()
+  mcpCatalog: z.array(OrgMcpCatalogItemSchema).optional(),
+  webTools: ManagedWebToolsRuntimeConfigSchema.optional()
 });
 /**
  * 当前用户生效模型目录与组织策略响应类型。
@@ -892,7 +898,8 @@ export const ManagedRuntimeContextSchema = z.object({
   models: z.array(EffectiveModelCatalogItemSchema).default([]),
   defaultModelId: z.string().optional(),
   policy: OrgPolicyConfigSchema.optional(),
-  mcpCatalog: z.array(OrgMcpCatalogItemSchema).optional()
+  mcpCatalog: z.array(OrgMcpCatalogItemSchema).optional(),
+  webTools: ManagedWebToolsRuntimeConfigSchema.optional()
 });
 /**
  * 中控下发给运行时的托管上下文类型。

@@ -14,6 +14,7 @@ import type { ModelCatalogService } from "../services/model-catalog-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
+import type { WebToolsService } from "../services/web-tools-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
 
 export interface MeRoutesDeps {
@@ -22,8 +23,10 @@ export interface MeRoutesDeps {
   providerModelService: ProviderModelService;
   modelCatalogService: ModelCatalogService;
   orgMcpCatalogService: OrgMcpCatalogService;
+  webToolsService: WebToolsService;
   quotaUsageService: QuotaUsageService;
   resolvePublicLlmGatewayUrl: (reqHost?: string, proto?: string) => string;
+  resolvePublicWebToolsGatewayUrl: (reqHost?: string, proto?: string) => string;
 }
 
 const PERSONAL_PROVIDERS_DISABLED_MSG =
@@ -112,13 +115,21 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
 
   app.get("/api/me/catalog", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
-    const [catalog, mcpCatalog] = await Promise.all([
+    const webToolsUrl = deps.resolvePublicWebToolsGatewayUrl(
+      req.headers.host,
+      typeof req.headers["x-forwarded-proto"] === "string"
+        ? req.headers["x-forwarded-proto"]
+        : "http"
+    );
+    const [catalog, mcpCatalog, webTools] = await Promise.all([
       deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
-      deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true })
+      deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true }),
+      deps.webToolsService.getManagedRuntimeConfig(ctx.activeOrg.id, webToolsUrl)
     ]);
     return {
       ...catalog,
-      mcpCatalog
+      mcpCatalog,
+      webTools
     };
   });
 
@@ -168,9 +179,17 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
     const query = (req.query ?? {}) as { workspaceId?: string };
     const workspaceId = query.workspaceId?.trim() || "local-desktop";
     const ttlSec = 900;
-    const [catalog, mcpCatalog] = await Promise.all([
+    const proto =
+      typeof req.headers["x-forwarded-proto"] === "string"
+        ? req.headers["x-forwarded-proto"]
+        : "http";
+    const [catalog, mcpCatalog, webTools] = await Promise.all([
       deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
-      deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true })
+      deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true }),
+      deps.webToolsService.getManagedRuntimeConfig(
+        ctx.activeOrg.id,
+        deps.resolvePublicWebToolsGatewayUrl(req.headers.host, proto)
+      )
     ]);
     const llmToken = await deps.authService.issueLlmExecutionToken(
       {
@@ -183,18 +202,14 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
     return {
       managed: true,
       allowLocalCustomProviders: true,
-      llmGatewayBaseUrl: deps.resolvePublicLlmGatewayUrl(
-        req.headers.host,
-        typeof req.headers["x-forwarded-proto"] === "string"
-          ? req.headers["x-forwarded-proto"]
-          : "http"
-      ),
+      llmGatewayBaseUrl: deps.resolvePublicLlmGatewayUrl(req.headers.host, proto),
       llmToken,
       tokenExpiresAt: new Date(Date.now() + ttlSec * 1000).toISOString(),
       models: catalog.models,
       defaultModelId: catalog.defaultModelId,
       policy: catalog.policy,
-      mcpCatalog
+      mcpCatalog,
+      webTools
     };
   });
 

@@ -7,6 +7,7 @@ import {
   FileSearch,
   FolderGit2,
   Gauge,
+  Globe,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -46,6 +47,7 @@ import { QuotasUsageView } from "./components/QuotasUsageView.js";
 import { RuntimeView } from "./components/RuntimeView.js";
 import { parseSsoAuthorizeParams, SsoAuthorizeView } from "./components/SsoAuthorizeView.js";
 import { UsersView } from "./components/UsersView.js";
+import { WebToolsView } from "./components/WebToolsView.js";
 import { WorkspacesView } from "./components/WorkspacesView.js";
 import { formatOrgRoleLabel } from "./utils/labels.js";
 
@@ -58,6 +60,7 @@ export type AdminTabId =
   | "workspaces"
   | "providers"
   | "mcp-catalog"
+  | "web-tools"
   | "quotas"
   | "policy"
   | "runtime"
@@ -83,6 +86,7 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { id: "workspaces", section: "admin", label: "工作区与沙箱", icon: Box, allowedRoles: ["org_admin", "auditor"] },
   { id: "providers", section: "admin", label: "供应商与模型", icon: Cpu, allowedRoles: ["org_admin", "auditor"] },
   { id: "mcp-catalog", section: "admin", label: "MCP 目录", icon: Plug, allowedRoles: ["org_admin", "auditor"] },
+  { id: "web-tools", section: "admin", label: "联网工具", icon: Globe, allowedRoles: ["org_admin", "auditor"] },
   { id: "quotas", section: "admin", label: "配额与用量", icon: BarChart3, allowedRoles: ["org_admin", "auditor"] },
   { id: "policy", section: "admin", label: "安全策略", icon: Sliders, allowedRoles: ["org_admin"] },
   { id: "runtime", section: "admin", label: "运行数据巡检", icon: Activity, allowedRoles: ["org_admin", "auditor"] },
@@ -587,6 +591,9 @@ export const App: React.FC<{
           )}
           {hasAdminAccess && currentTab === "mcp-catalog" && (
             <McpCatalogView client={client} canWrite={canWrite} />
+          )}
+          {hasAdminAccess && currentTab === "web-tools" && (
+            <WebToolsView client={client} canWrite={canWrite} />
           )}
           {hasAdminAccess && currentTab === "quotas" && (
             <QuotasUsageView

@@ -17,6 +17,7 @@ import {
   registerGatewayProxyRoutes
 } from "./routes/gateway-proxy-routes.js";
 import { registerMeRoutes } from "./routes/me-routes.js";
+import { registerWebToolsProxyRoutes } from "./routes/web-tools-proxy-routes.js";
 import {
   DockerSandboxLifecycleManager,
   LocalProcessSandboxLifecycleManager,
@@ -30,6 +31,7 @@ import { OrgUserService } from "./services/org-user-service.js";
 import { ProviderModelService } from "./services/provider-model-service.js";
 import { QuotaUsageService } from "./services/quota-usage-service.js";
 import { RuntimeDataService } from "./services/runtime-data-service.js";
+import { WebToolsService } from "./services/web-tools-service.js";
 import { WorkspaceService } from "./services/workspace-service.js";
 
 export interface ControlPlaneOptions {
@@ -57,6 +59,7 @@ export interface ControlPlaneInstance {
   providerModelService: ProviderModelService;
   modelCatalogService: ModelCatalogService;
   orgMcpCatalogService: OrgMcpCatalogService;
+  webToolsService: WebToolsService;
   quotaUsageService: QuotaUsageService;
   auditService: AuditService;
   runtimeDataService: RuntimeDataService;
@@ -113,6 +116,11 @@ export async function createControlPlaneServer(
     modelCatalogService
   });
   const orgMcpCatalogService = new OrgMcpCatalogService(db, auditService, options.encryptionKey);
+  const webToolsService = new WebToolsService(db, auditService, orgUserService, {
+    encryptionKey: options.encryptionKey,
+    envLookup: options.envLookup,
+    fetchImpl: options.fetchImpl
+  });
   const quotaUsageService = new QuotaUsageService(db, auditService);
   const runtimeDataService = new RuntimeDataService(db, workspaceService, auditService);
 
@@ -141,13 +149,20 @@ export async function createControlPlaneServer(
     return `${listeningAddress.replace(/\/+$/, "")}/llm`;
   };
 
+  const resolveInternalWebToolsGatewayUrl = (reqHost?: string, proto = "http"): string =>
+    resolveInternalLlmGatewayUrl(reqHost, proto).replace(/\/llm$/, "/web-tools");
+
+  const resolvePublicWebToolsGatewayUrl = (reqHost?: string, proto = "http"): string =>
+    resolvePublicLlmGatewayUrl(reqHost, proto).replace(/\/llm$/, "/web-tools");
+
   const scheduler = new RoutineScheduler(sandboxManager, {
     db,
     ensureSandbox: (workspaceId) => workspaceService.ensureWorkspaceSandboxRunning(workspaceId),
     buildRuntimeContextHeader: async (orgId, userId, workspaceId) => {
-      const [catalog, mcpCatalog, llmToken] = await Promise.all([
+      const [catalog, mcpCatalog, webTools, llmToken] = await Promise.all([
         providerModelService.getEffectiveCatalog(orgId, userId),
         orgMcpCatalogService.listCatalog(orgId, { enabledOnly: true }),
+        webToolsService.getManagedRuntimeConfig(orgId, resolveInternalWebToolsGatewayUrl()),
         authService.issueLlmExecutionToken({ orgId, userId, workspaceId })
       ]);
       const ctx: ManagedRuntimeContext = {
@@ -158,7 +173,8 @@ export async function createControlPlaneServer(
         models: catalog.models,
         defaultModelId: catalog.defaultModelId,
         policy: catalog.policy,
-        mcpCatalog
+        mcpCatalog,
+        webTools
       };
       return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
     }
@@ -224,8 +240,10 @@ export async function createControlPlaneServer(
     providerModelService,
     modelCatalogService,
     orgMcpCatalogService,
+    webToolsService,
     quotaUsageService,
-    resolvePublicLlmGatewayUrl
+    resolvePublicLlmGatewayUrl,
+    resolvePublicWebToolsGatewayUrl
   });
   registerAdminRoutes(app, {
     authService,
@@ -234,6 +252,7 @@ export async function createControlPlaneServer(
     providerModelService,
     modelCatalogService,
     orgMcpCatalogService,
+    webToolsService,
     quotaUsageService,
     runtimeDataService,
     auditService
@@ -244,16 +263,22 @@ export async function createControlPlaneServer(
     quotaUsageService,
     fetchImpl: options.fetchImpl
   });
+  registerWebToolsProxyRoutes(app, {
+    authService,
+    webToolsService
+  });
   registerGatewayProxyRoutes(app, {
     authService,
     workspaceService,
     providerModelService,
     orgMcpCatalogService,
+    webToolsService,
     runtimeDataService,
     auditService,
     scheduler,
     connections,
-    resolveLlmGatewayUrl: resolveInternalLlmGatewayUrl
+    resolveLlmGatewayUrl: resolveInternalLlmGatewayUrl,
+    resolveWebToolsGatewayUrl: resolveInternalWebToolsGatewayUrl
   });
 
   return {
@@ -267,6 +292,7 @@ export async function createControlPlaneServer(
     providerModelService,
     modelCatalogService,
     orgMcpCatalogService,
+    webToolsService,
     quotaUsageService,
     auditService,
     runtimeDataService,
