@@ -6051,6 +6051,8 @@ async function main() {
         const side = document.querySelector('aside[aria-label="Side Chat Drawer"]');
         const body = pane?.querySelector('[data-testid="artifacts-preview-body"]');
         const titleEl = pane?.querySelector("header span");
+        const sideTitleEl = side?.querySelector('[data-testid="side-chat-title"]');
+        const sideCloseBtn = side?.querySelector('button[aria-label="Close side chat"]');
         const headerButtons = Array.from(pane?.querySelectorAll("header button") ?? []);
         const mainRect = main?.getBoundingClientRect() ?? null;
         const convRect = conv?.getBoundingClientRect() ?? null;
@@ -6060,6 +6062,12 @@ async function main() {
         const bodyRect = body?.getBoundingClientRect() ?? null;
         const bodyText = body instanceof HTMLElement ? body.innerText : "";
         const titleText = titleEl instanceof HTMLElement ? titleEl.innerText.trim() : "";
+        const sideTitleText = sideTitleEl instanceof HTMLElement ? sideTitleEl.innerText.trim() : "";
+        const sideTitleTooltip = sideTitleEl?.parentElement?.getAttribute("title") ?? "";
+        const sideCloseIcon = sideCloseBtn?.getAttribute("data-icon") ?? "";
+        const sideTitleNotTruncated = Boolean(
+          sideTitleEl && sideTitleEl.scrollWidth <= sideTitleEl.clientWidth + 1
+        );
         const allButtonsWithinPane = headerButtons.length >= 5 && headerButtons.every((btn) => {
           const r = btn.getBoundingClientRect();
           return Boolean(paneRect && r.width > 0 && r.left >= paneRect.left - 0.5 && r.right <= paneRect.right + 0.5);
@@ -6076,6 +6084,10 @@ async function main() {
           paneClearOfSideChat: Boolean(paneRect && sideRect && paneRect.right <= sideRect.left + 0.5),
           titleText,
           titleNotTruncated: Boolean(titleEl && titleEl.scrollWidth <= titleEl.clientWidth + 1),
+          sideTitleText,
+          sideTitleTooltip,
+          sideCloseIcon,
+          sideTitleNotTruncated,
           titleWithinPane: Boolean(paneRect && titleRect && titleRect.right <= paneRect.right + 0.5),
           allButtonsWithinPane,
           bodyScrollWidth: body ? body.scrollWidth : 0,
@@ -6096,6 +6108,10 @@ async function main() {
         !compactArtifactSideChatCheck.paneClearOfSideChat ||
         compactArtifactSideChatCheck.titleText !== "Architecture Summary" ||
         !compactArtifactSideChatCheck.titleNotTruncated ||
+        compactArtifactSideChatCheck.sideTitleText !== "Side Chat" ||
+        !compactArtifactSideChatCheck.sideTitleTooltip.includes("Isolated") ||
+        compactArtifactSideChatCheck.sideCloseIcon !== "panel-right-close" ||
+        !compactArtifactSideChatCheck.sideTitleNotTruncated ||
         !compactArtifactSideChatCheck.titleWithinPane ||
         !compactArtifactSideChatCheck.allButtonsWithinPane ||
         !compactArtifactSideChatCheck.bodyFitsHorizontally ||
@@ -6145,7 +6161,8 @@ async function main() {
           drawerZIndex: Number(wrapperStyle?.zIndex || 0),
           backdropFound: Boolean(backdrop),
           backdropPosition: backdropStyle?.position ?? "",
-          backdropZIndex: Number(backdropStyle?.zIndex || 0)
+          backdropZIndex: Number(backdropStyle?.zIndex || 0),
+          backdropBackgroundColor: backdropStyle?.backgroundColor ?? ""
         };
       });
       if (
@@ -6157,7 +6174,10 @@ async function main() {
         compactInspectorDrawerCheck.drawerZIndex < 50 ||
         !compactInspectorDrawerCheck.backdropFound ||
         compactInspectorDrawerCheck.backdropPosition !== "fixed" ||
-        compactInspectorDrawerCheck.backdropZIndex < 40
+        compactInspectorDrawerCheck.backdropZIndex < 40 ||
+        !compactInspectorDrawerCheck.backdropBackgroundColor ||
+        compactInspectorDrawerCheck.backdropBackgroundColor === "rgba(0, 0, 0, 0)" ||
+        compactInspectorDrawerCheck.backdropBackgroundColor === "transparent"
       ) {
         throw new Error(`1024px 紧凑屏 RightInspector 覆盖抽屉布局异常: ${JSON.stringify(compactInspectorDrawerCheck)}`);
       }
@@ -8208,6 +8228,39 @@ async function main() {
         if (!kpiSplitText.includes("Direct") || !kpiSplitText.includes("Mock")) {
           throw new Error(`15l 本地汇总 KPI 缺少 Direct/Mock 拆分副文案: split="${kpiSplitText}"`);
         }
+
+        // 触发弹窗内复制 Toast（Issue #137）：验证 Toast 位于弹窗正上方独立安全区且零压盖弹窗顶边
+        await desktopPage.evaluate(() => {
+          const el = document.querySelector('[data-testid="account-display-name"]');
+          if (!el) return;
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        });
+        await dialog.locator('[data-testid="account-display-name"]').click({ button: "right" });
+        const modalCtxMenu = desktopPage.locator('div[role="menu"][aria-label="上下文菜单"]');
+        await modalCtxMenu.waitFor({ state: "visible", timeout: 4_000 });
+        await modalCtxMenu.locator('button[role="menuitem"]', { hasText: "复制" }).first().click();
+        const modalToast = desktopPage.getByTestId("workbench-toast");
+        await modalToast.waitFor({ state: "visible", timeout: 4_000 });
+        const modalToastCheck = await desktopPage.evaluate(() => {
+          const toastEl = document.querySelector('[data-testid="workbench-toast"]');
+          const dialogEl = document.querySelector('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+          const tb = toastEl?.getBoundingClientRect() ?? null;
+          const db = dialogEl?.getBoundingClientRect() ?? null;
+          return {
+            placement: toastEl?.getAttribute("data-toast-placement") ?? "",
+            toastRect: tb ? { top: tb.top, bottom: tb.bottom, left: tb.left, right: tb.right } : null,
+            dialogRect: db ? { top: db.top, bottom: db.bottom, left: db.left, right: db.right } : null,
+            zeroOverlap: Boolean(tb && db && tb.top >= 0 && tb.bottom <= db.top + 0.5)
+          };
+        });
+        if (modalToastCheck.placement !== "modal-top" || !modalToastCheck.zeroOverlap) {
+          throw new Error(`15l 弹窗打开期间 Toast 压盖弹窗顶边: ${JSON.stringify(modalToastCheck)}`);
+        }
+
         const dialogTelemetry = await collectDomTelemetry(desktopPage);
         if (dialogTelemetry.horizontalOverflowPx > 0 || dialogTelemetry.unlabeledVisibleButtonsCount > 0) {
           throw new Error(`15l 桌面账户与用量看板遥测异常: ${JSON.stringify(dialogTelemetry)}`);
