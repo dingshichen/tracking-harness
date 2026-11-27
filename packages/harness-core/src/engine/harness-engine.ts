@@ -1160,14 +1160,16 @@ export class HarnessEngine {
     });
   }
 
-  async mountWorkspace(sessionId: string, rootPath: string): Promise<EnvironmentInfo> {
+  async mountWorkspace(sessionId: string | undefined, rootPath: string): Promise<EnvironmentInfo> {
     await this.driver.fs.setRootPath(rootPath);
     const resolvedRoot = this.driver.fs.getRootPath();
-    await this.driver.persistence.sessions.update(sessionId, {
-      workspaceRoot: resolvedRoot,
-      updatedAt: nowIso()
-    });
-    this.activeAgents.delete(sessionId);
+    if (sessionId) {
+      await this.driver.persistence.sessions.update(sessionId, {
+        workspaceRoot: resolvedRoot,
+        updatedAt: nowIso()
+      });
+      this.activeAgents.delete(sessionId);
+    }
     return this.driver.env.getEnvironmentInfo(resolvedRoot);
   }
 
@@ -2803,14 +2805,21 @@ export class HarnessEngine {
   }
 
   /**
-   * 为尚未产生消息回合的空会话生成初始白盒上下文预算快照。
+   * 生成尚未落库或无活跃会话时的白盒上下文预算预览快照。
    * @author ding.shichen
    */
-  private async buildBaselineContextSnapshot(session: SessionSummary): Promise<ContextSnapshot> {
+  async getBaselineContextPreview(input: {
+    modelId?: string;
+    workspaceRoot?: string;
+  } = {}): Promise<ContextSnapshot> {
     const settings = await this.getRawSettings();
-    const resolvedModel = resolveEffectiveModelConfig(settings, session.modelId || undefined);
+    const resolvedModel = resolveEffectiveModelConfig(
+      settings,
+      input.modelId || undefined
+    );
+    const workspaceRoot = input.workspaceRoot || this.driver.fs.getRootPath();
     const { skills, memoryFiles } = await this.loadActiveSkillsAndMemories(
-      session.workspaceRoot,
+      workspaceRoot,
       settings
     );
     const mcpAssets = this.resolveCachedMcpAssetsForSettings(settings);
@@ -2824,6 +2833,17 @@ export class HarnessEngine {
       skills,
       memoryFiles,
       systemToolDefsText: DEFAULT_SYSTEM_TOOL_DEFS_TEXT
+    });
+  }
+
+  /**
+   * 为尚未产生消息回合的空会话生成初始白盒上下文预算快照。
+   * @author ding.shichen
+   */
+  private async buildBaselineContextSnapshot(session: SessionSummary): Promise<ContextSnapshot> {
+    return this.getBaselineContextPreview({
+      modelId: session.modelId,
+      workspaceRoot: session.workspaceRoot
     });
   }
 

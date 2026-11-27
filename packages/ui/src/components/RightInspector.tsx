@@ -143,6 +143,7 @@ export const RightInspector: React.FC<{
     settings,
     sessions,
     activeSessionId,
+    pendingSessionPermissionMode,
     executionMode,
     workspaces,
     activeWorkspaceId,
@@ -192,7 +193,11 @@ export const RightInspector: React.FC<{
     [settings?.mcpServers]
   );
   const activeSession = sessions.find((item) => item.id === activeSessionId);
-  const activePermissionMode = activeSession?.permissionMode ?? settings?.permissionMode ?? "auto";
+  const activePermissionMode =
+    activeSession?.permissionMode ??
+    pendingSessionPermissionMode ??
+    settings?.permissionMode ??
+    "auto";
 
   // 紧凑屏覆盖抽屉态支持 Esc 收起；模态弹窗打开或浮层已消费 Esc 时跳过
   useEffect(() => {

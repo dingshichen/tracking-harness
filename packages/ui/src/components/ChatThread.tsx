@@ -2121,12 +2121,23 @@ const EmptySessionWelcome: React.FC = () => {
   const connected = useHarnessStore((s) => s.connected);
   const authStatus = useHarnessStore((s) => s.authStatus);
   const executionMode = useHarnessStore((s) => s.executionMode);
+  const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const pendingSessionGroupId = useHarnessStore((s) => s.pendingSessionGroupId);
+  const sessionGroups = useHarnessStore((s) => s.sessionGroups);
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
   const setModalOpen = useHarnessStore((s) => s.setModalOpen);
   const presets = useHarnessStore((s) => s.presets);
   const activePresetId = useHarnessStore((s) => s.activePresetId);
   const applyPreset = useHarnessStore((s) => s.applyPreset);
   const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
+
+  const pendingGroup = useMemo(
+    () =>
+      activeSessionId === null && pendingSessionGroupId
+        ? sessionGroups.find((g) => g.id === pendingSessionGroupId) ?? null
+        : null,
+    [activeSessionId, pendingSessionGroupId, sessionGroups]
+  );
 
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
   const showModelSetup = (settings !== null || connected) && enabledModels.length === 0;
@@ -2145,7 +2156,10 @@ const EmptySessionWelcome: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-[640px] flex-col items-center justify-center py-4 text-center">
+    <div
+      data-draft-new-session={activeSessionId === null ? "true" : "false"}
+      className="mx-auto flex min-h-full w-full max-w-[640px] flex-col items-center justify-center py-4 text-center"
+    >
       <div
         className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl"
         style={{ backgroundColor: "var(--accent-soft)" }}
@@ -2167,6 +2181,20 @@ const EmptySessionWelcome: React.FC = () => {
         files, or press <code className="font-code">+</code> to mount a local repository,
         connectors, or plugins.
       </p>
+
+      {pendingGroup && (
+        <div
+          data-testid="draft-session-group-hint"
+          className="mt-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px]"
+          style={{
+            backgroundColor: "var(--accent-soft)",
+            border: "1px solid var(--border-subtle)",
+            color: "var(--accent)"
+          }}
+        >
+          <span>将在分组「{pendingGroup.name}」中创建</span>
+        </div>
+      )}
 
       {showModelSetup && (
         <div

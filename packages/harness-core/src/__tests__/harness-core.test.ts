@@ -3039,4 +3039,21 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
   });
+
+  it("supports mounting workspace without an active session and generating baseline context preview", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    const env = await engine.mountWorkspace(undefined, "/workspace/delayed-draft");
+    expect(env.activeRoot).toBe("/workspace/delayed-draft");
+    expect(await engine.listSessions()).toHaveLength(0);
+
+    const preview = await engine.getBaselineContextPreview({
+      workspaceRoot: "/workspace/delayed-draft"
+    });
+    expect(preview.categories).toHaveLength(8);
+    expect(preview.usedTokens).toBeGreaterThanOrEqual(0);
+    expect(preview.totalTokens).toBeGreaterThan(0);
+  });
 });

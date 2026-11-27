@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import React from "react";
 import { act, cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ArtifactRecord,
   EnvironmentPreset,
@@ -130,6 +130,17 @@ vi.mock("@xterm/addon-fit", () => ({
 const REAL_INIT = useHarnessStore.getState().init;
 const REAL_SHOW_TOAST = useHarnessStore.getState().showToast;
 const REAL_SET_ACTIVE_MODEL = useHarnessStore.getState().setActiveModel;
+const REAL_FETCH = globalThis.fetch;
+
+beforeEach(() => {
+  globalThis.fetch = vi.fn(async () => {
+    throw new TypeError("Network requests are disabled in ui.test.tsx");
+  }) as unknown as typeof fetch;
+});
+
+afterAll(() => {
+  globalThis.fetch = REAL_FETCH;
+});
 
 afterEach(() => {
   cleanup();
@@ -2164,12 +2175,12 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
     expect(useHarnessStore.getState().sessions).toHaveLength(1);
   });
 
-  it("并发执行 init（模拟 StrictMode 双重挂载）不会创建重复的初始会话", async () => {
+  it("并发执行 init（模拟 StrictMode 双重挂载）保持空欢迎态而不创建冗余占位会话", async () => {
     const now = new Date().toISOString();
     const dbSessions: SessionSummary[] = [];
     let createCalls = 0;
 
-    vi.spyOn(HarnessRpcClient.prototype, "call").mockImplementation((async (
+    const callSpy = vi.spyOn(HarnessRpcClient.prototype, "call").mockImplementation((async (
       method: string,
       params?: Record<string, unknown>
     ) => {
@@ -2179,7 +2190,7 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
         createCalls += 1;
         const created: SessionSummary = {
           id: `sess-init-${createCalls}`,
-          title: "New conversation",
+          title: String(params?.title ?? "New conversation"),
           status: "idle",
           workbenchMode: "cowork",
           permissionMode: "auto",
@@ -2222,8 +2233,10 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
         useHarnessStore.getState().init("http://127.0.0.1:19998"),
         useHarnessStore.getState().init("http://127.0.0.1:19998")
       ]);
-      expect(createCalls).toBe(1);
-      expect(useHarnessStore.getState().sessions).toHaveLength(1);
+      expect(createCalls).toBe(0);
+      expect(useHarnessStore.getState().sessions).toHaveLength(0);
+      expect(useHarnessStore.getState().activeSessionId).toBeNull();
+      expect(callSpy.mock.calls.filter(([m]) => m === "session.list")).toHaveLength(1);
     } finally {
       vi.restoreAllMocks();
     }
@@ -3636,20 +3649,29 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
 
     await waitFor(() => {
       expect(useHarnessStore.getState().connected).toBe(true);
-      expect(useHarnessStore.getState().activeSessionId).toBe("sess-strict-1");
     });
 
-    expect(createCalls).toBe(1);
-    expect(useHarnessStore.getState().sessions).toHaveLength(1);
+    expect(createCalls).toBe(0);
+    expect(useHarnessStore.getState().activeSessionId).toBeNull();
+    expect(useHarnessStore.getState().sessions).toHaveLength(0);
     const sidebar = screen.getByLabelText("Left Sidebar");
-    expect(sidebar.querySelectorAll("[data-session-id]")).toHaveLength(1);
+    expect(sidebar.querySelectorAll("[data-session-id]")).toHaveLength(0);
+    expect(within(sidebar).getByText("暂无对话记录")).toBeTruthy();
 
     // 并发调用仅尾部斜杠差异的相同地址也应复用同一初始化请求
     await Promise.all([
       useHarnessStore.getState().init("http://127.0.0.1:19997"),
       useHarnessStore.getState().init("http://127.0.0.1:19997/")
     ]);
+    expect(createCalls).toBe(0);
+
+    // 仅在发送消息后才创建 1 条对话记录
+    await act(async () => {
+      await useHarnessStore.getState().sendMessage("Start first message");
+    });
     expect(createCalls).toBe(1);
+    expect(useHarnessStore.getState().activeSessionId).toBe("sess-strict-1");
+    expect(sidebar.querySelectorAll("[data-session-id]")).toHaveLength(1);
   });
 
   it("空会话欢迎页展示快捷提示卡片与无模型温和引导，点击可填入输入框并打开 Settings", async () => {
@@ -6517,13 +6539,20 @@ describe("packages/ui 会话切换 Diff 批注与待发附件草稿隔离 (#51)"
     });
     expect(useHarnessStore.getState().pendingAttachments).toEqual([]);
 
-    // 5. 新建会话 C：同样保持干净空态，零残留
+    // 5. 点击新建会话：进入干净草稿态，零残留，且不提前调用 session.create
     await useHarnessStore.getState().createNewSession();
     state = useHarnessStore.getState();
-    expect(state.activeSessionId).toBe(sessC.id);
+    expect(state.activeSessionId).toBeNull();
     expect(state.inlineComments).toEqual([]);
     expect(state.pendingAttachments).toEqual([]);
     expect(state.activeDiffId).toBeNull();
+    expect(call).not.toHaveBeenCalledWith("session.create", expect.anything());
+
+    // 在新草稿态发送首条消息后，才创建会话 C
+    await useHarnessStore.getState().sendMessage("Hello from session C");
+    state = useHarnessStore.getState();
+    expect(state.activeSessionId).toBe(sessC.id);
+    expect(call).toHaveBeenCalledWith("session.create", expect.objectContaining({ title: "Hello from session C" }));
 
     // 6. 切回会话 A：完整恢复 A 未提交的批注与附件，不混入 B/C 数据
     await useHarnessStore.getState().selectSession(sessA.id, true);
@@ -8155,8 +8184,10 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(sendButton.disabled).toBe(false);
     fireEvent.click(sendButton);
     await waitFor(() => {
-      expect(call).toHaveBeenCalledWith("session.create", expect.anything());
+      expect(useHarnessStore.getState().activeSessionId).toBeNull();
+      expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
     });
+    expect(call).not.toHaveBeenCalledWith("session.create", expect.anything());
     expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
 
     // 复位 sideChat 状态避免影响后续用例
@@ -10246,9 +10277,8 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
     });
   });
 
-  it("init() 延迟返回期间并发调用 createNewSession() 时保留新建会话于顶部且不被回退到旧会话", async () => {
-    const oldSession = makeSession("sess-old-15c", "Old Session 15c");
-    const createdSession = makeSession("sess-new-15e", "New conversation");
+  it("init() 延迟返回期间并发调用 createNewSession() 时保持草稿态且不被回退到旧会话", async () => {
+    const oldSession = makeSession("sess-old-15e", "Old Session 15c");
     localStorage.setItem(PREFS_KEY, JSON.stringify({ activeSessionId: oldSession.id }));
 
     let resolveSessionList!: (val: SessionSummary[]) => void;
@@ -10258,12 +10288,10 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
 
     const callSpy = vi
       .spyOn(HarnessRpcClient.prototype, "call")
-      .mockImplementation((async (method: string, params?: { sessionId?: string }) => {
+      .mockImplementation((async (method: string, _params?: { sessionId?: string }) => {
         if (method === "session.list") return sessionListPromise;
-        if (method === "session.create") return createdSession;
         if (method === "session.get") {
-          const target = params?.sessionId === createdSession.id ? createdSession : oldSession;
-          return { session: target, events: [], todos: [], diffs: [], artifacts: [] };
+          return { session: oldSession, events: [], todos: [], diffs: [], artifacts: [] };
         }
         if (method === "settings.get") return baseSettings;
         if (method === "workspace.env") return baseEnv;
@@ -10276,23 +10304,21 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
     await Promise.resolve();
 
     await useHarnessStore.getState().createNewSession();
-    expect(useHarnessStore.getState().activeSessionId).toBe(createdSession.id);
-    expect(useHarnessStore.getState().sessions.map((s) => s.id)).toEqual([createdSession.id]);
+    expect(useHarnessStore.getState().activeSessionId).toBeNull();
+    expect(useHarnessStore.getState().sessions).toHaveLength(0);
+    expect(callSpy).not.toHaveBeenCalledWith("session.create", expect.anything());
 
     resolveSessionList([oldSession]);
     await initPromise;
 
     expect(useHarnessStore.getState().connected).toBe(true);
-    expect(useHarnessStore.getState().sessions.map((s) => s.id)).toEqual([
-      createdSession.id,
-      oldSession.id
-    ]);
-    expect(useHarnessStore.getState().activeSessionId).toBe(createdSession.id);
+    expect(useHarnessStore.getState().sessions.map((s) => s.id)).toEqual([oldSession.id]);
+    expect(useHarnessStore.getState().activeSessionId).toBeNull();
     expect(callSpy).not.toHaveBeenCalledWith("session.get", { sessionId: oldSession.id });
   });
 
-  it("init() 返回空会话列表期间已有在途 createNewSession() 时不会重复建出第二条空会话", async () => {
-    const createdSession = makeSession("sess-concurrent-empty", "New conversation");
+  it("init() 返回空会话列表期间并发发送消息时仅创建一条会话且保留于顶部", async () => {
+    const createdSession = makeSession("sess-concurrent-empty", "First delayed message");
     let resolveSessionList!: (val: SessionSummary[]) => void;
     const sessionListPromise = new Promise<SessionSummary[]>((resolve) => {
       resolveSessionList = resolve;
@@ -10301,12 +10327,26 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
     const createPromise = new Promise<SessionSummary>((resolve) => {
       resolveCreate = resolve;
     });
+    let listCallCount = 0;
+    let createFinished = false;
 
     const callSpy = vi
       .spyOn(HarnessRpcClient.prototype, "call")
       .mockImplementation((async (method: string) => {
-        if (method === "session.list") return sessionListPromise;
-        if (method === "session.create") return createPromise;
+        if (method === "session.list") {
+          listCallCount += 1;
+          return listCallCount === 1 && !createFinished
+            ? sessionListPromise
+            : createFinished
+              ? [createdSession]
+              : [];
+        }
+        if (method === "session.create") {
+          const created = await createPromise;
+          createFinished = true;
+          return created;
+        }
+        if (method === "session.send") return { runId: "run-1", accepted: true };
         if (method === "session.get") {
           return { session: createdSession, events: [], todos: [], diffs: [], artifacts: [] };
         }
@@ -10320,12 +10360,12 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
     const initPromise = useHarnessStore.getState().init("http://127.0.0.1:19993");
     await Promise.resolve();
 
-    const createActionPromise = useHarnessStore.getState().createNewSession();
+    const sendActionPromise = useHarnessStore.getState().sendMessage("First delayed message");
     resolveSessionList([]);
     await initPromise;
 
     resolveCreate(createdSession);
-    await createActionPromise;
+    await sendActionPromise;
 
     expect(callSpy.mock.calls.filter(([m]) => m === "session.create")).toHaveLength(1);
     expect(useHarnessStore.getState().sessions.map((s) => s.id)).toEqual([createdSession.id]);
@@ -11065,8 +11105,11 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
   const PREFS_KEY = "tracking-harness:ui-prefs";
   const realMatchMedia = window.matchMedia;
   const realNotification = window.Notification;
+  const realInit = useHarnessStore.getState().init;
+  const realSendMessage = useHarnessStore.getState().sendMessage;
 
   afterEach(() => {
+    cleanup();
     localStorage.clear();
     document.documentElement.classList.remove("dark");
     document.documentElement.style.removeProperty("--prose-font-scale");
@@ -11082,6 +11125,8 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
       value: realNotification
     });
     useHarnessStore.setState({
+      init: realInit,
+      sendMessage: realSendMessage,
       platformBridge: null,
       themePreference: "light",
       theme: "light",
@@ -11502,8 +11547,19 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
 });
 
 describe("Customize Skills & Memory (#98)", () => {
+  beforeEach(() => {
+    useHarnessStore.setState({ init: vi.fn(async () => {}) });
+  });
+
   afterEach(() => {
     cleanup();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      activeSessionId: null,
+      sessions: [],
+      messages: [],
+      settings: null
+    });
   });
 
   it("Customize 按作用域分组展示 Skills/Memory、支持 SKILL.md 预览、Memory 编辑与开关实时同步 Context Monitor (#98)", async () => {
@@ -12530,11 +12586,11 @@ describe("Customize Skills & Memory (#98)", () => {
     expect(useHarnessStore.getState().settings?.models[0]?.reasoningEffort).toBe("high");
     expect(useHarnessStore.getState().sessions.find((s) => s.id === "sess-103-b")?.reasoningEffort).toBeUndefined();
 
-    // 在欢迎态（activeSessionId = null）预设 off 后新建会话，应透传至 session.create
+    // 在欢迎态（activeSessionId = null）预设 off 后新建会话并发送消息，应透传至 session.create
     useHarnessStore.setState({ activeSessionId: null, pendingSessionReasoningEffort: null });
     fireEvent.change(screen.getByTestId("session-reasoning-select"), { target: { value: "off" } });
     expect(useHarnessStore.getState().pendingSessionReasoningEffort).toBe("off");
-    await useHarnessStore.getState().createNewSession();
+    await useHarnessStore.getState().sendMessage("Fast mode initial prompt");
     expect(call).toHaveBeenCalledWith(
       "session.create",
       expect.objectContaining({
@@ -13201,13 +13257,14 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
         }
         if (method === "session.create") {
           const p = (params ?? {}) as {
+            title?: string;
             workspaceRoot?: string;
             permissionMode?: PermissionMode;
           };
           if (p.workspaceRoot) currentRoot = p.workspaceRoot;
           const created: SessionSummary = {
             id: `sess-p-${sessionSeq++}`,
-            title: "New conversation",
+            title: p.title?.trim() || "New conversation",
             status: "idle",
             workbenchMode: "cowork",
             permissionMode: p.permissionMode ?? "auto",
@@ -13218,6 +13275,12 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
           };
           sessionsMap.set(created.id, created);
           return created;
+        }
+        if (method === "session.list") {
+          return Array.from(sessionsMap.values()).reverse();
+        }
+        if (method === "session.send") {
+          return { runId: "run-preset-1", accepted: true };
         }
         if (method === "session.get") {
           const { sessionId } = params as { sessionId: string };
@@ -13378,26 +13441,40 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
       expect(updated?.connectorIds).toEqual(["github"]);
     });
 
-    // 3. 通过左侧栏 New 下拉入口直接按预设 Beta Env 新建会话
+    // 3. 通过左侧栏 New 下拉入口按预设 Beta Env 进入草稿态（暂不落库创建会话）
     fireEvent.click(within(leftSidebar).getByRole("button", { name: "New session from preset" }));
     const presetMenu = within(leftSidebar).getByRole("menu", { name: "New session presets" });
     fireEvent.click(within(presetMenu).getByRole("menuitem", { name: "New session with preset Beta Env" }));
 
     await waitFor(() => {
       const state = useHarnessStore.getState();
-      expect(state.sessions.length).toBe(2);
+      expect(state.activeSessionId).toBeNull();
+      expect(state.sessions.length).toBe(1);
       expect(state.activePresetId).toBe("preset-beta-2");
       expect(state.environment?.activeRoot).toBe("/repo/beta");
-      const active = state.sessions.find((s) => s.id === state.activeSessionId);
-      expect(active?.permissionMode).toBe("plan");
+      expect(state.pendingSessionPermissionMode).toBe("plan");
     });
 
-    // 4. 在新空会话欢迎页直接点击预设芯片切换预设 Alpha Renamed
+    // 4. 在新空会话欢迎页直接点击预设芯片切换预设 Alpha Renamed，仍保持草稿态不建会话
     const welcomePresets = screen.getByRole("region", { name: "Environment presets for new session" });
     fireEvent.click(within(welcomePresets).getByRole("button", { name: "Use preset Alpha Renamed" }));
     await waitFor(() => {
       expect(useHarnessStore.getState().activePresetId).toBe("preset-alpha-1");
       expect(useHarnessStore.getState().environment?.activeRoot).toBe("/repo/gamma");
+      expect(useHarnessStore.getState().pendingSessionPermissionMode).toBe("code");
+    });
+    expect(useHarnessStore.getState().sessions.length).toBe(1);
+
+    // 5. 发送第一条消息后，才创建第 2 条会话并继承草稿态预设的权限模式与工作目录
+    await act(async () => {
+      await useHarnessStore.getState().sendMessage("Run preset task");
+    });
+    await waitFor(() => {
+      const state = useHarnessStore.getState();
+      expect(state.sessions.length).toBe(2);
+      const active = state.sessions.find((s) => s.id === state.activeSessionId);
+      expect(active?.permissionMode).toBe("code");
+      expect(active?.workspaceRoot).toBe("/repo/gamma");
     });
   });
 
@@ -14675,5 +14752,310 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
     const wsLabel = within(rightInspector).getByTestId("environment-workspace-label");
     expect(wsLabel.textContent).toBe("repo · tracking_harness");
     expect(wsLabel.getAttribute("title")).toBe("/repo/tracking_harness");
+  });
+});
+
+describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversation 占位）", () => {
+  const realClient = useHarnessStore.getState().client;
+  const realInit = useHarnessStore.getState().init;
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    useHarnessStore.setState({
+      client: realClient,
+      init: realInit,
+      connected: false,
+      authStatus: "checking",
+      sessions: [],
+      sessionGroups: [],
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      messages: [],
+      pendingAttachments: [],
+      inlineComments: [],
+      sessionDrafts: {},
+      pendingSessionGroupId: null,
+      pendingSessionPermissionMode: null,
+      pendingSessionWorkspaceRoot: null,
+      pendingSessionReasoningEffort: null,
+      activePresetId: null,
+      settings: null,
+      presets: []
+    });
+  });
+
+  it("连续点击左侧栏 New 仅进入草稿欢迎态而不生成 New conversation 记录，发送首条消息后才创建对话", async () => {
+    const now = "2026-11-27T00:00:00.000Z";
+    const existingSession: SessionSummary = {
+      id: "sess-existing-1",
+      title: "Existing Chat",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 2,
+      createdAt: now,
+      updatedAt: now
+    };
+    const dbSessions = new Map<string, SessionSummary>([[existingSession.id, existingSession]]);
+    let seq = 1;
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.create") {
+        const created: SessionSummary = {
+          id: `sess-delayed-${seq++}`,
+          title: String(params?.title ?? "New conversation"),
+          status: "idle",
+          workbenchMode: (params?.workbenchMode as SessionSummary["workbenchMode"]) ?? "cowork",
+          permissionMode: (params?.permissionMode as PermissionMode) ?? "auto",
+          workspaceRoot: String(params?.workspaceRoot ?? "/repo"),
+          lastSeq: 0,
+          groupId: typeof params?.groupId === "string" ? params.groupId : undefined,
+          createdAt: now,
+          updatedAt: now
+        };
+        dbSessions.set(created.id, created);
+        return created;
+      }
+      if (method === "session.get") {
+        const s = dbSessions.get(String(params?.sessionId))!;
+        return {
+          session: s,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: { usedTokens: 1200, totalTokens: 128000, usedPercent: 1, categories: [] }
+        };
+      }
+      if (method === "session.list") {
+        return Array.from(dbSessions.values()).reverse();
+      }
+      if (method === "session.send") {
+        return { runId: "run-delayed-1", accepted: true };
+      }
+      if (method === "workspace.contextPreview") {
+        return { usedTokens: 800, totalTokens: 128000, usedPercent: 1, categories: [] };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      sessions: [existingSession],
+      activeSessionId: existingSession.id,
+      messages: [
+        {
+          id: "m-old-1",
+          role: "user",
+          text: "Old question",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: now
+        }
+      ],
+      settings: {
+        activeModelId: "prov-1::mock-echo",
+        providers: [
+          { id: "prov-1", name: "Mock", type: "mock", enabled: true }
+        ],
+        models: [
+          {
+            id: "prov-1::mock-echo",
+            providerId: "prov-1",
+            provider: "mock",
+            model: "mock-echo",
+            label: "Mock Echo",
+            enabled: true,
+            reasoningEffort: "medium",
+            maxOutputTokens: 16384,
+            temperature: 0.2,
+            fallbackModels: [],
+            contextWindowTokens: 128000
+          }
+        ],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const sidebar = screen.getByLabelText("Left Sidebar");
+    const newBtn = within(sidebar).getByRole("button", { name: "New" });
+
+    // 连续点击两次 New，均不得调用 session.create，侧边栏不新增 New conversation
+    fireEvent.click(newBtn);
+    await waitFor(() => {
+      expect(useHarnessStore.getState().activeSessionId).toBeNull();
+    });
+    fireEvent.click(newBtn);
+    await waitFor(() => {
+      expect(sidebar.querySelectorAll("[data-session-id]")).toHaveLength(1);
+    });
+    expect(within(sidebar).queryByText("New conversation")).toBeNull();
+    expect(call).not.toHaveBeenCalledWith("session.create", expect.anything());
+
+    // 输入首条消息并发送后才创建对话记录，并以消息内容为标题
+    const textarea = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "帮我排查登录问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+    await waitFor(() => {
+      expect(call.mock.calls.filter(([m]) => m === "session.create")).toHaveLength(1);
+    });
+    expect(call).toHaveBeenCalledWith(
+      "session.create",
+      expect.objectContaining({ title: "帮我排查登录问题" })
+    );
+    expect(call).toHaveBeenCalledWith(
+      "session.send",
+      expect.objectContaining({ sessionId: "sess-delayed-1", content: "帮我排查登录问题" })
+    );
+    await waitFor(() => {
+      expect(sidebar.querySelectorAll("[data-session-id]")).toHaveLength(2);
+      expect(within(sidebar).getByText("帮我排查登录问题")).toBeTruthy();
+    });
+  });
+
+  it("在分组右键「在此分组中新建对话」及草稿态挂载目录/应用预设均不提前创建会话，发送消息时才透传 groupId", async () => {
+    const now = "2026-11-27T00:00:00.000Z";
+    const group: SessionGroup = { id: "grp-1", name: "研发任务", sortOrder: 0, createdAt: now, updatedAt: now };
+    const existingSession: SessionSummary = {
+      id: "sess-in-grp",
+      title: "Grouped Chat",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 0,
+      groupId: group.id,
+      createdAt: now,
+      updatedAt: now
+    };
+    const preset: EnvironmentPreset = {
+      id: "preset-draft-1",
+      name: "Plan Mode Env",
+      workspaceRoots: ["/repo/sub"],
+      connectorIds: [],
+      permissionMode: "plan",
+      createdAt: now
+    };
+    const createdBySend: SessionSummary = {
+      id: "sess-grp-delayed",
+      title: "Start grouped task",
+      status: "idle",
+      workbenchMode: "cowork",
+      permissionMode: "plan",
+      workspaceRoot: "/repo/custom",
+      lastSeq: 0,
+      groupId: group.id,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "workspace.mount") {
+        const rootPath = String(params?.rootPath ?? "/repo");
+        return {
+          hostLabel: "This computer",
+          mode: "local",
+          platform: "win32",
+          workspaceRoots: [rootPath],
+          activeRoot: rootPath,
+          vncAvailable: false
+        };
+      }
+      if (method === "workspace.tree" || method === "skills.list" || method === "memories.list") {
+        return [];
+      }
+      if (method === "workspace.contextPreview") {
+        return { usedTokens: 400, totalTokens: 128000, usedPercent: 0, categories: [] };
+      }
+      if (method === "session.create") return createdBySend;
+      if (method === "session.get") {
+        return { session: createdBySend, events: [], todos: [], diffs: [], artifacts: [] };
+      }
+      if (method === "session.send") return { runId: "run-grp-1", accepted: true };
+      if (method === "session.list") return [createdBySend, existingSession];
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      sessions: [existingSession],
+      sessionGroups: [group],
+      presets: [preset],
+      activeSessionId: existingSession.id,
+      environment: {
+        hostLabel: "This computer",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: ["/repo"],
+        activeRoot: "/repo",
+        vncAvailable: false
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const sidebar = screen.getByLabelText("Left Sidebar");
+    fireEvent.contextMenu(within(sidebar).getByText("研发任务"), { clientX: 80, clientY: 160 });
+    fireEvent.click(within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("在此分组中新建对话"));
+
+    await waitFor(() => {
+      expect(useHarnessStore.getState().activeSessionId).toBeNull();
+      expect(screen.getByTestId("draft-session-group-hint").textContent).toContain("研发任务");
+    });
+
+    // 在草稿态应用预设并挂载自定义目录，均不触发 session.create
+    await act(async () => {
+      await useHarnessStore.getState().applyPreset(preset.id);
+      await useHarnessStore.getState().mountFolder("/repo/custom");
+    });
+    expect(call).not.toHaveBeenCalledWith("session.create", expect.anything());
+    expect(useHarnessStore.getState().pendingSessionPermissionMode).toBe("plan");
+    expect(useHarnessStore.getState().pendingSessionWorkspaceRoot).toBe("/repo/custom");
+
+    await act(async () => {
+      await useHarnessStore.getState().sendMessage("Start grouped task");
+    });
+    expect(call).toHaveBeenCalledWith(
+      "session.create",
+      expect.objectContaining({
+        title: "Start grouped task",
+        groupId: group.id,
+        permissionMode: "plan",
+        workspaceRoot: "/repo/custom"
+      })
+    );
   });
 });

@@ -588,19 +588,19 @@ async function main() {
     await runScenario(scenarios, "01-web-light-1440", async () => {
       await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
       await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
-      await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
-        state: "visible",
-        timeout: 15_000
-      });
       await page.locator('[data-testid="context-breakdown-table"]').waitFor({ state: "visible", timeout: 10_000 });
       await page.waitForTimeout(800);
 
       const initialSessionCount = await page
         .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
         .count();
-      if (initialSessionCount !== 1) {
-        throw new Error(`冷启动初始会话数应为 1（禁止 StrictMode 重复创建），实际为: ${initialSessionCount}`);
+      if (initialSessionCount !== 0) {
+        throw new Error(`冷启动初始会话数应为 0（未发消息不产生占位会话），实际为: ${initialSessionCount}`);
       }
+      await page.locator('aside[aria-label="Left Sidebar"]').getByText("暂无对话记录", { exact: true }).waitFor({
+        state: "visible",
+        timeout: 5_000
+      });
       const starterPromptCount = await page.locator("button[data-starter-prompt]").count();
       if (starterPromptCount < 3) {
         throw new Error(`空会话首屏应展示至少 3 个快捷提示卡片，实际为: ${starterPromptCount}`);
@@ -704,10 +704,7 @@ async function main() {
       // 刷新后深色主题必须保持，且原生控件 color-scheme 同步为 dark
       await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
       await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
-      await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
-        state: "visible",
-        timeout: 10_000
-      });
+      await page.locator('[data-testid="context-breakdown-table"]').waitFor({ state: "visible", timeout: 10_000 });
       await page.waitForTimeout(300);
       const afterReload = await page.evaluate(() => ({
         dark: document.documentElement.classList.contains("dark"),
@@ -717,8 +714,8 @@ async function main() {
       if (!afterReload.dark || afterReload.colorScheme !== "dark") {
         throw new Error(`刷新后深色主题未保持: ${JSON.stringify(afterReload)}`);
       }
-      if (afterReload.sessionCount !== 1) {
-        throw new Error(`刷新后初始会话数应仍为 1，实际为: ${afterReload.sessionCount}`);
+      if (afterReload.sessionCount !== 0) {
+        throw new Error(`刷新后未发消息时初始会话数应仍为 0，实际为: ${afterReload.sessionCount}`);
       }
       // 切回浅色继续后续检查，保留两种主题覆盖
       await page.locator('button[title="Switch to light theme"]').click();
@@ -1830,7 +1827,7 @@ async function main() {
             ).map((el) => el.getAttribute("data-session-id"));
             const btn = document.querySelector('[data-testid="compact-context-btn"]');
             return (
-              cur.some((id) => id && !prevIds.includes(id)) &&
+              cur.length === prevIds.length &&
               document.querySelectorAll('[data-message-role="user"]').length === 0 &&
               btn instanceof HTMLButtonElement &&
               btn.disabled
@@ -1839,15 +1836,6 @@ async function main() {
           beforeSessionIds,
           { timeout: 10_000 }
         );
-        tempSessionId = await page.evaluate((prevIds) => {
-          const cur = Array.from(
-            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]')
-          ).map((el) => el.getAttribute("data-session-id"));
-          return cur.find((id) => id && !prevIds.includes(id)) || "";
-        }, beforeSessionIds);
-        if (!tempSessionId) {
-          throw new Error("无法创建用于上下文压缩验证的隔离会话");
-        }
 
         const thresholdLink = page.getByTestId("context-threshold-link");
         const compactBtn = page.getByTestId("compact-context-btn");
@@ -1882,7 +1870,7 @@ async function main() {
           .locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]')
           .waitFor({ state: "hidden", timeout: 3_000 });
 
-        // 验证 RightInspector 与后端会话白盒 snapshot 立即同步
+        // 验证 RightInspector 与后端预览快照阈值立即同步
         await page.waitForFunction(
           () => {
             const link = document.querySelector('[data-testid="context-threshold-link"]')?.textContent || "";
@@ -1892,25 +1880,41 @@ async function main() {
           undefined,
           { timeout: 6_000 }
         );
-        const detailAfterSettings = await rpcCall("session.get", { sessionId: tempSessionId }, "compact-e2e-detail-settings");
-        if (detailAfterSettings?.result?.context?.autocompactThresholdRatio !== 0.68) {
+        const previewAfterSettings = await rpcCall("workspace.contextPreview", {}, "compact-e2e-preview-settings");
+        if (previewAfterSettings?.result?.autocompactThresholdRatio !== 0.68) {
           throw new Error(
-            `修改设置后后端 session.get snapshot 阈值未同步: ${JSON.stringify(detailAfterSettings?.result?.context)}`
+            `修改设置后后端 workspace.contextPreview 阈值未同步: ${JSON.stringify(previewAfterSettings?.result)}`
           );
         }
 
-        // 2) 发送一轮高负载历史对话，确保压缩前后 Tokens 明显下降
+        // 2) 发送一轮高负载历史对话，此时才落库创建会话，并确保压缩前后 Tokens 明显下降
         const heavyPayload = `Compaction E2E Baseline: ${"ArchitectureBoundaryRule ".repeat(90)}`;
         await sendPrompt(page, heavyPayload);
         await page.locator("text=Deterministic Mock Agent").first().waitFor({ state: "visible", timeout: 15_000 });
         await page.waitForFunction(
-          () => {
+          (prevIds) => {
+            const cur = Array.from(
+              document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]')
+            ).map((el) => el.getAttribute("data-session-id"));
             const btn = document.querySelector('[data-testid="compact-context-btn"]');
-            return btn instanceof HTMLButtonElement && !btn.disabled;
+            return (
+              cur.some((id) => id && !prevIds.includes(id)) &&
+              btn instanceof HTMLButtonElement &&
+              !btn.disabled
+            );
           },
-          undefined,
+          beforeSessionIds,
           { timeout: 8_000 }
         );
+        tempSessionId = await page.evaluate((prevIds) => {
+          const cur = Array.from(
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]')
+          ).map((el) => el.getAttribute("data-session-id"));
+          return cur.find((id) => id && !prevIds.includes(id)) || "";
+        }, beforeSessionIds);
+        if (!tempSessionId) {
+          throw new Error("发送首条消息后未生成用于上下文压缩验证的隔离会话");
+        }
 
         const beforeDetail = await rpcCall("session.get", { sessionId: tempSessionId }, "compact-e2e-before");
         const beforeUsed = Number(beforeDetail?.result?.context?.usedTokens ?? 0);
@@ -4990,34 +4994,14 @@ async function main() {
         const sessionATelemetry = await collectDomTelemetry(page);
         const sessionAScreenshot = await snap(page, "10f-session-a-drafts-light.png");
 
-        // 2) 点击左侧栏 + New 新建会话 B，验证 Diff 批注与待发附件彻底隔离
+        // 2) 点击左侧栏 + New 进入未建会话草稿态，先验证 Diff 批注与待发附件彻底隔离且不产生新列表项
         await sidebar.getByRole("button", { name: "New", exact: true }).click();
         await page.waitForFunction(
           (prevCount) =>
-            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === prevCount + 1,
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === prevCount &&
+            document.querySelectorAll('[data-message-role="user"]').length === 0 &&
+            !document.querySelector('aside[aria-label="Left Sidebar"] [data-session-id][style*="bg-active"]'),
           initialSessionInfo.ids.length,
-          { timeout: 8_000 }
-        );
-        sessionBId = await page.evaluate((oldIds) => {
-          const oldSet = new Set(oldIds);
-          const rows = Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]'));
-          const created = rows.find((el) => {
-            const id = el.getAttribute("data-session-id");
-            return Boolean(id && !oldSet.has(id));
-          });
-          return created?.getAttribute("data-session-id") ?? null;
-        }, initialSessionInfo.ids);
-        if (!sessionBId || sessionBId === sessionAId) {
-          throw new Error(`未能识别新建会话 B 的 ID: ${JSON.stringify({ sessionAId, sessionBId })}`);
-        }
-
-        // 等待会话 B 成为当前激活会话
-        await page.waitForFunction(
-          (targetId) => {
-            const row = document.querySelector(`aside[aria-label="Left Sidebar"] [data-session-id="${targetId}"]`);
-            return Boolean(row instanceof HTMLElement && row.style.backgroundColor.includes("bg-active"));
-          },
-          sessionBId,
           { timeout: 8_000 }
         );
         await attachBar.waitFor({ state: "hidden", timeout: 5_000 });
@@ -5043,13 +5027,43 @@ async function main() {
           leakedInB.bodyHasForbiddenComment ||
           leakedInB.bodyHasForbiddenFile
         ) {
-          throw new Error(`新建会话 B 存在来自会话 A 的草稿泄漏: ${JSON.stringify(leakedInB)}`);
+          throw new Error(`新建会话草稿态存在来自会话 A 的草稿泄漏: ${JSON.stringify(leakedInB)}`);
         }
 
         await page.mouse.move(700, 20);
         await page.waitForTimeout(250);
         const sessionBTelemetry = await collectDomTelemetry(page);
         const sessionBScreenshot = await snap(page, "10g-session-b-isolated-light.png");
+
+        // 发送一条轻量消息落库创建会话 B，并等待其成为当前激活会话
+        await sendPrompt(page, "Materialize isolated session B");
+        await page.locator('[data-message-role="assistant"]').first().waitFor({ state: "visible", timeout: 15_000 });
+        await page.waitForFunction(
+          (prevCount) =>
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === prevCount + 1,
+          initialSessionInfo.ids.length,
+          { timeout: 8_000 }
+        );
+        sessionBId = await page.evaluate((oldIds) => {
+          const oldSet = new Set(oldIds);
+          const rows = Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]'));
+          const created = rows.find((el) => {
+            const id = el.getAttribute("data-session-id");
+            return Boolean(id && !oldSet.has(id));
+          });
+          return created?.getAttribute("data-session-id") ?? null;
+        }, initialSessionInfo.ids);
+        if (!sessionBId || sessionBId === sessionAId) {
+          throw new Error(`未能识别新建会话 B 的 ID: ${JSON.stringify({ sessionAId, sessionBId })}`);
+        }
+        await page.waitForFunction(
+          (targetId) => {
+            const row = document.querySelector(`aside[aria-label="Left Sidebar"] [data-session-id="${targetId}"]`);
+            return Boolean(row instanceof HTMLElement && row.style.backgroundColor.includes("bg-active"));
+          },
+          sessionBId,
+          { timeout: 8_000 }
+        );
 
         // 在会话 B 上传专属附件，验证与会话 A 互不污染
         const uploadBPromise = page.waitForResponse(
@@ -5225,7 +5239,7 @@ async function main() {
         }
         await ensureDensity("normal");
 
-        // 新建独立测试会话，避免影响已有会话与后续 Desktop 场景
+        // 点击 New 进入空草稿态，发送首条消息后再从 session.list 定位新建测试会话
         const beforeIds = new Set(
           (await rpcCall("session.list", {}, "err64-list-before")).map((s) => s.id)
         );
@@ -5235,16 +5249,11 @@ async function main() {
           .click();
         await page.waitForFunction(
           (prevCount) =>
-            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length > prevCount,
+            document.querySelectorAll('[data-message-role="user"]').length === 0 &&
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === prevCount,
           beforeIds.size,
           { timeout: 8_000 }
         );
-        const afterList = await rpcCall("session.list", {}, "err64-list-after");
-        const created = afterList.find((s) => !beforeIds.has(s.id));
-        testSessionId = created?.id ?? null;
-        if (!testSessionId) {
-          throw new Error("未能定位 #64 新建的独立测试会话 ID");
-        }
 
         // 1) 工具调用失败 (isError: true)：先创建普通文件，再尝试把该文件路径当作父目录写入，触发确定性 EEXIST/ENOTDIR 错误
         await sendPrompt(page, "[write:/autopilot-e2e-probe-64.txt] Seed regular file for #64");
@@ -5252,6 +5261,12 @@ async function main() {
           .locator('[data-tool-name="write_file"][data-tool-status="complete"]')
           .first()
           .waitFor({ state: "visible", timeout: 15_000 });
+        const afterList = await rpcCall("session.list", {}, "err64-list-after");
+        const created = afterList.find((s) => !beforeIds.has(s.id));
+        testSessionId = created?.id ?? null;
+        if (!testSessionId) {
+          throw new Error("未能定位 #64 发送首条消息后新建的独立测试会话 ID");
+        }
 
         await sendPrompt(
           page,
@@ -5811,15 +5826,23 @@ async function main() {
         timeout: 10_000
       });
 
-      // 新建临时对话并通过右键菜单 -> 删除 -> 确认删除，验证前端立即消失且刷新后不回显
+      // 点击 New 并发送一条轻量消息生成临时对话，再通过右键菜单 -> 删除 -> 确认删除，验证前端立即消失且刷新后不回显
       const sidebar = desktopPage.locator('aside[aria-label="Left Sidebar"]');
       const beforeRows = await sidebar.locator("[data-session-id]").count();
       await sidebar.getByRole("button", { name: "New", exact: true }).click();
       await desktopPage.waitForFunction(
         (expected) =>
+          document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected &&
+          document.querySelectorAll('[data-message-role="user"]').length === 0,
+        beforeRows,
+        { timeout: 8_000 }
+      );
+      await sendPrompt(desktopPage, "Temporary chat to delete in scenario 12");
+      await desktopPage.waitForFunction(
+        (expected) =>
           document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected,
         beforeRows + 1,
-        { timeout: 8_000 }
+        { timeout: 12_000 }
       );
       const targetRow = sidebar.locator("[data-session-id]").last();
       const targetId = await targetRow.getAttribute("data-session-id");
@@ -6378,15 +6401,16 @@ async function main() {
         throw new Error("artifact.emitted 后单击 🌐 一次未能切回 Built-in Browser");
       }
 
-      // 3) 切换至空会话保留 Browser，再切回含 Artifact 会话 -> 无假高亮且单击 ± 一次切回 Diff
+      // 3) 切换至空会话草稿态保留 Browser（不立即创建记录），再切回含 Artifact 会话 -> 无假高亮且单击 ± 一次切回 Diff
       const sessionRowsBeforeNew = await desktopPage
         .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
         .count();
       await desktopPage.locator('aside[aria-label="Left Sidebar"]').getByRole("button", { name: "New", exact: true }).click();
       await desktopPage.waitForFunction(
         (expected) =>
-          document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected,
-        sessionRowsBeforeNew + 1,
+          document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected &&
+          document.querySelectorAll('[data-message-role="user"]').length === 0,
+        sessionRowsBeforeNew,
         { timeout: 8_000 }
       );
       await desktopPage.waitForTimeout(200);
@@ -6529,7 +6553,7 @@ async function main() {
           (expected) =>
             document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected &&
             document.querySelectorAll('[data-message-role="user"]').length === 0,
-          beforeNewRows + 1,
+          beforeNewRows,
           { timeout: 10_000 }
         );
         await desktopPage.waitForTimeout(150);
@@ -6539,7 +6563,7 @@ async function main() {
         const sendBtn = desktopPage.locator('button[aria-label="Send message"]');
         const textarea = desktopPage.locator('textarea[placeholder="Type / for commands"]');
 
-        // 1) 上传文件与图片但不输入文字，校验 Send 按钮解锁并点击发送
+        // 1) 上传文件与图片但不输入文字，校验 Send 按钮解锁并点击发送（发送后才创建会话 +1）
         await fileInput.setInputFiles([
           {
             name: longDocName,
@@ -6559,10 +6583,11 @@ async function main() {
         }
         await sendBtn.click();
         await desktopPage.waitForFunction(
-          () =>
+          (expectedRows) =>
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expectedRows &&
             document.querySelectorAll('[data-message-role="user"]').length === 1 &&
             document.querySelectorAll('[data-message-role="assistant"]').length === 1,
-          undefined,
+          beforeNewRows + 1,
           { timeout: 15_000 }
         );
         await desktopPage.locator('text=Deterministic Mock Agent').first().waitFor({ state: "visible", timeout: 10_000 });
@@ -6859,7 +6884,7 @@ async function main() {
           }
         }
 
-        // 新建会话并发送消息，验证请求经 apiKeyEnv 直接命中本地直连上游而非中控网关
+        // 点击 New 进入空草稿态并发送消息，验证请求经 apiKeyEnv 直接命中本地直连上游而非中控网关
         const beforeCount15c = await desktopPage
           .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
           .count();
@@ -6868,11 +6893,17 @@ async function main() {
           (expected) =>
             document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected &&
             document.querySelectorAll('[data-message-role="user"]').length === 0,
-          beforeCount15c + 1,
+          beforeCount15c,
           { timeout: 10_000 }
         );
         await sendPrompt(desktopPage, "Verify desktop env local custom provider");
         await desktopPage.locator('text=Direct response from local custom provider!').waitFor({ state: "visible", timeout: 15_000 });
+        await desktopPage.waitForFunction(
+          (expected) =>
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected,
+          beforeCount15c + 1,
+          { timeout: 10_000 }
+        );
 
         const afterLogsRes = await fetch(`${controlPlaneUrl}/api/admin/usage/logs?limit=100`, {
           headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
@@ -7074,7 +7105,7 @@ async function main() {
             const sel = document.querySelector('select[aria-label="Execution Permission Mode"]');
             return count === expected && sel && sel.value === "plan";
           },
-          beforeSessionCount15d + 1,
+          beforeSessionCount15d,
           { timeout: 10_000 }
         );
 
@@ -7209,7 +7240,7 @@ async function main() {
                 ?.getAttribute("aria-label")
                 ?.startsWith("Context:")
             ),
-          beforeCount15eSkills + 1,
+          beforeCount15eSkills,
           { timeout: 10_000 }
         );
 

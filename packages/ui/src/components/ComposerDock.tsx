@@ -329,6 +329,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     setActiveModel,
     setSessionReasoningEffort,
     pendingSessionReasoningEffort,
+    pendingSessionPermissionMode,
     sendShortcut,
     sendMessage,
     compactSession,
@@ -2096,7 +2097,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
         <select
           aria-label="Execution Permission Mode"
-          value={activeSession?.permissionMode ?? settings?.permissionMode ?? "auto"}
+          value={
+            activeSession?.permissionMode ??
+            pendingSessionPermissionMode ??
+            settings?.permissionMode ??
+            "auto"
+          }
           onChange={(e) => void setPermissionMode(e.target.value as PermissionMode)}
           className="rounded-md px-1.5 py-0.5 capitalize outline-none"
           style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}

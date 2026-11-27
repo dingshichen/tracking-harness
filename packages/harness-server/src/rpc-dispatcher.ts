@@ -162,8 +162,12 @@ async function executeRpcMethod(
       return engine.rewindSession(params as Parameters<HarnessEngine["rewindSession"]>[0]);
 
     case "workspace.mount": {
-      const p = params as { sessionId: string; rootPath: string };
+      const p = params as { sessionId?: string; rootPath: string };
       return engine.mountWorkspace(p.sessionId, p.rootPath);
+    }
+    case "workspace.contextPreview": {
+      const p = (params as { modelId?: string; workspaceRoot?: string } | undefined) ?? {};
+      return engine.getBaselineContextPreview(p);
     }
     case "workspace.tree": {
       const p = params as { rootPath?: string; maxDepth?: number };

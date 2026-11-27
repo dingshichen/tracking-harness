@@ -356,6 +356,9 @@ export interface HarnessUiState {
   activeEvents: HarnessEventEnvelope[];
   checkpoints: TurnCheckpoint[];
   pendingSessionReasoningEffort: ReasoningEffort | null;
+  pendingSessionGroupId: string | null;
+  pendingSessionPermissionMode: PermissionMode | null;
+  pendingSessionWorkspaceRoot: string | null;
   messages: UiChatMessage[];
   pendingAttachments: AttachmentRef[];
   pendingComposerInsertion: { text: string; mode: "append" | "replace"; seq: number } | null;
@@ -632,6 +635,7 @@ let activeInitTracking: {
   created: Map<string, SessionSummary>;
   deleted: Set<string>;
 } | null = null;
+let inFlightMaterialize: { epoch: number; promise: Promise<string | null> } | null = null;
 let sideChatReqSeq = 0;
 let searchLocateSeq = 0;
 let highlightMessageTimer: ReturnType<typeof setTimeout> | null = null;
@@ -663,6 +667,9 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   activeEvents: [] as HarnessEventEnvelope[],
   checkpoints: [] as TurnCheckpoint[],
   pendingSessionReasoningEffort: null as ReasoningEffort | null,
+  pendingSessionGroupId: null as string | null,
+  pendingSessionPermissionMode: null as PermissionMode | null,
+  pendingSessionWorkspaceRoot: null as string | null,
   messages: [] as UiChatMessage[],
   pendingAttachments: [] as AttachmentRef[],
   todos: [] as TodoItem[],
@@ -758,11 +765,102 @@ function omitSessionKey<T>(record: Record<string, T>, sessionId: string): Record
   return next;
 }
 
-async function ensureActiveSessionId(get: () => HarnessUiState): Promise<string | null> {
-  if (!get().activeSessionId) {
-    await get().createNewSession();
+/**
+ * 将未落库的草稿/欢迎态物化为真实服务端会话并置为当前激活会话；
+ * 同 serverEpoch 内并发调用复用同一在途请求，防止重复创建空会话。
+ *
+ * @author ding.shichen
+ */
+async function materializeDraftSession(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState> | ((s: HarnessUiState) => Partial<HarnessUiState>)) => void,
+  options?: { title?: string }
+): Promise<string | null> {
+  const existingId = get().activeSessionId;
+  if (existingId) return existingId;
+
+  const startEpoch = serverEpoch;
+  if (inFlightMaterialize && inFlightMaterialize.epoch === startEpoch) {
+    return inFlightMaterialize.promise;
   }
-  return get().activeSessionId;
+
+  const run = (async (): Promise<string | null> => {
+    sessionActionSeq += 1;
+    const {
+      client,
+      workbenchMode,
+      settings,
+      pendingSessionReasoningEffort,
+      pendingSessionGroupId,
+      pendingSessionPermissionMode,
+      pendingSessionWorkspaceRoot,
+      activePresetId,
+      pendingAttachments,
+      inlineComments
+    } = get();
+    const enabled = getEnabledModels(settings);
+    const preferred =
+      settings?.activeModelId && enabled.some((m) => m.id === settings.activeModelId)
+        ? settings.activeModelId
+        : enabled[0]?.id;
+    const normalizedTitle = options?.title?.trim().slice(0, 48) || undefined;
+
+    const created = await client.call("session.create", {
+      ...(normalizedTitle ? { title: normalizedTitle } : {}),
+      workbenchMode,
+      modelId: preferred || undefined,
+      reasoningEffort: pendingSessionReasoningEffort ?? undefined,
+      ...(pendingSessionGroupId ? { groupId: pendingSessionGroupId } : {}),
+      ...(pendingSessionWorkspaceRoot ? { workspaceRoot: pendingSessionWorkspaceRoot } : {}),
+      ...(pendingSessionPermissionMode ? { permissionMode: pendingSessionPermissionMode } : {})
+    });
+    if (startEpoch !== serverEpoch) return null;
+
+    if (activeInitTracking && activeInitTracking.epoch === startEpoch) {
+      activeInitTracking.created.set(created.id, created);
+      activeInitTracking.deleted.delete(created.id);
+    }
+
+    const draftPresetId = activePresetId;
+    const draftAttachments = pendingAttachments;
+    const draftInlineComments = inlineComments;
+
+    set((s) => ({
+      pendingSessionReasoningEffort: null,
+      pendingSessionGroupId: null,
+      pendingSessionPermissionMode: null,
+      pendingSessionWorkspaceRoot: null,
+      sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)],
+      sessionDrafts: writeSessionDraft(s.sessionDrafts, created.id, {
+        inlineComments: draftInlineComments,
+        pendingAttachments: draftAttachments
+      })
+    }));
+
+    await get().selectSession(created.id, true);
+    if (startEpoch === serverEpoch && get().activeSessionId === created.id && draftPresetId) {
+      set({ activePresetId: draftPresetId });
+    }
+    return get().activeSessionId ?? created.id;
+  })();
+
+  const tracker = { epoch: startEpoch, promise: run };
+  inFlightMaterialize = tracker;
+  try {
+    return await run;
+  } finally {
+    if (inFlightMaterialize === tracker) {
+      inFlightMaterialize = null;
+    }
+  }
+}
+
+async function ensureActiveSessionId(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState> | ((s: HarnessUiState) => Partial<HarnessUiState>)) => void,
+  options?: { title?: string }
+): Promise<string | null> {
+  return materializeDraftSession(get, set, options);
 }
 
 /**
@@ -1267,21 +1365,35 @@ async function submitInterruptAction<K extends PendingInterruptState["kind"]>(
 }
 
 /**
- * 同步刷新当前活跃会话的右侧白盒上下文快照（无论是否已产生对话消息）。
+ * 同步刷新当前活跃会话或未建会话欢迎态的右侧白盒上下文快照。
  * @author ding.shichen
  */
 async function refreshBaselineContext(
   get: () => HarnessUiState,
   set: (partial: Partial<HarnessUiState>) => void
 ): Promise<void> {
-  const { client, activeSessionId } = get();
-  if (!client || typeof client.call !== "function" || !activeSessionId) {
+  const { client, activeSessionId, settings, pendingSessionWorkspaceRoot, environment } = get();
+  if (!client || typeof client.call !== "function") {
     return;
   }
   try {
-    const detail = await client.call("session.get", { sessionId: activeSessionId });
-    if (detail?.context && get().activeSessionId === activeSessionId) {
-      set({ contextSnapshot: detail.context });
+    if (activeSessionId) {
+      const detail = await client.call("session.get", { sessionId: activeSessionId });
+      if (detail?.context && get().activeSessionId === activeSessionId) {
+        set({ contextSnapshot: detail.context });
+      }
+      return;
+    }
+    const snapshot = await client.call("workspace.contextPreview", {
+      modelId: settings?.activeModelId || undefined,
+      workspaceRoot: pendingSessionWorkspaceRoot ?? environment?.activeRoot ?? undefined
+    });
+    if (
+      snapshot &&
+      Array.isArray(snapshot.categories) &&
+      get().activeSessionId === null
+    ) {
+      set({ contextSnapshot: snapshot });
     }
   } catch {
     // 忽略离线或测试 mock 环境下的上下文快照刷新异常
@@ -1479,15 +1591,22 @@ async function executeControlCenterSignIn(
 }
 
 function buildPresetFromCurrentState(
-  state: Pick<HarnessUiState, "environment" | "settings" | "sessions" | "activeSessionId">,
+  state: Pick<
+    HarnessUiState,
+    "environment" | "settings" | "sessions" | "activeSessionId" | "pendingSessionPermissionMode"
+  >,
   meta: { id: string; name: string; createdAt: string }
 ): EnvironmentPreset {
-  const { environment, settings, sessions, activeSessionId } = state;
+  const { environment, settings, sessions, activeSessionId, pendingSessionPermissionMode } = state;
   if (!environment) {
     throw new Error("Environment information is not ready.");
   }
   const activeSession = sessions.find((item) => item.id === activeSessionId);
-  const permissionMode = activeSession?.permissionMode ?? settings?.permissionMode ?? "auto";
+  const permissionMode =
+    activeSession?.permissionMode ??
+    pendingSessionPermissionMode ??
+    settings?.permissionMode ??
+    "auto";
   const workspaceRoots =
     environment.workspaceRoots.length > 0
       ? environment.workspaceRoots
@@ -1598,6 +1717,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   activeEvents: [],
   checkpoints: [],
   pendingSessionReasoningEffort: null,
+  pendingSessionGroupId: null,
+  pendingSessionPermissionMode: null,
+  pendingSessionWorkspaceRoot: null,
   messages: [],
   pendingAttachments: [],
   pendingComposerInsertion: null,
@@ -2620,8 +2742,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               mergedSessions[0]!;
             await get().selectSession(target.id, true);
           } else {
-            await get().createNewSession();
+            await refreshBaselineContext(get, set);
           }
+        } else if (get().activeSessionId === null && !get().contextSnapshot) {
+          await refreshBaselineContext(get, set);
         }
       } catch (err) {
         if (currentSeq !== initSeq || currentEpoch !== serverEpoch) return;
@@ -2709,12 +2833,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   setPermissionMode: async (mode: PermissionMode) => {
-    const { activeSessionId, client, settings } = get();
+    const { activeSessionId, client } = get();
     if (!activeSessionId) {
-      if (settings) {
-        await get().updateSettings({ permissionMode: mode });
-        set({ activePresetId: null });
-      }
+      set({ pendingSessionPermissionMode: mode, activePresetId: null });
       return;
     }
     const updated = await client.call("session.updateMode", {
@@ -3053,55 +3174,71 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   createNewSession: async (options) => {
     const startEpoch = serverEpoch;
     sessionActionSeq += 1;
-    const { client, workbenchMode, settings, presets, pendingSessionReasoningEffort } = get();
+    selectSessionSeq += 1;
+    sideChatReqSeq += 1;
+    clearActiveSubscription();
+    if (highlightMessageTimer) {
+      clearTimeout(highlightMessageTimer);
+      highlightMessageTimer = null;
+    }
+
+    const { client, presets } = get();
     const preset = options?.presetId
       ? presets.find((p) => p.id === options.presetId)
       : undefined;
     if (options?.presetId && !preset) {
       throw new Error("Environment preset not found.");
     }
-    const targetRoot = preset?.workspaceRoots.find((r) => Boolean(r && r.trim()));
+    const targetRoot = preset?.workspaceRoots.find((r) => Boolean(r && r.trim())) ?? null;
     const prevRoot = get().environment?.activeRoot ?? "";
-    const enabled = getEnabledModels(settings);
-    const preferred =
-      settings?.activeModelId && enabled.some((m) => m.id === settings.activeModelId)
-        ? settings.activeModelId
-        : enabled[0]?.id;
-    const created = await client.call("session.create", {
-      workbenchMode,
-      modelId: preferred || undefined,
-      reasoningEffort: pendingSessionReasoningEffort ?? undefined,
-      groupId: options?.groupId,
-      ...(targetRoot ? { workspaceRoot: targetRoot } : {}),
-      ...(preset ? { permissionMode: preset.permissionMode } : {})
-    });
-    if (startEpoch !== serverEpoch) return;
-    if (activeInitTracking && activeInitTracking.epoch === startEpoch) {
-      activeInitTracking.created.set(created.id, created);
-      activeInitTracking.deleted.delete(created.id);
-    }
+
     set((s) => ({
-      pendingSessionReasoningEffort: null,
-      sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)]
+      sessionDrafts: s.activeSessionId
+        ? writeSessionDraft(s.sessionDrafts, s.activeSessionId, {
+            inlineComments: s.inlineComments,
+            pendingAttachments: s.pendingAttachments
+          })
+        : s.sessionDrafts,
+      ...EMPTY_ACTIVE_SESSION_STATE,
+      pendingSessionGroupId: options?.groupId ?? null,
+      pendingSessionPermissionMode: preset?.permissionMode ?? null,
+      pendingSessionWorkspaceRoot: targetRoot,
+      activePresetId: preset?.id ?? null
     }));
-    await get().selectSession(created.id, true);
-    if (startEpoch !== serverEpoch || get().activeSessionId !== created.id) return;
+
     if (preset) {
       const rootChanged =
         Boolean(targetRoot) &&
         prevRoot.replaceAll("\\", "/") !== targetRoot!.replaceAll("\\", "/");
       if (rootChanged) {
+        const mountedEnv = await client.call("workspace.mount", {
+          rootPath: targetRoot!
+        });
         const [tree, skills, memories] = await Promise.all([
           client.call("workspace.tree", { maxDepth: 3 }),
           client.call("skills.list"),
           client.call("memories.list")
         ]);
-        set({ workspaceTree: tree, skills, memories });
-        await refreshBaselineContext(get, set);
+        if (startEpoch !== serverEpoch || get().activeSessionId !== null) return;
+        set({
+          environment: mountedEnv,
+          workspaceTree: tree,
+          skills,
+          memories
+        });
       }
       await syncPresetMcpConnectors(get, set, preset);
-      set({ activePresetId: preset.id });
+      if (startEpoch !== serverEpoch || get().activeSessionId !== null) return;
+      set({
+        activePresetId: preset.id,
+        pendingSessionPermissionMode: preset.permissionMode,
+        pendingSessionWorkspaceRoot: targetRoot
+      });
       get().showToast(`已按环境预设「${preset.name}」新建对话`);
+    }
+
+    if (startEpoch === serverEpoch && get().activeSessionId === null) {
+      await refreshBaselineContext(get, set);
     }
   },
 
@@ -3186,6 +3323,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         activeEvents: detail.events,
         checkpoints: detail.checkpoints ?? built.checkpoints,
         pendingSessionReasoningEffort: null,
+        pendingSessionGroupId: null,
+        pendingSessionPermissionMode: null,
+        pendingSessionWorkspaceRoot: null,
         workbenchMode: detail.session.workbenchMode,
         messages: built.messages,
         pendingAttachments: targetDraft.pendingAttachments,
@@ -3345,6 +3485,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             pendingAttachments: s.pendingAttachments
           })
         }));
+        void refreshBaselineContext(get, set);
       }
     }
   },
@@ -3411,6 +3552,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         } catch {
           // 回退会话加载失败时保持空画布，避免已删除会话残留
         }
+      } else {
+        void refreshBaselineContext(get, set);
       }
     }
     return true;
@@ -3445,6 +3588,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { client, showToast } = get();
     await client.call("sessionGroup.delete", { groupId });
     set((s) => ({
+      pendingSessionGroupId: s.pendingSessionGroupId === groupId ? null : s.pendingSessionGroupId,
       sessionGroups: s.sessionGroups.filter((g) => g.id !== groupId),
       sessions: s.sessions.map((item) =>
         item.groupId === groupId ? { ...item, groupId: undefined } : item
@@ -3547,9 +3691,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     const hadNoSession = !get().activeSessionId;
     const preSessionAttachments = hadNoSession ? get().pendingAttachments : [];
+    const initialTitle =
+      (content.trim() || preSessionAttachments.map((a) => a.name).join(", ")).slice(0, 48) ||
+      undefined;
     let targetSessionId: string | null = get().activeSessionId;
     try {
-      const activeSessionId = await ensureActiveSessionId(get);
+      if (needsLocalDaemonRuntimeContextRefresh(get())) {
+        await get().syncLocalDaemonRuntimeContext();
+      }
+
+      const activeSessionId = await ensureActiveSessionId(get, set, { title: initialTitle });
       if (!activeSessionId) return false;
       targetSessionId = activeSessionId;
       const { client, pendingAttachments } = get();
@@ -3558,10 +3709,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
       if (get().activeSessionId === activeSessionId) {
         set({ sessionError: null });
-      }
-
-      if (needsLocalDaemonRuntimeContextRefresh(get())) {
-        await get().syncLocalDaemonRuntimeContext();
       }
 
       await client.call("session.send", {
@@ -4013,7 +4160,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
     const initialSessionId = get().activeSessionId;
     const initialSelectSeq = selectSessionSeq;
-    const activeSessionId = await ensureActiveSessionId(get);
+    const activeSessionId = await ensureActiveSessionId(get, set);
     if (!activeSessionId) return;
     if (initialSessionId && selectSessionSeq !== initialSelectSeq) return;
     if (needsLocalDaemonRuntimeContextRefresh(get())) {
@@ -4139,19 +4286,26 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   mountFolder: async (rootPath: string) => {
-    const activeSessionId = await ensureActiveSessionId(get);
-    if (!activeSessionId) return;
-    const { client } = get();
-    const env = await client.call("workspace.mount", {
-      sessionId: activeSessionId,
-      rootPath
-    });
+    const { client, activeSessionId } = get();
+    const env = await client.call(
+      "workspace.mount",
+      activeSessionId ? { sessionId: activeSessionId, rootPath } : { rootPath }
+    );
     const [tree, skills, memories] = await Promise.all([
       client.call("workspace.tree", { maxDepth: 3 }),
       client.call("skills.list"),
       client.call("memories.list")
     ]);
-    set({ environment: env, workspaceTree: tree, skills, memories, activePresetId: null });
+    set((s) => ({
+      environment: env,
+      workspaceTree: tree,
+      skills,
+      memories,
+      activePresetId: null,
+      ...(s.activeSessionId === null
+        ? { pendingSessionWorkspaceRoot: env.activeRoot || rootPath }
+        : {})
+    }));
     await refreshBaselineContext(get, set);
   },
 
@@ -4385,14 +4539,23 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }
 
       const activeSession = get().sessions.find((item) => item.id === get().activeSessionId);
-      const currentMode = activeSession?.permissionMode ?? get().settings?.permissionMode ?? "auto";
+      const currentMode =
+        activeSession?.permissionMode ??
+        get().pendingSessionPermissionMode ??
+        get().settings?.permissionMode ??
+        "auto";
       if (currentMode !== preset.permissionMode) {
         await get().setPermissionMode(preset.permissionMode);
       }
 
       await syncPresetMcpConnectors(get, set, preset);
 
-      set({ activePresetId: preset.id });
+      set((s) => ({
+        activePresetId: preset.id,
+        ...(s.activeSessionId === null && targetRoot
+          ? { pendingSessionWorkspaceRoot: targetRoot }
+          : {})
+      }));
       get().showToast(`已应用环境预设「${preset.name}」`);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
