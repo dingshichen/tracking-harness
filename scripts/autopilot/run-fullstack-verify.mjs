@@ -12,6 +12,7 @@
  */
 
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -169,6 +170,73 @@ function checkDockerProbe(env) {
   };
 }
 
+// 避免 Chromium ERR_UNSAFE_PORT 拦截导致前端资源或页面加载失败
+const CHROMIUM_UNSAFE_PORTS = new Set([
+  1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080
+]);
+
+function bindEphemeralPort(host, forbidden) {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, host, () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        server.close(() => reject(new Error("无法解析随机分配的监听端口")));
+        return;
+      }
+      if (forbidden.has(addr.port) || CHROMIUM_UNSAFE_PORTS.has(addr.port)) {
+        const badPort = addr.port;
+        server.close(() => reject(new Error(`ALLOCATED_UNSAFE_OR_DUPLICATE:${badPort}`)));
+        return;
+      }
+      resolve({ server, port: addr.port });
+    });
+  });
+}
+
+function closeServerSocket(server) {
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+  });
+}
+
+/**
+ * 并发安全地分配 5 个隔离且非 Chromium 禁用的本地可用端口（server/controlPlane/web/desktop/admin）。
+ * 先同时占用 5 个监听句柄避免操作系统复分配同一端口，随后统一释放供子服务监听。
+ * @author ding.shichen
+ */
+export async function allocateIsolatedPorts(host = "127.0.0.1") {
+  const held = [];
+  const used = new Set();
+  const keys = ["server", "controlPlane", "web", "desktop", "admin"];
+  try {
+    for (const key of keys) {
+      let bound = null;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        try {
+          bound = await bindEphemeralPort(host, used);
+          break;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!msg.startsWith("ALLOCATED_UNSAFE_OR_DUPLICATE:")) {
+            throw err;
+          }
+        }
+      }
+      if (!bound) {
+        throw new Error(`为服务 ${key} 分配隔离端口失败`);
+      }
+      used.add(bound.port);
+      held.push([key, bound]);
+    }
+    return Object.fromEntries(held.map(([k, b]) => [k, b.port]));
+  } finally {
+    await Promise.all(held.map(([, b]) => closeServerSocket(b.server)));
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const targetRoot = opts.cwd;
@@ -191,14 +259,8 @@ async function main() {
     "utf8"
   );
 
-  // 隔离端口段，避免干扰开发默认 14310 / 17721 / 17722 / 17723 / 15174
-  const ports = {
-    server: 14390,
-    controlPlane: 14490,
-    web: 15193,
-    desktop: 15194,
-    admin: 15195
-  };
+  // 动态分配 5 个隔离空闲端口，防止多任务并发执行时抢占固定端口
+  const ports = await allocateIsolatedPorts("127.0.0.1");
 
   let e2eReport = null;
   let dockerProbe = null;
@@ -425,6 +487,7 @@ async function main() {
     mode: opts.mode,
     targetRoot,
     outDir,
+    ports,
     timestamp: new Date().toISOString(),
     dockerProbe,
     steps,
@@ -448,6 +511,7 @@ async function main() {
         ok: report.ok,
         reportPath,
         outDir,
+        ports,
         dockerProbe,
         steps: steps.map((s) => ({
           name: s.name,
@@ -468,7 +532,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main().catch((err) => {
+    console.error(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+    process.exit(1);
+  });
+}
