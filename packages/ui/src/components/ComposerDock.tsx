@@ -1603,11 +1603,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <span className="min-w-0 truncate">{att.name}</span>
               <button
                 type="button"
-                aria-label={`Remove ${att.name}`}
-                title={`Remove ${att.name}`}
+                aria-label={`Remove attachment ${att.name}`}
+                title={`Remove attachment ${att.name}`}
                 onClick={() => removePendingAttachment(att.id)}
               >
-                <X className="h-3 w-3" />
+                <X className="h-3 w-3" aria-hidden="true" />
               </button>
             </span>
           ))}
@@ -1725,12 +1725,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               type="button"
               disabled={mountingFolder}
               aria-label="Cancel folder mount"
-              title="Cancel (Esc)"
+              title="Cancel folder mount (Esc)"
               onClick={closeFolderPrompt}
               className="shrink-0 rounded-md p-1 transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
               style={{ color: "var(--text-secondary)" }}
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
 

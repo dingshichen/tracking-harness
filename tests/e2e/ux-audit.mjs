@@ -1738,7 +1738,13 @@ async function main() {
         const darkScreenshot = await snap(page, "04e-composer-upload-mount-dark.png");
         await restoreDesktopWorkspace();
 
-        // 5) 按 Escape 收起目录挂载条并验证归还焦点到主输入框
+        // 5) 校验目录挂载取消按钮 title，并按 Escape 收起目录挂载条验证归还焦点到主输入框
+        const cancelMountTitle = await page
+          .locator('button[aria-label="Cancel folder mount"]')
+          .getAttribute("title");
+        if (!cancelMountTitle || !cancelMountTitle.includes("Cancel folder mount")) {
+          throw new Error(`Cancel folder mount 按钮 title 异常: ${cancelMountTitle}`);
+        }
         await folderInput.focus();
         await folderInput.press("Escape");
         await page.locator('[data-testid="folder-mount-bar"]').waitFor({ state: "hidden", timeout: 3_000 });
@@ -1785,9 +1791,13 @@ async function main() {
           timeout: 5_000
         });
 
-        // 清理待发附件避免影响后续对话回合场景
-        const removeBtn = attachBar.locator('button[aria-label="Remove large-screenshot-280kb.png"]');
+        // 清理待发附件避免影响后续对话回合场景，并校验移除按钮可访问名称与 title
+        const removeBtn = attachBar.locator('button[aria-label="Remove attachment large-screenshot-280kb.png"]');
         if (await removeBtn.isVisible().catch(() => false)) {
+          const removeBtnTitle = await removeBtn.getAttribute("title");
+          if (removeBtnTitle !== "Remove attachment large-screenshot-280kb.png") {
+            throw new Error(`附件移除按钮 title 异常: ${removeBtnTitle}`);
+          }
           await removeBtn.click();
         }
         await attachBar.waitFor({ state: "hidden", timeout: 3_000 });
@@ -5142,7 +5152,7 @@ async function main() {
         }
 
         // 清理会话 A 的临时测试附件与批注，保持后续 Desktop 渲染器校验干净现场
-        const removeBtnA = attachBar.locator('button[aria-label="Remove session-a-secret.txt"]');
+        const removeBtnA = attachBar.locator('button[aria-label="Remove attachment session-a-secret.txt"]');
         if (await removeBtnA.isVisible().catch(() => false)) {
           await removeBtnA.click();
         }
@@ -5475,7 +5485,7 @@ async function main() {
           await page.unroute("**/rpc").catch(() => {});
         }
         await page.locator('textarea[placeholder="Type / for commands"]').fill("").catch(() => {});
-        const removeProbeAtt = page.locator('button[aria-label="Remove error-retry-spec.txt"]');
+        const removeProbeAtt = page.locator('button[aria-label="Remove attachment error-retry-spec.txt"]');
         if (await removeProbeAtt.isVisible().catch(() => false)) {
           await removeProbeAtt.click().catch(() => {});
         }

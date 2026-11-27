@@ -6272,6 +6272,72 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
     expect(useHarnessStore.getState().toastMessage?.text).toContain("/valid/project");
   });
 
+  it("Composer 附件移除按钮与挂载目录取消按钮具备可区分的 aria-label 与 title (#43)", () => {
+    const mountFolder = vi.fn(async () => {});
+    const att1 = {
+      id: "att-chip-1",
+      name: "spec.md",
+      path: "/tmp/spec.md",
+      kind: "file" as const,
+      mimeType: "text/markdown",
+      sizeBytes: 128
+    };
+    const att2 = {
+      id: "att-chip-2",
+      name: "diagram.png",
+      path: "/tmp/diagram.png",
+      kind: "image" as const,
+      mimeType: "image/png",
+      sizeBytes: 256
+    };
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      activeSessionId: "sess-a11y-43",
+      activeSessionStatus: "idle",
+      sessions: [
+        {
+          id: "sess-a11y-43",
+          title: "Chip A11y Session",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/tmp/ws",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      pendingAttachments: [att1, att2],
+      mountFolder
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 两个附件移除按钮各自具备包含文件名的可访问名称与 title，且点击只移除目标附件
+    const removeSpecBtn = screen.getByRole("button", { name: "Remove attachment spec.md" });
+    const removeDiagramBtn = screen.getByRole("button", { name: "Remove attachment diagram.png" });
+    expect(removeSpecBtn.getAttribute("title")).toBe("Remove attachment spec.md");
+    expect(removeDiagramBtn.getAttribute("title")).toBe("Remove attachment diagram.png");
+
+    fireEvent.click(removeSpecBtn);
+    expect(useHarnessStore.getState().pendingAttachments.map((a) => a.id)).toEqual(["att-chip-2"]);
+    expect(screen.queryByRole("button", { name: "Remove attachment spec.md" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Remove attachment diagram.png" })).toBeTruthy();
+
+    // 2. 打开目录挂载行后，取消按钮具备 aria-label="Cancel folder mount" 与 title，点击后关闭输入行且不触发挂载
+    fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add folder" }));
+    const cancelMountBtn = screen.getByRole("button", { name: "Cancel folder mount" });
+    expect(cancelMountBtn.getAttribute("title")).toBe("Cancel folder mount (Esc)");
+
+    fireEvent.click(cancelMountBtn);
+    expect(screen.queryByTestId("folder-mount-bar")).toBeNull();
+    expect(mountFolder).not.toHaveBeenCalled();
+  });
+
   it("HarnessRpcClient.uploadFile 在服务端返回错误响应时保留状态码与错误详情", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
