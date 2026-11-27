@@ -158,6 +158,27 @@ export const ModelConfigSchema = z.object({
 export type ModelConfig = z.infer<typeof ModelConfigSchema>;
 
 /**
+ * 远程 MCP 连接器 OAuth 2.0 非敏感配置与脱敏状态数据结构 Schema（严禁存储明文令牌或 Client Secret）。
+ * @author ding.shichen
+ */
+export const McpServerOAuthConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  authorizationUrl: z.string().optional(),
+  tokenUrl: z.string().optional(),
+  clientId: z.string().optional(),
+  scopes: z.array(z.string()).default([]),
+  connectionId: z.string().optional(),
+  status: z.enum(["pending", "connected", "expired", "revoked", "error"]).optional(),
+  tokenMasked: z.string().nullable().optional(),
+  expiresAt: z.string().nullable().optional()
+});
+/**
+ * 远程 MCP 连接器 OAuth 2.0 非敏感配置类型。
+ * @author ding.shichen
+ */
+export type McpServerOAuthConfig = z.infer<typeof McpServerOAuthConfigSchema>;
+
+/**
  * MCP 服务器连接配置数据结构 Schema。
  * @author ding.shichen
  */
@@ -173,6 +194,7 @@ export const McpServerConfigSchema = z.object({
   url: z.string().optional(),
   headers: z.record(z.string(), z.string()).optional(),
   secretHeaderKeys: z.array(z.string()).optional(),
+  oauth: McpServerOAuthConfigSchema.optional(),
   templateId: z.string().optional(),
   enabled: z.boolean().default(true),
   toolCount: z.number().int().nonnegative().default(0),

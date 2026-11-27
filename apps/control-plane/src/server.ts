@@ -17,6 +17,7 @@ import {
   registerGatewayProxyRoutes
 } from "./routes/gateway-proxy-routes.js";
 import { registerMeRoutes } from "./routes/me-routes.js";
+import { registerOrgShareMcpOAuthRoutes } from "./routes/org-share-mcp-oauth-routes.js";
 import { registerWebToolsProxyRoutes } from "./routes/web-tools-proxy-routes.js";
 import {
   DockerSandboxLifecycleManager,
@@ -25,8 +26,10 @@ import {
 } from "./sandbox-manager.js";
 import { RoutineScheduler } from "./scheduler.js";
 import { AuditService } from "./services/audit-service.js";
+import { McpOAuthService } from "./services/mcp-oauth-service.js";
 import { ModelCatalogService } from "./services/model-catalog-service.js";
 import { OrgMcpCatalogService } from "./services/org-mcp-catalog-service.js";
+import { OrgShareService } from "./services/org-share-service.js";
 import { OrgUserService } from "./services/org-user-service.js";
 import { ProviderModelService } from "./services/provider-model-service.js";
 import { QuotaUsageService } from "./services/quota-usage-service.js";
@@ -63,6 +66,8 @@ export interface ControlPlaneInstance {
   quotaUsageService: QuotaUsageService;
   auditService: AuditService;
   runtimeDataService: RuntimeDataService;
+  orgShareService: OrgShareService;
+  mcpOAuthService: McpOAuthService;
   listen: (port?: number, host?: string) => Promise<string>;
   close: () => Promise<void>;
 }
@@ -123,6 +128,11 @@ export async function createControlPlaneServer(
   });
   const quotaUsageService = new QuotaUsageService(db, auditService);
   const runtimeDataService = new RuntimeDataService(db, workspaceService, auditService);
+  const orgShareService = new OrgShareService(db, auditService);
+  const mcpOAuthService = new McpOAuthService(db, auditService, {
+    encryptionKey: options.encryptionKey,
+    fetchImpl: options.fetchImpl
+  });
 
   let listeningAddress = "http://127.0.0.1:17721";
   const resolveInternalLlmGatewayUrl = (reqHost?: string, proto = "http"): string => {
@@ -155,6 +165,12 @@ export async function createControlPlaneServer(
   const resolvePublicWebToolsGatewayUrl = (reqHost?: string, proto = "http"): string =>
     resolvePublicLlmGatewayUrl(reqHost, proto).replace(/\/llm$/, "/web-tools");
 
+  const resolveInternalMcpOAuthGatewayUrl = (reqHost?: string, proto = "http"): string =>
+    resolveInternalLlmGatewayUrl(reqHost, proto).replace(/\/llm$/, "/mcp-oauth");
+
+  const resolvePublicMcpOAuthGatewayUrl = (reqHost?: string, proto = "http"): string =>
+    resolvePublicLlmGatewayUrl(reqHost, proto).replace(/\/llm$/, "/mcp-oauth");
+
   const scheduler = new RoutineScheduler(sandboxManager, {
     db,
     ensureSandbox: (workspaceId) => workspaceService.ensureWorkspaceSandboxRunning(workspaceId),
@@ -169,6 +185,7 @@ export async function createControlPlaneServer(
         managed: true,
         allowLocalCustomProviders: false,
         llmGatewayBaseUrl: resolveInternalLlmGatewayUrl(),
+        mcpOAuthGatewayBaseUrl: resolveInternalMcpOAuthGatewayUrl(),
         llmToken,
         models: catalog.models,
         defaultModelId: catalog.defaultModelId,
@@ -243,7 +260,13 @@ export async function createControlPlaneServer(
     webToolsService,
     quotaUsageService,
     resolvePublicLlmGatewayUrl,
-    resolvePublicWebToolsGatewayUrl
+    resolvePublicWebToolsGatewayUrl,
+    resolvePublicMcpOAuthGatewayUrl
+  });
+  registerOrgShareMcpOAuthRoutes(app, {
+    authService,
+    orgShareService,
+    mcpOAuthService
   });
   registerAdminRoutes(app, {
     authService,
@@ -278,7 +301,8 @@ export async function createControlPlaneServer(
     scheduler,
     connections,
     resolveLlmGatewayUrl: resolveInternalLlmGatewayUrl,
-    resolveWebToolsGatewayUrl: resolveInternalWebToolsGatewayUrl
+    resolveWebToolsGatewayUrl: resolveInternalWebToolsGatewayUrl,
+    resolveMcpOAuthGatewayUrl: resolveInternalMcpOAuthGatewayUrl
   });
 
   return {
@@ -296,6 +320,8 @@ export async function createControlPlaneServer(
     quotaUsageService,
     auditService,
     runtimeDataService,
+    orgShareService,
+    mcpOAuthService,
     listen: async (port = 17721, host = "0.0.0.0") => {
       const addr = await app.listen({ port, host });
       listeningAddress = addr.replace("0.0.0.0", "127.0.0.1");

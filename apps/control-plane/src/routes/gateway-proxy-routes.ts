@@ -79,6 +79,7 @@ export interface GatewayProxyDeps {
   connections: ActiveConnectionRegistry;
   resolveLlmGatewayUrl: (reqHost?: string, proto?: string) => string;
   resolveWebToolsGatewayUrl: (reqHost?: string, proto?: string) => string;
+  resolveMcpOAuthGatewayUrl?: (reqHost?: string, proto?: string) => string;
 }
 
 function rewriteVncUrls(payload: string, req: FastifyRequest, workspaceId: string): string {
@@ -133,6 +134,9 @@ async function buildEncodedRuntimeContext(
     managed: true,
     allowLocalCustomProviders: false,
     llmGatewayBaseUrl: deps.resolveLlmGatewayUrl(reqHost, proto),
+    mcpOAuthGatewayBaseUrl:
+      deps.resolveMcpOAuthGatewayUrl?.(reqHost, proto) ??
+      deps.resolveLlmGatewayUrl(reqHost, proto).replace(/\/llm$/, "/mcp-oauth"),
     llmToken,
     models: catalog.models,
     defaultModelId: catalog.defaultModelId,

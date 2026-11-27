@@ -42,6 +42,8 @@ import { RightInspector } from "../components/RightInspector.js";
 import { SideChatDrawer } from "../components/SideChatDrawer.js";
 import { LoginView } from "../components/LoginView.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
+import { OrgShareModal, OrgSharePreviewModal } from "../components/OrgShareModals.js";
+import { SettingsMcpSection } from "../components/SettingsMcpPluginsSections.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
 import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
@@ -173,6 +175,13 @@ afterEach(() => {
     routinesModalOpen: false,
     settingsModalOpen: false,
     settingsFocusSection: null,
+    shareModalOpen: false,
+    shareTargetArtifactId: null,
+    sharedPreviewOpen: false,
+    sharedPreviewDetail: null,
+    sharedPreviewError: null,
+    orgShares: [],
+    mcpOAuthConnections: [],
     sideChatOpen: false,
     sideChatMessages: [],
     sideChatLoading: false,
@@ -15927,5 +15936,311 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     expect(within(welcomeRoot).getByRole("heading", { name: "今天想一起完成什么？" })).toBeTruthy();
     expect(scrollViewport.scrollTop).toBe(0);
     expect(container.querySelector('[data-draft-new-session="true"]')).toBeTruthy();
+  });
+
+  it("renders OrgShareModal & OrgSharePreviewModal for creating, previewing, revoking and rejecting unauthorized org shares", async () => {
+    const now = new Date().toISOString();
+    const shareDetail = {
+      id: "shr-ui-1",
+      orgId: "org-1",
+      creatorUserId: "u-1",
+      creatorEmail: "alice@acme.test",
+      creatorDisplayName: "Alice",
+      kind: "session" as const,
+      title: "会话快照 A",
+      sourceWorkspaceId: "ws-1",
+      sourceSessionId: "sess-share-1",
+      sourceArtifactId: null,
+      status: "active" as const,
+      expiresAt: null,
+      revokedAt: null,
+      viewCount: 2,
+      lastViewedAt: now,
+      isExpired: false,
+      createdAt: now,
+      updatedAt: now,
+      snapshot: {
+        kind: "session" as const,
+        sessionTitle: "会话快照 A",
+        messages: [
+          { id: "m1", role: "user" as const, text: "帮我检查部署脚本", createdAt: now },
+          { id: "m2", role: "assistant" as const, text: "已完成检查，状态正常。", createdAt: now }
+        ],
+        artifacts: []
+      }
+    };
+
+    const mockCc = {
+      getAccessToken: () => "tok-1",
+      createOrgShare: vi.fn(async () => shareDetail),
+      listOrgShares: vi.fn(async () => [shareDetail]),
+      getOrgShare: vi.fn(async (shareId: string) => {
+        if (shareId === "shr-denied") {
+          throw new Error("仅同组织成员可访问此只读分享。");
+        }
+        return shareDetail;
+      }),
+      revokeOrgShare: vi.fn(async () => ({ ...shareDetail, status: "revoked" as const, revokedAt: now }))
+    };
+
+    useHarnessStore.setState({
+      controlCenterClient: mockCc as never,
+      authStatus: "authenticated",
+      activeOrg: {
+        id: "org-1",
+        slug: "acme",
+        name: "Acme",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["ask", "auto"],
+        maxSandboxes: 10,
+        maxRunningSandboxes: 5,
+        sandboxImage: "tracking-harness-sandbox:latest",
+        systemInstructionsPrefix: "",
+        createdAt: now,
+        updatedAt: now
+      },
+      activeWorkspaceId: "ws-1",
+      sessions: [
+        {
+          id: "sess-share-1",
+          title: "部署排查",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/workspace",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-share-1",
+      messages: [
+        {
+          id: "m1",
+          role: "user",
+          text: "帮我检查部署脚本",
+          toolCalls: [],
+          artifacts: [],
+          diffs: [],
+          createdAt: now
+        }
+      ],
+      artifacts: [],
+      shareModalOpen: true,
+      shareModalKind: "session"
+    });
+
+    render(
+      <>
+        <OrgShareModal />
+        <OrgSharePreviewModal />
+      </>
+    );
+
+    await waitFor(() => {
+      expect(mockCc.listOrgShares).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByTestId("create-org-share-btn"));
+    await waitFor(() => {
+      expect(mockCc.createOrgShare).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("created-org-share-banner")).toBeTruthy();
+    });
+
+    // 预览只读快照
+    await act(async () => {
+      await useHarnessStore.getState().openSharedPreview("shr-ui-1");
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("org-share-preview-content")).toBeTruthy();
+      expect(screen.getByText("已完成检查，状态正常。")).toBeTruthy();
+    });
+
+    // 跨组织拒绝错误提示渲染
+    await act(async () => {
+      await useHarnessStore.getState().openSharedPreview("shr-denied");
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("org-share-preview-error")).toBeTruthy();
+      expect(screen.getByText("仅同组织成员可访问此只读分享。")).toBeTruthy();
+    });
+  });
+
+  it("configures remote MCP OAuth 2.0 metadata without leaking clientSecret locally and executes authorize/refresh/revoke", async () => {
+    const now = new Date().toISOString();
+    const upsertSpy = vi.fn(async (_server: unknown) => {});
+    const mockCc = {
+      getAccessToken: () => "tok-oauth",
+      listMcpOAuthConnections: vi.fn(async () => []),
+      startMcpOAuth: vi.fn(async () => ({
+        state: "state_pkce_ui_1234",
+        authorizeUrl: "https://auth.example.com/oauth/authorize?state=state_pkce_ui_1234",
+        expiresAt: now,
+        connection: {
+          id: "mcpoa-1",
+          orgId: "org-1",
+          userId: "u-1",
+          mcpServerId: "mcp-notion",
+          serverName: "Notion MCP",
+          serverUrl: "https://mcp.example.com/mcp",
+          authorizationUrl: "https://auth.example.com/oauth/authorize",
+          tokenUrl: "https://auth.example.com/oauth/token",
+          clientId: "notion-client",
+          hasClientSecret: true,
+          scopes: ["read"],
+          tokenType: "Bearer",
+          tokenMasked: null,
+          hasAccessToken: false,
+          hasRefreshToken: false,
+          expiresAt: null,
+          status: "pending" as const,
+          lastError: null,
+          createdAt: now,
+          updatedAt: now
+        }
+      })),
+      completeMcpOAuthCallback: vi.fn(async () => ({
+        id: "mcpoa-1",
+        orgId: "org-1",
+        userId: "u-1",
+        mcpServerId: "mcp-notion",
+        serverName: "Notion MCP",
+        serverUrl: "https://mcp.example.com/mcp",
+        authorizationUrl: "https://auth.example.com/oauth/authorize",
+        tokenUrl: "https://auth.example.com/oauth/token",
+        clientId: "notion-client",
+        hasClientSecret: true,
+        scopes: ["read"],
+        tokenType: "Bearer",
+        tokenMasked: "mcp_****abcd",
+        hasAccessToken: true,
+        hasRefreshToken: true,
+        expiresAt: now,
+        status: "connected" as const,
+        lastError: null,
+        createdAt: now,
+        updatedAt: now
+      })),
+      refreshMcpOAuthConnection: vi.fn(async () => ({
+        id: "mcpoa-1",
+        orgId: "org-1",
+        userId: "u-1",
+        mcpServerId: "mcp-notion",
+        serverName: "Notion MCP",
+        serverUrl: "https://mcp.example.com/mcp",
+        authorizationUrl: "https://auth.example.com/oauth/authorize",
+        tokenUrl: "https://auth.example.com/oauth/token",
+        clientId: "notion-client",
+        hasClientSecret: true,
+        scopes: ["read"],
+        tokenType: "Bearer",
+        tokenMasked: "mcp_****wxyz",
+        hasAccessToken: true,
+        hasRefreshToken: true,
+        expiresAt: now,
+        status: "connected" as const,
+        lastError: null,
+        createdAt: now,
+        updatedAt: now
+      })),
+      revokeMcpOAuthConnection: vi.fn(async () => ({ revoked: true }))
+    };
+
+    const existingServer = {
+      id: "mcp-notion",
+      name: "Notion MCP",
+      transport: "streamable_http" as const,
+      url: "https://mcp.example.com/mcp",
+      enabled: true,
+      toolCount: 3,
+      oauth: {
+        enabled: true,
+        authorizationUrl: "https://auth.example.com/oauth/authorize",
+        tokenUrl: "https://auth.example.com/oauth/token",
+        clientId: "notion-client",
+        scopes: ["read"]
+      }
+    };
+
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      controlCenterUrl: "http://127.0.0.1:17721",
+      controlCenterClient: mockCc as never,
+      upsertMcpServer: upsertSpy as never,
+      settings: {
+        mcpServers: [existingServer]
+      } as unknown as HarnessSettings
+    });
+
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    try {
+      render(<SettingsMcpSection modalOpen={true} />);
+
+      // 发起 OAuth 2.0 授权并显示备用授权码录入框
+      fireEvent.click(screen.getByTestId("mcp-oauth-authorize-mcp-notion"));
+      await waitFor(() => {
+        expect(mockCc.startMcpOAuth).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId("mcp-oauth-manual-code-mcp-notion")).toBeTruthy();
+      });
+
+      // 提交备用授权码完成回调绑定
+      fireEvent.change(screen.getByTestId("mcp-oauth-manual-code-mcp-notion"), {
+        target: { value: "cb_code_777" }
+      });
+      fireEvent.click(screen.getByTestId("mcp-oauth-manual-submit-mcp-notion"));
+      await waitFor(() => {
+        expect(mockCc.completeMcpOAuthCallback).toHaveBeenCalledWith({
+          state: "state_pkce_ui_1234",
+          code: "cb_code_777"
+        });
+        expect(screen.getByTestId("mcp-oauth-status-mcp-notion").textContent).toContain("已授权");
+      });
+
+      // 刷新与撤销
+      fireEvent.click(screen.getByTestId("mcp-oauth-refresh-mcp-notion"));
+      await waitFor(() => {
+        expect(mockCc.refreshMcpOAuthConnection).toHaveBeenCalledWith("mcp-notion");
+      });
+
+      fireEvent.click(screen.getByTestId("mcp-oauth-revoke-mcp-notion"));
+      await waitFor(() => {
+        expect(mockCc.revokeMcpOAuthConnection).toHaveBeenCalledWith("mcp-notion");
+        expect(screen.getByTestId("mcp-oauth-status-mcp-notion").textContent).toContain("已撤销");
+      });
+
+      // 表单新增远程 MCP + OAuth：填写 Client Secret 时，save payload 中严禁携带 clientSecret
+      fireEvent.click(screen.getByRole("button", { name: "添加连接器" }));
+      fireEvent.change(screen.getByLabelText("MCP 连接器名称"), {
+        target: { value: "Linear Remote" }
+      });
+      fireEvent.change(screen.getByLabelText("MCP 传输方式"), {
+        target: { value: "streamable_http" }
+      });
+      fireEvent.change(screen.getByLabelText("MCP 服务器 URL"), {
+        target: { value: "https://mcp.linear.app/mcp" }
+      });
+      fireEvent.click(screen.getByTestId("mcp-oauth-enabled-toggle"));
+      fireEvent.change(screen.getByTestId("mcp-oauth-auth-url"), {
+        target: { value: "https://linear.app/oauth/authorize" }
+      });
+      fireEvent.change(screen.getByTestId("mcp-oauth-token-url"), {
+        target: { value: "https://api.linear.app/oauth/token" }
+      });
+      fireEvent.change(screen.getByTestId("mcp-oauth-client-id"), {
+        target: { value: "linear-client-1" }
+      });
+      fireEvent.change(screen.getByTestId("mcp-oauth-client-secret"), {
+        target: { value: "linear_secret_must_not_persist_locally" }
+      });
+      fireEvent.click(screen.getByRole("button", { name: "保存连接器" }));
+
+      await waitFor(() => {
+        expect(upsertSpy).toHaveBeenCalledTimes(1);
+      });
+      const savedArg = upsertSpy.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+      expect(JSON.stringify(savedArg)).not.toContain("linear_secret_must_not_persist_locally");
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });

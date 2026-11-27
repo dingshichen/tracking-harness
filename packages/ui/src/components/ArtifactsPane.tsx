@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Code, Copy, Download, Eye, FolderDown, Loader2, X } from "lucide-react";
+import { Check, Code, Copy, Download, Eye, FolderDown, Loader2, Share2, X } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { buildArtifactExportFileName } from "../utils/artifact-export.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
@@ -7,9 +7,11 @@ import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
 
 export const ArtifactsPane: React.FC = () => {
   const {
+    authStatus,
     artifacts,
     activeArtifactId,
     openArtifact,
+    openShareModal,
     insertIntoComposer,
     saveArtifactToWorkspace,
     showToast,
@@ -241,6 +243,18 @@ export const ArtifactsPane: React.FC = () => {
               <FolderDown className="h-3.5 w-3.5" />
             )}
           </button>
+          {authStatus === "authenticated" && (
+            <button
+              type="button"
+              data-testid="artifact-share-btn"
+              title="在组织内只读分享此产物"
+              aria-label="在组织内只读分享此产物"
+              onClick={() => openShareModal("artifact", active.artifactId)}
+              className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
             title="导出产物"

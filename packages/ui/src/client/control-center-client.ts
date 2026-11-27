@@ -6,14 +6,21 @@ import type {
   AuthStatusResponse,
   AuthTokensResponse,
   AuthUser,
+  CompleteMcpOAuthCallbackInput,
+  CreateOrgShareInput,
   EffectiveCatalogResponse,
   LlmProviderId,
   ManagedRuntimeContext,
+  McpOAuthConnectionSummary,
   ModelCatalogListQuery,
   ModelCatalogMatchResult,
   ModelCatalogResponse,
   MyQuotaStatusItem,
+  OrgShareDetail,
+  OrgShareSummary,
   SsoExchangeRequest,
+  StartMcpOAuthInput,
+  StartMcpOAuthResponse,
   UpdateMyProfileInput,
   UsageDashboardStats,
   UsageLogRecord,
@@ -333,6 +340,63 @@ export class ControlCenterClient {
     if (params.limit !== undefined) qs.set("limit", String(params.limit));
     return this.request<{ matches: ModelCatalogMatchResult[] }>(
       `/api/model-catalog/match?${qs.toString()}`
+    );
+  }
+
+  // 组织内受控只读分享
+  async createOrgShare(input: CreateOrgShareInput): Promise<OrgShareSummary> {
+    return this.request<OrgShareSummary>("/api/shares", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  async listOrgShares(scope: "mine" | "org" = "mine"): Promise<OrgShareSummary[]> {
+    return this.request<OrgShareSummary[]>(`/api/shares?scope=${scope}`);
+  }
+
+  async getOrgShare(shareId: string): Promise<OrgShareDetail> {
+    return this.request<OrgShareDetail>(`/api/shares/${encodeURIComponent(shareId)}`);
+  }
+
+  async revokeOrgShare(shareId: string): Promise<OrgShareSummary> {
+    return this.request<OrgShareSummary>(`/api/shares/${encodeURIComponent(shareId)}/revoke`, {
+      method: "POST"
+    });
+  }
+
+  // 远程 MCP OAuth 2.0 认证与托管令牌
+  async listMcpOAuthConnections(): Promise<McpOAuthConnectionSummary[]> {
+    return this.request<McpOAuthConnectionSummary[]>("/api/me/mcp-oauth/connections");
+  }
+
+  async startMcpOAuth(input: StartMcpOAuthInput): Promise<StartMcpOAuthResponse> {
+    return this.request<StartMcpOAuthResponse>("/api/me/mcp-oauth/start", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  async completeMcpOAuthCallback(
+    input: CompleteMcpOAuthCallbackInput
+  ): Promise<McpOAuthConnectionSummary> {
+    return this.request<McpOAuthConnectionSummary>("/api/me/mcp-oauth/callback", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  async refreshMcpOAuthConnection(mcpServerId: string): Promise<McpOAuthConnectionSummary> {
+    return this.request<McpOAuthConnectionSummary>(
+      `/api/me/mcp-oauth/${encodeURIComponent(mcpServerId)}/refresh`,
+      { method: "POST" }
+    );
+  }
+
+  async revokeMcpOAuthConnection(mcpServerId: string): Promise<{ revoked: boolean }> {
+    return this.request<{ revoked: boolean }>(
+      `/api/me/mcp-oauth/${encodeURIComponent(mcpServerId)}`,
+      { method: "DELETE" }
     );
   }
 }
