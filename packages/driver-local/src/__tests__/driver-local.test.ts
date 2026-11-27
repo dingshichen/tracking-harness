@@ -857,4 +857,34 @@ describe("driver-local", () => {
       await driver.close();
     }
   });
+
+  it("supports sandbox hostLabel and environmentMode overrides while defaulting to local host (#124)", async () => {
+    const root = await makeTempWorkspace();
+    const localDriver = createLocalDriver({
+      workspaceRoot: root,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const sandboxDriver = createLocalDriver({
+      workspaceRoot: root,
+      dbPath: ":memory:",
+      enableBrowser: false,
+      environmentMode: "sandbox",
+      sandboxId: "local-sbx-ws-demo"
+    });
+    try {
+      const localEnv = await localDriver.env.getEnvironmentInfo(root);
+      expect(localEnv.mode).toBe("local");
+      expect(localEnv.hostLabel).toBe("This computer");
+      expect(localEnv.sandboxId).toBeUndefined();
+
+      const sandboxEnv = await sandboxDriver.env.getEnvironmentInfo(root);
+      expect(sandboxEnv.mode).toBe("sandbox");
+      expect(sandboxEnv.hostLabel).toBe("Cloud Sandbox (local-sbx-ws-demo)");
+      expect(sandboxEnv.sandboxId).toBe("local-sbx-ws-demo");
+    } finally {
+      await localDriver.close();
+      await sandboxDriver.close();
+    }
+  });
 });

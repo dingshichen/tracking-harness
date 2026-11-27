@@ -14084,3 +14084,230 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     expect(dialog.textContent).not.toContain("rt-org-2-hidden");
   });
 });
+
+describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边界 (#124)", () => {
+  const realClient = useHarnessStore.getState().client;
+  const realBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      bootstrapControlCenter: realBootstrap,
+      client: realClient,
+      platformBridge: null,
+      authStatus: "checking",
+      executionMode: "cloud",
+      currentUser: null,
+      activeOrg: null,
+      workspaces: [],
+      activeWorkspaceId: null,
+      environment: null,
+      sessions: [],
+      activeSessionId: null,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("Web 云端沙箱模式下 LeftSidebar 双行展示账户/工作区并配完整 title，RightInspector 严禁误标 This computer (#124)", () => {
+    const now = new Date().toISOString();
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      connected: true,
+      authStatus: "authenticated",
+      executionMode: "cloud",
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      currentUser: {
+        id: "u-124",
+        email: "e2e-admin@tracking-harness.dev",
+        displayName: "E2E Admin",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      activeOrg: {
+        id: "org-124",
+        name: "E2E Organization",
+        slug: "e2e-org",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["ask", "auto", "plan", "code"],
+        maxSandboxes: 10,
+        maxRunningSandboxes: 5,
+        sandboxImage: "tracking-harness/sandbox:latest",
+        systemInstructionsPrefix: "",
+        createdAt: now,
+        updatedAt: now
+      },
+      workspaces: [
+        {
+          id: "ws_d2bd560b7b964a08",
+          orgId: "org-124",
+          ownerUserId: "u-124",
+          name: "Default Workspace",
+          status: "active",
+          sandboxStatus: "running",
+          lastActiveAt: now,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeWorkspaceId: "ws_d2bd560b7b964a08",
+      sessions: [
+        {
+          id: "sess-cloud-124",
+          title: "Cloud Review",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/tmp/th-cp-sandboxes/ws_d2bd560b7b964a08",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-cloud-124",
+      environment: {
+        // 即使历史/降级驱动回传 This computer，Web 云端模式也不得暴露本机宿主标签
+        hostLabel: "This computer",
+        mode: "local",
+        platform: "win32 (x64)",
+        workspaceRoots: ["C:\\Users\\demo\\AppData\\Local\\Temp\\th-cp-sandboxes\\ws_d2bd560b7b964a08"],
+        activeRoot: "C:\\Users\\demo\\AppData\\Local\\Temp\\th-cp-sandboxes\\ws_d2bd560b7b964a08",
+        sandboxId: "local-sbx-ws_d2bd560b7b964a08",
+        vncAvailable: false
+      }
+    });
+
+    const webBridge = createBrowserPlatformBridge({
+      isDesktop: false,
+      platform: "web",
+      runtimeMode: "cloud",
+      defaultControlCenterUrl: "http://127.0.0.1:17721",
+      requireControlCenterAuth: true
+    });
+    render(<WorkbenchLayout platformBridge={webBridge} />);
+
+    const leftSidebar = screen.getByLabelText("Left Sidebar");
+    const accountTrigger = within(leftSidebar).getByTestId("sidebar-account-trigger");
+    expect(accountTrigger.getAttribute("title")).toBe(
+      "E2E Admin · Default Workspace (E2E Organization)"
+    );
+    expect(accountTrigger.getAttribute("aria-label")).toBe(
+      "Account & workspace menu: E2E Admin · Default Workspace"
+    );
+    expect(within(accountTrigger).getByTestId("sidebar-account-name").textContent).toBe("E2E Admin");
+    expect(within(accountTrigger).getByTestId("sidebar-environment-label").textContent).toBe(
+      "Default Workspace"
+    );
+
+    const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
+    expect(within(rightInspector).queryByText(/This computer/i)).toBeNull();
+    expect(within(rightInspector).getByTestId("environment-host-label").textContent).toBe(
+      "Cloud Sandbox"
+    );
+    expect(within(rightInspector).getByTestId("environment-host-label").getAttribute("title")).toContain(
+      "local-sbx-ws_d2bd560b7b964a08"
+    );
+    const wsLabel = within(rightInspector).getByTestId("environment-workspace-label");
+    expect(wsLabel.textContent).toBe("Default Workspace");
+    expect(wsLabel.getAttribute("title")).toContain("ws_d2bd560b7b964a08");
+    expect(wsLabel.getAttribute("title")).toContain("th-cp-sandboxes");
+  });
+
+  it("Desktop Local Daemon 模式下 LeftSidebar 双行展示 Local Daemon，RightInspector 保留 This computer 与本地路径 (#124)", () => {
+    const now = new Date().toISOString();
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      connected: true,
+      authStatus: "authenticated",
+      executionMode: "local-daemon",
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      currentUser: {
+        id: "u-124-d",
+        email: "e2e-admin@tracking-harness.dev",
+        displayName: "E2E Admin",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      activeOrg: {
+        id: "org-124",
+        name: "E2E Organization",
+        slug: "e2e-org",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["ask", "auto", "plan", "code"],
+        maxSandboxes: 10,
+        maxRunningSandboxes: 5,
+        sandboxImage: "tracking-harness/sandbox:latest",
+        systemInstructionsPrefix: "",
+        createdAt: now,
+        updatedAt: now
+      },
+      workspaces: [],
+      activeWorkspaceId: null,
+      sessions: [
+        {
+          id: "sess-local-124",
+          title: "Local Review",
+          status: "idle",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/repo/tracking_harness",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-local-124",
+      environment: {
+        hostLabel: "This computer",
+        mode: "local",
+        platform: "win32 (x64)",
+        workspaceRoots: ["/repo/tracking_harness"],
+        activeRoot: "/repo/tracking_harness",
+        gitBranch: "main",
+        gitDirtyCount: 0,
+        vncAvailable: false
+      }
+    });
+
+    const desktopBridge = createBrowserPlatformBridge({
+      isDesktop: true,
+      platform: "windows",
+      runtimeMode: "local-daemon",
+      defaultControlCenterUrl: "http://127.0.0.1:17721",
+      localDaemonUrl: "http://127.0.0.1:14310",
+      requireControlCenterAuth: true
+    });
+    render(<WorkbenchLayout platformBridge={desktopBridge} />);
+
+    const leftSidebar = screen.getByLabelText("Left Sidebar");
+    const accountTrigger = within(leftSidebar).getByTestId("sidebar-account-trigger");
+    expect(accountTrigger.getAttribute("title")).toBe(
+      "E2E Admin · Local Daemon (E2E Organization)"
+    );
+    expect(accountTrigger.getAttribute("aria-label")).toBe(
+      "Account & workspace menu: E2E Admin · Local Daemon"
+    );
+    expect(within(accountTrigger).getByTestId("sidebar-account-name").textContent).toBe("E2E Admin");
+    expect(within(accountTrigger).getByTestId("sidebar-environment-label").textContent).toBe(
+      "Local Daemon"
+    );
+
+    const rightInspector = screen.getByLabelText("Right Inspector Sidebar");
+    expect(within(rightInspector).getByTestId("environment-host-label").textContent).toBe(
+      "This computer"
+    );
+    const wsLabel = within(rightInspector).getByTestId("environment-workspace-label");
+    expect(wsLabel.textContent).toBe("repo · tracking_harness");
+    expect(wsLabel.getAttribute("title")).toBe("/repo/tracking_harness");
+  });
+});

@@ -143,6 +143,10 @@ export const RightInspector: React.FC<{
     settings,
     sessions,
     activeSessionId,
+    executionMode,
+    workspaces,
+    activeWorkspaceId,
+    activeOrg,
     compactSession,
     presets,
     activePresetId,
@@ -212,10 +216,53 @@ export const RightInspector: React.FC<{
     .slice(-2)
     .join(" · ");
 
+  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
+  const isDesktopRuntime =
+    executionMode === "local-daemon" ||
+    platformBridge.runtimeMode === "local-daemon" ||
+    (platformBridge.isDesktop && platformBridge.runtimeMode !== "cloud");
+  const isCloudSandbox =
+    environment?.mode === "sandbox" ||
+    (!isDesktopRuntime && executionMode === "cloud");
+  const rawHostLabel = environment?.hostLabel?.trim() ?? "";
+  const hostDisplayLabel = isCloudSandbox
+    ? !rawHostLabel ||
+      rawHostLabel === "This computer" ||
+      /^Cloud Sandbox\s*\(/i.test(rawHostLabel)
+      ? "Cloud Sandbox"
+      : rawHostLabel
+    : rawHostLabel || "This computer";
+  const hostDisplayTitle = isCloudSandbox
+    ? [hostDisplayLabel, environment?.sandboxId ?? activeWorkspace?.id]
+        .filter(Boolean)
+        .join(" · ")
+    : environment?.platform
+      ? `${hostDisplayLabel} · ${environment.platform}`
+      : hostDisplayLabel;
+  const workspaceDisplayLabel = isCloudSandbox
+    ? activeWorkspace?.name?.trim() ||
+      activeOrg?.name?.trim() ||
+      rootSegments ||
+      "Cloud Workspace"
+    : rootSegments || "No workspace mounted";
+  const workspaceDisplayTitle = isCloudSandbox
+    ? [
+        activeWorkspace?.name,
+        activeWorkspace?.id ?? environment?.sandboxId,
+        environment?.activeRoot
+      ]
+        .filter(Boolean)
+        .join(" · ") || undefined
+    : environment?.activeRoot;
+  const defaultPresetName =
+    isCloudSandbox && activeWorkspace?.name?.trim()
+      ? activeWorkspace.name.trim()
+      : rootSegments || "Default Workspace";
+
   const openPresetEditor = () => {
     setPresetError(null);
     setRenamingPresetId(null);
-    setPresetNameDraft(rootSegments || "Default Workspace");
+    setPresetNameDraft(defaultPresetName);
     setPresetEditorOpen(true);
     window.requestAnimationFrame(() => {
       presetInputRef.current?.focus();
@@ -226,7 +273,7 @@ export const RightInspector: React.FC<{
   const handleConfirmSavePreset = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (presetSaving) return;
-    const targetName = presetNameDraft.trim() || rootSegments || "Default Workspace";
+    const targetName = presetNameDraft.trim() || defaultPresetName;
     setPresetSaving(true);
     setPresetError(null);
     try {
@@ -496,8 +543,13 @@ export const RightInspector: React.FC<{
             Environment
           </h3>
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
-              {environment?.hostLabel ?? "This computer"}
+            <span
+              data-testid="environment-host-label"
+              className="truncate font-medium"
+              style={{ color: "var(--text-primary)" }}
+              title={hostDisplayTitle}
+            >
+              {hostDisplayLabel}
             </span>
             <button
               type="button"
@@ -517,8 +569,13 @@ export const RightInspector: React.FC<{
               {presetEditorOpen ? "Cancel" : presetSavedNotice ? "Saved" : "Save"}
             </button>
           </div>
-          <div className="mt-1.5 truncate" style={{ color: "var(--text-secondary)" }} title={environment?.activeRoot}>
-            {rootSegments || "No workspace mounted"}
+          <div
+            data-testid="environment-workspace-label"
+            className="mt-1.5 truncate"
+            style={{ color: "var(--text-secondary)" }}
+            title={workspaceDisplayTitle}
+          >
+            {workspaceDisplayLabel}
           </div>
           {environment?.gitBranch && (
             <div className="mt-1 flex items-center gap-2 font-code text-[11px]" style={{ color: "var(--text-muted)" }}>

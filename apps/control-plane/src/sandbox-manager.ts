@@ -315,11 +315,15 @@ export class LocalProcessSandboxLifecycleManager implements ISandboxLifecycleMan
     await fs.mkdir(dir, { recursive: true });
     const internalToken =
       options.internalToken?.trim() || crypto.randomBytes(24).toString("hex");
+    const sandboxId = `local-sbx-${workspaceId}`;
     const driver = createLocalDriver({
       workspaceRoot: dir,
       dbPath: useLegacy ? legacyDb : dbPath,
       homeDir: dir,
-      enableBrowser: false
+      enableBrowser: false,
+      hostLabel: `Cloud Sandbox (${sandboxId})`,
+      environmentMode: "sandbox",
+      sandboxId
     });
     const server = await createHarnessServer({
       driver,
@@ -329,7 +333,7 @@ export class LocalProcessSandboxLifecycleManager implements ISandboxLifecycleMan
     const serverUrl = await server.listen(0, "127.0.0.1");
 
     const info: SandboxEndpointInfo = {
-      sandboxId: `local-sbx-${workspaceId}`,
+      sandboxId,
       workspaceId,
       userId,
       status: "running",
