@@ -30,6 +30,7 @@ import {
 import { RightInspector } from "./RightInspector.js";
 import { SideChatDrawer } from "./SideChatDrawer.js";
 import { TerminalPane } from "./TerminalPane.js";
+import { WorktreeCleanupDialog } from "./WorktreeCleanupDialog.js";
 
 const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   platformBridge
@@ -52,6 +53,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     customizeModalOpen,
     routinesModalOpen,
     settingsModalOpen,
+    worktreeCleanupModal,
+    closeWorktreeCleanupModal,
     setModalOpen,
     activeArtifactId,
     workbenchMode,
@@ -230,6 +233,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     customizeModalOpen ||
     routinesModalOpen ||
     settingsModalOpen ||
+    Boolean(worktreeCleanupModal) ||
     domModalOpen;
   const previousCompactWorkspace = useRef(compactWorkspace);
 
@@ -412,6 +416,13 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       <CustomizeModal />
       <RoutinesModal />
       <SettingsModal />
+      {worktreeCleanupModal && (
+        <WorktreeCleanupDialog
+          session={worktreeCleanupModal.session}
+          mode={worktreeCleanupModal.mode}
+          onClose={closeWorktreeCleanupModal}
+        />
+      )}
 
       {toastMessage && (
         <div

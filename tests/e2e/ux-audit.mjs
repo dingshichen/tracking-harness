@@ -921,7 +921,7 @@ async function main() {
           const formErr = dialog.locator('[data-testid="mcp-form-error"]');
           await formErr.waitFor({ state: "visible", timeout: 3_000 });
           const errText = (await formErr.textContent()) || "";
-          if (!errText.includes("http:// or https://")) {
+          if (!errText.includes("http:// 或 https://")) {
             throw new Error(`非法 MCP URL 错误提示异常: ${errText}`);
           }
           if (settingsUpdateCalls > 0) {
@@ -1169,8 +1169,8 @@ async function main() {
           const testResultBox = dialog.locator('[data-testid="mcp-test-result"]');
           await testResultBox.waitFor({ state: "visible", timeout: 10_000 });
           const testResultText = (await testResultBox.textContent()) || "";
-          if (!testResultText.includes("1 tool")) {
-            throw new Error(`#102 MCP 表单内连通测试未返回 1 tool: ${testResultText}`);
+          if (!testResultText.includes("1 个工具")) {
+            throw new Error(`#102 MCP 表单内连通测试未返回 1 个工具: ${testResultText}`);
           }
           await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
           const stubCard = dialog.locator('[data-testid="mcp-item-stub-live-e2e"]');
@@ -1190,7 +1190,7 @@ async function main() {
           const stubToolBadge = stubCard.locator('[data-testid="mcp-tool-count-stub-live-e2e"]');
           await stubToolBadge.waitFor({ state: "visible", timeout: 10_000 });
           const stubBadgeText = (await stubToolBadge.textContent()) || "";
-          if (!stubBadgeText.includes("1 tool")) {
+          if (!stubBadgeText.includes("1 个工具")) {
             throw new Error(`#102 卡片快捷测试后 toolCount 未更新: ${stubBadgeText}`);
           }
           await dialog.locator('[data-testid="settings-mcp-section"]').evaluate((el) => {
@@ -1430,7 +1430,7 @@ async function main() {
       if (!composerAndMarkdown.hasBoldMockAgent || composerAndMarkdown.hasRawAsterisks) {
         throw new Error(`Assistant 回复未正确渲染 Markdown 粗体: ${JSON.stringify(composerAndMarkdown)}`);
       }
-      if (!composerAndMarkdown.msgUsageText.includes("tok") || !composerAndMarkdown.sessUsageText.includes("tok")) {
+      if (!composerAndMarkdown.msgUsageText.includes("Token") || !composerAndMarkdown.sessUsageText.includes("Token")) {
         throw new Error(`会话或消息级 Token 用量未展示: ${JSON.stringify(composerAndMarkdown)}`);
       }
 
@@ -1785,7 +1785,7 @@ async function main() {
         await folderInput.fill(validWorkspaceRoot);
         await folderInput.press("Enter");
         await page.locator('[data-testid="folder-mount-bar"]').waitFor({ state: "hidden", timeout: 8_000 });
-        await page.getByText(`Mounted folder: ${validWorkspaceRoot}`, { exact: true }).waitFor({
+        await page.getByText(`已挂载文件夹：${validWorkspaceRoot}`, { exact: true }).waitFor({
           state: "visible",
           timeout: 5_000
         });
@@ -2621,7 +2621,7 @@ async function main() {
         });
         if (
           capsuleCheck.statusAttr !== "awaiting-input" ||
-          capsuleCheck.badgeText !== "Awaiting input" ||
+          capsuleCheck.badgeText !== "等待输入" ||
           capsuleCheck.iconColor === "rgb(27, 127, 55)" ||
           capsuleCheck.iconColor === "rgb(126, 231, 135)"
         ) {
@@ -2633,7 +2633,7 @@ async function main() {
         await guardBanner.waitFor({ state: "visible", timeout: 5_000 });
         const composerInput = page.locator('[data-testid="composer-input"]');
         const guardPlaceholder = await composerInput.getAttribute("placeholder");
-        if (guardPlaceholder !== "Resolve the pending prompt above to continue...") {
+        if (guardPlaceholder !== "请先处理上方的待确认提示...") {
           throw new Error(`中断挂起期主输入框占位符异常: ${guardPlaceholder}`);
         }
         const sendBtn = page.locator('button[aria-label="发送消息"]');
@@ -2695,7 +2695,7 @@ async function main() {
 
         const mdOption = page.locator('button[role="radio"]:has-text("Markdown Report")');
         const jsonOption = page.locator('button[role="radio"]:has-text("Structured JSON")');
-        const continueBtn = page.locator('button:has-text("Continue")');
+        const continueBtn = page.locator('button:has-text("继续")');
 
         // 未选任何选项且无自定义输入时，必须禁止提交且不得发出 RPC
         const mdCheckedBefore = await mdOption.getAttribute("aria-checked");
@@ -2747,7 +2747,7 @@ async function main() {
       await composerInput.click({ timeout: 8_000 });
       await composerInput.fill("[todo] Plan architecture review");
       await composerInput.press("Enter");
-      await page.locator('text=Live Execution Plan').waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('text=实时执行计划').waitFor({ state: "visible", timeout: 15_000 });
       const enterState = await page.evaluate(() => {
         const el = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
         return {
@@ -3026,8 +3026,8 @@ async function main() {
         if (expectedTitle && result.selectTitle !== expectedTitle) {
           throw new Error(`${contextLabel}: 文件选择器 title tooltip 异常 (${result.selectTitle} !== ${expectedTitle})`);
         }
-        if (result.paneText.includes("回合结束后可提交") || result.paneText.includes("当前文件")) {
-          throw new Error(`${contextLabel}: Diff Review 面板存在残留中文文案: ${JSON.stringify({ submitText: result.submitText, activeGroupText: result.activeGroupText })}`);
+        if (result.paneText.includes("Wait for turn to finish") || result.paneText.includes("Current file")) {
+          throw new Error(`${contextLabel}: Diff 审查面板存在残留英文文案: ${JSON.stringify({ submitText: result.submitText, activeGroupText: result.activeGroupText })}`);
         }
         if (expectedSubmitText && !result.submitText?.includes(expectedSubmitText)) {
           throw new Error(`${contextLabel}: 提交按钮文案异常 (${result.submitText} !includes ${expectedSubmitText})`);
@@ -3225,7 +3225,7 @@ async function main() {
       const runningHeaderAndSticky = await assertHeaderAndStickyInline("07b-running-mutex", {
         expectedTitle: "/autopilot-e2e-note.md",
         expectStickyScrolled: true,
-        expectedSubmitText: "Wait for turn to finish",
+        expectedSubmitText: "回合结束后可提交",
         expectCurrentFileBadge: true
       });
       const runningTelemetry = await collectDomTelemetry(page);
@@ -3608,7 +3608,7 @@ async function main() {
         throw new Error(`新建第二个终端标签时错误串入了第一个终端的输出: ${tab2Text}`);
       }
 
-      const secondTab = terminal.locator('[role="tab"]', { hasText: "Terminal 2" });
+      const secondTab = terminal.locator('[role="tab"]', { hasText: "终端 2" });
       await secondTab.dblclick();
       const renameInput = terminal.locator('input[aria-label="重命名 终端 2"]');
       await renameInput.waitFor({ state: "visible", timeout: 3_000 });
@@ -3621,7 +3621,7 @@ async function main() {
 
       const multiTerminalLightScreenshot = await snap(page, "08g-terminal-multitabs-light.png");
 
-      await terminal.locator('[role="tab"]', { hasText: "Terminal 1" }).click();
+      await terminal.locator('[role="tab"]', { hasText: "终端 1" }).click();
       await page.waitForTimeout(200);
       const tab1RestoredText = await readActiveTerminalText();
       if (!tab1RestoredText.includes("TH_TERM_ONE_100") || tab1RestoredText.includes("TH_TERM_TWO_100")) {
@@ -5289,8 +5289,8 @@ async function main() {
         const failedBadgeText = (
           await errCapsule.locator('[data-testid="tool-call-failed-badge"]').textContent()
         )?.trim();
-        if (failedBadgeText !== "Failed") {
-          throw new Error(`失败工具胶囊缺少 Failed 状态标识，实际: ${failedBadgeText}`);
+        if (failedBadgeText !== "失败") {
+          throw new Error(`失败工具胶囊缺少 失败 状态标识，实际: ${failedBadgeText}`);
         }
 
         // 展开失败工具胶囊，断言错误输出区可见且具备 .slim-scroll
@@ -7306,7 +7306,7 @@ async function main() {
         await desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("自定义")').first().click();
         const dialog = desktopPage
           .locator('[role="dialog"]')
-          .filter({ hasText: `Discovered Skills (${expectedCount})` })
+          .filter({ hasText: `已发现 Skills（${expectedCount}）` })
           .first();
         await dialog.waitFor({ state: "visible", timeout: 8_000 });
         const dialogText = await dialog.innerText();
@@ -7460,7 +7460,7 @@ async function main() {
 
         // 选择澄清项并继续执行直至回合结束，验证任务完成后再次激活/释放防休眠与完成通知
         await desktopPage.locator('button[role="radio"]:has-text("Markdown Report")').click();
-        await desktopPage.locator('button:has-text("Continue")').click();
+        await desktopPage.locator('button:has-text("继续")').click();
         await desktopPage.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
         await desktopPage
           .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
@@ -8564,9 +8564,11 @@ async function main() {
           throw new Error(`15m RightInspector Worktree 信息不匹配: ui=(${uiBranch}, ${uiPath}), expected=(${s1.worktree.branch}, ${s1.worktree.path})`);
         }
 
-        // 打开终端，确认 S1 的 PTY cwd 指向 s1.worktree.path
-        await desktopPage.keyboard.press("Control+`");
+        // 打开终端（若 Code 模式已自动展开则直接复用），确认 S1 的 PTY cwd 指向 s1.worktree.path
         const termSection = desktopPage.locator('section[aria-label="终端"]');
+        if (!(await termSection.isVisible().catch(() => false))) {
+          await desktopPage.keyboard.press("Control+`");
+        }
         await termSection.waitFor({ state: "visible", timeout: 8_000 });
         let s1Ptys = [];
         const ptyDeadline = Date.now() + 8_000;
@@ -8660,16 +8662,19 @@ async function main() {
         }
         await cleanupDialog.locator('[data-testid="worktree-delete-branch-checkbox"]').check();
         await cleanupDialog.locator('[data-testid="worktree-force-cleanup-checkbox"]').check();
+        await desktopPage.waitForTimeout(220);
         const cleanupShot = await snap(desktopPage, "15m-code-worktree-cleanup-dialog.png");
 
-        // 在深色 + 1024px 视口检查弹窗零溢出
+        // 在深色 + 1024px 视口检查弹窗零溢出且确认弹窗在响应式断点切换时不被卸载
         await desktopPage.setViewportSize({ width: 1024, height: 768 });
         await desktopPage.waitForTimeout(120);
+        await cleanupDialog.waitFor({ state: "visible", timeout: 3_000 });
         const dialogCompactTelemetry = await collectDomTelemetry(desktopPage);
         if (dialogCompactTelemetry.horizontalOverflowPx > 0 || dialogCompactTelemetry.unlabeledVisibleButtonsCount > 0) {
           throw new Error(`15m 1024px Worktree 清理弹窗遥测异常: ${JSON.stringify(dialogCompactTelemetry)}`);
         }
         await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        await confirmCleanupBtn.waitFor({ state: "visible", timeout: 3_000 });
 
         await confirmCleanupBtn.click();
         await cleanupDialog.waitFor({ state: "hidden", timeout: 12_000 });
@@ -9044,13 +9049,15 @@ async function main() {
         }
         const defaultModeSelect = adminPage.locator('select[aria-label="默认权限模式"]');
         const initialDefaultMode = await defaultModeSelect.inputValue();
+        const modeLabelMap = { auto: "自动", ask: "询问", plan: "规划", code: "编码" };
+        const initialDefaultLabel = modeLabelMap[initialDefaultMode] ?? initialDefaultMode;
         const activeModeBtn = adminPage
           .locator('[data-testid="admin-policy-view"]')
-          .getByRole("button", { name: `✓ ${initialDefaultMode}`, exact: true });
+          .getByRole("button", { name: `✓ ${initialDefaultLabel}`, exact: true });
         await activeModeBtn.click();
         await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
         const linkedOptions = await defaultModeSelect.locator("option").allTextContents();
-        if (linkedOptions.includes(initialDefaultMode) || (await defaultModeSelect.inputValue()) === initialDefaultMode) {
+        if (linkedOptions.includes(initialDefaultLabel) || (await defaultModeSelect.inputValue()) === initialDefaultMode) {
           throw new Error(`取消允许当前默认模式后下拉框未联动切换 (#135): options=${JSON.stringify(linkedOptions)}`);
         }
         await adminPage.locator('[data-testid="policy-discard-btn"]').click();
@@ -9170,14 +9177,14 @@ async function main() {
         if ((await morningAdminRow.getByText("Webhook 未启用", { exact: true }).count()) === 0) {
           throw new Error("未启用 Webhook 的 Routine 应显示 Webhook 未启用 徽章");
         }
-        if ((await morningAdminRow.locator('button:has-text("轮换 Webhook Secret")').count()) !== 0) {
-          throw new Error("未启用 Webhook 的 Routine 不应暴露 轮换 Webhook Secret 按钮");
+        if ((await morningAdminRow.locator('button:has-text("轮换 Webhook 密钥")').count()) !== 0) {
+          throw new Error("未启用 Webhook 的 Routine 不应暴露 轮换 Webhook 密钥 按钮");
         }
         if ((await webhookAdminRow.getByText("Webhook 已启用", { exact: true }).count()) === 0) {
           throw new Error("已启用 Webhook 的 Routine 应显示 Webhook 已启用 徽章");
         }
-        if ((await webhookAdminRow.locator('button:has-text("轮换 Webhook Secret")').count()) === 0) {
-          throw new Error("已启用 Webhook 的 Routine 应展示 轮换 Webhook Secret 按钮");
+        if ((await webhookAdminRow.locator('button:has-text("轮换 Webhook 密钥")').count()) === 0) {
+          throw new Error("已启用 Webhook 的 Routine 应展示 轮换 Webhook 密钥 按钮");
         }
 
         const morningRoutineTestId = (await morningAdminRow.getAttribute("data-testid")) || "";

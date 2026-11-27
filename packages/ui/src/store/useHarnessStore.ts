@@ -299,6 +299,11 @@ export interface PendingSearchLocateState extends SessionLocateTarget {
   seq: number;
 }
 
+export interface WorktreeCleanupModalState {
+  session: SessionSummary;
+  mode: "delete" | "archive" | "cleanup";
+}
+
 export interface HarnessUiState {
   client: HarnessRpcClient;
   controlCenterClient: ControlCenterClient;
@@ -357,6 +362,7 @@ export interface HarnessUiState {
   routinesModalOpen: boolean;
   settingsModalOpen: boolean;
   settingsFocusSection: SettingsSection | null;
+  worktreeCleanupModal: WorktreeCleanupModalState | null;
 
   // 历史记录导航（< >）
   navHistory: string[];
@@ -472,6 +478,11 @@ export interface HarnessUiState {
   ) => void;
   openSettings: (section?: SettingsSection) => void;
   clearSettingsFocusSection: () => void;
+  openWorktreeCleanupModal: (
+    session: SessionSummary,
+    mode: "delete" | "archive" | "cleanup"
+  ) => void;
+  closeWorktreeCleanupModal: () => void;
 
   createNewSession: (options?: {
     groupId?: string;
@@ -1753,6 +1764,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   routinesModalOpen: false,
   settingsModalOpen: false,
   settingsFocusSection: null,
+  worktreeCleanupModal: null,
 
   navHistory: [],
   navCursor: -1,
@@ -3238,6 +3250,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   clearSettingsFocusSection: () => set({ settingsFocusSection: null }),
+
+  openWorktreeCleanupModal: (session, mode) =>
+    set({ worktreeCleanupModal: { session, mode } }),
+
+  closeWorktreeCleanupModal: () => set({ worktreeCleanupModal: null }),
 
   setPendingSessionUseWorktree: (enabled: boolean) => set({ pendingSessionUseWorktree: enabled }),
 

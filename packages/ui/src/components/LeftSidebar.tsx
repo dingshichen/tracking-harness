@@ -24,7 +24,6 @@ import {
 } from "lucide-react";
 import type { SessionSummary } from "@tracking-harness/protocol";
 import { isEnvironmentGitRepo, useHarnessStore } from "../store/useHarnessStore.js";
-import { WorktreeCleanupDialog } from "./WorktreeCleanupDialog.js";
 import {
   formatPermissionModeLabel,
   formatSandboxStatusLabel,
@@ -162,6 +161,7 @@ export const LeftSidebar: React.FC = () => {
     navigateForward,
     setModalOpen,
     openSettings,
+    openWorktreeCleanupModal,
     settings,
     theme,
     toggleTheme,
@@ -194,10 +194,6 @@ export const LeftSidebar: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [deletingSession, setDeletingSession] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [worktreeDialog, setWorktreeDialog] = useState<{
-    session: SessionSummary;
-    mode: "delete" | "archive";
-  } | null>(null);
   const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
   const [groupNameInput, setGroupNameInput] = useState("");
   const gatewayRef = useRef<HTMLDivElement>(null);
@@ -287,7 +283,7 @@ export const LeftSidebar: React.FC = () => {
 
   const requestDeleteSession = (item: SessionSummary) => {
     if (item.worktree) {
-      setWorktreeDialog({ session: item, mode: "delete" });
+      openWorktreeCleanupModal(item, "delete");
       return;
     }
     setDeleteError(null);
@@ -297,7 +293,7 @@ export const LeftSidebar: React.FC = () => {
 
   const requestArchiveToggle = (item: SessionSummary) => {
     if (!item.isArchived && item.worktree) {
-      setWorktreeDialog({ session: item, mode: "archive" });
+      openWorktreeCleanupModal(item, "archive");
       return;
     }
     void toggleSessionArchive(item.id);
@@ -1313,13 +1309,6 @@ export const LeftSidebar: React.FC = () => {
             </div>
           </div>
         </ModalBackdrop>
-      )}
-      {worktreeDialog && (
-        <WorktreeCleanupDialog
-          session={worktreeDialog.session}
-          mode={worktreeDialog.mode}
-          onClose={() => setWorktreeDialog(null)}
-        />
       )}
     </aside>
   );

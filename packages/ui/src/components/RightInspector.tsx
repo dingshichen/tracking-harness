@@ -38,7 +38,6 @@ import {
 } from "../utils/labels.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
-import { WorktreeCleanupDialog } from "./WorktreeCleanupDialog.js";
 
 interface CollapsibleAssetListProps {
   id: string;
@@ -167,6 +166,7 @@ export const RightInspector: React.FC<{
     toggleMcpServer,
     setModalOpen,
     openSettings,
+    openWorktreeCleanupModal,
     refreshWorkspaceTree,
     showToast
   } = useHarnessStore();
@@ -184,7 +184,6 @@ export const RightInspector: React.FC<{
   const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
   const [presetError, setPresetError] = useState<string | null>(null);
   const [presetSavedNotice, setPresetSavedNotice] = useState(false);
-  const [worktreeCleanupOpen, setWorktreeCleanupOpen] = useState(false);
   const [copiedWorktreeField, setCopiedWorktreeField] = useState<"branch" | "path" | "merge" | null>(null);
   const presetInputRef = useRef<HTMLInputElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
@@ -201,10 +200,6 @@ export const RightInspector: React.FC<{
       }
     };
   }, []);
-
-  useEffect(() => {
-    setWorktreeCleanupOpen(false);
-  }, [activeSessionId]);
 
   const handleCopyWorktreeText = async (
     field: "branch" | "path" | "merge",
@@ -757,7 +752,11 @@ export const RightInspector: React.FC<{
                 <button
                   type="button"
                   data-testid="worktree-cleanup-trigger-btn"
-                  onClick={() => setWorktreeCleanupOpen(true)}
+                  onClick={() => {
+                    if (activeSession) {
+                      openWorktreeCleanupModal(activeSession, "cleanup");
+                    }
+                  }}
                   className="inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10.5px] transition hover:bg-[var(--bg-hover)]"
                   style={{
                     border: "1px solid var(--border-subtle)",
@@ -1451,13 +1450,6 @@ export const RightInspector: React.FC<{
           )}
         </section>
       </div>
-      {worktreeCleanupOpen && activeSession?.worktree && (
-        <WorktreeCleanupDialog
-          session={activeSession}
-          mode="cleanup"
-          onClose={() => setWorktreeCleanupOpen(false)}
-        />
-      )}
     </aside>
   );
 };

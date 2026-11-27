@@ -15596,6 +15596,35 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
       expect(screen.getByTestId("worktree-merge-guide")).toBeTruthy();
     });
 
+    // 响应式断点切换（1440 -> 1024 -> 1440）不得卸载或销毁打开中的 WorktreeCleanupDialog
+    const prevWidthDesc = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const prevInnerWidth = window.innerWidth;
+    try {
+      await act(async () => {
+        Object.defineProperty(window, "innerWidth", {
+          configurable: true,
+          writable: true,
+          value: 1024
+        });
+        fireEvent(window, new Event("resize"));
+      });
+      expect(screen.getByTestId("worktree-cleanup-dialog")).toBeTruthy();
+    } finally {
+      await act(async () => {
+        if (prevWidthDesc) {
+          Object.defineProperty(window, "innerWidth", prevWidthDesc);
+        } else {
+          Object.defineProperty(window, "innerWidth", {
+            configurable: true,
+            writable: true,
+            value: prevInnerWidth
+          });
+        }
+        fireEvent(window, new Event("resize"));
+      });
+    }
+    expect(screen.getByTestId("worktree-cleanup-dialog")).toBeTruthy();
+
     const confirmBtn = screen.getByTestId("worktree-cleanup-confirm-btn") as HTMLButtonElement;
     expect(confirmBtn.disabled).toBe(true);
 
