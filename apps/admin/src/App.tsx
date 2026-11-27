@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -95,7 +95,9 @@ const ADMIN_THEME_STORAGE_KEY = "tracking-harness:admin-theme";
 function loadPersistedAdminTheme(): "light" | "dark" {
   if (typeof window === "undefined") return "light";
   try {
-    return window.localStorage.getItem(ADMIN_THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+    const saved = window.localStorage.getItem(ADMIN_THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+    document.documentElement.classList.toggle("dark", saved === "dark");
+    return saved;
   } catch {
     return "light";
   }
@@ -180,7 +182,7 @@ export const App: React.FC<{
     [initialClient]
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     savePersistedAdminTheme(theme);
   }, [theme]);
@@ -344,8 +346,7 @@ export const App: React.FC<{
               window.history.replaceState({}, "", "/");
               window.location.reload();
             }}
-            className="rounded-xl px-4 py-2 text-xs font-medium text-white"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
           >
             前往中控中心首页
           </button>
@@ -440,15 +441,16 @@ export const App: React.FC<{
       <button
         key={item.id}
         type="button"
+        aria-current={active ? "page" : undefined}
         onClick={() => setActiveTab(item.id)}
-        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition hover:bg-[var(--bg-hover)]"
-        style={{
-          backgroundColor: active ? "var(--bg-active)" : "transparent",
-          color: active ? "var(--text-primary)" : "var(--text-secondary)"
-        }}
+        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium ${
+          active
+            ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+            : "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        }`}
       >
         <Icon className="h-4 w-4 shrink-0" />
-        <span>{item.label}</span>
+        <span className="truncate">{item.label}</span>
       </button>
     );
   };
@@ -506,9 +508,20 @@ export const App: React.FC<{
         </div>
 
         <div className="space-y-2 pt-3" style={{ borderTop: "1px solid var(--border-subtle)" }}>
-          <div className="px-2">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="min-w-0 truncate font-medium">{user?.displayName}</span>
+          <div className="space-y-1 px-2" data-testid="sidebar-user-card">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="min-w-0 flex-1 truncate font-medium" title={user?.displayName}>
+                {user?.displayName}
+              </span>
+            </div>
+            <div
+              className="font-code truncate text-[11px]"
+              title={user?.email}
+              style={{ color: "var(--text-muted)" }}
+            >
+              {user?.email}
+            </div>
+            <div className="pt-0.5">
               <StatusBadge
                 tone={canWrite ? "accent" : "neutral"}
                 label={
@@ -520,17 +533,14 @@ export const App: React.FC<{
                 }
               />
             </div>
-            <div className="font-code truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
-              {user?.email}
-            </div>
           </div>
 
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-              className="flex flex-1 items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-              style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+              className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+              style={{ border: "1px solid var(--border-subtle)" }}
             >
               {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
               <span>{theme === "light" ? "深色" : "浅色"}</span>

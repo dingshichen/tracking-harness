@@ -70,8 +70,8 @@ export const WorkspacesView: React.FC<{
         <button
           type="button"
           onClick={() => void load()}
-          className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-          style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+          className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+          style={{ border: "1px solid var(--border-subtle)" }}
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>
@@ -144,8 +144,7 @@ export const WorkspacesView: React.FC<{
                           <button
                             type="button"
                             onClick={() => onInspectRuntime(ws.id)}
-                            className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                            style={{ backgroundColor: "var(--bg-sidebar)" }}
+                            className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
                           >
                             <Activity className="h-3 w-3" />
                             <span>运行数据</span>
@@ -157,8 +156,7 @@ export const WorkspacesView: React.FC<{
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void act(ws.id, () => client.wakeWorkspace(ws.id))}
-                                  className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-green-600 hover:bg-green-500/10 disabled:opacity-50"
-                                  style={{ backgroundColor: "var(--bg-sidebar)" }}
+                                  className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] text-green-600 hover:bg-green-500/10 disabled:opacity-50"
                                 >
                                   <Play className="h-3 w-3" />
                                   <span>唤醒</span>
@@ -169,8 +167,7 @@ export const WorkspacesView: React.FC<{
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void act(ws.id, () => client.stopWorkspace(ws.id))}
-                                  className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-amber-600 hover:bg-amber-500/10 disabled:opacity-50"
-                                  style={{ backgroundColor: "var(--bg-sidebar)" }}
+                                  className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] text-amber-600 hover:bg-amber-500/10 disabled:opacity-50"
                                 >
                                   <Square className="h-3 w-3" />
                                   <span>停止</span>
@@ -180,8 +177,7 @@ export const WorkspacesView: React.FC<{
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void act(ws.id, () => client.restartWorkspace(ws.id))}
-                                className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                                style={{ backgroundColor: "var(--bg-sidebar)" }}
+                                className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
                               >
                                 <RotateCcw className="h-3 w-3" />
                                 <span>重启</span>

@@ -289,8 +289,8 @@ export const McpCatalogView: React.FC<{
           <button
             type="button"
             onClick={() => void load()}
-            className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-            style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+            className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+            style={{ border: "1px solid var(--border-subtle)" }}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
@@ -299,8 +299,7 @@ export const McpCatalogView: React.FC<{
             <button
               type="button"
               onClick={openCreateForm}
-              className="flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-medium text-white"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>发布推荐 MCP</span>
@@ -330,11 +329,8 @@ export const McpCatalogView: React.FC<{
                       key={tpl.id}
                       type="button"
                       onClick={() => applyTemplate(tpl)}
-                      className="rounded-lg px-2.5 py-1 text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
-                      style={{
-                        backgroundColor: "var(--bg-elevated)",
-                        border: "1px solid var(--border-subtle)"
-                      }}
+                      className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
+                      style={{ border: "1px solid var(--border-subtle)" }}
                     >
                       {tpl.name}
                     </button>
@@ -475,11 +471,8 @@ export const McpCatalogView: React.FC<{
                       { key: "", value: "", secret: false, secretPinned: false }
                     ])
                   }
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                  style={{ border: "1px solid var(--border-subtle)" }}
                 >
                   <Plus className="h-3 w-3" />
                   <span>{transport === "stdio" ? "添加环境变量" : "添加请求头"}</span>
@@ -546,12 +539,12 @@ export const McpCatalogView: React.FC<{
                             )
                           )
                         }
-                        className="rounded-lg px-2 py-1.5"
-                        style={{
-                          backgroundColor: row.secret ? "var(--accent-soft)" : "var(--bg-elevated)",
-                          color: row.secret ? "var(--accent)" : "var(--text-muted)",
-                          border: "1px solid var(--border-subtle)"
-                        }}
+                        className={`rounded-lg px-2 py-1.5 ${
+                          row.secret
+                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                        style={{ border: "1px solid var(--border-subtle)" }}
                       >
                         <Lock className="h-3.5 w-3.5" />
                       </button>
@@ -585,16 +578,15 @@ export const McpCatalogView: React.FC<{
               <button
                 type="button"
                 onClick={resetForm}
-                className="rounded-xl px-3.5 py-1.5 hover:bg-[var(--bg-hover)]"
-                style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+                className="rounded-xl bg-[var(--bg-elevated)] px-3.5 py-1.5 hover:bg-[var(--bg-hover)]"
+                style={{ border: "1px solid var(--border-subtle)" }}
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-xl px-4 py-1.5 font-medium text-white disabled:opacity-50"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="rounded-xl bg-[var(--accent)] px-4 py-1.5 font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
               >
                 {saving ? "保存中..." : editingId ? "更新目录项" : "发布目录项"}
               </button>
@@ -652,11 +644,8 @@ export const McpCatalogView: React.FC<{
                         type="button"
                         disabled={rowBusy}
                         onClick={() => void handleToggleItem(item)}
-                        className="rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                        style={{
-                          backgroundColor: "var(--bg-elevated)",
-                          border: "1px solid var(--border-subtle)"
-                        }}
+                        className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                        style={{ border: "1px solid var(--border-subtle)" }}
                       >
                         {item.enabled ? "停用" : "启用"}
                       </button>

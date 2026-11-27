@@ -1405,6 +1405,121 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
     expect(screen.queryByRole("button", { name: "编辑 MCP Docs Readonly" })).toBeNull();
     expect(screen.queryByRole("button", { name: "删除 MCP Docs Readonly" })).toBeNull();
   });
+
+  it("renders single-line sidebar role badges, aria-current='page', hoverable buttons without inline backgroundColor, and syncs dark theme on init (#116)", async () => {
+    // 1) 预先设置深色主题，验证初始化即同步写入 html.dark
+    window.localStorage.setItem("tracking-harness:admin-theme", "dark");
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-member-116"
+    });
+    const memberClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("member")),
+      getMyUsage: vi.fn(async () => ({
+        dashboard: {
+          range: "30d" as const,
+          from: now,
+          to: now,
+          totals: {
+            requests: 1,
+            inputTokens: 100,
+            outputTokens: 50,
+            totalTokens: 150,
+            costUsd: 0.01,
+            orgCostUsd: 0.01,
+            personalByokCostUsd: 0,
+            orgTokens: 150,
+            personalByokTokens: 0
+          },
+          byUser: [],
+          byModel: [],
+          byWorkspace: [],
+          byDay: []
+        },
+        logs: []
+      })),
+      getMyQuotas: vi.fn(async () => []),
+      listMyWorkspaces: vi.fn(async () => []),
+      getMyCatalog: vi.fn(async () => ({
+        models: [],
+        policy: {
+          defaultPermissionMode: "auto" as const,
+          allowedPermissionModes: ["auto"] as ("ask" | "auto" | "plan")[],
+          systemInstructionsPrefix: ""
+        }
+      }))
+    });
+
+    render(<App initialClient={memberClient} />);
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portal-my-usage-view")).toBeTruthy();
+    });
+
+    // 2) member 角色徽章与用户名卡片具备防挤压单行样式
+    const userCard = screen.getByTestId("sidebar-user-card");
+    const memberBadge = within(userCard).getByText("member (普通成员)").closest("[data-status-tone]") as HTMLElement;
+    expect(memberBadge.className).toContain("shrink-0");
+    expect(memberBadge.className).toContain("whitespace-nowrap");
+    const memberName = within(userCard).getByText("Carl Member");
+    expect(memberName.className).toContain("min-w-0");
+    expect(memberName.className).toContain("truncate");
+
+    // 3) 侧栏导航项 aria-current="page" 随点击唯一切换，且无内联 backgroundColor 覆盖 hover
+    const nav = screen.getByLabelText("Control Center Sections");
+    const myUsageBtn = within(nav).getByRole("button", { name: "我的用量" });
+    const profileBtn = within(nav).getByRole("button", { name: "个人资料与安全" });
+    expect(myUsageBtn.getAttribute("aria-current")).toBe("page");
+    expect(profileBtn.getAttribute("aria-current")).toBeNull();
+    expect(profileBtn.style.backgroundColor).toBe("");
+    expect(profileBtn.className).toContain("hover:bg-[var(--bg-hover)]");
+    expect(myUsageBtn.className.split(/\s+/)).not.toContain("transition");
+
+    const themeBtn = screen.getByRole("button", { name: "浅色" });
+    expect(themeBtn.style.backgroundColor).toBe("");
+    expect(themeBtn.className).toContain("hover:bg-[var(--bg-hover)]");
+
+    fireEvent.click(profileBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId("portal-my-profile-view")).toBeTruthy();
+    });
+    expect(profileBtn.getAttribute("aria-current")).toBe("page");
+    expect(myUsageBtn.getAttribute("aria-current")).toBeNull();
+
+    // 4) 切回管理员视图，验证各顶部刷新/查询按钮均不写死内联 backgroundColor
+    cleanup();
+    window.localStorage.removeItem("tracking-harness:admin-theme");
+    document.documentElement.classList.remove("dark");
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-116"
+    });
+    const adminClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin"))
+    });
+    render(<App initialClient={adminClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const overviewRefreshBtn = screen.getByRole("button", { name: "刷新" });
+    expect(overviewRefreshBtn.style.backgroundColor).toBe("");
+    expect(overviewRefreshBtn.className).toContain("hover:bg-[var(--bg-hover)]");
+
+    const adminNav = screen.getByLabelText("Control Center Sections");
+    const quotasNavBtn = within(adminNav).getByRole("button", { name: "配额与用量" });
+    fireEvent.click(quotasNavBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-quotas-usage-view")).toBeTruthy();
+    });
+    expect(quotasNavBtn.getAttribute("aria-current")).toBe("page");
+    expect(within(adminNav).getByRole("button", { name: "总览 Overview" }).getAttribute("aria-current")).toBeNull();
+
+    const quotasRefreshBtn = screen.getByRole("button", { name: "刷新配额与用量" });
+    expect(quotasRefreshBtn.style.backgroundColor).toBe("");
+    expect(quotasRefreshBtn.className).toContain("hover:bg-[var(--bg-hover)]");
+  });
 });
 
 function createDeferred<T>() {

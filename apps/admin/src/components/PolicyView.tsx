@@ -445,12 +445,12 @@ export const PolicyView: React.FC<{
                         type="button"
                         disabled={!canWrite}
                         onClick={() => toggleAllowedMode(m)}
-                        className="rounded-xl px-3 py-1.5 font-medium disabled:opacity-60"
-                        style={{
-                          backgroundColor: checked ? "var(--accent-soft)" : "var(--bg-sidebar)",
-                          color: checked ? "var(--accent)" : "var(--text-secondary)",
-                          border: "1px solid var(--border-subtle)"
-                        }}
+                        className={`rounded-xl px-3 py-1.5 font-medium disabled:opacity-60 ${
+                          checked
+                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                        style={{ border: "1px solid var(--border-subtle)" }}
                       >
                         {checked ? `✓ ${m}` : m}
                       </button>
@@ -535,12 +535,8 @@ export const PolicyView: React.FC<{
                         type="button"
                         data-testid="policy-denied-tools-add-btn"
                         onClick={() => addDeniedToolPattern(toolPatternDraft)}
-                        className="flex shrink-0 items-center gap-1 rounded-xl px-3 py-1.5 font-medium"
-                        style={{
-                          backgroundColor: "var(--bg-sidebar)",
-                          color: "var(--text-primary)",
-                          border: "1px solid var(--border-subtle)"
-                        }}
+                        className="flex shrink-0 items-center gap-1 rounded-xl bg-[var(--bg-sidebar)] px-3 py-1.5 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        style={{ border: "1px solid var(--border-subtle)" }}
                       >
                         <Plus className="h-3.5 w-3.5" />
                         <span>添加规则</span>
@@ -556,12 +552,8 @@ export const PolicyView: React.FC<{
                             type="button"
                             disabled={exists}
                             onClick={() => addDeniedToolPattern(preset)}
-                            className="font-code rounded-lg px-2 py-0.5 transition disabled:opacity-45"
-                            style={{
-                              backgroundColor: "var(--bg-sidebar)",
-                              color: "var(--text-secondary)",
-                              border: "1px solid var(--border-subtle)"
-                            }}
+                            className="font-code rounded-lg bg-[var(--bg-sidebar)] px-2 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                            style={{ border: "1px solid var(--border-subtle)" }}
                           >
                             + {preset}
                           </button>
@@ -705,12 +697,12 @@ export const PolicyView: React.FC<{
                         type="button"
                         disabled={!canWrite}
                         onClick={() => toggleAllowedTransport(tr.id)}
-                        className="rounded-xl px-3 py-1.5 font-medium disabled:opacity-60"
-                        style={{
-                          backgroundColor: checked ? "var(--accent-soft)" : "var(--bg-sidebar)",
-                          color: checked ? "var(--accent)" : "var(--text-secondary)",
-                          border: "1px solid var(--border-subtle)"
-                        }}
+                        className={`rounded-xl px-3 py-1.5 font-medium disabled:opacity-60 ${
+                          checked
+                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                        style={{ border: "1px solid var(--border-subtle)" }}
                       >
                         {checked ? `✓ ${tr.label}` : tr.label}
                       </button>

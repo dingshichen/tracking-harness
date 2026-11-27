@@ -8258,9 +8258,94 @@ async function main() {
         if (overviewTelemetry.horizontalOverflowPx > 0 || overviewTelemetry.unlabeledVisibleButtonsCount > 0) {
           throw new Error(`Admin Overview 遥测异常: ${JSON.stringify(overviewTelemetry)}`);
         }
+
+        // #116 校验侧栏单行角色徽章、aria-current="page" 与浅色模式下悬停背景变化
+        const nav = adminPage.locator('nav[aria-label="Control Center Sections"]');
+        const assertSingleActiveNav = async (expectedLabel) => {
+          const navState = await nav.evaluate((navEl) => {
+            const buttons = Array.from(navEl.querySelectorAll("button"));
+            const currentItems = buttons
+              .filter((b) => b.getAttribute("aria-current") === "page")
+              .map((b) => b.textContent?.trim() ?? "");
+            const activeBgItems = buttons
+              .filter((b) => {
+                const bg = getComputedStyle(b).backgroundColor;
+                return bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent";
+              })
+              .map((b) => ({
+                label: b.textContent?.trim() ?? "",
+                bg: getComputedStyle(b).backgroundColor
+              }));
+            return { currentItems, activeBgItems };
+          });
+          if (navState.currentItems.length !== 1 || navState.currentItems[0] !== expectedLabel) {
+            throw new Error(`侧栏 aria-current="page" 应仅指向 "${expectedLabel}"，实际为: ${JSON.stringify(navState)}`);
+          }
+          if (navState.activeBgItems.length !== 1 || navState.activeBgItems[0].label !== expectedLabel) {
+            throw new Error(`侧栏激活背景色存在双项残留或缺失，期望 "${expectedLabel}"，实际为: ${JSON.stringify(navState)}`);
+          }
+        };
+
+        const assertSidebarRoleBadgeSingleLine = async (pageObj, expectedText) => {
+          const check = await pageObj.evaluate((roleText) => {
+            const sidebar = document.querySelector('aside[aria-label="Admin Navigation Sidebar"]');
+            if (!sidebar) return { found: false };
+            const badges = Array.from(sidebar.querySelectorAll('[data-status-tone]'));
+            const badge = badges.find((el) => el.textContent?.trim() === roleText);
+            if (!badge) return { found: false, allBadges: badges.map((b) => b.textContent?.trim()) };
+            const rect = badge.getBoundingClientRect();
+            const sidebarRect = sidebar.getBoundingClientRect();
+            const cs = getComputedStyle(badge);
+            return {
+              found: true,
+              text: badge.textContent?.trim() ?? "",
+              height: Math.round(rect.height),
+              width: Math.round(rect.width),
+              rightOverflow: Math.round(rect.right - sidebarRect.right),
+              scrollOverflow: Math.max(0, badge.scrollWidth - badge.clientWidth),
+              whiteSpace: cs.whiteSpace
+            };
+          }, expectedText);
+          if (
+            !check.found ||
+            check.height > 26 ||
+            check.rightOverflow > 0 ||
+            check.scrollOverflow > 1 ||
+            check.whiteSpace !== "nowrap"
+          ) {
+            throw new Error(`侧栏角色徽章 "${expectedText}" 单行展示异常 (#116): ${JSON.stringify(check)}`);
+          }
+          return check;
+        };
+
+        const assertButtonHoverChangesBg = async (pageObj, locator, label) => {
+          const beforeBg = await locator.evaluate((el) => getComputedStyle(el).backgroundColor);
+          await locator.hover();
+          await pageObj.waitForTimeout(80);
+          const afterBg = await locator.evaluate((el) => getComputedStyle(el).backgroundColor);
+          if (!afterBg || afterBg === beforeBg || afterBg === "rgba(0, 0, 0, 0)" || afterBg === "transparent") {
+            throw new Error(`按钮 "${label}" 在 :hover 悬停时背景色未变化 (#116): before=${beforeBg}, after=${afterBg}`);
+          }
+          return { beforeBg, afterBg };
+        };
+
+        await assertSidebarRoleBadgeSingleLine(adminPage, "org_admin");
+        await assertSingleActiveNav("总览 Overview");
+        await assertButtonHoverChangesBg(adminPage, nav.getByRole("button", { name: "用户与角色" }), "浅色侧栏菜单 用户与角色");
+        await assertButtonHoverChangesBg(
+          adminPage,
+          adminPage.locator('[data-testid="admin-overview-view"] button:has-text("刷新")'),
+          "浅色总览 刷新"
+        );
+        await assertButtonHoverChangesBg(
+          adminPage,
+          adminPage.locator('aside[aria-label="Admin Navigation Sidebar"] button:has-text("深色")'),
+          "浅色侧栏 深色按钮"
+        );
+        await adminPage.mouse.move(10, 10);
+        await adminPage.waitForTimeout(80);
         const overviewShot = await snap(adminPage, "16b-admin-overview-light.png");
 
-        const nav = adminPage.locator('nav[aria-label="Control Center Sections"]');
         const assertAdminViewTelemetry = async (label) => {
           const t = await collectDomTelemetry(adminPage);
           if (t.horizontalOverflowPx > 0 || t.unlabeledVisibleButtonsCount > 0) {
@@ -8347,6 +8432,7 @@ async function main() {
 
         await nav.getByText("配额与用量").click();
         await adminPage.locator('[data-testid="admin-quotas-usage-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await assertSingleActiveNav("配额与用量");
         await adminPage.locator('button[aria-label="刷新配额与用量"] svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
         const quotaFormCheck = await adminPage.evaluate(() => {
           const form = document.querySelector('[data-testid="quota-create-form"]');
@@ -8613,6 +8699,22 @@ async function main() {
         await adminPage.locator('[data-testid="audit-logs-table-container"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.waitForTimeout(200);
 
+        // #116 校验深色模式下非激活菜单项、主题按钮及顶部查询按钮 :hover 背景变化
+        await assertSingleActiveNav("审计日志");
+        await assertButtonHoverChangesBg(adminPage, nav.getByRole("button", { name: "运行数据巡检" }), "深色侧栏菜单 运行数据巡检");
+        await assertButtonHoverChangesBg(
+          adminPage,
+          adminPage.locator('[data-testid="admin-audit-logs-view"] button:has-text("查询")'),
+          "深色审计 查询按钮"
+        );
+        await assertButtonHoverChangesBg(
+          adminPage,
+          adminPage.locator('aside[aria-label="Admin Navigation Sidebar"] button:has-text("浅色")'),
+          "深色侧栏 浅色按钮"
+        );
+        await adminPage.mouse.move(10, 10);
+        await adminPage.waitForTimeout(80);
+
         // 验证深色模式下 StatusBadge 与 StatCard 语义颜色对比度满足 WCAG AA >= 4.5:1 (#92)
         const badgeContrastAudit = await adminPage.evaluate(() => {
           const parseRgba = (raw) => {
@@ -8846,14 +8948,60 @@ async function main() {
       if ((await memberNav.getByText("总览 Overview").count()) !== 0) {
         throw new Error("普通 member 不应看到“总览 Overview”组织管理导航项");
       }
+
+      const assertRbacBadgeSingleLine = async (expectedRoleLabel) => {
+        const badgeCheck = await rbacPage.evaluate((roleText) => {
+          const sidebar = document.querySelector('aside[aria-label="Admin Navigation Sidebar"]');
+          if (!sidebar) return { found: false };
+          const badges = Array.from(sidebar.querySelectorAll('[data-status-tone]'));
+          const badge = badges.find((el) => el.textContent?.trim() === roleText);
+          if (!badge) return { found: false, allBadges: badges.map((b) => b.textContent?.trim()) };
+          const rect = badge.getBoundingClientRect();
+          const sidebarRect = sidebar.getBoundingClientRect();
+          const cs = getComputedStyle(badge);
+          return {
+            found: true,
+            height: Math.round(rect.height),
+            width: Math.round(rect.width),
+            rightOverflow: Math.round(rect.right - sidebarRect.right),
+            scrollOverflow: Math.max(0, badge.scrollWidth - badge.clientWidth),
+            whiteSpace: cs.whiteSpace
+          };
+        }, expectedRoleLabel);
+        if (
+          !badgeCheck.found ||
+          badgeCheck.height > 26 ||
+          badgeCheck.rightOverflow > 0 ||
+          badgeCheck.scrollOverflow > 1 ||
+          badgeCheck.whiteSpace !== "nowrap"
+        ) {
+          throw new Error(`RBAC 侧栏角色徽章 "${expectedRoleLabel}" 折行或溢出 (#116): ${JSON.stringify(badgeCheck)}`);
+        }
+      };
+
+      const assertRbacActiveNav = async (navLoc, expectedLabel) => {
+        const currentLabels = await navLoc.evaluate((navEl) =>
+          Array.from(navEl.querySelectorAll('button[aria-current="page"]')).map((b) => b.textContent?.trim() ?? "")
+        );
+        if (currentLabels.length !== 1 || currentLabels[0] !== expectedLabel) {
+          throw new Error(`RBAC 侧栏 aria-current="page" 应仅指向 "${expectedLabel}"，实际为: ${JSON.stringify(currentLabels)}`);
+        }
+      };
+
+      await assertRbacActiveNav(memberNav, "我的用量");
+      await assertRbacBadgeSingleLine("member (普通成员)");
+
       await memberNav.getByText("个人资料与安全").click();
       await rbacPage.locator('[data-testid="portal-my-profile-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await assertRbacActiveNav(memberNav, "个人资料与安全");
       await rbacPage.locator('input[aria-label="个人显示名称"]').fill("E2E Member Updated");
       await rbacPage.locator('button:has-text("保存资料")').click();
       await rbacPage.getByText("个人资料已更新。").waitFor({ state: "visible", timeout: 10_000 });
 
       await memberNav.getByText("我的工作区与模型").click();
       await rbacPage.locator('[data-testid="portal-my-resources-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await assertRbacActiveNav(memberNav, "我的工作区与模型");
+      await assertRbacBadgeSingleLine("member (普通成员)");
 
       const forbiddenTelemetry = await collectDomTelemetry(rbacPage);
       if (forbiddenTelemetry.horizontalOverflowPx > 0 || forbiddenTelemetry.unlabeledVisibleButtonsCount > 0) {
@@ -8871,7 +9019,9 @@ async function main() {
 
       await rbacPage.locator('[data-testid="admin-overview-view"]').waitFor({ state: "visible", timeout: 15_000 });
       await rbacPage.getByText("auditor (只读)", { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+      await assertRbacBadgeSingleLine("auditor (只读)");
       const nav = rbacPage.locator('nav[aria-label="Control Center Sections"]');
+      await assertRbacActiveNav(nav, "总览 Overview");
       if ((await nav.getByText("安全策略").count()) !== 0) {
         throw new Error("auditor 角色不应看到“安全策略”导航项");
       }

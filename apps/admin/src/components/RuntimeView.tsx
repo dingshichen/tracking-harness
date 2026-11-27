@@ -152,8 +152,8 @@ export const RuntimeView: React.FC<{
             type="button"
             disabled={loading || !selectedWsId}
             onClick={() => void inspectWorkspace(selectedWsId)}
-            className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-50"
-            style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+            className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            style={{ border: "1px solid var(--border-subtle)" }}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>实时拉取</span>
@@ -262,8 +262,7 @@ export const RuntimeView: React.FC<{
                       <button
                         type="button"
                         onClick={() => void handleInspectSession(s.id)}
-                        className="rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                        style={{ backgroundColor: "var(--bg-elevated)" }}
+                        className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
                       >
                         查看消息 ({s.lastSeq})
                       </button>
@@ -274,8 +273,7 @@ export const RuntimeView: React.FC<{
                               type="button"
                               disabled={busySessionId === s.id}
                               onClick={() => void handleSessionAction(s.id, "abort")}
-                              className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-amber-600 disabled:opacity-50"
-                              style={{ backgroundColor: "var(--bg-elevated)" }}
+                              className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-amber-600 hover:bg-amber-500/10 disabled:opacity-50"
                             >
                               <StopCircle className="h-3 w-3" />
                               <span>中止</span>
@@ -286,8 +284,7 @@ export const RuntimeView: React.FC<{
                               type="button"
                               disabled={busySessionId === s.id}
                               onClick={() => void handleSessionAction(s.id, "archive")}
-                              className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] disabled:opacity-50"
-                              style={{ backgroundColor: "var(--bg-elevated)" }}
+                              className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
                             >
                               <Archive className="h-3 w-3" />
                               <span>归档</span>
@@ -382,8 +379,7 @@ export const RuntimeView: React.FC<{
                           type="button"
                           disabled={rotatingRoutineId === r.id}
                           onClick={() => void handleRotateSecret(r.id)}
-                          className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                          style={{ backgroundColor: "var(--bg-elevated)" }}
+                          className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
                         >
                           <Key className="h-3 w-3" />
                           <span>轮换 Webhook Secret</span>

@@ -318,8 +318,7 @@ export const SsoAuthorizeView: React.FC<{
             data-testid="sso-confirm-authorize-btn"
             disabled={submitting || switching}
             onClick={() => void handleConfirm()}
-            className="flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition disabled:opacity-50"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
           >
             {submitting ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -334,11 +333,8 @@ export const SsoAuthorizeView: React.FC<{
               type="button"
               disabled={submitting || switching}
               onClick={() => void handleSwitch()}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-sidebar)] px-3 py-2 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              style={{ border: "1px solid var(--border-subtle)" }}
             >
               <LogOut className="h-3.5 w-3.5" />
               <span>切换其他账号</span>

@@ -287,8 +287,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
               <button
                 type="button"
                 onClick={() => applyCatalogPreset(linkedCatalogEntry)}
-                className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
-                style={{ backgroundColor: "var(--bg-elevated)" }}
+                className="flex items-center gap-1 rounded bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>按关联模型重置</span>
@@ -296,8 +295,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
               <button
                 type="button"
                 onClick={() => setCatalogModelId(null)}
-                className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
-                style={{ backgroundColor: "var(--bg-elevated)" }}
+                className="flex items-center gap-1 rounded bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
               >
                 <Unlink className="h-3 w-3" />
                 <span>解除关联</span>
@@ -318,8 +316,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             <button
               type="button"
               onClick={() => applyCatalogPreset(recommendedMatch)}
-              className="rounded px-2 py-0.5 font-medium text-white"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="rounded bg-[var(--accent)] px-2 py-0.5 font-medium text-white hover:bg-[var(--accent-hover)]"
             >
               一键关联填充
             </button>
@@ -489,11 +486,11 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
                   type="button"
                   aria-pressed={active}
                   onClick={() => toggleEffort(eff)}
-                  className="rounded px-2 py-0.5 text-[11px] font-medium transition"
-                  style={{
-                    backgroundColor: active ? "var(--accent)" : "var(--bg-elevated)",
-                    color: active ? "#fff" : "var(--text-secondary)"
-                  }}
+                  className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                    active
+                      ? "bg-[var(--accent)] text-white"
+                      : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  }`}
                 >
                   {eff}
                 </button>
@@ -536,8 +533,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
           type="button"
           onClick={() => void submitMetadata()}
           disabled={saving || !modelKey.trim()}
-          className="rounded-lg px-3 py-1.5 font-medium text-white disabled:opacity-50"
-          style={{ backgroundColor: "var(--accent)" }}
+          className="rounded-lg bg-[var(--accent)] px-3 py-1.5 font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
         >
           {saving ? "保存中..." : submitLabel ?? (mode === "edit" ? "保存参数" : "添加模型")}
         </button>

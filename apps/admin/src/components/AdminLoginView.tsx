@@ -272,8 +272,7 @@ export const AdminLoginView: React.FC<{
           <button
             type="submit"
             disabled={submitting || checking}
-            className="flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition disabled:opacity-50"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
           >
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Lock className="h-3.5 w-3.5" />}
             <span>

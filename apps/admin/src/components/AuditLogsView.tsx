@@ -80,8 +80,8 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
           <button
             type="button"
             onClick={() => void load()}
-            className="flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-            style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+            className="flex items-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+            style={{ border: "1px solid var(--border-subtle)" }}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>查询</span>
@@ -171,11 +171,11 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                               aria-label={`查看审计详情 ${row.action} ${row.id.slice(0, 8)}`}
                               title={rawJson}
                               onClick={() => toggleExpanded(row.id)}
-                              className="flex max-w-[140px] items-center gap-1 rounded-lg px-2 py-1 text-left transition hover:bg-[var(--bg-hover)] xl:max-w-[250px]"
-                              style={{
-                                backgroundColor: isExpanded ? "var(--bg-active)" : "var(--bg-sidebar)",
-                                color: "var(--text-secondary)"
-                              }}
+                              className={`flex max-w-[140px] items-center gap-1 rounded-lg px-2 py-1 text-left text-[var(--text-secondary)] xl:max-w-[250px] ${
+                                isExpanded
+                                  ? "bg-[var(--bg-active)]"
+                                  : "bg-[var(--bg-sidebar)] hover:bg-[var(--bg-hover)]"
+                              }`}
                             >
                               <span className="font-code min-w-0 flex-1 truncate text-[11px]">{rawJson}</span>
                               {isExpanded ? (
