@@ -131,6 +131,25 @@ const REAL_INIT = useHarnessStore.getState().init;
 const REAL_SHOW_TOAST = useHarnessStore.getState().showToast;
 const REAL_SET_ACTIVE_MODEL = useHarnessStore.getState().setActiveModel;
 
+// 隔离本机可能正在运行的 14310 开发守护进程，避免单测误连真实本地服务并污染状态（免疫 vi.restoreAllMocks）
+// @author ding.shichen
+const ORIGINAL_FETCH = globalThis.fetch;
+globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+  const url =
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input.url;
+  if (/^https?:\/\/(?:127\.0\.0\.1|localhost):14310(?:\/|$)/.test(url)) {
+    return Promise.reject(new Error("connect ECONNREFUSED 127.0.0.1:14310"));
+  }
+  return ORIGINAL_FETCH.call(globalThis, input, init);
+}) as typeof fetch;
+if (typeof window !== "undefined" && window.fetch !== globalThis.fetch) {
+  window.fetch = globalThis.fetch;
+}
+
 afterEach(() => {
   cleanup();
   useHarnessStore.setState({
@@ -5232,10 +5251,12 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     };
   }
 
-  afterEach(() => {
+  afterEach(async () => {
+    await new Promise((r) => setTimeout(r, 0));
     useHarnessStore.setState({
       client: realClient,
       init: REAL_INIT,
+      activeSessionId: null,
       settings: null,
       settingsModalOpen: false,
       settingsFocusSection: null,
@@ -14567,5 +14588,94 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
     const wsLabel = within(rightInspector).getByTestId("environment-workspace-label");
     expect(wsLabel.textContent).toBe("repo · tracking_harness");
     expect(wsLabel.getAttribute("title")).toBe("/repo/tracking_harness");
+  });
+});
+
+describe("packages/ui 执行中纠偏输入条无障碍标签与 IME / Shift+Enter 防护 (#44)", () => {
+  const realSteerRun = useHarnessStore.getState().steerRun;
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      steerRun: realSteerRun,
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      sessions: [],
+      sendShortcut: "enter"
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("running 状态渲染带 aria-label 与 title 的纠偏输入框及发送按钮，拦截 IME 组字与 Shift+Enter 误发送 (#44)", async () => {
+    const steerRun = vi.fn(async () => {});
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      activeSessionId: "sess-steer-44",
+      activeSessionStatus: "running",
+      sendShortcut: "enter",
+      sessions: [
+        {
+          id: "sess-steer-44",
+          title: "Running Steer Session",
+          status: "running",
+          workbenchMode: "cowork",
+          permissionMode: "auto",
+          workspaceRoot: "/tmp/ws",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      steerRun
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 输入框与发送按钮具备规范可访问名称与 title，空输入时禁用发送按钮
+    const steerInput = screen.getByRole("textbox", { name: /steer/i }) as HTMLInputElement;
+    const steerSendBtn = screen.getByRole("button", { name: "Send steer message" }) as HTMLButtonElement;
+    expect(steerInput.getAttribute("aria-label")).toBe("Steer the running agent");
+    expect(steerSendBtn.getAttribute("title")).toBe("Send steer message");
+    expect(steerSendBtn.disabled).toBe(true);
+
+    // 2. 输入文本后按钮启用，但 IME 组字态回车（isComposing / compositionStart / keyCode=229）与 Shift+Enter 均不触发发送
+    fireEvent.change(steerInput, { target: { value: "zhongwen" } });
+    expect(steerSendBtn.disabled).toBe(false);
+
+    fireEvent.keyDown(steerInput, { key: "Enter", isComposing: true });
+    expect(steerRun).not.toHaveBeenCalled();
+    expect(steerInput.value).toBe("zhongwen");
+
+    fireEvent.compositionStart(steerInput);
+    fireEvent.keyDown(steerInput, { key: "Enter" });
+    fireEvent.keyDown(steerInput, { key: "Enter", keyCode: 229 });
+    expect(steerRun).not.toHaveBeenCalled();
+    expect(steerInput.value).toBe("zhongwen");
+    fireEvent.compositionEnd(steerInput);
+
+    fireEvent.keyDown(steerInput, { key: "Enter", shiftKey: true });
+    expect(steerRun).not.toHaveBeenCalled();
+    expect(steerInput.value).toBe("zhongwen");
+
+    // 3. 普通 Enter 提交纠偏并清空输入
+    fireEvent.change(steerInput, { target: { value: "Focus on unit tests" } });
+    fireEvent.keyDown(steerInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(steerRun).toHaveBeenCalledTimes(1);
+    });
+    expect(steerRun).toHaveBeenLastCalledWith("Focus on unit tests");
+    expect(steerInput.value).toBe("");
+
+    // 4. 再次输入并点击 Send steer message 按钮也能提交纠偏并清空输入
+    fireEvent.change(steerInput, { target: { value: "Skip lint step" } });
+    fireEvent.click(steerSendBtn);
+    await waitFor(() => {
+      expect(steerRun).toHaveBeenCalledTimes(2);
+    });
+    expect(steerRun).toHaveBeenLastCalledWith("Skip lint step");
+    expect(steerInput.value).toBe("");
   });
 });
