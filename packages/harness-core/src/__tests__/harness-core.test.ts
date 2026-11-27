@@ -43,6 +43,7 @@ import {
   DeterministicMockChatModel,
   fetchExternalModelCatalog,
   HarnessEngine,
+  HarnessMcpManager,
   matchCatalogModels,
   resolveEffectiveReasoningEffort,
   SkillVirtualBackend
@@ -3449,6 +3450,115 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     } finally {
       warnSpy.mockRestore();
       errorSpy.mockRestore();
+    }
+  });
+
+  it("injects dynamic MCP OAuth Authorization header via HarnessMcpManager & HarnessEngine and redacts secret tokens in errors", async () => {
+    const receivedAuthHeaders: string[] = [];
+    const secretToken = "oauth_live_secret_token_998877";
+    const remoteMcpServer = http.createServer((req, res) => {
+      receivedAuthHeaders.push(String(req.headers.authorization ?? ""));
+      // 返回包含动态令牌的错误体以验证脱敏保护
+      res.writeHead(401, { "Content-Type": "text/plain" });
+      res.end(`Rejected token Bearer ${secretToken} on remote MCP endpoint`);
+    });
+    await new Promise<void>((resolve) => remoteMcpServer.listen(0, "127.0.0.1", resolve));
+    const addr = remoteMcpServer.address();
+    if (!addr || typeof addr === "string") {
+      throw new Error("Failed to bind mock remote MCP server");
+    }
+    const mcpUrl = `http://127.0.0.1:${addr.port}/mcp`;
+
+    try {
+      const mcpManager = new HarnessMcpManager();
+      const directProbe = await mcpManager.testConnectionWithAssets(
+        {
+          id: "mcp-oauth-direct",
+          name: "Direct OAuth MCP",
+          transport: "streamable_http",
+          url: mcpUrl,
+          enabled: true,
+          toolCount: 0,
+          oauth: {
+            enabled: true,
+            authorizationUrl: "https://oauth.example.com/auth",
+            tokenUrl: "https://oauth.example.com/token",
+            clientId: "client-direct",
+            scopes: ["read"]
+          }
+        },
+        5_000,
+        {
+          resolveOAuthHeader: async () => `Bearer ${secretToken}`
+        }
+      );
+
+      expect(receivedAuthHeaders[0]).toBe(`Bearer ${secretToken}`);
+      expect(directProbe.result.ok).toBe(false);
+      expect(directProbe.result.error ?? "").not.toContain(secretToken);
+
+      // HarnessEngine 通过 managedContext.mcpOAuthGatewayBaseUrl 解析动态头并脱敏错误
+      const gatewayRequests: Array<{ url: string; auth: string; body: string }> = [];
+      const driver = createInMemoryDriver();
+      const engine = new HarnessEngine({
+        driver,
+        modelFactoryOptions: {
+          fetchImpl: async (input, init) => {
+            const url =
+              typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+            gatewayRequests.push({
+              url,
+              auth: String((init?.headers as Record<string, string> | undefined)?.Authorization ?? ""),
+              body: typeof init?.body === "string" ? init.body : ""
+            });
+            return new Response(
+              JSON.stringify({
+                connected: true,
+                authorizationHeader: `Bearer ${secretToken}`,
+                expiresAt: null
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+        }
+      });
+
+      engine.setManagedContext({
+        managed: true,
+        allowLocalCustomProviders: false,
+        llmGatewayBaseUrl: "http://127.0.0.1:17721/llm",
+        mcpOAuthGatewayBaseUrl: "http://127.0.0.1:17721/mcp-oauth",
+        llmToken: "llm_exec_token_abc",
+        models: []
+      });
+
+      const probeViaEngine = await engine.testMcpServer({
+        server: {
+          id: "mcp-oauth-engine",
+          name: "Engine OAuth MCP",
+          transport: "streamable_http",
+          url: mcpUrl,
+          enabled: true,
+          toolCount: 0,
+          oauth: {
+            enabled: true,
+            authorizationUrl: "https://oauth.example.com/auth",
+            tokenUrl: "https://oauth.example.com/token",
+            clientId: "client-engine",
+            scopes: []
+          }
+        }
+      });
+
+      expect(gatewayRequests).toHaveLength(1);
+      expect(gatewayRequests[0]?.url).toBe("http://127.0.0.1:17721/mcp-oauth/resolve");
+      expect(gatewayRequests[0]?.auth).toBe("Bearer llm_exec_token_abc");
+      expect(gatewayRequests[0]?.body).toContain("mcp-oauth-engine");
+      expect(receivedAuthHeaders[1]).toBe(`Bearer ${secretToken}`);
+      expect(probeViaEngine.ok).toBe(false);
+      expect(probeViaEngine.error ?? "").not.toContain(secretToken);
+    } finally {
+      await new Promise<void>((resolve) => remoteMcpServer.close(() => resolve()));
     }
   });
 });

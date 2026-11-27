@@ -28,7 +28,15 @@ function cleanRecordEntries(record?: Record<string, string>): Record<string, str
   return Object.keys(cleaned).length > 0 ? cleaned : undefined;
 }
 
-function buildMcpConnection(srv: McpServerConfig): Connection | null {
+export interface McpRuntimeResolutionOptions {
+  /** 动态解析远程 MCP 的 OAuth Authorization 头（如 `Bearer xxx`），仅在内存中注入连接，不落盘不回传前端。 */
+  resolveOAuthHeader?: (server: McpServerConfig) => Promise<string | null>;
+}
+
+function buildMcpConnection(
+  srv: McpServerConfig,
+  dynamicAuthHeader?: string | null
+): Connection | null {
   if (srv.transport === "stdio" && srv.command?.trim()) {
     return {
       transport: "stdio",
@@ -37,31 +45,45 @@ function buildMcpConnection(srv: McpServerConfig): Connection | null {
       env: cleanRecordEntries(srv.env)
     };
   }
+  const mergedHeaders = cleanRecordEntries(srv.headers) ?? {};
+  if (dynamicAuthHeader?.trim()) {
+    mergedHeaders.Authorization = dynamicAuthHeader.trim();
+  }
+  const finalHeaders = Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined;
   if (srv.transport === "streamable_http" && srv.url?.trim()) {
     return {
       transport: "http",
       url: srv.url.trim(),
-      headers: cleanRecordEntries(srv.headers)
+      headers: finalHeaders
     };
   }
   if (srv.transport === "sse" && srv.url?.trim()) {
     return {
       transport: "sse",
       url: srv.url.trim(),
-      headers: cleanRecordEntries(srv.headers)
+      headers: finalHeaders
     };
   }
   return null;
 }
 
-function sanitizeMcpErrorMessage(err: unknown, server: McpServerConfig): string {
+function sanitizeMcpErrorMessage(
+  err: unknown,
+  server: McpServerConfig,
+  extraSecrets: readonly (string | null | undefined)[] = []
+): string {
   let msg = err instanceof Error ? err.message : String(err);
   const secrets = [
     ...Object.values(server.env ?? {}),
-    ...Object.values(server.headers ?? {})
+    ...Object.values(server.headers ?? {}),
+    ...extraSecrets.filter((v): v is string => typeof v === "string" && v.length > 0)
   ].filter((v) => v && v.length >= 4);
   for (const secret of secrets) {
     msg = msg.replaceAll(secret, "[REDACTED]");
+    const stripped = secret.replace(/^(Bearer|Basic)\s+/i, "").trim();
+    if (stripped.length >= 4 && stripped !== secret) {
+      msg = msg.replaceAll(stripped, "[REDACTED]");
+    }
   }
   return msg;
 }
@@ -133,7 +155,10 @@ function buildMcpAssetList(
  * @author ding.shichen
  */
 export class HarnessMcpManager {
-  async loadEnabledTools(servers: readonly McpServerConfig[]): Promise<LoadedMcpToolset> {
+  async loadEnabledTools(
+    servers: readonly McpServerConfig[],
+    options?: McpRuntimeResolutionOptions
+  ): Promise<LoadedMcpToolset> {
     const enabled = servers.filter((s) => s.enabled);
     if (enabled.length === 0) {
       return {
@@ -147,7 +172,10 @@ export class HarnessMcpManager {
 
     const connections: Record<string, Connection> = {};
     for (const srv of enabled) {
-      const conn = buildMcpConnection(srv);
+      const dynamicAuth = options?.resolveOAuthHeader
+        ? await options.resolveOAuthHeader(srv).catch(() => null)
+        : null;
+      const conn = buildMcpConnection(srv, dynamicAuth);
       if (conn) {
         connections[srv.id] = conn;
       }
@@ -212,11 +240,15 @@ export class HarnessMcpManager {
    */
   async testConnectionWithAssets(
     server: McpServerConfig,
-    timeoutMs = 15_000
+    timeoutMs = 15_000,
+    options?: McpRuntimeResolutionOptions
   ): Promise<{ result: McpTestResult; assets: ContextAssetItem[] }> {
     const startedAt = Date.now();
     const testedAt = nowIso();
-    const conn = buildMcpConnection(server);
+    const dynamicAuth = options?.resolveOAuthHeader
+      ? await options.resolveOAuthHeader(server).catch(() => null)
+      : null;
+    const conn = buildMcpConnection(server, dynamicAuth);
     if (!conn) {
       const reason =
         server.transport === "stdio"
@@ -276,7 +308,7 @@ export class HarnessMcpManager {
           latencyMs: Math.max(0, Date.now() - startedAt),
           toolCount: 0,
           tools: [],
-          error: sanitizeMcpErrorMessage(err, server),
+          error: sanitizeMcpErrorMessage(err, server, [dynamicAuth]),
           testedAt
         },
         assets: []

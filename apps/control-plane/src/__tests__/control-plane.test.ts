@@ -2595,4 +2595,382 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     });
     expect(adminMeAfterCrossAttempt.status).toBe(200);
   }, 15_000);
+
+  it("enforces org-scoped read-only shares with expiry/revocation and encrypted remote MCP OAuth PKCE lifecycle", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-share-oauth-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+
+    const mockTokenRequests: Array<{ url: string; body: string }> = [];
+    const customFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://oauth.mcp.test/token") {
+        const bodyText = typeof init?.body === "string" ? init.body : String(init?.body ?? "");
+        mockTokenRequests.push({ url, body: bodyText });
+        const params = new URLSearchParams(bodyText);
+        if (params.get("grant_type") === "authorization_code") {
+          return new Response(
+            JSON.stringify({
+              access_token: "mcp_access_secret_alpha_123456",
+              refresh_token: "mcp_refresh_secret_alpha_654321",
+              token_type: "Bearer",
+              expires_in: 3600,
+              scope: "read write"
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (params.get("grant_type") === "refresh_token") {
+          return new Response(
+            JSON.stringify({
+              access_token: "mcp_access_refreshed_beta_987654",
+              refresh_token: "mcp_refresh_refreshed_beta_456789",
+              token_type: "Bearer",
+              expires_in: 7200
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+      }
+      return fetch(input, init);
+    };
+
+    const cp = await createControlPlaneServer({ sandboxManager: manager, fetchImpl: customFetch });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Org Alpha",
+        email: "admin-alpha@test.dev",
+        displayName: "Alpha Admin",
+        password: "Password123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const adminAuth = (await bootRes.json()) as AuthTokensResponse;
+
+    const createMemberRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "alice-share@test.dev",
+        displayName: "Alice",
+        password: "UserPass123!",
+        orgRole: "member"
+      })
+    });
+    expect(createMemberRes.status).toBe(201);
+    const aliceCreated = (await createMemberRes.json()) as { userId: string };
+
+    const createBetaUserRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "outsider@test.dev",
+        displayName: "Outsider",
+        password: "UserPass123!",
+        orgRole: "member"
+      })
+    });
+    expect(createBetaUserRes.status).toBe(201);
+    const outsiderCreated = (await createBetaUserRes.json()) as { userId: string };
+
+    // 将 outsider 移动到独立组织 Org Gamma，与 Org Alpha 彻底隔离
+    const orgGammaId = "org-gamma-isolated";
+    await cp.db.query(
+      `INSERT INTO cc_organizations (id, slug, name) VALUES ($1, $2, $3)`,
+      [orgGammaId, "org-gamma", "Org Gamma"]
+    );
+    await cp.db.query(`DELETE FROM cc_org_memberships WHERE user_id = $1`, [outsiderCreated.userId]);
+    await cp.db.query(
+      `INSERT INTO cc_org_memberships (id, org_id, user_id, role) VALUES ($1, $2, $3, 'member')`,
+      ["mem-gamma-1", orgGammaId, outsiderCreated.userId]
+    );
+
+    const loginAs = async (email: string) => {
+      const res = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password: "UserPass123!" })
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as AuthTokensResponse;
+    };
+    const aliceAuth = await loginAs("alice-share@test.dev");
+    const outsiderAuth = await loginAs("outsider@test.dev");
+
+    // 1. 创建组织只读分享（会话快照）
+    const unauthCreate = await fetch(`${baseUrl}/api/shares`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "session",
+        title: "Unauthorized",
+        snapshot: { kind: "session", sessionTitle: "S", messages: [], artifacts: [] }
+      })
+    });
+    expect(unauthCreate.status).toBe(401);
+
+    const createShareRes = await fetch(`${baseUrl}/api/shares`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${aliceAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        kind: "session",
+        title: "设计评审会话快照",
+        expiresInHours: 24,
+        snapshot: {
+          kind: "session",
+          sessionTitle: "设计评审",
+          messages: [
+            { id: "m1", role: "user", text: "请总结改动", createdAt: new Date().toISOString() },
+            { id: "m2", role: "assistant", text: "已完成梳理。", createdAt: new Date().toISOString() }
+          ],
+          artifacts: []
+        }
+      })
+    });
+    expect(createShareRes.status).toBe(201);
+    const createdShare = (await createShareRes.json()) as { id: string; title: string; status: string };
+    expect(createdShare.status).toBe("active");
+
+    // 未认证读取必须 401
+    const unauthRead = await fetch(`${baseUrl}/api/shares/${createdShare.id}`);
+    expect(unauthRead.status).toBe(401);
+
+    // 同组织其他成员读取成功并递增 viewCount
+    const adminRead = await fetch(`${baseUrl}/api/shares/${createdShare.id}`, {
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(adminRead.status).toBe(200);
+    const adminDetail = (await adminRead.json()) as { viewCount: number; snapshot: { kind: string; messages: unknown[] } };
+    expect(adminDetail.viewCount).toBe(1);
+    expect(adminDetail.snapshot.kind).toBe("session");
+    expect(adminDetail.snapshot.messages).toHaveLength(2);
+
+    // 跨组织成员读取必须返回 403 且记录审计拒绝日志
+    const crossRead = await fetch(`${baseUrl}/api/shares/${createdShare.id}`, {
+      headers: { Authorization: `Bearer ${outsiderAuth.accessToken}` }
+    });
+    expect(crossRead.status).toBe(403);
+
+    const denialLogs = await cp.db.query<{ action: string; result: string; actor_user_id: string }>(
+      `SELECT action, result, actor_user_id FROM cc_audit_logs WHERE action = 'share.view' AND result = 'denied'`
+    );
+    expect(denialLogs.rows.some((r) => r.actor_user_id === outsiderCreated.userId)).toBe(true);
+
+    // 撤销后再次读取返回 410
+    const revokeRes = await fetch(`${baseUrl}/api/shares/${createdShare.id}/revoke`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceAuth.accessToken}` }
+    });
+    expect(revokeRes.status).toBe(200);
+
+    const revokedRead = await fetch(`${baseUrl}/api/shares/${createdShare.id}`, {
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(revokedRead.status).toBe(410);
+
+    // 已过期分享返回 410
+    const expiredCreate = await fetch(`${baseUrl}/api/shares`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${aliceAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        kind: "artifact",
+        title: "即将过期产物",
+        expiresInHours: 1,
+        snapshot: {
+          kind: "artifact",
+          artifact: {
+            artifactId: "art-exp",
+            title: "Plan",
+            kind: "markdown",
+            content: "# Plan",
+            version: 1,
+            createdAt: new Date().toISOString()
+          }
+        }
+      })
+    });
+    const expiredShare = (await expiredCreate.json()) as { id: string };
+    await cp.db.query(
+      `UPDATE cc_org_shares SET expires_at = NOW() - INTERVAL '5 minutes' WHERE id = $1`,
+      [expiredShare.id]
+    );
+    const expiredRead = await fetch(`${baseUrl}/api/shares/${expiredShare.id}`, {
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(expiredRead.status).toBe(410);
+
+    // 2. 远程 MCP OAuth 2.0（PKCE）全生命周期与密文落库 / 零明文泄露校验
+    const clientSecretPlain = "top_secret_client_oauth_xyz";
+    const startRes = await fetch(`${baseUrl}/api/me/mcp-oauth/start`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${aliceAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        mcpServerId: "mcp-notion",
+        serverName: "Notion Remote",
+        serverUrl: "https://mcp.notion.test/sse",
+        authorizationUrl: "https://oauth.mcp.test/authorize",
+        tokenUrl: "https://oauth.mcp.test/token",
+        clientId: "notion-client-1",
+        clientSecret: clientSecretPlain,
+        scopes: ["read", "write"],
+        redirectUri: `${baseUrl}/api/mcp-oauth/callback`,
+        clientType: "web"
+      })
+    });
+    expect(startRes.status).toBe(200);
+    const startPayload = (await startRes.json()) as {
+      state: string;
+      authorizeUrl: string;
+      connection: { status: string; hasClientSecret: boolean };
+    };
+    expect(startPayload.connection.status).toBe("pending");
+    expect(startPayload.connection.hasClientSecret).toBe(true);
+    expect(startPayload.authorizeUrl).toContain("code_challenge_method=S256");
+    expect(JSON.stringify(startPayload)).not.toContain(clientSecretPlain);
+
+    // 浏览器回调页仅回传 HTML/postMessage，不泄密
+    const htmlCbRes = await fetch(
+      `${baseUrl}/api/mcp-oauth/callback?code=auth_code_999&state=${encodeURIComponent(startPayload.state)}`
+    );
+    expect(htmlCbRes.status).toBe(200);
+    const htmlCbBody = await htmlCbRes.text();
+    expect(htmlCbBody).toContain("tracking-harness-mcp-oauth-callback");
+
+    // 换取 Access/Refresh Token
+    const callbackRes = await fetch(`${baseUrl}/api/me/mcp-oauth/callback`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${aliceAuth.accessToken}`
+      },
+      body: JSON.stringify({ state: startPayload.state, code: "auth_code_999" })
+    });
+    expect(callbackRes.status).toBe(200);
+    const callbackConn = (await callbackRes.json()) as {
+      status: string;
+      hasAccessToken: boolean;
+      hasRefreshToken: boolean;
+      tokenMasked: string | null;
+    };
+    expect(callbackConn.status).toBe("connected");
+    expect(callbackConn.hasAccessToken).toBe(true);
+    expect(callbackConn.hasRefreshToken).toBe(true);
+    expect(callbackConn.tokenMasked).toBeTruthy();
+    expect(JSON.stringify(callbackConn)).not.toContain("mcp_access_secret_alpha_123456");
+    expect(JSON.stringify(callbackConn)).not.toContain("mcp_refresh_secret_alpha_654321");
+    expect(JSON.stringify(callbackConn)).not.toContain(clientSecretPlain);
+
+    // 校验 PKCE code_verifier 确实发送给 token endpoint
+    expect(mockTokenRequests[0]?.body).toContain("code_verifier=");
+    expect(mockTokenRequests[0]?.body).toContain(`client_secret=${clientSecretPlain}`);
+
+    // 校验数据库中密文均带有 v1: 前缀且不含任何明文秘密
+    const dbConn = await cp.db.query<{
+      access_token_encrypted: string | null;
+      refresh_token_encrypted: string | null;
+      client_secret_encrypted: string | null;
+    }>(
+      `SELECT access_token_encrypted, refresh_token_encrypted, client_secret_encrypted
+       FROM cc_mcp_oauth_connections WHERE org_id = $1 AND user_id = $2 AND mcp_server_id = $3`,
+      [adminAuth.activeOrg.id, aliceCreated.userId, "mcp-notion"]
+    );
+    expect(dbConn.rows).toHaveLength(1);
+    expect(dbConn.rows[0]!.access_token_encrypted?.startsWith("v1:")).toBe(true);
+    expect(dbConn.rows[0]!.refresh_token_encrypted?.startsWith("v1:")).toBe(true);
+    expect(dbConn.rows[0]!.client_secret_encrypted?.startsWith("v1:")).toBe(true);
+    expect(dbConn.rows[0]!.access_token_encrypted).not.toContain("mcp_access_secret_alpha_123456");
+
+    // 验证 runtime-context 与 /mcp-oauth/resolve 解析出动态 Bearer 头
+    const runtimeCtxRes = await fetch(`${baseUrl}/api/me/runtime-context`, {
+      headers: { Authorization: `Bearer ${aliceAuth.accessToken}` }
+    });
+    expect(runtimeCtxRes.status).toBe(200);
+    const runtimeCtx = (await runtimeCtxRes.json()) as ManagedRuntimeContext;
+    expect(runtimeCtx.llmToken).toBeTruthy();
+    expect(runtimeCtx.mcpOAuthGatewayBaseUrl).toContain(baseUrl);
+
+    const resolveRes = await fetch(`${baseUrl}/mcp-oauth/resolve`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${runtimeCtx.llmToken}`
+      },
+      body: JSON.stringify({ mcpServerId: "mcp-notion" })
+    });
+    expect(resolveRes.status).toBe(200);
+    const resolved = (await resolveRes.json()) as { connected: boolean; authorizationHeader: string | null };
+    expect(resolved.connected).toBe(true);
+    expect(resolved.authorizationHeader).toBe("Bearer mcp_access_secret_alpha_123456");
+
+    // 刷新令牌并校验新令牌通过 /mcp-oauth/resolve 生效
+    const refreshRes = await fetch(`${baseUrl}/api/me/mcp-oauth/mcp-notion/refresh`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceAuth.accessToken}` }
+    });
+    expect(refreshRes.status).toBe(200);
+    const refreshedConn = (await refreshRes.json()) as Record<string, unknown>;
+    expect(JSON.stringify(refreshedConn)).not.toContain("mcp_access_refreshed_beta_987654");
+
+    const resolvedAfterRefresh = (await (
+      await fetch(`${baseUrl}/mcp-oauth/resolve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({ mcpServerId: "mcp-notion" })
+      })
+    ).json()) as { authorizationHeader: string | null };
+    expect(resolvedAfterRefresh.authorizationHeader).toBe("Bearer mcp_access_refreshed_beta_987654");
+
+    // 校验所有审计日志详情绝无明文令牌或客户端密钥
+    const auditDump = await cp.db.query<{ detail_json: unknown }>(`SELECT detail_json FROM cc_audit_logs`);
+    const auditSerialized = JSON.stringify(auditDump.rows);
+    expect(auditSerialized).not.toContain("mcp_access_secret_alpha_123456");
+    expect(auditSerialized).not.toContain("mcp_refresh_secret_alpha_654321");
+    expect(auditSerialized).not.toContain("mcp_access_refreshed_beta_987654");
+    expect(auditSerialized).not.toContain(clientSecretPlain);
+
+    // 撤销 OAuth 授权后，resolve 返回未连接且密文清零
+    const oauthRevokeRes = await fetch(`${baseUrl}/api/me/mcp-oauth/mcp-notion`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${aliceAuth.accessToken}` }
+    });
+    expect(oauthRevokeRes.status).toBe(200);
+    const resolvedAfterRevoke = (await (
+      await fetch(`${baseUrl}/mcp-oauth/resolve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({ mcpServerId: "mcp-notion" })
+      })
+    ).json()) as { connected: boolean; authorizationHeader: string | null };
+    expect(resolvedAfterRevoke.connected).toBe(false);
+    expect(resolvedAfterRevoke.authorizationHeader).toBeNull();
+  }, 20_000);
 });

@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
-import { Eye, MessageSquareDashed, PanelLeftOpen, PanelRightOpen } from "lucide-react";
+import { Eye, MessageSquareDashed, PanelLeftOpen, PanelRightOpen, Share2 } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 import { resolveRightPaneVisibility, useHarnessStore } from "../store/useHarnessStore.js";
@@ -27,6 +27,7 @@ import {
   SearchModal,
   SettingsModal
 } from "./Modals.js";
+import { OrgShareModal, OrgSharePreviewModal } from "./OrgShareModals.js";
 import { RightInspector } from "./RightInspector.js";
 import { SideChatDrawer } from "./SideChatDrawer.js";
 import { TerminalPane } from "./TerminalPane.js";
@@ -146,6 +147,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     customizeModalOpen,
     routinesModalOpen,
     settingsModalOpen,
+    shareModalOpen,
+    sharedPreviewOpen,
+    openShareModal,
     worktreeCleanupModal,
     closeWorktreeCleanupModal,
     setModalOpen,
@@ -350,12 +354,22 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const [domModalOpen, setDomModalOpen] = useState(false);
   useLayoutEffect(() => {
     setDomModalOpen(Boolean(document.querySelector('[data-modal-backdrop="true"]')));
-  }, [toastMessage, searchModalOpen, customizeModalOpen, routinesModalOpen, settingsModalOpen]);
+  }, [
+    toastMessage,
+    searchModalOpen,
+    customizeModalOpen,
+    routinesModalOpen,
+    settingsModalOpen,
+    shareModalOpen,
+    sharedPreviewOpen
+  ]);
   const hasOpenModal =
     searchModalOpen ||
     customizeModalOpen ||
     routinesModalOpen ||
     settingsModalOpen ||
+    shareModalOpen ||
+    sharedPreviewOpen ||
     Boolean(worktreeCleanupModal) ||
     domModalOpen;
   const previousCompactWorkspace = useRef(compactWorkspace);
@@ -455,6 +469,19 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {authStatus === "authenticated" && activeSessionId && (
+              <button
+                type="button"
+                data-testid="header-share-session-btn"
+                title="在组织内只读分享当前会话"
+                onClick={() => openShareModal("session")}
+                className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                <span>分享</span>
+              </button>
+            )}
             <button
               type="button"
               data-density={viewDensity}
@@ -564,6 +591,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       <CustomizeModal />
       <RoutinesModal />
       <SettingsModal />
+      <OrgShareModal />
+      <OrgSharePreviewModal />
       {worktreeCleanupModal && (
         <WorktreeCleanupDialog
           session={worktreeCleanupModal.session}

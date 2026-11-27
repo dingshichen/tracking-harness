@@ -27,6 +27,7 @@ export interface MeRoutesDeps {
   quotaUsageService: QuotaUsageService;
   resolvePublicLlmGatewayUrl: (reqHost?: string, proto?: string) => string;
   resolvePublicWebToolsGatewayUrl: (reqHost?: string, proto?: string) => string;
+  resolvePublicMcpOAuthGatewayUrl?: (reqHost?: string, proto?: string) => string;
 }
 
 const PERSONAL_PROVIDERS_DISABLED_MSG =
@@ -203,6 +204,9 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
       managed: true,
       allowLocalCustomProviders: true,
       llmGatewayBaseUrl: deps.resolvePublicLlmGatewayUrl(req.headers.host, proto),
+      mcpOAuthGatewayBaseUrl:
+        deps.resolvePublicMcpOAuthGatewayUrl?.(req.headers.host, proto) ??
+        deps.resolvePublicLlmGatewayUrl(req.headers.host, proto).replace(/\/llm$/, "/mcp-oauth"),
       llmToken,
       tokenExpiresAt: new Date(Date.now() + ttlSec * 1000).toISOString(),
       models: catalog.models,

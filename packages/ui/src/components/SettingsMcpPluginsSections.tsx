@@ -3,8 +3,10 @@ import {
   Blocks,
   BookOpen,
   CheckCircle2,
+  ExternalLink,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   Lock,
   Pencil,
@@ -14,6 +16,7 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
+  Unlink,
   Wrench,
   X
 } from "lucide-react";
@@ -23,7 +26,9 @@ import {
   isSensitiveMcpEntry,
   isSensitiveMcpKey,
   type McpCatalogTemplate,
+  type McpOAuthStatus,
   type McpServerConfig,
+  type McpServerOAuthConfig,
   type McpTestResult,
   type OrgMcpCatalogItem,
   type PluginConfig
@@ -196,17 +201,43 @@ function fromKvDraftRows(rows: readonly McpKvDraftRow[]): {
  *
  * @author ding.shichen
  */
+function formatMcpOAuthStatusLabel(status: McpOAuthStatus | undefined): string {
+  switch (status) {
+    case "pending":
+      return "等待回调";
+    case "connected":
+      return "已授权";
+    case "expired":
+      return "已过期";
+    case "revoked":
+      return "已撤销";
+    case "error":
+      return "授权异常";
+    default:
+      return "未授权";
+  }
+}
+
 export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen }) => {
   const {
+    authStatus,
+    controlCenterUrl,
     settings,
     settingsFocusSection,
     clearSettingsFocusSection,
     executionMode,
     effectiveCatalog,
+    mcpOAuthConnections,
+    loadMcpOAuthConnections,
+    startMcpOAuthFlow,
+    completeMcpOAuthCallback,
+    refreshMcpOAuthConnection,
+    revokeMcpOAuthConnection,
     upsertMcpServer,
     deleteMcpServer,
     toggleMcpServer,
-    testMcpServer
+    testMcpServer,
+    showToast
   } = useHarnessStore();
 
   const [mcpFormOpen, setMcpFormOpen] = useState(false);
@@ -221,6 +252,12 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
   const [mcpUrl, setMcpUrl] = useState("");
   const [mcpEnvRows, setMcpEnvRows] = useState<McpKvDraftRow[]>([]);
   const [mcpHeaderRows, setMcpHeaderRows] = useState<McpKvDraftRow[]>([]);
+  const [mcpOAuthEnabled, setMcpOAuthEnabled] = useState(false);
+  const [mcpOAuthAuthUrl, setMcpOAuthAuthUrl] = useState("");
+  const [mcpOAuthTokenUrl, setMcpOAuthTokenUrl] = useState("");
+  const [mcpOAuthClientId, setMcpOAuthClientId] = useState("");
+  const [mcpOAuthClientSecret, setMcpOAuthClientSecret] = useState("");
+  const [mcpOAuthScopesInput, setMcpOAuthScopesInput] = useState("");
   const [mcpEnabled, setMcpEnabled] = useState(true);
   const [mcpDraftToolCount, setMcpDraftToolCount] = useState(0);
   const [mcpDraftTestStatus, setMcpDraftTestStatus] = useState<"ok" | "error" | undefined>(undefined);
@@ -233,6 +270,9 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
   const [mcpTestingForm, setMcpTestingForm] = useState(false);
   const [mcpFormTestResult, setMcpFormTestResult] = useState<McpTestResult | null>(null);
   const [testingById, setTestingById] = useState<Record<string, boolean>>({});
+  const [oauthBusyById, setOauthBusyById] = useState<Record<string, boolean>>({});
+  const [pendingOAuthStateById, setPendingOAuthStateById] = useState<Record<string, string>>({});
+  const [manualOAuthCodeById, setManualOAuthCodeById] = useState<Record<string, string>>({});
 
   const mcpSectionRef = useRef<HTMLElement>(null);
   const addMcpButtonRef = useRef<HTMLButtonElement>(null);
@@ -255,6 +295,12 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
     setMcpUrl("");
     setMcpEnvRows([]);
     setMcpHeaderRows([]);
+    setMcpOAuthEnabled(false);
+    setMcpOAuthAuthUrl("");
+    setMcpOAuthTokenUrl("");
+    setMcpOAuthClientId("");
+    setMcpOAuthClientSecret("");
+    setMcpOAuthScopesInput("");
     setMcpEnabled(true);
     setMcpDraftToolCount(0);
     setMcpDraftTestStatus(undefined);
@@ -279,6 +325,12 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
     setMcpUrl("");
     setMcpEnvRows([]);
     setMcpHeaderRows([]);
+    setMcpOAuthEnabled(false);
+    setMcpOAuthAuthUrl("");
+    setMcpOAuthTokenUrl("");
+    setMcpOAuthClientId("");
+    setMcpOAuthClientSecret("");
+    setMcpOAuthScopesInput("");
     setMcpEnabled(true);
     setMcpDraftToolCount(0);
     setMcpDraftTestStatus(undefined);
@@ -305,6 +357,12 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
     setMcpUrl(srv.url ?? "");
     setMcpEnvRows(toKvDraftRows(srv.env, srv.secretEnvKeys));
     setMcpHeaderRows(toKvDraftRows(srv.headers, srv.secretHeaderKeys));
+    setMcpOAuthEnabled(Boolean(srv.oauth?.enabled));
+    setMcpOAuthAuthUrl(srv.oauth?.authorizationUrl ?? "");
+    setMcpOAuthTokenUrl(srv.oauth?.tokenUrl ?? "");
+    setMcpOAuthClientId(srv.oauth?.clientId ?? "");
+    setMcpOAuthClientSecret("");
+    setMcpOAuthScopesInput((srv.oauth?.scopes ?? []).join(" "));
     setMcpEnabled(srv.enabled);
     setMcpDraftToolCount(srv.toolCount ?? 0);
     setMcpDraftTestStatus(srv.lastTestStatus);
@@ -348,6 +406,12 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
         placeholder: hint.placeholder ?? hint.description
       }))
     );
+    setMcpOAuthEnabled(false);
+    setMcpOAuthAuthUrl("");
+    setMcpOAuthTokenUrl("");
+    setMcpOAuthClientId("");
+    setMcpOAuthClientSecret("");
+    setMcpOAuthScopesInput("");
     setMcpEnabled(true);
     setMcpDraftToolCount(0);
     setMcpDraftTestStatus(undefined);
@@ -399,6 +463,12 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
         };
       })
     );
+    setMcpOAuthEnabled(false);
+    setMcpOAuthAuthUrl("");
+    setMcpOAuthTokenUrl("");
+    setMcpOAuthClientId("");
+    setMcpOAuthClientSecret("");
+    setMcpOAuthScopesInput("");
     setMcpEnabled(true);
     setMcpDraftToolCount(0);
     setMcpDraftTestStatus(undefined);
@@ -417,6 +487,9 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
       setTemplatesOpen(false);
       setMcpFeedback(null);
       return;
+    }
+    if (authStatus === "authenticated") {
+      void loadMcpOAuthConnections();
     }
     if (settingsFocusSection === "mcp") {
       clearSettingsFocusSection();
@@ -464,6 +537,19 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
       if (urlErr) {
         return { error: urlErr };
       }
+      if (mcpOAuthEnabled) {
+        const authErr = validateMcpHttpUrl(mcpOAuthAuthUrl);
+        if (authErr) {
+          return { error: `OAuth Authorization URL 无效：${authErr}` };
+        }
+        const tokenErr = validateMcpHttpUrl(mcpOAuthTokenUrl);
+        if (tokenErr) {
+          return { error: `OAuth Token URL 无效：${tokenErr}` };
+        }
+        if (!mcpOAuthClientId.trim()) {
+          return { error: "启用 OAuth 2.0 时必须填写 Client ID。" };
+        }
+      }
     }
 
     const existing = editingMcpId
@@ -474,6 +560,19 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
     const parsedArgs = mcpTransport === "stdio" ? parseMcpArgs(mcpArgsInput) : [];
     const envParsed = mcpTransport === "stdio" ? fromKvDraftRows(mcpEnvRows) : {};
     const headersParsed = mcpTransport !== "stdio" ? fromKvDraftRows(mcpHeaderRows) : {};
+    const oauthConfig: McpServerOAuthConfig | undefined =
+      mcpTransport !== "stdio" && mcpOAuthEnabled
+        ? {
+            enabled: true,
+            authorizationUrl: mcpOAuthAuthUrl.trim(),
+            tokenUrl: mcpOAuthTokenUrl.trim(),
+            clientId: mcpOAuthClientId.trim(),
+            scopes: mcpOAuthScopesInput
+              .split(/[\s,]+/)
+              .map((item) => item.trim())
+              .filter(Boolean)
+          }
+        : undefined;
 
     return {
       server: {
@@ -488,6 +587,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
         url: mcpTransport !== "stdio" ? mcpUrl.trim() : undefined,
         headers: headersParsed.record,
         secretHeaderKeys: headersParsed.secretKeys,
+        oauth: oauthConfig,
         templateId: mcpTemplateId ?? existing?.templateId,
         enabled: mcpEnabled,
         toolCount: mcpDraftToolCount,
@@ -614,6 +714,126 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
         ok: false,
         text: `移除「${srv.name}」失败：${err instanceof Error ? err.message : String(err)}`
       });
+    }
+  };
+
+  const handleStartMcpOAuth = async (srv: McpServerConfig) => {
+    const authorizationUrl = srv.oauth?.authorizationUrl?.trim();
+    const tokenUrl = srv.oauth?.tokenUrl?.trim();
+    const clientId = srv.oauth?.clientId?.trim();
+    if (!srv.oauth?.enabled || !srv.url || !authorizationUrl || !tokenUrl || !clientId) {
+      setMcpFeedback({
+        ok: false,
+        text: `请先在编辑面板补全「${srv.name}」的 OAuth 2.0 授权端点、令牌端点和 Client ID。`
+      });
+      return;
+    }
+    setOauthBusyById((prev) => ({ ...prev, [srv.id]: true }));
+    setMcpFeedback(null);
+    try {
+      const redirectUri = `${controlCenterUrl.replace(/\/+$/, "")}/api/mcp-oauth/callback`;
+      const secret = editingMcpId === srv.id ? mcpOAuthClientSecret.trim() || undefined : undefined;
+      const res = await startMcpOAuthFlow({
+        mcpServerId: srv.id,
+        serverName: srv.name,
+        serverUrl: srv.url,
+        authorizationUrl,
+        tokenUrl,
+        clientId,
+        clientSecret: secret,
+        scopes: srv.oauth.scopes ?? [],
+        redirectUri,
+        clientType: "web"
+      });
+      if (secret) {
+        setMcpOAuthClientSecret("");
+      }
+      setPendingOAuthStateById((prev) => ({ ...prev, [srv.id]: res.state }));
+      if (typeof window !== "undefined" && typeof window.open === "function") {
+        try {
+          window.open(res.authorizeUrl, "_blank", "noopener,noreferrer");
+        } catch {
+          // 忽略测试环境窗口拦截
+        }
+      }
+      setMcpFeedback({
+        ok: true,
+        text: `已为「${srv.name}」发起 OAuth 2.0 授权，请在新窗口完成登录或粘贴备用授权码。`
+      });
+    } catch (err) {
+      setMcpFeedback({
+        ok: false,
+        text: `发起「${srv.name}」OAuth 授权失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setOauthBusyById((prev) => ({ ...prev, [srv.id]: false }));
+    }
+  };
+
+  const handleCompleteManualOAuth = async (srv: McpServerConfig) => {
+    const state = pendingOAuthStateById[srv.id]?.trim();
+    const code = manualOAuthCodeById[srv.id]?.trim();
+    if (!state || !code) return;
+    setOauthBusyById((prev) => ({ ...prev, [srv.id]: true }));
+    setMcpFeedback(null);
+    try {
+      await completeMcpOAuthCallback({ state, code });
+      setPendingOAuthStateById((prev) => {
+        const next = { ...prev };
+        delete next[srv.id];
+        return next;
+      });
+      setManualOAuthCodeById((prev) => {
+        const next = { ...prev };
+        delete next[srv.id];
+        return next;
+      });
+      showToast(`「${srv.name}」已完成 OAuth 2.0 授权绑定`);
+      setMcpFeedback({ ok: true, text: `「${srv.name}」已完成 OAuth 2.0 授权绑定。` });
+    } catch (err) {
+      setMcpFeedback({
+        ok: false,
+        text: `完成「${srv.name}」OAuth 回调失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setOauthBusyById((prev) => ({ ...prev, [srv.id]: false }));
+    }
+  };
+
+  const handleRefreshMcpOAuth = async (srv: McpServerConfig) => {
+    setOauthBusyById((prev) => ({ ...prev, [srv.id]: true }));
+    setMcpFeedback(null);
+    try {
+      await refreshMcpOAuthConnection(srv.id);
+      setMcpFeedback({ ok: true, text: `「${srv.name}」的 OAuth 令牌已刷新。` });
+    } catch (err) {
+      setMcpFeedback({
+        ok: false,
+        text: `刷新「${srv.name}」OAuth 令牌失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setOauthBusyById((prev) => ({ ...prev, [srv.id]: false }));
+    }
+  };
+
+  const handleRevokeMcpOAuth = async (srv: McpServerConfig) => {
+    setOauthBusyById((prev) => ({ ...prev, [srv.id]: true }));
+    setMcpFeedback(null);
+    try {
+      await revokeMcpOAuthConnection(srv.id);
+      setPendingOAuthStateById((prev) => {
+        const next = { ...prev };
+        delete next[srv.id];
+        return next;
+      });
+      setMcpFeedback({ ok: true, text: `已撤销「${srv.name}」的 OAuth 授权。` });
+    } catch (err) {
+      setMcpFeedback({
+        ok: false,
+        text: `撤销「${srv.name}」OAuth 授权失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setOauthBusyById((prev) => ({ ...prev, [srv.id]: false }));
     }
   };
 
@@ -1211,6 +1431,124 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
             )}
           </div>
 
+          {mcpTransport !== "stdio" && (
+            <div
+              data-testid="mcp-oauth-config-section"
+              className="space-y-2 rounded-lg p-2.5"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px solid var(--border-subtle)"
+              }}
+            >
+              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium">
+                <input
+                  type="checkbox"
+                  data-testid="mcp-oauth-enabled-toggle"
+                  aria-label="启用 OAuth 2.0 认证"
+                  checked={mcpOAuthEnabled}
+                  onChange={(e) => setMcpOAuthEnabled(e.target.checked)}
+                />
+                <KeyRound className="h-3.5 w-3.5" />
+                <span>启用远程 MCP OAuth 2.0（PKCE）托管认证</span>
+              </label>
+
+              {mcpOAuthEnabled && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Authorization URL *
+                    </span>
+                    <input
+                      type="url"
+                      data-testid="mcp-oauth-auth-url"
+                      aria-label="OAuth Authorization URL"
+                      value={mcpOAuthAuthUrl}
+                      onChange={(e) => setMcpOAuthAuthUrl(e.target.value)}
+                      placeholder="https://auth.example.com/oauth/authorize"
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        border: "1px solid var(--border-default)"
+                      }}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Token URL *
+                    </span>
+                    <input
+                      type="url"
+                      data-testid="mcp-oauth-token-url"
+                      aria-label="OAuth Token URL"
+                      value={mcpOAuthTokenUrl}
+                      onChange={(e) => setMcpOAuthTokenUrl(e.target.value)}
+                      placeholder="https://auth.example.com/oauth/token"
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        border: "1px solid var(--border-default)"
+                      }}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Client ID *
+                    </span>
+                    <input
+                      type="text"
+                      data-testid="mcp-oauth-client-id"
+                      aria-label="OAuth Client ID"
+                      value={mcpOAuthClientId}
+                      onChange={(e) => setMcpOAuthClientId(e.target.value)}
+                      placeholder="client_xxx"
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        border: "1px solid var(--border-default)"
+                      }}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Client Secret（可选，仅加密托管于中控）
+                    </span>
+                    <input
+                      type="password"
+                      data-testid="mcp-oauth-client-secret"
+                      aria-label="OAuth Client Secret"
+                      value={mcpOAuthClientSecret}
+                      onChange={(e) => setMcpOAuthClientSecret(e.target.value)}
+                      placeholder="留空则使用纯 PKCE"
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        border: "1px solid var(--border-default)"
+                      }}
+                    />
+                  </label>
+                  <label className="block sm:col-span-2">
+                    <span className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Scopes（空格或逗号分隔）
+                    </span>
+                    <input
+                      type="text"
+                      data-testid="mcp-oauth-scopes"
+                      aria-label="OAuth Scopes"
+                      value={mcpOAuthScopesInput}
+                      onChange={(e) => setMcpOAuthScopesInput(e.target.value)}
+                      placeholder="read write offline_access"
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        border: "1px solid var(--border-default)"
+                      }}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
+
           <label className="flex cursor-pointer items-center gap-1.5 text-[11px]">
             <input
               type="checkbox"
@@ -1445,6 +1783,27 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                         {headerCount} 个请求头
                       </span>
                     )}
+                    {srv.transport !== "stdio" && srv.oauth?.enabled && (() => {
+                      const oauthConn = mcpOAuthConnections.find((c) => c.mcpServerId === srv.id);
+                      const statusLabel = formatMcpOAuthStatusLabel(oauthConn?.status);
+                      return (
+                        <span
+                          data-testid={`mcp-oauth-status-${srv.id}`}
+                          className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                          style={{
+                            backgroundColor:
+                              oauthConn?.status === "connected"
+                                ? "color-mix(in srgb, #10b981 14%, transparent)"
+                                : "var(--bg-elevated)",
+                            color:
+                              oauthConn?.status === "connected" ? "#10b981" : "var(--text-secondary)"
+                          }}
+                        >
+                          OAuth {statusLabel}
+                          {oauthConn?.tokenMasked ? ` · ${oauthConn.tokenMasked}` : ""}
+                        </span>
+                      );
+                    })()}
                   </div>
                   {srv.description && (
                     <div
@@ -1463,6 +1822,97 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       {detailLine}
                     </div>
                   )}
+                  {authStatus === "authenticated" &&
+                    srv.transport !== "stdio" &&
+                    srv.oauth?.enabled && (() => {
+                      const oauthConn = mcpOAuthConnections.find((c) => c.mcpServerId === srv.id);
+                      const oauthBusy = Boolean(oauthBusyById[srv.id]);
+                      const pendingState = pendingOAuthStateById[srv.id];
+                      return (
+                        <div className="mt-1.5 space-y-1.5 pl-6">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              data-testid={`mcp-oauth-authorize-${srv.id}`}
+                              disabled={oauthBusy}
+                              onClick={() => void handleStartMcpOAuth(srv)}
+                              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium"
+                              style={{
+                                backgroundColor: "var(--accent-soft)",
+                                color: "var(--accent)"
+                              }}
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              <span>{oauthConn?.status === "connected" ? "重新授权" : "授权连接"}</span>
+                            </button>
+                            {oauthConn?.hasRefreshToken &&
+                              (oauthConn.status === "connected" || oauthConn.status === "expired") && (
+                                <button
+                                  type="button"
+                                  data-testid={`mcp-oauth-refresh-${srv.id}`}
+                                  disabled={oauthBusy}
+                                  onClick={() => void handleRefreshMcpOAuth(srv)}
+                                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px]"
+                                  style={{
+                                    backgroundColor: "var(--bg-elevated)",
+                                    color: "var(--text-secondary)"
+                                  }}
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                  <span>刷新令牌</span>
+                                </button>
+                              )}
+                            {oauthConn && oauthConn.status !== "revoked" && (
+                              <button
+                                type="button"
+                                data-testid={`mcp-oauth-revoke-${srv.id}`}
+                                disabled={oauthBusy}
+                                onClick={() => void handleRevokeMcpOAuth(srv)}
+                                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px]"
+                                style={{
+                                  backgroundColor: "var(--bg-elevated)",
+                                  color: "var(--text-muted)"
+                                }}
+                              >
+                                <Unlink className="h-3 w-3" />
+                                <span>撤销授权</span>
+                              </button>
+                            )}
+                          </div>
+                          {pendingState && (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                data-testid={`mcp-oauth-manual-code-${srv.id}`}
+                                value={manualOAuthCodeById[srv.id] ?? ""}
+                                onChange={(e) =>
+                                  setManualOAuthCodeById((prev) => ({
+                                    ...prev,
+                                    [srv.id]: e.target.value
+                                  }))
+                                }
+                                placeholder="输入备用授权码"
+                                className="font-code w-44 rounded px-2 py-0.5 text-[11px] outline-none"
+                                style={{
+                                  backgroundColor: "var(--bg-elevated)",
+                                  border: "1px solid var(--border-default)"
+                                }}
+                              />
+                              <button
+                                type="button"
+                                data-testid={`mcp-oauth-manual-submit-${srv.id}`}
+                                disabled={oauthBusy || !(manualOAuthCodeById[srv.id] ?? "").trim()}
+                                onClick={() => void handleCompleteManualOAuth(srv)}
+                                className="rounded px-2 py-0.5 text-[11px] font-medium text-white disabled:opacity-50"
+                                style={{ backgroundColor: "var(--accent)" }}
+                              >
+                                完成授权
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">

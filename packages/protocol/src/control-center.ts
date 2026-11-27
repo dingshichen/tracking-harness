@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ArtifactRecordSchema } from "./events.js";
 import { McpSecurityPolicySchema, OrgMcpCatalogItemSchema } from "./mcp.js";
 import {
   DiscoveredModelSchema,
@@ -893,6 +894,7 @@ export const ManagedRuntimeContextSchema = z.object({
   managed: z.boolean().default(true),
   allowLocalCustomProviders: z.boolean().default(false),
   llmGatewayBaseUrl: z.string().optional(),
+  mcpOAuthGatewayBaseUrl: z.string().optional(),
   llmToken: z.string().optional(),
   tokenExpiresAt: z.string().optional(),
   models: z.array(EffectiveModelCatalogItemSchema).default([]),
@@ -1018,3 +1020,187 @@ export const MyQuotaStatusItemSchema = z.object({
  * @author ding.shichen
  */
 export type MyQuotaStatusItem = z.infer<typeof MyQuotaStatusItemSchema>;
+
+/**
+ * 组织内受控只读分享类型枚举 Schema（会话 / Artifact 产物）。
+ * @author ding.shichen
+ */
+export const OrgShareKindSchema = z.enum(["session", "artifact"]);
+export type OrgShareKind = z.infer<typeof OrgShareKindSchema>;
+
+/**
+ * 组织内受控只读分享状态枚举 Schema。
+ * @author ding.shichen
+ */
+export const OrgShareStatusSchema = z.enum(["active", "revoked"]);
+export type OrgShareStatus = z.infer<typeof OrgShareStatusSchema>;
+
+/**
+ * 分享快照中的工具调用脱敏摘要 Schema。
+ * @author ding.shichen
+ */
+export const OrgShareToolCallSummarySchema = z.object({
+  toolName: z.string(),
+  status: z.enum(["running", "complete"]),
+  durationMs: z.number().nonnegative().optional(),
+  isError: z.boolean().optional(),
+  resultPreview: z.string().optional()
+});
+export type OrgShareToolCallSummary = z.infer<typeof OrgShareToolCallSummarySchema>;
+
+/**
+ * 分享快照中的单条消息记录 Schema。
+ * @author ding.shichen
+ */
+export const OrgShareMessageSnapshotSchema = z.object({
+  id: z.string(),
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  createdAt: z.string(),
+  toolCalls: z.array(OrgShareToolCallSummarySchema).optional()
+});
+export type OrgShareMessageSnapshot = z.infer<typeof OrgShareMessageSnapshotSchema>;
+
+/**
+ * 组织内受控只读分享快照负载 Schema（按 kind 区分会话或单个 Artifact）。
+ * @author ding.shichen
+ */
+export const OrgShareSnapshotPayloadSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("session"),
+    sessionTitle: z.string(),
+    workspaceRoot: z.string().optional(),
+    messages: z.array(OrgShareMessageSnapshotSchema),
+    artifacts: z.array(ArtifactRecordSchema).default([])
+  }),
+  z.object({
+    kind: z.literal("artifact"),
+    artifact: ArtifactRecordSchema
+  })
+]);
+export type OrgShareSnapshotPayload = z.infer<typeof OrgShareSnapshotPayloadSchema>;
+
+/**
+ * 创建组织内受控只读分享请求 Schema。
+ * @author ding.shichen
+ */
+export const CreateOrgShareInputSchema = z.object({
+  kind: OrgShareKindSchema,
+  title: z.string().trim().min(1).max(200),
+  sourceWorkspaceId: z.string().optional(),
+  sourceSessionId: z.string().optional(),
+  sourceArtifactId: z.string().optional(),
+  expiresInHours: z.number().int().min(1).max(720).nullable().optional(),
+  snapshot: OrgShareSnapshotPayloadSchema
+});
+export type CreateOrgShareInput = z.infer<typeof CreateOrgShareInputSchema>;
+
+/**
+ * 组织内受控只读分享摘要信息 Schema。
+ * @author ding.shichen
+ */
+export const OrgShareSummarySchema = z.object({
+  id: z.string(),
+  orgId: z.string(),
+  creatorUserId: z.string(),
+  creatorEmail: z.string(),
+  creatorDisplayName: z.string(),
+  kind: OrgShareKindSchema,
+  title: z.string(),
+  sourceWorkspaceId: z.string().nullable().optional(),
+  sourceSessionId: z.string().nullable().optional(),
+  sourceArtifactId: z.string().nullable().optional(),
+  status: OrgShareStatusSchema,
+  expiresAt: z.string().nullable(),
+  revokedAt: z.string().nullable(),
+  viewCount: z.number().int().nonnegative(),
+  lastViewedAt: z.string().nullable(),
+  isExpired: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string()
+});
+export type OrgShareSummary = z.infer<typeof OrgShareSummarySchema>;
+
+/**
+ * 组织内受控只读分享完整详情 Schema（含只读快照内容）。
+ * @author ding.shichen
+ */
+export const OrgShareDetailSchema = OrgShareSummarySchema.extend({
+  snapshot: OrgShareSnapshotPayloadSchema
+});
+export type OrgShareDetail = z.infer<typeof OrgShareDetailSchema>;
+
+/**
+ * 远程 MCP OAuth 2.0 授权状态枚举 Schema。
+ * @author ding.shichen
+ */
+export const McpOAuthStatusSchema = z.enum(["pending", "connected", "expired", "revoked", "error"]);
+export type McpOAuthStatus = z.infer<typeof McpOAuthStatusSchema>;
+
+/**
+ * 远程 MCP OAuth 2.0 连接托管摘要 Schema（严禁返回明文令牌或密钥）。
+ * @author ding.shichen
+ */
+export const McpOAuthConnectionSummarySchema = z.object({
+  id: z.string(),
+  orgId: z.string(),
+  userId: z.string(),
+  mcpServerId: z.string(),
+  serverName: z.string(),
+  serverUrl: z.string(),
+  authorizationUrl: z.string(),
+  tokenUrl: z.string(),
+  clientId: z.string(),
+  hasClientSecret: z.boolean(),
+  scopes: z.array(z.string()).default([]),
+  tokenType: z.string(),
+  tokenMasked: z.string().nullable(),
+  hasAccessToken: z.boolean(),
+  hasRefreshToken: z.boolean(),
+  expiresAt: z.string().nullable(),
+  status: McpOAuthStatusSchema,
+  lastError: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string()
+});
+export type McpOAuthConnectionSummary = z.infer<typeof McpOAuthConnectionSummarySchema>;
+
+/**
+ * 发起远程 MCP OAuth 2.0 PKCE 授权流程请求 Schema。
+ * @author ding.shichen
+ */
+export const StartMcpOAuthInputSchema = z.object({
+  mcpServerId: z.string().trim().min(1).max(80),
+  serverName: z.string().trim().min(1).max(120),
+  serverUrl: z.string().trim().url(),
+  authorizationUrl: z.string().trim().url(),
+  tokenUrl: z.string().trim().url(),
+  clientId: z.string().trim().min(1).max(200),
+  clientSecret: z.string().trim().max(500).optional(),
+  scopes: z.array(z.string().trim().min(1)).default([]),
+  redirectUri: z.string().trim().url(),
+  clientType: SsoClientTypeSchema.default("web")
+});
+export type StartMcpOAuthInput = z.infer<typeof StartMcpOAuthInputSchema>;
+
+/**
+ * 发起远程 MCP OAuth 2.0 授权流程响应 Schema。
+ * @author ding.shichen
+ */
+export const StartMcpOAuthResponseSchema = z.object({
+  connection: McpOAuthConnectionSummarySchema,
+  authorizeUrl: z.string().url(),
+  state: z.string(),
+  expiresAt: z.string()
+});
+export type StartMcpOAuthResponse = z.infer<typeof StartMcpOAuthResponseSchema>;
+
+/**
+ * 完成远程 MCP OAuth 2.0 授权码回调换取令牌请求 Schema。
+ * @author ding.shichen
+ */
+export const CompleteMcpOAuthCallbackInputSchema = z.object({
+  state: z.string().trim().min(8),
+  code: z.string().trim().min(1)
+});
+export type CompleteMcpOAuthCallbackInput = z.infer<typeof CompleteMcpOAuthCallbackInputSchema>;
