@@ -15,5 +15,6 @@ export * from "./middleware/diff-tracker.js";
 export * from "./middleware/browser-takeover.js";
 export * from "./middleware/artifact-emitter.js";
 export * from "./middleware/tool-permissions.js";
+export * from "./middleware/web-tools.js";
 export * from "./utils/id.js";
 export * from "./utils/tokens.js";

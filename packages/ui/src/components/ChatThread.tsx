@@ -21,6 +21,7 @@ import {
   Folder,
   GitBranch,
   GitCompare,
+  Globe,
   Image as ImageIcon,
   Loader2,
   MonitorPlay,
@@ -105,7 +106,7 @@ const ReasoningPart: React.FC<{ text: string }> = ({ text }) => {
   );
 };
 
-const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
+export const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
   toolCallId,
   toolName,
   args,
@@ -116,11 +117,54 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
 }) => {
   const density = useHarnessStore((s) => s.viewDensity);
   const [expanded, setExpanded] = useState(false);
+  const [showRawJson, setShowRawJson] = useState(false);
 
   const isAwaitingInput = status.type === "requires-action" && Boolean(interrupt);
   const isRunning = status.type === "running";
+
+  const parsedWebPayload = useMemo(() => {
+    if (toolName !== "web_search" && toolName !== "web_fetch") return null;
+    if (result === undefined || result === null) return null;
+    try {
+      const obj =
+        typeof result === "string"
+          ? (JSON.parse(result) as Record<string, unknown>)
+          : (result as Record<string, unknown>);
+      return obj && typeof obj === "object" ? obj : null;
+    } catch {
+      return null;
+    }
+  }, [toolName, result]);
+
+  const webErrorText =
+    parsedWebPayload && parsedWebPayload.ok === false && typeof parsedWebPayload.error === "string"
+      ? parsedWebPayload.error
+      : null;
+
   const isFailed =
-    !isRunning && !isAwaitingInput && (Boolean(isError) || status.type === "incomplete");
+    !isRunning &&
+    !isAwaitingInput &&
+    (Boolean(isError) || status.type === "incomplete" || Boolean(webErrorText));
+
+  const webHeaderTitle = useMemo(() => {
+    if (toolName === "web_search") {
+      const q = typeof args?.query === "string" ? args.query.trim() : "";
+      return q ? `网页搜索 · "${q}"` : "网页搜索";
+    }
+    if (toolName === "web_fetch") {
+      const rawUrl = typeof args?.url === "string" ? args.url.trim() : "";
+      if (rawUrl) {
+        try {
+          const host = new URL(rawUrl).hostname;
+          return `网页抓取 · ${host}`;
+        } catch {
+          return `网页抓取 · ${rawUrl}`;
+        }
+      }
+      return "网页抓取";
+    }
+    return toolName;
+  }, [toolName, args]);
 
   // Summary 视图折叠常规工具胶囊，但保留失败与等待用户决策的工具调用以便及时排查或操作
   if (density === "summary" && !isFailed && !isAwaitingInput) return null;
@@ -133,6 +177,34 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
       : isFailed
         ? "error"
         : "complete";
+
+  const webSearchResults =
+    toolName === "web_search" &&
+    parsedWebPayload &&
+    Array.isArray(parsedWebPayload.results)
+      ? (parsedWebPayload.results as Array<{
+          title?: string;
+          url?: string;
+          snippet?: string;
+          summary?: string;
+          score?: number;
+        }>)
+      : null;
+
+  const webFetchDoc =
+    toolName === "web_fetch" &&
+    parsedWebPayload &&
+    parsedWebPayload.ok !== false &&
+    typeof parsedWebPayload.url === "string"
+      ? (parsedWebPayload as {
+          url: string;
+          title?: string;
+          content?: string;
+          truncated?: boolean;
+          totalChars?: number;
+          providerName?: string;
+        })
+      : null;
 
   return (
     <div
@@ -174,6 +246,12 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
               style={{ color: "var(--diff-del-fg)" }}
               aria-hidden="true"
             />
+          ) : toolName === "web_search" || toolName === "web_fetch" ? (
+            <Globe
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: "var(--accent)" }}
+              aria-hidden="true"
+            />
           ) : (
             <CheckCircle2
               className="h-3.5 w-3.5 shrink-0"
@@ -181,9 +259,26 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
               aria-hidden="true"
             />
           )}
-          <span className="truncate font-code font-medium" style={{ color: "var(--text-primary)" }}>
-            {toolName}
+          <span
+            className={`truncate font-medium ${
+              toolName === "web_search" || toolName === "web_fetch" ? "" : "font-code"
+            }`}
+            style={{ color: "var(--text-primary)" }}
+          >
+            {webHeaderTitle}
           </span>
+          {webSearchResults && !isFailed && (
+            <span
+              data-testid="web-search-result-count"
+              className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+              style={{
+                backgroundColor: "var(--accent-soft)",
+                color: "var(--accent)"
+              }}
+            >
+              {webSearchResults.length} 条结果
+            </span>
+          )}
           {isAwaitingInput && (
             <span
               data-testid="tool-call-awaiting-badge"
@@ -216,28 +311,161 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
 
       {isVerbose && (
         <div className="mt-2 space-y-1.5 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
-          {/* Verbose 工具参数/结果：长行不折行但保留可见横滑（.slim-scroll），可滚到行尾（Issue #21） */}
-          <pre className="font-code slim-scroll overflow-x-auto text-[11px]" style={{ color: "var(--text-secondary)" }}>
-            {JSON.stringify(args, null, 2)}
-          </pre>
-          {result !== undefined && (
-            <pre
-              data-testid={isFailed ? "tool-call-error-output" : "tool-call-output"}
-              className={`font-code slim-scroll max-h-40 overflow-auto text-[11px] ${
-                isFailed ? "rounded-lg p-2" : ""
-              }`}
-              style={
-                isFailed
-                  ? {
-                      backgroundColor: "var(--diff-del-bg)",
-                      border: "1px solid var(--diff-del-fg)",
-                      color: "var(--diff-del-fg)"
-                    }
-                  : { color: "var(--text-muted)" }
-              }
-            >
-              {typeof result === "string" ? result : JSON.stringify(result, null, 2)}
-            </pre>
+          {(webSearchResults || webFetchDoc) && !showRawJson ? (
+            <div className="space-y-2">
+              {webSearchResults && (
+                <div className="space-y-1.5" data-testid="web-search-results-card">
+                  {webSearchResults.length === 0 ? (
+                    <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      未检索到匹配网页结果。
+                    </div>
+                  ) : (
+                    webSearchResults.map((item, idx) => {
+                      let host = "";
+                      if (item.url) {
+                        try {
+                          host = new URL(item.url).hostname;
+                        } catch {
+                          host = item.url;
+                        }
+                      }
+                      return (
+                        <div
+                          key={`${item.url ?? idx}`}
+                          className="rounded-lg px-2.5 py-2"
+                          style={{
+                            backgroundColor: "var(--bg-elevated)",
+                            border: "1px solid var(--border-subtle)"
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="truncate text-[11.5px] font-medium hover:underline"
+                              style={{ color: "var(--accent)" }}
+                            >
+                              {item.title || item.url}
+                            </a>
+                            {typeof item.score === "number" && (
+                              <span
+                                className="font-code shrink-0 text-[10px]"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                相关度 {item.score.toFixed(2)}
+                              </span>
+                            )}
+                          </div>
+                          {host && (
+                            <div className="font-code truncate text-[10px]" style={{ color: "var(--text-muted)" }}>
+                              {host}
+                            </div>
+                          )}
+                          {(item.snippet || item.summary) && (
+                            <p
+                              className="mt-1 line-clamp-2 text-[11px] leading-relaxed"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              {item.snippet || item.summary}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {webFetchDoc && (
+                <div
+                  className="space-y-1.5 rounded-lg px-2.5 py-2"
+                  data-testid="web-fetch-result-card"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    border: "1px solid var(--border-subtle)"
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <a
+                      href={webFetchDoc.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="truncate text-[11.5px] font-medium hover:underline"
+                      style={{ color: "var(--accent)" }}
+                    >
+                      {webFetchDoc.title || webFetchDoc.url}
+                    </a>
+                    <span className="font-code shrink-0 text-[10px]" style={{ color: "var(--text-muted)" }}>
+                      {webFetchDoc.totalChars ?? (webFetchDoc.content?.length ?? 0)} 字符
+                      {webFetchDoc.truncated ? "（已截断）" : ""}
+                    </span>
+                  </div>
+                  {webFetchDoc.content && (
+                    <pre
+                      className="slim-scroll max-h-40 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {webFetchDoc.content.slice(0, 1200)}
+                      {webFetchDoc.content.length > 1200 ? "\n..." : ""}
+                    </pre>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowRawJson(true)}
+                  className="text-[10.5px] hover:underline"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  查看原始 JSON
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {(webSearchResults || webFetchDoc) && showRawJson && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowRawJson(false)}
+                    className="text-[10.5px] hover:underline"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    返回卡片视图
+                  </button>
+                </div>
+              )}
+              {/* Verbose 工具参数/结果：长行不折行但保留可见横滑（.slim-scroll），可滚到行尾（Issue #21） */}
+              <pre className="font-code slim-scroll overflow-x-auto text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                {JSON.stringify(args, null, 2)}
+              </pre>
+              {result !== undefined && (
+                <pre
+                  data-testid={isFailed ? "tool-call-error-output" : "tool-call-output"}
+                  className={`font-code slim-scroll max-h-40 overflow-auto text-[11px] ${
+                    isFailed ? "rounded-lg p-2" : ""
+                  }`}
+                  style={
+                    isFailed
+                      ? {
+                          backgroundColor: "var(--diff-del-bg)",
+                          border: "1px solid var(--diff-del-fg)",
+                          color: "var(--diff-del-fg)"
+                        }
+                      : { color: "var(--text-muted)" }
+                  }
+                >
+                  {webErrorText
+                    ? webErrorText
+                    : typeof result === "string"
+                      ? result
+                      : JSON.stringify(result, null, 2)}
+                </pre>
+              )}
+            </>
           )}
         </div>
       )}

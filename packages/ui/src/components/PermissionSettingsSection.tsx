@@ -16,7 +16,7 @@ const ALL_MODES: Array<{ value: PermissionMode; label: string; hint: string }> =
   { value: "code", label: "编码", hint: "完整编码权限，可搭配个人询问或拒绝护栏规则。" }
 ];
 
-const SUGGESTED_PATTERNS = ["write_file", "edit_file", "execute", "delete", "browser_*", "mcp__*"];
+const SUGGESTED_PATTERNS = ["write_file", "edit_file", "execute", "delete", "browser_*", "web_search", "web_fetch", "web_*", "mcp__*"];
 
 interface RuleBucketMeta {
   key: ToolPermissionDecision;

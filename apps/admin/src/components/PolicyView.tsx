@@ -17,7 +17,7 @@ const ALL_TRANSPORTS: Array<{ id: "stdio" | "streamable_http" | "sse"; label: st
   { id: "streamable_http", label: "Streamable HTTP" },
   { id: "sse", label: "SSE" }
 ];
-const SUGGESTED_SENSITIVE_TOOLS = ["execute", "delete", "edit_file", "write_file", "browser_*", "mcp__*"];
+const SUGGESTED_SENSITIVE_TOOLS = ["execute", "delete", "edit_file", "write_file", "browser_*", "web_*", "mcp__*"];
 
 interface PolicyDraftSnapshot {
   name: string;

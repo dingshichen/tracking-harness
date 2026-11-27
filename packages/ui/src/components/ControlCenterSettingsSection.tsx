@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import {
   Check,
   ChevronRight,
+  Globe,
   Laptop,
   Loader2,
   Pencil,
@@ -342,6 +343,64 @@ export const ControlCenterProvidersSection: React.FC = () => {
           </div>
         )}
       </section>
+
+      {/* 1.5 Organization Managed Web Tools (Read-Only, Proxied via Control Center) */}
+      {effectiveCatalog?.webTools && (
+        <section
+          data-testid="org-web-tools-summary"
+          className="space-y-2 pt-3"
+          style={{ borderTop: "1px solid var(--border-subtle)" }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                <Globe className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                <span>组织联网工具</span>
+              </h3>
+              <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                由组织中控统一配置并代理执行网页搜索与抓取，无需本地配置任何密钥。
+              </p>
+            </div>
+            <span
+              className="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+              style={{
+                backgroundColor: effectiveCatalog.webTools.enabled
+                  ? "var(--accent-soft)"
+                  : "var(--bg-sidebar)",
+                color: effectiveCatalog.webTools.enabled ? "var(--accent)" : "var(--text-muted)",
+                border: "1px solid var(--border-subtle)"
+              }}
+            >
+              {effectiveCatalog.webTools.enabled ? "已启用" : "未开启"}
+            </span>
+          </div>
+
+          <div
+            className="grid gap-2 rounded-xl px-3.5 py-2.5 text-[11px] sm:grid-cols-2"
+            style={{
+              backgroundColor: "var(--bg-sidebar)",
+              border: "1px solid var(--border-subtle)"
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span style={{ color: "var(--text-secondary)" }}>网页搜索</span>
+              <span className="font-medium" style={{ color: "var(--text-primary)" }}>
+                {effectiveCatalog.webTools.searchEnabled
+                  ? effectiveCatalog.webTools.searchProviderName || "已开放"
+                  : "未开放"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span style={{ color: "var(--text-secondary)" }}>网页抓取</span>
+              <span className="font-medium" style={{ color: "var(--text-primary)" }}>
+                {effectiveCatalog.webTools.fetchEnabled
+                  ? effectiveCatalog.webTools.fetchProviderName || "已开放"
+                  : "未开放"}
+              </span>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* 2. Local Custom Providers (Desktop Local Daemon Only · Direct Upstream Calls) */}
       {isLocalDaemon && settings && (

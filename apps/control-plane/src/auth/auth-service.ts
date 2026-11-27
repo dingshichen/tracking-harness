@@ -32,6 +32,7 @@ import type { ControlPlaneDatabase, PgQueryable } from "../db/client.js";
 import { hashPassword, randomTokenHex, sha256Hex, verifyPassword } from "../db/crypto.js";
 import { HttpError, newId, toIso, toNullableIso, toStringArray } from "../errors.js";
 import type { AuditService } from "../services/audit-service.js";
+import { parseOrgWebToolsConfig } from "../services/web-tools-service.js";
 import { DisabledOidcAuthProvider, type IOidcAuthProvider } from "./oidc-provider.js";
 
 export interface AuthenticatedContext {
@@ -101,6 +102,7 @@ interface OrgRow extends Record<string, unknown> {
   sandbox_image: string;
   system_instructions_prefix: string;
   mcp_policy_json?: unknown;
+  web_tools_config_json?: unknown;
   created_at: unknown;
   updated_at: unknown;
 }
@@ -159,6 +161,7 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
     sandboxImage: row.sandbox_image,
     systemInstructionsPrefix: row.system_instructions_prefix ?? "",
     mcpPolicy: parseMcpPolicy(row.mcp_policy_json),
+    webToolsConfig: parseOrgWebToolsConfig(row.web_tools_config_json),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at)
   };

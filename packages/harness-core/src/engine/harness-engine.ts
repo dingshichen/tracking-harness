@@ -110,6 +110,7 @@ import {
 import { createDiffTrackerMiddleware } from "../middleware/diff-tracker.js";
 import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steering.js";
 import { createToolPermissionMiddleware } from "../middleware/tool-permissions.js";
+import { createWebToolsMiddleware } from "../middleware/web-tools.js";
 import {
   createChatModel,
   fetchProviderModels,
@@ -142,6 +143,8 @@ export interface HarnessEngineOptions {
   allowLocalCustomProviders?: boolean;
   /** 可选显式注入的 MCP 安全策略（用于测试或沙箱强制护栏）。 */
   mcpSecurityPolicy?: McpSecurityPolicy;
+  /** 可选显式注入的联网工具 fetch 实现（主要用于测试隔离）。 */
+  webToolsFetchImpl?: typeof fetch;
 }
 
 interface PendingInterruptInfo {
@@ -160,6 +163,7 @@ const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant operat
 - Use \`write_todos\` on multi-step engineering or research workflows so the user can track live progress.
 - If a task has genuinely ambiguous requirements or irreversible side effects, call \`request_clarification\` to present structured choices before proceeding.
 - When producing rich visual reports, charts, HTML/React prototypes, or diagrams, publish them with \`emit_artifact\`.
+- When \`web_search\` or \`web_fetch\` are available and the user asks about recent facts, external references, or specific URLs, use them proactively and cite the retrieved source URLs in your answer.
 - If browser automation encounters a CAPTCHA, MFA, or login wall, invoke \`browser_request_takeover\` so the user can take over via remote desktop.`;
 
 const DEFAULT_SYSTEM_TOOL_NAMES = [
@@ -182,6 +186,8 @@ const DEFAULT_SYSTEM_TOOL_NAMES = [
   "emit_artifact"
 ] as const;
 
+const WEB_TOOL_NAMES = ["web_search", "web_fetch"] as const;
+
 const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = DEFAULT_SYSTEM_TOOL_NAMES.join(" ");
 
 export class HarnessEngine {
@@ -203,6 +209,7 @@ export class HarnessEngine {
   private readonly routineRunIds = new Set<string>();
   private readonly allowLocalCustomProviders: boolean;
   private readonly mcpSecurityPolicy?: McpSecurityPolicy;
+  private readonly webToolsFetchImpl?: typeof fetch;
   private localUsageWriteQueue: Promise<void> = Promise.resolve();
 
   constructor(options: HarnessEngineOptions) {
@@ -210,6 +217,7 @@ export class HarnessEngine {
     this.allowLocalCustomProviders =
       options.allowLocalCustomProviders ?? (this.driver.mode === "local");
     this.mcpSecurityPolicy = options.mcpSecurityPolicy;
+    this.webToolsFetchImpl = options.webToolsFetchImpl;
     this.modelFactoryOptions = options.modelFactoryOptions ?? {};
     this.storeAdapter = new DriverLangGraphStore(this.driver.persistence.kvStore);
     const normalizedDefaults = normalizeHarnessSettings({
@@ -2558,6 +2566,7 @@ export class HarnessEngine {
     const normalizedRules = normalizeToolPermissionRules(settings.toolPermissionRules);
     const candidateToolNames = new Set<string>([
       ...DEFAULT_SYSTEM_TOOL_NAMES,
+      ...WEB_TOOL_NAMES,
       ...mcpToolset.tools.map((t) => t.name),
       ...normalizedRules.allow.filter((p) => !p.includes("*")),
       ...normalizedRules.ask.filter((p) => !p.includes("*")),
@@ -2608,7 +2617,7 @@ export class HarnessEngine {
       mcpAssets: mcpToolset.assets,
       skills,
       memoryFiles,
-      systemToolDefsText: DEFAULT_SYSTEM_TOOL_DEFS_TEXT
+      systemToolDefsText: this.getActiveSystemToolDefsText()
     };
     const staticOverheadTokens = computeStaticContextTokens(telemetryBaseOptions);
 
@@ -2686,6 +2695,13 @@ export class HarnessEngine {
         rules: normalizedRules,
         orgDeniedTools
       }),
+      createWebToolsMiddleware({
+        webTools: this.managedContext?.managed ? this.managedContext.webTools : undefined,
+        llmToken: this.managedContext?.managed ? this.managedContext.llmToken : undefined,
+        sessionId: session.id,
+        callSource,
+        fetchImpl: this.webToolsFetchImpl ?? this.modelFactoryOptions.fetchImpl
+      }),
       dynamicAssetsRefreshMiddleware,
       todoListMiddleware(),
       toolCallLimitMiddleware({ threadLimit: 200, runLimit: 40, exitBehavior: "continue" }),
@@ -2750,6 +2766,19 @@ export class HarnessEngine {
       existingEvents,
       cleanupMcp: mcpToolset.close
     };
+  }
+
+  private getActiveSystemToolDefsText(): string {
+    const wt = this.managedContext?.managed ? this.managedContext.webTools : undefined;
+    if (!wt?.enabled || !wt.gatewayBaseUrl || !this.managedContext?.llmToken?.trim()) {
+      return DEFAULT_SYSTEM_TOOL_DEFS_TEXT;
+    }
+    const extra: string[] = [];
+    if (wt.searchEnabled) extra.push("web_search");
+    if (wt.fetchEnabled) extra.push("web_fetch");
+    return extra.length > 0
+      ? `${DEFAULT_SYSTEM_TOOL_DEFS_TEXT} ${extra.join(" ")}`
+      : DEFAULT_SYSTEM_TOOL_DEFS_TEXT;
   }
 
   private buildSystemPrompt(settings: HarnessSettings): string {
@@ -2824,7 +2853,7 @@ export class HarnessEngine {
       mcpAssets,
       skills,
       memoryFiles,
-      systemToolDefsText: DEFAULT_SYSTEM_TOOL_DEFS_TEXT
+      systemToolDefsText: this.getActiveSystemToolDefsText()
     });
   }
 
@@ -2866,7 +2895,7 @@ export class HarnessEngine {
       mcpAssets,
       skills,
       memoryFiles,
-      systemToolDefsText: DEFAULT_SYSTEM_TOOL_DEFS_TEXT
+      systemToolDefsText: this.getActiveSystemToolDefsText()
     });
   }
 
@@ -3620,6 +3649,7 @@ function classifyToolCategory(toolName: string): ToolCategory {
     return "filesystem";
   }
   if (toolName === "execute") return "shell";
+  if (toolName === "web_search" || toolName === "web_fetch") return "web";
   if (toolName.startsWith("browser_")) return "browser";
   if (toolName === "write_todos") return "planning";
   if (toolName === "task") return "subagent";

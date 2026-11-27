@@ -14,6 +14,7 @@ import type { AuditService } from "../services/audit-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { RuntimeDataService } from "../services/runtime-data-service.js";
+import type { WebToolsService } from "../services/web-tools-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
 
 export interface ActiveConnectionRegistry {
@@ -71,11 +72,13 @@ export interface GatewayProxyDeps {
   workspaceService: WorkspaceService;
   providerModelService: ProviderModelService;
   orgMcpCatalogService: OrgMcpCatalogService;
+  webToolsService: WebToolsService;
   runtimeDataService: RuntimeDataService;
   auditService: AuditService;
   scheduler: RoutineScheduler;
   connections: ActiveConnectionRegistry;
   resolveLlmGatewayUrl: (reqHost?: string, proto?: string) => string;
+  resolveWebToolsGatewayUrl: (reqHost?: string, proto?: string) => string;
 }
 
 function rewriteVncUrls(payload: string, req: FastifyRequest, workspaceId: string): string {
@@ -117,9 +120,13 @@ async function buildEncodedRuntimeContext(
   reqHost?: string,
   proto?: string
 ): Promise<string> {
-  const [catalog, mcpCatalog, llmToken] = await Promise.all([
+  const [catalog, mcpCatalog, webTools, llmToken] = await Promise.all([
     deps.providerModelService.getEffectiveCatalog(orgId, userId),
     deps.orgMcpCatalogService.listCatalog(orgId, { enabledOnly: true }),
+    deps.webToolsService.getManagedRuntimeConfig(
+      orgId,
+      deps.resolveWebToolsGatewayUrl(reqHost, proto)
+    ),
     deps.authService.issueLlmExecutionToken({ orgId, userId, workspaceId })
   ]);
   const ctx: ManagedRuntimeContext = {
@@ -130,7 +137,8 @@ async function buildEncodedRuntimeContext(
     models: catalog.models,
     defaultModelId: catalog.defaultModelId,
     policy: catalog.policy,
-    mcpCatalog
+    mcpCatalog,
+    webTools
   };
   return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
 }

@@ -18,6 +18,7 @@ import {
   type QuotaRule,
   type UsageDashboardStats,
   type UsageLogRecord,
+  type WebToolProviderSummary,
   type WorkspaceRuntimeDetail,
   type WorkspaceSummary
 } from "@tracking-harness/protocol";
@@ -417,6 +418,98 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
     listUsageLogs: vi.fn(async () => ({ items: usageLogs, total: usageLogs.length })),
     getWorkspaceRuntimeDetail: vi.fn(async () => runtimeDetail),
     listAuditLogs: vi.fn(async () => ({ items: auditLogs, total: auditLogs.length })),
+    getWebToolsConfig: vi.fn(async () => ({
+      enabled: false,
+      searchEnabled: true,
+      fetchEnabled: true,
+      defaultSearchProviderId: null,
+      defaultFetchProviderId: null,
+      fallbackSearchProviderIds: [],
+      fallbackFetchProviderIds: [],
+      defaultSearchCount: 10,
+      defaultLocalization: "",
+      maxFetchContentChars: 40000,
+      timeoutMs: 20000,
+      allowDomainPatterns: [],
+      denyDomainPatterns: []
+    })),
+    updateWebToolsConfig: vi.fn(async (patch) => ({
+      enabled: true,
+      searchEnabled: true,
+      fetchEnabled: true,
+      defaultSearchProviderId: null,
+      defaultFetchProviderId: null,
+      fallbackSearchProviderIds: [],
+      fallbackFetchProviderIds: [],
+      defaultSearchCount: 10,
+      defaultLocalization: "",
+      maxFetchContentChars: 40000,
+      timeoutMs: 20000,
+      allowDomainPatterns: [],
+      denyDomainPatterns: [],
+      ...patch
+    })),
+    listWebToolProviders: vi.fn(async () => [] as WebToolProviderSummary[]),
+    createWebToolProvider: vi.fn(async (input) => ({
+      id: "wtp-new",
+      orgId: "org-1",
+      name: input.name,
+      type: input.type,
+      baseUrl: input.baseUrl ?? null,
+      credentialSource: input.credentialSource ?? "direct",
+      linkedLlmProviderId: input.linkedLlmProviderId ?? null,
+      linkedLlmProviderName: null,
+      apiKeyMasked: "sk-****new1",
+      apiKeyEnv: input.apiKeyEnv ?? null,
+      hasApiKey: true,
+      extraConfig: {},
+      enabled: input.enabled ?? true,
+      remark: input.remark ?? null,
+      lastCheckedAt: null,
+      lastCheckStatus: null,
+      lastCheckLatencyMs: null,
+      createdAt: now,
+      updatedAt: now
+    })),
+    updateWebToolProvider: vi.fn(async (id, patch) => ({
+      id,
+      orgId: "org-1",
+      name: patch.name ?? "DeepSeek 联网",
+      type: patch.type ?? "deepseek",
+      baseUrl: patch.baseUrl ?? "https://api.deepseek.com",
+      credentialSource: patch.credentialSource ?? "direct",
+      linkedLlmProviderId: patch.linkedLlmProviderId ?? null,
+      linkedLlmProviderName: null,
+      apiKeyMasked: "sk-****new1",
+      apiKeyEnv: patch.apiKeyEnv ?? null,
+      hasApiKey: true,
+      extraConfig: {},
+      enabled: patch.enabled ?? true,
+      remark: patch.remark ?? null,
+      lastCheckedAt: null,
+      lastCheckStatus: null,
+      lastCheckLatencyMs: null,
+      createdAt: now,
+      updatedAt: now
+    })),
+    deleteWebToolProvider: vi.fn(async () => ({ deleted: true })),
+    checkWebToolProvider: vi.fn(async () => ({ ok: true, latencyMs: 88, searchOk: true, fetchOk: true })),
+    getWebToolUsage: vi.fn(async () => ({
+      stats: {
+        range: "30d" as const,
+        totalRequests: 0,
+        searchRequests: 0,
+        fetchRequests: 0,
+        successCount: 0,
+        notFoundCount: 0,
+        deniedCount: 0,
+        errorCount: 0,
+        successRate: 0,
+        avgLatencyMs: 0,
+        estimatedCostUsd: 0
+      },
+      logs: []
+    })),
     logout: vi.fn(async () => ({ ok: true })),
     ...overrides
   });
@@ -2212,5 +2305,90 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     await screen.findByTestId("admin-mcp-catalog-item-org_mcp_ctx7");
     expect(screen.queryByRole("button", { name: /删除 MCP / })).toBeNull();
     expect(screen.queryByTestId("mcp-delete-confirm-org_mcp_ctx7")).toBeNull();
+  });
+
+  it("renders WebToolsView for org_admin and hides write actions for auditor", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-web-tools"
+    });
+    const wtpItem: WebToolProviderSummary = {
+      id: "wtp-ds-1",
+      orgId: "org-1",
+      name: "DeepSeek 官方联网搜索",
+      type: "deepseek",
+      baseUrl: "https://api.deepseek.com",
+      credentialSource: "direct",
+      linkedLlmProviderId: null,
+      linkedLlmProviderName: null,
+      apiKeyMasked: "sk-d...9999",
+      apiKeyEnv: null,
+      hasApiKey: true,
+      extraConfig: {},
+      enabled: true,
+      remark: null,
+      lastCheckedAt: now,
+      lastCheckStatus: "ok",
+      lastCheckLatencyMs: 95,
+      createdAt: now,
+      updatedAt: now
+    };
+    const updateCfgSpy = vi.fn(async (patch) => ({
+      enabled: true,
+      searchEnabled: true,
+      fetchEnabled: true,
+      defaultSearchProviderId: "wtp-ds-1",
+      defaultFetchProviderId: "wtp-ds-1",
+      fallbackSearchProviderIds: [],
+      fallbackFetchProviderIds: [],
+      defaultSearchCount: 10,
+      defaultLocalization: "",
+      maxFetchContentChars: 40000,
+      timeoutMs: 20000,
+      allowDomainPatterns: [],
+      denyDomainPatterns: [],
+      ...patch
+    }));
+
+    const adminClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listWebToolProviders: vi.fn(async () => [wtpItem]),
+      updateWebToolsConfig: updateCfgSpy
+    });
+    render(<App initialClient={adminClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("联网工具"));
+    await screen.findByTestId("web-tools-view");
+    expect(screen.getByText("DeepSeek 官方联网搜索")).toBeTruthy();
+    expect(screen.getByTestId("add-web-tool-provider-btn")).toBeTruthy();
+
+    // 勾选总开关并保存
+    const enableCheckbox = screen.getByLabelText(/启用组织联网工具/);
+    fireEvent.click(enableCheckbox);
+    fireEvent.click(screen.getByTestId("save-web-tools-config-btn"));
+    await waitFor(() => {
+      expect(updateCfgSpy).toHaveBeenCalledWith(expect.objectContaining({ enabled: true }));
+    });
+
+    // 切换为 auditor：导航可见，但所有写按钮隐藏
+    cleanup();
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-auditor-web-tools"
+    });
+    const auditorClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
+      listWebToolProviders: vi.fn(async () => [wtpItem])
+    });
+    render(<App initialClient={auditorClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("联网工具"));
+    await screen.findByTestId("web-tools-view");
+    expect(screen.queryByTestId("add-web-tool-provider-btn")).toBeNull();
+    expect(screen.queryByTestId("save-web-tools-config-btn")).toBeNull();
   });
 });

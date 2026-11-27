@@ -263,3 +263,63 @@ export function formatCatalogSyncStatusLabel(status: string): string {
       return status;
   }
 }
+
+export function formatWebToolProviderTypeLabel(type: string): string {
+  switch (type) {
+    case "deepseek":
+      return "DeepSeek";
+    case "tavily":
+      return "Tavily";
+    case "exa":
+      return "Exa";
+    case "brave":
+      return "Brave Search";
+    case "jina":
+      return "Jina Reader";
+    case "firecrawl":
+      return "Firecrawl";
+    case "custom_http":
+      return "自定义 HTTP";
+    default:
+      return type;
+  }
+}
+
+export function formatWebToolCredentialSourceLabel(source: string): string {
+  switch (source) {
+    case "direct":
+      return "独立托管密钥";
+    case "env":
+      return "服务端环境变量";
+    case "linked_llm_provider":
+      return "复用组织模型供应商密钥";
+    default:
+      return source;
+  }
+}
+
+export function formatWebToolNameLabel(toolName: string): string {
+  switch (toolName) {
+    case "web_search":
+      return "网页搜索";
+    case "web_fetch":
+      return "网页抓取";
+    default:
+      return toolName;
+  }
+}
+
+export function formatWebToolLogStatusLabel(status: string): string {
+  switch (status) {
+    case "ok":
+      return "成功";
+    case "not_found":
+      return "网页不可达";
+    case "denied":
+      return "策略拦截";
+    case "error":
+      return "失败";
+    default:
+      return status;
+  }
+}

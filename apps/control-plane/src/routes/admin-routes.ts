@@ -6,9 +6,11 @@ import {
   LlmProviderIdSchema,
   McpSecurityPolicySchema,
   OrgMcpCatalogUpsertInputSchema,
+  OrgWebToolsSettingsPatchSchema,
   PermissionModeSchema,
   QuotaRuleUpsertInputSchema,
-  UpdateOrgMemberInputSchema
+  UpdateOrgMemberInputSchema,
+  WebToolProviderUpsertInputSchema
 } from "@tracking-harness/protocol";
 import { z } from "zod";
 import { assertOrgRole, requireAuth } from "../auth/auth-middleware.js";
@@ -21,6 +23,7 @@ import type { OrgUserService } from "../services/org-user-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
 import type { RuntimeDataService } from "../services/runtime-data-service.js";
+import type { WebToolsService } from "../services/web-tools-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
 
 export interface AdminRoutesDeps {
@@ -30,6 +33,7 @@ export interface AdminRoutesDeps {
   providerModelService: ProviderModelService;
   modelCatalogService: ModelCatalogService;
   orgMcpCatalogService: OrgMcpCatalogService;
+  webToolsService: WebToolsService;
   quotaUsageService: QuotaUsageService;
   runtimeDataService: RuntimeDataService;
   auditService: AuditService;
@@ -571,5 +575,111 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       itemId
     );
     return { deleted };
+  });
+
+  // --- 组织级联网工具治理（配置、多供应商、连通性检测与调用统计） ---
+  app.get("/api/admin/web-tools/config", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    return deps.webToolsService.getConfig(ctx.activeOrg.id);
+  });
+
+  app.patch("/api/admin/web-tools/config", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const parsed = OrgWebToolsSettingsPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid web tools config patch.", parsed.error.flatten());
+    }
+    return deps.webToolsService.updateConfig(ctx.activeOrg.id, parsed.data, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.get("/api/admin/web-tools/providers", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    return deps.webToolsService.listProviders(ctx.activeOrg.id);
+  });
+
+  app.post("/api/admin/web-tools/providers", async (req, reply) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const parsed = WebToolProviderUpsertInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid web tool provider payload.", parsed.error.flatten());
+    }
+    const created = await deps.webToolsService.createProvider(
+      {
+        orgId: ctx.activeOrg.id,
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      parsed.data
+    );
+    return reply.status(201).send(created);
+  });
+
+  app.patch("/api/admin/web-tools/providers/:providerId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { providerId } = req.params as { providerId: string };
+    const parsed = WebToolProviderUpsertInputSchema.partial().safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid web tool provider patch.", parsed.error.flatten());
+    }
+    return deps.webToolsService.updateProvider(
+      {
+        orgId: ctx.activeOrg.id,
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      providerId,
+      parsed.data
+    );
+  });
+
+  app.delete("/api/admin/web-tools/providers/:providerId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { providerId } = req.params as { providerId: string };
+    const deleted = await deps.webToolsService.deleteProvider(
+      {
+        orgId: ctx.activeOrg.id,
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      providerId
+    );
+    return { deleted };
+  });
+
+  app.post("/api/admin/web-tools/providers/:providerId/check", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { providerId } = req.params as { providerId: string };
+    return deps.webToolsService.checkProvider(
+      {
+        orgId: ctx.activeOrg.id,
+        actorUserId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      providerId
+    );
+  });
+
+  app.get("/api/admin/web-tools/usage", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    const q = (req.query ?? {}) as { range?: "today" | "7d" | "30d"; limit?: string };
+    const range = q.range === "today" || q.range === "7d" || q.range === "30d" ? q.range : "30d";
+    const limit = q.limit ? Number(q.limit) : 50;
+    return deps.webToolsService.getUsageSummary(ctx.activeOrg.id, range, limit);
   });
 }
