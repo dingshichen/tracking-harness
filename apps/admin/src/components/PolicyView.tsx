@@ -8,11 +8,12 @@ import {
   type PermissionMode
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { formatPermissionModeLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
 
 const ALL_MODES: PermissionMode[] = ["code", "ask", "plan", "auto"];
 const ALL_TRANSPORTS: Array<{ id: "stdio" | "streamable_http" | "sse"; label: string }> = [
-  { id: "stdio", label: "Stdio (本地子进程)" },
+  { id: "stdio", label: "Stdio（本地子进程）" },
   { id: "streamable_http", label: "Streamable HTTP" },
   { id: "sse", label: "SSE" }
 ];
@@ -290,7 +291,7 @@ export const PolicyView: React.FC<{
   return (
     <div className="space-y-4" data-testid="admin-policy-view">
       <div>
-        <h1 className="font-editorial text-xl font-semibold">策略配置 Org Governance Policies</h1>
+        <h1 className="font-editorial text-xl font-semibold">安全策略</h1>
         <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
           安全策略同步下发至工作区沙箱和客户端工作台，禁止使用组织未放行的权限模式，限制云沙箱 MCP 边界并自动注入全局规范前缀。
         </p>
@@ -425,7 +426,7 @@ export const PolicyView: React.FC<{
                   >
                     {visibleAllowedModes.map((m) => (
                       <option key={m} value={m}>
-                        {m}
+                        {formatPermissionModeLabel(m)}
                       </option>
                     ))}
                   </select>
@@ -439,6 +440,7 @@ export const PolicyView: React.FC<{
                 <div className="flex flex-wrap gap-2">
                   {ALL_MODES.map((m) => {
                     const checked = allowedModes.includes(m);
+                    const label = formatPermissionModeLabel(m);
                     return (
                       <button
                         key={m}
@@ -452,7 +454,7 @@ export const PolicyView: React.FC<{
                         }`}
                         style={{ border: "1px solid var(--border-subtle)" }}
                       >
-                        {checked ? `✓ ${m}` : m}
+                        {checked ? `✓ ${label}` : label}
                       </button>
                     );
                   })}
@@ -467,7 +469,7 @@ export const PolicyView: React.FC<{
                     style={{ color: "var(--text-secondary)" }}
                   >
                     <ShieldAlert className="h-3.5 w-3.5 text-red-500" />
-                    <span>组织级强制禁用工具黑名单 (Denied Tools)</span>
+                    <span>组织级强制禁用工具黑名单</span>
                   </label>
                   <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
                     优先级最高，支持 * 通配符（如 mcp__*），不可被个人放行
@@ -638,7 +640,7 @@ export const PolicyView: React.FC<{
                   className="mb-1 block font-medium"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  组织强制前置 System Prompt 约束
+                  组织强制前置系统提示词约束
                 </label>
                 <textarea
                   id="org-policy-system-prefix"
@@ -657,7 +659,7 @@ export const PolicyView: React.FC<{
             </div>
           </PanelCard>
 
-          <PanelCard title="云沙箱 MCP 安全策略 Cloud Sandbox MCP Policy">
+          <PanelCard title="云沙箱 MCP 安全策略">
             <div className="space-y-4" data-testid="admin-mcp-policy-card">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5" style={{ backgroundColor: "var(--bg-sidebar)" }}>
                 <div className="flex items-center gap-2">

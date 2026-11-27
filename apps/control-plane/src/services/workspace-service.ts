@@ -186,7 +186,7 @@ export class WorkspaceService {
   ): Promise<WorkspaceSummary> {
     const existing = await this.listUserWorkspaces(orgId, user.id);
     if (existing.length > 0) return existing[0]!;
-    return this.createWorkspace(orgId, user.id, "Default Workspace", {
+    return this.createWorkspace(orgId, user.id, "默认工作区", {
       userId: user.id,
       email: user.email,
       sourceIp

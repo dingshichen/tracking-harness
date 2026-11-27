@@ -4,6 +4,7 @@ import { Eye, MessageSquareDashed, PanelLeftOpen, PanelRightOpen } from "lucide-
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 import { resolveRightPaneVisibility, useHarnessStore } from "../store/useHarnessStore.js";
+import { formatViewDensityLabel, formatWorkbenchModeLabel } from "../utils/labels.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
 import { ChatThread } from "./ChatThread.js";
@@ -240,7 +241,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         <>
           <button
             type="button"
-            aria-label="Close compact navigation"
+            aria-label="关闭紧凑导航栏"
             className="fixed inset-0 z-40 cursor-default"
             onClick={toggleLeftSidebar}
           />
@@ -262,8 +263,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
             {!leftSidebarOpen && (
               <button
                 type="button"
-                title="Expand left sidebar"
-                aria-label="Expand left sidebar"
+                title="展开左侧导航栏"
+                aria-label="展开左侧导航栏"
                 onClick={toggleLeftSidebar}
                 className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
               >
@@ -271,24 +272,24 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               </button>
             )}
             <span className="font-medium" style={{ color: "var(--text-secondary)" }}>
-              {workbenchMode === "code" ? "Code Workbench" : "Cowork"}
+              {formatWorkbenchModeLabel(workbenchMode)}
             </span>
             {!connected && connectionError && (
               <span className="flex items-center gap-1 rounded-full bg-red-500/15 py-0.5 pl-2 pr-1 text-[11px] text-red-500">
-                <span>Disconnected ({connectionError})</span>
+                <span>已断开（{connectionError}）</span>
                 <button
                   type="button"
                   onClick={() => void init(client.getBaseUrl())}
                   className="rounded-full px-1.5 py-0.5 font-medium hover:bg-red-500/15"
                 >
-                  Retry
+                  重试
                 </button>
                 <button
                   type="button"
                   onClick={() => setModalOpen("settings", true)}
                   className="rounded-full px-1.5 py-0.5 font-medium hover:bg-red-500/15"
                 >
-                  Settings
+                  设置
                 </button>
               </span>
             )}
@@ -297,18 +298,19 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
-              title="Cycle View Density (Ctrl+O)"
+              data-density={viewDensity}
+              title="切换视图密度 (Ctrl+O)"
               onClick={cycleViewDensity}
-              className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] capitalize transition hover:bg-[var(--bg-hover)]"
+              className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-secondary)" }}
             >
               <Eye className="h-3.5 w-3.5" />
-              <span>{viewDensity}</span>
+              <span>{formatViewDensityLabel(viewDensity)}</span>
             </button>
 
             <button
               type="button"
-              title="Open Side Chat (Ctrl+;)"
+              title="打开侧边对话 (Ctrl+;)"
               onClick={() => setModalOpen("sideChat", !sideChatOpen)}
               className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
               style={{
@@ -317,14 +319,14 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               }}
             >
               <MessageSquareDashed className="h-3.5 w-3.5" />
-              <span>Side Chat</span>
+              <span>侧边对话</span>
             </button>
 
             {!rightInspectorVisible && (
               <button
                 type="button"
-                title="Expand right inspector"
-                aria-label="Expand right inspector"
+                title="展开右侧检查器"
+                aria-label="展开右侧检查器"
                 onClick={toggleRightInspector}
                 className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
               >
@@ -378,7 +380,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <>
             <button
               type="button"
-              aria-label="Close compact inspector"
+              aria-label="关闭紧凑检查器"
               className="fixed inset-0 z-40 cursor-default"
               onClick={() => setRightInspectorOpen(false)}
             />

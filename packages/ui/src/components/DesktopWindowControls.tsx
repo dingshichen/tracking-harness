@@ -17,13 +17,13 @@ export const DesktopWindowControls: React.FC<{
   return (
     <div
       data-testid="desktop-window-controls"
-      aria-label="Window controls"
+      aria-label="窗口控制"
       className={`flex shrink-0 items-center gap-0.5 ${className}`.trim()}
     >
       <button
         type="button"
-        aria-label="Minimize"
-        title="Minimize"
+        aria-label="最小化"
+        title="最小化"
         onClick={() => void platformBridge.minimizeWindow?.()}
         className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
       >
@@ -31,8 +31,8 @@ export const DesktopWindowControls: React.FC<{
       </button>
       <button
         type="button"
-        aria-label="Maximize"
-        title="Maximize"
+        aria-label="最大化"
+        title="最大化"
         onClick={() => void platformBridge.toggleMaximizeWindow?.()}
         className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
       >
@@ -40,8 +40,8 @@ export const DesktopWindowControls: React.FC<{
       </button>
       <button
         type="button"
-        aria-label="Close"
-        title="Close"
+        aria-label="关闭窗口"
+        title="关闭窗口"
         onClick={() => void platformBridge.closeWindow?.()}
         className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-red-500/20 hover:text-red-500"
       >

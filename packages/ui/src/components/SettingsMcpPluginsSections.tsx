@@ -37,8 +37,8 @@ const MCP_TRANSPORT_META: Record<
   { label: string; shortLabel: string; urlPlaceholder?: string }
 > = {
   stdio: {
-    label: "Stdio (Local Process)",
-    shortLabel: "stdio"
+    label: "Stdio（本地进程）",
+    shortLabel: "Stdio"
   },
   streamable_http: {
     label: "Streamable HTTP",
@@ -46,7 +46,7 @@ const MCP_TRANSPORT_META: Record<
     urlPlaceholder: "https://mcp.example.com/mcp"
   },
   sse: {
-    label: "SSE (Server-Sent Events)",
+    label: "SSE（服务器推送事件）",
     shortLabel: "SSE",
     urlPlaceholder: "https://mcp.example.com/sse"
   }
@@ -114,18 +114,18 @@ function formatMcpArgs(args?: string[]): string {
 function validateMcpHttpUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return "Server URL is required for HTTP/SSE transport.";
+    return "HTTP / SSE 传输方式必须填写服务器 URL。";
   }
   if (!/^https?:\/\//i.test(trimmed)) {
-    return "Server URL must start with http:// or https://.";
+    return "服务器 URL 必须以 http:// 或 https:// 开头。";
   }
   try {
     const parsed = new URL(trimmed);
     if (!parsed.hostname) {
-      return "Please enter a valid http(s):// URL.";
+      return "请输入有效的 http(s):// URL。";
     }
   } catch {
-    return "Please enter a valid http(s):// URL.";
+    return "请输入有效的 http(s):// URL。";
   }
   return null;
 }
@@ -381,7 +381,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
           secret,
           showPlain: false,
           maskedFromServer: false,
-          placeholder: masked ? `Org template requires ${key} (${value})` : undefined
+          placeholder: masked ? `组织模板要求填写 ${key}（${value}）` : undefined
         };
       })
     );
@@ -395,7 +395,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
           secret,
           showPlain: false,
           maskedFromServer: false,
-          placeholder: masked ? `Org template requires ${key} (${value})` : undefined
+          placeholder: masked ? `组织模板要求填写 ${key}（${value}）` : undefined
         };
       })
     );
@@ -453,11 +453,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
   const buildDraftMcpServer = (): { server?: McpServerConfig; error?: string } => {
     const trimmedName = mcpName.trim();
     if (!trimmedName) {
-      return { error: "Connector name is required." };
+      return { error: "连接器名称不能为空。" };
     }
     if (mcpTransport === "stdio") {
       if (!mcpCommand.trim()) {
-        return { error: "Command is required for stdio transport." };
+        return { error: "Stdio 传输方式必须填写启动命令。" };
       }
     } else {
       const urlErr = validateMcpHttpUrl(mcpUrl);
@@ -501,7 +501,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
   const handleTestDraftConnection = async () => {
     const built = buildDraftMcpServer();
     if (built.error || !built.server) {
-      setMcpFormError(built.error ?? "Invalid connector configuration.");
+      setMcpFormError(built.error ?? "连接器配置无效。");
       return;
     }
     setMcpFormError(null);
@@ -537,7 +537,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
   const handleSaveMcpServer = async () => {
     const built = buildDraftMcpServer();
     if (built.error || !built.server) {
-      setMcpFormError(built.error ?? "Invalid connector configuration.");
+      setMcpFormError(built.error ?? "连接器配置无效。");
       return;
     }
     const existing = editingMcpId
@@ -556,8 +556,8 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
       setMcpFeedback({
         ok: true,
         text: existing
-          ? `Updated connector "${nextServer.name}".`
-          : `Added connector "${nextServer.name}".`
+          ? `已更新连接器「${nextServer.name}」。`
+          : `已添加连接器「${nextServer.name}」。`
       });
     } catch (err) {
       if (mcpFormEpochRef.current === submitEpoch) {
@@ -578,13 +578,13 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
       setMcpFeedback({
         ok: res.ok,
         text: res.ok
-          ? `"${srv.name}" connected (${res.toolCount} tools · ${res.latencyMs}ms).`
-          : `"${srv.name}" test failed: ${res.error ?? "connection error"}`
+          ? `「${srv.name}」已连通（${res.toolCount} 个工具 · ${res.latencyMs}ms）。`
+          : `「${srv.name}」测试失败：${res.error ?? "连接错误"}`
       });
     } catch (err) {
       setMcpFeedback({
         ok: false,
-        text: `Failed to test "${srv.name}": ${err instanceof Error ? err.message : String(err)}`
+        text: `测试「${srv.name}」失败：${err instanceof Error ? err.message : String(err)}`
       });
     } finally {
       setTestingById((prev) => ({ ...prev, [srv.id]: false }));
@@ -598,7 +598,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
     } catch (err) {
       setMcpFeedback({
         ok: false,
-        text: `Failed to toggle "${srv.name}": ${err instanceof Error ? err.message : String(err)}`
+        text: `切换「${srv.name}」状态失败：${err instanceof Error ? err.message : String(err)}`
       });
     }
   };
@@ -608,11 +608,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
     try {
       if (editingMcpId === srv.id) resetMcpForm();
       await deleteMcpServer(srv.id);
-      setMcpFeedback({ ok: true, text: `Removed connector "${srv.name}".` });
+      setMcpFeedback({ ok: true, text: `已移除连接器「${srv.name}」。` });
     } catch (err) {
       setMcpFeedback({
         ok: false,
-        text: `Failed to remove "${srv.name}": ${err instanceof Error ? err.message : String(err)}`
+        text: `移除「${srv.name}」失败：${err instanceof Error ? err.message : String(err)}`
       });
     }
   };
@@ -659,16 +659,16 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
         <div>
           <h3 className="flex items-center gap-1.5 text-sm font-semibold">
             <Plug className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-            <span>MCP Connectors</span>
+            <span>MCP 连接器</span>
           </h3>
           <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-            Connect local stdio commands or remote SSE / Streamable HTTP MCP servers with env vars, headers, and live connection tests.
+            接入本地 Stdio 命令或远程 SSE / Streamable HTTP MCP 服务，支持环境变量、请求头配置与实时连通性测试。
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
-            aria-label="Browse MCP Templates"
+            aria-label="浏览 MCP 模板"
             aria-expanded={templatesOpen}
             onClick={() => setTemplatesOpen((v) => !v)}
             className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
@@ -679,7 +679,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
             }}
           >
             <BookOpen className="h-3.5 w-3.5" />
-            <span>Templates</span>
+            <span>模板库</span>
           </button>
           {!mcpFormOpen && (
             <button
@@ -690,7 +690,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
               style={{ backgroundColor: "var(--accent)" }}
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Add Connector</span>
+              <span>添加连接器</span>
             </button>
           )}
         </div>
@@ -709,21 +709,24 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
           <div className="space-y-0.5">
             <div className="font-medium" style={{ color: "var(--text-primary)" }}>
-              Cloud Sandbox MCP Policy Active
+              云端沙箱 MCP 策略已启用
             </div>
             <div>
-              Allowed transports: {sandboxPolicy.allowedTransports.join(", ")}
+              允许的传输方式：
+              {sandboxPolicy.allowedTransports
+                .map((t) => MCP_TRANSPORT_META[t]?.shortLabel ?? t)
+                .join("、")}
               {sandboxPolicy.allowCustomMcpInSandbox === false
-                ? " · Custom MCPs outside Organization Catalog are blocked."
+                ? " · 禁止使用组织目录之外的自定义 MCP。"
                 : ""}
               {sandboxPolicy.allowedStdioCommands.length > 0
-                ? ` · Allowed commands: ${sandboxPolicy.allowedStdioCommands.join(", ")}`
+                ? ` · 允许命令：${sandboxPolicy.allowedStdioCommands.join(", ")}`
                 : ""}
               {sandboxPolicy.blockedStdioCommands.length > 0
-                ? ` · Blocked commands: ${sandboxPolicy.blockedStdioCommands.join(", ")}`
+                ? ` · 禁用命令：${sandboxPolicy.blockedStdioCommands.join(", ")}`
                 : ""}
               {sandboxPolicy.allowedRemoteHostPatterns.length > 0
-                ? ` · Allowed hosts: ${sandboxPolicy.allowedRemoteHostPatterns.join(", ")}`
+                ? ` · 允许主机：${sandboxPolicy.allowedRemoteHostPatterns.join(", ")}`
                 : ""}
             </div>
           </div>
@@ -742,11 +745,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold">
               <Sparkles className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-              <span>Connector Catalog &amp; Quick Templates</span>
+              <span>连接器目录与快捷模板</span>
             </div>
             <button
               type="button"
-              aria-label="Close MCP Templates"
+              aria-label="关闭 MCP 模板"
               onClick={() => setTemplatesOpen(false)}
               className="rounded p-1 hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-muted)" }}
@@ -758,7 +761,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
           {orgMcpCatalog.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
-                Organization Recommended ({orgMcpCatalog.length})
+                组织推荐（{orgMcpCatalog.length}）
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {orgMcpCatalog.map((item) => (
@@ -778,7 +781,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                           className="rounded px-1.5 py-0.5 text-[10px] font-medium"
                           style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
                         >
-                          Org
+                          组织
                         </span>
                         <span
                           className="font-code rounded px-1.5 py-0.5 text-[10px]"
@@ -795,12 +798,12 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                     </div>
                     <button
                       type="button"
-                      aria-label={`Use org template ${item.name}`}
+                      aria-label={`使用组织模板 ${item.name}`}
                       onClick={() => applyOrgCatalogTemplate(item)}
                       className="self-start rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
                       style={{ backgroundColor: "var(--accent)" }}
                     >
-                      Use Template
+                      使用模板
                     </button>
                   </div>
                 ))}
@@ -810,7 +813,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
 
           <div className="space-y-1.5">
             <div className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
-              Built-in Templates ({BUILTIN_MCP_TEMPLATES.length})
+              内置模板（{BUILTIN_MCP_TEMPLATES.length}）
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {BUILTIN_MCP_TEMPLATES.map((tpl) => (
@@ -845,7 +848,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   </div>
                   <button
                     type="button"
-                    aria-label={`Use template ${tpl.name}`}
+                    aria-label={`使用模板 ${tpl.name}`}
                     onClick={() => applyBuiltinTemplate(tpl)}
                     className="self-start rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
                     style={{
@@ -854,7 +857,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       border: "1px solid var(--border-subtle)"
                     }}
                   >
-                    Use Template
+                    使用模板
                   </button>
                 </div>
               ))}
@@ -873,7 +876,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
         >
           <div className="flex items-center justify-between">
             <div className="font-semibold">
-              {editingMcpId ? "Edit MCP Connector" : "Add MCP Connector"}
+              {editingMcpId ? "编辑 MCP 连接器" : "添加 MCP 连接器"}
             </div>
             <button
               type="button"
@@ -881,7 +884,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
               className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-secondary)" }}
             >
-              Cancel
+              取消
             </button>
           </div>
 
@@ -891,13 +894,13 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                 className="mb-1 block text-[11px]"
                 style={{ color: "var(--text-secondary)" }}
               >
-                Connector Name
+                连接器名称
               </label>
               <input
                 ref={mcpNameInputRef}
                 type="text"
-                aria-label="MCP Connector Name"
-                placeholder="e.g. Context7 or Filesystem"
+                aria-label="MCP 连接器名称"
+                placeholder="例如 Context7 或 Filesystem"
                 value={mcpName}
                 onChange={(e) => {
                   setMcpName(e.target.value);
@@ -917,10 +920,10 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                 className="mb-1 block text-[11px]"
                 style={{ color: "var(--text-secondary)" }}
               >
-                Transport
+                传输方式
               </label>
               <select
-                aria-label="MCP Transport"
+                aria-label="MCP 传输方式"
                 value={mcpTransport}
                 onChange={(e) => {
                   setMcpTransport(e.target.value as McpTransport);
@@ -947,12 +950,12 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
               className="mb-1 block text-[11px]"
               style={{ color: "var(--text-secondary)" }}
             >
-              Description (optional)
+              描述（可选）
             </label>
             <input
               type="text"
-              aria-label="MCP Description"
-              placeholder="Optional note about what tools this connector provides"
+              aria-label="MCP 描述"
+              placeholder="可选说明该连接器提供的工具用途"
               value={mcpDescription}
               onChange={(e) => setMcpDescription(e.target.value)}
               className="w-full rounded-lg px-2.5 py-1.5 outline-none"
@@ -971,12 +974,12 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   className="mb-1 block text-[11px]"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  Command
+                  启动命令
                 </label>
                 <input
                   type="text"
-                  aria-label="MCP Command"
-                  placeholder="e.g. npx, uvx, node"
+                  aria-label="MCP 启动命令"
+                  placeholder="例如 npx、uvx、node"
                   value={mcpCommand}
                   onChange={(e) => {
                     setMcpCommand(e.target.value);
@@ -996,12 +999,12 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   className="mb-1 block text-[11px]"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  Arguments (optional)
+                  启动参数（可选）
                 </label>
                 <input
                   type="text"
-                  aria-label="MCP Arguments"
-                  placeholder="e.g. -y @upstash/context7-mcp"
+                  aria-label="MCP 启动参数"
+                  placeholder="例如 -y @upstash/context7-mcp"
                   value={mcpArgsInput}
                   onChange={(e) => setMcpArgsInput(e.target.value)}
                   className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
@@ -1019,11 +1022,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                 className="mb-1 block text-[11px]"
                 style={{ color: "var(--text-secondary)" }}
               >
-                Server URL
+                服务器 URL
               </label>
               <input
                 type="url"
-                aria-label="MCP Server URL"
+                aria-label="MCP 服务器 URL"
                 placeholder={MCP_TRANSPORT_META[mcpTransport].urlPlaceholder}
                 value={mcpUrl}
                 onChange={(e) => {
@@ -1051,11 +1054,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
           >
             <div className="flex items-center justify-between gap-2">
               <div className="text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                {isEnvMode ? "Environment Variables (env)" : "HTTP Headers (headers)"}
+                {isEnvMode ? "环境变量（env）" : "HTTP 请求头（headers）"}
               </div>
               <button
                 type="button"
-                aria-label={isEnvMode ? "Add MCP env variable" : "Add MCP header"}
+                aria-label={isEnvMode ? "添加 MCP 环境变量" : "添加 MCP 请求头"}
                 onClick={() =>
                   setKvRows((prev) => [
                     ...prev,
@@ -1077,15 +1080,15 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                 }}
               >
                 <Plus className="h-3 w-3" />
-                <span>{isEnvMode ? "Add Variable" : "Add Header"}</span>
+                <span>{isEnvMode ? "添加变量" : "添加请求头"}</span>
               </button>
             </div>
 
             {kvRows.length === 0 ? (
               <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
                 {isEnvMode
-                  ? "No environment variables configured. Sensitive values (tokens/keys/secrets) are masked on reload."
-                  : "No HTTP headers configured. Authorization and API key headers are masked on reload."}
+                  ? "暂未配置环境变量。敏感值（Token / Key / Secret）在重新加载时会自动脱敏。"
+                  : "暂未配置 HTTP 请求头。Authorization 与 API Key 请求头在重新加载时会自动脱敏。"}
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -1093,7 +1096,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   <div key={idx} className="flex flex-wrap items-center gap-1.5">
                     <input
                       type="text"
-                      aria-label={isEnvMode ? `Env key ${idx + 1}` : `Header key ${idx + 1}`}
+                      aria-label={isEnvMode ? `环境变量名 ${idx + 1}` : `请求头名 ${idx + 1}`}
                       placeholder={isEnvMode ? "GITHUB_TOKEN" : "Authorization"}
                       value={row.key}
                       onChange={(e) => {
@@ -1120,16 +1123,16 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                     <div className="flex min-w-[160px] flex-[1.4] items-center gap-1">
                       <input
                         type={row.secret && !row.showPlain && !row.maskedFromServer ? "password" : "text"}
-                        aria-label={isEnvMode ? `Env value ${idx + 1}` : `Header value ${idx + 1}`}
+                        aria-label={isEnvMode ? `环境变量值 ${idx + 1}` : `请求头值 ${idx + 1}`}
                         placeholder={
                           row.placeholder ??
-                          (row.secret ? "Secret value" : isEnvMode ? "value" : "Header value")
+                          (row.secret ? "敏感值" : isEnvMode ? "变量值" : "请求头值")
                         }
                         value={row.value}
                         onChange={(e) => handleKvValueChange(idx, e.target.value)}
                         title={
                           row.maskedFromServer
-                            ? "Stored secret is masked. Type a new value to replace it."
+                            ? "已保存的敏感值已脱敏，输入新值即可替换。"
                             : undefined
                         }
                         className="font-code min-w-0 flex-1 rounded-lg px-2 py-1 text-[11px] outline-none"
@@ -1142,11 +1145,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       {row.secret && !row.maskedFromServer && (
                         <button
                           type="button"
-                          title={row.showPlain ? "Hide secret value" : "Show secret value"}
+                          title={row.showPlain ? "隐藏敏感值" : "显示敏感值"}
                           aria-label={
                             isEnvMode
-                              ? `${row.showPlain ? "Hide" : "Show"} env value ${idx + 1}`
-                              : `${row.showPlain ? "Hide" : "Show"} header value ${idx + 1}`
+                              ? `${row.showPlain ? "隐藏" : "显示"}环境变量值 ${idx + 1}`
+                              : `${row.showPlain ? "隐藏" : "显示"}请求头值 ${idx + 1}`
                           }
                           onClick={() =>
                             setKvRows((prev) =>
@@ -1168,11 +1171,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                     </div>
                     <button
                       type="button"
-                      title={row.secret ? "Marked as sensitive (masked on read)" : "Plain value"}
+                      title={row.secret ? "已标记为敏感值（读取时脱敏）" : "普通明文值"}
                       aria-label={
                         isEnvMode
-                          ? `Toggle env sensitive ${idx + 1}`
-                          : `Toggle header sensitive ${idx + 1}`
+                          ? `切换环境变量敏感标记 ${idx + 1}`
+                          : `切换请求头敏感标记 ${idx + 1}`
                       }
                       onClick={() =>
                         setKvRows((prev) =>
@@ -1192,8 +1195,8 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                     </button>
                     <button
                       type="button"
-                      title="Remove entry"
-                      aria-label={isEnvMode ? `Remove env row ${idx + 1}` : `Remove header row ${idx + 1}`}
+                      title="移除条目"
+                      aria-label={isEnvMode ? `移除环境变量行 ${idx + 1}` : `移除请求头行 ${idx + 1}`}
                       onClick={() =>
                         setKvRows((prev) => prev.filter((_, i) => i !== idx))
                       }
@@ -1211,11 +1214,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
           <label className="flex cursor-pointer items-center gap-1.5 text-[11px]">
             <input
               type="checkbox"
-              aria-label="Enable MCP Connector"
+              aria-label="启用 MCP 连接器"
               checked={mcpEnabled}
               onChange={(e) => setMcpEnabled(e.target.checked)}
             />
-            <span>Enable connector</span>
+            <span>启用此连接器</span>
           </label>
 
           {mcpFormTestResult && (
@@ -1236,13 +1239,13 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   <>
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
                     <span>
-                      Connected · {mcpFormTestResult.toolCount} tools · {mcpFormTestResult.latencyMs}ms
+                      已连通 · {mcpFormTestResult.toolCount} 个工具 · {mcpFormTestResult.latencyMs}ms
                     </span>
                   </>
                 ) : (
                   <span>
-                    Connection test failed ({mcpFormTestResult.latencyMs}ms):{" "}
-                    {mcpFormTestResult.error ?? "Unknown error"}
+                    连接测试失败（{mcpFormTestResult.latencyMs}ms）：{" "}
+                    {mcpFormTestResult.error ?? "未知错误"}
                   </span>
                 )}
               </div>
@@ -1262,7 +1265,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   ))}
                   {mcpFormTestResult.tools.length > 8 && (
                     <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-                      +{mcpFormTestResult.tools.length - 8} more
+                      另有 {mcpFormTestResult.tools.length - 8} 个
                     </span>
                   )}
                 </div>
@@ -1285,7 +1288,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
             <button
               type="button"
               data-testid="mcp-test-connection-btn"
-              aria-label="Test MCP Connection"
+              aria-label="测试 MCP 连接"
               disabled={mcpTestingForm || mcpFormBusy}
               onClick={() => void handleTestDraftConnection()}
               className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
@@ -1300,7 +1303,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
               ) : (
                 <Wrench className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
               )}
-              <span>{mcpTestingForm ? "Testing..." : "Test Connection"}</span>
+              <span>{mcpTestingForm ? "正在测试..." : "测试连接"}</span>
             </button>
 
             <div className="flex items-center gap-2">
@@ -1313,7 +1316,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   border: "1px solid var(--border-subtle)"
                 }}
               >
-                Cancel
+                取消
               </button>
               <button
                 type="button"
@@ -1323,7 +1326,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                 style={{ backgroundColor: "var(--accent)" }}
               >
                 {mcpFormBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>{editingMcpId ? "Update Connector" : "Save Connector"}</span>
+                <span>{editingMcpId ? "更新连接器" : "保存连接器"}</span>
               </button>
             </div>
           </div>
@@ -1356,7 +1359,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
               color: "var(--text-muted)"
             }}
           >
-            No MCP connectors configured yet. Click &quot;Add Connector&quot; to connect local stdio or remote HTTP/SSE servers.
+            暂未配置 MCP 连接器，点击「添加连接器」即可接入本地 Stdio 或远程 HTTP/SSE 服务。
           </div>
         )
       ) : (
@@ -1384,7 +1387,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="checkbox"
-                      aria-label={`Enable connector ${srv.name}`}
+                      aria-label={`启用连接器 ${srv.name}`}
                       checked={srv.enabled}
                       onChange={(e) => void handleToggleMcpServer(srv, e.target.checked)}
                     />
@@ -1406,7 +1409,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                           : { backgroundColor: "var(--bg-elevated)", color: "var(--text-muted)" }
                       }
                     >
-                      {srv.enabled ? "Active" : "Off"}
+                      {srv.enabled ? "已启用" : "已停用"}
                     </span>
                     {(srv.toolCount > 0 || srv.lastTestStatus === "ok") && (
                       <span
@@ -1417,7 +1420,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                           color: "var(--text-secondary)"
                         }}
                       >
-                        {srv.toolCount} tools
+                        {srv.toolCount} 个工具
                       </span>
                     )}
                     {envCount > 0 && (
@@ -1428,7 +1431,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                           color: "var(--text-muted)"
                         }}
                       >
-                        {envCount} env
+                        {envCount} 个环境变量
                       </span>
                     )}
                     {headerCount > 0 && (
@@ -1439,7 +1442,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                           color: "var(--text-muted)"
                         }}
                       >
-                        {headerCount} headers
+                        {headerCount} 个请求头
                       </span>
                     )}
                   </div>
@@ -1465,8 +1468,8 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
-                    title="Test connection & refresh tool count"
-                    aria-label={`Test connector ${srv.name}`}
+                    title="测试连接并刷新工具数量"
+                    aria-label={`测试连接器 ${srv.name}`}
                     disabled={isTesting}
                     onClick={() => void handleTestSavedServer(srv)}
                     className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-50"
@@ -1479,8 +1482,8 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   </button>
                   <button
                     type="button"
-                    title="Edit connector"
-                    aria-label={`Edit connector ${srv.name}`}
+                    title="编辑连接器"
+                    aria-label={`编辑连接器 ${srv.name}`}
                     onClick={() => openEditMcpForm(srv)}
                     className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
                   >
@@ -1488,8 +1491,8 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   </button>
                   <button
                     type="button"
-                    title="Delete connector"
-                    aria-label={`Delete connector ${srv.name}`}
+                    title="删除连接器"
+                    aria-label={`删除连接器 ${srv.name}`}
                     onClick={() => void handleDeleteMcpServer(srv)}
                     className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
                   >
@@ -1595,7 +1598,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
   const handleSave = async () => {
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError("Plugin name is required.");
+      setError("插件名称不能为空。");
       return;
     }
     const extraSkills = customSkillsInput
@@ -1613,7 +1616,8 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
       await upsertPlugin({
         id,
         name: trimmedName,
-        description: description.trim() || `${mergedSkills.length} skills, ${selectedMcps.length} connectors`,
+        description:
+          description.trim() || `${mergedSkills.length} 个 Skill、${selectedMcps.length} 个连接器`,
         enabled,
         skills: mergedSkills,
         mcpServerIds: selectedMcps
@@ -1621,7 +1625,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
       resetForm();
       setFeedback({
         ok: true,
-        text: editingPluginId ? `Updated plugin "${trimmedName}".` : `Added plugin "${trimmedName}".`
+        text: editingPluginId ? `已更新插件「${trimmedName}」。` : `已添加插件「${trimmedName}」。`
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1637,7 +1641,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
     } catch (err) {
       setFeedback({
         ok: false,
-        text: `Failed to toggle plugin "${pl.name}": ${err instanceof Error ? err.message : String(err)}`
+        text: `切换插件「${pl.name}」状态失败：${err instanceof Error ? err.message : String(err)}`
       });
     }
   };
@@ -1647,11 +1651,11 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
     try {
       if (editingPluginId === pl.id) resetForm();
       await deletePlugin(pl.id);
-      setFeedback({ ok: true, text: `Removed plugin "${pl.name}".` });
+      setFeedback({ ok: true, text: `已移除插件「${pl.name}」。` });
     } catch (err) {
       setFeedback({
         ok: false,
-        text: `Failed to remove plugin "${pl.name}": ${err instanceof Error ? err.message : String(err)}`
+        text: `移除插件「${pl.name}」失败：${err instanceof Error ? err.message : String(err)}`
       });
     }
   };
@@ -1668,23 +1672,23 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
         <div>
           <h3 className="flex items-center gap-1.5 text-sm font-semibold">
             <Blocks className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-            <span>Plugins &amp; Capability Packs</span>
+            <span>插件与能力包</span>
           </h3>
           <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-            Bundle Skills and MCP Connectors into toggleable capability packs synchronized with the engine and Context Monitor.
+            将多个 Skills 与 MCP 连接器打包为可一键启停的能力包，并与引擎和上下文监控同步生效。
           </p>
         </div>
         {!formOpen && (
           <button
             ref={addButtonRef}
             type="button"
-            aria-label="Add Plugin"
+            aria-label="添加插件"
             onClick={openAddForm}
             className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white"
             style={{ backgroundColor: "var(--accent)" }}
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>Add Plugin</span>
+            <span>添加插件</span>
           </button>
         )}
       </div>
@@ -1700,7 +1704,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
         >
           <div className="flex items-center justify-between">
             <div className="font-semibold">
-              {editingPluginId ? "Edit Plugin Pack" : "Create Plugin Pack"}
+              {editingPluginId ? "编辑插件包" : "创建插件包"}
             </div>
             <button
               type="button"
@@ -1708,20 +1712,20 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
               className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-secondary)" }}
             >
-              Cancel
+              取消
             </button>
           </div>
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                Plugin Name
+                插件名称
               </label>
               <input
                 ref={nameInputRef}
                 type="text"
-                aria-label="Plugin Name"
-                placeholder="e.g. Frontend Research Pack"
+                aria-label="插件名称"
+                placeholder="例如：前端调研能力包"
                 value={name}
                 onChange={(e) => {
                   setName(e.target.value);
@@ -1738,12 +1742,12 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
 
             <div>
               <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                Description
+                描述
               </label>
               <input
                 type="text"
-                aria-label="Plugin Description"
-                placeholder="Skills & connectors activated together"
+                aria-label="插件描述"
+                placeholder="一键同步启用的 Skills 与连接器"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 className="w-full rounded-lg px-2.5 py-1.5 outline-none"
@@ -1765,11 +1769,11 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
               }}
             >
               <div className="text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Linked Skills ({selectedSkills.length})
+                已关联 Skills（{selectedSkills.length}）
               </div>
               {skills.length === 0 ? (
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  No workspace skills discovered yet.
+                  暂未发现工作区 Skills。
                 </div>
               ) : (
                 <div className="slim-scroll max-h-28 space-y-1 overflow-y-auto">
@@ -1779,7 +1783,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                       <label key={sk.id} className="flex cursor-pointer items-center gap-2 text-[11px]">
                         <input
                           type="checkbox"
-                          aria-label={`Include skill ${sk.name}`}
+                          aria-label={`包含 Skill ${sk.name}`}
                           checked={checked}
                           onChange={(e) =>
                             setSelectedSkills((prev) =>
@@ -1797,8 +1801,8 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
               )}
               <input
                 type="text"
-                aria-label="Extra Skill IDs"
-                placeholder="Additional skill IDs (comma-separated)"
+                aria-label="额外 Skill ID"
+                placeholder="额外 Skill ID（逗号分隔）"
                 value={customSkillsInput}
                 onChange={(e) => setCustomSkillsInput(e.target.value)}
                 className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
@@ -1818,11 +1822,11 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
               }}
             >
               <div className="text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Linked MCP Connectors ({selectedMcps.length})
+                已关联 MCP 连接器（{selectedMcps.length}）
               </div>
               {mcpServers.length === 0 ? (
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  Add MCP connectors above to attach them to this plugin.
+                  请先在上方添加 MCP 连接器再关联到此插件。
                 </div>
               ) : (
                 <div className="slim-scroll max-h-36 space-y-1 overflow-y-auto">
@@ -1832,7 +1836,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                       <label key={srv.id} className="flex cursor-pointer items-center gap-2 text-[11px]">
                         <input
                           type="checkbox"
-                          aria-label={`Include connector ${srv.name}`}
+                          aria-label={`包含连接器 ${srv.name}`}
                           checked={checked}
                           onChange={(e) =>
                             setSelectedMcps((prev) =>
@@ -1844,7 +1848,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                         />
                         <span className="truncate">{srv.name}</span>
                         <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-                          ({MCP_TRANSPORT_META[srv.transport].shortLabel})
+                          （{MCP_TRANSPORT_META[srv.transport].shortLabel}）
                         </span>
                       </label>
                     );
@@ -1857,11 +1861,11 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
           <label className="flex cursor-pointer items-center gap-1.5 text-[11px]">
             <input
               type="checkbox"
-              aria-label="Enable Plugin"
+              aria-label="启用插件"
               checked={enabled}
               onChange={(e) => setEnabled(e.target.checked)}
             />
-            <span>Enable plugin (syncs linked Skills and MCP connectors)</span>
+            <span>启用插件（同步关联的 Skills 与 MCP 连接器）</span>
           </label>
 
           {error && (
@@ -1885,7 +1889,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                 border: "1px solid var(--border-subtle)"
               }}
             >
-              Cancel
+              取消
             </button>
             <button
               type="button"
@@ -1895,7 +1899,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
               style={{ backgroundColor: "var(--accent)" }}
             >
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>{editingPluginId ? "Update Plugin" : "Save Plugin"}</span>
+              <span>{editingPluginId ? "更新插件" : "保存插件"}</span>
             </button>
           </div>
         </div>
@@ -1927,7 +1931,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
               color: "var(--text-muted)"
             }}
           >
-            No plugins configured yet. Click &quot;Add Plugin&quot; to bundle Skills and MCP Connectors into toggleable packs.
+            暂未配置插件，点击「添加插件」即可将 Skills 与 MCP 连接器打包管理。
           </div>
         )
       ) : (
@@ -1946,7 +1950,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="checkbox"
-                    aria-label={`Enable plugin ${pl.name}`}
+                    aria-label={`启用插件 ${pl.name}`}
                     checked={pl.enabled}
                     onChange={(e) => void handleToggle(pl, e.target.checked)}
                   />
@@ -1959,7 +1963,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                         : { backgroundColor: "var(--bg-elevated)", color: "var(--text-muted)" }
                     }
                   >
-                    {pl.enabled ? "Enabled" : "Disabled"}
+                    {pl.enabled ? "已启用" : "已停用"}
                   </span>
                   <span
                     className="font-code rounded px-1.5 py-0.5 text-[10px]"
@@ -1968,7 +1972,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                       color: "var(--text-secondary)"
                     }}
                   >
-                    {pl.skills.length} skills · {pl.mcpServerIds.length} MCP
+                    {pl.skills.length} 个 Skill · {pl.mcpServerIds.length} 个 MCP
                   </span>
                 </div>
                 {pl.description && (
@@ -1984,8 +1988,8 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
               <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
-                  title="Edit plugin"
-                  aria-label={`Edit plugin ${pl.name}`}
+                  title="编辑插件"
+                  aria-label={`编辑插件 ${pl.name}`}
                   onClick={() => openEditForm(pl)}
                   className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
                 >
@@ -1993,8 +1997,8 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                 </button>
                 <button
                   type="button"
-                  title="Delete plugin"
-                  aria-label={`Delete plugin ${pl.name}`}
+                  title="删除插件"
+                  aria-label={`删除插件 ${pl.name}`}
                   onClick={() => void handleDelete(pl)}
                   className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
                 >

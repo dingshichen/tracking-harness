@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { MessageSquare, MessageSquarePlus, Send, Trash2, X } from "lucide-react";
 import type { InlineDiffComment } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { formatDiffSideLabel } from "../utils/labels.js";
 import {
   buildSplitRows,
   parseUnifiedDiff,
@@ -74,7 +75,7 @@ const InlineCommentEditor: React.FC<{
       className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px]"
       style={{ backgroundColor: "var(--bg-hover)", color: "var(--text-secondary)" }}
     >
-      L{target.line} · {target.side}
+      L{target.line} · {formatDiffSideLabel(target.side)}
     </span>
     <input
       type="text"
@@ -91,8 +92,8 @@ const InlineCommentEditor: React.FC<{
           onCancel();
         }
       }}
-      aria-label={`Inline comment on line ${target.line}`}
-      placeholder={`Inline comment on line ${target.line}...`}
+      aria-label={`第 ${target.line} 行批注`}
+      placeholder={`添加第 ${target.line} 行的批注...`}
       className="font-ui min-w-0 flex-1 bg-transparent text-xs outline-none"
       style={{ color: "var(--text-primary)" }}
     />
@@ -103,12 +104,12 @@ const InlineCommentEditor: React.FC<{
       className="font-ui shrink-0 rounded px-2 py-1 text-[11px] font-medium text-white disabled:opacity-40"
       style={{ backgroundColor: "var(--accent)" }}
     >
-      Add
+      添加
     </button>
     <button
       type="button"
-      title="Cancel inline comment"
-      aria-label="Cancel inline comment"
+      title="取消行内批注"
+      aria-label="取消行内批注"
       onClick={onCancel}
       className="shrink-0 rounded p-1 hover:bg-[var(--bg-hover)]"
       style={{ color: "var(--text-muted)" }}
@@ -250,7 +251,7 @@ export const DiffReviewerPane: React.FC = () => {
 
   return (
     <section
-      aria-label="Diff Reviewer"
+      aria-label="Diff 审查"
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         ctxMenu.openContextMenu(e, [
@@ -275,7 +276,7 @@ export const DiffReviewerPane: React.FC = () => {
             : []),
           {
             id: "diff-toggle-mode",
-            label: viewMode === "inline" ? "切换到并排视图 (Split)" : "切换到内联视图 (Inline)",
+            label: viewMode === "inline" ? "切换到并排视图" : "切换到内联视图",
             onSelect: () => setViewMode((m) => (m === "inline" ? "split" : "inline"))
           },
           {
@@ -300,12 +301,12 @@ export const DiffReviewerPane: React.FC = () => {
         style={{ borderBottom: "1px solid var(--border-subtle)" }}
       >
         <div className="flex items-start justify-between gap-2">
-          <span className="shrink-0 font-semibold leading-6">Diff Review</span>
+          <span className="shrink-0 font-semibold leading-6">Diff 审查</span>
 
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1.5">
             <div
               role="group"
-              aria-label="Diff view mode"
+              aria-label="Diff 视图模式"
               className="flex rounded-lg p-0.5 text-[11px]"
               style={{ backgroundColor: "var(--bg-hover)" }}
             >
@@ -319,7 +320,7 @@ export const DiffReviewerPane: React.FC = () => {
                   color: viewMode === "inline" ? "var(--text-primary)" : "var(--text-secondary)"
                 }}
               >
-                Inline
+                内联
               </button>
               <button
                 type="button"
@@ -331,7 +332,7 @@ export const DiffReviewerPane: React.FC = () => {
                   color: viewMode === "split" ? "var(--text-primary)" : "var(--text-secondary)"
                 }}
               >
-                Split
+                并排
               </button>
             </div>
 
@@ -342,8 +343,8 @@ export const DiffReviewerPane: React.FC = () => {
                 data-testid="submit-inline-comments"
                 title={
                   activeSessionStatus !== "idle"
-                    ? "Wait for the current turn to finish before submitting comments"
-                    : `Submit ${inlineComments.length} comment(s)`
+                    ? "请等待当前回合结束后再提交批注"
+                    : `提交 ${inlineComments.length} 条批注`
                 }
                 onClick={() => void submitInlineComments()}
                 className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
@@ -352,8 +353,8 @@ export const DiffReviewerPane: React.FC = () => {
                 <Send className="h-3 w-3 shrink-0" />
                 <span>
                   {activeSessionStatus !== "idle"
-                    ? "Wait for turn to finish"
-                    : `Submit ${inlineComments.length} Comment(s)`}
+                    ? "回合结束后可提交"
+                    : `提交 ${inlineComments.length} 条批注`}
                 </span>
               </button>
             )}
@@ -361,8 +362,8 @@ export const DiffReviewerPane: React.FC = () => {
 
           <button
             type="button"
-            title="Close diff reviewer"
-            aria-label="Close diff reviewer"
+            title="关闭 Diff 审查"
+            aria-label="关闭 Diff 审查"
             onClick={() => togglePanel("diff")}
             className="shrink-0 rounded p-1 hover:bg-[var(--bg-hover)]"
           >
@@ -373,7 +374,7 @@ export const DiffReviewerPane: React.FC = () => {
         {diffs.length > 0 && (
           <div className="flex min-w-0 items-center">
             <select
-              aria-label="Select diff file"
+              aria-label="选择变更文件"
               title={active?.filePath}
               value={active?.diffId ?? ""}
               onChange={(e) => openDiff(e.target.value)}
@@ -397,11 +398,11 @@ export const DiffReviewerPane: React.FC = () => {
       <div className="slim-scroll min-h-0 flex-1 overflow-y-auto p-3">
         {!active ? (
           <div className="py-12 text-center text-xs" style={{ color: "var(--text-muted)" }}>
-            No file edits recorded in this session yet.
+            当前会话暂未记录任何文件修改。
           </div>
         ) : parsed.hunks.length === 0 ? (
           <div className="py-10 text-center text-xs" style={{ color: "var(--text-muted)" }}>
-            {parsed.notice ?? "No line changes recorded in this patch."}
+            {parsed.notice ?? "当前补丁暂未包含具体行变更。"}
           </div>
         ) : viewMode === "inline" ? (
           <div
@@ -444,8 +445,8 @@ export const DiffReviewerPane: React.FC = () => {
                           tabIndex={0}
                           aria-label={
                             target
-                              ? `Comment on line ${target.line} (${target.side})`
-                              : "Diff line"
+                              ? `在第 ${target.line} 行添加批注（${formatDiffSideLabel(target.side)}）`
+                              : "Diff 代码行"
                           }
                           data-diff-line-kind={line.kind}
                           data-old-line={line.oldLine ?? ""}
@@ -692,7 +693,7 @@ export const DiffReviewerPane: React.FC = () => {
                   >
                     {comments.length}
                   </span>
-                  {isActiveFile && <span className="shrink-0 font-normal">Current file</span>}
+                  {isActiveFile && <span className="shrink-0 font-normal">当前文件</span>}
                 </div>
                 {comments.map((c) => (
                   <div
@@ -720,13 +721,13 @@ export const DiffReviewerPane: React.FC = () => {
                           {c.filePath}:{c.line}
                         </code>
                         <span className="shrink-0 text-[10px]" style={{ color: "var(--text-muted)" }}>
-                          ({c.side})
+                          （{formatDiffSideLabel(c.side)}）
                         </span>
                       </div>
                       <button
                         type="button"
-                        title="Delete inline comment"
-                        aria-label={`Delete inline comment on ${c.filePath}:${c.line} (${c.side})`}
+                        title="删除行内批注"
+                        aria-label={`删除 ${c.filePath}:${c.line}（${formatDiffSideLabel(c.side)}）的行内批注`}
                         onClick={() => removeInlineComment(c.id)}
                         className="shrink-0 rounded p-0.5 transition hover:bg-[var(--bg-active)]"
                       >
@@ -778,7 +779,9 @@ const SplitSideCell: React.FC<{
       role="button"
       tabIndex={0}
       aria-label={
-        target ? `Comment on ${side} line ${target.line} (${target.side})` : `Diff ${side} line`
+        target
+          ? `在${side === "left" ? "左侧" : "右侧"}第 ${target.line} 行添加批注（${formatDiffSideLabel(target.side)}）`
+          : `Diff ${side === "left" ? "左侧" : "右侧"}代码行`
       }
       data-split-side={side}
       data-diff-line-kind={line.kind}

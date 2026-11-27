@@ -2,6 +2,11 @@ import React, { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { AdminOverviewStats } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import {
+  formatProviderTypeLabel,
+  formatQuotaPeriodLabel,
+  formatQuotaTargetTypeLabel
+} from "../utils/labels.js";
 import { PanelCard, StatCard, StatusBadge, formatTokens, formatUsd } from "./AdminPrimitives.js";
 
 /**
@@ -35,7 +40,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
     <div className="space-y-4" data-testid="admin-overview-view">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="font-editorial text-xl font-semibold">平台总览 Overview</h1>
+          <h1 className="font-editorial text-xl font-semibold">平台总览</h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
             实时汇总组织成员、沙箱容器状态、模型网关健康度与额度消耗预警。
           </p>
@@ -114,7 +119,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
                         >
                           <td className="py-2 pr-3 font-medium">{m.label}</td>
                           <td className="py-2 pr-3">
-                            <StatusBadge tone="neutral" label={m.providerType} />
+                            <StatusBadge tone="neutral" label={formatProviderTypeLabel(m.providerType)} />
                           </td>
                           <td className="font-code py-2 pr-3">
                             {m.requests} / {m.errorCount}
@@ -157,7 +162,10 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <div className="font-medium">
-                            {w.targetLabel} <span style={{ color: "var(--text-muted)" }}>({w.targetType} · {w.period})</span>
+                            {w.targetLabel}{" "}
+                            <span style={{ color: "var(--text-muted)" }}>
+                              （{formatQuotaTargetTypeLabel(w.targetType)} · {formatQuotaPeriodLabel(w.period)}）
+                            </span>
                           </div>
                           <StatusBadge
                             tone={pct >= 100 ? "danger" : "warn"}
@@ -168,7 +176,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
                           已用费用 {formatUsd(w.usedCostUsd)}
                           {w.maxCostUsd !== null && w.maxCostUsd !== undefined ? ` / 上限 ${formatUsd(w.maxCostUsd)}` : ""}
                           {" · "}
-                          Tokens {formatTokens(w.usedTokens)}
+                          Token {formatTokens(w.usedTokens)}
                           {w.maxTotalTokens !== null && w.maxTotalTokens !== undefined ? ` / ${formatTokens(w.maxTotalTokens)}` : ""}
                         </div>
                       </div>

@@ -13,15 +13,21 @@ import type {
   ProviderCheckResult
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { InlineConfirmAction, PanelCard, StatusBadge, useBusyGuard } from "./AdminPrimitives.js";
+import {
+  formatCatalogSyncStatusLabel,
+  formatModelVisibilityLabel,
+  formatProviderTypeLabel,
+  formatReasoningEffortLabel
+} from "../utils/labels.js";
+import { InlineConfirmAction, PanelCard, StatusBadge, formatDateTime, useBusyGuard } from "./AdminPrimitives.js";
 import { ModelMetadataEditor } from "./ModelMetadataEditor.js";
 
 const PROVIDER_TYPES: Array<{ id: LlmProviderId; label: string; placeholderUrl: string }> = [
-  { id: "openai", label: "OpenAI / Compatible", placeholderUrl: "https://api.openai.com/v1" },
+  { id: "openai", label: "OpenAI / 兼容协议", placeholderUrl: "https://api.openai.com/v1" },
   { id: "anthropic", label: "Anthropic", placeholderUrl: "https://api.anthropic.com" },
   { id: "google-genai", label: "Google Gemini", placeholderUrl: "https://generativelanguage.googleapis.com" },
   { id: "deepseek", label: "DeepSeek", placeholderUrl: "https://api.deepseek.com" },
-  { id: "mock", label: "Mock (Offline Test)", placeholderUrl: "Offline mock" }
+  { id: "mock", label: "Mock（离线测试）", placeholderUrl: "离线 Mock 无需地址" }
 ];
 
 /**
@@ -96,7 +102,7 @@ export const ProvidersModelsView: React.FC<{
     setError(null);
     try {
       const created = await client.createProvider({
-        name: pName.trim() || `Org ${pType}`,
+        name: pName.trim() || `组织 ${formatProviderTypeLabel(pType)}`,
         type: pType,
         baseUrl: pBaseUrl.trim() || undefined,
         apiKey: pApiKey.trim() || undefined,
@@ -166,7 +172,9 @@ export const ProvidersModelsView: React.FC<{
       setCatalogSyncStatus(res.syncStatus);
       const catalogRes = await client.listModelCatalog({ limit: 500 });
       setCatalogEntries(catalogRes.items);
-      setCatalogNotice(`已同步 ${res.total} 个知名大模型元数据（状态: ${res.syncStatus.status}）`);
+      setCatalogNotice(
+        `已同步 ${res.total} 个知名大模型元数据（状态：${formatCatalogSyncStatusLabel(res.syncStatus.status)}）`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -306,7 +314,7 @@ export const ProvidersModelsView: React.FC<{
     <div className="space-y-4" data-testid="admin-providers-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="font-editorial text-xl font-semibold">供应商与模型目录 Org Providers & Models</h1>
+          <h1 className="font-editorial text-xl font-semibold">供应商与模型目录</h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
             组织 API 密钥采用 AES-256-GCM 加密托管在中控 PostgreSQL，永不回传明文，亦不进入任何沙箱容器环境变量。
           </p>
@@ -320,7 +328,7 @@ export const ProvidersModelsView: React.FC<{
             <span>
               知名模型库: {catalogSyncStatus?.totalModels ?? catalogEntries.length} 个
               {catalogSyncStatus?.lastSyncedAt
-                ? ` · 同步于 ${new Date(catalogSyncStatus.lastSyncedAt).toLocaleString()}`
+                ? ` · 同步于 ${formatDateTime(catalogSyncStatus.lastSyncedAt)}`
                 : " · 内置快照"}
             </span>
           </div>
@@ -381,7 +389,7 @@ export const ProvidersModelsView: React.FC<{
                 协议类型
               </label>
               <select
-                aria-label="Org Provider Type"
+                aria-label="组织供应商协议类型"
                 value={pType}
                 onChange={(e) => setPType(e.target.value as LlmProviderId)}
                 className="w-full rounded-xl px-3 py-2 text-xs outline-none"
@@ -400,7 +408,7 @@ export const ProvidersModelsView: React.FC<{
               </label>
               <input
                 type="text"
-                aria-label="Org Provider Name"
+                aria-label="组织供应商名称"
                 placeholder="例如：公司 OpenAI 主线路"
                 value={pName}
                 onChange={(e) => setPName(e.target.value)}
@@ -415,7 +423,7 @@ export const ProvidersModelsView: React.FC<{
               </label>
               <input
                 type="text"
-                aria-label="Org Provider Base URL"
+                aria-label="组织供应商 Base URL"
                 placeholder={PROVIDER_TYPES.find((t) => t.id === pType)?.placeholderUrl}
                 value={pBaseUrl}
                 onChange={(e) => setPBaseUrl(e.target.value)}
@@ -430,7 +438,7 @@ export const ProvidersModelsView: React.FC<{
                 </label>
                 <input
                   type="password"
-                  aria-label="Org Provider API Key"
+                  aria-label="组织供应商 API Key"
                   placeholder="sk-..."
                   value={pApiKey}
                   onChange={(e) => setPApiKey(e.target.value)}
@@ -444,7 +452,7 @@ export const ProvidersModelsView: React.FC<{
                 </label>
                 <input
                   type="text"
-                  aria-label="Org Provider API Key Env"
+                  aria-label="组织供应商 API Key 环境变量"
                   placeholder="OPENAI_API_KEY"
                   value={pEnv}
                   onChange={(e) => setPEnv(e.target.value)}
@@ -534,9 +542,9 @@ export const ProvidersModelsView: React.FC<{
                 </button>
                 <KeyRound className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
                 <span className="font-semibold">{prov.name}</span>
-                <StatusBadge tone="neutral" label={prov.type} />
+                <StatusBadge tone="neutral" label={formatProviderTypeLabel(prov.type)} />
                 {prov.apiKeyMasked && <StatusBadge tone="accent" label={prov.apiKeyMasked} />}
-                {prov.apiKeyEnv && <StatusBadge tone="neutral" label={`env:${prov.apiKeyEnv}`} />}
+                {prov.apiKeyEnv && <StatusBadge tone="neutral" label={`环境变量:${prov.apiKeyEnv}`} />}
                 {prov.baseUrl && (
                   <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
                     {prov.baseUrl}
@@ -619,18 +627,20 @@ export const ProvidersModelsView: React.FC<{
                                   {m.supportsReasoning && (
                                     <StatusBadge
                                       tone="accent"
-                                      label={`推理: ${m.reasoningEffort} (${
+                                      label={`推理：${formatReasoningEffortLabel(m.reasoningEffort)} (${
                                         (m.supportedReasoningEfforts ?? []).length > 0
-                                          ? (m.supportedReasoningEfforts ?? []).join("/")
+                                          ? (m.supportedReasoningEfforts ?? [])
+                                              .map((eff) => formatReasoningEffortLabel(eff))
+                                              .join("/")
                                           : "默认"
                                       })`}
                                     />
                                   )}
                                 </div>
                                 <div className="font-code text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                                  定价 ${m.inputPricePerMtok}/Mtok (in) · ${m.outputPricePerMtok}/Mtok (out) · 输出上限{" "}
-                                  {Math.round(m.maxOutputTokens / 1000)}K · 可见性: {m.visibility}
-                                  {m.catalogModelId ? ` · 关联: ${m.catalogModelId}` : ""}
+                                  定价 ${m.inputPricePerMtok}/Mtok（输入）· ${m.outputPricePerMtok}/Mtok（输出）· 输出上限{" "}
+                                  {Math.round(m.maxOutputTokens / 1000)}K · 可见性：{formatModelVisibilityLabel(m.visibility)}
+                                  {m.catalogModelId ? ` · 关联：${m.catalogModelId}` : ""}
                                 </div>
                               </div>
 
@@ -647,7 +657,7 @@ export const ProvidersModelsView: React.FC<{
                                       <span>{isEditing ? "收起编辑" : "编辑参数"}</span>
                                     </button>
                                     <select
-                                      aria-label={`Visibility for ${m.modelKey}`}
+                                      aria-label={`${m.modelKey} 可见范围`}
                                       disabled={modBusy}
                                       value={m.visibility}
                                       onChange={(e) =>
@@ -656,14 +666,14 @@ export const ProvidersModelsView: React.FC<{
                                       className="rounded-lg px-2 py-1 text-[11px] outline-none disabled:opacity-50"
                                       style={{ backgroundColor: "var(--bg-elevated)" }}
                                     >
-                                      <option value="org_all">全员可用</option>
-                                      <option value="selected_users">指定成员授权</option>
+                                      <option value="org_all">全员可见</option>
+                                      <option value="selected_users">指定成员可见</option>
                                     </select>
 
                                     {m.visibility === "selected_users" && (
                                       <select
                                         multiple
-                                        aria-label={`Granted users for ${m.modelKey}`}
+                                        aria-label={`${m.modelKey} 授权成员`}
                                         disabled={modBusy}
                                         value={m.grantedUserIds ?? []}
                                         onChange={(e) => {

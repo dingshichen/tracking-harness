@@ -181,7 +181,7 @@ ipcMain.handle("dialog:pickFiles", async () => {
 ipcMain.handle("shell:openExternal", async (_ev, url: string) => {
   const trimmed = String(url ?? "").trim();
   if (!(trimmed.startsWith("http://") || trimmed.startsWith("https://"))) {
-    throw new Error("Only http:// or https:// URLs can be opened externally.");
+    throw new Error("仅允许通过外部浏览器打开 http:// 或 https:// 链接。");
   }
   await shell.openExternal(trimmed);
 });
@@ -264,7 +264,7 @@ ipcMain.handle("auth:startSsoLoopback", async () => {
   const addr = server.address();
   if (!addr || typeof addr === "string") {
     server.close();
-    throw new Error("Failed to bind Electron SSO loopback server.");
+    throw new Error("无法启动桌面端 SSO 本地回调服务。");
   }
 
   const redirectUri = `http://127.0.0.1:${addr.port}/auth/callback`;
@@ -288,7 +288,7 @@ ipcMain.handle(
   async (_ev, expectedState: string, timeoutMs = 300_000) => {
     const current = activeElectronLoopback;
     if (!current) {
-      throw new Error("SSO loopback listener is not active.");
+      throw new Error("SSO 本地回调监听未启动。");
     }
 
     return new Promise<{
@@ -321,11 +321,11 @@ ipcMain.handle(
       };
 
       current.cancel = () => {
-        finish(new Error("SSO login cancelled."));
+        finish(new Error("已取消 SSO 登录。"));
       };
 
       const timer = setTimeout(() => {
-        finish(new Error("Timed out waiting for browser SSO callback."));
+        finish(new Error("等待浏览器 SSO 回调超时。"));
       }, Math.min(Math.max(timeoutMs, 5_000), 600_000));
 
       current.server.on("request", (req, res) => {
@@ -358,7 +358,7 @@ ipcMain.handle(
           finish({
             state: cbState,
             error: "state_mismatch",
-            errorDescription: "SSO state parameter mismatch."
+            errorDescription: "SSO 状态校验参数（state）不匹配。"
           });
           return;
         }

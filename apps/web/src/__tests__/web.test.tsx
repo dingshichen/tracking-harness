@@ -30,11 +30,11 @@ describe("apps/web", () => {
 
     render(<App />);
     expect(screen.getByTestId("control-center-login-view")).toBeTruthy();
-    expect(screen.getByText(/Sign in to Tracking Harness/)).toBeTruthy();
+    expect(screen.getByText(/登录 Tracking Harness/)).toBeTruthy();
     expect(screen.getByTestId("sso-browser-login-btn")).toBeTruthy();
-    expect(screen.queryByLabelText("Email")).toBeNull();
-    expect(screen.queryByLabelText("Password")).toBeNull();
-    expect(screen.queryByLabelText("Control Center URL")).toBeNull();
+    expect(screen.queryByLabelText("邮箱")).toBeNull();
+    expect(screen.queryByLabelText("密码")).toBeNull();
+    expect(screen.queryByLabelText("中控服务地址")).toBeNull();
     expect(
       screen.queryByText(/Organization models and personal BYOK keys are encrypted in Control Center/)
     ).toBeNull();
@@ -69,7 +69,7 @@ describe("apps/web", () => {
     });
 
     render(<App />);
-    expect(screen.getByText(/Human Takeover Required/)).toBeTruthy();
+    expect(screen.getByText(/需要人工接管/)).toBeTruthy();
     expect(screen.getByText(/noVNC/)).toBeTruthy();
   });
 

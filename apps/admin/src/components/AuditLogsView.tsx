@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import type { AuditLogRecord } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { formatAuditResultLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
 
 /**
@@ -46,7 +47,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
     <div className="space-y-4" data-testid="admin-audit-logs-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="font-editorial text-xl font-semibold">审计日志 Audit Logs</h1>
+          <h1 className="font-editorial text-xl font-semibold">审计日志</h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
             记录所有敏感认证、角色变更、密钥轮换、沙箱启停及跨租户拒绝行为，只读追加不可篡改。
           </p>
@@ -54,7 +55,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
         <div className="flex flex-wrap items-center gap-2">
           <input
             type="text"
-            aria-label="Filter Audit Action"
+            aria-label="按动作过滤审计日志"
             placeholder="按动作过滤（如 user / provider / auth）"
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}
@@ -62,7 +63,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
             style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
           />
           <select
-            aria-label="Filter Audit Result"
+            aria-label="按结果过滤审计日志"
             value={resultFilter}
             onChange={(e) => {
               const val = e.target.value as "" | "success" | "denied" | "failed";
@@ -73,9 +74,9 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
             style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
           >
             <option value="">全部结果</option>
-            <option value="success">success</option>
-            <option value="denied">denied</option>
-            <option value="failed">failed</option>
+            <option value="success">成功</option>
+            <option value="denied">已拒绝</option>
+            <option value="failed">失败</option>
           </select>
           <button
             type="button"
@@ -115,7 +116,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
               </thead>
               <tbody>
                 {logs.map((row) => {
-                  const actorText = row.actorEmail || row.actorUserId || "system";
+                  const actorText = row.actorEmail || row.actorUserId || "系统";
                   const fullTargetText = row.targetId ? `${row.targetType}:${row.targetId}` : row.targetType;
                   const shortTargetText = row.targetId
                     ? `${row.targetType}:${row.targetId.slice(0, 10)}`
@@ -159,7 +160,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                         <td className="whitespace-nowrap py-2 pr-2 xl:pr-3">
                           <StatusBadge
                             tone={row.result === "success" ? "success" : row.result === "denied" ? "warn" : "danger"}
-                            label={row.result}
+                            label={formatAuditResultLabel(row.result)}
                           />
                         </td>
                         <td className="py-2">

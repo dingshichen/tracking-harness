@@ -24,6 +24,11 @@ import {
 import type { SessionSummary } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import {
+  formatPermissionModeLabel,
+  formatSandboxStatusLabel,
+  formatSessionTitleForDisplay
+} from "../utils/labels.js";
+import {
   buildEditableContextMenuItems,
   useContextMenu,
   type ContextMenuItem
@@ -43,11 +48,11 @@ function groupSessionsByDate(sessions: SessionSummary[]): Array<{
     const diffDays = Math.floor((now.getTime() - dt.getTime()) / (1000 * 60 * 60 * 24));
     let label: string;
     if (dt.toDateString() === todayKey) {
-      label = "Today";
+      label = "今天";
     } else if (diffDays <= 14) {
-      label = dt.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      label = dt.toLocaleDateString("zh-CN", { month: "short", day: "numeric" });
     } else {
-      label = "Older";
+      label = "更早";
     }
     const list = buckets.get(label) ?? [];
     list.push(s);
@@ -256,15 +261,15 @@ export const LeftSidebar: React.FC = () => {
     : (activeGateway?.accountName ?? "forev");
   const environmentSubLabel = currentUser
     ? executionMode === "local-daemon"
-      ? "Local Daemon"
-      : (activeWorkspace?.name ?? activeOrg?.name ?? "Workspace")
-    : (activeGateway?.label ?? "Gateway");
+      ? "本地守护进程"
+      : (activeWorkspace?.name ?? activeOrg?.name ?? "工作区")
+    : (activeGateway?.label === "Local Daemon" ? "本地守护进程" : (activeGateway?.label ?? "网关"));
   const accountTriggerTitle = currentUser
     ? `${accountDisplayName} · ${environmentSubLabel}${activeOrg?.name ? ` (${activeOrg.name})` : ""}`
     : `${accountDisplayName} · ${environmentSubLabel}`;
   const accountTriggerAriaLabel = currentUser
-    ? `Account & workspace menu: ${accountDisplayName} · ${environmentSubLabel}`
-    : `Account & gateway menu: ${accountDisplayName} · ${environmentSubLabel}`;
+    ? `账户与工作区菜单：${accountDisplayName} · ${environmentSubLabel}`
+    : `账户与网关菜单：${accountDisplayName} · ${environmentSubLabel}`;
 
   const openGroupPrompt = (state: GroupDialogState) => {
     setGroupNameInput(state.initialName ?? "");
@@ -375,6 +380,7 @@ export const LeftSidebar: React.FC = () => {
   const renderSessionRow = (item: SessionSummary) => {
     const active = item.id === activeSessionId;
     const isRenaming = renamingSessionId === item.id;
+    const displayTitle = formatSessionTitleForDisplay(item.title);
 
     return (
       <div
@@ -434,7 +440,7 @@ export const LeftSidebar: React.FC = () => {
                     ? "var(--text-primary)"
                     : "var(--text-secondary)"
               }}
-              title={item.title}
+              title={displayTitle}
             >
               {item.isUnread && (
                 <span
@@ -443,12 +449,12 @@ export const LeftSidebar: React.FC = () => {
                   style={{ backgroundColor: "var(--accent)" }}
                 />
               )}
-              <span className="truncate">{item.title}</span>
+              <span className="truncate">{displayTitle}</span>
             </button>
 
             <button
               type="button"
-              aria-label={`对话操作：${item.title}`}
+              aria-label={`对话操作：${displayTitle}`}
               title="对话操作"
               onClick={(e) => {
                 e.stopPropagation();
@@ -526,7 +532,7 @@ export const LeftSidebar: React.FC = () => {
 
   return (
     <aside
-      aria-label="Left Sidebar"
+      aria-label="左侧导航栏"
       onContextMenu={handleSidebarBackgroundContextMenu}
       className="flex h-full w-[264px] shrink-0 flex-col select-none"
       style={{
@@ -542,7 +548,7 @@ export const LeftSidebar: React.FC = () => {
         <div className="flex items-center gap-0.5">
           <button
             type="button"
-            title="Collapse sidebar"
+            title="收起左侧导航栏"
             onClick={toggleLeftSidebar}
             className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
@@ -551,7 +557,7 @@ export const LeftSidebar: React.FC = () => {
           </button>
           <button
             type="button"
-            title="Toggle inspector panel"
+            title="打开/关闭右侧检查器"
             onClick={toggleRightInspector}
             className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
@@ -560,7 +566,7 @@ export const LeftSidebar: React.FC = () => {
           </button>
           <button
             type="button"
-            title="Back"
+            title="后退"
             disabled={navCursor <= 0}
             onClick={() => void navigateBack()}
             className="rounded-lg p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-30"
@@ -570,7 +576,7 @@ export const LeftSidebar: React.FC = () => {
           </button>
           <button
             type="button"
-            title="Forward"
+            title="前进"
             disabled={navCursor >= navHistory.length - 1}
             onClick={() => void navigateForward()}
             className="rounded-lg p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-30"
@@ -583,7 +589,7 @@ export const LeftSidebar: React.FC = () => {
         {/* Capsule Segmented Control: Cowork (Chat) vs </> (Code) */}
         <div
           role="tablist"
-          aria-label="Workbench Mode"
+          aria-label="工作模式"
           className="flex items-center rounded-full p-0.5"
           style={{
             backgroundColor: "var(--bg-hover)",
@@ -594,7 +600,7 @@ export const LeftSidebar: React.FC = () => {
             type="button"
             role="tab"
             aria-selected={workbenchMode === "cowork"}
-            title="Chat & Cowork mode"
+            title="对话协作模式"
             onClick={() => void setWorkbenchMode("cowork")}
             className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition"
             style={{
@@ -612,7 +618,7 @@ export const LeftSidebar: React.FC = () => {
             type="button"
             role="tab"
             aria-selected={workbenchMode === "code"}
-            title="Code workbench mode (</>)"
+            title="代码工作台模式 (</>)"
             onClick={() => void setWorkbenchMode("code")}
             className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition"
             style={{
@@ -640,15 +646,15 @@ export const LeftSidebar: React.FC = () => {
             style={{ color: "var(--text-primary)" }}
           >
             <Plus className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-            <span className="truncate">New</span>
+            <span className="truncate">新建对话</span>
           </button>
           {presets.length > 0 && (
             <button
               type="button"
-              aria-label="New session from preset"
+              aria-label="从环境预设新建对话"
               aria-expanded={newPresetMenuOpen}
               aria-haspopup="menu"
-              title="New session from environment preset"
+              title="使用环境预设新建对话"
               onClick={() => setNewPresetMenuOpen((v) => !v)}
               className="shrink-0 rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-secondary)" }}
@@ -659,7 +665,7 @@ export const LeftSidebar: React.FC = () => {
           {newPresetMenuOpen && presets.length > 0 && (
             <div
               role="menu"
-              aria-label="New session presets"
+              aria-label="新建对话预设列表"
               className="absolute top-full left-0 right-0 z-30 mt-1 rounded-xl p-1.5"
               style={{
                 backgroundColor: "var(--bg-elevated)",
@@ -671,7 +677,7 @@ export const LeftSidebar: React.FC = () => {
                 className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider"
                 style={{ color: "var(--text-muted)" }}
               >
-                Start with preset
+                选择预设发起对话
               </div>
               <div className="slim-scroll max-h-52 space-y-0.5 overflow-y-auto">
                 {presets.map((preset) => (
@@ -679,7 +685,7 @@ export const LeftSidebar: React.FC = () => {
                     key={preset.id}
                     type="button"
                     role="menuitem"
-                    aria-label={`New session with preset ${preset.name}`}
+                    aria-label={`使用预设 ${preset.name} 新建对话`}
                     onClick={() => {
                       setNewPresetMenuOpen(false);
                       startSessionWithPreset(preset.id);
@@ -690,7 +696,7 @@ export const LeftSidebar: React.FC = () => {
                       {preset.name}
                     </span>
                     <span className="font-code truncate text-[10px]" style={{ color: "var(--text-muted)" }}>
-                      {preset.permissionMode} · {preset.connectorIds.length} MCP
+                      {formatPermissionModeLabel(preset.permissionMode)} · {preset.connectorIds.length} MCP
                     </span>
                   </button>
                 ))}
@@ -700,13 +706,13 @@ export const LeftSidebar: React.FC = () => {
         </div>
         <button
           type="button"
-          title="Search conversations (Ctrl+K)"
+          title="搜索对话 (Ctrl+K)"
           onClick={() => setModalOpen("search", true)}
           className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition hover:bg-[var(--bg-hover)]"
           style={{ color: "var(--text-secondary)" }}
         >
           <Search className="h-4 w-4" />
-          <span>Search</span>
+          <span>搜索</span>
         </button>
         <button
           type="button"
@@ -715,7 +721,7 @@ export const LeftSidebar: React.FC = () => {
           style={{ color: "var(--text-secondary)" }}
         >
           <SlidersHorizontal className="h-4 w-4" />
-          <span>Customize</span>
+          <span>自定义</span>
         </button>
         <button
           type="button"
@@ -724,7 +730,7 @@ export const LeftSidebar: React.FC = () => {
           style={{ color: "var(--text-secondary)" }}
         >
           <Clock className="h-4 w-4" />
-          <span>Routines</span>
+          <span>例行任务</span>
         </button>
       </nav>
 
@@ -953,7 +959,7 @@ export const LeftSidebar: React.FC = () => {
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
-            title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+            title={theme === "light" ? "切换到深色主题" : "切换到浅色主题"}
             onClick={toggleTheme}
             className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
@@ -962,7 +968,7 @@ export const LeftSidebar: React.FC = () => {
           </button>
           <button
             type="button"
-            title="Settings"
+            title="设置"
             onClick={() => setModalOpen("settings", true)}
             className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
@@ -997,7 +1003,7 @@ export const LeftSidebar: React.FC = () => {
                       className="px-2 py-0.5 text-[10px] font-medium uppercase"
                       style={{ color: "var(--text-muted)" }}
                     >
-                      Workspaces
+                      工作区
                     </div>
                     <div className="slim-scroll max-h-36 space-y-0.5 overflow-y-auto">
                       {workspaces.map((ws) => (
@@ -1017,7 +1023,7 @@ export const LeftSidebar: React.FC = () => {
                             {ws.name}
                           </span>
                           <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
-                            {ws.sandboxStatus}
+                            {formatSandboxStatusLabel(ws.sandboxStatus)}
                           </span>
                         </button>
                       ))}
@@ -1035,7 +1041,7 @@ export const LeftSidebar: React.FC = () => {
                     >
                       <input
                         type="text"
-                        placeholder="New workspace name..."
+                        placeholder="新工作区名称..."
                         value={newWorkspaceName}
                         onChange={(e) => setNewWorkspaceName(e.target.value)}
                         className="min-w-0 flex-1 rounded-lg px-2 py-1 text-[11px] outline-none"
@@ -1049,7 +1055,7 @@ export const LeftSidebar: React.FC = () => {
                         className="rounded-lg px-2 py-1 text-[11px] font-medium text-white"
                         style={{ backgroundColor: "var(--accent)" }}
                       >
-                        Add
+                        新建
                       </button>
                     </form>
                   </div>
@@ -1059,7 +1065,7 @@ export const LeftSidebar: React.FC = () => {
                       className="text-[10px] font-medium uppercase"
                       style={{ color: "var(--text-muted)" }}
                     >
-                      Local Runtime
+                      本地运行时
                     </div>
                     <div className="font-code mt-0.5 truncate text-[11px]" style={{ color: "var(--text-secondary)" }}>
                       {platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl || "http://127.0.0.1:14310"}
@@ -1102,7 +1108,7 @@ export const LeftSidebar: React.FC = () => {
                     className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-red-500 transition hover:bg-red-500/10"
                   >
                     <LogOut className="h-3.5 w-3.5" />
-                    <span>Sign out</span>
+                    <span>退出登录</span>
                   </button>
                 </div>
               </div>
@@ -1112,7 +1118,7 @@ export const LeftSidebar: React.FC = () => {
                   className="px-2 py-1 text-[11px] font-medium uppercase"
                   style={{ color: "var(--text-muted)" }}
                 >
-                  Switch Gateway
+                  切换网关
                 </div>
                 {(settings?.gateways ?? []).map((gw) => (
                   <button

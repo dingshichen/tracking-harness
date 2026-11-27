@@ -14,18 +14,18 @@ import { useHarnessStore } from "../store/useHarnessStore.js";
 const LOCAL_PREVIEW_PRESETS = [
   {
     url: "http://127.0.0.1:3000",
-    label: "Local Dev Server",
-    description: "App server on port 3000"
+    label: "本地开发服务",
+    description: "3000 端口应用服务"
   },
   {
     url: "http://127.0.0.1:5173",
-    label: "Vite Preview",
-    description: "Frontend dev server on port 5173"
+    label: "Vite 预览",
+    description: "5173 端口前端开发服务"
   },
   {
     url: "http://127.0.0.1:17723",
-    label: "Workbench Web",
-    description: "Tracking Harness web console"
+    label: "工作台 Web 端",
+    description: "Tracking Harness Web 控制台"
   }
 ] as const;
 
@@ -82,7 +82,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
   const navigateToSafeUrl = (rawUrl: string) => {
     const safeUrl = normalizeSafeBrowserUrl(rawUrl);
     if (!safeUrl) {
-      setUrlError("Enter a valid http:// or https:// URL.");
+      setUrlError("请输入有效的 http:// 或 https:// 地址。");
       return;
     }
     setUrlError(null);
@@ -110,7 +110,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
 
   return (
     <section
-      aria-label="Built-in Browser"
+      aria-label="内置浏览器"
       className="flex h-full w-[420px] min-w-0 max-w-full flex-col"
       style={{
         backgroundColor: "var(--bg-elevated)",
@@ -128,13 +128,13 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             <Globe className="h-3.5 w-3.5" style={{ color: "var(--text-secondary)" }} />
           )}
           <span className="font-semibold">
-            {vncUrl ? "Remote Takeover (noVNC)" : "Built-in Browser"}
+            {vncUrl ? "远程接管 (noVNC)" : "内置浏览器"}
           </span>
         </div>
         <button
           type="button"
-          title="Close built-in browser"
-          aria-label="Close built-in browser"
+          title="关闭内置浏览器"
+          aria-label="关闭内置浏览器"
           onClick={() => togglePanel("browser")}
           className="rounded p-1 hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
         >
@@ -144,7 +144,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
 
       {!vncUrl && (
         <form
-          aria-label="Browser navigation"
+          aria-label="浏览器导航栏"
           noValidate
           onSubmit={(e) => {
             e.preventDefault();
@@ -155,16 +155,16 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
         >
           <div className="flex items-center gap-1.5">
             <label htmlFor={addressInputId} className="sr-only">
-              Browser address
+              浏览器地址
             </label>
             <input
               ref={addressInputRef}
               id={addressInputId}
               type="url"
-              aria-label="Browser address"
+              aria-label="浏览器地址"
               aria-invalid={Boolean(urlError)}
               aria-describedby={urlError ? urlErrorId : undefined}
-              placeholder="http://127.0.0.1:3000 or https://..."
+              placeholder="输入 http://127.0.0.1:3000 或 https://..."
               value={urlInput}
               onChange={(e) => {
                 setUrlInput(e.target.value);
@@ -179,17 +179,17 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             />
             <button
               type="submit"
-              title="Navigate to URL"
+              title="访问地址"
               className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
               style={{ backgroundColor: "var(--accent)" }}
             >
-              Go
+              前往
             </button>
             <button
               type="button"
               disabled={!activeUrl}
-              title="Reload page"
-              aria-label="Reload page"
+              title="刷新页面"
+              aria-label="刷新页面"
               onClick={handleReload}
               className="shrink-0 rounded-lg p-1.5 transition enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
               style={{ color: "var(--text-secondary)" }}
@@ -199,8 +199,8 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             <button
               type="button"
               disabled={!activeUrl && urlInput.length === 0 && !urlError}
-              title="Return to start page"
-              aria-label="Return to start page"
+              title="返回起始页"
+              aria-label="返回起始页"
               onClick={handleClear}
               className="shrink-0 rounded-lg p-1.5 transition enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
               style={{ color: "var(--text-secondary)" }}
@@ -239,7 +239,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             className="flex h-full flex-col items-center justify-center p-4 text-center text-xs"
             style={{ color: "var(--text-secondary)" }}
           >
-            Remote GUI browser ready inside sandbox. Trigger a browser task or takeover to attach live noVNC stream.
+            沙箱内远程图形浏览器已就绪，触发浏览器任务或人工接管后将自动接入实时 noVNC 画面。
           </div>
         ) : !activeUrl ? (
           <div
@@ -256,14 +256,14 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               className="text-sm font-medium"
               style={{ color: "var(--text-primary)" }}
             >
-              Preview a local or web page
+              预览本地服务或网页
             </h2>
             <p
               className="mt-1.5 max-w-[300px] text-xs leading-relaxed"
               style={{ color: "var(--text-secondary)" }}
             >
-              Enter an <code className="font-code">http://</code> or{" "}
-              <code className="font-code">https://</code> URL above and press Enter, or jump to a local server below.
+              在上方地址栏输入 <code className="font-code">http://</code> 或{" "}
+              <code className="font-code">https://</code> 网址并回车，或直接点击下方常用本地服务。
             </p>
 
             <div className="mt-5 flex w-full max-w-[320px] flex-col gap-2">
@@ -272,7 +272,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                   key={preset.url}
                   type="button"
                   data-browser-preset={preset.url}
-                  title={`Preview ${preset.url}`}
+                  title={`预览 ${preset.url}`}
                   onClick={() => navigateToSafeUrl(preset.url)}
                   className="group flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                   style={{
@@ -307,13 +307,13 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               style={{ color: "var(--text-muted)" }}
             >
               <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-              <span>Isolated sandbox · host DOM &amp; cookies protected</span>
+              <span>隔离沙箱预览 · 已保护宿主会话与 Cookie</span>
             </div>
           </div>
         ) : (
           <iframe
             key={`${activeUrl}::${reloadNonce}`}
-            title="Built-in Browser"
+            title="内置浏览器"
             src={activeUrl}
             sandbox="allow-scripts allow-forms"
             referrerPolicy="no-referrer"

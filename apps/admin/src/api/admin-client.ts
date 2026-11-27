@@ -182,7 +182,7 @@ export class AdminControlCenterClient {
     const rt = this.refreshToken;
     if (!rt) {
       this.onAuthExpired?.();
-      throw new AdminApiError("Authentication required", 401, "UNAUTHORIZED");
+      throw new AdminApiError("请先登录中控中心", 401, "UNAUTHORIZED");
     }
 
     this.refreshPromise = (async () => {

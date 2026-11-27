@@ -42,10 +42,10 @@ export const FONT_SIZE_PRESET_META: ReadonlyArray<{
   label: string;
   pxLabel: string;
 }> = [
-  { id: "sm", label: "Small", pxLabel: "14px" },
-  { id: "md", label: "Default", pxLabel: "16px" },
-  { id: "lg", label: "Large", pxLabel: "18px" },
-  { id: "xl", label: "XL", pxLabel: "20px" }
+  { id: "sm", label: "小", pxLabel: "14px" },
+  { id: "md", label: "默认", pxLabel: "16px" },
+  { id: "lg", label: "大", pxLabel: "18px" },
+  { id: "xl", label: "特大", pxLabel: "20px" }
 ];
 
 export function readStoredUiPrefs(): Partial<
@@ -190,39 +190,40 @@ export function buildTaskNotificationPayload(input: {
   detail?: string;
   sessionId?: string;
 }): PlatformNotificationPayload {
-  const sessionLabel = input.sessionTitle?.trim() || "Current session";
+  const rawTitle = input.sessionTitle?.trim();
+  const sessionLabel = !rawTitle || rawTitle === "New conversation" ? "当前会话" : rawTitle;
   const cleanDetail = input.detail?.replace(/\s+/g, " ").trim();
   const tag = input.sessionId ? `th-${input.kind}-${input.sessionId}` : `th-${input.kind}`;
 
   switch (input.kind) {
     case "awaiting_approval":
       return {
-        title: "Approval Required · Tracking Harness",
-        body: cleanDetail ? `${sessionLabel}: ${cleanDetail}` : `${sessionLabel} is waiting for your tool approval.`,
+        title: "需要工具审批 · Tracking Harness",
+        body: cleanDetail ? `${sessionLabel}：${cleanDetail}` : `${sessionLabel} 正在等待你审批工具执行。`,
         tag
       };
     case "awaiting_clarification":
       return {
-        title: "Clarification Needed · Tracking Harness",
-        body: cleanDetail ? `${sessionLabel}: ${cleanDetail}` : `${sessionLabel} needs your input to continue.`,
+        title: "需要你补充信息 · Tracking Harness",
+        body: cleanDetail ? `${sessionLabel}：${cleanDetail}` : `${sessionLabel} 需要你补充信息后继续。`,
         tag
       };
     case "awaiting_takeover":
       return {
-        title: "Browser Takeover Required · Tracking Harness",
-        body: cleanDetail ? `${sessionLabel}: ${cleanDetail}` : `${sessionLabel} requires manual browser takeover.`,
+        title: "需要人工接管浏览器 · Tracking Harness",
+        body: cleanDetail ? `${sessionLabel}：${cleanDetail}` : `${sessionLabel} 需要人工接管浏览器操作。`,
         tag
       };
     case "error":
       return {
-        title: "Task Failed · Tracking Harness",
-        body: cleanDetail ? `${sessionLabel}: ${cleanDetail}` : `${sessionLabel} ended with an error.`,
+        title: "任务执行失败 · Tracking Harness",
+        body: cleanDetail ? `${sessionLabel}：${cleanDetail}` : `${sessionLabel} 执行过程中发生错误。`,
         tag
       };
     case "completed":
       return {
-        title: "Task Completed · Tracking Harness",
-        body: `${sessionLabel} finished running.`,
+        title: "任务已完成 · Tracking Harness",
+        body: `${sessionLabel} 已完成运行。`,
         tag
       };
   }

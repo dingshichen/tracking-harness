@@ -265,9 +265,9 @@ export class AuthService {
 
     await this.bootstrapAdmin(
       {
-        orgName: process.env.CONTROL_PLANE_BOOTSTRAP_ORG_NAME?.trim() || "Default Organization",
+        orgName: process.env.CONTROL_PLANE_BOOTSTRAP_ORG_NAME?.trim() || "默认组织",
         email,
-        displayName: process.env.CONTROL_PLANE_BOOTSTRAP_ADMIN_NAME?.trim() || "Platform Admin",
+        displayName: process.env.CONTROL_PLANE_BOOTSTRAP_ADMIN_NAME?.trim() || "平台管理员",
         password
       },
       { sourceIp: "127.0.0.1", userAgent: "bootstrap-env" }
@@ -456,7 +456,7 @@ export class AuthService {
           userRow.id,
           org.id,
           refreshHash,
-          input.deviceLabel?.trim() || "Workbench Client",
+          input.deviceLabel?.trim() || "工作台客户端",
           meta.sourceIp ?? null,
           meta.userAgent ?? null,
           expiresAt
@@ -472,7 +472,7 @@ export class AuthService {
           targetId: sessionId,
           sourceIp: meta.sourceIp,
           result: "success",
-          detail: { deviceLabel: input.deviceLabel ?? "Workbench Client" }
+          detail: { deviceLabel: input.deviceLabel ?? "工作台客户端" }
         },
         tx
       );

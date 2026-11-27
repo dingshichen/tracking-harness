@@ -25,7 +25,7 @@ function handlePossibleBlocker(
       vncUrl: driver.getVncEndpoint(),
       message:
         res.blocker.message ??
-        "Browser automation encountered a verification or login gate requiring human takeover.",
+        "浏览器自动化遇到人机验证或登录拦截，需要人工接管处理。",
       screenshotBase64: res.screenshotBase64
     };
     const resolution = interrupt(payload);

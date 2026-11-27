@@ -15,7 +15,7 @@ export const App: React.FC = () => {
         data-tauri-drag-region
         className="flex h-screen w-screen items-center justify-center text-xs opacity-60 select-none"
       >
-        Starting Tracking Harness Desktop...
+        正在启动 Tracking Harness 桌面端...
       </div>
     );
   }

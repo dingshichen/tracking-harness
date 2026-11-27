@@ -59,10 +59,10 @@ function toSummary(entry: ManagedPtyEntry): TerminalSessionSummary {
 }
 
 function nextDefaultTitle(sessionMap: Map<string, ManagedPtyEntry> | undefined): string {
-  if (!sessionMap || sessionMap.size === 0) return "Terminal 1";
+  if (!sessionMap || sessionMap.size === 0) return "终端 1";
   const usedNumbers = new Set<number>();
   for (const entry of sessionMap.values()) {
-    const match = /^Terminal\s+(\d+)$/i.exec(entry.title.trim());
+    const match = /^(?:终端|Terminal)\s+(\d+)$/i.exec(entry.title.trim());
     if (match) {
       usedNumbers.add(Number(match[1]));
     }
@@ -71,7 +71,7 @@ function nextDefaultTitle(sessionMap: Map<string, ManagedPtyEntry> | undefined):
   while (usedNumbers.has(idx)) {
     idx += 1;
   }
-  return `Terminal ${idx}`;
+  return `终端 ${idx}`;
 }
 
 function normalizeRawMessage(raw: unknown): string {
@@ -181,7 +181,7 @@ export class PtyManager {
 
   private async ensureEntry(options: EnsurePtyOptions): Promise<ManagedPtyEntry> {
     if (!this.driver.shell.spawnPty) {
-      throw new Error("Interactive PTY not supported by current shell driver.");
+      throw new Error("当前运行驱动不支持交互式终端。");
     }
     const terminalId = options.terminalId
       ? parseSafeTerminalId(options.terminalId)
@@ -283,12 +283,12 @@ export class PtyManager {
 
   rename(sessionId: string, terminalId: string, title: string): TerminalSessionSummary {
     const safeId = parseSafeTerminalId(terminalId);
-    if (!safeId) throw new Error("Invalid terminalId");
+    if (!safeId) throw new Error("无效的终端 ID");
     const trimmed = title.trim();
-    if (!trimmed) throw new Error("Terminal title cannot be empty");
+    if (!trimmed) throw new Error("终端名称不能为空");
     const entry = this.sessions.get(sessionId)?.get(safeId);
     if (!entry || !entry.alive) {
-      throw new Error(`Terminal not found: ${safeId}`);
+      throw new Error(`未找到终端：${safeId}`);
     }
     entry.title = trimmed;
     return toSummary(entry);
@@ -301,7 +301,7 @@ export class PtyManager {
     options: { title?: string; cwd?: string; cols?: number; rows?: number } = {}
   ): Promise<void> {
     if (!this.driver.shell.spawnPty) {
-      socket.send("Interactive PTY not supported by current shell driver.\r\n");
+      socket.send("当前运行驱动不支持交互式终端。\r\n");
       socket.close();
       return;
     }

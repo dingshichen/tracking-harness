@@ -16,6 +16,7 @@ description: >-
   - **Claude Code**：使用 Claude 原生 `.claude/worktrees/<name>`（复用当前已进入的 worktree 或通过 `EnterWorktree` 创建），禁止在 `.claude/worktrees/` 之外再创建 `.worktrees/issue-<number>` 或跨目录修改主工作区文件，避免触发工作区权限拦截；
 - **单 Issue 最多自动修复验证 3 轮**，第 3 轮仍失败必须立即停止并流转到 `autopilot::blocked`；
 - 代码注释如填写作者必须为 `ding.shichen`，Commit 遵循 Conventional Commits（`feat:` / `fix:` / `style:` / `refactor:` / `test:` / `perf:` / `docs:`），全程 UTF-8。
+- **界面文案中文化规范**：所有新增或修改的面向用户的界面文字（含按钮、标题、标签、占位符、提示、Toast、`aria-label`、`title` 等）必须严格遵守 `AGENTS.md` 中的「界面文案与中文化规范」（简体中文为主，仅保留专业术语、品牌/协议缩写、命令与快捷键为英文，禁止中英双语重复拼写及裸露原始英文枚举值）。
 
 ## 中控系统开发与安全红线
 1. **数据库迁移规范**：修改 `apps/control-plane` 表结构或字段时，必须在 `apps/control-plane/migrations/` 新增递增编号的静态 PostgreSQL DDL 脚本（**禁止使用 `PREPARE` / `EXECUTE` 动态 SQL**），同步包含回填 SQL，并确保同时兼容外部 PostgreSQL 与本地/E2E 使用的 PGlite。

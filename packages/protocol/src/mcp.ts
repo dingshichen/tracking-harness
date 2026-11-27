@@ -329,7 +329,7 @@ export const BUILTIN_MCP_TEMPLATES: readonly McpCatalogTemplate[] = [
   {
     id: "tpl-context7",
     name: "Context7",
-    description: "Fetch up-to-date library documentation and code examples directly into context.",
+    description: "将最新的开发库文档与代码示例直接拉取到上下文中。",
     category: "docs",
     transport: "stdio",
     command: "npx",
@@ -340,7 +340,7 @@ export const BUILTIN_MCP_TEMPLATES: readonly McpCatalogTemplate[] = [
         placeholder: "ctx7sk-...",
         required: false,
         secret: true,
-        description: "Optional Context7 API key for higher rate limits"
+        description: "可选的 Context7 API Key，用于提升请求速率上限"
       }
     ],
     recommendedHeaderKeys: [],
@@ -349,8 +349,8 @@ export const BUILTIN_MCP_TEMPLATES: readonly McpCatalogTemplate[] = [
   },
   {
     id: "tpl-filesystem",
-    name: "Filesystem",
-    description: "Expose scoped read, search, and file inspection tools for approved directories.",
+    name: "文件系统",
+    description: "为授权目录提供受控的读取、搜索和文件检查工具。",
     category: "filesystem",
     transport: "stdio",
     command: "npx",
@@ -363,7 +363,7 @@ export const BUILTIN_MCP_TEMPLATES: readonly McpCatalogTemplate[] = [
   {
     id: "tpl-github",
     name: "GitHub",
-    description: "Query GitHub repositories, issues, pull requests, and code via MCP.",
+    description: "通过 MCP 查询 GitHub 仓库、Issue、Pull Request 与代码。",
     category: "developer",
     transport: "stdio",
     command: "npx",
@@ -374,7 +374,7 @@ export const BUILTIN_MCP_TEMPLATES: readonly McpCatalogTemplate[] = [
         placeholder: "ghp_...",
         required: true,
         secret: true,
-        description: "GitHub Personal Access Token"
+        description: "GitHub 个人访问令牌"
       }
     ],
     recommendedHeaderKeys: [],
@@ -384,7 +384,7 @@ export const BUILTIN_MCP_TEMPLATES: readonly McpCatalogTemplate[] = [
   {
     id: "tpl-playwright",
     name: "Playwright",
-    description: "Run structured browser navigation, DOM accessibility snapshots, and web verification.",
+    description: "执行结构化浏览器导航、DOM 无障碍快照与 Web 页面验证。",
     category: "browser",
     transport: "stdio",
     command: "npx",
@@ -397,7 +397,7 @@ export const BUILTIN_MCP_TEMPLATES: readonly McpCatalogTemplate[] = [
   {
     id: "tpl-fetch",
     name: "Fetch",
-    description: "Retrieve external web pages and API documentation cleanly as Markdown.",
+    description: "抓取外部网页与 API 文档并转换为整洁的 Markdown。",
     category: "web",
     transport: "stdio",
     command: "uvx",
@@ -409,8 +409,8 @@ export const BUILTIN_MCP_TEMPLATES: readonly McpCatalogTemplate[] = [
   },
   {
     id: "tpl-remote-http",
-    name: "Remote HTTP MCP",
-    description: "Connect to a hosted Streamable HTTP MCP endpoint with custom auth headers.",
+    name: "远程 HTTP MCP",
+    description: "使用自定义鉴权请求头连接托管的 Streamable HTTP MCP 服务。",
     category: "custom",
     transport: "streamable_http",
     url: "https://mcp.example.com/mcp",
@@ -421,7 +421,7 @@ export const BUILTIN_MCP_TEMPLATES: readonly McpCatalogTemplate[] = [
         placeholder: "Bearer sk-...",
         required: true,
         secret: true,
-        description: "Authorization bearer token or custom API header"
+        description: "Bearer Token 或自定义 API 鉴权请求头"
       }
     ],
     source: "builtin",
@@ -484,7 +484,7 @@ export function evaluateMcpSandboxPolicy(
   if (!effectivePolicy.allowedTransports.includes(server.transport)) {
     return {
       allowed: false,
-      reason: `MCP transport "${server.transport}" is disabled by organization sandbox policy (allowed: ${effectivePolicy.allowedTransports.join(", ")}).`
+      reason: `组织沙箱策略已禁用 "${server.transport}" 传输协议（允许：${effectivePolicy.allowedTransports.join(", ")}）。`
     };
   }
 
@@ -494,7 +494,7 @@ export function evaluateMcpSandboxPolicy(
     if (!approved) {
       return {
         allowed: false,
-        reason: `Custom MCP connector "${server.name}" is blocked by organization sandbox policy (only organization-published MCP catalog entries are permitted).`
+        reason: `组织沙箱策略禁止自定义 MCP 连接器 "${server.name}"（仅允许使用组织已发布的 MCP 目录项）。`
       };
     }
   }
@@ -507,7 +507,7 @@ export function evaluateMcpSandboxPolicy(
     if (cmdName && blocked.includes(cmdName)) {
       return {
         allowed: false,
-        reason: `Stdio MCP command "${cmdName}" is blocked by organization sandbox policy.`
+        reason: `组织沙箱策略禁止执行 Stdio MCP 命令 "${cmdName}"。`
       };
     }
     const allowed = effectivePolicy.allowedStdioCommands
@@ -516,7 +516,7 @@ export function evaluateMcpSandboxPolicy(
     if (allowed.length > 0 && (!cmdName || !allowed.includes(cmdName))) {
       return {
         allowed: false,
-        reason: `Stdio MCP command "${cmdName || server.command || ""}" is not in organization allowed commands (${allowed.join(", ")}).`
+        reason: `Stdio MCP 命令 "${cmdName || server.command || ""}" 不在组织允许的命令白名单中（${allowed.join(", ")}）。`
       };
     }
   } else if (effectivePolicy.allowedRemoteHostPatterns.length > 0) {
@@ -532,7 +532,7 @@ export function evaluateMcpSandboxPolicy(
     if (!matched) {
       return {
         allowed: false,
-        reason: `Remote MCP host "${hostname || server.url || ""}" is not allowed by organization sandbox policy.`
+        reason: `组织沙箱策略不允许访问远程 MCP 主机 "${hostname || server.url || ""}"。`
       };
     }
   }

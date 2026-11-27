@@ -9,6 +9,7 @@ import {
   type OrgMcpCatalogItem
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { formatMcpCategoryLabel, formatMcpTransportLabel } from "../utils/labels.js";
 import { InlineConfirmAction, PanelCard, StatusBadge, useBusyGuard } from "./AdminPrimitives.js";
 
 interface KvDraftRow {
@@ -280,7 +281,7 @@ export const McpCatalogView: React.FC<{
     <div className="space-y-4" data-testid="admin-mcp-catalog-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="font-editorial text-xl font-semibold">组织 MCP 目录 Org MCP Catalog</h1>
+          <h1 className="font-editorial text-xl font-semibold">组织 MCP 目录</h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
             向成员发布经组织审批的推荐 MCP 连接器模板；敏感环境变量与请求头采用 AES-256-GCM 加密托管并仅以掩码回显。
           </p>
@@ -348,7 +349,7 @@ export const McpCatalogView: React.FC<{
                   type="text"
                   required
                   aria-label="MCP 目录名称"
-                  placeholder="例如：Enterprise GitHub"
+                  placeholder="例如：企业 GitHub"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   className="w-full rounded-xl px-3 py-2 outline-none"
@@ -386,7 +387,7 @@ export const McpCatalogView: React.FC<{
                   className="w-full rounded-xl px-3 py-2 outline-none"
                   style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
                 >
-                  <option value="stdio">Stdio (本地子进程)</option>
+                  <option value="stdio">Stdio（本地子进程）</option>
                   <option value="streamable_http">Streamable HTTP</option>
                   <option value="sse">SSE</option>
                 </select>
@@ -412,7 +413,7 @@ export const McpCatalogView: React.FC<{
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 <div>
                   <label className="mb-1 block font-medium" style={{ color: "var(--text-secondary)" }}>
-                    Command
+                    启动命令
                   </label>
                   <input
                     type="text"
@@ -427,7 +428,7 @@ export const McpCatalogView: React.FC<{
                 </div>
                 <div>
                   <label className="mb-1 block font-medium" style={{ color: "var(--text-secondary)" }}>
-                    Arguments
+                    启动参数
                   </label>
                   <input
                     type="text"
@@ -443,7 +444,7 @@ export const McpCatalogView: React.FC<{
             ) : (
               <div>
                 <label className="mb-1 block font-medium" style={{ color: "var(--text-secondary)" }}>
-                  Server URL
+                  服务 URL
                 </label>
                 <input
                   type="url"
@@ -461,7 +462,7 @@ export const McpCatalogView: React.FC<{
             <div className="space-y-2 rounded-xl p-3" style={{ backgroundColor: "var(--bg-sidebar)" }}>
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium">
-                  {transport === "stdio" ? "环境变量 (env)" : "HTTP 请求头 (headers)"}
+                  {transport === "stdio" ? "环境变量" : "HTTP 请求头"}
                 </span>
                 <button
                   type="button"
@@ -620,11 +621,11 @@ export const McpCatalogView: React.FC<{
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold">{item.name}</span>
-                      <StatusBadge tone="neutral" label={item.transport} />
-                      <StatusBadge tone="neutral" label={item.category} />
+                      <StatusBadge tone="neutral" label={formatMcpTransportLabel(item.transport)} />
+                      <StatusBadge tone="neutral" label={formatMcpCategoryLabel(item.category)} />
                       <StatusBadge tone={item.enabled ? "success" : "neutral"} label={item.enabled ? "已发布" : "已停用"} />
-                      {envCount > 0 && <StatusBadge tone="accent" label={`${envCount} env`} />}
-                      {headerCount > 0 && <StatusBadge tone="accent" label={`${headerCount} headers`} />}
+                      {envCount > 0 && <StatusBadge tone="accent" label={`${envCount} 个环境变量`} />}
+                      {headerCount > 0 && <StatusBadge tone="accent" label={`${headerCount} 个请求头`} />}
                     </div>
                     {item.description && (
                       <div className="mt-1 truncate text-[11px]" style={{ color: "var(--text-secondary)" }}>

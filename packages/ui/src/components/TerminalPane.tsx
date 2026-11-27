@@ -50,9 +50,9 @@ const MIN_TERMINAL_HEIGHT = 160;
 const MAX_TERMINAL_HEIGHT = 640;
 const TERMINAL_HEIGHT_KEY = "tracking-harness:terminal-height";
 const STATUS_LABELS: Record<TerminalConnectionStatus, string> = {
-  connecting: "Connecting",
-  connected: "Connected",
-  disconnected: "Disconnected"
+  connecting: "连接中",
+  connected: "已连接",
+  disconnected: "已断开"
 };
 
 function getStatusDotColor(status: TerminalConnectionStatus): string {
@@ -219,7 +219,7 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
         };
         ws.onerror = () => {
           if (!disposed) onStatusChange(sessionId, tab.id, "disconnected");
-          term?.writeln("\r\n[Terminal WebSocket unavailable]");
+          term?.writeln("\r\n[终端 WebSocket 连接不可用]");
         };
         term.onData((data) => {
           if (ws?.readyState === WebSocket.OPEN) {
@@ -230,7 +230,7 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
       } catch {
         if (!disposed) {
           onStatusChange(sessionId, tab.id, "disconnected");
-          term?.writeln("\r\n[Terminal unavailable]");
+          term?.writeln("\r\n[终端不可用]");
         }
       }
     })();
@@ -437,7 +437,7 @@ export const TerminalPane: React.FC = () => {
 
   return (
     <section
-      aria-label="Terminal"
+      aria-label="终端"
       onContextMenu={(event) => {
         if (event.defaultPrevented) return;
         event.preventDefault();
@@ -525,12 +525,12 @@ export const TerminalPane: React.FC = () => {
     >
       <div
         role="separator"
-        aria-label="Resize terminal"
+        aria-label="调整终端高度"
         aria-orientation="horizontal"
         aria-valuemin={MIN_TERMINAL_HEIGHT}
         aria-valuemax={MAX_TERMINAL_HEIGHT}
         aria-valuenow={height}
-        title="Drag to resize terminal"
+        title="拖拽调整终端高度"
         tabIndex={0}
         className="group absolute inset-x-0 top-0 z-10 flex h-2 cursor-row-resize items-center justify-center outline-none"
         onPointerDown={startResize}
@@ -557,7 +557,7 @@ export const TerminalPane: React.FC = () => {
         <div className="flex min-w-0 flex-1 items-center gap-1">
           <div
             role="tablist"
-            aria-label="Terminal tabs"
+            aria-label="终端标签页"
             className="slim-scroll flex min-w-0 items-center gap-1 overflow-x-auto py-0.5"
           >
             {tabs.map((tab, index) => {
@@ -630,7 +630,7 @@ export const TerminalPane: React.FC = () => {
                       <input
                         ref={editInputRef}
                         type="text"
-                        aria-label={`Rename ${tab.title}`}
+                        aria-label={`重命名 ${tab.title}`}
                         value={editingTitle}
                         onChange={(e) => setEditingTitle(e.target.value)}
                         onBlur={commitRename}
@@ -691,8 +691,8 @@ export const TerminalPane: React.FC = () => {
                   {activeSessionId && (
                     <button
                       type="button"
-                      title={`Close ${tab.title}`}
-                      aria-label={`Close ${tab.title}`}
+                      title={`关闭 ${tab.title}`}
+                      aria-label={`关闭 ${tab.title}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (editingTabId === tab.id) setEditingTabId(null);
@@ -713,8 +713,8 @@ export const TerminalPane: React.FC = () => {
           {activeSessionId && (
             <button
               type="button"
-              title="New terminal"
-              aria-label="New terminal"
+              title="新建终端"
+              aria-label="新建终端"
               onClick={handleNewTab}
               className="shrink-0 rounded p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
@@ -726,7 +726,7 @@ export const TerminalPane: React.FC = () => {
         <div className="flex shrink-0 items-center gap-1.5">
           <span
             role="status"
-            aria-label={`Terminal connection: ${STATUS_LABELS[connectionStatus]}`}
+            aria-label={`终端连接：${STATUS_LABELS[connectionStatus]}`}
             className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]"
           >
             <span
@@ -740,8 +740,8 @@ export const TerminalPane: React.FC = () => {
           {activeSessionId && activeTab && connectionStatus === "disconnected" && (
             <button
               type="button"
-              title="Reconnect terminal"
-              aria-label="Reconnect terminal"
+              title="重连终端"
+              aria-label="重连终端"
               className="rounded p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               onClick={() => {
                 setFocusOnTabActivate(true);
@@ -754,8 +754,8 @@ export const TerminalPane: React.FC = () => {
 
           <button
             type="button"
-            title="Clear terminal"
-            aria-label="Clear terminal"
+            title="清空终端"
+            aria-label="清空终端"
             className="rounded p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             onClick={() => {
               void clearActiveTerminal();
@@ -765,8 +765,8 @@ export const TerminalPane: React.FC = () => {
           </button>
           <button
             type="button"
-            title="Close terminal"
-            aria-label="Close terminal"
+            title="关闭终端"
+            aria-label="关闭终端"
             className="rounded p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             onClick={() => togglePanel("terminal")}
           >
@@ -790,7 +790,7 @@ export const TerminalPane: React.FC = () => {
         ))
       ) : (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-xs text-[var(--text-muted)]">
-          <span>{activeSessionId ? "No active terminal tabs." : "Select or start a session to open a terminal."}</span>
+          <span>{activeSessionId ? "暂无活跃终端标签页。" : "请先选择或新建一个会话以打开终端。"}</span>
           {activeSessionId && (
             <button
               type="button"
@@ -803,7 +803,7 @@ export const TerminalPane: React.FC = () => {
               }}
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>New terminal</span>
+              <span>新建终端</span>
             </button>
           )}
         </div>

@@ -743,12 +743,12 @@ function createTerminalTabId(): string {
 function nextTerminalTabTitle(tabs: readonly TerminalTabItem[]): string {
   let maxNum = 0;
   for (const tab of tabs) {
-    const match = /^Terminal\s+(\d+)$/i.exec(tab.title.trim());
+    const match = /^(?:终端|Terminal)\s+(\d+)$/i.exec(tab.title.trim());
     if (match) {
       maxNum = Math.max(maxNum, Number(match[1]));
     }
   }
-  return `Terminal ${maxNum + 1}`;
+  return `终端 ${maxNum + 1}`;
 }
 
 function omitSessionKey<T>(record: Record<string, T>, sessionId: string): Record<string, T> {
@@ -812,7 +812,7 @@ function resolveSessionStatusError(
   if (!current) {
     return {
       code: "SESSION_ERROR",
-      message: trimmedReason || "Session execution failed.",
+      message: trimmedReason || "会话执行失败。",
       recoverable: true,
       timestamp
     };
@@ -1164,7 +1164,7 @@ function buildMessagesFromEvents(
     if (!sessionError) {
       sessionError = {
         code: "SESSION_ERROR",
-        message: "The previous run ended with an error.",
+        message: "上一轮执行以错误结束。",
         recoverable: true
       };
     }
@@ -1484,7 +1484,7 @@ function buildPresetFromCurrentState(
 ): EnvironmentPreset {
   const { environment, settings, sessions, activeSessionId } = state;
   if (!environment) {
-    throw new Error("Environment information is not ready.");
+    throw new Error("当前运行环境信息尚未就绪。");
   }
   const activeSession = sessions.find((item) => item.id === activeSessionId);
   const permissionMode = activeSession?.permissionMode ?? settings?.permissionMode ?? "auto";
@@ -1698,7 +1698,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         await (get().platformBridge ?? bridge).saveAuthSession?.(null);
         set({
           ...UNAUTHENTICATED_AUTH_RESET,
-          authError: "Your session has expired or been revoked. Please sign in again.",
+          authError: "登录会话已过期或已被吊销，请重新登录。",
           connected: false,
           terminalTabsBySession: {},
           activeTerminalIdBySession: {},
@@ -1769,7 +1769,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           if (!pending || !cbCode) {
             set({
               ...UNAUTHENTICATED_AUTH_RESET,
-              authError: "SSO login session expired or mismatched. Please sign in again."
+              authError: "SSO 登录会话已过期或不匹配，请重新登录。"
             });
             return;
           }
@@ -1892,7 +1892,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const codeVerifier = generateCodeVerifier();
     const codeChallenge = await computeCodeChallengeS256(codeVerifier);
     const state = generateRandomBase64Url(24);
-    const deviceLabel = bridge?.isDesktop ? `Desktop (${bridge.platform})` : "Web Workbench";
+    const deviceLabel = bridge?.isDesktop ? `桌面端 (${bridge.platform})` : "Web 工作台";
 
     // 分支 A：Desktop 原生壳（Tauri / Electron）使用本机回环服务 + 系统浏览器
     if (bridge?.startSsoLoopback && bridge?.awaitSsoLoopback && bridge?.openExternalUrl) {
@@ -1933,7 +1933,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           set({
             ssoFlowState: "idle",
             ssoAuthorizeUrl: null,
-            authError: "SSO callback returned invalid code or mismatched state."
+            authError: "SSO 回调返回了无效的授权码或状态参数不匹配。"
           });
           return;
         }
@@ -1960,7 +1960,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     // 分支 B：Web 端与 Desktop 浏览器开发回退态使用弹窗 postMessage（弹窗受阻时自动降级同页跳转）
     if (typeof window === "undefined") {
-      throw new Error("Browser window is required for SSO sign-in.");
+      throw new Error("执行 SSO 登录需要浏览器窗口环境。");
     }
     const clientType = bridge?.isDesktop ? "desktop" : "web";
     const redirectUri = `${window.location.origin}/auth/callback`;
@@ -2056,7 +2056,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         set({
           ssoFlowState: "idle",
           ssoAuthorizeUrl: null,
-          authError: "SSO callback missing authorization code."
+          authError: "SSO 回调缺少授权码（code）。"
         });
         return;
       }
@@ -2223,7 +2223,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     ]);
     let workspaces = workspacesRaw;
     if (workspaces.length === 0) {
-      const created = await controlCenterClient.createWorkspace("Default Workspace");
+      const created = await controlCenterClient.createWorkspace("默认工作区");
       workspaces = [created];
     }
     const nextWsId =
@@ -2345,7 +2345,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const saved = await platformBridge?.loadAuthSession?.().catch(() => null);
     const refreshToken = controlCenterClient.getRefreshToken() || saved?.refreshToken || "";
     if (!refreshToken) {
-      throw new Error("Refresh session unavailable; please sign in again to switch organization.");
+      throw new Error("刷新会话不可用，请重新登录以切换组织。");
     }
 
     const tokens = await controlCenterClient.refreshWithToken(refreshToken, orgId);
@@ -2397,7 +2397,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       await get().init(controlCenterUrl);
     }
     await get().loadAccountUsageData(get().myUsageRange);
-    showToast(`Switched organization to ${tokens.activeOrg.name}`);
+    showToast(`已切换组织至 ${tokens.activeOrg.name}`);
   },
 
   revokeAuthSession: async (sessionId: string) => {
@@ -2411,18 +2411,18 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({
       myAuthSessions: s.myAuthSessions.filter((item) => item.id !== sessionId)
     }));
-    showToast("Signed out remote session");
+    showToast("已下线远程登录设备");
   },
 
   updateMyDisplayName: async (displayName: string) => {
     const trimmed = displayName.trim();
     if (!trimmed) {
-      throw new Error("Display name cannot be empty.");
+      throw new Error("显示名称不能为空。");
     }
     const { controlCenterClient, showToast } = get();
     const updatedUser = await controlCenterClient.updateMyProfile({ displayName: trimmed });
     set({ currentUser: updatedUser });
-    showToast("Display name updated");
+    showToast("显示名称已更新");
     return updatedUser;
   },
 
@@ -3058,7 +3058,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       ? presets.find((p) => p.id === options.presetId)
       : undefined;
     if (options?.presetId && !preset) {
-      throw new Error("Environment preset not found.");
+      throw new Error("未找到指定的环境预设。");
     }
     const targetRoot = preset?.workspaceRoots.find((r) => Boolean(r && r.trim()));
     const prevRoot = get().environment?.activeRoot ?? "";
@@ -3539,8 +3539,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     ) {
       preState.showToast(
         preState.activeSessionStatus === "running"
-          ? "A turn is already in progress. Wait for it to finish or stop it first."
-          : "Resolve the pending prompt above to continue."
+          ? "当前回合仍在运行，请等待完成或先停止后再试。"
+          : "请先处理上方待确认项后再继续。"
       );
       return false;
     }
@@ -3605,7 +3605,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return true;
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      const message = reason.trim() || "Unknown error while sending message.";
+      const message = reason.trim() || "发送消息时发生未知错误。";
       const fallbackSessionId = targetSessionId ?? get().activeSessionId;
 
       // 冷启动先自动建会话时 selectSession 会重置 pendingAttachments；若随后发送失败需回填冷启动前附件
@@ -3653,7 +3653,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           }
         });
       }
-      get().showToast(`Failed to send message: ${message}`);
+      get().showToast(`发送消息失败：${message}`);
       return false;
     }
   },
@@ -3667,7 +3667,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       isAwaitingInterruptStatus(preState.activeSessionStatus) ||
       preState.pendingInterrupt !== null
     ) {
-      preState.showToast("Please wait for the current turn or resolve the pending prompt first.");
+      preState.showToast("请先等待当前回合结束或处理待确认项。");
       return false;
     }
 
@@ -3740,7 +3740,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       isAwaitingInterruptStatus(preState.activeSessionStatus) ||
       preState.pendingInterrupt !== null
     ) {
-      preState.showToast("Please wait for the current turn or resolve the pending prompt first.");
+      preState.showToast("请先等待当前回合结束或处理待确认项。");
       return false;
     }
 
@@ -3919,8 +3919,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     ) {
       preState.showToast(
         preState.activeSessionStatus === "running"
-          ? "A turn is already in progress. Wait for it to finish before compacting."
-          : "Resolve the pending prompt above before compacting."
+          ? "当前回合仍在运行，请等待完成后再压缩上下文。"
+          : "请先处理上方待确认项后再压缩上下文。"
       );
       return false;
     }
@@ -3948,7 +3948,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }
       if (res.compacted) {
         get().showToast(
-          `上下文已压缩：${formatCompactTokens(res.beforeTokens)} → ${formatCompactTokens(res.afterTokens)} tokens`
+          `上下文已压缩：${formatCompactTokens(res.beforeTokens)} → ${formatCompactTokens(res.afterTokens)} Token`
         );
       } else {
         get().showToast("当前会话暂无可压缩的历史消息。");
@@ -4059,7 +4059,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           sideChatLoading: false,
           sideChatMessages: s.sideChatMessages.map((m) =>
             m.id === sideChatId
-              ? { ...m, text: `Error: ${err instanceof Error ? err.message : String(err)}` }
+              ? { ...m, text: `错误：${err instanceof Error ? err.message : String(err)}` }
               : m
           )
         };
@@ -4304,7 +4304,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   savePreset: async (name: string) => {
     const { client, presets } = get();
-    const trimmedName = name.trim() || "Default Workspace";
+    const trimmedName = name.trim() || "默认工作区";
     const existing = presets.find((p) => p.name.trim() === trimmedName);
     const preset = buildPresetFromCurrentState(get(), {
       id: existing?.id ?? `preset_${Date.now()}`,
@@ -4324,14 +4324,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { client, presets } = get();
     const target = presets.find((p) => p.id === presetId);
     if (!target) {
-      throw new Error("Environment preset not found.");
+      throw new Error("未找到指定的环境预设。");
     }
     const trimmed = name.trim();
     if (!trimmed) {
-      throw new Error("Preset name cannot be empty.");
+      throw new Error("预设名称不能为空。");
     }
     if (presets.some((p) => p.id !== presetId && p.name.trim() === trimmed)) {
-      throw new Error("A preset with this name already exists.");
+      throw new Error("已存在同名的环境预设。");
     }
     if (target.name === trimmed) {
       return target;
@@ -4351,7 +4351,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { client, presets } = get();
     const target = presets.find((p) => p.id === presetId);
     if (!target) {
-      throw new Error("Environment preset not found.");
+      throw new Error("未找到指定的环境预设。");
     }
     const updated = buildPresetFromCurrentState(get(), {
       id: target.id,
@@ -4371,7 +4371,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { presets } = get();
     const preset = presets.find((p) => p.id === presetId);
     if (!preset) {
-      throw new Error("Environment preset not found.");
+      throw new Error("未找到指定的环境预设。");
     }
 
     try {
@@ -4481,7 +4481,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   upsertProvider: async (provider: ProviderConfig) => {
     const { settings, authStatus, executionMode } = get();
     if (authStatus === "authenticated" && executionMode === "cloud") {
-      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
     if (!settings) return;
     const localProviders = (settings.providers ?? []).filter((p) => !p.managed);
@@ -4513,7 +4513,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   deleteProvider: async (providerId: string) => {
     const { settings, authStatus, executionMode } = get();
     if (authStatus === "authenticated" && executionMode === "cloud") {
-      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
     if (!settings) return;
     const target = (settings.providers ?? []).find((p) => p.id === providerId);
@@ -4539,7 +4539,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   toggleProviderEnabled: async (providerId: string, enabled: boolean) => {
     const { settings, authStatus, executionMode } = get();
     if (authStatus === "authenticated" && executionMode === "cloud") {
-      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
     if (!settings) return;
     const target = (settings.providers ?? []).find((p) => p.id === providerId);
@@ -4560,7 +4560,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   fetchProviderModels: async (input) => {
     const { client, authStatus, executionMode } = get();
     if (authStatus === "authenticated" && executionMode === "cloud") {
-      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
     const res = await client.call("provider.fetchModels", input);
     return res.models;
@@ -4569,7 +4569,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   fetchAndSyncProviderModels: async (providerId: string) => {
     const { client, authStatus, executionMode } = get();
     if (authStatus === "authenticated" && executionMode === "cloud") {
-      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
     const res = await client.call("provider.fetchModels", { providerId });
     const latest = get().settings;
@@ -4674,7 +4674,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   syncModelCatalog: async () => {
     const { client, authStatus, executionMode } = get();
     if (authStatus === "authenticated" && executionMode === "cloud") {
-      throw new Error("Syncing local model catalog is disabled in Web Cloud Sandbox mode.");
+      throw new Error("Web 云端沙箱模式下已禁用同步本地模型目录。");
     }
     set({ modelCatalogSyncing: true });
     try {
@@ -4700,7 +4700,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   addCustomModel: async (providerId, input) => {
     const { settings, authStatus, executionMode } = get();
     if (authStatus === "authenticated" && executionMode === "cloud") {
-      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
     if (!settings) return;
     const provider = (settings.providers ?? []).find((p) => p.id === providerId && !p.managed);
@@ -4779,7 +4779,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   toggleModelEnabled: async (modelId: string, enabled: boolean) => {
     const { settings, authStatus, executionMode } = get();
     if (authStatus === "authenticated" && executionMode === "cloud") {
-      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
     if (!settings) return;
     const target = (settings.models ?? []).find((m) => m.id === modelId);
@@ -4803,7 +4803,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   updateModelConfig: async (modelId, patch) => {
     const { settings, authStatus, executionMode } = get();
     if (authStatus === "authenticated" && executionMode === "cloud") {
-      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
     if (!settings) return;
     const target = (settings.models ?? []).find((m) => m.id === modelId);
@@ -4817,7 +4817,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   deleteModel: async (modelId: string) => {
     const { settings, authStatus, executionMode } = get();
     if (authStatus === "authenticated" && executionMode === "cloud") {
-      throw new Error("Custom providers are disabled in Web Cloud Sandbox mode.");
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
     if (!settings) return;
     const target = (settings.models ?? []).find((m) => m.id === modelId);
@@ -4971,7 +4971,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }));
       if (ev.trigger === "auto") {
         get().showToast(
-          `上下文已自动压缩：${formatCompactTokens(ev.beforeTokens)} → ${formatCompactTokens(ev.afterTokens)} tokens`
+          `上下文已自动压缩：${formatCompactTokens(ev.beforeTokens)} → ${formatCompactTokens(ev.afterTokens)} Token`
         );
       }
       return;

@@ -344,7 +344,7 @@ fn get_control_center_portal_url(app: tauri::AppHandle) -> Option<String> {
 fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-        return Err("Only http:// or https:// URLs can be opened externally.".to_string());
+        return Err("仅允许通过外部浏览器打开 http:// 或 https:// 链接。".to_string());
     }
 
     #[cfg(target_os = "windows")]
@@ -352,7 +352,7 @@ fn open_external_url(url: String) -> Result<(), String> {
         Command::new("rundll32.exe")
             .args(["url.dll,FileProtocolHandler", trimmed])
             .spawn()
-            .map_err(|e| format!("Failed to open browser on Windows: {e}"))?;
+            .map_err(|e| format!("在 Windows 上打开浏览器失败：{e}"))?;
         return Ok(());
     }
 
@@ -361,7 +361,7 @@ fn open_external_url(url: String) -> Result<(), String> {
         Command::new("open")
             .arg(trimmed)
             .spawn()
-            .map_err(|e| format!("Failed to open browser on macOS: {e}"))?;
+            .map_err(|e| format!("在 macOS 上打开浏览器失败：{e}"))?;
         return Ok(());
     }
 
@@ -370,7 +370,7 @@ fn open_external_url(url: String) -> Result<(), String> {
         Command::new("xdg-open")
             .arg(trimmed)
             .spawn()
-            .map_err(|e| format!("Failed to open browser on Linux: {e}"))?;
+            .map_err(|e| format!("在 Linux 上打开浏览器失败：{e}"))?;
         return Ok(());
     }
 }
@@ -513,10 +513,10 @@ async fn await_sso_loopback(
         let deadline = Instant::now() + wait_timeout;
         loop {
             if cancelled.load(Ordering::SeqCst) {
-                return Err("SSO login cancelled.".to_string());
+                return Err("已取消 SSO 登录。".to_string());
             }
             if Instant::now() >= deadline {
-                return Err("Timed out waiting for browser SSO callback.".to_string());
+                return Err("等待浏览器 SSO 回调超时。".to_string());
             }
 
             match listener.accept() {
@@ -567,7 +567,7 @@ async fn await_sso_loopback(
                             code: None,
                             state: cb_state,
                             error: Some("state_mismatch".to_string()),
-                            error_description: Some("SSO state parameter mismatch.".to_string()),
+                            error_description: Some("SSO 状态校验参数（state）不匹配。".to_string()),
                         });
                     }
 

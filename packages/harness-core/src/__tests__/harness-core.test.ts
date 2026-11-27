@@ -452,7 +452,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     const emptySession = await engine.createSession({ title: "No Model Yet" });
     await expect(
       engine.sendMessage({ sessionId: emptySession.id, content: "Should fail without enabled model" })
-    ).rejects.toThrow(/No enabled model configured/);
+    ).rejects.toThrow(/未配置已启用的模型/);
 
     // 获取兼容 OpenAI 的模型
     const openaiFetched = await engine.fetchProviderModels({
@@ -519,7 +519,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
 
     await expect(
       engine.sendMessage({ sessionId: emptySession.id, content: "Still disabled" })
-    ).rejects.toThrow(/No enabled model configured/);
+    ).rejects.toThrow(/未配置已启用的模型/);
   });
 
   it("runs a turn, emits context whitebox snapshot, and preserves main thread in Side Chat", async () => {
@@ -780,7 +780,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     await enableMockProviderAndModel(engine);
 
     const session = await engine.createSession();
-    expect(session.title).toBe("New conversation");
+    expect(session.title).toBe("新对话");
 
     const att = {
       id: "att-core-1",
@@ -1096,7 +1096,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
 
     await expect(
       engine.sendMessage({ sessionId: clarifySess.id, content: "bypass clarification" })
-    ).rejects.toThrow(/awaiting user clarification/i);
+    ).rejects.toThrow(/正在等待用户澄清/);
 
     const afterRejectedClarify = await engine.getSessionDetail(clarifySess.id);
     expect(afterRejectedClarify.session.status).toBe("awaiting_clarification");
@@ -1134,7 +1134,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
 
     await expect(
       engine.sendMessage({ sessionId: approvalSess.id, content: "bypass approval" })
-    ).rejects.toThrow(/awaiting user approval/i);
+    ).rejects.toThrow(/正在等待用户审批/);
 
     const approvalEvent = approvalDetail.events.find((e) => e.event.type === "approval.requested");
     expect(approvalEvent).toBeDefined();
@@ -1156,7 +1156,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     expect(takeoverDetail.events.some((e) => e.event.type === "message.completed")).toBe(false);
     await expect(
       engine.sendMessage({ sessionId: takeoverSess.id, content: "bypass takeover" })
-    ).rejects.toThrow(/awaiting user takeover/i);
+    ).rejects.toThrow(/正在等待用户接管/);
 
     const takeoverEvent = takeoverDetail.events.find((e) => e.event.type === "takeover.requested");
     expect(takeoverEvent).toBeDefined();
@@ -1175,7 +1175,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     expect(firstSend.accepted).toBe(true);
     await expect(
       engine.sendMessage({ sessionId: runningSess.id, content: "concurrent second turn" })
-    ).rejects.toThrow(/already in progress/i);
+    ).rejects.toThrow(/当前回合仍在运行/);
     await waitForStatus(engine, runningSess.id, "idle");
     const runningDetail = await engine.getSessionDetail(runningSess.id);
     expect(runningDetail.events.filter((e) => e.event.type === "message.user")).toHaveLength(1);
@@ -1573,7 +1573,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     // 1) 不支持读图的模型直接拒绝，且会话不会卡在 running
     await expect(
       engine.sendMessage({ sessionId: sess.id, content: "Describe this", attachments: [imgAtt] })
-    ).rejects.toThrow(/does not support image reading/i);
+    ).rejects.toThrow(/不支持读图能力/);
     const afterRejected = await engine.getSessionDetail(sess.id);
     expect(afterRejected.session.status).toBe("idle");
     expect(afterRejected.events.filter((e) => e.event.type === "message.user")).toHaveLength(0);
@@ -1711,7 +1711,7 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     await engine.sendMessage({ sessionId: clarifySess.id, content: "[clarify] check compact guard" });
     await waitForStatus(engine, clarifySess.id, "awaiting_clarification", 8_000);
     await expect(engine.compactSession({ sessionId: clarifySess.id })).rejects.toThrow(
-      /awaiting user clarification/i
+      /正在等待用户澄清/
     );
   }, 20_000);
 
@@ -2433,7 +2433,7 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
           }
         ]
       })
-    ).rejects.toThrow(/organization sandbox policy/i);
+    ).rejects.toThrow(/组织沙箱策略/);
 
     await expect(
       engine.testMcpServer({
@@ -2450,7 +2450,7 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     ).resolves.toMatchObject({
       ok: false,
       toolCount: 0,
-      error: expect.stringMatching(/transport "stdio" is disabled/i)
+      error: expect.stringMatching(/已禁用\s*"stdio"\s*传输协议/)
     });
 
     await engine.updateSettings({
@@ -2466,7 +2466,7 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       ]
     });
     await expect(engine.toggleMcpServer("disabled-unlisted", true)).rejects.toThrow(
-      /organization sandbox policy/i
+      /组织沙箱策略/
     );
   });
 
