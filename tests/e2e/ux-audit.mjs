@@ -59,14 +59,14 @@ async function collectDomTelemetry(page) {
     const conversation = document.querySelector('[data-testid="main-conversation-column"]');
     const conversationRect = conversation ? conversation.getBoundingClientRect() : null;
     const composer = document.querySelector(
-      '[data-testid="composer-input"], textarea[placeholder="Type / for commands"]'
+      '[data-testid="composer-input"], textarea[placeholder="输入 / 查看快捷命令"]'
     );
     const composerRect = composer ? composer.getBoundingClientRect() : null;
     const hitAtComposerCenter = composerRect
       ? document.elementFromPoint(composerRect.left + composerRect.width / 2, composerRect.top + composerRect.height / 2)
       : null;
-    const left = document.querySelector('aside[aria-label="Left Sidebar"]');
-    const right = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
+    const left = document.querySelector('aside[aria-label="左侧导航栏"]');
+    const right = document.querySelector('aside[aria-label="右侧检查器"]');
     const editorial = document.querySelector(".font-editorial");
     const buttonsWithoutLabel = Array.from(document.querySelectorAll("button"))
       .filter((btn) => {
@@ -127,7 +127,7 @@ async function collectDomTelemetry(page) {
  */
 async function assertLongLinePresScrollable(page, contextLabel) {
   const checks = await page.evaluate(() => {
-    const artifactPane = document.querySelector('section[aria-label="Artifacts Preview Pane"]');
+    const artifactPane = document.querySelector('section[aria-label="产物预览"]');
     return Array.from(document.querySelectorAll("pre"))
       .filter((pre) => {
         const rect = pre.getBoundingClientRect();
@@ -195,13 +195,13 @@ async function assertToastSafeArea(page, contextLabel) {
     const toastEl = document.querySelector('[data-testid="workbench-toast"]');
     const headerEl = document.querySelector("main > header");
     const composerDock = document.querySelector('[data-testid="composer-dock"]');
-    const activeModelSelect = document.querySelector('select[aria-label="Active Model"]');
-    const permSelect = document.querySelector('select[aria-label="Execution Permission Mode"]');
+    const activeModelSelect = document.querySelector('select[aria-label="当前模型"]');
+    const permSelect = document.querySelector('select[aria-label="执行权限模式"]');
     const contextRing = document.querySelector('[data-testid="context-ring-gauge"]');
-    const terminal = document.querySelector('section[aria-label="Terminal"]');
-    const leftSidebar = document.querySelector('aside[aria-label="Left Sidebar"]');
-    const rightInspector = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
-    const sideChat = document.querySelector('aside[aria-label="Side Chat Drawer"]');
+    const terminal = document.querySelector('section[aria-label="终端"]');
+    const leftSidebar = document.querySelector('aside[aria-label="左侧导航栏"]');
+    const rightInspector = document.querySelector('aside[aria-label="右侧检查器"]');
+    const sideChat = document.querySelector('aside[aria-label="侧边对话抽屉"]');
     const windowControls = document.querySelector('[data-testid="desktop-window-controls"]');
 
     const box = (el) => {
@@ -228,7 +228,7 @@ async function assertToastSafeArea(page, contextLabel) {
     const ctrlB = box(windowControls);
     const toastStyle = toastEl ? getComputedStyle(toastEl) : null;
     const compactDrawerBackdrop = document.querySelector(
-      'button[aria-label="Close compact navigation"], button[aria-label="Close compact inspector"]'
+      'button[aria-label="关闭紧凑导航栏"], button[aria-label="关闭紧凑检查器"]'
     );
     const hitAtModelSelect =
       activeModelSelect && amb
@@ -301,7 +301,7 @@ async function assertToastSafeArea(page, contextLabel) {
 }
 
 async function closeAnyModal(page) {
-  const closeBtn = page.locator('button[aria-label="Close modal"], div[role="dialog"] header button').first();
+  const closeBtn = page.locator('button[aria-label="关闭弹窗"], div[role="dialog"] header button').first();
   if (await closeBtn.isVisible().catch(() => false)) {
     await closeBtn.click().catch(() => {});
     await page.waitForTimeout(150);
@@ -310,7 +310,7 @@ async function closeAnyModal(page) {
 
 async function sendPrompt(page, text) {
   await closeAnyModal(page);
-  const input = page.locator('textarea[placeholder="Type / for commands"]');
+  const input = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
   await input.waitFor({ state: "visible", timeout: 10_000 });
   await input.click({ timeout: 8_000 });
   await input.fill(text);
@@ -394,7 +394,7 @@ async function assertLiveTodoDocked(page) {
     return {
       outsideMessageViewport: !el.closest(".overflow-y-auto"),
       hasProgress: /\d+\/\d+\s+completed/.test(el.textContent || ""),
-      nextToComposer: container?.nextElementSibling?.querySelector('textarea[placeholder="Type / for commands"]') !== null
+      nextToComposer: container?.nextElementSibling?.querySelector('textarea[placeholder="输入 / 查看快捷命令"]') !== null
     };
   });
   if (!telemetry.outsideMessageViewport || !telemetry.hasProgress || !telemetry.nextToComposer) {
@@ -530,7 +530,7 @@ async function main() {
       await ssoBtn.waitFor({ state: "visible", timeout: 10_000 });
 
       // 确认 Web 登录页不再内嵌邮箱/密码输入框
-      if ((await page.locator('input[aria-label="Password"]').count()) !== 0) {
+      if ((await page.locator('input[aria-label="密码"]').count()) !== 0) {
         throw new Error("Web 登录页不应内嵌密码表单，应引导至浏览器中控门户单点登录");
       }
 
@@ -550,11 +550,11 @@ async function main() {
       await popupPage.locator("h1:has-text('初始化中控中心')").waitFor({ state: "visible", timeout: 10_000 });
       await popupPage.locator('input[aria-label="Organization Name"]').fill(e2eCredentials.orgName);
       await popupPage.locator('input[aria-label="Admin Display Name"]').fill(e2eCredentials.displayName);
-      await popupPage.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
-      await popupPage.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
+      await popupPage.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+      await popupPage.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
       await popupPage.locator('button[type="submit"]').click();
 
-      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 20_000 });
+      await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
 
       // 取得独立 API 调用凭证用于场景 10 / 10g 对中控网关进行验证
       const loginRes = await fetch(`${controlPlaneUrl}/api/auth/login`, {
@@ -586,21 +586,21 @@ async function main() {
 
     // 1. 首屏浅色模式（1440x900）
     await runScenario(scenarios, "01-web-light-1440", async () => {
-      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
-      await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
-      await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
-        state: "visible",
-        timeout: 15_000
-      });
+      await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 15_000 });
       await page.locator('[data-testid="context-breakdown-table"]').waitFor({ state: "visible", timeout: 10_000 });
       await page.waitForTimeout(800);
 
       const initialSessionCount = await page
-        .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
+        .locator('aside[aria-label="左侧导航栏"] [data-session-id]')
         .count();
-      if (initialSessionCount !== 1) {
-        throw new Error(`冷启动初始会话数应为 1（禁止 StrictMode 重复创建），实际为: ${initialSessionCount}`);
+      if (initialSessionCount !== 0) {
+        throw new Error(`冷启动初始会话数应为 0（未发消息不产生占位会话），实际为: ${initialSessionCount}`);
       }
+      await page.locator('aside[aria-label="Left Sidebar"]').getByText("暂无对话记录", { exact: true }).waitFor({
+        state: "visible",
+        timeout: 5_000
+      });
       const starterPromptCount = await page.locator("button[data-starter-prompt]").count();
       if (starterPromptCount < 3) {
         throw new Error(`空会话首屏应展示至少 3 个快捷提示卡片，实际为: ${starterPromptCount}`);
@@ -612,7 +612,7 @@ async function main() {
       if (initialRowCount !== 8) {
         throw new Error(`空会话首屏 Context 明细表行数应为 8，实际为 ${initialRowCount}`);
       }
-      const rightSidebar = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+      const rightSidebar = page.locator('aside[aria-label="右侧检查器"]');
       for (const [label, expectedText] of [
         ["Memory files", "AGENTS.md"],
         ["Skills", ".tracking-harness/skills/"]
@@ -636,7 +636,7 @@ async function main() {
         throw new Error('Web 首页缺少有效的 <link rel="icon"> favicon 配置');
       }
       const webWindowControls = await page
-        .locator('[data-testid="desktop-window-controls"], button[aria-label="Minimize"], button[aria-label="Maximize"], button[aria-label="Close"]')
+        .locator('[data-testid="desktop-window-controls"], button[aria-label="最小化"], button[aria-label="最大化"], button[aria-label="关闭窗口"]')
         .count();
       if (webWindowControls !== 0) {
         throw new Error(`Web 模式下不应渲染桌面窗口控制按钮，实际发现 ${webWindowControls} 个`);
@@ -644,10 +644,10 @@ async function main() {
 
       // Issue #124: Web 云沙箱模式下 LeftSidebar 双行底栏完整可读且配 title，RightInspector 不得误标 This computer
       const webIdentityCheck = await page.evaluate((wsId) => {
-        const trigger = document.querySelector('aside[aria-label="Left Sidebar"] [data-testid="sidebar-account-trigger"]');
+        const trigger = document.querySelector('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
         const nameEl = document.querySelector('[data-testid="sidebar-account-name"]');
         const envEl = document.querySelector('[data-testid="sidebar-environment-label"]');
-        const inspector = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
+        const inspector = document.querySelector('aside[aria-label="右侧检查器"]');
         const hostEl = document.querySelector('[data-testid="environment-host-label"]');
         const wsEl = document.querySelector('[data-testid="environment-workspace-label"]');
         const nameRect = nameEl?.getBoundingClientRect();
@@ -693,7 +693,7 @@ async function main() {
 
     // 2. 深色模式切换（1440x900）
     await runScenario(scenarios, "02-web-dark-1440", async () => {
-      const darkBtn = page.locator('button[title="Switch to dark theme"]');
+      const darkBtn = page.locator('button[title="切换到深色主题"]');
       await darkBtn.click();
       await page.waitForTimeout(300);
       const telemetry = await collectDomTelemetry(page);
@@ -703,25 +703,22 @@ async function main() {
       const screenshot = await snap(page, "02-web-dark-1440.png");
       // 刷新后深色主题必须保持，且原生控件 color-scheme 同步为 dark
       await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
-      await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
-        state: "visible",
-        timeout: 10_000
-      });
+      await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 10_000 });
+      await page.locator('[data-testid="context-breakdown-table"]').waitFor({ state: "visible", timeout: 10_000 });
       await page.waitForTimeout(300);
       const afterReload = await page.evaluate(() => ({
         dark: document.documentElement.classList.contains("dark"),
         colorScheme: getComputedStyle(document.documentElement).colorScheme,
-        sessionCount: document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length
+        sessionCount: document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length
       }));
       if (!afterReload.dark || afterReload.colorScheme !== "dark") {
         throw new Error(`刷新后深色主题未保持: ${JSON.stringify(afterReload)}`);
       }
-      if (afterReload.sessionCount !== 1) {
-        throw new Error(`刷新后初始会话数应仍为 1，实际为: ${afterReload.sessionCount}`);
+      if (afterReload.sessionCount !== 0) {
+        throw new Error(`刷新后未发消息时初始会话数应仍为 0，实际为: ${afterReload.sessionCount}`);
       }
       // 切回浅色继续后续检查，保留两种主题覆盖
-      await page.locator('button[title="Switch to light theme"]').click();
+      await page.locator('button[title="切换到浅色主题"]').click();
       await page.waitForTimeout(200);
       return { screenshot, telemetry };
     });
@@ -730,10 +727,10 @@ async function main() {
     await runScenario(scenarios, "03-settings-provider-mock", async () => {
       // 先校验无启用模型时 Side Chat 温和引导与直达 Settings（#66）
       await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
-      const sideGuideDrawer = page.locator('aside[aria-label="Side Chat Drawer"]');
+      const sideGuideDrawer = page.locator('aside[aria-label="侧边对话抽屉"]');
       await sideGuideDrawer.waitFor({ state: "visible", timeout: 5_000 });
       await sideGuideDrawer
-        .getByText("No enabled organization model assigned. Ask an admin to publish a model or inspect Settings.")
+        .getByText("当前暂未分配可用的组织模型，请联系管理员发布模型或打开设置查看。")
         .waitFor({ state: "visible", timeout: 5_000 });
       const guideInput = sideGuideDrawer.locator('input[aria-label="Ask side question"]');
       await guideInput.fill("Probe side chat without model");
@@ -750,14 +747,14 @@ async function main() {
         );
       }
       const noModelSideScreenshot = await snap(page, "03a-sidechat-nomodel-guide.png");
-      await sideGuideDrawer.getByRole("button", { name: "Open Settings", exact: true }).click();
-      await page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]').waitFor({ state: "visible" });
+      await sideGuideDrawer.getByRole("button", { name: "打开设置", exact: true }).click();
+      await page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]').waitFor({ state: "visible" });
       await closeAnyModal(page);
-      await sideGuideDrawer.locator('button[aria-label="Close side chat"]').click();
+      await sideGuideDrawer.locator('button[aria-label="收起侧边对话"]').click();
       await sideGuideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
 
-      await page.locator('button[aria-label="Set up a model in Settings"]').click();
-      await page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]').waitFor({ state: "visible" });
+      await page.locator('button[aria-label="前往设置配置模型"]').click();
+      await page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]').waitFor({ state: "visible" });
 
       // Web 云端模式严禁出现自定义供应商入口
       const customSectionCount = await page.locator('[data-testid="local-custom-providers-section"]').count();
@@ -819,23 +816,23 @@ async function main() {
 
       // 刷新页面拉取中控下发组织模型，打开 Settings 验证只读组织模型展示
       await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
-      await page.locator('button[title="Settings"]').click();
-      await page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]').waitFor({ state: "visible" });
+      await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 10_000 });
+      await page.locator('button[title="设置"]').click();
+      await page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]').waitFor({ state: "visible" });
       await page.locator(`[data-testid="org-model-item-${adminModel.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
 
       await page.waitForTimeout(300);
       const screenshot = await snap(page, "03-settings-provider-mock.png");
 
       await closeAnyModal(page);
-      await page.locator('select[aria-label="Active Model"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('select[aria-label="当前模型"]').waitFor({ state: "visible", timeout: 5_000 });
       await page.locator("[data-welcome-model-setup]").waitFor({ state: "hidden", timeout: 5_000 });
 
       // 验证点击空态快捷提示卡片可直接填入 Composer 并聚焦
       const firstStarter = page.locator("button[data-starter-prompt]").first();
       await firstStarter.click();
       const composerState = await page.evaluate(() => {
-        const el = document.querySelector('textarea[placeholder="Type / for commands"]');
+        const el = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
         return {
           value: el instanceof HTMLTextAreaElement ? el.value : "",
           focused: el === document.activeElement
@@ -844,7 +841,7 @@ async function main() {
       if (!composerState.value.trim() || !composerState.focused) {
         throw new Error(`点击快捷提示卡片后未填入 Composer 或未聚焦: ${JSON.stringify(composerState)}`);
       }
-      await page.locator('textarea[placeholder="Type / for commands"]').fill("");
+      await page.locator('textarea[placeholder="输入 / 查看快捷命令"]').fill("");
       return { screenshot, noModelSideScreenshot };
     });
 
@@ -878,9 +875,9 @@ async function main() {
         if (!emptyBounds.ok) {
           throw new Error(`03b 空态 Connectors 子菜单越界遮挡 Composer (#76): ${JSON.stringify(emptyBounds)}`);
         }
-        await connectorsSubmenu.getByRole("menuitem", { name: "Add Connector in Settings", exact: true }).click();
+        await connectorsSubmenu.getByRole("menuitem", { name: "前往设置添加连接器", exact: true }).click();
 
-        const dialog = page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        const dialog = page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await connectorsSubmenu.waitFor({ state: "hidden", timeout: 3_000 });
         const nameInput = dialog.locator('input[aria-label="MCP Connector Name"]');
@@ -895,8 +892,8 @@ async function main() {
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
 
         // 2) 右侧检查器 CONNECTORS 空态直达入口
-        const rightSidebar = page.locator('aside[aria-label="Right Inspector Sidebar"]');
-        await rightSidebar.locator('button[aria-label="Add MCP connector in Settings"]').click();
+        const rightSidebar = page.locator('aside[aria-label="右侧检查器"]');
+        await rightSidebar.locator('button[aria-label="在设置中添加 MCP 连接器"]').click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await nameInput.waitFor({ state: "visible", timeout: 3_000 });
         const focusedFromInspector = await page.evaluate(
@@ -918,7 +915,7 @@ async function main() {
           await dialog.locator('select[aria-label="MCP Transport"]').selectOption("streamable_http");
           await nameInput.fill("Invalid URL Probe");
           await dialog.locator('input[aria-label="MCP Server URL"]').fill("ftp://invalid.local/mcp");
-          await dialog.getByRole("button", { name: "Save Connector", exact: true }).click();
+          await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
           const formErr = dialog.locator('[data-testid="mcp-form-error"]');
           await formErr.waitFor({ state: "visible", timeout: 3_000 });
           const errText = (await formErr.textContent()) || "";
@@ -938,19 +935,19 @@ async function main() {
         await dialog.locator('input[aria-label="MCP Description"]').fill("Docs lookup MCP");
         await dialog.locator('input[aria-label="MCP Command"]').fill("npx");
         await dialog.locator('input[aria-label="MCP Arguments"]').fill("-y @upstash/context7-mcp");
-        await dialog.getByRole("button", { name: "Save Connector", exact: true }).click();
+        await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
         const c7Card = dialog.locator('[data-testid="mcp-item-context7-e2e"]');
         await c7Card.waitFor({ state: "visible", timeout: 5_000 });
 
-        await dialog.getByRole("button", { name: "Add Connector", exact: true }).click();
+        await dialog.getByRole("button", { name: "添加连接器", exact: true }).click();
         await nameInput.fill("Remote Docs");
         await dialog.locator('select[aria-label="MCP Transport"]').selectOption("streamable_http");
         await dialog.locator('input[aria-label="MCP Server URL"]').fill("https://mcp.example.com/mcp");
-        await dialog.getByRole("button", { name: "Save Connector", exact: true }).click();
+        await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
         const remoteCard = dialog.locator('[data-testid="mcp-item-remote-docs"]');
         await remoteCard.waitFor({ state: "visible", timeout: 5_000 });
 
-        await dialog.locator('button[aria-label="Edit connector Remote Docs"]').click();
+        await dialog.locator('button[aria-label="编辑连接器 Remote Docs"]').click();
         await nameInput.fill("Remote Docs SSE");
         await dialog.locator('select[aria-label="MCP Transport"]').selectOption("sse");
         await dialog.locator('input[aria-label="MCP Server URL"]').fill("https://mcp.example.com/sse");
@@ -971,11 +968,11 @@ async function main() {
         // 5) 深色模式下检查 MCP 表单控件无泛白（select/input 不得为纯白背景）
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.locator('button[title="切换到深色主题"]').click();
         await page.waitForTimeout(200);
-        await rightSidebar.locator('button[aria-label="Manage MCP Connectors in Settings"]').click();
+        await rightSidebar.locator('button[aria-label="在设置中管理 MCP 连接器"]').click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
-        await dialog.getByRole("button", { name: "Add Connector", exact: true }).click();
+        await dialog.getByRole("button", { name: "添加连接器", exact: true }).click();
         await dialog.locator('[data-testid="settings-mcp-section"]').evaluate((el) => {
           el.scrollIntoView({ block: "center" });
         });
@@ -999,29 +996,29 @@ async function main() {
         const darkScreenshot = await snap(page, "03c-settings-mcp-connectors-dark.png");
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-        await page.locator('button[title="Switch to light theme"]').click();
+        await page.locator('button[title="切换到浅色主题"]').click();
         await page.waitForTimeout(150);
 
         // 6) 页面重载校验 SQLite 持久化，随后验证 RightInspector 与 + 菜单联动启停
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
         await rightSidebar.waitFor({ state: "visible", timeout: 10_000 });
-        const c7InspectorBtn = rightSidebar.locator('button[aria-label="Toggle connector Context7 E2E"]');
-        const remoteInspectorBtn = rightSidebar.locator('button[aria-label="Toggle connector Remote Docs SSE"]');
+        const c7InspectorBtn = rightSidebar.locator('button[aria-label="切换连接器 Context7 E2E"]');
+        const remoteInspectorBtn = rightSidebar.locator('button[aria-label="切换连接器 Remote Docs SSE"]');
         await c7InspectorBtn.waitFor({ state: "visible", timeout: 10_000 });
         await remoteInspectorBtn.waitFor({ state: "visible", timeout: 10_000 });
-        await c7InspectorBtn.getByText("Active", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+        await c7InspectorBtn.getByText("已启用", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
 
         await c7InspectorBtn.click();
-        await c7InspectorBtn.getByText("Off", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        await c7InspectorBtn.getByText("关闭", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
 
         await page.locator('button[aria-label="Add context"]').click();
         await page.getByRole("menuitem", { name: "Connectors", exact: true }).click();
         await connectorsSubmenu.waitFor({ state: "visible", timeout: 3_000 });
-        const c7MenuBtn = connectorsSubmenu.locator('button[aria-label="Toggle connector Context7 E2E"]');
-        await c7MenuBtn.getByText("Off", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+        const c7MenuBtn = connectorsSubmenu.locator('button[aria-label="切换连接器 Context7 E2E"]');
+        await c7MenuBtn.getByText("关闭", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
         await c7MenuBtn.click();
         await c7MenuBtn.getByText("On", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
-        await c7InspectorBtn.getByText("Active", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        await c7InspectorBtn.getByText("已启用", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
 
         const syncGeom = await page.evaluate(() => {
           const mainMenu = document.querySelector('[data-testid="composer-plus-menu"]');
@@ -1061,15 +1058,15 @@ async function main() {
         const syncScreenshot = await snap(page, "03d-mcp-connectors-sync.png");
 
         // 7) 通过 Manage Connectors in Settings 清理 E2E 临时连接器，恢复干净空态
-        await connectorsSubmenu.getByRole("menuitem", { name: "Manage Connectors in Settings", exact: true }).click();
+        await connectorsSubmenu.getByRole("menuitem", { name: "前往设置管理连接器", exact: true }).click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
-        await dialog.locator('button[aria-label="Delete connector Context7 E2E"]').click();
+        await dialog.locator('button[aria-label="删除连接器 Context7 E2E"]').click();
         await c7Card.waitFor({ state: "detached", timeout: 5_000 });
-        await dialog.locator('button[aria-label="Delete connector Remote Docs SSE"]').click();
+        await dialog.locator('button[aria-label="删除连接器 Remote Docs SSE"]').click();
         await remoteCard.waitFor({ state: "detached", timeout: 5_000 });
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-        await rightSidebar.locator('button[aria-label="Add MCP connector in Settings"]').waitFor({
+        await rightSidebar.locator('button[aria-label="在设置中添加 MCP 连接器"]').waitFor({
           state: "visible",
           timeout: 5_000
         });
@@ -1141,7 +1138,7 @@ async function main() {
           await new Promise((resolve) => stubServer.listen(0, "127.0.0.1", () => resolve()));
           const stubPort = stubServer.address().port;
 
-          await rightSidebar.locator('button[aria-label="Add MCP connector in Settings"]').click();
+          await rightSidebar.locator('button[aria-label="在设置中添加 MCP 连接器"]').click();
           await dialog.waitFor({ state: "visible", timeout: 5_000 });
 
           // 模板目录一键预填验证
@@ -1159,10 +1156,10 @@ async function main() {
           await dialog.locator('select[aria-label="MCP Transport"]').selectOption("streamable_http");
           await nameInput.fill("Stub Live E2E");
           await dialog.locator('input[aria-label="MCP Server URL"]').fill(`http://127.0.0.1:${stubPort}/mcp`);
-          await dialog.locator('button[aria-label="Add MCP header"]').click();
+          await dialog.locator('button[aria-label="添加 MCP 请求头"]').click();
           await dialog.locator('input[aria-label="Header key 1"]').fill("Authorization");
           await dialog.locator('input[aria-label="Header value 1"]').fill("Bearer e2e-live-secret-99");
-          await dialog.locator('button[aria-label="Add MCP header"]').click();
+          await dialog.locator('button[aria-label="添加 MCP 请求头"]').click();
           await dialog.locator('input[aria-label="Header key 2"]').fill("X-Tenant");
           await dialog.locator('input[aria-label="Header value 2"]').fill("acme");
 
@@ -1173,21 +1170,21 @@ async function main() {
           if (!testResultText.includes("1 tool")) {
             throw new Error(`#102 MCP 表单内连通测试未返回 1 tool: ${testResultText}`);
           }
-          await dialog.getByRole("button", { name: "Save Connector", exact: true }).click();
+          await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
           const stubCard = dialog.locator('[data-testid="mcp-item-stub-live-e2e"]');
           await stubCard.waitFor({ state: "visible", timeout: 5_000 });
 
           // 编辑回显脱敏检验（Authorization 显示掩码，X-Tenant 保持 acme）
-          await dialog.locator('button[aria-label="Edit connector Stub Live E2E"]').click();
+          await dialog.locator('button[aria-label="编辑连接器 Stub Live E2E"]').click();
           const maskedHeaderVal = await dialog.locator('input[aria-label="Header value 1"]').inputValue();
           const plainHeaderVal = await dialog.locator('input[aria-label="Header value 2"]').inputValue();
           if (maskedHeaderVal.includes("e2e-live-secret-99") || !maskedHeaderVal.includes("••••") || plainHeaderVal !== "acme") {
             throw new Error(`#102 MCP Headers 掩码回显异常: masked=${maskedHeaderVal}, plain=${plainHeaderVal}`);
           }
-          await dialog.locator('[data-testid="settings-mcp-section"]').getByRole("button", { name: "Cancel", exact: true }).first().click();
+          await dialog.locator('[data-testid="settings-mcp-section"]').getByRole("button", { name: "取消", exact: true }).first().click();
 
           // 卡片刷新测试按钮 + 截图
-          await dialog.locator('button[aria-label="Test connector Stub Live E2E"]').click();
+          await dialog.locator('button[aria-label="测试连接器 Stub Live E2E"]').click();
           const stubToolBadge = stubCard.locator('[data-testid="mcp-tool-count-stub-live-e2e"]');
           await stubToolBadge.waitFor({ state: "visible", timeout: 10_000 });
           const stubBadgeText = (await stubToolBadge.textContent()) || "";
@@ -1234,7 +1231,7 @@ async function main() {
 
           await pluginsSection.locator('button[aria-label="Delete plugin E2E Docs Suite"]').click();
           await pluginCard.waitFor({ state: "detached", timeout: 5_000 });
-          await dialog.locator('button[aria-label="Delete connector Stub Live E2E"]').click();
+          await dialog.locator('button[aria-label="删除连接器 Stub Live E2E"]').click();
           await stubCard.waitFor({ state: "detached", timeout: 5_000 });
           await closeAnyModal(page);
           await dialog.waitFor({ state: "hidden", timeout: 3_000 });
@@ -1269,7 +1266,7 @@ async function main() {
         };
       } finally {
         await closeAnyModal(page).catch(() => {});
-        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
         }
@@ -1292,8 +1289,8 @@ async function main() {
 
     // 3c. Web 端 Settings 外观与偏好分区（主题三态 / 字号 / 发送键 / 通知开关，且隐藏 Desktop 防休眠）
     await runScenario(scenarios, "03e-web-settings-appearance", async () => {
-      await page.locator('button[title="Settings"]').click();
-      const dialog = page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+      await page.locator('button[title="设置"]').click();
+      const dialog = page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
       await dialog.waitFor({ state: "visible", timeout: 5_000 });
       const appearance = dialog.locator('[data-testid="settings-appearance-section"]');
       await appearance.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -1327,8 +1324,8 @@ async function main() {
     // 3f. Web 工作台「账户与用量」标签页（资料/组织/配额/用量/设备会话）与深浅双主题校验 (#96)
     await runScenario(scenarios, "03f-settings-account-usage", async () => {
       try {
-        await page.locator('button[title="Settings"]').click();
-        const dialog = page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await page.locator('button[title="设置"]').click();
+        const dialog = page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="settings-tab-account"]').click();
         await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
@@ -1355,10 +1352,10 @@ async function main() {
 
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.locator('button[title="切换到深色主题"]').click();
         await page.waitForTimeout(200);
 
-        await page.locator('button[title="Settings"]').click();
+        await page.locator('button[title="设置"]').click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="settings-tab-account"]').click();
         await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
@@ -1376,7 +1373,7 @@ async function main() {
 
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click();
           await page.waitForTimeout(150);
@@ -1392,7 +1389,7 @@ async function main() {
         };
       } finally {
         await closeAnyModal(page).catch(() => {});
-        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
         }
@@ -1407,7 +1404,7 @@ async function main() {
       await page.locator('[data-testid="session-usage-summary"]').waitFor({ state: "visible", timeout: 8_000 });
 
       const composerAndMarkdown = await page.evaluate(() => {
-        const textarea = document.querySelector('textarea[placeholder="Type / for commands"]');
+        const textarea = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
         const main = document.querySelector("main");
         const strongTexts = Array.from(main?.querySelectorAll("strong") ?? []).map((el) =>
           (el.textContent || "").trim()
@@ -1483,7 +1480,7 @@ async function main() {
       const addFolder = page.locator("text=Add folder").first();
       await addBtn.click();
       await addFolder.waitFor({ state: "visible", timeout: 3_000 });
-      await page.locator('textarea[placeholder="Type / for commands"]').press("Escape");
+      await page.locator('textarea[placeholder="输入 / 查看快捷命令"]').press("Escape");
       await addFolder.waitFor({ state: "hidden", timeout: 3_000 });
 
       await addBtn.click();
@@ -1492,9 +1489,9 @@ async function main() {
       await addFolder.waitFor({ state: "hidden", timeout: 3_000 });
 
       await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
-      await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 5_000 });
       await page.keyboard.press("Escape");
-      await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "hidden", timeout: 3_000 });
+      await page.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "hidden", timeout: 3_000 });
 
       // dispatchEvent 返回 false 表示事件已被 preventDefault
       const ctrlUPrevented = await page.evaluate(
@@ -1507,15 +1504,15 @@ async function main() {
 
     // 4c. 模态弹窗 aria-modal、初始焦点、Tab >= 30 次焦点圈定与关闭归还（Issue #25）
     await runScenario(scenarios, "04c-modal-focus-trap", async () => {
-      const routinesBtn = page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")');
+      const routinesBtn = page.locator('aside[aria-label="左侧导航栏"] button:has-text("例行任务")');
       await routinesBtn.focus();
       await routinesBtn.click();
 
-      const dialog = page.locator('div[role="dialog"][aria-label="Background Routines & Automations"]');
+      const dialog = page.locator('div[role="dialog"][aria-label="后台例行任务与自动化"]');
       await dialog.waitFor({ state: "visible", timeout: 5_000 });
 
       const openCheck = await page.evaluate(() => {
-        const dlg = document.querySelector('div[role="dialog"][aria-label="Background Routines & Automations"]');
+        const dlg = document.querySelector('div[role="dialog"][aria-label="后台例行任务与自动化"]');
         const root = document.getElementById("root");
         const active = document.activeElement;
         return {
@@ -1542,7 +1539,7 @@ async function main() {
       for (let step = 0; step < 35; step += 1) {
         await page.keyboard.press("Tab");
         const stepCheck = await page.evaluate(() => {
-          const dlg = document.querySelector('div[role="dialog"][aria-label="Background Routines & Automations"]');
+          const dlg = document.querySelector('div[role="dialog"][aria-label="后台例行任务与自动化"]');
           const active = document.activeElement;
           return {
             insideDialog: Boolean(dlg && active && dlg.contains(active)),
@@ -1563,7 +1560,7 @@ async function main() {
       for (let step = 0; step < 10; step += 1) {
         await page.keyboard.press("Shift+Tab");
         const inside = await page.evaluate(() => {
-          const dlg = document.querySelector('div[role="dialog"][aria-label="Background Routines & Automations"]');
+          const dlg = document.querySelector('div[role="dialog"][aria-label="后台例行任务与自动化"]');
           return Boolean(dlg && document.activeElement && dlg.contains(document.activeElement));
         });
         if (!inside) {
@@ -1571,7 +1568,7 @@ async function main() {
         }
       }
 
-      const browserPaneCount = await page.locator('section[aria-label="Built-in Browser"]').count();
+      const browserPaneCount = await page.locator('section[aria-label="内置浏览器"]').count();
       if (browserPaneCount > 0) {
         throw new Error("模态弹窗打开期间背景 Built-in Browser 面板不应被误激活");
       }
@@ -1602,8 +1599,8 @@ async function main() {
       await dialog.waitFor({ state: "hidden", timeout: 3_000 });
 
       for (const [btnSelector, dlgLabel] of [
-        ['aside[aria-label="Left Sidebar"] button:has-text("Customize")', "Customize Instructions, Skills & Memory"],
-        ['aside[aria-label="Left Sidebar"] button[title="Settings"]', "Settings · Providers & Gateway"]
+        ['aside[aria-label="左侧导航栏"] button:has-text("自定义")', "自定义指令、Skills 与记忆"],
+        ['aside[aria-label="左侧导航栏"] button[title="设置"]', "设置 · 供应商与网关"]
       ]) {
         await page.locator(btnSelector).click();
         const modal = page.locator(`div[role="dialog"][aria-label="${dlgLabel}"]`);
@@ -1631,23 +1628,23 @@ async function main() {
       const restoreDesktopWorkspace = async () => {
         await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
         await page.waitForTimeout(250);
-        const leftSidebar = page.locator('aside[aria-label="Left Sidebar"]');
+        const leftSidebar = page.locator('aside[aria-label="左侧导航栏"]');
         if (!(await leftSidebar.isVisible().catch(() => false))) {
-          const expandLeft = page.locator('button[aria-label="Expand left sidebar"]');
+          const expandLeft = page.locator('button[aria-label="展开左侧导航栏"]');
           if (await expandLeft.isVisible().catch(() => false)) {
             await expandLeft.click().catch(() => {});
             await leftSidebar.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
           }
         }
-        const rightInspector = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+        const rightInspector = page.locator('aside[aria-label="右侧检查器"]');
         if (!(await rightInspector.isVisible().catch(() => false))) {
-          const expandRight = page.locator('button[aria-label="Expand right inspector"]');
+          const expandRight = page.locator('button[aria-label="展开右侧检查器"]');
           if (await expandRight.isVisible().catch(() => false)) {
             await expandRight.click().catch(() => {});
             await rightInspector.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
           }
         }
-        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
           await page
@@ -1722,7 +1719,7 @@ async function main() {
         const screenshot = await snap(page, "04d-composer-upload-mount-error.png");
 
         // 4) 切深色主题与 1024x768 紧凑视口检视布局与错误高对比度，再完整恢复浅色 1440x900 与左右侧栏
-        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.locator('button[title="切换到深色主题"]').click();
         await page.setViewportSize({ width: 1024, height: 768 });
         await page.waitForTimeout(250);
         const darkCompactTelemetry = await collectDomTelemetry(page);
@@ -1740,16 +1737,16 @@ async function main() {
 
         // 5) 校验目录挂载取消按钮 title，并按 Escape 收起目录挂载条验证归还焦点到主输入框
         const cancelMountTitle = await page
-          .locator('button[aria-label="Cancel folder mount"]')
+          .locator('button[aria-label="取消挂载文件夹"]')
           .getAttribute("title");
-        if (!cancelMountTitle || !cancelMountTitle.includes("Cancel folder mount")) {
-          throw new Error(`Cancel folder mount 按钮 title 异常: ${cancelMountTitle}`);
+        if (!cancelMountTitle || !cancelMountTitle.includes("取消挂载文件夹")) {
+          throw new Error(`取消挂载文件夹 按钮 title 异常: ${cancelMountTitle}`);
         }
         await folderInput.focus();
         await folderInput.press("Escape");
         await page.locator('[data-testid="folder-mount-bar"]').waitFor({ state: "hidden", timeout: 3_000 });
         const returnedToComposer = await page.evaluate(
-          () => document.activeElement?.getAttribute("placeholder") === "Type / for commands"
+          () => document.activeElement?.getAttribute("placeholder") === "输入 / 查看快捷命令"
         );
         if (!returnedToComposer) {
           throw new Error("按 Escape 关闭目录挂载条后未将焦点归还到主输入框");
@@ -1792,10 +1789,10 @@ async function main() {
         });
 
         // 清理待发附件避免影响后续对话回合场景，并校验移除按钮可访问名称与 title
-        const removeBtn = attachBar.locator('button[aria-label="Remove attachment large-screenshot-280kb.png"]');
+        const removeBtn = attachBar.locator('button[aria-label="移除附件 large-screenshot-280kb.png"]');
         if (await removeBtn.isVisible().catch(() => false)) {
           const removeBtnTitle = await removeBtn.getAttribute("title");
-          if (removeBtnTitle !== "Remove attachment large-screenshot-280kb.png") {
+          if (removeBtnTitle !== "移除附件 large-screenshot-280kb.png") {
             throw new Error(`附件移除按钮 title 异常: ${removeBtnTitle}`);
           }
           await removeBtn.click();
@@ -1823,24 +1820,24 @@ async function main() {
         return res.json();
       };
 
-      const sidebar = page.locator('aside[aria-label="Left Sidebar"]');
+      const sidebar = page.locator('aside[aria-label="左侧导航栏"]');
       const beforeSessionIds = await page.evaluate(() =>
-        Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]')).map((el) =>
+        Array.from(document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]')).map((el) =>
           el.getAttribute("data-session-id")
         )
       );
       let tempSessionId = "";
 
       try {
-        await sidebar.getByRole("button", { name: "New", exact: true }).click();
+        await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
         await page.waitForFunction(
           (prevIds) => {
             const cur = Array.from(
-              document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]')
+              document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]')
             ).map((el) => el.getAttribute("data-session-id"));
             const btn = document.querySelector('[data-testid="compact-context-btn"]');
             return (
-              cur.some((id) => id && !prevIds.includes(id)) &&
+              cur.length === prevIds.length &&
               document.querySelectorAll('[data-message-role="user"]').length === 0 &&
               btn instanceof HTMLButtonElement &&
               btn.disabled
@@ -1849,15 +1846,6 @@ async function main() {
           beforeSessionIds,
           { timeout: 10_000 }
         );
-        tempSessionId = await page.evaluate((prevIds) => {
-          const cur = Array.from(
-            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]')
-          ).map((el) => el.getAttribute("data-session-id"));
-          return cur.find((id) => id && !prevIds.includes(id)) || "";
-        }, beforeSessionIds);
-        if (!tempSessionId) {
-          throw new Error("无法创建用于上下文压缩验证的隔离会话");
-        }
 
         const thresholdLink = page.getByTestId("context-threshold-link");
         const compactBtn = page.getByTestId("compact-context-btn");
@@ -1874,8 +1862,8 @@ async function main() {
         const compactionSection = page.getByTestId("settings-compaction-section");
         await compactionSection.waitFor({ state: "visible", timeout: 5_000 });
 
-        const thresholdInput = page.locator('input[aria-label="Autocompact Threshold Value (%)"]');
-        const bufferInput = page.locator('input[aria-label="Autocompact Buffer Value (%)"]');
+        const thresholdInput = page.locator('input[aria-label="自动压缩阈值数值（%）"]');
+        const bufferInput = page.locator('input[aria-label="自动压缩预留缓冲数值（%）"]');
         await thresholdInput.fill("68");
         await thresholdInput.blur();
         await bufferInput.fill("20");
@@ -1889,10 +1877,10 @@ async function main() {
         const settingsScreenshot = await snap(page, "04f-settings-compaction-policy.png");
         await closeAnyModal(page);
         await page
-          .locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]')
+          .locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]')
           .waitFor({ state: "hidden", timeout: 3_000 });
 
-        // 验证 RightInspector 与后端会话白盒 snapshot 立即同步
+        // 验证 RightInspector 与后端预览快照阈值立即同步
         await page.waitForFunction(
           () => {
             const link = document.querySelector('[data-testid="context-threshold-link"]')?.textContent || "";
@@ -1902,25 +1890,41 @@ async function main() {
           undefined,
           { timeout: 6_000 }
         );
-        const detailAfterSettings = await rpcCall("session.get", { sessionId: tempSessionId }, "compact-e2e-detail-settings");
-        if (detailAfterSettings?.result?.context?.autocompactThresholdRatio !== 0.68) {
+        const previewAfterSettings = await rpcCall("workspace.contextPreview", {}, "compact-e2e-preview-settings");
+        if (previewAfterSettings?.result?.autocompactThresholdRatio !== 0.68) {
           throw new Error(
-            `修改设置后后端 session.get snapshot 阈值未同步: ${JSON.stringify(detailAfterSettings?.result?.context)}`
+            `修改设置后后端 workspace.contextPreview 阈值未同步: ${JSON.stringify(previewAfterSettings?.result)}`
           );
         }
 
-        // 2) 发送一轮高负载历史对话，确保压缩前后 Tokens 明显下降
+        // 2) 发送一轮高负载历史对话，此时才落库创建会话，并确保压缩前后 Tokens 明显下降
         const heavyPayload = `Compaction E2E Baseline: ${"ArchitectureBoundaryRule ".repeat(90)}`;
         await sendPrompt(page, heavyPayload);
         await page.locator("text=Deterministic Mock Agent").first().waitFor({ state: "visible", timeout: 15_000 });
         await page.waitForFunction(
-          () => {
+          (prevIds) => {
+            const cur = Array.from(
+              document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]')
+            ).map((el) => el.getAttribute("data-session-id"));
             const btn = document.querySelector('[data-testid="compact-context-btn"]');
-            return btn instanceof HTMLButtonElement && !btn.disabled;
+            return (
+              cur.some((id) => id && !prevIds.includes(id)) &&
+              btn instanceof HTMLButtonElement &&
+              !btn.disabled
+            );
           },
-          undefined,
+          beforeSessionIds,
           { timeout: 8_000 }
         );
+        tempSessionId = await page.evaluate((prevIds) => {
+          const cur = Array.from(
+            document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]')
+          ).map((el) => el.getAttribute("data-session-id"));
+          return cur.find((id) => id && !prevIds.includes(id)) || "";
+        }, beforeSessionIds);
+        if (!tempSessionId) {
+          throw new Error("发送首条消息后未生成用于上下文压缩验证的隔离会话");
+        }
 
         const beforeDetail = await rpcCall("session.get", { sessionId: tempSessionId }, "compact-e2e-before");
         const beforeUsed = Number(beforeDetail?.result?.context?.usedTokens ?? 0);
@@ -2033,11 +2037,11 @@ async function main() {
           await rpcCall("session.delete", { sessionId: tempSessionId }, "compact-e2e-delete").catch(() => {});
         }
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
-        await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
+        await page.locator('aside[aria-label="左侧导航栏"] [data-session-id]').first().waitFor({
           state: "visible",
           timeout: 10_000
         }).catch(() => {});
-        await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({
+        await page.locator('aside[aria-label="右侧检查器"]').waitFor({
           state: "visible",
           timeout: 10_000
         }).catch(() => {});
@@ -2068,23 +2072,23 @@ async function main() {
         }).catch(() => {});
         await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
         await page.waitForTimeout(250);
-        const leftSidebar = page.locator('aside[aria-label="Left Sidebar"]');
+        const leftSidebar = page.locator('aside[aria-label="左侧导航栏"]');
         if (!(await leftSidebar.isVisible().catch(() => false))) {
-          const expandLeft = page.locator('button[aria-label="Expand left sidebar"]');
+          const expandLeft = page.locator('button[aria-label="展开左侧导航栏"]');
           if (await expandLeft.isVisible().catch(() => false)) {
             await expandLeft.click().catch(() => {});
             await leftSidebar.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
           }
         }
-        const rightInspector = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+        const rightInspector = page.locator('aside[aria-label="右侧检查器"]');
         if (!(await rightInspector.isVisible().catch(() => false))) {
-          const expandRight = page.locator('button[aria-label="Expand right inspector"]');
+          const expandRight = page.locator('button[aria-label="展开右侧检查器"]');
           if (await expandRight.isVisible().catch(() => false)) {
             await expandRight.click().catch(() => {});
             await rightInspector.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
           }
         }
-        const lightBtn = page.locator('button[title="Switch to light theme"]');
+        const lightBtn = page.locator('button[title="切换到浅色主题"]');
         if (await lightBtn.isVisible().catch(() => false)) {
           await lightBtn.click().catch(() => {});
           await page
@@ -2136,15 +2140,15 @@ async function main() {
 
         // 重载并选中对照会话 B，确保随后点击搜索结果能真实切换回会话 A 并定位产物
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-        await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
-        const rowB = page.locator(`aside[aria-label="Left Sidebar"] [data-session-id="${sessSearchB}"] button`).first();
+        await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 10_000 });
+        const rowB = page.locator(`aside[aria-label="左侧导航栏"] [data-session-id="${sessSearchB}"] button`).first();
         await rowB.waitFor({ state: "visible", timeout: 10_000 });
         await rowB.click();
         await page.locator("text=Regular session without search marker").first().waitFor({ state: "visible", timeout: 8_000 });
 
         // 通过 Ctrl+K 呼出 SearchModal
         await page.keyboard.press("Control+k");
-        const dialog = page.locator('div[role="dialog"][aria-label="Search Conversations"]');
+        const dialog = page.locator('div[role="dialog"][aria-label="搜索对话"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         const input = dialog.locator('[data-testid="search-modal-input"]');
         await input.fill("SearchProbeOmega");
@@ -2222,17 +2226,17 @@ async function main() {
           }
         }
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
-        await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
+        await page.locator('aside[aria-label="左侧导航栏"] [data-session-id]').first().waitFor({
           state: "visible",
           timeout: 10_000
         }).catch(() => {});
-        await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({
+        await page.locator('aside[aria-label="右侧检查器"]').waitFor({
           state: "visible",
           timeout: 10_000
         }).catch(() => {});
         if (
-          !(await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false)) ||
-          !(await page.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))
+          !(await page.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false)) ||
+          !(await page.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))
         ) {
           await restoreLightDesktop();
         }
@@ -2271,23 +2275,23 @@ async function main() {
         }).catch(() => {});
         await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
         await page.waitForTimeout(250);
-        const leftSidebar = page.locator('aside[aria-label="Left Sidebar"]');
+        const leftSidebar = page.locator('aside[aria-label="左侧导航栏"]');
         if (!(await leftSidebar.isVisible().catch(() => false))) {
-          const expandLeft = page.locator('button[aria-label="Expand left sidebar"]');
+          const expandLeft = page.locator('button[aria-label="展开左侧导航栏"]');
           if (await expandLeft.isVisible().catch(() => false)) {
             await expandLeft.click().catch(() => {});
             await leftSidebar.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
           }
         }
-        const rightInspector = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+        const rightInspector = page.locator('aside[aria-label="右侧检查器"]');
         if (!(await rightInspector.isVisible().catch(() => false))) {
-          const expandRight = page.locator('button[aria-label="Expand right inspector"]');
+          const expandRight = page.locator('button[aria-label="展开右侧检查器"]');
           if (await expandRight.isVisible().catch(() => false)) {
             await expandRight.click().catch(() => {});
             await rightInspector.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
           }
         }
-        const lightBtn = page.locator('button[title="Switch to light theme"]');
+        const lightBtn = page.locator('button[title="切换到浅色主题"]');
         if (await lightBtn.isVisible().catch(() => false)) {
           await lightBtn.click().catch(() => {});
           await page
@@ -2333,9 +2337,9 @@ async function main() {
 
         // 重载并打开目标会话，验证两条带检查点的消息及操作按钮布局
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-        await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+        await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 10_000 });
         const rowPrimary = page
-          .locator(`aside[aria-label="Left Sidebar"] [data-session-id="${primarySessionId}"] button`)
+          .locator(`aside[aria-label="左侧导航栏"] [data-session-id="${primarySessionId}"] button`)
           .first();
         await rowPrimary.waitFor({ state: "visible", timeout: 10_000 });
         await rowPrimary.click();
@@ -2459,7 +2463,7 @@ async function main() {
           .click();
         await page.waitForFunction(
           () =>
-            Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]')).some(
+            Array.from(document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]')).some(
               (el) => (el.textContent || "").includes("Fork")
             ),
           undefined,
@@ -2532,7 +2536,7 @@ async function main() {
 
         // 刷新页面验证回退后事件日志回放与检查点状态一致性
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-        await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+        await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 10_000 });
         await rowPrimary.waitFor({ state: "visible", timeout: 10_000 });
         await rowPrimary.click();
         await page
@@ -2576,7 +2580,7 @@ async function main() {
         }
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
         await page
-          .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
+          .locator('aside[aria-label="左侧导航栏"] [data-session-id]')
           .first()
           .waitFor({ state: "visible", timeout: 10_000 })
           .catch(() => {});
@@ -2725,7 +2729,7 @@ async function main() {
           .last()
           .waitFor({ state: "attached", timeout: 15_000 });
         await page
-          .locator('textarea[placeholder="Type / for commands"]')
+          .locator('textarea[placeholder="输入 / 查看快捷命令"]')
           .waitFor({ state: "visible", timeout: 10_000 });
         await page.waitForTimeout(300);
         return { screenshot, telemetry, capsuleCheck };
@@ -2737,13 +2741,13 @@ async function main() {
     // 6. Live To-do 清单 + Artifacts 双栏预览面板
     await runScenario(scenarios, "06-artifact-and-todo", async () => {
       await closeAnyModal(page);
-      const composerInput = page.locator('textarea[placeholder="Type / for commands"]');
+      const composerInput = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
       await composerInput.click({ timeout: 8_000 });
       await composerInput.fill("[todo] Plan architecture review");
       await composerInput.press("Enter");
       await page.locator('text=Live Execution Plan').waitFor({ state: "visible", timeout: 15_000 });
       const enterState = await page.evaluate(() => {
-        const el = document.querySelector('textarea[placeholder="Type / for commands"]');
+        const el = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
         return {
           value: el instanceof HTMLTextAreaElement ? el.value : null,
           focused: el === document.activeElement
@@ -2756,15 +2760,15 @@ async function main() {
 
       await sendPrompt(page, "[artifact] Produce architecture overview artifact");
       await page.locator('button:has-text("Architecture Summary")').first().waitFor({ state: "visible", timeout: 15_000 });
-      await page.locator('section[aria-label="Artifacts Preview Pane"] h1:has-text("System Overview")').waitFor({
+      await page.locator('section[aria-label="产物预览"] h1:has-text("System Overview")').waitFor({
         state: "visible",
         timeout: 10_000
       });
       await page.waitForTimeout(400);
 
       const artifactChecks = await page.evaluate(() => {
-        const pane = document.querySelector('section[aria-label="Artifacts Preview Pane"]');
-        const inspector = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
+        const pane = document.querySelector('section[aria-label="产物预览"]');
+        const inspector = document.querySelector('aside[aria-label="右侧检查器"]');
         const header = pane?.querySelector("header");
         const titleEl = pane?.querySelector("header [data-testid='artifact-header-title']") ?? pane?.querySelector("header span");
         const titleStyle = titleEl ? getComputedStyle(titleEl) : null;
@@ -2777,7 +2781,7 @@ async function main() {
           (el.textContent || "").trim()
         );
         const paneText = pane?.textContent || "";
-        const textarea = document.querySelector('textarea[placeholder="Type / for commands"]');
+        const textarea = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
         return {
           h1,
           codes,
@@ -2878,15 +2882,15 @@ async function main() {
       const liveTodo = await assertLiveTodoDocked(page);
 
       // 收起上一场景遗留的 Artifacts 面板，确保 Code 工作台与 Diff 审查获得合理分屏宽度
-      const closeArtifactBtn = page.locator('button[title="Close artifact pane"]');
+      const closeArtifactBtn = page.locator('button[title="关闭产物面板"]');
       if (await closeArtifactBtn.isVisible().catch(() => false)) {
         await closeArtifactBtn.click();
       }
 
-      await page.locator('button[title="Switch to dark theme"]').click();
+      await page.locator('button[title="切换到深色主题"]').click();
       await page.locator('button[title="Code workbench mode (</>)"]').click();
-      await page.locator('button[title="Toggle File Explorer"]').click();
-      await page.locator('button[title="Toggle Diff Reviewer"]').click();
+      await page.locator('button[title="打开/关闭文件浏览"]').click();
+      await page.locator('button[title="打开/关闭 Diff 审查"]').click();
       await page.waitForTimeout(400);
 
       const diffPane = page.locator('section[aria-label="Diff Reviewer"]');
@@ -3249,7 +3253,7 @@ async function main() {
       await page.waitForFunction(
         () => {
           const submitBtn = document.querySelector('section[aria-label="Diff Reviewer"] button[data-testid="submit-inline-comments"]');
-          const composer = document.querySelector('textarea[placeholder="Type / for commands"]');
+          const composer = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
           return submitBtn?.disabled === false && Boolean(composer) && !composer.disabled;
         },
         undefined,
@@ -3398,14 +3402,14 @@ async function main() {
 
     // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O) + FileTree 自动同步刷新
     await runScenario(scenarios, "08-sidechat-and-density", async () => {
-      await page.locator('button[title="Switch to light theme"]').click();
+      await page.locator('button[title="切换到浅色主题"]').click();
       await page.locator('button[title="Chat & Cowork mode"]').click();
       // 打开 File Explorer 并关闭 Diff / Terminal，验证无需手动刷新即可看到刚写入的文件
-      await page.locator('button[title="Toggle File Explorer"]').click();
-      await page.locator('button[title="Toggle Diff Reviewer"]').click();
+      await page.locator('button[title="打开/关闭文件浏览"]').click();
+      await page.locator('button[title="打开/关闭 Diff 审查"]').click();
       await page.keyboard.press("Control+`");
 
-      const fileExplorer = page.locator('section[aria-label="File Explorer"]');
+      const fileExplorer = page.locator('section[aria-label="文件浏览"]');
       await fileExplorer.waitFor({ state: "visible", timeout: 5_000 });
       await fileExplorer.getByText("autopilot-e2e-note.md", { exact: true }).waitFor({
         state: "visible",
@@ -3418,16 +3422,16 @@ async function main() {
 
       await page.keyboard.press("Control+KeyO");
       await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
-      await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 5_000 });
-      await page.locator('textarea[placeholder="Type / for commands"]').fill("Layout draft must remain editable");
+      await page.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('textarea[placeholder="输入 / 查看快捷命令"]').fill("Layout draft must remain editable");
       const mainSend = page.getByRole("button", { name: "Send message" });
       await mainSend.click();
-      await page.locator('textarea[placeholder="Type / for commands"]').inputValue().then((value) => {
+      await page.locator('textarea[placeholder="输入 / 查看快捷命令"]').inputValue().then((value) => {
         if (value !== "") throw new Error("Side Chat 与 Files 同开时主发送按钮未成功提交草稿");
       });
-      await page.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 3_000 });
+      await page.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 3_000 });
       await page.keyboard.press("Control+`");
-      await page.locator('section[aria-label="Terminal"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('section[aria-label="终端"]').waitFor({ state: "visible", timeout: 5_000 });
       await page.waitForTimeout(300);
       const telemetry = await collectDomTelemetry(page);
       const screenshot = await snap(page, "08-sidechat-and-density.png");
@@ -3436,9 +3440,9 @@ async function main() {
       }
 
       // 终端：真实 PTY 随面板尺寸重排，浅/深主题材质一致，支持拖拽调高及清屏
-      const terminal = page.locator('section[aria-label="Terminal"]');
+      const terminal = page.locator('section[aria-label="终端"]');
       await terminal.waitFor({ state: "visible", timeout: 5_000 });
-      await terminal.locator('span[role="status"][aria-label="Terminal connection: Connected"]').waitFor({
+      await terminal.locator('span[role="status"][aria-label="终端连接：已连接"]').waitFor({
         state: "visible",
         timeout: 8_000
       });
@@ -3469,13 +3473,13 @@ async function main() {
       if (terminalLight.viewportScrollWidth > terminalLight.viewportClientWidth + 1) {
         throw new Error(`终端未随容器自适应，存在横向裁切: ${JSON.stringify(terminalLight)}`);
       }
-      await page.locator('section[aria-label="File Explorer"] button[aria-label="Close file explorer"]').click();
+      await page.locator('section[aria-label="文件浏览"] button[aria-label="关闭文件浏览"]').click();
       await page.waitForTimeout(250);
       const terminalResized = await readTerminalTelemetry();
       if (Math.abs(terminalResized.screenWidth - terminalResized.viewportWidth) > 20) {
         throw new Error(`侧栏开关后终端画布与容器尺寸失配: ${JSON.stringify(terminalResized)}`);
       }
-      await page.locator('button[title="Switch to dark theme"]').click();
+      await page.locator('button[title="切换到深色主题"]').click();
       await page.waitForTimeout(250);
       const terminalDark = await readTerminalTelemetry();
       if (terminalDark.background !== "rgb(22, 21, 19)") {
@@ -3483,7 +3487,7 @@ async function main() {
       }
       await page.waitForFunction(
         () => {
-          const pane = document.querySelector('section[aria-label="Terminal"]');
+          const pane = document.querySelector('section[aria-label="终端"]');
           if (!pane) return false;
           const items = Array.from(pane.querySelectorAll('.xterm-accessibility-tree [role="listitem"]'));
           const text = items
@@ -3497,8 +3501,8 @@ async function main() {
       );
       const terminalBeforeClear = await readTerminalTelemetry();
       const darkScreenshot = await snap(page, "08b-terminal-dark-resized.png");
-      await terminal.locator('button[aria-label="Clear terminal"]').click();
-      const separator = terminal.locator('[role="separator"][aria-label="Resize terminal"]');
+      await terminal.locator('button[aria-label="清空终端"]').click();
+      const separator = terminal.locator('[role="separator"][aria-label="调整终端高度"]');
       const handleBox = await separator.boundingBox();
       if (!handleBox) throw new Error("终端顶部拖拽手柄不可见");
       await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
@@ -3523,7 +3527,7 @@ async function main() {
       if (process.platform === "win32" && !terminalDragged.lines[0]?.startsWith("PS ")) {
         throw new Error(`终端清屏后首行缺少 PS 盘符前缀: ${JSON.stringify(terminalDragged.lines)}`);
       }
-      await page.locator('button[title="Switch to light theme"]').click();
+      await page.locator('button[title="切换到浅色主题"]').click();
       await page.waitForTimeout(200);
       const terminalLightScreenshot = await snap(page, "08c-terminal-light-resized.png");
 
@@ -3543,7 +3547,7 @@ async function main() {
         () => {
           const items = Array.from(
             document.querySelectorAll(
-              'section[aria-label="Terminal"] [data-terminal-active="true"] .xterm-accessibility-tree [role="listitem"]'
+              'section[aria-label="终端"] [data-terminal-active="true"] .xterm-accessibility-tree [role="listitem"]'
             )
           );
           return items.some((el) => (el.textContent ?? "").includes("TH_TERM_ONE_100"));
@@ -3552,21 +3556,21 @@ async function main() {
         { timeout: 8_000 }
       );
 
-      await terminal.locator('button[aria-label="New terminal"]').click();
+      await terminal.locator('button[aria-label="新建终端"]').click();
       await page.waitForFunction(
         () =>
-          document.querySelectorAll('section[aria-label="Terminal"] [role="tab"]').length === 2,
+          document.querySelectorAll('section[aria-label="终端"] [role="tab"]').length === 2,
         undefined,
         { timeout: 5_000 }
       );
-      await terminal.locator('span[role="status"][aria-label="Terminal connection: Connected"]').waitFor({
+      await terminal.locator('span[role="status"][aria-label="终端连接：已连接"]').waitFor({
         state: "visible",
         timeout: 8_000
       });
       await page.waitForFunction(
         () => {
           const activePane = document.querySelector(
-            'section[aria-label="Terminal"] [data-terminal-active="true"]'
+            'section[aria-label="终端"] [data-terminal-active="true"]'
           );
           if (!activePane) return false;
           const items = Array.from(
@@ -3589,7 +3593,7 @@ async function main() {
         () => {
           const items = Array.from(
             document.querySelectorAll(
-              'section[aria-label="Terminal"] [data-terminal-active="true"] .xterm-accessibility-tree [role="listitem"]'
+              'section[aria-label="终端"] [data-terminal-active="true"] .xterm-accessibility-tree [role="listitem"]'
             )
           );
           return items.some((el) => (el.textContent ?? "").includes("TH_TERM_TWO_100"));
@@ -3604,7 +3608,7 @@ async function main() {
 
       const secondTab = terminal.locator('[role="tab"]', { hasText: "Terminal 2" });
       await secondTab.dblclick();
-      const renameInput = terminal.locator('input[aria-label="Rename Terminal 2"]');
+      const renameInput = terminal.locator('input[aria-label="重命名 终端 2"]');
       await renameInput.waitFor({ state: "visible", timeout: 3_000 });
       await renameInput.fill("Dev Server");
       await renameInput.press("Enter");
@@ -3622,20 +3626,20 @@ async function main() {
         throw new Error(`切回 Terminal 1 后未能独立保留其输出缓冲: ${tab1RestoredText}`);
       }
 
-      await terminal.locator('button[aria-label="Close Dev Server"]').click();
+      await terminal.locator('button[aria-label="关闭 Dev Server"]').click();
       await page.waitForFunction(
         () =>
-          document.querySelectorAll('section[aria-label="Terminal"] [role="tab"]').length === 1,
+          document.querySelectorAll('section[aria-label="终端"] [role="tab"]').length === 1,
         undefined,
         { timeout: 5_000 }
       );
-      await terminal.locator('span[role="status"][aria-label="Terminal connection: Connected"]').waitFor({
+      await terminal.locator('span[role="status"][aria-label="终端连接：已连接"]').waitFor({
         state: "visible",
         timeout: 3_000
       });
 
       await sendPrompt(page, "/side Verify composer reset on slash side");
-      const sideDrawer = page.locator('aside[aria-label="Side Chat Drawer"]');
+      const sideDrawer = page.locator('aside[aria-label="侧边对话抽屉"]');
       await sideDrawer.getByText("Verify composer reset on slash side", { exact: true }).waitFor({
         state: "visible",
         timeout: 10_000
@@ -3645,7 +3649,7 @@ async function main() {
         timeout: 15_000
       });
       const sideSlashCheck = await page.evaluate(() => {
-        const el = document.querySelector('textarea[placeholder="Type / for commands"]');
+        const el = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
         return {
           value: el instanceof HTMLTextAreaElement ? el.value : null,
           focused: el === document.activeElement
@@ -3710,10 +3714,10 @@ async function main() {
         throw new Error(`Side Chat 新消息/流式更新后未自动滚动到底部: ${JSON.stringify(sideScrollMetrics)}`);
       }
       const sideFilledLightScreenshot = await snap(page, "08d-sidechat-filled-light.png");
-      await page.locator('button[title="Switch to dark theme"]').click();
+      await page.locator('button[title="切换到深色主题"]').click();
       await page.waitForTimeout(200);
       const sideFilledDarkScreenshot = await snap(page, "08e-sidechat-filled-dark.png");
-      await page.locator('button[title="Switch to light theme"]').click();
+      await page.locator('button[title="切换到浅色主题"]').click();
       await page.waitForTimeout(200);
 
       const clearSideBtn = sideDrawer.locator('button[aria-label="Clear side chat"]');
@@ -3737,7 +3741,7 @@ async function main() {
       }
       await ringGauge.click();
       await sideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
-      const rightInspector = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+      const rightInspector = page.locator('aside[aria-label="右侧检查器"]');
       await rightInspector.waitFor({ state: "visible", timeout: 3_000 });
       const ringLabelAfterSwitch = (await ringGauge.getAttribute("aria-label")) ?? "";
       if (!ringLabelAfterSwitch.includes("Click to collapse Context Inspector")) {
@@ -3746,13 +3750,13 @@ async function main() {
 
       await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
       await sideDrawer.waitFor({ state: "visible", timeout: 3_000 });
-      await page.locator('aside[aria-label="Left Sidebar"] button[title="Toggle inspector panel"]').click();
+      await page.locator('aside[aria-label="左侧导航栏"] button[title="打开/关闭右侧检查器"]').click();
       await sideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
       await rightInspector.waitFor({ state: "visible", timeout: 3_000 });
 
       await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
       await sideDrawer.waitFor({ state: "visible", timeout: 3_000 });
-      await page.getByRole("button", { name: "Expand right inspector", exact: true }).click();
+      await page.getByRole("button", { name: "展开右侧检查器", exact: true }).click();
       await sideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
       await rightInspector.waitFor({ state: "visible", timeout: 3_000 });
       const switchInspectorScreenshot = await snap(page, "08f-sidechat-switch-to-inspector.png");
@@ -3778,18 +3782,18 @@ async function main() {
     // 9. 1024x768 紧凑屏布局审计
     await runScenario(scenarios, "09-compact-1024", async () => {
       // 收起 Files 与 Side Chat 浮层，专注检视 1024x768 三栏紧凑布局自适应效果
-      if (await page.locator('section[aria-label="File Explorer"]').isVisible().catch(() => false)) {
-        await page.locator('section[aria-label="File Explorer"] button[aria-label="Close file explorer"]').click();
+      if (await page.locator('section[aria-label="文件浏览"]').isVisible().catch(() => false)) {
+        await page.locator('section[aria-label="文件浏览"] button[aria-label="关闭文件浏览"]').click();
       }
-      if (await page.locator('aside[aria-label="Side Chat Drawer"]').isVisible().catch(() => false)) {
-        await page.locator('aside[aria-label="Side Chat Drawer"] button[aria-label="Close side chat"]').click();
+      if (await page.locator('aside[aria-label="侧边对话抽屉"]').isVisible().catch(() => false)) {
+        await page.locator('aside[aria-label="侧边对话抽屉"] button[aria-label="收起侧边对话"]').click();
       }
       await page.setViewportSize({ width: 1024, height: 768 });
       await page.waitForTimeout(400);
 
       // Issue #39：1024px 紧凑屏折叠态下，顶栏内只能有唯一 1 个 Expand left sidebar（及对称的 Expand right inspector）
-      const expandLeftBtn = page.getByRole("button", { name: "Expand left sidebar", exact: true });
-      const expandRightBtn = page.getByRole("button", { name: "Expand right inspector", exact: true });
+      const expandLeftBtn = page.getByRole("button", { name: "展开左侧导航栏", exact: true });
+      const expandRightBtn = page.getByRole("button", { name: "展开右侧检查器", exact: true });
       const expandLeftCount = await expandLeftBtn.count();
       const expandRightCount = await expandRightBtn.count();
       if (expandLeftCount !== 1) {
@@ -3840,21 +3844,21 @@ async function main() {
 
       // 验证点击唯一按钮可滑出覆盖式导航抽屉，点击遮罩可正常收起
       await expandLeftBtn.click();
-      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
-      await page.locator('button[aria-label="Close compact navigation"]').click();
-      await page.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "hidden", timeout: 5_000 });
+      await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('button[aria-label="关闭紧凑导航栏"]').click();
+      await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "hidden", timeout: 5_000 });
       if ((await expandLeftBtn.count()) !== 1) {
         throw new Error("紧凑屏抽屉收起后 Expand left sidebar 数量应恢复为 1");
       }
 
       // Issue #21：Verbose 密度下 write_file 工具参数长行在 1024 宽必须保留可见横滑并可滚到行尾。
       // 场景 08 已按 Ctrl+O 从 normal 切到 verbose；这里读取密度按钮文本确认，避免隐式依赖。
-      const densityBtn = page.locator('button[title="Cycle View Density (Ctrl+O)"]');
-      const densityText = (await densityBtn.textContent())?.trim().toLowerCase() ?? "";
+      const densityBtn = page.locator('button[title="切换视图密度 (Ctrl+O)"]');
+      const densityText = (await densityBtn.getAttribute("data-density"))?.trim().toLowerCase() ?? "";
       if (densityText !== "verbose") {
         // normal -> verbose 一次；summary -> normal -> verbose 两次
         await densityBtn.click();
-        if (((await densityBtn.textContent())?.trim().toLowerCase() ?? "") !== "verbose") {
+        if (((await densityBtn.getAttribute("data-density"))?.trim().toLowerCase() ?? "") !== "verbose") {
           await densityBtn.click();
         }
       }
@@ -3905,17 +3909,17 @@ async function main() {
           { timeout: 15_000 }
         );
         await page.waitForTimeout(300);
-        if (!await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false)) {
-          await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        if (!await page.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false)) {
+          await page.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
         }
 
         // 打开 Routines 弹窗：校验 Webhook 默认关闭、关闭重开不沿用上次勾选，以及列表触发器标记与提示词摘要（Issue #47）
-        const routinesBtn = page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")');
+        const routinesBtn = page.locator('aside[aria-label="左侧导航栏"] button:has-text("例行任务")');
         await routinesBtn.click();
-        const dialog = page.locator('div[role="dialog"][aria-label="Background Routines & Automations"]');
+        const dialog = page.locator('div[role="dialog"][aria-label="后台例行任务与自动化"]');
         await dialog.waitFor({ state: "visible" });
 
-        const webhookCheckbox = dialog.getByLabel("Enable Webhook Trigger");
+        const webhookCheckbox = dialog.getByLabel("启用 Webhook 触发");
         if (await webhookCheckbox.isChecked()) {
           throw new Error("新建 Routine 表单中 Enable Webhook Trigger 应默认不勾选");
         }
@@ -3936,7 +3940,7 @@ async function main() {
         // 1) 未勾选 Webhook 创建一条 Routine：列表无 webhook on 标记且有提示词摘要
         await dialog.locator('input[placeholder*="Daily Digest"]').fill("E2E Morning Check");
         await dialog.locator('textarea[placeholder*="Autonomous prompt"]').fill("Check repository health");
-        await dialog.locator('button:has-text("Add Routine")').click();
+        await dialog.locator('button:has-text("添加例行任务")').click();
         const morningRow = dialog.locator('[data-testid^="routine-item-"]', { hasText: "E2E Morning Check" });
         await morningRow.waitFor({ state: "visible", timeout: 8_000 });
         if ((await morningRow.locator('[data-testid="routine-webhook-badge"]').count()) > 0) {
@@ -3951,7 +3955,7 @@ async function main() {
         await webhookCheckbox.check();
         await dialog.locator('input[placeholder*="Daily Digest"]').fill("E2E Webhook Triggered");
         await dialog.locator('textarea[placeholder*="Autonomous prompt"]').fill("Trigger CI check on external POST");
-        await dialog.locator('button:has-text("Add Routine")').click();
+        await dialog.locator('button:has-text("添加例行任务")').click();
         const webhookRow = dialog.locator('[data-testid^="routine-item-"]', { hasText: "E2E Webhook Triggered" });
         await webhookRow.waitFor({ state: "visible", timeout: 8_000 });
         const badgeText = (await webhookRow.locator('[data-testid="routine-webhook-badge"]').textContent()) || "";
@@ -3992,11 +3996,11 @@ async function main() {
         if (!displayedUrl.includes(`/webhooks/${savedWebhook.id}?workspaceId=`)) {
           throw new Error(`Webhook URL 展示格式异常: ${displayedUrl}`);
         }
-        await webhookRow.getByRole("button", { name: "Copy webhook URL for E2E Webhook Triggered" }).click();
-        await webhookRow.getByText("Copied", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+        await webhookRow.getByRole("button", { name: "复制 E2E Webhook Triggered 的 Webhook URL" }).click();
+        await webhookRow.getByText("已复制", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
 
         // 4) 编辑 E2E Morning Check 并校验同 ID 原地更新 (#77)
-        await morningRow.getByRole("button", { name: "Edit routine E2E Morning Check" }).click();
+        await morningRow.getByRole("button", { name: "编辑例行任务 E2E Morning Check" }).click();
         await dialog.locator('textarea[placeholder*="Autonomous prompt"]').fill("Check repository health daily");
         await dialog.getByRole("button", { name: "Save Changes" }).click();
         await morningRow
@@ -4007,7 +4011,7 @@ async function main() {
         }
 
         // 5) 暂停 E2E Webhook Triggered -> 展示 paused 徽章且 Webhook 返回 403；关闭 Webhook 的 E2E Morning Check 也返回 403；恢复后返回 200 (#77)
-        await webhookRow.getByRole("button", { name: "Pause routine E2E Webhook Triggered" }).click();
+        await webhookRow.getByRole("button", { name: "暂停例行任务 E2E Webhook Triggered" }).click();
         await webhookRow.locator('[data-testid="routine-paused-badge"]').waitFor({ state: "visible", timeout: 5_000 });
 
         const pausedHookRes = await fetch(`${controlPlaneUrl}/webhooks/${savedWebhook.id}`, { method: "POST" });
@@ -4019,7 +4023,7 @@ async function main() {
           throw new Error(`未勾选 Webhook 的 Routine 必须返回 403，实际: ${disabledHookRes.status}`);
         }
 
-        await webhookRow.getByRole("button", { name: "Enable routine E2E Webhook Triggered" }).click();
+        await webhookRow.getByRole("button", { name: "启用例行任务 E2E Webhook Triggered" }).click();
         await webhookRow.locator('[data-testid="routine-paused-badge"]').waitFor({ state: "hidden", timeout: 5_000 });
 
         const screenshot = await snap(page, "10-web-control-plane-routines.png");
@@ -4118,18 +4122,18 @@ async function main() {
       };
       page.on("request", onRequest);
       try {
-        await page.locator('aside[aria-label="Left Sidebar"] button:has-text("Routines")').click();
-        const dialog = page.locator('div[role="dialog"][aria-label="Background Routines & Automations"]');
+        await page.locator('aside[aria-label="左侧导航栏"] button:has-text("例行任务")').click();
+        const dialog = page.locator('div[role="dialog"][aria-label="后台例行任务与自动化"]');
         await dialog.waitFor({ state: "visible", timeout: 8_000 });
-        if (await dialog.getByLabel("Enable Webhook Trigger").isChecked()) {
+        if (await dialog.getByLabel("启用 Webhook 触发").isChecked()) {
           throw new Error("非法 Cron 场景打开 Routines 弹窗时，Enable Webhook Trigger 应默认不勾选");
         }
 
-        await dialog.locator('input[placeholder*="Daily Digest"]').fill("Invalid Cron Probe");
-        const cronInput = dialog.locator('input[placeholder*="Cron expression"]');
+        await dialog.locator('input[aria-label="例行任务名称"]').fill("Invalid Cron Probe");
+        const cronInput = dialog.locator('input[aria-label="Cron 表达式"]');
         await cronInput.fill("not a cron at all");
-        await dialog.locator('textarea[placeholder*="Autonomous prompt"]').fill("Should be blocked");
-        await dialog.locator('button:has-text("Add Routine")').click();
+        await dialog.locator('textarea[aria-label="例行任务提示词"]').fill("Should be blocked");
+        await dialog.locator('button:has-text("添加例行任务")').click();
 
         const cronErr = dialog.locator('[data-testid="routine-cron-error"]');
         await cronErr.waitFor({ state: "visible", timeout: 5_000 });
@@ -4141,9 +4145,9 @@ async function main() {
           throw new Error(`非法 Cron 错误提示不得直接暴露底层 croner 原文: ${cronErrText}`);
         }
         const layoutCheck = await dialog.evaluate((dlg) => {
-          const nameEl = dlg.querySelector('input[aria-label="Routine name"]');
-          const cronEl = dlg.querySelector('input[aria-label="Cron expression"]');
-          const promptEl = dlg.querySelector('textarea[aria-label="Routine prompt"]');
+          const nameEl = dlg.querySelector('input[aria-label="例行任务名称"]');
+          const cronEl = dlg.querySelector('input[aria-label="Cron 表达式"]');
+          const promptEl = dlg.querySelector('textarea[aria-label="例行任务提示词"]');
           const errEl = dlg.querySelector('[data-testid="routine-cron-error"]');
           if (!nameEl || !cronEl || !promptEl || !errEl) return null;
           const nameRect = nameEl.getBoundingClientRect();
@@ -4290,21 +4294,21 @@ async function main() {
       await page.route(probeUrl, probeHandler);
 
       try {
-        if (!(await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-          await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        if (!(await page.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await page.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
         }
-        if (!(await page.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
-          await page.locator('button[title="Expand right inspector"]').click();
-          await page.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+        if (!(await page.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+          await page.locator('button[title="展开右侧检查器"]').click();
+          await page.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
         }
 
-        const toggleBtn = page.locator('button[title="Toggle Built-in Browser / noVNC"]');
+        const toggleBtn = page.locator('button[title="打开/关闭内置浏览器 / noVNC"]');
         await toggleBtn.click();
 
-        const browserPane = page.locator('section[aria-label="Built-in Browser"]');
+        const browserPane = page.locator('section[aria-label="内置浏览器"]');
         await browserPane.waitFor({ state: "visible", timeout: 5_000 });
 
-        const closeBtn = browserPane.getByRole("button", { name: /close .*browser/i });
+        const closeBtn = browserPane.getByRole("button", { name: /关闭内置浏览器/ });
         await closeBtn.waitFor({ state: "visible", timeout: 3_000 });
         const closeBtnAria = await closeBtn.getAttribute("aria-label");
         const closeBtnTitle = await closeBtn.getAttribute("title");
@@ -4314,7 +4318,7 @@ async function main() {
           );
         }
 
-        const addressInput = browserPane.getByRole("textbox", { name: /address/i });
+        const addressInput = browserPane.getByRole("textbox", { name: /浏览器地址/ });
         await addressInput.waitFor({ state: "visible", timeout: 3_000 });
         if ((await addressInput.getAttribute("type")) !== "url") {
           throw new Error("Built-in Browser 地址栏 input type 应为 url");
@@ -4323,7 +4327,7 @@ async function main() {
           throw new Error("Built-in Browser 地址栏缺少 aria-label=\"Browser address\"");
         }
         const addressLabelInfo = await browserPane.evaluate((pane) => {
-          const input = pane.querySelector('input[aria-label="Browser address"]');
+          const input = pane.querySelector('input[aria-label="浏览器地址"]');
           const id = input?.getAttribute("id") || "";
           const label = id ? pane.querySelector(`label[for="${id}"]`) : null;
           return {
@@ -4354,8 +4358,8 @@ async function main() {
           timeout: 3_000
         });
 
-        const reloadBtn = browserPane.locator('button[aria-label="Reload page"]');
-        const clearBtn = browserPane.locator('button[aria-label="Return to start page"]');
+        const reloadBtn = browserPane.locator('button[aria-label="刷新页面"]');
+        const clearBtn = browserPane.locator('button[aria-label="返回起始页"]');
         await reloadBtn.waitFor({ state: "visible", timeout: 3_000 });
         await clearBtn.waitFor({ state: "visible", timeout: 3_000 });
         if (!(await reloadBtn.isDisabled()) || !(await clearBtn.isDisabled())) {
@@ -4397,7 +4401,7 @@ async function main() {
 
         // 验证非法协议提交时触发无障碍错误关联，随后恢复正常导航
         await addressInput.fill("javascript:alert(1)");
-        await browserPane.getByRole("button", { name: "Go", exact: true }).click();
+        await browserPane.getByRole("button", { name: "前往", exact: true }).click();
         const alertEl = browserPane.getByRole("alert");
         await alertEl.waitFor({ state: "visible", timeout: 3_000 });
         const invalidDescribedBy = await addressInput.getAttribute("aria-describedby");
@@ -4414,8 +4418,8 @@ async function main() {
         if ((await addressInput.getAttribute("aria-invalid")) !== "false") {
           throw new Error("Built-in Browser 重新输入合法 URL 后应清除 aria-invalid");
         }
-        await browserPane.getByRole("button", { name: "Go", exact: true }).click();
-        const iframe = browserPane.locator('iframe[title="Built-in Browser"]');
+        await browserPane.getByRole("button", { name: "前往", exact: true }).click();
+        const iframe = browserPane.locator('iframe[title="内置浏览器"]');
         await iframe.waitFor({ state: "visible", timeout: 5_000 });
         const sandboxTokens = ((await iframe.getAttribute("sandbox")) || "")
           .split(/\s+/)
@@ -4429,12 +4433,12 @@ async function main() {
         }
         await page.waitForFunction(
           (expected) =>
-            document.querySelector('section[aria-label="Built-in Browser"] iframe')?.getAttribute("src") === expected,
+            document.querySelector('section[aria-label="内置浏览器"] iframe')?.getAttribute("src") === expected,
           probeUrl,
           { timeout: 5_000 }
         );
         const probeResultLocator = page
-          .frameLocator('section[aria-label="Built-in Browser"] iframe')
+          .frameLocator('section[aria-label="内置浏览器"] iframe')
           .locator("#probe-result");
         await probeResultLocator.waitFor({ state: "visible", timeout: 8_000 });
         const probeText = ((await probeResultLocator.textContent()) || "").trim();
@@ -4447,7 +4451,7 @@ async function main() {
         await reloadBtn.click();
         await page.waitForFunction(
           () => {
-            const iframeEl = document.querySelector('section[aria-label="Built-in Browser"] iframe');
+            const iframeEl = document.querySelector('section[aria-label="内置浏览器"] iframe');
             return Boolean(iframeEl);
           },
           undefined,
@@ -4468,7 +4472,7 @@ async function main() {
         const screenshot = await snap(page, "10c-builtin-browser-pane.png");
 
         // 切换深色主题验证 iframe colorScheme 跟随、返回空态与无纯白块材质一致性
-        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.locator('button[title="切换到深色主题"]').click();
         await page.waitForTimeout(200);
         const darkLoadedCheck = await browserPane.evaluate((pane) => {
           const iframeEl = pane.querySelector("iframe");
@@ -4514,7 +4518,7 @@ async function main() {
           throw new Error(`Built-in Browser 深色主题遥测异常: ${JSON.stringify(darkTelemetry)}`);
         }
         const darkScreenshot = await snap(page, "10d-builtin-browser-dark.png");
-        await page.locator('button[title="Switch to light theme"]').click();
+        await page.locator('button[title="切换到浅色主题"]').click();
         await page.waitForTimeout(150);
 
         // 1024x768 紧凑视口下打开 Built-in Browser 不应溢出或遮挡 Composer
@@ -4729,20 +4733,20 @@ async function main() {
         );
         await page.waitForTimeout(300);
 
-        if (!(await page.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-          await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        if (!(await page.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await page.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
         }
-        if (!(await page.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
-          await page.locator('button[title="Expand right inspector"]').click();
+        if (!(await page.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+          await page.locator('button[title="展开右侧检查器"]').click();
         }
 
         // A. 1440x900 深色模式 + Diff Review 分屏（主对话栏 < 500px，曾发生右侧硬裁切）
-        const darkBtn = page.locator('button[title="Switch to dark theme"]');
+        const darkBtn = page.locator('button[title="切换到深色主题"]');
         if (await darkBtn.isVisible().catch(() => false)) {
           await darkBtn.click();
           await page.waitForTimeout(200);
         }
-        await page.locator('button[title="Toggle Diff Reviewer"]').click();
+        await page.locator('button[title="打开/关闭 Diff 审查"]').click();
         await page.locator('section[aria-label="Diff Reviewer"]').waitFor({ state: "visible", timeout: 5_000 });
         await page.waitForTimeout(250);
 
@@ -4762,13 +4766,13 @@ async function main() {
         const diffPlugins = await assertSubmenuBounds("1440-diff-dark-plugins", "plugins");
         await page.keyboard.press("Escape");
         await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
-        await page.locator('button[title="Toggle Diff Reviewer"]').click();
-        await page.locator('button[title="Switch to light theme"]').click();
+        await page.locator('button[title="打开/关闭 Diff 审查"]').click();
+        await page.locator('button[title="切换到浅色主题"]').click();
         await page.waitForTimeout(200);
 
         // B. 1440x900 浅色模式 + Built-in Browser 与 Artifacts 分屏验证
-        await page.locator('button[title="Toggle Built-in Browser / noVNC"]').click();
-        await page.locator('section[aria-label="Built-in Browser"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page.locator('button[title="打开/关闭内置浏览器 / noVNC"]').click();
+        await page.locator('section[aria-label="内置浏览器"]').waitFor({ state: "visible", timeout: 5_000 });
         await page.waitForTimeout(200);
         await page.locator('button[aria-label="Add context"]').click();
         await plusMenu.getByRole("menuitem", { name: /Connectors/ }).click();
@@ -4777,11 +4781,11 @@ async function main() {
         const browserPlugins = await assertSubmenuBounds("1440-browser-plugins", "plugins");
         await page.keyboard.press("Escape");
         await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
-        await page.locator('section[aria-label="Built-in Browser"] button[aria-label="Close built-in browser"]').click();
+        await page.locator('section[aria-label="内置浏览器"] button[aria-label="关闭内置浏览器"]').click();
 
         const artifactPill = page.locator('button[data-pill-kind="artifact"]').first();
         await artifactPill.click();
-        await page.locator('section[aria-label="Artifacts Preview Pane"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 5_000 });
         await page.waitForTimeout(200);
         await page.locator('button[aria-label="Add context"]').click();
         await plusMenu.getByRole("menuitem", { name: /Connectors/ }).click();
@@ -4790,13 +4794,13 @@ async function main() {
         const artifactPlugins = await assertSubmenuBounds("1440-artifact-plugins", "plugins");
         await page.keyboard.press("Escape");
         await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
-        await page.locator('button[title="Close artifact pane"]').click();
+        await page.locator('button[title="关闭产物面板"]').click();
 
         // C. 1024x768 紧凑屏 + Side Chat（及叠加 Artifacts 极限窄栏）验证零裁切与 Esc 不误关 Side Chat
         await page.setViewportSize({ width: 1024, height: 768 });
         await page.waitForTimeout(300);
         await page.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
-        const sideDrawer = page.locator('aside[aria-label="Side Chat Drawer"]');
+        const sideDrawer = page.locator('aside[aria-label="侧边对话抽屉"]');
         await sideDrawer.waitFor({ state: "visible", timeout: 5_000 });
         await page.waitForTimeout(250);
 
@@ -4813,12 +4817,12 @@ async function main() {
         if (!(await sideDrawer.isVisible())) {
           throw new Error("1024px 打开 Side Chat 时按 Escape 收起 + 菜单不应误关 Side Chat 抽屉");
         }
-        await page.locator('button[aria-label="Close side chat"]').click();
+        await page.locator('button[aria-label="收起侧边对话"]').click();
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.waitForTimeout(250);
 
         // D. 纯键盘导航完整闭环：ArrowDown -> ArrowRight -> ArrowDown -> Enter(切换) -> ArrowLeft -> ArrowDown -> Enter -> ArrowUp -> Escape
-        const composerInput = page.locator('textarea[placeholder="Type / for commands"]');
+        const composerInput = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
         await page.locator('button[aria-label="Add context"]').click();
         await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
         await composerInput.focus();
@@ -4891,12 +4895,12 @@ async function main() {
         await connSub.waitFor({ state: "visible", timeout: 3_000 });
         await composerInput.press("ArrowDown");
         await composerInput.press("ArrowDown");
-        const manageItem = connSub.getByRole("menuitem", { name: "Manage Connectors in Settings", exact: true });
+        const manageItem = connSub.getByRole("menuitem", { name: "前往设置管理连接器", exact: true });
         if ((await manageItem.getAttribute("data-highlighted")) !== "true") {
           throw new Error("Connectors 子菜单按 ArrowDown 到底部 Manage Connectors in Settings 时未获得键盘高亮 (#76)");
         }
         await composerInput.press("Enter");
-        const settingsDialog = page.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        const settingsDialog = page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
         await settingsDialog.waitFor({ state: "visible", timeout: 5_000 });
         await closeAnyModal(page);
         await settingsDialog.waitFor({ state: "hidden", timeout: 3_000 });
@@ -4949,19 +4953,19 @@ async function main() {
       const ensureDesktopChrome = async () => {
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.waitForTimeout(200);
-        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click();
           await page.waitForTimeout(150);
         }
-        const leftSidebar = page.locator('aside[aria-label="Left Sidebar"]');
+        const leftSidebar = page.locator('aside[aria-label="左侧导航栏"]');
         if (!(await leftSidebar.isVisible().catch(() => false))) {
-          await page.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+          await page.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
           await leftSidebar.waitFor({ state: "visible", timeout: 5_000 });
         }
-        const rightInspector = page.locator('aside[aria-label="Right Inspector Sidebar"]');
+        const rightInspector = page.locator('aside[aria-label="右侧检查器"]');
         if (!(await rightInspector.isVisible().catch(() => false))) {
-          await page.locator('button[title="Expand right inspector"]').click();
+          await page.locator('button[title="展开右侧检查器"]').click();
           await rightInspector.waitFor({ state: "visible", timeout: 5_000 });
         }
       };
@@ -4971,14 +4975,14 @@ async function main() {
 
       try {
         await ensureDesktopChrome();
-        const sidebar = page.locator('aside[aria-label="Left Sidebar"]');
+        const sidebar = page.locator('aside[aria-label="左侧导航栏"]');
         const diffPane = page.locator('section[aria-label="Diff Reviewer"]');
-        const diffToggle = page.locator('button[title="Toggle Diff Reviewer"]');
+        const diffToggle = page.locator('button[title="打开/关闭 Diff 审查"]');
         const attachBar = page.locator('[data-testid="composer-attachments-bar"]');
         const fileInput = page.locator('input[aria-label="Upload files or photos"]');
 
         const initialSessionInfo = await page.evaluate(() => {
-          const rows = Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]'));
+          const rows = Array.from(document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]'));
           const ids = rows.map((el) => el.getAttribute("data-session-id")).filter(Boolean);
           const active = rows.find((el) => el instanceof HTMLElement && el.style.backgroundColor.includes("bg-active"));
           return {
@@ -5034,34 +5038,14 @@ async function main() {
         const sessionATelemetry = await collectDomTelemetry(page);
         const sessionAScreenshot = await snap(page, "10f-session-a-drafts-light.png");
 
-        // 2) 点击左侧栏 + New 新建会话 B，验证 Diff 批注与待发附件彻底隔离
-        await sidebar.getByRole("button", { name: "New", exact: true }).click();
+        // 2) 点击左侧栏 + New 进入未建会话草稿态，先验证 Diff 批注与待发附件彻底隔离且不产生新列表项
+        await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
         await page.waitForFunction(
           (prevCount) =>
-            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === prevCount + 1,
+            document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length === prevCount &&
+            document.querySelectorAll('[data-message-role="user"]').length === 0 &&
+            !document.querySelector('aside[aria-label="左侧导航栏"] [data-session-id][style*="bg-active"]'),
           initialSessionInfo.ids.length,
-          { timeout: 8_000 }
-        );
-        sessionBId = await page.evaluate((oldIds) => {
-          const oldSet = new Set(oldIds);
-          const rows = Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]'));
-          const created = rows.find((el) => {
-            const id = el.getAttribute("data-session-id");
-            return Boolean(id && !oldSet.has(id));
-          });
-          return created?.getAttribute("data-session-id") ?? null;
-        }, initialSessionInfo.ids);
-        if (!sessionBId || sessionBId === sessionAId) {
-          throw new Error(`未能识别新建会话 B 的 ID: ${JSON.stringify({ sessionAId, sessionBId })}`);
-        }
-
-        // 等待会话 B 成为当前激活会话
-        await page.waitForFunction(
-          (targetId) => {
-            const row = document.querySelector(`aside[aria-label="Left Sidebar"] [data-session-id="${targetId}"]`);
-            return Boolean(row instanceof HTMLElement && row.style.backgroundColor.includes("bg-active"));
-          },
-          sessionBId,
           { timeout: 8_000 }
         );
         await attachBar.waitFor({ state: "hidden", timeout: 5_000 });
@@ -5087,13 +5071,43 @@ async function main() {
           leakedInB.bodyHasForbiddenComment ||
           leakedInB.bodyHasForbiddenFile
         ) {
-          throw new Error(`新建会话 B 存在来自会话 A 的草稿泄漏: ${JSON.stringify(leakedInB)}`);
+          throw new Error(`新建会话草稿态存在来自会话 A 的草稿泄漏: ${JSON.stringify(leakedInB)}`);
         }
 
         await page.mouse.move(700, 20);
         await page.waitForTimeout(250);
         const sessionBTelemetry = await collectDomTelemetry(page);
         const sessionBScreenshot = await snap(page, "10g-session-b-isolated-light.png");
+
+        // 发送一条轻量消息落库创建会话 B，并等待其成为当前激活会话
+        await sendPrompt(page, "Materialize isolated session B");
+        await page.locator('[data-message-role="assistant"]').first().waitFor({ state: "visible", timeout: 15_000 });
+        await page.waitForFunction(
+          (prevCount) =>
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === prevCount + 1,
+          initialSessionInfo.ids.length,
+          { timeout: 8_000 }
+        );
+        sessionBId = await page.evaluate((oldIds) => {
+          const oldSet = new Set(oldIds);
+          const rows = Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]'));
+          const created = rows.find((el) => {
+            const id = el.getAttribute("data-session-id");
+            return Boolean(id && !oldSet.has(id));
+          });
+          return created?.getAttribute("data-session-id") ?? null;
+        }, initialSessionInfo.ids);
+        if (!sessionBId || sessionBId === sessionAId) {
+          throw new Error(`未能识别新建会话 B 的 ID: ${JSON.stringify({ sessionAId, sessionBId })}`);
+        }
+        await page.waitForFunction(
+          (targetId) => {
+            const row = document.querySelector(`aside[aria-label="Left Sidebar"] [data-session-id="${targetId}"]`);
+            return Boolean(row instanceof HTMLElement && row.style.backgroundColor.includes("bg-active"));
+          },
+          sessionBId,
+          { timeout: 8_000 }
+        );
 
         // 在会话 B 上传专属附件，验证与会话 A 互不污染
         const uploadBPromise = page.waitForResponse(
@@ -5121,7 +5135,7 @@ async function main() {
         await sidebar.locator(`[data-session-id="${sessionAId}"] button`).first().click();
         await page.waitForFunction(
           (targetId) => {
-            const row = document.querySelector(`aside[aria-label="Left Sidebar"] [data-session-id="${targetId}"]`);
+            const row = document.querySelector(`aside[aria-label="左侧导航栏"] [data-session-id="${targetId}"]`);
             return Boolean(row instanceof HTMLElement && row.style.backgroundColor.includes("bg-active"));
           },
           sessionAId,
@@ -5149,11 +5163,11 @@ async function main() {
         });
 
         // 切深色主题核验恢复态视觉与对比度
-        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.locator('button[title="切换到深色主题"]').click();
         await page.waitForTimeout(200);
         const restoredDarkTelemetry = await collectDomTelemetry(page);
         const restoredDarkScreenshot = await snap(page, "10h-session-a-drafts-restored-dark.png");
-        await page.locator('button[title="Switch to light theme"]').click();
+        await page.locator('button[title="切换到浅色主题"]').click();
         await page.waitForTimeout(150);
 
         // 4) 切回会话 B 并通过右键菜单删除会话 B，验证自动回退到会话 A 且不泄漏 B 的附件
@@ -5186,7 +5200,7 @@ async function main() {
         }
 
         // 清理会话 A 的临时测试附件与批注，保持后续 Desktop 渲染器校验干净现场
-        const removeBtnA = attachBar.locator('button[aria-label="Remove attachment session-a-secret.txt"]');
+        const removeBtnA = attachBar.locator('button[aria-label="移除附件 session-a-secret.txt"]');
         if (await removeBtnA.isVisible().catch(() => false)) {
           await removeBtnA.click();
         }
@@ -5214,7 +5228,7 @@ async function main() {
         if (sessionBId && !sessionBDeleted) {
           await rpcCall("session.delete", { sessionId: sessionBId }, "cleanup-51-session-b").catch(() => {});
         }
-        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
         }
@@ -5250,9 +5264,9 @@ async function main() {
       let routeRegistered = false;
 
       const ensureDensity = async (target) => {
-        const densityBtn = page.locator('button[title="Cycle View Density (Ctrl+O)"]');
+        const densityBtn = page.locator('button[title="切换视图密度 (Ctrl+O)"]');
         for (let i = 0; i < 3; i++) {
-          const cur = (await densityBtn.textContent())?.trim().toLowerCase() ?? "";
+          const cur = (await densityBtn.getAttribute("data-density"))?.trim().toLowerCase() ?? "";
           if (cur === target) return;
           await densityBtn.click();
           await page.waitForTimeout(100);
@@ -5262,33 +5276,28 @@ async function main() {
 
       try {
         await page.setViewportSize({ width: 1440, height: 900 });
-        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click();
           await page.waitForTimeout(150);
         }
         await ensureDensity("normal");
 
-        // 新建独立测试会话，避免影响已有会话与后续 Desktop 场景
+        // 点击 New 进入空草稿态，发送首条消息后再从 session.list 定位新建测试会话
         const beforeIds = new Set(
           (await rpcCall("session.list", {}, "err64-list-before")).map((s) => s.id)
         );
         await page
-          .locator('aside[aria-label="Left Sidebar"]')
-          .getByRole("button", { name: "New", exact: true })
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
           .click();
         await page.waitForFunction(
           (prevCount) =>
-            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length > prevCount,
+            document.querySelectorAll('[data-message-role="user"]').length === 0 &&
+            document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length === prevCount,
           beforeIds.size,
           { timeout: 8_000 }
         );
-        const afterList = await rpcCall("session.list", {}, "err64-list-after");
-        const created = afterList.find((s) => !beforeIds.has(s.id));
-        testSessionId = created?.id ?? null;
-        if (!testSessionId) {
-          throw new Error("未能定位 #64 新建的独立测试会话 ID");
-        }
 
         // 1) 工具调用失败 (isError: true)：先创建普通文件，再尝试把该文件路径当作父目录写入，触发确定性 EEXIST/ENOTDIR 错误
         await sendPrompt(page, "[write:/autopilot-e2e-probe-64.txt] Seed regular file for #64");
@@ -5296,6 +5305,12 @@ async function main() {
           .locator('[data-tool-name="write_file"][data-tool-status="complete"]')
           .first()
           .waitFor({ state: "visible", timeout: 15_000 });
+        const afterList = await rpcCall("session.list", {}, "err64-list-after");
+        const created = afterList.find((s) => !beforeIds.has(s.id));
+        testSessionId = created?.id ?? null;
+        if (!testSessionId) {
+          throw new Error("未能定位 #64 发送首条消息后新建的独立测试会话 ID");
+        }
 
         await sendPrompt(
           page,
@@ -5413,23 +5428,23 @@ async function main() {
         const lightScreenshot = await snap(page, "10g-error-card-light.png");
 
         // 切到深色模式并核验与截图
-        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.locator('button[title="切换到深色主题"]').click();
         await page.waitForTimeout(250);
         const darkTelemetry = await collectDomTelemetry(page);
         if (!darkTelemetry.darkTheme || darkTelemetry.horizontalOverflowPx > 0 || darkTelemetry.unlabeledVisibleButtonsCount > 0) {
           throw new Error(`深色主题下错误态遥测异常: ${JSON.stringify(darkTelemetry)}`);
         }
         const darkScreenshot = await snap(page, "10h-error-card-dark.png");
-        await page.locator('button[title="Switch to light theme"]').click();
+        await page.locator('button[title="切换到浅色主题"]').click();
         await page.waitForTimeout(200);
 
         // 3) 刷新页面回放历史事件，确认 error 卡片与失败工具胶囊均持久可见
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-        await page.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
+        await page.locator('aside[aria-label="左侧导航栏"] [data-session-id]').first().waitFor({
           state: "visible",
           timeout: 10_000
         });
-        const targetRow = page.locator(`aside[aria-label="Left Sidebar"] [data-session-id="${testSessionId}"] button`).first();
+        const targetRow = page.locator(`aside[aria-label="左侧导航栏"] [data-session-id="${testSessionId}"] button`).first();
         if (await targetRow.isVisible().catch(() => false)) {
           await targetRow.click();
         }
@@ -5490,7 +5505,7 @@ async function main() {
           { timeout: 10_000 }
         );
         const composerRetained = await page.evaluate(() => {
-          const textarea = document.querySelector('textarea[placeholder="Type / for commands"]');
+          const textarea = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
           const attachText = document.querySelector('[data-testid="composer-attachments-bar"]')?.textContent ?? "";
           return {
             value: textarea instanceof HTMLTextAreaElement ? textarea.value : null,
@@ -5518,8 +5533,8 @@ async function main() {
         if (routeRegistered) {
           await page.unroute("**/rpc").catch(() => {});
         }
-        await page.locator('textarea[placeholder="Type / for commands"]').fill("").catch(() => {});
-        const removeProbeAtt = page.locator('button[aria-label="Remove attachment error-retry-spec.txt"]');
+        await page.locator('textarea[placeholder="输入 / 查看快捷命令"]').fill("").catch(() => {});
+        const removeProbeAtt = page.locator('button[aria-label="移除附件 error-retry-spec.txt"]');
         if (await removeProbeAtt.isVisible().catch(() => false)) {
           await removeProbeAtt.click().catch(() => {});
         }
@@ -5549,7 +5564,7 @@ async function main() {
         if (probeFileAbs && fs.existsSync(probeFileAbs)) {
           fs.rmSync(probeFileAbs, { force: true });
         }
-        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
         }
@@ -5562,16 +5577,16 @@ async function main() {
     await runScenario(scenarios, "10b-web-toast-safe-area", async () => {
       try {
         await page.setViewportSize({ width: 1440, height: 900 });
-        const lightBtn = page.locator('button[title="Switch to light theme"]');
+        const lightBtn = page.locator('button[title="切换到浅色主题"]');
         if (await lightBtn.isVisible().catch(() => false)) {
           await lightBtn.click();
           await page.waitForTimeout(150);
         }
 
         // 展开内置终端，验证 Toast 既不压盖 ComposerDock 底部模型选择器也不与 TerminalPane 重叠
-        if (!(await page.locator('section[aria-label="Terminal"]').isVisible().catch(() => false))) {
+        if (!(await page.locator('section[aria-label="终端"]').isVisible().catch(() => false))) {
           await page.keyboard.press("Control+`");
-          await page.locator('section[aria-label="Terminal"]').waitFor({ state: "visible", timeout: 5_000 });
+          await page.locator('section[aria-label="终端"]').waitFor({ state: "visible", timeout: 5_000 });
         }
 
         const triggerCopyToast = async () => {
@@ -5591,7 +5606,7 @@ async function main() {
         const screenshot = await snap(page, "10b-web-toast-safe-area-light.png");
 
         // 切深色主题校验对比度与零重叠
-        await page.locator('button[title="Switch to dark theme"]').click();
+        await page.locator('button[title="切换到深色主题"]').click();
         await page.waitForTimeout(150);
         await triggerCopyToast();
         const dark1440Check = await assertToastSafeArea(page, "10b-web-toast-dark-1440");
@@ -5613,13 +5628,13 @@ async function main() {
         };
       } finally {
         await page.getByTestId("composer-input").fill("").catch(() => {});
-        const closeTermBtn = page.locator('section[aria-label="Terminal"] button[title="Close terminal"], section[aria-label="Terminal"] button[aria-label="Close terminal"]');
+        const closeTermBtn = page.locator('section[aria-label="终端"] button[title="关闭终端"], section[aria-label="终端"] button[aria-label="关闭终端"]');
         if (await closeTermBtn.first().isVisible().catch(() => false)) {
           await closeTermBtn.first().click().catch(() => {});
-        } else if (await page.locator('section[aria-label="Terminal"]').isVisible().catch(() => false)) {
+        } else if (await page.locator('section[aria-label="终端"]').isVisible().catch(() => false)) {
           await page.keyboard.press("Control+`").catch(() => {});
         }
-        const lightSwitch = page.locator('button[title="Switch to light theme"]');
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
         }
@@ -5688,20 +5703,20 @@ async function main() {
       ]);
       await desktopPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
       await desktopPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
-      await desktopPopup.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
-      await desktopPopup.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
+      await desktopPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+      await desktopPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
       await desktopPopup.locator('button[type="submit"]').click();
 
-      await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
-      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 15_000 });
+      await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 15_000 });
+      await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.waitForTimeout(600);
 
       // 验证 Desktop 永久使用 Local Daemon：左侧栏无 Workspaces 与 Cloud Sandbox 模式切换器
-      const accountBtn = desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Local Daemon")');
+      const accountBtn = desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("本地守护进程")');
       await accountBtn.waitFor({ state: "visible", timeout: 5_000 });
       await accountBtn.click();
-      const cloudSwitchCount = await desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Cloud Sandbox")').count();
-      const wsHeaderCount = await desktopPage.locator('aside[aria-label="Left Sidebar"] >> text=Workspaces').count();
+      const cloudSwitchCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("云端沙箱")').count();
+      const wsHeaderCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] >> text=工作区').count();
       if (cloudSwitchCount !== 0 || wsHeaderCount !== 0) {
         throw new Error(`Desktop 端不应包含 Cloud Sandbox 或云端 Workspaces: ${JSON.stringify({ cloudSwitchCount, wsHeaderCount })}`);
       }
@@ -5719,7 +5734,7 @@ async function main() {
         .waitFor({ state: "visible", timeout: 10_000 });
       await desktopPage.waitForFunction(
         () => {
-          const el = document.querySelector('textarea[placeholder="Type / for commands"]');
+          const el = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
           return Boolean(el);
         },
         undefined,
@@ -5735,7 +5750,7 @@ async function main() {
         .waitFor({ state: "attached", timeout: 15_000 });
 
       await sendPrompt(desktopPage, "Build [artifact] Produce architecture overview artifact");
-      await desktopPage.locator('section[aria-label="Artifacts Preview Pane"]').waitFor({ state: "visible", timeout: 15_000 });
+      await desktopPage.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage
         .locator('[data-message-role="assistant"]')
         .filter({ has: desktopPage.locator('[data-tool-name="emit_artifact"]') })
@@ -5756,9 +5771,9 @@ async function main() {
       if (telemetry.disconnectedBannerText) {
         throw new Error(`Desktop 渲染器未成功连接服务端 (${telemetry.disconnectedBannerText})`);
       }
-      await desktopPage.locator('section[aria-label="Artifacts Preview Pane"]').waitFor({ state: "visible", timeout: 5_000 });
-      const diffPressed11 = await desktopPage.locator('button[title="Toggle Diff Reviewer"]').getAttribute("aria-pressed");
-      const browserPressed11 = await desktopPage.locator('button[title="Toggle Built-in Browser / noVNC"]').getAttribute("aria-pressed");
+      await desktopPage.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 5_000 });
+      const diffPressed11 = await desktopPage.locator('button[title="打开/关闭 Diff 审查"]').getAttribute("aria-pressed");
+      const browserPressed11 = await desktopPage.locator('button[title="打开/关闭内置浏览器 / noVNC"]').getAttribute("aria-pressed");
       if (diffPressed11 !== "false" || browserPressed11 !== "false") {
         throw new Error(
           `恢复含 Artifact 的会话时右侧按钮不应假高亮: ${JSON.stringify({ diffPressed11, browserPressed11 })}`
@@ -5767,7 +5782,7 @@ async function main() {
 
       // Issue #124: Desktop Local Daemon 模式下 LeftSidebar 底栏双行完整可读，RightInspector 保留 This computer
       const desktopIdentityCheck = await desktopPage.evaluate(() => {
-        const trigger = document.querySelector('aside[aria-label="Left Sidebar"] [data-testid="sidebar-account-trigger"]');
+        const trigger = document.querySelector('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
         const nameEl = document.querySelector('[data-testid="sidebar-account-name"]');
         const envEl = document.querySelector('[data-testid="sidebar-environment-label"]');
         const hostEl = document.querySelector('[data-testid="environment-host-label"]');
@@ -5809,13 +5824,13 @@ async function main() {
 
     // 12. Desktop 渲染器中文右键菜单与会话管理 E2E 验证（深色主题截图对标）
     await runScenario(scenarios, "12-chinese-context-menu", async () => {
-      const darkBtn = desktopPage.locator('button[title="Switch to dark theme"]');
+      const darkBtn = desktopPage.locator('button[title="切换到深色主题"]');
       if (await darkBtn.isVisible().catch(() => false)) {
         await darkBtn.click();
         await desktopPage.waitForTimeout(200);
       }
 
-      const firstSessionRow = desktopPage.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first();
+      const firstSessionRow = desktopPage.locator('aside[aria-label="左侧导航栏"] [data-session-id]').first();
       await firstSessionRow.waitFor({ state: "visible", timeout: 10_000 });
       await firstSessionRow.click({ button: "right" });
 
@@ -5829,7 +5844,7 @@ async function main() {
 
       // 执行置顶并验证持久化
       await menu.getByText("置顶", { exact: true }).click();
-      await desktopPage.locator('aside[aria-label="Left Sidebar"]').getByText("置顶", { exact: true }).waitFor({
+      await desktopPage.locator('aside[aria-label="左侧导航栏"]').getByText("置顶", { exact: true }).waitFor({
         state: "visible",
         timeout: 5_000
       });
@@ -5850,20 +5865,28 @@ async function main() {
 
       // 重载后置顶状态仍应从 SQLite 恢复
       await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-      await desktopPage.locator('aside[aria-label="Left Sidebar"]').getByText("置顶", { exact: true }).waitFor({
+      await desktopPage.locator('aside[aria-label="左侧导航栏"]').getByText("置顶", { exact: true }).waitFor({
         state: "visible",
         timeout: 10_000
       });
 
-      // 新建临时对话并通过右键菜单 -> 删除 -> 确认删除，验证前端立即消失且刷新后不回显
-      const sidebar = desktopPage.locator('aside[aria-label="Left Sidebar"]');
+      // 点击 New 并发送一条轻量消息生成临时对话，再通过右键菜单 -> 删除 -> 确认删除，验证前端立即消失且刷新后不回显
+      const sidebar = desktopPage.locator('aside[aria-label="左侧导航栏"]');
       const beforeRows = await sidebar.locator("[data-session-id]").count();
-      await sidebar.getByRole("button", { name: "New", exact: true }).click();
+      await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
       await desktopPage.waitForFunction(
         (expected) =>
-          document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected,
-        beforeRows + 1,
+          document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length === expected &&
+          document.querySelectorAll('[data-message-role="user"]').length === 0,
+        beforeRows,
         { timeout: 8_000 }
+      );
+      await sendPrompt(desktopPage, "Temporary chat to delete in scenario 12");
+      await desktopPage.waitForFunction(
+        (expected) =>
+          document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length === expected,
+        beforeRows + 1,
+        { timeout: 12_000 }
       );
       const targetRow = sidebar.locator("[data-session-id]").last();
       const targetId = await targetRow.getAttribute("data-session-id");
@@ -5873,7 +5896,7 @@ async function main() {
       const delDialog = desktopPage.locator('div[role="dialog"][aria-label="删除对话"]');
       await delDialog.waitFor({ state: "visible", timeout: 5_000 });
       await delDialog.getByRole("button", { name: "确认删除" }).click();
-      await desktopPage.locator(`aside[aria-label="Left Sidebar"] [data-session-id="${targetId}"]`).waitFor({
+      await desktopPage.locator(`aside[aria-label="左侧导航栏"] [data-session-id="${targetId}"]`).waitFor({
         state: "detached",
         timeout: 8_000
       });
@@ -5894,9 +5917,9 @@ async function main() {
         const check = await desktopPage.evaluate(({ hostSelector, siblingSel }) => {
           const host = document.querySelector(hostSelector);
           const groups = Array.from(document.querySelectorAll('[data-testid="desktop-window-controls"]'));
-          const minBtns = Array.from(document.querySelectorAll('button[aria-label="Minimize"]'));
-          const maxBtns = Array.from(document.querySelectorAll('button[aria-label="Maximize"]'));
-          const closeBtns = Array.from(document.querySelectorAll('button[aria-label="Close"]'));
+          const minBtns = Array.from(document.querySelectorAll('button[aria-label="最小化"]'));
+          const maxBtns = Array.from(document.querySelectorAll('button[aria-label="最大化"]'));
+          const closeBtns = Array.from(document.querySelectorAll('button[aria-label="关闭窗口"]'));
           const group = groups[0] ?? null;
           const hostRect = host?.getBoundingClientRect() ?? null;
           const groupRect = group?.getBoundingClientRect() ?? null;
@@ -5989,9 +6012,9 @@ async function main() {
         }
 
         const beforeCalls = await desktopPage.evaluate(() => ({ ...window.__desktopControlCalls }));
-        await desktopPage.locator('button[aria-label="Minimize"]').click();
-        await desktopPage.locator('button[aria-label="Maximize"]').click();
-        await desktopPage.locator('button[aria-label="Close"]').click();
+        await desktopPage.locator('button[aria-label="最小化"]').click();
+        await desktopPage.locator('button[aria-label="最大化"]').click();
+        await desktopPage.locator('button[aria-label="关闭窗口"]').click();
         const afterCalls = await desktopPage.evaluate(() => ({ ...window.__desktopControlCalls }));
         if (
           afterCalls.minimize !== beforeCalls.minimize + 1 ||
@@ -6004,44 +6027,44 @@ async function main() {
       };
 
       // 先切到浅色主题并展开右侧检查器，验证默认桌面展开态
-      const lightBtn = desktopPage.locator('button[title="Switch to light theme"]');
+      const lightBtn = desktopPage.locator('button[title="切换到浅色主题"]');
       if (await lightBtn.isVisible().catch(() => false)) {
         await lightBtn.click();
         await desktopPage.waitForTimeout(200);
       }
-      if (!(await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
-        await desktopPage.locator('button[title="Expand right inspector"]').click();
-        await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+      if (!(await desktopPage.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+        await desktopPage.locator('button[title="展开右侧检查器"]').click();
+        await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
       }
       const expandedCheck = await assertDesktopControlsState(
         "13-expanded-inspector",
-        'aside[aria-label="Right Inspector Sidebar"] > div[data-tauri-drag-region]',
-        'button[title="More options / Settings"]'
+        'aside[aria-label="右侧检查器"] > div[data-tauri-drag-region]',
+        'button[title="更多选项与设置"]'
       );
 
       // 13a. 浅色折叠右侧检查器 -> 控件常驻主工作区顶栏最右侧
-      await desktopPage.locator('button[title="Collapse inspector"]').click();
-      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "hidden", timeout: 3_000 });
+      await desktopPage.locator('button[title="收起右侧检查器"]').click();
+      await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "hidden", timeout: 3_000 });
       await desktopPage.waitForTimeout(200);
       const collapsedCheck = await assertDesktopControlsState(
         "13a-collapsed-inspector-light",
         "main > header",
-        'button[title="Expand right inspector"]'
+        'button[title="展开右侧检查器"]'
       );
       const collapsedTelemetry = await collectDomTelemetry(desktopPage);
       const collapsedScreenshot = await snap(desktopPage, "13a-desktop-collapsed-inspector-light.png");
 
       // 13b. 深色打开 Side Chat -> 控件位于 Side Chat 顶栏，且关闭按钮悬停红色高亮
-      await desktopPage.locator('button[title="Switch to dark theme"]').click();
+      await desktopPage.locator('button[title="切换到深色主题"]').click();
       await desktopPage.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
-      await desktopPage.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 5_000 });
       await desktopPage.waitForTimeout(250);
       const sideChatCheck = await assertDesktopControlsState(
         "13b-sidechat-dark",
-        'aside[aria-label="Side Chat Drawer"] > header',
-        'button[aria-label="Close side chat"]'
+        'aside[aria-label="侧边对话抽屉"] > header',
+        'button[aria-label="收起侧边对话"]'
       );
-      const closeBtn = desktopPage.locator('button[aria-label="Close"]');
+      const closeBtn = desktopPage.locator('button[aria-label="关闭窗口"]');
       const beforeHoverStyle = await closeBtn.evaluate((el) => {
         const s = getComputedStyle(el);
         return { color: s.color, bg: s.backgroundColor };
@@ -6059,12 +6082,12 @@ async function main() {
       const sideChatScreenshot = await snap(desktopPage, "13b-desktop-sidechat-dark-hover.png");
 
       // 13c. 1024x768 紧凑屏（浅色，关闭 Side Chat 后）-> 主工作区顶栏仍常驻唯一窗口控件
-      await desktopPage.locator('button[aria-label="Close side chat"]').click();
-      await desktopPage.locator('button[title="Switch to light theme"]').click();
+      await desktopPage.locator('button[aria-label="收起侧边对话"]').click();
+      await desktopPage.locator('button[title="切换到浅色主题"]').click();
       await desktopPage.setViewportSize({ width: 1024, height: 768 });
       await desktopPage.waitForTimeout(350);
       const desktopExpandLeftCount = await desktopPage
-        .getByRole("button", { name: "Expand left sidebar", exact: true })
+        .getByRole("button", { name: "展开左侧导航栏", exact: true })
         .count();
       if (desktopExpandLeftCount !== 1) {
         throw new Error(`Desktop 1024px 紧凑屏 Expand left sidebar 按钮数量应为 1，实际为 ${desktopExpandLeftCount}`);
@@ -6072,31 +6095,31 @@ async function main() {
       const compactCheck = await assertDesktopControlsState(
         "13c-compact-1024",
         "main > header",
-        'button[title="Expand right inspector"]'
+        'button[title="展开右侧检查器"]'
       );
       const compactTelemetry = await collectDomTelemetry(desktopPage);
       const compactScreenshot = await snap(desktopPage, "13c-desktop-compact-1024.png");
 
       // 13d. 1024x768 紧凑屏打开 Side Chat -> Side Chat 顶栏唯一承接窗口控件，且同步验证 Artifacts 正文与标题不被裁切 (#50)
       await desktopPage.locator('button[title="Open Side Chat (Ctrl+;)"]').click();
-      await desktopPage.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "visible", timeout: 5_000 });
-      await desktopPage.locator('section[aria-label="Artifacts Preview Pane"]').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 5_000 });
       await desktopPage.waitForTimeout(250);
       const compactSideChatCheck = await assertDesktopControlsState(
         "13d-compact-1024-sidechat",
-        'aside[aria-label="Side Chat Drawer"] > header',
-        'button[aria-label="Close side chat"]'
+        'aside[aria-label="侧边对话抽屉"] > header',
+        'button[aria-label="收起侧边对话"]'
       );
       const compactSideChatTelemetry = await collectDomTelemetry(desktopPage);
       const compactArtifactSideChatCheck = await desktopPage.evaluate(() => {
         const main = document.querySelector("main");
         const conv = document.querySelector('[data-testid="main-conversation-column"]');
-        const pane = document.querySelector('section[aria-label="Artifacts Preview Pane"]');
-        const side = document.querySelector('aside[aria-label="Side Chat Drawer"]');
+        const pane = document.querySelector('section[aria-label="产物预览"]');
+        const side = document.querySelector('aside[aria-label="侧边对话抽屉"]');
         const body = pane?.querySelector('[data-testid="artifacts-preview-body"]');
         const titleEl = pane?.querySelector("header span");
         const sideTitleEl = side?.querySelector('[data-testid="side-chat-title"]');
-        const sideCloseBtn = side?.querySelector('button[aria-label="Close side chat"]');
+        const sideCloseBtn = side?.querySelector('button[aria-label="收起侧边对话"]');
         const headerButtons = Array.from(pane?.querySelectorAll("header button") ?? []);
         const mainRect = main?.getBoundingClientRect() ?? null;
         const convRect = conv?.getBoundingClientRect() ?? null;
@@ -6152,8 +6175,8 @@ async function main() {
         !compactArtifactSideChatCheck.paneClearOfSideChat ||
         compactArtifactSideChatCheck.titleText !== "Architecture Summary" ||
         !compactArtifactSideChatCheck.titleNotTruncated ||
-        compactArtifactSideChatCheck.sideTitleText !== "Side Chat" ||
-        !compactArtifactSideChatCheck.sideTitleTooltip.includes("Isolated") ||
+        compactArtifactSideChatCheck.sideTitleText !== "侧边对话" ||
+        !compactArtifactSideChatCheck.sideTitleTooltip.includes("独立上下文") ||
         compactArtifactSideChatCheck.sideCloseIcon !== "panel-right-close" ||
         !compactArtifactSideChatCheck.sideTitleNotTruncated ||
         !compactArtifactSideChatCheck.titleWithinPane ||
@@ -6174,19 +6197,19 @@ async function main() {
       if (!desktopRingLabel.includes("Click to open Context Inspector")) {
         throw new Error(`1024px Side Chat 打开时 ContextRingGauge aria-label 异常: ${desktopRingLabel}`);
       }
-      await desktopPage.getByRole("button", { name: "Expand right inspector", exact: true }).click();
-      await desktopPage.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "hidden", timeout: 3_000 });
-      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.getByRole("button", { name: "展开右侧检查器", exact: true }).click();
+      await desktopPage.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "hidden", timeout: 3_000 });
+      await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
       await desktopPage.waitForTimeout(250);
 
       const compactInspectorDrawerCheck = await desktopPage.evaluate(() => {
         const doc = document.documentElement;
         const main = document.querySelector("main");
         const conv = document.querySelector('[data-testid="main-conversation-column"]');
-        const pane = document.querySelector('section[aria-label="Artifacts Preview Pane"]');
-        const inspector = document.querySelector('aside[aria-label="Right Inspector Sidebar"]');
+        const pane = document.querySelector('section[aria-label="产物预览"]');
+        const inspector = document.querySelector('aside[aria-label="右侧检查器"]');
         const drawerWrapper = inspector?.parentElement ?? null;
-        const backdrop = document.querySelector('button[aria-label="Close compact inspector"]');
+        const backdrop = document.querySelector('button[aria-label="关闭紧凑检查器"]');
         const wrapperStyle = drawerWrapper ? getComputedStyle(drawerWrapper) : null;
         const backdropStyle = backdrop ? getComputedStyle(backdrop) : null;
         const mainRect = main?.getBoundingClientRect() ?? null;
@@ -6227,8 +6250,8 @@ async function main() {
       }
       const compactInspectorControlsCheck = await assertDesktopControlsState(
         "13e-compact-1024-inspector-drawer",
-        'aside[aria-label="Right Inspector Sidebar"] > div[data-tauri-drag-region]',
-        'button[title="More options / Settings"]'
+        'aside[aria-label="右侧检查器"] > div[data-tauri-drag-region]',
+        'button[title="更多选项与设置"]'
       );
       const compactInspectorDrawerScreenshot = await snap(
         desktopPage,
@@ -6237,19 +6260,19 @@ async function main() {
 
       // Esc 应关闭紧凑检查器抽屉并把窗口控件归还主工作区顶栏
       await desktopPage.keyboard.press("Escape");
-      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "hidden", timeout: 3_000 });
+      await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "hidden", timeout: 3_000 });
       await desktopPage.waitForTimeout(200);
       await assertDesktopControlsState(
         "13e-compact-1024-inspector-esc",
         "main > header",
-        'button[title="Expand right inspector"]'
+        'button[title="展开右侧检查器"]'
       );
 
       // 重新展开后点击外部遮罩也应关闭抽屉
-      await desktopPage.getByRole("button", { name: "Expand right inspector", exact: true }).click();
-      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 3_000 });
-      await desktopPage.locator('button[aria-label="Close compact inspector"]').click({ position: { x: 120, y: 200 } });
-      await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "hidden", timeout: 3_000 });
+      await desktopPage.getByRole("button", { name: "展开右侧检查器", exact: true }).click();
+      await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 3_000 });
+      await desktopPage.locator('button[aria-label="关闭紧凑检查器"]').click({ position: { x: 120, y: 200 } });
+      await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "hidden", timeout: 3_000 });
 
       return {
         screenshot: sideChatScreenshot,
@@ -6278,24 +6301,24 @@ async function main() {
       await desktopPage.setViewportSize({ width: 1440, height: 900 });
       await desktopPage.waitForTimeout(250);
 
-      if (await desktopPage.locator('aside[aria-label="Side Chat Drawer"]').isVisible().catch(() => false)) {
-        await desktopPage.locator('button[aria-label="Close side chat"]').click();
-        await desktopPage.locator('aside[aria-label="Side Chat Drawer"]').waitFor({ state: "hidden", timeout: 3_000 });
+      if (await desktopPage.locator('aside[aria-label="侧边对话抽屉"]').isVisible().catch(() => false)) {
+        await desktopPage.locator('button[aria-label="收起侧边对话"]').click();
+        await desktopPage.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "hidden", timeout: 3_000 });
       }
-      if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-        await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
-        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+      if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+        await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
+        await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 5_000 });
       }
-      if (!(await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
-        await desktopPage.locator('button[title="Expand right inspector"]').click();
-        await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+      if (!(await desktopPage.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+        await desktopPage.locator('button[title="展开右侧检查器"]').click();
+        await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
       }
 
-      const diffToggle = desktopPage.locator('button[title="Toggle Diff Reviewer"]');
-      const browserToggle = desktopPage.locator('button[title="Toggle Built-in Browser / noVNC"]');
-      const artifactPane = desktopPage.locator('section[aria-label="Artifacts Preview Pane"]');
+      const diffToggle = desktopPage.locator('button[title="打开/关闭 Diff 审查"]');
+      const browserToggle = desktopPage.locator('button[title="打开/关闭内置浏览器 / noVNC"]');
+      const artifactPane = desktopPage.locator('section[aria-label="产物预览"]');
       const diffPane = desktopPage.locator('section[aria-label="Diff Reviewer"]');
-      const browserPane = desktopPage.locator('section[aria-label="Built-in Browser"]');
+      const browserPane = desktopPage.locator('section[aria-label="内置浏览器"]');
 
       await artifactPane.waitFor({ state: "visible", timeout: 5_000 });
       if ((await diffToggle.getAttribute("aria-pressed")) !== "false" || (await browserToggle.getAttribute("aria-pressed")) !== "false") {
@@ -6303,7 +6326,7 @@ async function main() {
       }
 
       const artifactSessionId = await desktopPage.evaluate(() => {
-        const rows = Array.from(document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]'));
+        const rows = Array.from(document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]'));
         const active = rows.find((el) => el instanceof HTMLElement && el.style.backgroundColor.includes("bg-active"));
         return (active || rows[0])?.getAttribute("data-session-id") ?? null;
       });
@@ -6342,7 +6365,7 @@ async function main() {
         const pillTexts = Array.from(document.querySelectorAll('[data-pill-kind="artifact"]')).map((el) =>
           (el.textContent || "").trim()
         );
-        const sel = document.querySelector('select[aria-label="Artifact Version"]');
+        const sel = document.querySelector('select[aria-label="产物版本"]');
         const options = sel
           ? Array.from(sel.querySelectorAll("option")).map((o) => ({
               value: o.value,
@@ -6370,7 +6393,7 @@ async function main() {
       }
 
       // 切换回 v1 检查 Preview 与 Code 视图内容同步切换，随后切回 v2
-      const versionSelect = artifactPane.locator('select[aria-label="Artifact Version"]');
+      const versionSelect = artifactPane.locator('select[aria-label="产物版本"]');
       await versionSelect.selectOption(versionCheck.options[0].value);
       await desktopPage.waitForFunction(
         () =>
@@ -6380,12 +6403,12 @@ async function main() {
         undefined,
         { timeout: 5_000 }
       );
-      await artifactPane.getByRole("button", { name: "Code", exact: true }).click();
+      await artifactPane.getByRole("button", { name: "代码", exact: true }).click();
       const v1CodeText = (await artifactPane.locator('[data-testid="artifacts-preview-body"]').textContent()) || "";
       if (!v1CodeText.includes("Build [artifact] Produce architecture overview artifact")) {
         throw new Error(`切回 v1 后 Code 视图内容应为首版内容，实际: ${v1CodeText}`);
       }
-      await artifactPane.getByRole("button", { name: "Preview", exact: true }).click();
+      await artifactPane.getByRole("button", { name: "预览", exact: true }).click();
       await versionSelect.selectOption(versionCheck.options[1].value);
       await desktopPage.waitForFunction(
         () =>
@@ -6400,8 +6423,8 @@ async function main() {
       await desktopPage
         .waitForFunction(
           () => {
-            const diffBtn = document.querySelector('button[title="Toggle Diff Reviewer"]');
-            const browserBtn = document.querySelector('button[title="Toggle Built-in Browser / noVNC"]');
+            const diffBtn = document.querySelector('button[title="打开/关闭 Diff 审查"]');
+            const browserBtn = document.querySelector('button[title="打开/关闭内置浏览器 / noVNC"]');
             return (
               diffBtn?.getAttribute("aria-pressed") === "false" &&
               browserBtn?.getAttribute("aria-pressed") === "false" &&
@@ -6414,8 +6437,8 @@ async function main() {
         )
         .catch(() => {});
       const emittedBtnState = await desktopPage.evaluate(() => {
-        const diffBtn = document.querySelector('button[title="Toggle Diff Reviewer"]');
-        const browserBtn = document.querySelector('button[title="Toggle Built-in Browser / noVNC"]');
+        const diffBtn = document.querySelector('button[title="打开/关闭 Diff 审查"]');
+        const browserBtn = document.querySelector('button[title="打开/关闭内置浏览器 / noVNC"]');
         return {
           diffPressed: diffBtn?.getAttribute("aria-pressed"),
           browserPressed: browserBtn?.getAttribute("aria-pressed"),
@@ -6442,15 +6465,16 @@ async function main() {
         throw new Error("artifact.emitted 后单击 🌐 一次未能切回 Built-in Browser");
       }
 
-      // 3) 切换至空会话保留 Browser，再切回含 Artifact 会话 -> 无假高亮且单击 ± 一次切回 Diff
+      // 3) 切换至空会话草稿态保留 Browser（不立即创建记录），再切回含 Artifact 会话 -> 无假高亮且单击 ± 一次切回 Diff
       const sessionRowsBeforeNew = await desktopPage
-        .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
+        .locator('aside[aria-label="左侧导航栏"] [data-session-id]')
         .count();
-      await desktopPage.locator('aside[aria-label="Left Sidebar"]').getByRole("button", { name: "New", exact: true }).click();
+      await desktopPage.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
       await desktopPage.waitForFunction(
         (expected) =>
-          document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected,
-        sessionRowsBeforeNew + 1,
+          document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length === expected &&
+          document.querySelectorAll('[data-message-role="user"]').length === 0,
+        sessionRowsBeforeNew,
         { timeout: 8_000 }
       );
       await desktopPage.waitForTimeout(200);
@@ -6459,13 +6483,13 @@ async function main() {
       }
 
       await desktopPage
-        .locator(`aside[aria-label="Left Sidebar"] [data-session-id="${artifactSessionId}"] button`)
+        .locator(`aside[aria-label="左侧导航栏"] [data-session-id="${artifactSessionId}"] button`)
         .first()
         .click();
       await artifactPane.waitFor({ state: "visible", timeout: 8_000 });
       await browserPane.waitFor({ state: "hidden", timeout: 5_000 });
       const replayVersionLabels = await artifactPane
-        .locator('select[aria-label="Artifact Version"] option')
+        .locator('select[aria-label="产物版本"] option')
         .allTextContents();
       if (replayVersionLabels.map((s) => s.trim()).join(",") !== "v1,v2") {
         throw new Error(`selectSession 回放后 Artifact Version 下拉项应仍为 v1,v2，实际: ${JSON.stringify(replayVersionLabels)}`);
@@ -6578,22 +6602,22 @@ async function main() {
       try {
         await desktopPage.setViewportSize({ width: 1440, height: 900 });
         await desktopPage.waitForTimeout(200);
-        const diffToggle = desktopPage.locator('button[title="Toggle Diff Reviewer"]');
+        const diffToggle = desktopPage.locator('button[title="打开/关闭 Diff 审查"]');
         if ((await diffToggle.getAttribute("aria-pressed")) === "true") {
           await diffToggle.click();
         }
         const beforeNewRows = await desktopPage
-          .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
+          .locator('aside[aria-label="左侧导航栏"] [data-session-id]')
           .count();
         await desktopPage
-          .locator('aside[aria-label="Left Sidebar"]')
-          .getByRole("button", { name: "New", exact: true })
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
           .click();
         await desktopPage.waitForFunction(
           (expected) =>
-            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected &&
+            document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length === expected &&
             document.querySelectorAll('[data-message-role="user"]').length === 0,
-          beforeNewRows + 1,
+          beforeNewRows,
           { timeout: 10_000 }
         );
         await desktopPage.waitForTimeout(150);
@@ -6601,9 +6625,9 @@ async function main() {
         const fileInput = desktopPage.locator('input[aria-label="Upload files or photos"]');
         const attachBar = desktopPage.locator('[data-testid="composer-attachments-bar"]');
         const sendBtn = desktopPage.locator('button[aria-label="Send message"]');
-        const textarea = desktopPage.locator('textarea[placeholder="Type / for commands"]');
+        const textarea = desktopPage.locator('textarea[placeholder="输入 / 查看快捷命令"]');
 
-        // 1) 上传文件与图片但不输入文字，校验 Send 按钮解锁并点击发送
+        // 1) 上传文件与图片但不输入文字，校验 Send 按钮解锁并点击发送（发送后才创建会话 +1）
         await fileInput.setInputFiles([
           {
             name: longDocName,
@@ -6623,10 +6647,11 @@ async function main() {
         }
         await sendBtn.click();
         await desktopPage.waitForFunction(
-          () =>
+          (expectedRows) =>
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expectedRows &&
             document.querySelectorAll('[data-message-role="user"]').length === 1 &&
             document.querySelectorAll('[data-message-role="assistant"]').length === 1,
-          undefined,
+          beforeNewRows + 1,
           { timeout: 15_000 }
         );
         await desktopPage.locator('text=Deterministic Mock Agent').first().waitFor({ state: "visible", timeout: 10_000 });
@@ -6688,7 +6713,7 @@ async function main() {
         const replayBubbles = await assertUserAttachmentBubbles("replay");
 
         // 5) 切换深色主题 + 1024x768 紧凑视口验证对比度与防溢出
-        await desktopPage.locator('button[title="Switch to dark theme"]').click();
+        await desktopPage.locator('button[title="切换到深色主题"]').click();
         await desktopPage.setViewportSize({ width: 1024, height: 768 });
         await desktopPage.waitForTimeout(250);
         const darkBubbles = await assertUserAttachmentBubbles("dark-1024");
@@ -6712,7 +6737,7 @@ async function main() {
           darkBubbles
         };
       } finally {
-        const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
         }
@@ -6799,12 +6824,12 @@ async function main() {
       const beforeLogsCount = ((await beforeLogsRes.json()).items ?? []).length;
 
       try {
-        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
-          await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
+          await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 5_000 });
         }
-        await desktopPage.locator('button[title="Settings"]').click();
-        const dialog = desktopPage.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await desktopPage.locator('button[title="设置"]').click();
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="local-custom-providers-section"]').waitFor({ state: "visible", timeout: 5_000 });
 
@@ -6915,28 +6940,34 @@ async function main() {
         await desktopPage.waitForTimeout(120);
 
         await closeAnyModal(desktopPage);
-        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-          const expandBtn = desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true });
+        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          const expandBtn = desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true });
           if (await expandBtn.isVisible().catch(() => false)) {
             await expandBtn.click();
-            await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+            await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 5_000 });
           }
         }
 
-        // 新建会话并发送消息，验证请求经 apiKeyEnv 直接命中本地直连上游而非中控网关
+        // 点击 New 进入空草稿态并发送消息，验证请求经 apiKeyEnv 直接命中本地直连上游而非中控网关
         const beforeCount15c = await desktopPage
-          .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
+          .locator('aside[aria-label="左侧导航栏"] [data-session-id]')
           .count();
-        await desktopPage.locator('aside[aria-label="Left Sidebar"]').getByRole("button", { name: "New", exact: true }).click();
+        await desktopPage.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
         await desktopPage.waitForFunction(
           (expected) =>
-            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected &&
+            document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length === expected &&
             document.querySelectorAll('[data-message-role="user"]').length === 0,
-          beforeCount15c + 1,
+          beforeCount15c,
           { timeout: 10_000 }
         );
         await sendPrompt(desktopPage, "Verify desktop env local custom provider");
         await desktopPage.locator('text=Direct response from local custom provider!').waitFor({ state: "visible", timeout: 15_000 });
+        await desktopPage.waitForFunction(
+          (expected) =>
+            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected,
+          beforeCount15c + 1,
+          { timeout: 10_000 }
+        );
 
         const afterLogsRes = await fetch(`${controlPlaneUrl}/api/admin/usage/logs?limit=100`, {
           headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
@@ -6959,8 +6990,8 @@ async function main() {
         return { screenshot, telemetry, directHitsCount: directHits.length };
       } finally {
         await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
-        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click().catch(() => {});
+        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click().catch(() => {});
         }
         await fetch(`${serverUrl}/rpc`, {
           method: "POST",
@@ -7011,26 +7042,26 @@ async function main() {
           undefined,
           { timeout: 15_000 }
         );
-        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
         }
-        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
-        const resetLightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 10_000 });
+        const resetLightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
         if (await resetLightSwitch.isVisible().catch(() => false)) {
           await resetLightSwitch.click();
           await desktopPage.waitForTimeout(150);
         }
 
-        const expandRight = desktopPage.getByRole("button", { name: "Expand right inspector", exact: true });
+        const expandRight = desktopPage.getByRole("button", { name: "展开右侧检查器", exact: true });
         if (await expandRight.isVisible().catch(() => false)) {
           await expandRight.click();
         }
-        const rightSidebar = desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]');
+        const rightSidebar = desktopPage.locator('aside[aria-label="右侧检查器"]');
         await rightSidebar.waitFor({ state: "visible", timeout: 8_000 });
 
         // 1) 点击 Save 弹出可编辑命名框，Esc 取消不落库
-        await rightSidebar.getByRole("button", { name: "Save", exact: true }).click();
-        const presetInput = rightSidebar.locator('input[aria-label="Preset name"]');
+        await rightSidebar.getByRole("button", { name: "保存", exact: true }).click();
+        const presetInput = rightSidebar.locator('input[aria-label="预设名称"]');
         await presetInput.waitFor({ state: "visible", timeout: 5_000 });
         const prefilledName = await presetInput.inputValue();
         if (!prefilledName.trim()) {
@@ -7042,25 +7073,25 @@ async function main() {
         }
 
         // 2) 保存第一个预设 "Frontend Review" (auto + Preset Docs enabled)
-        await rightSidebar.getByRole("button", { name: "Save", exact: true }).click();
+        await rightSidebar.getByRole("button", { name: "保存", exact: true }).click();
         await presetInput.fill("Frontend Review");
         await presetInput.press("Enter");
 
         const presetsList = rightSidebar.locator('[data-testid="environment-presets-list"]');
         await presetsList.waitFor({ state: "visible", timeout: 8_000 });
-        const applyFrontendBtn = presetsList.getByRole("button", { name: "Apply preset Frontend Review", exact: true });
+        const applyFrontendBtn = presetsList.getByRole("button", { name: "应用预设 Frontend Review", exact: true });
         await applyFrontendBtn.waitFor({ state: "visible", timeout: 5_000 });
 
         // 3) 切换权限模式为 plan 并关闭 Preset Docs，再保存第二个预设 "Strict Audit"
-        const permSelect = desktopPage.locator('select[aria-label="Execution Permission Mode"]');
+        const permSelect = desktopPage.locator('select[aria-label="执行权限模式"]');
         await permSelect.selectOption("plan");
-        await rightSidebar.getByRole("button", { name: "Toggle connector Preset Docs", exact: true }).click();
-        await rightSidebar.getByText("Off", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        await rightSidebar.getByRole("button", { name: "切换连接器 Preset Docs", exact: true }).click();
+        await rightSidebar.getByText("关闭", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
 
-        await rightSidebar.getByRole("button", { name: "Save", exact: true }).click();
-        await rightSidebar.locator('input[aria-label="Preset name"]').fill("Strict Audit");
-        await rightSidebar.getByRole("button", { name: "Confirm save preset", exact: true }).click();
-        const applyStrictBtn = presetsList.getByRole("button", { name: "Apply preset Strict Audit", exact: true });
+        await rightSidebar.getByRole("button", { name: "保存", exact: true }).click();
+        await rightSidebar.locator('input[aria-label="预设名称"]').fill("Strict Audit");
+        await rightSidebar.getByRole("button", { name: "确认保存预设", exact: true }).click();
+        const applyStrictBtn = presetsList.getByRole("button", { name: "应用预设 Strict Audit", exact: true });
         await applyStrictBtn.waitFor({ state: "visible", timeout: 5_000 });
 
         // 4) 页面刷新校验 preset.list 持久化回显
@@ -7071,7 +7102,7 @@ async function main() {
               .querySelector('[data-testid="context-ring-gauge"]')
               ?.getAttribute("aria-label")
               ?.startsWith("Context:");
-            const sel = document.querySelector('select[aria-label="Execution Permission Mode"]');
+            const sel = document.querySelector('select[aria-label="执行权限模式"]');
             return Boolean(ctxReady && sel && sel.value === "plan");
           },
           undefined,
@@ -7085,13 +7116,13 @@ async function main() {
         await applyFrontendBtn.click();
         await desktopPage.waitForFunction(
           () => {
-            const sel = document.querySelector('select[aria-label="Execution Permission Mode"]');
+            const sel = document.querySelector('select[aria-label="执行权限模式"]');
             return sel && sel.value === "auto";
           },
           undefined,
           { timeout: 8_000 }
         );
-        await rightSidebar.locator('button[aria-label="Toggle connector Preset Docs"]').getByText("Active").waitFor({
+        await rightSidebar.locator('button[aria-label="切换连接器 Preset Docs"]').getByText("已启用").waitFor({
           state: "visible",
           timeout: 8_000
         });
@@ -7104,12 +7135,12 @@ async function main() {
         const screenshot = await snap(desktopPage, "15d-env-presets-light.png");
 
         // 6) 验证重命名预设与覆盖更新预设，以及从新建会话入口直接选用预设 (#104)
-        await presetsList.getByRole("button", { name: "Rename preset Frontend Review", exact: true }).click();
-        const renamePresetInput = presetsList.locator('input[aria-label="Rename preset input"]');
+        await presetsList.getByRole("button", { name: "重命名预设 Frontend Review", exact: true }).click();
+        const renamePresetInput = presetsList.locator('input[aria-label="重命名预设输入框"]');
         await renamePresetInput.waitFor({ state: "visible", timeout: 5_000 });
         await renamePresetInput.fill("Frontend Renamed");
         await renamePresetInput.press("Enter");
-        const applyRenamedBtn = presetsList.getByRole("button", { name: "Apply preset Frontend Renamed", exact: true });
+        const applyRenamedBtn = presetsList.getByRole("button", { name: "应用预设 Frontend Renamed", exact: true });
         await applyRenamedBtn.waitFor({ state: "visible", timeout: 5_000 });
 
         await permSelect.selectOption("plan");
@@ -7119,31 +7150,31 @@ async function main() {
         await applyRenamedBtn.click();
         await desktopPage.waitForFunction(
           () => {
-            const sel = document.querySelector('select[aria-label="Execution Permission Mode"]');
+            const sel = document.querySelector('select[aria-label="执行权限模式"]');
             return sel && sel.value === "plan";
           },
           undefined,
           { timeout: 8_000 }
         );
 
-        const leftSidebar15d = desktopPage.locator('aside[aria-label="Left Sidebar"]');
+        const leftSidebar15d = desktopPage.locator('aside[aria-label="左侧导航栏"]');
         const beforeSessionCount15d = await leftSidebar15d.locator("[data-session-id]").count();
-        await leftSidebar15d.getByRole("button", { name: "New session from preset", exact: true }).click();
-        const newPresetMenu = leftSidebar15d.getByRole("menu", { name: "New session presets" });
+        await leftSidebar15d.getByRole("button", { name: "从环境预设新建对话", exact: true }).click();
+        const newPresetMenu = leftSidebar15d.getByRole("menu", { name: "新建对话预设列表" });
         await newPresetMenu.waitFor({ state: "visible", timeout: 5_000 });
         await newPresetMenu.getByRole("menuitem", { name: "New session with preset Frontend Renamed", exact: true }).click();
         await desktopPage.waitForFunction(
           (expected) => {
-            const count = document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length;
-            const sel = document.querySelector('select[aria-label="Execution Permission Mode"]');
+            const count = document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length;
+            const sel = document.querySelector('select[aria-label="执行权限模式"]');
             return count === expected && sel && sel.value === "plan";
           },
-          beforeSessionCount15d + 1,
+          beforeSessionCount15d,
           { timeout: 10_000 }
         );
 
         // 7) 切换深色主题检查视觉材质与防溢出
-        await desktopPage.locator('button[title="Switch to dark theme"]').click();
+        await desktopPage.locator('button[title="切换到深色主题"]').click();
         await desktopPage.waitForTimeout(200);
         if (!(await desktopPage.getByTestId("workbench-toast").isVisible().catch(() => false))) {
           await applyRenamedBtn.click();
@@ -7156,9 +7187,9 @@ async function main() {
         const darkScreenshot = await snap(desktopPage, "15e-env-presets-dark.png");
 
         // 8) 删除两个预设并刷新确认已彻底删除
-        await presetsList.getByRole("button", { name: "Delete preset Strict Audit", exact: true }).click();
+        await presetsList.getByRole("button", { name: "删除预设 Strict Audit", exact: true }).click();
         await applyStrictBtn.waitFor({ state: "hidden", timeout: 8_000 });
-        await presetsList.getByRole("button", { name: "Delete preset Frontend Renamed", exact: true }).click();
+        await presetsList.getByRole("button", { name: "删除预设 Frontend Renamed", exact: true }).click();
         await presetsList.waitFor({ state: "hidden", timeout: 8_000 });
 
         await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
@@ -7169,7 +7200,7 @@ async function main() {
 
         return { screenshot, darkScreenshot, telemetry: lightTelemetry, darkTelemetry, lightToastCheck, darkToastCheck };
       } finally {
-        const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
         }
@@ -7242,30 +7273,30 @@ async function main() {
           { timeout: 15_000 }
         );
 
-        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
-          await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
+          await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 5_000 });
         }
-        await desktopPage.locator('aside[aria-label="Left Sidebar"] [data-session-id]').first().waitFor({
+        await desktopPage.locator('aside[aria-label="左侧导航栏"] [data-session-id]').first().waitFor({
           state: "visible",
           timeout: 10_000
         });
-        if (!(await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
-          await desktopPage.locator('button[title="Expand right inspector"]').click();
-          await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+        if (!(await desktopPage.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+          await desktopPage.locator('button[title="展开右侧检查器"]').click();
+          await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
         }
 
         const beforeCount15eSkills = await desktopPage
-          .locator('aside[aria-label="Left Sidebar"] [data-session-id]')
+          .locator('aside[aria-label="左侧导航栏"] [data-session-id]')
           .count();
         const newBtn = desktopPage
-          .locator('aside[aria-label="Left Sidebar"]')
-          .getByRole("button", { name: "New", exact: true });
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true });
         await newBtn.waitFor({ state: "visible", timeout: 5_000 });
         await newBtn.click();
         await desktopPage.waitForFunction(
           (expected) =>
-            document.querySelectorAll('aside[aria-label="Left Sidebar"] [data-session-id]').length === expected &&
+            document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length === expected &&
             document.querySelectorAll('[data-message-role="user"]').length === 0 &&
             Boolean(
               document
@@ -7273,14 +7304,14 @@ async function main() {
                 ?.getAttribute("aria-label")
                 ?.startsWith("Context:")
             ),
-          beforeCount15eSkills + 1,
+          beforeCount15eSkills,
           { timeout: 10_000 }
         );
 
         await desktopPage.waitForFunction(
           (exp) => {
             const buttons = Array.from(
-              document.querySelectorAll('aside[aria-label="Right Inspector Sidebar"] button')
+              document.querySelectorAll('aside[aria-label="右侧检查器"] button')
             );
             const skillsBtn = buttons.find((b) =>
               Array.from(b.querySelectorAll("span")).some((s) => s.textContent?.trim() === "Skills")
@@ -7293,7 +7324,7 @@ async function main() {
           { timeout: 10_000 }
         );
 
-        const inspector = desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]');
+        const inspector = desktopPage.locator('aside[aria-label="右侧检查器"]');
         const inspectorSkillsBtn = inspector
           .locator("button")
           .filter({ has: desktopPage.locator('span:text-is("Skills")') })
@@ -7304,7 +7335,7 @@ async function main() {
         }
         await inspector.locator(':text("e2e-agent-skill")').first().waitFor({ state: "visible", timeout: 5_000 });
 
-        await desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Customize")').first().click();
+        await desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("自定义")').first().click();
         const dialog = desktopPage
           .locator('[role="dialog"]')
           .filter({ hasText: `Discovered Skills (${expectedCount})` })
@@ -7316,7 +7347,7 @@ async function main() {
         }
 
         const screenshot = await snap(desktopPage, "15e-agents-skills-discovery.png");
-        const closeBtn = dialog.locator('button:has-text("Close"), button[aria-label="Close"]').first();
+        const closeBtn = dialog.locator('button[aria-label="关闭弹窗"], button:has-text("关闭")').first();
         if (await closeBtn.isVisible().catch(() => false)) {
           await closeBtn.click();
         } else {
@@ -7339,7 +7370,7 @@ async function main() {
       try {
         await desktopPage.setViewportSize({ width: 1440, height: 900 });
         await desktopPage.waitForTimeout(200);
-        const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click();
           await desktopPage.waitForTimeout(150);
@@ -7354,8 +7385,8 @@ async function main() {
           return el ? parseFloat(getComputedStyle(el).fontSize) : 0;
         });
 
-        await desktopPage.locator('button[title="Settings"]').click();
-        const dialog = desktopPage.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await desktopPage.locator('button[title="设置"]').click();
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         const appearance = dialog.locator('[data-testid="settings-appearance-section"]');
         await appearance.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -7401,10 +7432,10 @@ async function main() {
           undefined,
           { timeout: 15_000 }
         );
-        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
         }
-        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+        await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 10_000 });
         const hintAfterReload = (await desktopPage.getByTestId("composer-send-shortcut-hint").textContent()) || "";
         const persistedScale = await desktopPage.evaluate(() => ({
           scale: document.documentElement.style.getPropertyValue("--prose-font-scale"),
@@ -7565,14 +7596,14 @@ async function main() {
           { timeout: 15_000 }
         );
 
-        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
         }
-        if (!(await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
-          await desktopPage.locator('button[title="Expand right inspector"]').click();
+        if (!(await desktopPage.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+          await desktopPage.locator('button[title="展开右侧检查器"]').click();
         }
 
-        const inspector = desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]');
+        const inspector = desktopPage.locator('aside[aria-label="右侧检查器"]');
         await inspector.locator('[data-context-row="skills"]').waitFor({ state: "visible", timeout: 10_000 });
 
         const parseRowTokens = async (rowKey) => {
@@ -7588,8 +7619,8 @@ async function main() {
           throw new Error(`15g 初始 Skills/Memory Token 异常: skills=${beforeSkillsTok}, mem=${beforeMemTok}`);
         }
 
-        await desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Customize")').first().click();
-        const dialog = desktopPage.locator('div[role="dialog"][aria-label="Customize Instructions, Skills & Memory"]');
+        await desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("自定义")').first().click();
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="自定义指令、Skills 与记忆"]');
         await dialog.waitFor({ state: "visible", timeout: 8_000 });
         await dialog.getByText("Project Scope", { exact: false }).first().waitFor({ state: "visible", timeout: 5_000 });
 
@@ -7602,8 +7633,8 @@ async function main() {
           timeout: 8_000
         });
 
-        await dialog.getByRole("switch", { name: "Disable skill e2e-toggle-skill" }).click();
-        await dialog.getByRole("switch", { name: "Enable skill e2e-toggle-skill" }).waitFor({
+        await dialog.getByRole("switch", { name: "停用 Skill e2e-toggle-skill" }).click();
+        await dialog.getByRole("switch", { name: "启用 Skill e2e-toggle-skill" }).waitFor({
           state: "visible",
           timeout: 5_000
         });
@@ -7620,21 +7651,21 @@ async function main() {
         const afterDisableSkillTok = await parseRowTokens("skills");
 
         // 重新启用技能并打开 Memory 编辑器在线修改保存
-        await dialog.getByRole("switch", { name: "Enable skill e2e-toggle-skill" }).click();
-        await dialog.getByRole("switch", { name: "Disable skill e2e-toggle-skill" }).waitFor({
+        await dialog.getByRole("switch", { name: "启用 Skill e2e-toggle-skill" }).click();
+        await dialog.getByRole("switch", { name: "停用 Skill e2e-toggle-skill" }).waitFor({
           state: "visible",
           timeout: 5_000
         });
 
-        await dialog.getByRole("button", { name: "Edit Project AGENTS.md" }).click();
-        const memEditor = dialog.getByLabel("Memory editor for Project AGENTS.md");
+        await dialog.getByRole("button", { name: "编辑 Project AGENTS.md" }).click();
+        const memEditor = dialog.getByLabel("Project AGENTS.md 记忆编辑器");
         await memEditor.waitFor({ state: "visible", timeout: 5_000 });
         const expandedAgentsMd =
           "# E2E Project Agents\n" +
           "Verified strict static DDL, RBAC isolation, and zero secret exposure. ".repeat(8);
         await memEditor.fill(expandedAgentsMd);
-        await dialog.getByRole("button", { name: "Save Memory" }).click();
-        await dialog.getByText("Memory file saved (/memories/AGENTS.md).", { exact: true }).waitFor({
+        await dialog.getByRole("button", { name: "保存记忆" }).click();
+        await dialog.getByText("已保存记忆文件（/memories/AGENTS.md）。", { exact: true }).waitFor({
           state: "visible",
           timeout: 8_000
         });
@@ -7666,11 +7697,11 @@ async function main() {
 
         // 切深色主题并打开 Memory Edit 展示编辑态与双主题对比度，同时校验 1024px 响应式无溢出
         await closeAnyModal(desktopPage);
-        await desktopPage.locator('button[title="Switch to dark theme"]').click();
-        await desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Customize")').first().click();
+        await desktopPage.locator('button[title="切换到深色主题"]').click();
+        await desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("自定义")').first().click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
-        await dialog.getByRole("button", { name: "Edit Project AGENTS.md" }).click();
-        const darkMemEditor = dialog.getByLabel("Memory editor for Project AGENTS.md");
+        await dialog.getByRole("button", { name: "编辑 Project AGENTS.md" }).click();
+        const darkMemEditor = dialog.getByLabel("Project AGENTS.md 记忆编辑器");
         await darkMemEditor.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.getByTestId("memory-item-/memories/AGENTS.md").scrollIntoViewIfNeeded();
         const modalDarkTelemetry = await collectDomTelemetry(desktopPage);
@@ -7705,7 +7736,7 @@ async function main() {
         // 关闭弹窗并还原浅色后校验工作台主区与 Composer 无遮挡遥测
         await closeAnyModal(desktopPage);
         await dialog.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
-        const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click();
           await desktopPage.waitForTimeout(150);
@@ -7731,7 +7762,7 @@ async function main() {
       } finally {
         await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
         await closeAnyModal(desktopPage).catch(() => {});
-        const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
         }
@@ -7765,17 +7796,17 @@ async function main() {
       try {
         await desktopPage.setViewportSize({ width: 1440, height: 900 });
         await desktopPage.waitForTimeout(250);
-        const leftSidebar15h = desktopPage.locator('aside[aria-label="Left Sidebar"]');
+        const leftSidebar15h = desktopPage.locator('aside[aria-label="左侧导航栏"]');
         if (!(await leftSidebar15h.isVisible().catch(() => false))) {
-          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+          await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
           await leftSidebar15h.waitFor({ state: "visible", timeout: 5_000 });
         }
-        const rightInspector15h = desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]');
+        const rightInspector15h = desktopPage.locator('aside[aria-label="右侧检查器"]');
         if (!(await rightInspector15h.isVisible().catch(() => false))) {
-          await desktopPage.locator('button[title="Expand right inspector"]').click();
+          await desktopPage.locator('button[title="展开右侧检查器"]').click();
           await rightInspector15h.waitFor({ state: "visible", timeout: 5_000 });
         }
-        await leftSidebar15h.getByRole("button", { name: "New", exact: true }).click();
+        await leftSidebar15h.getByRole("button", { name: "新建对话", exact: true }).click();
         await desktopPage.waitForFunction(
           () => document.querySelectorAll('[data-message-role="user"]').length === 0,
           undefined,
@@ -7783,14 +7814,14 @@ async function main() {
         );
 
         await sendPrompt(desktopPage, "[code-artifact] Generate Python helper artifact");
-        const artifactPane = desktopPage.locator('section[aria-label="Artifacts Preview Pane"]');
+        const artifactPane = desktopPage.locator('section[aria-label="产物预览"]');
         await artifactPane.waitFor({ state: "visible", timeout: 15_000 });
         await artifactPane.getByRole("heading", { name: "Helper Script" }).waitFor({ state: "visible", timeout: 8_000 });
         await artifactPane.getByText("python", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
 
         // 1) 验证 Export 按钮生成 .py 后缀而非 .md
         const downloadPromise = desktopPage.waitForEvent("download", { timeout: 10_000 });
-        await artifactPane.getByRole("button", { name: "Export artifact", exact: true }).click();
+        await artifactPane.getByRole("button", { name: "导出产物", exact: true }).click();
         const download = await downloadPromise;
         const suggestedFilename = download.suggestedFilename();
         if (suggestedFilename !== "Helper_Script.py") {
@@ -7798,7 +7829,7 @@ async function main() {
         }
 
         // 2) 验证 Save to workspace 一键保存至工作区并同步更新文件树
-        await artifactPane.getByRole("button", { name: "Save to workspace", exact: true }).click();
+        await artifactPane.getByRole("button", { name: "保存到工作区", exact: true }).click();
         const deadline15h = Date.now() + 8_000;
         while (!fs.existsSync(savedScriptPath)) {
           if (Date.now() > deadline15h) {
@@ -7819,9 +7850,9 @@ async function main() {
         const screenshot = await snap(desktopPage, "15j-artifact-code-save-workspace.png");
 
         // 关闭 Artifacts 面板并打开 File Explorer 校验新保存的文件已同步至目录树
-        await artifactPane.getByRole("button", { name: "Close artifact pane", exact: true }).click();
-        await desktopPage.locator('button[title="Toggle File Explorer"]').click();
-        const fileExplorer = desktopPage.locator('section[aria-label="File Explorer"]');
+        await artifactPane.getByRole("button", { name: "关闭产物面板", exact: true }).click();
+        await desktopPage.locator('button[title="打开/关闭文件浏览"]').click();
+        const fileExplorer = desktopPage.locator('section[aria-label="文件浏览"]');
         await fileExplorer.waitFor({ state: "visible", timeout: 8_000 });
         await fileExplorer.getByText("Helper_Script.py", { exact: true }).waitFor({
           state: "visible",
@@ -7829,7 +7860,7 @@ async function main() {
         });
         return { screenshot, suggestedFilename, telemetry };
       } finally {
-        const filesToggle = desktopPage.locator('button[title="Toggle File Explorer"]');
+        const filesToggle = desktopPage.locator('button[title="打开/关闭文件浏览"]');
         if ((await filesToggle.getAttribute("aria-pressed").catch(() => "false")) === "true") {
           await filesToggle.click().catch(() => {});
         }
@@ -7856,10 +7887,10 @@ async function main() {
       const createdSessions = [];
 
       const ensureLeftSidebar = async () => {
-        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
+        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
         }
-        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 10_000 });
+        await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 10_000 });
       };
       const ensureTheme = async (target) => {
         await closeAnyModal(desktopPage).catch(() => {});
@@ -7867,7 +7898,7 @@ async function main() {
         const isDark = await desktopPage.evaluate(() => document.documentElement.classList.contains("dark"));
         if ((target === "dark") !== isDark) {
           await desktopPage
-            .locator(`button[title="${target === "dark" ? "Switch to dark theme" : "Switch to light theme"}"]`)
+            .locator(`button[title="${target === "dark" ? "切换到深色主题" : "切换到浅色主题"}"]`)
             .click();
         }
         await desktopPage.waitForFunction(
@@ -7923,13 +7954,13 @@ async function main() {
         );
         await ensureTheme("light");
         await desktopPage.waitForFunction(
-          (id) => Boolean(document.querySelector(`select[aria-label="Active Model"] option[value="${id}"]`)),
+          (id) => Boolean(document.querySelector(`select[aria-label="当前模型"] option[value="${id}"]`)),
           mockModelId,
           { timeout: 10_000 }
         );
 
         // 1) 会话 A：通过 ComposerDock 底部微控栏切到 off 快速模式，全局模型设置不得被改动
-        const newBtn = desktopPage.locator('aside[aria-label="Left Sidebar"]').getByRole("button", { name: "New", exact: true });
+        const newBtn = desktopPage.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true });
         await newBtn.click();
         await desktopPage.waitForFunction(
           () => document.querySelectorAll('[data-message-role="user"]').length === 0,
@@ -7937,7 +7968,7 @@ async function main() {
           { timeout: 10_000 }
         );
 
-        const activeModelSelect = desktopPage.locator('select[aria-label="Active Model"]');
+        const activeModelSelect = desktopPage.locator('select[aria-label="当前模型"]');
         await activeModelSelect.selectOption(mockModelId);
         const reasoningSelect = desktopPage.getByTestId("session-reasoning-select");
         await reasoningSelect.waitFor({ state: "visible", timeout: 8_000 });
@@ -8016,8 +8047,8 @@ async function main() {
         }
 
         // 3) SettingsModal Permissions 分区：配置 Allow / Deny 规则，刷新后校验持久化与深浅双主题、1024px 响应式
-        await desktopPage.locator('button[title="Settings"]').click();
-        const dialog = desktopPage.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        await desktopPage.locator('button[title="设置"]').click();
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         const permSection = dialog.getByTestId("settings-permissions-section");
         await permSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -8054,7 +8085,7 @@ async function main() {
           { timeout: 15_000 }
         );
         await ensureTheme("light");
-        await desktopPage.locator('button[title="Settings"]').click();
+        await desktopPage.locator('button[title="设置"]').click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await permSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
         const persistedRulesOk = await desktopPage.evaluate(() => {
@@ -8077,7 +8108,7 @@ async function main() {
 
         // 切深色主题校验 Permissions 区域对比度与 1024px 响应式无溢出
         await ensureTheme("dark");
-        await desktopPage.locator('button[title="Settings"]').click();
+        await desktopPage.locator('button[title="设置"]').click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await permSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
         await desktopPage.waitForTimeout(150);
@@ -8138,25 +8169,25 @@ async function main() {
       try {
         await desktopPage.setViewportSize({ width: 1440, height: 900 });
         await desktopPage.waitForTimeout(200);
-        if (!(await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').isVisible().catch(() => false))) {
-          const expandRight = desktopPage.getByRole("button", { name: "Expand right inspector", exact: true });
+        if (!(await desktopPage.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+          const expandRight = desktopPage.getByRole("button", { name: "展开右侧检查器", exact: true });
           if (await expandRight.isVisible().catch(() => false)) {
             await expandRight.click();
-            await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+            await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
           }
         }
-        const darkBtn = desktopPage.locator('button[title="Switch to dark theme"]');
+        const darkBtn = desktopPage.locator('button[title="切换到深色主题"]');
         if (await darkBtn.isVisible().catch(() => false)) {
           await darkBtn.click();
           await desktopPage.waitForTimeout(150);
         }
-        if (!(await desktopPage.locator('section[aria-label="Terminal"]').isVisible().catch(() => false))) {
+        if (!(await desktopPage.locator('section[aria-label="终端"]').isVisible().catch(() => false))) {
           await desktopPage.keyboard.press("Control+`");
-          await desktopPage.locator('section[aria-label="Terminal"]').waitFor({ state: "visible", timeout: 5_000 });
+          await desktopPage.locator('section[aria-label="终端"]').waitFor({ state: "visible", timeout: 5_000 });
         }
 
         // 1) Desktop 1440px 深色 + 终端开启：通过右键刷新文件树触发 Toast 并截图
-        await desktopPage.locator('aside[aria-label="Right Inspector Sidebar"] h3:has-text("Environment")').click({ button: "right" });
+        await desktopPage.locator('aside[aria-label="右侧检查器"] h3:has-text("运行环境")').click({ button: "right" });
         const menu15j = desktopPage.locator('div[role="menu"][aria-label="上下文菜单"]');
         await menu15j.waitFor({ state: "visible", timeout: 5_000 });
         await menu15j.locator('button[role="menuitem"]', { hasText: "刷新工作区文件树" }).first().click();
@@ -8166,7 +8197,7 @@ async function main() {
         const screenshot = await snap(desktopPage, "15j-desktop-toast-safe-area-dark.png");
 
         // 2) 切回浅色并进入 1024x768 紧凑桌面端（窗口控制按钮位于 main > header），触发右键复制 Toast 校验零碰撞
-        const lightBtn = desktopPage.locator('button[title="Switch to light theme"]');
+        const lightBtn = desktopPage.locator('button[title="切换到浅色主题"]');
         if (await lightBtn.isVisible().catch(() => false)) {
           await lightBtn.click();
           await desktopPage.waitForTimeout(150);
@@ -8191,13 +8222,13 @@ async function main() {
         const compactShot = await snap(desktopPage, "15k-desktop-toast-safe-area-compact-1024.png");
 
         // 3) 在 1024px 紧凑屏下打开左侧栏抽屉时重新校验，确保 Toast 也不与 LeftSidebar 抽屉碰撞
-        await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
-        await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+        await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
+        await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 5_000 });
         if (!(await desktopPage.getByTestId("workbench-toast").isVisible().catch(() => false))) {
-          await desktopPage.locator('button[aria-label="Close compact navigation"]').click();
+          await desktopPage.locator('button[aria-label="关闭紧凑导航栏"]').click();
           await triggerDesktopCopyToast();
-          await desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true }).click();
-          await desktopPage.locator('aside[aria-label="Left Sidebar"]').waitFor({ state: "visible", timeout: 5_000 });
+          await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
+          await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 5_000 });
         }
         const desktopCompactDrawerCheck = await assertToastSafeArea(desktopPage, "15k-desktop-toast-compact-1024-left-drawer");
 
@@ -8211,18 +8242,18 @@ async function main() {
           desktopCompactDrawerCheck
         };
       } finally {
-        const closeNav = desktopPage.locator('button[aria-label="Close compact navigation"]');
+        const closeNav = desktopPage.locator('button[aria-label="关闭紧凑导航栏"]');
         if (await closeNav.isVisible().catch(() => false)) {
           await closeNav.click().catch(() => {});
         }
         await desktopPage.getByTestId("composer-input").fill("").catch(() => {});
-        const closeTermBtn = desktopPage.locator('section[aria-label="Terminal"] button[title="Close terminal"], section[aria-label="Terminal"] button[aria-label="Close terminal"]');
+        const closeTermBtn = desktopPage.locator('section[aria-label="终端"] button[title="关闭终端"], section[aria-label="终端"] button[aria-label="关闭终端"]');
         if (await closeTermBtn.first().isVisible().catch(() => false)) {
           await closeTermBtn.first().click().catch(() => {});
-        } else if (await desktopPage.locator('section[aria-label="Terminal"]').isVisible().catch(() => false)) {
+        } else if (await desktopPage.locator('section[aria-label="终端"]').isVisible().catch(() => false)) {
           await desktopPage.keyboard.press("Control+`").catch(() => {});
         }
-        const lightSwitch = desktopPage.locator('button[title="Switch to light theme"]');
+        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
         }
@@ -8235,20 +8266,20 @@ async function main() {
       try {
         await desktopPage.setViewportSize({ width: 1440, height: 900 });
         await desktopPage.waitForTimeout(150);
-        if (!(await desktopPage.locator('aside[aria-label="Left Sidebar"]').isVisible().catch(() => false))) {
-          const expandBtn = desktopPage.getByRole("button", { name: "Expand left sidebar", exact: true });
+        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          const expandBtn = desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true });
           if (await expandBtn.isVisible().catch(() => false)) {
             await expandBtn.click();
           }
         }
-        const accountBtn = desktopPage.locator('aside[aria-label="Left Sidebar"] button:has-text("Local Daemon")');
+        const accountBtn = desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("本地守护进程")');
         await accountBtn.waitFor({ state: "visible", timeout: 5_000 });
         await accountBtn.click();
         const openAccountUsageBtn = desktopPage.locator('[data-testid="sidebar-account-usage-btn"]');
         await openAccountUsageBtn.waitFor({ state: "visible", timeout: 5_000 });
         await openAccountUsageBtn.click();
 
-        const dialog = desktopPage.locator('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
         await dialog.locator('[data-testid="local-direct-usage-card"]').waitFor({ state: "visible", timeout: 8_000 });
@@ -8291,7 +8322,7 @@ async function main() {
         await modalToast.waitFor({ state: "visible", timeout: 4_000 });
         const modalToastCheck = await desktopPage.evaluate(() => {
           const toastEl = document.querySelector('[data-testid="workbench-toast"]');
-          const dialogEl = document.querySelector('div[role="dialog"][aria-label="Settings · Providers & Gateway"]');
+          const dialogEl = document.querySelector('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
           const tb = toastEl?.getBoundingClientRect() ?? null;
           const db = dialogEl?.getBoundingClientRect() ?? null;
           return {
@@ -8346,8 +8377,8 @@ async function main() {
         }
         const loginShot = await snap(adminPage, "16a-admin-login.png");
 
-        await adminPage.locator('input[aria-label="Email"]').fill(e2eCredentials.email);
-        await adminPage.locator('input[aria-label="Password"]').fill(e2eCredentials.password);
+        await adminPage.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await adminPage.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
         await adminPage.locator('button[type="submit"]').click();
 
         await adminPage.locator('[data-testid="admin-overview-view"]').waitFor({ state: "visible", timeout: 15_000 });
@@ -8357,7 +8388,7 @@ async function main() {
         }
 
         // #116 校验侧栏单行角色徽章、aria-current="page" 与浅色模式下悬停背景变化
-        const nav = adminPage.locator('nav[aria-label="Control Center Sections"]');
+        const nav = adminPage.locator('nav[aria-label="中控台导航"]');
         const assertSingleActiveNav = async (expectedLabel) => {
           const navState = await nav.evaluate((navEl) => {
             const buttons = Array.from(navEl.querySelectorAll("button"));
@@ -8385,7 +8416,7 @@ async function main() {
 
         const assertSidebarRoleBadgeSingleLine = async (pageObj, expectedText) => {
           const check = await pageObj.evaluate((roleText) => {
-            const sidebar = document.querySelector('aside[aria-label="Admin Navigation Sidebar"]');
+            const sidebar = document.querySelector('aside[aria-label="中控导航栏"]');
             if (!sidebar) return { found: false };
             const badges = Array.from(sidebar.querySelectorAll('[data-status-tone]'));
             const badge = badges.find((el) => el.textContent?.trim() === roleText);
@@ -8426,8 +8457,8 @@ async function main() {
           return { beforeBg, afterBg };
         };
 
-        await assertSidebarRoleBadgeSingleLine(adminPage, "org_admin");
-        await assertSingleActiveNav("总览 Overview");
+        await assertSidebarRoleBadgeSingleLine(adminPage, "组织管理员");
+        await assertSingleActiveNav("总览");
         await assertButtonHoverChangesBg(adminPage, nav.getByRole("button", { name: "用户与角色" }), "浅色侧栏菜单 用户与角色");
         await assertButtonHoverChangesBg(
           adminPage,
@@ -8436,7 +8467,7 @@ async function main() {
         );
         await assertButtonHoverChangesBg(
           adminPage,
-          adminPage.locator('aside[aria-label="Admin Navigation Sidebar"] button:has-text("深色")'),
+          adminPage.locator('aside[aria-label="中控导航栏"] button:has-text("深色")'),
           "浅色侧栏 深色按钮"
         );
         await adminPage.mouse.move(10, 10);
@@ -8806,7 +8837,7 @@ async function main() {
         );
         await assertButtonHoverChangesBg(
           adminPage,
-          adminPage.locator('aside[aria-label="Admin Navigation Sidebar"] button:has-text("浅色")'),
+          adminPage.locator('aside[aria-label="中控导航栏"] button:has-text("浅色")'),
           "深色侧栏 浅色按钮"
         );
         await adminPage.mouse.move(10, 10);
@@ -9036,19 +9067,19 @@ async function main() {
       // 1) 普通 member 登录中控门户：正常进入个人中心（我的用量 / 个人资料 / 我的工作区），无任何组织管理菜单
       await rbacPage.goto(adminUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
       await rbacPage.locator('[data-testid="admin-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
-      await rbacPage.locator('input[aria-label="Email"]').fill(memberCreds.email);
-      await rbacPage.locator('input[aria-label="Password"]').fill(memberCreds.password);
+      await rbacPage.locator('input[aria-label="邮箱"]').fill(memberCreds.email);
+      await rbacPage.locator('input[aria-label="密码"]').fill(memberCreds.password);
       await rbacPage.locator('button[type="submit"]').click();
 
       await rbacPage.locator('[data-testid="portal-my-usage-view"]').waitFor({ state: "visible", timeout: 15_000 });
-      const memberNav = rbacPage.locator('nav[aria-label="Control Center Sections"]');
-      if ((await memberNav.getByText("总览 Overview").count()) !== 0) {
+      const memberNav = rbacPage.locator('nav[aria-label="中控台导航"]');
+      if ((await memberNav.getByText("总览").count()) !== 0) {
         throw new Error("普通 member 不应看到“总览 Overview”组织管理导航项");
       }
 
       const assertRbacBadgeSingleLine = async (expectedRoleLabel) => {
         const badgeCheck = await rbacPage.evaluate((roleText) => {
-          const sidebar = document.querySelector('aside[aria-label="Admin Navigation Sidebar"]');
+          const sidebar = document.querySelector('aside[aria-label="中控导航栏"]');
           if (!sidebar) return { found: false };
           const badges = Array.from(sidebar.querySelectorAll('[data-status-tone]'));
           const badge = badges.find((el) => el.textContent?.trim() === roleText);
@@ -9086,7 +9117,7 @@ async function main() {
       };
 
       await assertRbacActiveNav(memberNav, "我的用量");
-      await assertRbacBadgeSingleLine("member (普通成员)");
+      await assertRbacBadgeSingleLine("普通成员");
 
       await memberNav.getByText("个人资料与安全").click();
       await rbacPage.locator('[data-testid="portal-my-profile-view"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -9098,7 +9129,7 @@ async function main() {
       await memberNav.getByText("我的工作区与模型").click();
       await rbacPage.locator('[data-testid="portal-my-resources-view"]').waitFor({ state: "visible", timeout: 10_000 });
       await assertRbacActiveNav(memberNav, "我的工作区与模型");
-      await assertRbacBadgeSingleLine("member (普通成员)");
+      await assertRbacBadgeSingleLine("普通成员");
 
       const forbiddenTelemetry = await collectDomTelemetry(rbacPage);
       if (forbiddenTelemetry.horizontalOverflowPx > 0 || forbiddenTelemetry.unlabeledVisibleButtonsCount > 0) {
@@ -9106,19 +9137,19 @@ async function main() {
       }
       const forbiddenShot = await snap(rbacPage, "16g-portal-member-view.png");
 
-      await rbacPage.locator('aside[aria-label="Admin Navigation Sidebar"] button:has-text("退出")').click();
+      await rbacPage.locator('aside[aria-label="中控导航栏"] button:has-text("退出")').click();
       await rbacPage.locator('[data-testid="admin-login-view"]').waitFor({ state: "visible", timeout: 10_000 });
 
       // 2) 前端 auditor 只读裁剪校验
-      await rbacPage.locator('input[aria-label="Email"]').fill(auditorCreds.email);
-      await rbacPage.locator('input[aria-label="Password"]').fill(auditorCreds.password);
+      await rbacPage.locator('input[aria-label="邮箱"]').fill(auditorCreds.email);
+      await rbacPage.locator('input[aria-label="密码"]').fill(auditorCreds.password);
       await rbacPage.locator('button[type="submit"]').click();
 
       await rbacPage.locator('[data-testid="admin-overview-view"]').waitFor({ state: "visible", timeout: 15_000 });
-      await rbacPage.getByText("auditor (只读)", { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
-      await assertRbacBadgeSingleLine("auditor (只读)");
-      const nav = rbacPage.locator('nav[aria-label="Control Center Sections"]');
-      await assertRbacActiveNav(nav, "总览 Overview");
+      await rbacPage.getByText("审计员（只读）", { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+      await assertRbacBadgeSingleLine("审计员（只读）");
+      const nav = rbacPage.locator('nav[aria-label="中控台导航"]');
+      await assertRbacActiveNav(nav, "总览");
       if ((await nav.getByText("安全策略").count()) !== 0) {
         throw new Error("auditor 角色不应看到“安全策略”导航项");
       }

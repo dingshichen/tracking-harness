@@ -41,6 +41,7 @@ import {
   type FileDiffRecord
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
+import { formatPermissionModeLabel, formatTakeoverReasonLabel } from "../utils/labels.js";
 import {
   isAwaitingInterruptStatus,
   useHarnessStore,
@@ -90,7 +91,7 @@ const ReasoningPart: React.FC<{ text: string }> = ({ text }) => {
         style={{ color: "var(--text-secondary)" }}
       >
         {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-        <span>Thinking</span>
+        <span>思考过程</span>
       </button>
       {expanded && (
         <div
@@ -192,7 +193,7 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
                 color: "var(--accent)"
               }}
             >
-              Awaiting input
+              等待输入
             </span>
           )}
           {isFailed && (
@@ -204,12 +205,12 @@ const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
                 color: "var(--diff-del-fg)"
               }}
             >
-              Failed
+              失败
             </span>
           )}
         </div>
         <span className="shrink-0" style={{ color: isFailed ? "var(--diff-del-fg)" : "var(--text-muted)" }}>
-          {isVerbose ? "Hide" : "Details"}
+          {isVerbose ? "收起" : "详情"}
         </span>
       </button>
 
@@ -1314,10 +1315,10 @@ const AssistantMessageRow: React.FC = () => {
           <span>{formatUsageSourceLabel(usage.source)}</span>
           {usage.modelLabel && <span>· {usage.modelLabel}</span>}
           <span>
-            · {formatTokenCount(usage.totalTokens)} tok (in {formatTokenCount(usage.inputTokens)} / out{" "}
+            · {formatTokenCount(usage.totalTokens)} Token（输入 {formatTokenCount(usage.inputTokens)} / 输出{" "}
             {formatTokenCount(usage.outputTokens)}
-            {usage.cachedInputTokens > 0 ? ` / cached ${formatTokenCount(usage.cachedInputTokens)}` : ""}
-            )
+            {usage.cachedInputTokens > 0 ? ` / 缓存 ${formatTokenCount(usage.cachedInputTokens)}` : ""}
+            ）
           </span>
         </div>
       )}
@@ -1334,7 +1335,7 @@ export const LiveTodoStrip: React.FC = () => {
   return (
     <div data-live-todo-container className="min-w-0 shrink-0 px-6 pb-3">
       <section
-        aria-label="Live Execution Plan"
+        aria-label="实时执行计划"
         className="mx-auto w-full min-w-0 max-w-[740px] rounded-xl px-3 py-2"
         style={{
           backgroundColor: "var(--bg-sidebar)",
@@ -1344,22 +1345,22 @@ export const LiveTodoStrip: React.FC = () => {
         <div className="flex min-w-0 items-center gap-2">
           <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
           <span
-            className="min-w-0 truncate text-[11px] font-medium uppercase tracking-[0.12em]"
+            className="min-w-0 truncate text-[11px] font-medium tracking-[0.06em]"
             style={{ color: "var(--text-secondary)" }}
           >
-            Live Execution Plan
+            实时执行计划
           </span>
           <button
             type="button"
             aria-expanded={expanded}
             aria-controls={contentId}
-            aria-label={expanded ? "Collapse execution plan" : "Expand execution plan"}
+            aria-label={expanded ? "收起执行计划" : "展开执行计划"}
             onClick={() => setExpanded((v) => !v)}
             className="ml-auto flex min-h-6 shrink-0 items-center gap-1 rounded-md px-1.5 py-1 transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
             style={{ color: "var(--text-secondary)" }}
           >
             <span className="text-[10px]">
-              {todos.filter((t) => t.status === "completed").length}/{todos.length} completed
+              已完成 {todos.filter((t) => t.status === "completed").length}/{todos.length}
             </span>
             {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
           </button>
@@ -1659,7 +1660,7 @@ const ClarificationCard: React.FC<{
         </div>
         {interrupt.questions.length > 1 && (
           <span className="shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>
-            {answeredCount}/{interrupt.questions.length} answered
+            已回答 {answeredCount}/{interrupt.questions.length}
           </span>
         )}
       </div>
@@ -1677,7 +1678,7 @@ const ClarificationCard: React.FC<{
                 </div>
                 {q.multiSelect && (
                   <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    Select all that apply
+                    可多选
                   </span>
                 )}
               </div>
@@ -1739,7 +1740,7 @@ const ClarificationCard: React.FC<{
                             color: selected ? "#ffffff" : "var(--accent)"
                           }}
                         >
-                          Recommended
+                          推荐
                         </span>
                       )}
                     </button>
@@ -1749,8 +1750,8 @@ const ClarificationCard: React.FC<{
               {q.allowFreeText && (
                 <input
                   type="text"
-                  aria-label={`Custom answer for ${q.question}`}
-                  placeholder="Or specify custom preference..."
+                  aria-label={`${q.question} 的自定义回答`}
+                  placeholder="或输入自定义偏好..."
                   disabled={isSubmitting}
                   value={freeText[q.id] ?? ""}
                   onChange={(e) => handleFreeTextChange(q, e.target.value)}
@@ -1779,7 +1780,7 @@ const ClarificationCard: React.FC<{
 
       <div className="mt-3 flex items-center justify-between gap-2">
         <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-          {!canSubmit ? "Select an option or enter a custom answer to continue." : ""}
+          {!canSubmit ? "请选择一个选项或输入自定义回答后继续。" : ""}
         </span>
         <InterruptActionButton
           variant="primary"
@@ -1788,7 +1789,7 @@ const ClarificationCard: React.FC<{
           muted={!canSubmit && !isSubmitting}
           onClick={() => void handleContinue()}
         >
-          Continue
+          继续
         </InterruptActionButton>
       </div>
     </div>
@@ -1817,7 +1818,7 @@ const ApprovalCard: React.FC<{
     >
       <div className="flex items-center gap-2 text-sm font-semibold">
         <AlertTriangle className="h-4 w-4" style={{ color: "var(--accent)" }} />
-        <span>Approval Required: {interrupt.toolName}</span>
+        <span>需要工具审批：{interrupt.toolName}</span>
       </div>
       <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
         {interrupt.description}
@@ -1836,7 +1837,7 @@ const ApprovalCard: React.FC<{
           loading={submittingAction === "reject"}
           onClick={() => void runAction("reject", () => onSubmit("reject"))}
         >
-          Reject
+          拒绝
         </InterruptActionButton>
         <InterruptActionButton
           variant="primary"
@@ -1844,7 +1845,7 @@ const ApprovalCard: React.FC<{
           loading={submittingAction === "approve"}
           onClick={() => void runAction("approve", () => onSubmit("approve"))}
         >
-          Approve Execution
+          批准执行
         </InterruptActionButton>
       </div>
     </div>
@@ -1875,7 +1876,7 @@ const TakeoverCard: React.FC<{
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm font-semibold">
           <MonitorPlay className="h-4 w-4" style={{ color: "var(--accent)" }} />
-          <span>Human Takeover Required ({interrupt.reason})</span>
+          <span>需要人工接管（{formatTakeoverReasonLabel(interrupt.reason)}）</span>
         </div>
         <span className="font-code text-xs" style={{ color: "var(--text-muted)" }}>
           {interrupt.url}
@@ -1891,7 +1892,7 @@ const TakeoverCard: React.FC<{
         </div>
       ) : interrupt.screenshotBase64 ? (
         <img
-          alt="Takeover Screenshot"
+          alt="接管页面截图"
           src={`data:image/png;base64,${interrupt.screenshotBase64}`}
           className="mt-3 max-h-60 rounded-xl border border-[var(--border-subtle)]"
         />
@@ -1906,7 +1907,7 @@ const TakeoverCard: React.FC<{
           loading={submittingAction === "aborted"}
           onClick={() => void runAction("aborted", () => onSubmit("aborted"))}
         >
-          Abort Task
+          中止任务
         </InterruptActionButton>
         <InterruptActionButton
           variant="primary"
@@ -1914,7 +1915,7 @@ const TakeoverCard: React.FC<{
           loading={submittingAction === "resumed"}
           onClick={() => void runAction("resumed", () => onSubmit("resumed"))}
         >
-          I Solved It — Resume Agent
+          已完成处理，继续执行
         </InterruptActionButton>
       </div>
     </div>
@@ -1985,10 +1986,10 @@ export const SessionErrorCard: React.FC = () => {
   if (!sessionError) return null;
 
   const isSendFailure = sessionError.code === "SEND_MESSAGE_ERROR";
-  const titleText = isSendFailure ? "Failed to send message" : "Execution failed";
+  const titleText = isSendFailure ? "发送消息失败" : "执行失败";
   const guidanceText = isSendFailure
-    ? "Check your gateway connection or model settings, then try sending again."
-    : "Review your provider credentials or model settings, or send a message to retry.";
+    ? "请检查网关连接或模型设置后重新发送。"
+    : "请核对供应商凭据或模型设置，或直接发送消息重试。";
 
   return (
     <div
@@ -2049,15 +2050,15 @@ export const SessionErrorCard: React.FC = () => {
                 }}
               >
                 <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-                <span>Open Settings</span>
+                <span>打开设置</span>
               </button>
             </div>
           </div>
         </div>
         <button
           type="button"
-          aria-label="Dismiss error"
-          title="Dismiss error"
+          aria-label="关闭错误提示"
+          title="关闭错误提示"
           onClick={clearSessionError}
           className="shrink-0 rounded-lg p-1 transition hover:bg-[var(--bg-hover)]"
           style={{ color: "var(--text-secondary)" }}
@@ -2080,34 +2081,30 @@ interface StarterPromptItem {
 const STARTER_PROMPTS: StarterPromptItem[] = [
   {
     id: "architecture",
-    title: "Map repository architecture",
-    description: "Inspect packages, entry points, and event flow",
-    prompt:
-      "Map out the architecture of this workspace, key packages, entry points, and request/event flow.",
+    title: "梳理仓库架构",
+    description: "查看核心包结构、入口文件与事件流转",
+    prompt: "请梳理当前工作区的整体架构、核心子包、入口文件以及请求/事件流转方式。",
     Icon: Compass
   },
   {
     id: "git-review",
-    title: "Review local Git changes",
-    description: "Summarize diffs and spot potential edge cases",
-    prompt:
-      "Review current local Git changes in this workspace and highlight any edge cases or regressions.",
+    title: "审查本地 Git 变更",
+    description: "汇总 Diff 变动并排查潜在边界问题",
+    prompt: "请审查当前工作区的本地 Git 变更，重点指出潜在边界情况或回归风险。",
     Icon: GitCompare
   },
   {
     id: "diagnostics",
-    title: "Diagnose build & tests",
-    description: "Run checks and pinpoint failing root causes",
-    prompt:
-      "Check the project build, typecheck, and test suite, and summarize any issues with root causes.",
+    title: "诊断构建与测试",
+    description: "运行检查并定位失败原因",
+    prompt: "请检查当前项目的构建、类型检查与测试套件，并汇总失败项及根因。",
     Icon: Terminal
   },
   {
     id: "plan-artifact",
-    title: "Draft an implementation plan",
-    description: "Break down scope and emit a Markdown artifact",
-    prompt:
-      "Help me plan a new feature step by step and produce a structured Markdown summary artifact.",
+    title: "起草实施方案",
+    description: "拆解需求范围并生成 Markdown 产物",
+    prompt: "请帮我分步骤规划一个新功能，并输出结构化的 Markdown 方案摘要产物。",
     Icon: FileText
   }
 ];
@@ -2121,12 +2118,23 @@ const EmptySessionWelcome: React.FC = () => {
   const connected = useHarnessStore((s) => s.connected);
   const authStatus = useHarnessStore((s) => s.authStatus);
   const executionMode = useHarnessStore((s) => s.executionMode);
+  const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const pendingSessionGroupId = useHarnessStore((s) => s.pendingSessionGroupId);
+  const sessionGroups = useHarnessStore((s) => s.sessionGroups);
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
   const setModalOpen = useHarnessStore((s) => s.setModalOpen);
   const presets = useHarnessStore((s) => s.presets);
   const activePresetId = useHarnessStore((s) => s.activePresetId);
   const applyPreset = useHarnessStore((s) => s.applyPreset);
   const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
+
+  const pendingGroup = useMemo(
+    () =>
+      activeSessionId === null && pendingSessionGroupId
+        ? sessionGroups.find((g) => g.id === pendingSessionGroupId) ?? null
+        : null,
+    [activeSessionId, pendingSessionGroupId, sessionGroups]
+  );
 
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
   const showModelSetup = (settings !== null || connected) && enabledModels.length === 0;
@@ -2145,7 +2153,10 @@ const EmptySessionWelcome: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-[640px] flex-col items-center justify-center py-4 text-center">
+    <div
+      data-draft-new-session={activeSessionId === null ? "true" : "false"}
+      className="mx-auto flex min-h-full w-full max-w-[640px] flex-col items-center justify-center py-4 text-center"
+    >
       <div
         className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl"
         style={{ backgroundColor: "var(--accent-soft)" }}
@@ -2157,21 +2168,34 @@ const EmptySessionWelcome: React.FC = () => {
         className="font-editorial text-[26px] font-normal leading-tight"
         style={{ color: "var(--text-primary)" }}
       >
-        What shall we work on today?
+        今天想一起完成什么？
       </h1>
       <p
         className="mt-2 max-w-lg text-[12.5px] leading-relaxed"
         style={{ color: "var(--text-secondary)" }}
       >
-        Start with a quick question, type <code className="font-code">@</code> to reference workspace
-        files, or press <code className="font-code">+</code> to mount a local repository,
-        connectors, or plugins.
+        可以直接提出问题，输入 <code className="font-code">@</code> 引用工作区文件，或点击{" "}
+        <code className="font-code">+</code> 挂载本地仓库、连接器与插件。
       </p>
+
+      {pendingGroup && (
+        <div
+          data-testid="draft-session-group-hint"
+          className="mt-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px]"
+          style={{
+            backgroundColor: "var(--accent-soft)",
+            border: "1px solid var(--border-subtle)",
+            color: "var(--accent)"
+          }}
+        >
+          <span>将在分组「{pendingGroup.name}」中创建</span>
+        </div>
+      )}
 
       {showModelSetup && (
         <div
           role="region"
-          aria-label="Model setup guidance"
+          aria-label="模型配置引导"
           data-welcome-model-setup
           className="mt-5 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left"
           style={{
@@ -2188,23 +2212,23 @@ const EmptySessionWelcome: React.FC = () => {
             </span>
             <div className="min-w-0">
               <div className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
-                No model configured yet
+                暂未配置可用模型
               </div>
               <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
                 {isCloudManagedOnly
-                  ? "Ask your organization administrator to assign a model in Control Center, or open Settings to inspect assigned models."
-                  : "Connect an API provider or local model in Settings to start chatting."}
+                  ? "请联系组织管理员在中控台分配可用模型，或打开设置查看已分配模型。"
+                  : "请在设置中配置 API 供应商或本地模型后开始对话。"}
               </div>
             </div>
           </div>
           <button
             type="button"
-            aria-label="Set up a model in Settings"
+            aria-label="前往设置配置模型"
             onClick={() => setModalOpen("settings", true)}
             className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium text-white transition hover:opacity-90"
             style={{ backgroundColor: "var(--accent)" }}
           >
-            Set up model
+            配置模型
           </button>
         </div>
       )}
@@ -2212,11 +2236,11 @@ const EmptySessionWelcome: React.FC = () => {
       {presets.length > 0 && (
         <div
           role="region"
-          aria-label="Environment presets for new session"
+          aria-label="新会话环境预设"
           className="mt-4 flex w-full flex-wrap items-center justify-center gap-1.5"
         >
           <span className="text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
-            Preset:
+            预设：
           </span>
           {presets.map((preset) => {
             const isActive = activePresetId === preset.id;
@@ -2225,7 +2249,7 @@ const EmptySessionWelcome: React.FC = () => {
               <button
                 key={preset.id}
                 type="button"
-                aria-label={`Use preset ${preset.name}`}
+                aria-label={`使用预设 ${preset.name}`}
                 aria-pressed={isActive}
                 disabled={busyPresetId !== null}
                 onClick={() => void handleUsePreset(preset.id)}
@@ -2237,11 +2261,11 @@ const EmptySessionWelcome: React.FC = () => {
                     : "1px solid var(--border-subtle)",
                   color: isActive ? "var(--accent)" : "var(--text-secondary)"
                 }}
-                title={`${preset.name} · ${preset.permissionMode} · ${preset.connectorIds.length} MCP`}
+                title={`${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP`}
               >
                 <span className="truncate font-medium">{preset.name}</span>
                 <span className="font-code shrink-0 text-[10px] opacity-75">
-                  {isBusy ? "..." : preset.permissionMode}
+                  {isBusy ? "..." : formatPermissionModeLabel(preset.permissionMode)}
                 </span>
               </button>
             );
@@ -2251,7 +2275,7 @@ const EmptySessionWelcome: React.FC = () => {
 
       <div className="mt-5 w-full @container">
         <div
-          aria-label="Starter prompts"
+          aria-label="快捷开始提示"
           className="grid grid-cols-1 gap-2.5 @md:grid-cols-2"
         >
           {STARTER_PROMPTS.map((item) => {
@@ -2648,9 +2672,9 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
                   <span>
                     上下文已{compactions[compactions.length - 1]!.trigger === "auto" ? "自动" : "手动"}压缩 ·{" "}
                     {formatCompactTokens(compactions[compactions.length - 1]!.beforeTokens)} →{" "}
-                    {formatCompactTokens(compactions[compactions.length - 1]!.afterTokens)} tokens
+                    {formatCompactTokens(compactions[compactions.length - 1]!.afterTokens)} Token
                     {compactions[compactions.length - 1]!.focus
-                      ? ` · focus: ${compactions[compactions.length - 1]!.focus}`
+                      ? ` · 保留焦点：${compactions[compactions.length - 1]!.focus}`
                       : ""}
                   </span>
                 </span>

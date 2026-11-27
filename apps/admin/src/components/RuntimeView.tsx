@@ -7,6 +7,11 @@ import type {
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
+  formatHealthStatusLabel,
+  formatRuntimeModeLabel,
+  formatSessionStatusLabel
+} from "../utils/labels.js";
+import {
   InlineConfirmAction,
   PanelCard,
   StatusBadge,
@@ -124,7 +129,7 @@ export const RuntimeView: React.FC<{
     <div className="space-y-4" data-testid="admin-runtime-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="font-editorial text-xl font-semibold">运行数据管理 Sandbox Runtime Inspector</h1>
+          <h1 className="font-editorial text-xl font-semibold">运行数据巡检</h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
             {detail
               ? `工作区独立持久化于${isLocalMode ? "本地专属 SQLite" : "沙箱持久卷"} ${dbPathLabel}，中控通过安全内网令牌代理 RPC 按需查阅、审计与强停。`
@@ -133,7 +138,7 @@ export const RuntimeView: React.FC<{
         </div>
         <div className="flex items-center gap-2">
           <select
-            aria-label="Select Workspace to Inspect"
+            aria-label="选择要巡检的工作区"
             value={selectedWsId}
             onChange={(e) => {
               setSelectedWsId(e.target.value);
@@ -190,10 +195,10 @@ export const RuntimeView: React.FC<{
                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
                   <StatusBadge
                     tone={detail.health?.ok ? "success" : "danger"}
-                    label={detail.health?.ok ? "Healthy" : "Unreachable"}
+                    label={formatHealthStatusLabel(detail.health?.ok)}
                   />
                   {detail.health?.mode && (
-                    <StatusBadge tone="neutral" label={detail.health.mode} />
+                    <StatusBadge tone="neutral" label={formatRuntimeModeLabel(detail.health.mode)} />
                   )}
                 </div>
               </div>
@@ -250,12 +255,12 @@ export const RuntimeView: React.FC<{
                         <span>{s.title}</span>
                         <StatusBadge
                           tone={s.status === "running" ? "accent" : s.status === "error" ? "danger" : "neutral"}
-                          label={s.status}
+                          label={formatSessionStatusLabel(s.status)}
                         />
-                        {s.isArchived && <StatusBadge tone="neutral" label="archived" />}
+                        {s.isArchived && <StatusBadge tone="neutral" label="已归档" />}
                       </div>
                       <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        ID: {s.id} · seq: {s.lastSeq} · 更新于 {formatDateTime(s.updatedAt)}
+                        ID: {s.id} · 序号: {s.lastSeq} · 更新于 {formatDateTime(s.updatedAt)}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -345,7 +350,7 @@ export const RuntimeView: React.FC<{
             </PanelCard>
           )}
 
-          <PanelCard title={`自动化例行任务 Routines (${detail.routines.length})`}>
+          <PanelCard title={`自动化例行任务 (${detail.routines.length})`}>
             {detail.routines.length === 0 ? (
               <div className="py-4 text-xs" style={{ color: "var(--text-muted)" }}>
                 该工作区暂无例行任务
@@ -382,7 +387,7 @@ export const RuntimeView: React.FC<{
                           className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
                         >
                           <Key className="h-3 w-3" />
-                          <span>轮换 Webhook Secret</span>
+                          <span>轮换 Webhook 密钥</span>
                         </button>
                       ) : (
                         <span

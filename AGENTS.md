@@ -34,6 +34,29 @@ pnpm test
 - **客户端与中控共享前端。** Web 和桌面都渲染 `packages/ui` 的 `WorkbenchLayout` 与强制登录 `LoginView`，通过 `IPlatformBridge` 注入原生能力与 `runtimeMode`。`apps/admin` 为独立中控管理控制台（按 `org_admin` / `auditor` / `member` 实施 RBAC 拦截与只读裁剪）。`HarnessRpcClient` 发送 RPC 并按序号重连；Zustand `useHarnessStore` 从会话历史重建状态并归约实时事件，`useHarnessRuntime` 将聊天状态接入 assistant-ui。工作台交互规格见 `desktop-design.md`。
 - **统一中控治理与独立沙箱持久化。** `apps/control-plane` 独占 PostgreSQL/PGlite（组织/用户/RBAC、AES-256-GCM 密钥托管、多协议 `/llm` 透明代理与配额拦截、审计日志与静态 DDL `migrations/`），并通过 `X-Harness-Internal-Token` 代理转发工作区 RPC、事件、终端和 noVNC，调度 Cron/Webhook Routines。本地守护进程（`driver-local`）与沙箱容器（`driver-sandbox`）均独立使用各自的 SQLite `/data/harness.db` 持久化会话与产物，中心数据库凭据不进入沙箱。只有 `SANDBOX_RUNTIME=docker` 才启用 Docker 编排。完整运行拓扑见 `README.md`。
 
+## 界面文案与中文化规范
+
+全产品（`packages/ui`、`apps/web`、`apps/desktop`、`apps/admin` 及直接呈现给用户的默认标题、状态、错误提示与系统通知）**界面文字统一以简体中文为主**，仅保留行业通用专业术语、品牌/协议缩写、命令与快捷键为英文。
+
+1. **允许保留英文的白名单**
+   - **产品、品牌与供应商名**：`Tracking Harness`、`OpenAI`、`Anthropic`、`Google Gemini`、`DeepSeek`、`GitHub`、`Playwright`、`Context7`、`LangGraph`、`Docker`、`Vite`、`Mock`、`BYOK`
+   - **协议与技术缩写**：`API`、`API Key`、`Base URL`、`URL`、`HTTP` / `HTTPS`、`SSE`、`Stdio`、`Streamable HTTP`、`WebSocket`、`JSON`、`YAML`、`Markdown`、`MCP`、`SSO`、`PKCE`、`RBAC`、`PTY`、`noVNC`、`CLI`、`IME`、`IP`、`USD`
+   - **领域通用术语**：`Token`、`Skill` / `SKILL.md`、`AGENTS.md`、`Diff`、`Git`、`Cron`、`Webhook`、`Web`
+   - **命令、快捷键、环境变量与技术标识**：斜杠命令（`/new`、`/compact`、`/side`、`/mode`、`/routines`）、快捷键（`Ctrl+K`、`Ctrl+O`、`Ctrl+;`、`Ctrl+Enter`、`Shift+Enter`、`Esc`）、环境变量/字段名（`apiKeyEnv`、`process.env`、`OPENAI_API_KEY`）、模型 ID、工具名/通配符（`execute`、`browser_*`）、文件路径与紧凑单位（`K`/`M`/`B`/`KB`/`MB`/`ms`）。
+2. **禁止事项**
+   - 禁止面向用户的纯英文普通界面文案（按钮、标题、标签、占位符、空态提示、表单校验、Toast、系统通知、`aria-label`、`title`）。
+   - 禁止中英双语重复拼写（如 `"总览 Overview"`、`"审计日志 Audit Logs"`、`"前往浏览器登录 (Continue in Browser)"`、`"切换到并排视图 (Split)"`、`"auditor (只读)"`、`"org（组织）"`、`"不支持读图 (Vision)"`）。
+   - 禁止在界面直接裸露原始英文枚举值（如 `org_admin`、`auditor`、`member`、`platform_admin`、`active`、`disabled`、`running`、`stopped`、`success`、`denied`、`failed`、`ok`、`quota_rejected`、`summary`/`normal`/`verbose`、`low`/`medium`/`high`/`xhigh`、`auto`/`ask`/`plan`/`code`、`daily`/`monthly`、`personal_byok`）；协议/数据库内部枚举保持不变，展示层必须映射为中文。
+   - HTML 根文档统一使用 `<html lang="zh-CN">`，前端日期/时间格式化统一使用 `"zh-CN"` locale（如 `toLocaleString("zh-CN")`、`toLocaleDateString("zh-CN", ...)`）。
+3. **跨端统一中文映射口径（`packages/ui` 与 `apps/admin` 必须严格一致）**
+   - **角色**：`platform_admin` → `平台管理员`，`org_admin` → `组织管理员`，`auditor` → `审计员（只读）`，`member` → `普通成员`，`user` → `普通用户`。
+   - **权限模式**：`auto` → `自动`，`ask` → `询问`，`plan` → `规划`，`code` → `编码`；策略锁定后缀 → `（策略已锁定）`。
+   - **视图密度**：`summary` → `摘要`，`normal` → `标准`，`verbose` → `详细`。
+   - **推理强度**：`off` → `关闭`（下拉首项 `关闭（快速）`），`low` → `低`，`medium` → `中`，`high` → `高`，`xhigh` → `极高`。
+   - **上下文分类**：`messages` → `对话消息`，`mcp_tools` → `MCP 工具`，`system_tools` → `系统工具`，`system_prompt` → `系统提示词`，`skills` → `Skills`，`memory_files` → `记忆文件`，`autocompact_buffer` → `自动压缩预留`，`free_space` → `可用空间`。
+   - **运行环境与常用模块**：`Local Daemon` → `本地守护进程`，`Cloud Sandbox` → `云端沙箱`，`This computer` → `本机`，`Default Workspace` → `默认工作区`，`Default Organization` → `默认组织`，`Control Center Portal` → `中控门户`，`New` → `新建对话`，`Search` → `搜索`，`Customize` → `自定义`，`Routines` → `例行任务`，`Settings` → `设置`，`Side Chat` → `侧边对话`，`Connectors` → `MCP 连接器`（紧凑位置用 `连接器`），`Plugins` → `插件`，`Diff Review` → `Diff 审查`。
+   - **状态标签**：用户 `正常`/`已禁用`；沙箱 `运行中`/`已停止`/`启动中`/`创建中`/`异常`/`未知`；连接 `连接中`/`已连接`/`已断开`；健康 `健康`/`不可达`；审计结果 `成功`/`已拒绝`/`失败`；调用流水 `成功`/`配额超限`/`失败`；配额维度 `组织`/`成员`/`工作区`/`模型`，周期 `每日`/`每月`；计费来源 `组织模型`/`个人 BYOK`/`本地直连`/`Mock`。
+
 ## Antigravity Automations
 
 本项目在 Antigravity 中配置了四个定时后台 Automation（`Asia/Shanghai` 时区），分别对应 `.agents/skills/` 下的自动化闭环流程：

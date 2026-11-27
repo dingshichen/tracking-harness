@@ -93,7 +93,7 @@ export const ArtifactsPane: React.FC = () => {
 
   return (
     <section
-      aria-label="Artifacts Preview Pane"
+      aria-label="产物预览"
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         const selected = window.getSelection()?.toString().trim() ?? "";
@@ -173,7 +173,7 @@ export const ArtifactsPane: React.FC = () => {
           </span>
           {versions.length > 1 && (
             <select
-              aria-label="Artifact Version"
+              aria-label="产物版本"
               value={active.artifactId}
               onChange={(e) => openArtifact(e.target.value)}
               className="shrink-0 rounded px-1.5 py-0.5 text-xs"
@@ -202,7 +202,7 @@ export const ArtifactsPane: React.FC = () => {
               }}
             >
               <Eye className="h-3 w-3" />
-              <span>Preview</span>
+              <span>预览</span>
             </button>
             <button
               type="button"
@@ -213,13 +213,13 @@ export const ArtifactsPane: React.FC = () => {
               }}
             >
               <Code className="h-3 w-3" />
-              <span>Code</span>
+              <span>代码</span>
             </button>
           </div>
           <button
             type="button"
-            title="Copy artifact"
-            aria-label="Copy artifact"
+            title="复制产物"
+            aria-label="复制产物"
             onClick={() => void handleCopy()}
             className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
           >
@@ -227,8 +227,8 @@ export const ArtifactsPane: React.FC = () => {
           </button>
           <button
             type="button"
-            title="Save to workspace"
-            aria-label="Save to workspace"
+            title="保存到工作区"
+            aria-label="保存到工作区"
             disabled={savingWorkspace}
             onClick={() => void handleSaveToWorkspace()}
             className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-50"
@@ -243,8 +243,8 @@ export const ArtifactsPane: React.FC = () => {
           </button>
           <button
             type="button"
-            title="Export artifact"
-            aria-label="Export artifact"
+            title="导出产物"
+            aria-label="导出产物"
             onClick={handleDownload}
             className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
           >
@@ -252,8 +252,8 @@ export const ArtifactsPane: React.FC = () => {
           </button>
           <button
             type="button"
-            title="Close artifact pane"
-            aria-label="Close artifact pane"
+            title="关闭产物面板"
+            aria-label="关闭产物面板"
             onClick={() => openArtifact(null)}
             className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
           >

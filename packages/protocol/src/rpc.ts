@@ -389,10 +389,19 @@ export const RpcMethodSchemas = {
   },
   "workspace.mount": {
     params: z.object({
-      sessionId: z.string(),
+      sessionId: z.string().optional(),
       rootPath: z.string()
     }),
     result: EnvironmentInfoSchema
+  },
+  "workspace.contextPreview": {
+    params: z
+      .object({
+        modelId: z.string().optional(),
+        workspaceRoot: z.string().optional()
+      })
+      .optional(),
+    result: ContextSnapshotSchema
   },
   "workspace.tree": {
     params: z.object({

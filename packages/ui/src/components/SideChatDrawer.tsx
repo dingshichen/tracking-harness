@@ -138,7 +138,7 @@ export const SideChatDrawer: React.FC<{
 
   return (
     <aside
-      aria-label="Side Chat Drawer"
+      aria-label="侧边对话抽屉"
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         const items = [
@@ -177,7 +177,7 @@ export const SideChatDrawer: React.FC<{
       >
         <div
           className="flex min-w-0 items-center gap-2 text-xs font-semibold"
-          title="Side Chat (Isolated · Ctrl+;)"
+          title="侧边对话（独立上下文 · Ctrl+;）"
         >
           <MessageSquareDashed
             className="h-4 w-4 shrink-0"
@@ -185,15 +185,15 @@ export const SideChatDrawer: React.FC<{
             aria-hidden="true"
           />
           <span data-testid="side-chat-title" className="truncate">
-            {compact ? "Side Chat" : "Side Chat (Isolated · Ctrl+;)"}
+            {compact ? "侧边对话" : "侧边对话（独立上下文 · Ctrl+;）"}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {sideChatMessages.length > 0 && (
             <button
               type="button"
-              title="Clear side chat"
-              aria-label="Clear side chat"
+              title="清空侧边对话"
+              aria-label="清空侧边对话"
               onClick={() => {
                 clearSideChat();
                 inputRef.current?.focus();
@@ -205,8 +205,8 @@ export const SideChatDrawer: React.FC<{
           )}
           <button
             type="button"
-            title="Close side chat (Esc)"
-            aria-label="Close side chat"
+            title="收起侧边对话 (Esc)"
+            aria-label="收起侧边对话"
             data-icon="panel-right-close"
             onClick={() => setModalOpen("sideChat", false)}
             className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -227,7 +227,7 @@ export const SideChatDrawer: React.FC<{
       </header>
 
       <div className="px-3.5 py-1.5 text-[11px]" style={{ color: "var(--text-muted)", backgroundColor: "var(--bg-sidebar)" }}>
-        Inherits main thread context read-only without polluting main history.
+        只读继承主线程上下文，追问内容不会写入主对话历史。
       </div>
 
       <div
@@ -260,7 +260,7 @@ export const SideChatDrawer: React.FC<{
       >
         {sideChatMessages.length === 0 ? (
           <div className="py-12 text-center" style={{ color: "var(--text-muted)" }}>
-            Ask a quick verification question without altering your main task thread.
+            随时发起临时查证或追问，不会干扰当前主任务线程。
           </div>
         ) : (
           sideChatMessages.map((m) => (
@@ -303,7 +303,7 @@ export const SideChatDrawer: React.FC<{
               {m.role === "assistant" && m.text ? (
                 <MarkdownContent content={m.text} compact />
               ) : (
-                m.text || (sideChatLoading ? "Thinking..." : "")
+                m.text || (sideChatLoading ? "思考中..." : "")
               )}
             </div>
           ))
@@ -323,8 +323,8 @@ export const SideChatDrawer: React.FC<{
         >
           <span className="min-w-0 leading-snug">
             {authStatus === "authenticated" && executionMode === "cloud"
-              ? "No enabled organization model assigned. Ask an admin to publish a model or inspect Settings."
-              : "No enabled model configured. Add a provider and enable a model in Settings first."}
+              ? "当前暂未分配可用的组织模型，请联系管理员发布模型或打开设置查看。"
+              : "暂未配置已启用的模型，请先在设置中添加供应商并启用模型。"}
           </span>
           <button
             type="button"
@@ -332,7 +332,7 @@ export const SideChatDrawer: React.FC<{
             className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-white transition hover:opacity-90"
             style={{ backgroundColor: "var(--accent)" }}
           >
-            Open Settings
+            打开设置
           </button>
         </div>
       )}
@@ -349,7 +349,7 @@ export const SideChatDrawer: React.FC<{
         <input
           ref={inputRef}
           type="text"
-          aria-label="Ask side question"
+          aria-label="输入侧边追问"
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           onCompositionStart={() => {
@@ -378,7 +378,7 @@ export const SideChatDrawer: React.FC<{
               buildEditableContextMenuItems(e.currentTarget, { onToast: showToast })
             );
           }}
-          placeholder="Ask side question..."
+          placeholder="输入侧边追问..."
           className="min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs outline-none placeholder:text-[var(--text-muted)]"
           style={{
             backgroundColor: "var(--bg-composer)",
@@ -387,8 +387,8 @@ export const SideChatDrawer: React.FC<{
         />
         <button
           type="submit"
-          title="Send side question"
-          aria-label="Send side question"
+          title="发送侧边追问"
+          aria-label="发送侧边追问"
           disabled={!prompt.trim() || sideChatLoading}
           onClick={() => {
             blockedSubmitUntilRef.current = 0;

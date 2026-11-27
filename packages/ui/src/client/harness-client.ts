@@ -133,7 +133,7 @@ export class HarnessRpcClient {
         // 忽略错误响应体读取异常，回退到状态码提示
       }
       throw new Error(
-        detail ? `Upload failed (${res.status}): ${detail}` : `Upload failed (${res.status})`
+        detail ? `文件上传失败 (${res.status})：${detail}` : `文件上传失败 (${res.status})`
       );
     }
     return (await res.json()) as AttachmentRef;

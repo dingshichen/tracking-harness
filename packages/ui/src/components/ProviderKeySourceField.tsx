@@ -32,12 +32,10 @@ export function resolveProviderCredentialsPayload(input: {
   if (input.keySource === "env") {
     const trimmedEnv = input.apiKeyEnv.trim();
     if (!trimmedEnv) {
-      throw new Error("Please enter an environment variable name (e.g. OPENAI_API_KEY).");
+      throw new Error("请输入环境变量名（例如 OPENAI_API_KEY）。");
     }
     if (!ENV_NAME_PATTERN.test(trimmedEnv)) {
-      throw new Error(
-        "Environment variable name must use letters, digits, or underscores and cannot start with a digit."
-      );
+      throw new Error("环境变量名仅支持字母、数字和下划线，且不能以数字开头。");
     }
     return {
       apiKey: undefined,
@@ -90,7 +88,7 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
   hasExistingDirectKey = false,
   apiKeyAriaLabel,
   apiKeyEnvAriaLabel,
-  keySourceGroupAriaLabel = "API Key Source"
+  keySourceGroupAriaLabel = "API Key 来源"
 }) => {
   const envPlaceholder = ENV_VAR_PLACEHOLDERS[providerType] || "API_KEY";
 
@@ -99,8 +97,8 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
           {keySource === "env"
-            ? "Environment Variable (apiKeyEnv)"
-            : `API Key${isEditing && hasExistingDirectKey ? " (leave blank to keep current key)" : ""}`}
+            ? "环境变量（apiKeyEnv）"
+            : `API Key${isEditing && hasExistingDirectKey ? "（留空则保留当前密钥）" : ""}`}
         </label>
         <div
           role="radiogroup"
@@ -123,7 +121,7 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
             }}
           >
             <KeyRound className="h-3 w-3" />
-            <span>Direct API Key</span>
+            <span>直接填写 API Key</span>
           </button>
           <button
             type="button"
@@ -137,7 +135,7 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
             }}
           >
             <Terminal className="h-3 w-3" />
-            <span>Env Var (apiKeyEnv)</span>
+            <span>环境变量（apiKeyEnv）</span>
           </button>
         </div>
       </div>
@@ -154,7 +152,7 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
             style={{ backgroundColor: "var(--bg-elevated)" }}
           />
           <p className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-            Reads <code className="font-code">process.env.{apiKeyEnv.trim() || envPlaceholder}</code> on the local daemon at runtime; no plaintext key is stored in local SQLite.
+            运行时从本地守护进程的 <code className="font-code">process.env.{apiKeyEnv.trim() || envPlaceholder}</code> 读取，不会将明文密钥写入本地 SQLite。
           </p>
         </div>
       ) : (
@@ -170,7 +168,7 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
           />
           <button
             type="button"
-            aria-label={showApiKey ? "Hide API key" : "Show API key"}
+            aria-label={showApiKey ? "隐藏 API Key" : "显示 API Key"}
             onClick={onToggleShowApiKey}
             className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
             style={{ backgroundColor: "var(--bg-elevated)" }}

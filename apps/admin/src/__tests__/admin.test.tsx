@@ -631,20 +631,20 @@ describe("apps/admin Control Center Console", () => {
       expect(screen.getByText("Tracking Harness 中控中心")).toBeTruthy();
     });
 
-    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "member@acme.dev" } });
-    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Str0ngPass!" } });
+    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "member@acme.dev" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "Str0ngPass!" } });
     fireEvent.click(screen.getByRole("button", { name: "登录中控中心" }));
 
     await waitFor(() => {
       expect(screen.getByTestId("portal-my-usage-view")).toBeTruthy();
     });
     expect(screen.queryByTestId("admin-forbidden-view")).toBeNull();
-    expect(screen.getByText("member (普通成员)")).toBeTruthy();
+    expect(screen.getByText("普通成员")).toBeTruthy();
     expect(getOverviewSpy).not.toHaveBeenCalled();
 
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
     expect(within(nav).queryByText("组织管理")).toBeNull();
-    expect(within(nav).queryByText("总览 Overview")).toBeNull();
+    expect(within(nav).queryByText("总览")).toBeNull();
     expect(within(nav).getByText("我的用量")).toBeTruthy();
     expect(within(nav).getByText("个人资料与安全")).toBeTruthy();
     expect(within(nav).getByText("我的工作区与模型")).toBeTruthy();
@@ -735,8 +735,8 @@ describe("apps/admin Control Center Console", () => {
     await waitFor(() => {
       expect(screen.getByTestId("admin-login-sso-banner")).toBeTruthy();
     });
-    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "member@acme.dev" } });
-    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Str0ngPass!" } });
+    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "member@acme.dev" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "Str0ngPass!" } });
     fireEvent.click(screen.getByRole("button", { name: "登录并授权返回" }));
 
     await waitFor(() => {
@@ -760,9 +760,9 @@ describe("apps/admin Control Center Console", () => {
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
 
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
     expect(within(nav).queryByText("安全策略")).toBeNull();
-    expect(screen.getByText("auditor (只读)")).toBeTruthy();
+    expect(screen.getByText("审计员（只读）")).toBeTruthy();
 
     fireEvent.click(within(nav).getByText("用户与角色"));
     await waitFor(() => {
@@ -796,7 +796,7 @@ describe("apps/admin Control Center Console", () => {
     expect(screen.getByText("GPT-4o Enterprise")).toBeTruthy();
     expect(screen.getByText("85%")).toBeTruthy();
 
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
     expect(within(nav).getByText("安全策略")).toBeTruthy();
 
     // 供应商与模型视图：显示脱敏密钥、创建组织供应商并触发连通性检测
@@ -924,7 +924,7 @@ describe("apps/admin Control Center Console", () => {
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
 
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
     fireEvent.click(within(nav).getByText("运行数据巡检"));
     await waitFor(() => {
       expect(screen.getByTestId("admin-runtime-view")).toBeTruthy();
@@ -939,12 +939,12 @@ describe("apps/admin Control Center Console", () => {
     // 2) Routines Webhook 状态徽章区分与轮换按钮隐藏
     const morningRow = screen.getByTestId("admin-routine-item-rtn-morning");
     expect(within(morningRow).getByText("Webhook 未启用")).toBeTruthy();
-    expect(within(morningRow).queryByRole("button", { name: "轮换 Webhook Secret" })).toBeNull();
+    expect(within(morningRow).queryByRole("button", { name: "轮换 Webhook 密钥" })).toBeNull();
     expect(within(morningRow).getByText("未启用 Webhook（不可轮换密钥）")).toBeTruthy();
 
     const webhookRow = screen.getByTestId("admin-routine-item-rtn-webhook");
     expect(within(webhookRow).getByText("Webhook 已启用")).toBeTruthy();
-    fireEvent.click(within(webhookRow).getByRole("button", { name: "轮换 Webhook Secret" }));
+    fireEvent.click(within(webhookRow).getByRole("button", { name: "轮换 Webhook 密钥" }));
     expect(await screen.findByText("whs_rotated_91_secret")).toBeTruthy();
     expect(rotateRoutineSecretSpy).toHaveBeenCalledWith("ws-local-1", "rtn-webhook");
 
@@ -1015,7 +1015,7 @@ describe("apps/admin Control Center Console", () => {
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
 
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
     fireEvent.click(within(nav).getByText("供应商与模型"));
     await waitFor(() => {
       expect(screen.getByTestId("admin-providers-view")).toBeTruthy();
@@ -1029,14 +1029,14 @@ describe("apps/admin Control Center Console", () => {
 
     // 2. 输入自定义模型 ID 并选择关联知名模型，自动带出读图、上下文与推理参数
     const addForm = screen.getByTestId("admin-add-model-form-prov-org-1");
-    fireEvent.change(within(addForm).getByLabelText("Model ID for prov-org-1"), {
+    fireEvent.change(within(addForm).getByLabelText("为 prov-org-1 添加模型 ID"), {
       target: { value: "my-proxy/claude-custom" }
     });
     fireEvent.change(within(addForm).getByLabelText("选择关联知名模型"), {
       target: { value: "anthropic/claude-sonnet-4-5" }
     });
 
-    const visionCheckbox = within(addForm).getByLabelText("支持读图 (Vision)") as HTMLInputElement;
+    const visionCheckbox = within(addForm).getByLabelText("支持读图") as HTMLInputElement;
     const ctxInput = within(addForm).getByLabelText("最大上下文长度") as HTMLInputElement;
     expect(visionCheckbox.checked).toBe(true);
     expect(ctxInput.value).toBe("200000");
@@ -1089,7 +1089,7 @@ describe("apps/admin Control Center Console", () => {
     });
 
     // 1) 状态徽章与 StatCard 使用语义 CSS 变量而非硬编码浅色深字
-    const roleBadge = screen.getByText("org_admin").closest("[data-status-tone]") as HTMLElement;
+    const roleBadge = screen.getByText("组织管理员").closest("[data-status-tone]") as HTMLElement;
     expect(roleBadge.style.color).toBe("var(--status-accent-fg)");
     expect(roleBadge.style.backgroundColor).toBe("var(--status-accent-bg)");
 
@@ -1107,7 +1107,7 @@ describe("apps/admin Control Center Console", () => {
     expect(screen.getByRole("button", { name: "浅色" })).toBeTruthy();
 
     // 3) 配额与用量：验证全部字段可见 label、USD 单位与目标对象选择器
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
     fireEvent.click(within(nav).getByText("配额与用量"));
     await waitFor(() => {
       expect(screen.getByTestId("admin-quotas-usage-view")).toBeTruthy();
@@ -1205,7 +1205,7 @@ describe("apps/admin Control Center Console", () => {
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
 
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
     fireEvent.click(within(nav).getByText("安全策略"));
     await waitFor(() => {
       expect(screen.getByTestId("admin-policy-view")).toBeTruthy();
@@ -1245,7 +1245,7 @@ describe("apps/admin Control Center Console", () => {
       expect(screen.getByTestId("admin-providers-view")).toBeTruthy();
     });
     const addForm = await screen.findByTestId("admin-add-model-form-prov-org-1");
-    const reasoningToggle = within(addForm).getByLabelText("支持推理 (Reasoning)") as HTMLInputElement;
+    const reasoningToggle = within(addForm).getByLabelText("支持深度推理") as HTMLInputElement;
     if (!reasoningToggle.checked) {
       fireEvent.click(reasoningToggle);
     }
@@ -1305,7 +1305,7 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
 
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
     fireEvent.click(within(nav).getByText("MCP 目录"));
     await waitFor(() => {
       expect(screen.getByTestId("admin-mcp-catalog-view")).toBeTruthy();
@@ -1395,7 +1395,7 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
 
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
     fireEvent.click(within(nav).getByText("MCP 目录"));
     await waitFor(() => {
       expect(screen.getByTestId("admin-mcp-catalog-item-org_mcp_docs")).toBeTruthy();
@@ -1459,7 +1459,7 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
 
     // 2) member 角色徽章与用户名卡片具备防挤压单行样式
     const userCard = screen.getByTestId("sidebar-user-card");
-    const memberBadge = within(userCard).getByText("member (普通成员)").closest("[data-status-tone]") as HTMLElement;
+    const memberBadge = within(userCard).getByText("普通成员").closest("[data-status-tone]") as HTMLElement;
     expect(memberBadge.className).toContain("shrink-0");
     expect(memberBadge.className).toContain("whitespace-nowrap");
     const memberName = within(userCard).getByText("Carl Member");
@@ -1467,7 +1467,7 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
     expect(memberName.className).toContain("truncate");
 
     // 3) 侧栏导航项 aria-current="page" 随点击唯一切换，且无内联 backgroundColor 覆盖 hover
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
     const myUsageBtn = within(nav).getByRole("button", { name: "我的用量" });
     const profileBtn = within(nav).getByRole("button", { name: "个人资料与安全" });
     expect(myUsageBtn.getAttribute("aria-current")).toBe("page");
@@ -1507,14 +1507,14 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
     expect(overviewRefreshBtn.style.backgroundColor).toBe("");
     expect(overviewRefreshBtn.className).toContain("hover:bg-[var(--bg-hover)]");
 
-    const adminNav = screen.getByLabelText("Control Center Sections");
+    const adminNav = screen.getByLabelText("中控台导航");
     const quotasNavBtn = within(adminNav).getByRole("button", { name: "配额与用量" });
     fireEvent.click(quotasNavBtn);
     await waitFor(() => {
       expect(screen.getByTestId("admin-quotas-usage-view")).toBeTruthy();
     });
     expect(quotasNavBtn.getAttribute("aria-current")).toBe("page");
-    expect(within(adminNav).getByRole("button", { name: "总览 Overview" }).getAttribute("aria-current")).toBeNull();
+    expect(within(adminNav).getByRole("button", { name: "总览" }).getAttribute("aria-current")).toBeNull();
 
     const quotasRefreshBtn = screen.getByRole("button", { name: "刷新配额与用量" });
     expect(quotasRefreshBtn.style.backgroundColor).toBe("");
@@ -1619,7 +1619,7 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
     await waitFor(() => {
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
 
     // 1) WorkspacesView: 删除工作区两步确认、取消复位、挂起期间按钮禁用防双击、失败显 alert、成功执行
     fireEvent.click(within(nav).getByText("工作区与沙箱"));
@@ -1720,15 +1720,15 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
     // 3) QuotasUsageView: 删除配额规则两步确认、防双击、失败显 alert
     fireEvent.click(within(nav).getByText("配额与用量"));
     const quotaRow = await screen.findByTestId("admin-quota-row-q-1");
-    fireEvent.click(within(quotaRow).getByRole("button", { name: "删除配额规则 Acme Corp (monthly)" }));
+    fireEvent.click(within(quotaRow).getByRole("button", { name: "删除配额规则 Acme Corp（每月）" }));
     expect(deleteQuotaSpy).not.toHaveBeenCalled();
     expect(within(quotaRow).getByTestId("quota-delete-confirm-q-1")).toBeTruthy();
     fireEvent.click(within(quotaRow).getByRole("button", { name: "取消" }));
     expect(within(quotaRow).queryByTestId("quota-delete-confirm-q-1")).toBeNull();
 
-    fireEvent.click(within(quotaRow).getByRole("button", { name: "删除配额规则 Acme Corp (monthly)" }));
+    fireEvent.click(within(quotaRow).getByRole("button", { name: "删除配额规则 Acme Corp（每月）" }));
     quotaDef = createDeferred<{ deleted: boolean }>();
-    const quotaConfirmBtn = within(quotaRow).getByRole("button", { name: "确认删除配额规则 Acme Corp (monthly)" }) as HTMLButtonElement;
+    const quotaConfirmBtn = within(quotaRow).getByRole("button", { name: "确认删除配额规则 Acme Corp（每月）" }) as HTMLButtonElement;
     fireEvent.click(quotaConfirmBtn);
     fireEvent.click(quotaConfirmBtn);
     expect(deleteQuotaSpy).toHaveBeenCalledTimes(1);
@@ -1764,7 +1764,7 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
     expect(updateMemberSpy).toHaveBeenCalledTimes(1);
     await waitFor(() => {
       expect(disableConfirmBtn.disabled).toBe(true);
-      expect((within(userRow).getByLabelText("Role for member@acme.dev") as HTMLSelectElement).disabled).toBe(true);
+      expect((within(userRow).getByLabelText("member@acme.dev 组织角色") as HTMLSelectElement).disabled).toBe(true);
     });
     memberDef.reject(new Error("Cannot disable member right now"));
     await waitFor(() => {
@@ -1895,7 +1895,7 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
       expect(screen.getByTestId("portal-my-usage-view")).toBeTruthy();
     });
 
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
     fireEvent.click(within(nav).getByText("个人资料与安全"));
     await waitFor(() => {
       expect(screen.getByTestId("portal-my-profile-view")).toBeTruthy();
@@ -1956,7 +1956,7 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
     await waitFor(() => {
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
 
     fireEvent.click(within(nav).getByText("工作区与沙箱"));
     await screen.findByTestId("admin-workspace-row-ws-1");
@@ -2018,7 +2018,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
 
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
     fireEvent.click(within(nav).getByText("安全策略"));
     const policyView = await screen.findByTestId("admin-policy-view");
     const saveBar = await within(policyView).findByTestId("policy-save-bar");
@@ -2045,7 +2045,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(Array.from(defaultSelect.options).map((o) => o.value)).toEqual(["ask", "plan", "auto"]);
     expect(defaultSelect.value).toBe("auto");
 
-    fireEvent.click(within(policyView).getByRole("button", { name: "✓ auto" }));
+    fireEvent.click(within(policyView).getByRole("button", { name: "✓ 自动" }));
     expect(Array.from(defaultSelect.options).map((o) => o.value)).toEqual(["ask", "plan"]);
     expect(defaultSelect.value).toBe("ask");
 
@@ -2119,7 +2119,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     await waitFor(() => {
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
-    const nav = screen.getByLabelText("Control Center Sections");
+    const nav = screen.getByLabelText("中控台导航");
 
     // 先验证 WorkspacesView 的 Escape 取消确认态
     fireEvent.click(within(nav).getByText("工作区与沙箱"));
@@ -2208,7 +2208,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     await waitFor(() => {
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
-    fireEvent.click(within(screen.getByLabelText("Control Center Sections")).getByText("MCP 目录"));
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("MCP 目录"));
     await screen.findByTestId("admin-mcp-catalog-item-org_mcp_ctx7");
     expect(screen.queryByRole("button", { name: /删除 MCP / })).toBeNull();
     expect(screen.queryByTestId("mcp-delete-confirm-org_mcp_ctx7")).toBeNull();

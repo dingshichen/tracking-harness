@@ -140,7 +140,7 @@ export const FileTreePane: React.FC = () => {
 
   return (
     <section
-      aria-label="File Explorer"
+      aria-label="文件浏览"
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         ctxMenu.openContextMenu(e, [
@@ -168,12 +168,12 @@ export const FileTreePane: React.FC = () => {
         className="flex h-10 items-center justify-between px-3 text-xs"
         style={{ borderBottom: "1px solid var(--border-subtle)" }}
       >
-        <span className="font-semibold">Files</span>
+        <span className="font-semibold">文件</span>
         <div className="flex items-center gap-1">
           <button
             type="button"
-            title="Refresh files"
-            aria-label="Refresh files"
+            title="刷新文件树"
+            aria-label="刷新文件树"
             onClick={() => void refreshWorkspaceTree()}
             className="rounded p-1 hover:bg-[var(--bg-hover)]"
           >
@@ -181,8 +181,8 @@ export const FileTreePane: React.FC = () => {
           </button>
           <button
             type="button"
-            title="Close file explorer"
-            aria-label="Close file explorer"
+            title="关闭文件浏览"
+            aria-label="关闭文件浏览"
             onClick={() => togglePanel("files")}
             className="rounded p-1 hover:bg-[var(--bg-hover)]"
           >
@@ -194,7 +194,7 @@ export const FileTreePane: React.FC = () => {
       <div className="slim-scroll flex-1 overflow-y-auto p-1.5">
         {workspaceTree.length === 0 ? (
           <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
-            No files in workspace.
+            工作区暂无文件。
           </div>
         ) : (
           workspaceTree.map((node) => (
@@ -220,8 +220,8 @@ export const FileTreePane: React.FC = () => {
             <span className="font-code truncate">{previewPath}</span>
             <button
               type="button"
-              title="Close file preview"
-              aria-label="Close file preview"
+              title="关闭文件预览"
+              aria-label="关闭文件预览"
               onClick={() => setPreviewPath(null)}
             >
               <X className="h-3 w-3" />

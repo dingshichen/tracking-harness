@@ -53,10 +53,13 @@ export const VncTakeoverViewport: React.FC<VncTakeoverViewportProps> = ({
     }
   }, [vncUrl, password, onConnected, onDisconnected]);
 
+  const statusLabel =
+    status === "connected" ? "已连接" : status === "disconnected" ? "已断开" : "连接中";
+
   return (
     <div className="relative h-full w-full bg-[#121110]">
       <div className="font-code absolute left-2.5 top-2 z-10 rounded-full bg-black/65 px-2.5 py-0.5 text-[10px] text-white">
-        noVNC · {status}
+        noVNC · {statusLabel}
       </div>
       <div ref={containerRef} className="h-full w-full" />
     </div>

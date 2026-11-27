@@ -6,6 +6,7 @@ import type {
   ModelCatalogEntry,
   ReasoningEffort
 } from "@tracking-harness/protocol";
+import { formatReasoningEffortLabel } from "../utils/labels.js";
 
 const ALL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh"];
 
@@ -242,11 +243,11 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
       <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
         <div>
           <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-            模型 ID (Model Key)
+            模型 ID
           </label>
           <input
             type="text"
-            aria-label={mode === "create" ? `Model ID for ${providerId}` : `Edit Model ID ${modelKey}`}
+            aria-label={mode === "create" ? `为 ${providerId} 添加模型 ID` : `编辑模型 ID ${modelKey}`}
             placeholder="如 my-proxy/claude-sonnet-4-5 或 gpt-4o"
             value={modelKey}
             disabled={mode === "edit"}
@@ -262,7 +263,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
           </label>
           <input
             type="text"
-            aria-label={mode === "create" ? `Display Label for ${providerId}` : `Edit Display Label ${modelKey}`}
+            aria-label={mode === "create" ? `为 ${providerId} 设置显示名称` : `编辑显示名称 ${modelKey}`}
             placeholder="留空默认与模型 ID 一致"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
@@ -311,7 +312,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
           >
             <span>
               检测到匹配模型：<strong>{recommendedMatch.name}</strong> ({recommendedMatch.vendorName} ·{" "}
-              {Math.round(recommendedMatch.contextWindowTokens / 1000)}K ctx)
+              {Math.round(recommendedMatch.contextWindowTokens / 1000)}K 上下文)
             </span>
             <button
               type="button"
@@ -378,7 +379,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
         <div>
           <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-            最大上下文 (Tokens)
+            最大上下文 Token
           </label>
           <input
             type="number"
@@ -393,7 +394,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
         </div>
         <div>
           <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-            最大输出 (Tokens)
+            最大输出 Token
           </label>
           <input
             type="number"
@@ -442,18 +443,18 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
         <label className="flex cursor-pointer items-center gap-1.5 text-[11px]">
           <input
             type="checkbox"
-            aria-label="支持读图 (Vision)"
+            aria-label="支持读图"
             checked={supportsVision}
             onChange={(e) => setSupportsVision(e.target.checked)}
           />
           <Eye className="h-3.5 w-3.5" />
-          <span>支持读图 (Vision)</span>
+          <span>支持读图</span>
         </label>
 
         <label className="flex cursor-pointer items-center gap-1.5 text-[11px]">
           <input
             type="checkbox"
-            aria-label="支持推理 (Reasoning)"
+            aria-label="支持深度推理"
             checked={supportsReasoning}
             onChange={(e) => {
               const checked = e.target.checked;
@@ -465,7 +466,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             }}
           />
           <Sparkles className="h-3.5 w-3.5" />
-          <span>支持深度推理 (Reasoning)</span>
+          <span>支持深度推理</span>
         </label>
       </div>
 
@@ -492,7 +493,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
                       : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                   }`}
                 >
-                  {eff}
+                  {formatReasoningEffortLabel(eff)}
                 </button>
               );
             })}
@@ -508,10 +509,10 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
               className="rounded px-2 py-0.5 text-[11px] outline-none"
               style={{ backgroundColor: "var(--bg-elevated)" }}
             >
-              <option value="off">off (快速关闭思考)</option>
+              <option value="off">关闭（快速）</option>
               {(supportedEfforts.length > 0 ? supportedEfforts : ALL_EFFORTS).map((eff) => (
                 <option key={eff} value={eff}>
-                  {eff}
+                  {formatReasoningEffortLabel(eff)}
                 </option>
               ))}
             </select>

@@ -27,35 +27,36 @@ import {
   type ProviderKeySource
 } from "./ProviderKeySourceField.js";
 import { ProviderCardHeader } from "./ProviderCardHeader.js";
+import { formatReasoningEffortLabel } from "../utils/labels.js";
 
 const PROVIDER_TYPE_META: Record<
   LlmProviderId,
   { label: string; defaultName: string; baseUrlPlaceholder: string }
 > = {
   openai: {
-    label: "OpenAI / Compatible",
-    defaultName: "My OpenAI",
+    label: "OpenAI / 兼容协议",
+    defaultName: "我的 OpenAI",
     baseUrlPlaceholder: "https://api.openai.com/v1"
   },
   anthropic: {
     label: "Anthropic",
-    defaultName: "My Anthropic",
+    defaultName: "我的 Anthropic",
     baseUrlPlaceholder: "https://api.anthropic.com"
   },
   "google-genai": {
     label: "Google Gemini",
-    defaultName: "My Gemini",
+    defaultName: "我的 Gemini",
     baseUrlPlaceholder: "https://generativelanguage.googleapis.com"
   },
   deepseek: {
     label: "DeepSeek",
-    defaultName: "My DeepSeek",
+    defaultName: "我的 DeepSeek",
     baseUrlPlaceholder: "https://api.deepseek.com"
   },
   mock: {
-    label: "Mock (Offline Test)",
-    defaultName: "My Mock",
-    baseUrlPlaceholder: "Offline mock"
+    label: "Mock（离线测试）",
+    defaultName: "我的 Mock",
+    baseUrlPlaceholder: "离线 Mock"
   }
 };
 
@@ -178,8 +179,8 @@ export const ControlCenterProvidersSection: React.FC = () => {
           ok: true,
           text:
             count > 0
-              ? `Fetched ${count} models directly. Toggle models below to enable them in chat.`
-              : "Provider returned 0 models. You can add a model ID manually below."
+              ? `已直接获取 ${count} 个模型，可在下方开启以在对话中使用。`
+              : "供应商返回 0 个模型，可在下方手动添加模型 ID。"
         }
       }));
     } catch (err) {
@@ -239,18 +240,18 @@ export const ControlCenterProvidersSection: React.FC = () => {
           <div>
             <h3 className="flex items-center gap-1.5 text-sm font-semibold">
               <Shield className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-              <span>Organization Managed Models</span>
+              <span>组织托管模型</span>
             </h3>
             <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-              Provided and metered by your organization. API keys remain encrypted on Control Center and all calls route via the Control Center gateway.
+              由所属组织统一提供并计量。API Key 加密托管于中控系统，所有请求均通过中控网关路由。
             </p>
           </div>
           {myUsageDashboard && (
             <button
               type="button"
               data-testid="providers-org-usage-pill"
-              aria-label="View 30d org usage and quotas"
-              title="Open Account & Usage dashboard"
+              aria-label="查看近 30 天组织用量与配额"
+              title="打开账户与用量面板"
               onClick={() => openSettings("usage")}
               className="font-code inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[10.5px] transition hover:bg-[var(--bg-hover)]"
               style={{
@@ -259,7 +260,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                 border: "1px solid var(--border-subtle)"
               }}
             >
-              <span>30d Org: {myUsageDashboard.totals.orgTokens.toLocaleString()} tok</span>
+              <span>近 30 天组织：{myUsageDashboard.totals.orgTokens.toLocaleString("zh-CN")} Token</span>
               <ChevronRight className="h-3 w-3" />
             </button>
           )}
@@ -275,8 +276,8 @@ export const ControlCenterProvidersSection: React.FC = () => {
             }}
           >
             {isLocalDaemon
-              ? "No organization models assigned to you yet. Contact an organization admin, or add a local direct custom provider below."
-              : "No organization models assigned to you yet. Contact your organization administrator to publish models."}
+              ? "暂未向你分配组织模型，请联系组织管理员发布模型，或在下方添加本地直连自定义供应商。"
+              : "暂未向你分配组织模型，请联系组织管理员发布模型。"}
           </div>
         ) : (
           <div className="space-y-1.5">
@@ -299,12 +300,12 @@ export const ControlCenterProvidersSection: React.FC = () => {
                         className="font-code rounded px-1.5 py-0.5 text-[10px]"
                         style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
                       >
-                        {m.providerName} · Org Gateway
+                        {m.providerName} · 组织网关
                       </span>
                     </div>
                     <div className="font-code truncate text-[10px]" style={{ color: "var(--text-muted)" }}>
                       {m.modelKey}
-                      {m.supportsReasoning ? ` · ${m.reasoningEffort}` : ""}
+                      {m.supportsReasoning ? ` · ${formatReasoningEffortLabel(m.reasoningEffort)}` : ""}
                     </div>
                     <div className="mt-1">
                       <ModelCapabilityBadges
@@ -323,7 +324,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                       style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
                     >
                       <Check className="h-3 w-3" />
-                      <span>Active</span>
+                      <span>使用中</span>
                     </span>
                   ) : (
                     <button
@@ -332,7 +333,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                       className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
                       style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
                     >
-                      Use
+                      使用
                     </button>
                   )}
                 </div>
@@ -353,10 +354,10 @@ export const ControlCenterProvidersSection: React.FC = () => {
             <div>
               <h3 className="flex items-center gap-1.5 text-sm font-semibold">
                 <Laptop className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                <span>Local Custom Providers (Direct)</span>
+                <span>本地自定义供应商（直连）</span>
               </h3>
               <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                Stored locally on this device. Model discovery and LLM calls go directly from your Local Daemon to the provider endpoint without passing through Control Center.
+                配置仅保存在本机。模型拉取与对话调用将直接从本地守护进程发往上游端点，不经过中控系统。
               </p>
             </div>
             {!formOpen && (
@@ -367,7 +368,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                 style={{ backgroundColor: "var(--accent)" }}
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>Add Custom Provider</span>
+                <span>添加自定义供应商</span>
               </button>
             )}
           </div>
@@ -390,7 +391,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
             >
               <div className="flex items-center justify-between">
                 <div className="font-semibold">
-                  {editingProviderId ? "Edit Local Custom Provider" : "Add Local Custom Provider"}
+                  {editingProviderId ? "编辑本地自定义供应商" : "添加本地自定义供应商"}
                 </div>
                 <button
                   type="button"
@@ -398,17 +399,17 @@ export const ControlCenterProvidersSection: React.FC = () => {
                   className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  Cancel
+                  取消
                 </button>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    Protocol Type
+                    协议类型
                   </label>
                   <select
-                    aria-label="Custom Provider Protocol"
+                    aria-label="自定义供应商协议类型"
                     value={providerType}
                     onChange={(e) => setProviderType(e.target.value as LlmProviderId)}
                     className="w-full rounded-lg px-2.5 py-1.5 outline-none"
@@ -423,11 +424,11 @@ export const ControlCenterProvidersSection: React.FC = () => {
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    Provider Name
+                    供应商名称
                   </label>
                   <input
                     type="text"
-                    aria-label="Custom Provider Name"
+                    aria-label="自定义供应商名称"
                     placeholder={PROVIDER_TYPE_META[providerType].defaultName}
                     value={providerName}
                     onChange={(e) => setProviderName(e.target.value)}
@@ -441,11 +442,11 @@ export const ControlCenterProvidersSection: React.FC = () => {
                 <>
                   <div>
                     <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                      Base URL (optional for official endpoint, e.g. http://127.0.0.1:11434/v1)
+                      Base URL（使用官方端点可留空，例如 http://127.0.0.1:11434/v1）
                     </label>
                     <input
                       type="text"
-                      aria-label="Custom Provider Base URL"
+                      aria-label="自定义供应商 Base URL"
                       placeholder={PROVIDER_TYPE_META[providerType].baseUrlPlaceholder}
                       value={baseUrl}
                       onChange={(e) => setBaseUrl(e.target.value)}
@@ -474,9 +475,9 @@ export const ControlCenterProvidersSection: React.FC = () => {
                           return match && !match.apiKeyEnv && match.apiKey;
                         })()
                     )}
-                    apiKeyAriaLabel="Custom Provider API Key"
-                    apiKeyEnvAriaLabel="Custom Provider API Key Env"
-                    keySourceGroupAriaLabel="Custom Provider API Key Source"
+                    apiKeyAriaLabel="自定义供应商 API Key"
+                    apiKeyEnvAriaLabel="自定义供应商环境变量名"
+                    keySourceGroupAriaLabel="自定义供应商 API Key 来源"
                   />
                 </>
               )}
@@ -495,7 +496,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                   className="rounded-lg px-3 py-1.5 font-medium hover:bg-[var(--bg-hover)]"
                   style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
                 >
-                  Save Provider
+                  保存供应商
                 </button>
                 <button
                   type="button"
@@ -505,7 +506,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                   style={{ backgroundColor: "var(--accent)" }}
                 >
                   {formBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                  <span>Save & Fetch Models</span>
+                  <span>保存并获取模型</span>
                 </button>
               </div>
             </div>
@@ -538,7 +539,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                 >
                   <ProviderCardHeader
                     provider={prov}
-                    protocolLabel={`${PROVIDER_TYPE_META[prov.type].label} · Direct`}
+                    protocolLabel={`${PROVIDER_TYPE_META[prov.type].label} · 直连`}
                     enabledCount={enabledCount}
                     totalCount={provModels.length}
                     isExpanded={isExpanded}
@@ -586,7 +587,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                         <div className="flex flex-wrap items-center gap-2">
                           <input
                             type="text"
-                            placeholder="Filter models..."
+                            placeholder="筛选模型..."
                             value={modelFilterByProvider[prov.id] ?? ""}
                             onChange={(e) =>
                               setModelFilterByProvider((p) => ({ ...p, [prov.id]: e.target.value }))
@@ -605,7 +606,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                 setOnlyEnabledByProvider((p) => ({ ...p, [prov.id]: e.target.checked }))
                               }
                             />
-                            <span>Enabled only</span>
+                            <span>仅显示已启用</span>
                           </label>
                         </div>
                       )}
@@ -623,8 +624,8 @@ export const ControlCenterProvidersSection: React.FC = () => {
                       {filteredModels.length === 0 ? (
                         <div className="py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
                           {provModels.length === 0
-                            ? 'No models yet. Click "Fetch Models" or enter a model ID manually.'
-                            : "No models match your current filter."}
+                            ? "暂无模型，请点击「获取模型列表」或在下方手动输入模型 ID。"
+                            : "没有匹配当前筛选条件的模型。"}
                         </div>
                       ) : (
                         <div className="slim-scroll max-h-64 space-y-1.5 overflow-y-auto pr-1">
@@ -646,7 +647,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                   <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
                                     <input
                                       type="checkbox"
-                                      aria-label={`Enable custom model ${m.model}`}
+                                      aria-label={`启用自定义模型 ${m.model}`}
                                       checked={isEnabled}
                                       onChange={(e) => void toggleModelEnabled(m.id, e.target.checked)}
                                     />
@@ -675,7 +676,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                       <>
                                         {m.supportsReasoning && (
                                           <select
-                                            aria-label={`Reasoning effort for ${m.model}`}
+                                            aria-label={`${m.model} 推理深度`}
                                             value={
                                               effortOptions.includes(m.reasoningEffort)
                                                 ? m.reasoningEffort
@@ -691,7 +692,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                           >
                                             {effortOptions.map((eff) => (
                                               <option key={eff} value={eff}>
-                                                {eff}
+                                                {formatReasoningEffortLabel(eff)}
                                               </option>
                                             ))}
                                           </select>
@@ -701,7 +702,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                             className="rounded px-1.5 py-0.5 text-[10px] font-medium"
                                             style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
                                           >
-                                            Active
+                                            使用中
                                           </span>
                                         ) : (
                                           <button
@@ -709,14 +710,14 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                             onClick={() => void setActiveModel(m.id)}
                                             className="rounded px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
                                           >
-                                            Use
+                                            使用
                                           </button>
                                         )}
                                       </>
                                     )}
                                     <button
                                       type="button"
-                                      aria-label={`Edit custom model ${m.model}`}
+                                      aria-label={`编辑自定义模型 ${m.model}`}
                                       onClick={() => setEditingModelId(isEditingModel ? null : m.id)}
                                       className="rounded p-1 hover:bg-[var(--bg-hover)]"
                                     >
@@ -724,7 +725,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                     </button>
                                     <button
                                       type="button"
-                                      aria-label={`Delete custom model ${m.model}`}
+                                      aria-label={`删除自定义模型 ${m.model}`}
                                       onClick={() => void deleteModel(m.id)}
                                       className="rounded p-1 hover:bg-[var(--bg-hover)]"
                                     >

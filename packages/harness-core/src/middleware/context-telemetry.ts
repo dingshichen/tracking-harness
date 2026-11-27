@@ -81,35 +81,35 @@ export function buildContextSnapshot(
   const categories: ContextCategoryUsage[] = [
     {
       key: "messages",
-      label: "Messages",
+      label: "对话消息",
       tokens: messagesTokens,
       percent: pct(messagesTokens),
       color: "#C96442",
-      detail: "Conversation history (user, assistant, tool messages)"
+      detail: "当前会话历史消息（用户、助手及工具消息）"
     },
     {
       key: "mcp_tools",
-      label: "MCP tools",
+      label: "MCP 工具",
       tokens: mcpTokens,
       percent: pct(mcpTokens),
       color: "#5A8F7B",
-      detail: `${options.mcpAssets.length} active MCP tool definitions`
+      detail: `已激活的 ${options.mcpAssets.length} 个 MCP 工具定义`
     },
     {
       key: "system_tools",
-      label: "System tools",
+      label: "系统工具",
       tokens: systemToolsTokens,
       percent: pct(systemToolsTokens),
       color: "#4F7CAC",
-      detail: "Built-in Deep Agents filesystem, planning, shell, and browser tools"
+      detail: "内置文件系统、任务规划、终端与浏览器工具"
     },
     {
       key: "system_prompt",
-      label: "System prompt",
+      label: "系统提示词",
       tokens: systemPromptTokens,
       percent: pct(systemPromptTokens),
       color: "#8E7CC3",
-      detail: "Core harness & user custom instructions"
+      detail: "核心运行时提示词与用户自定义指令"
     },
     {
       key: "skills",
@@ -117,31 +117,31 @@ export function buildContextSnapshot(
       tokens: skillsTokens,
       percent: pct(skillsTokens),
       color: "#D19A45",
-      detail: `${options.skills.length} skill metadata headers`
+      detail: `${options.skills.length} 条 Skill 元数据摘要`
     },
     {
       key: "memory_files",
-      label: "Memory files",
+      label: "记忆文件",
       tokens: memoryTokens,
       percent: pct(memoryTokens),
       color: "#7C8B99",
-      detail: `${options.memoryFiles.length} persistent AGENTS.md / memory entries`
+      detail: `${options.memoryFiles.length} 条持久化 AGENTS.md / 记忆条目`
     },
     {
       key: "autocompact_buffer",
-      label: "Autocompact buffer",
+      label: "自动压缩预留",
       tokens: reservedTokens,
       percent: reservedPercent,
       color: "#A89F91",
-      detail: "Reserved headroom for automatic summarization compaction"
+      detail: "为自动摘要压缩预留的上下文安全缓冲区"
     },
     {
       key: "free_space",
-      label: "Free space",
+      label: "可用空间",
       tokens: freeTokens,
       percent: freePercent,
       color: "#E4E1D8",
-      detail: "Remaining unallocated context window"
+      detail: "当前剩余未分配的上下文窗口容量"
     }
   ];
 

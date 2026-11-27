@@ -115,7 +115,7 @@ export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleString();
+  return dt.toLocaleString("zh-CN");
 }
 
 export function formatBytes(bytes: number | null | undefined): string {

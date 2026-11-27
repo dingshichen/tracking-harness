@@ -6,6 +6,7 @@ import type {
   UsageLogRecord
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { formatLlmLogStatusLabel } from "../utils/labels.js";
 import {
   PanelCard,
   StatCard,
@@ -56,7 +57,7 @@ export const MyUsageView: React.FC<{
     <div className="space-y-4" data-testid="portal-my-usage-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="font-editorial text-xl font-semibold">我的用量与配额 My Usage</h1>
+          <h1 className="font-editorial text-xl font-semibold">我的用量与配额</h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
             查看您个人通过组织模型网关的调用次数、Token 消耗、配额使用率及近期明细流水。
           </p>
@@ -109,7 +110,7 @@ export const MyUsageView: React.FC<{
           <StatCard
             label="组织托管费用"
             value={formatUsd(dashboard.totals.orgCostUsd)}
-            hint={`Tokens: ${formatTokens(dashboard.totals.orgTokens)}`}
+            hint={`Token：${formatTokens(dashboard.totals.orgTokens)}`}
             tone="accent"
           />
           <StatCard
@@ -174,7 +175,7 @@ export const MyUsageView: React.FC<{
                       {q.maxCostUsd !== null && q.maxCostUsd !== undefined ? formatUsd(q.maxCostUsd) : "不限"}
                     </span>
                     <span>
-                      Tokens: {formatTokens(q.usedTokens)} /{" "}
+                      Token：{formatTokens(q.usedTokens)} /{" "}
                       {q.maxTotalTokens !== null && q.maxTotalTokens !== undefined
                         ? formatTokens(q.maxTotalTokens)
                         : "不限"}
@@ -209,7 +210,7 @@ export const MyUsageView: React.FC<{
                       </div>
                     </div>
                     <div className="font-code text-right text-[11px]">
-                      <div>{formatTokens(item.totalTokens)} tok</div>
+                      <div>{formatTokens(item.totalTokens)} Token</div>
                       <div style={{ color: "var(--text-muted)" }}>{formatUsd(item.costUsd)}</div>
                     </div>
                   </div>
@@ -238,7 +239,7 @@ export const MyUsageView: React.FC<{
                       </div>
                     </div>
                     <div className="font-code text-right text-[11px]">
-                      <div>{formatTokens(item.totalTokens)} tok</div>
+                      <div>{formatTokens(item.totalTokens)} Token</div>
                       <div style={{ color: "var(--text-muted)" }}>{formatUsd(item.costUsd)}</div>
                     </div>
                   </div>
@@ -280,7 +281,7 @@ export const MyUsageView: React.FC<{
                     <td className="py-2">
                       <StatusBadge
                         tone={l.status === "ok" ? "success" : l.status === "quota_rejected" ? "warn" : "danger"}
-                        label={l.status}
+                        label={formatLlmLogStatusLabel(l.status)}
                       />
                     </td>
                   </tr>

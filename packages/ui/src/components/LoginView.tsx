@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Check, Copy, ExternalLink, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { DesktopWindowControls } from "./DesktopWindowControls.js";
 
 /**
  * 统一浏览器单点登录引导界面（支持 Desktop 原生回环与 Web 弹窗/跳转模式，对标 Claude / ChatGPT / Antigravity）。
@@ -64,12 +65,46 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authStatus, configuredControlCenterUrl]);
 
-  if (ssoFlowState === "popup_callback_done") {
-    return (
+  const isDesktop = platformBridge.isDesktop;
+
+  const renderShell = (content: React.ReactNode) => (
+    <div
+      data-testid="control-center-login-view"
+      className="flex h-screen w-screen flex-col overflow-hidden"
+      style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+    >
+      {isDesktop && (
+        <header
+          data-tauri-drag-region
+          data-testid="login-window-header"
+          className="flex h-11 shrink-0 items-center justify-between px-3 text-xs select-none"
+        >
+          <div
+            className="pointer-events-none flex items-center gap-2 font-medium"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <Sparkles className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <span>Tracking Harness</span>
+          </div>
+          <DesktopWindowControls platformBridge={platformBridge} />
+        </header>
+      )}
       <div
-        data-testid="control-center-login-view"
-        className="flex h-screen w-screen flex-col items-center justify-center gap-3 p-6 text-center text-xs"
-        style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+        data-testid="login-drag-canvas"
+        data-tauri-drag-region={isDesktop ? "" : undefined}
+        className="slim-scroll flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto p-6"
+      >
+        {content}
+      </div>
+    </div>
+  );
+
+  if (ssoFlowState === "popup_callback_done") {
+    return renderShell(
+      <div
+        className={`flex flex-col items-center justify-center gap-3 text-center text-xs ${
+          isDesktop ? "pointer-events-none select-none" : ""
+        }`.trim()}
       >
         <div
           className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-600/15 text-emerald-600"
@@ -85,17 +120,18 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
   }
 
   if (authStatus === "checking" || ssoFlowState === "exchanging") {
-    return (
+    return renderShell(
       <div
-        data-testid="control-center-login-view"
-        className="flex h-screen w-screen flex-col items-center justify-center gap-3 text-xs"
-        style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-secondary)" }}
+        className={`flex flex-col items-center justify-center gap-3 text-xs ${
+          isDesktop ? "pointer-events-none select-none" : ""
+        }`.trim()}
+        style={{ color: "var(--text-secondary)" }}
       >
         <Loader2 className="h-5 w-5 animate-spin" style={{ color: "var(--accent)" }} />
         <span>
           {ssoFlowState === "exchanging"
-            ? "Completing SSO sign-in and loading workspace..."
-            : "Verifying Control Center session..."}
+            ? "正在完成 SSO 登录并加载工作区..."
+            : "正在校验中控中心登录状态..."}
         </span>
       </div>
     );
@@ -135,21 +171,18 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
   };
 
   const displayError = localError || authError || statusError;
-  const portalHint = controlCenterPortalUrl || "Control Center Portal";
+  const portalHint = controlCenterPortalUrl || "中控门户";
 
-  return (
+  return renderShell(
     <div
-      data-testid="control-center-login-view"
-      className="flex min-h-screen w-screen items-center justify-center p-6"
-      style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+      data-no-drag={isDesktop ? "" : undefined}
+      data-tauri-drag-region={isDesktop ? "false" : undefined}
+      className="w-full max-w-md rounded-2xl p-6 shadow-xl"
+      style={{
+        backgroundColor: "var(--bg-elevated)",
+        border: "1px solid var(--border-strong)"
+      }}
     >
-      <div
-        className="w-full max-w-md rounded-2xl p-6 shadow-xl"
-        style={{
-          backgroundColor: "var(--bg-elevated)",
-          border: "1px solid var(--border-strong)"
-        }}
-      >
         <div className="mb-5 flex items-center gap-3">
           <div
             className="flex h-10 w-10 items-center justify-center rounded-xl"
@@ -158,7 +191,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
             <Sparkles className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="font-editorial text-lg font-semibold">Sign in to Tracking Harness</h1>
+            <h1 className="font-editorial text-lg font-semibold">登录 Tracking Harness</h1>
             <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
               {initialized === false
                 ? "首次部署将在浏览器中控门户完成组织与管理员初始化。"
@@ -245,7 +278,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
             >
               点击下方按钮后，将在浏览器打开中控门户完成身份认证；若浏览器已登录，只需一键确认即可自动回跳。
               <div className="font-code mt-1.5 truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
-                Portal: {portalHint}
+                中控门户地址：{portalHint}
               </div>
             </div>
 
@@ -263,7 +296,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
                     onClick={() => void probeServer(configuredControlCenterUrl)}
                     className="shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-medium underline disabled:opacity-50"
                   >
-                    {checkingServer ? "Retrying..." : "Retry"}
+                    {checkingServer ? "重试中..." : "重试"}
                   </button>
                 )}
               </div>
@@ -287,7 +320,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
                   ? "正在启动浏览器登录..."
                   : initialized === false
                     ? "前往浏览器初始化并登录"
-                    : "前往浏览器登录 (Continue in Browser)"}
+                    : "前往浏览器登录"}
               </span>
             </button>
           </div>
@@ -298,10 +331,9 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
             className="mt-4 pt-3 text-[11px]"
             style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
           >
-            Desktop mode runs locally via Local Daemon. Sign in with Control Center to sync your organization models; you can also configure direct custom providers in Settings.
+            桌面端通过本地守护进程在本地运行。登录中控中心可同步组织模型，也可在设置中配置本地直连供应商。
           </div>
         )}
       </div>
-    </div>
   );
 };

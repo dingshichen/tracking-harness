@@ -13,6 +13,12 @@ import type {
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
+  formatBillingSourceLabel,
+  formatLlmLogStatusLabel,
+  formatQuotaPeriodLabel,
+  formatQuotaTargetTypeLabel
+} from "../utils/labels.js";
+import {
   InlineConfirmAction,
   PanelCard,
   StatCard,
@@ -203,7 +209,7 @@ export const QuotasUsageView: React.FC<{
     <div className="space-y-4" data-testid="admin-quotas-usage-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="font-editorial text-xl font-semibold">配额与用量看板 Quotas & Usage</h1>
+          <h1 className="font-editorial text-xl font-semibold">配额与用量看板</h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
             硬性限额拦截组织模型超限调用（HTTP 402 QUOTA_EXCEEDED），实时统计组织模型网关消耗。
           </p>
@@ -256,7 +262,7 @@ export const QuotasUsageView: React.FC<{
           <StatCard
             label="组织托管支出"
             value={formatUsd(dashboard.totals.orgCostUsd)}
-            hint={`Tokens: ${formatTokens(dashboard.totals.orgTokens)}`}
+            hint={`Token：${formatTokens(dashboard.totals.orgTokens)}`}
             tone="accent"
           />
           <StatCard
@@ -269,7 +275,7 @@ export const QuotasUsageView: React.FC<{
 
       <PanelCard
         title={`配额规则 (${quotas.length})`}
-        subtitle="支持针对 org / user / workspace / model 设置每日或每月费用及 Token 上限"
+        subtitle="支持针对组织、成员、工作区、模型设置每日或每月费用及 Token 上限"
       >
         {canWrite && (
           <form
@@ -292,10 +298,10 @@ export const QuotasUsageView: React.FC<{
                 className="w-full rounded-xl px-2.5 py-2 text-xs outline-none"
                 style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
               >
-                <option value="org">org（组织）</option>
-                <option value="user">user（成员）</option>
-                <option value="workspace">workspace（工作区）</option>
-                <option value="model">model（模型）</option>
+                <option value="org">组织</option>
+                <option value="user">成员</option>
+                <option value="workspace">工作区</option>
+                <option value="model">模型</option>
               </select>
             </div>
 
@@ -374,8 +380,8 @@ export const QuotasUsageView: React.FC<{
                 className="w-full rounded-xl px-2.5 py-2 text-xs outline-none"
                 style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
               >
-                <option value="monthly">monthly（每月）</option>
-                <option value="daily">daily（每日）</option>
+                <option value="monthly">每月</option>
+                <option value="daily">每日</option>
               </select>
             </div>
 
@@ -435,7 +441,7 @@ export const QuotasUsageView: React.FC<{
                   className="font-code min-w-0 flex-1 bg-transparent text-xs outline-none"
                 />
                 <span className="font-code ml-1.5 shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  Tokens
+                  Token
                 </span>
               </div>
             </div>
@@ -465,14 +471,14 @@ export const QuotasUsageView: React.FC<{
                 style={{ backgroundColor: "var(--bg-sidebar)" }}
               >
                 <div className="flex flex-wrap items-center gap-2">
-                  <StatusBadge tone="accent" label={q.targetType} />
+                  <StatusBadge tone="accent" label={formatQuotaTargetTypeLabel(q.targetType)} />
                   <span className="font-medium">{targetDisplay.primary}</span>
                   {targetDisplay.secondary && (
                     <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
                       {targetDisplay.secondary}
                     </span>
                   )}
-                  <StatusBadge tone="neutral" label={q.period} />
+                  <StatusBadge tone="neutral" label={formatQuotaPeriodLabel(q.period)} />
                   <span style={{ color: "var(--text-secondary)" }}>
                     费用上限: {q.maxCostUsd !== null && q.maxCostUsd !== undefined ? formatUsd(q.maxCostUsd) : "不限"} ·
                     Token 上限:{" "}
@@ -485,11 +491,11 @@ export const QuotasUsageView: React.FC<{
                   <InlineConfirmAction
                     confirming={confirmDeleteQuotaId === q.id}
                     busy={busy}
-                    triggerAriaLabel={`删除配额规则 ${targetDisplay.primary} (${q.period})`}
+                    triggerAriaLabel={`删除配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
                     triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
                     triggerClassName="rounded-lg bg-red-500/10 p-1.5 text-red-500 hover:bg-red-500/20 disabled:opacity-50"
                     confirmLabel="确认删除"
-                    confirmAriaLabel={`确认删除配额规则 ${targetDisplay.primary} (${q.period})`}
+                    confirmAriaLabel={`确认删除配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
                     confirmIcon={<Trash2 className="h-3 w-3" />}
                     testId={`quota-delete-confirm-${q.id}`}
                     onRequestConfirm={() => setConfirmDeleteQuotaId(q.id)}
@@ -504,10 +510,10 @@ export const QuotasUsageView: React.FC<{
       </PanelCard>
 
       <PanelCard
-        title={`近期 LLM 网关调用流水 (${logs.length})`}
+        title={`近期网关调用流水 (${logs.length})`}
         actions={
           <select
-            aria-label="Filter Billing Source"
+            aria-label="按计费来源筛选"
             value={billingFilter}
             onChange={(e) => {
               const val = e.target.value as "" | BillingSource;
@@ -518,8 +524,8 @@ export const QuotasUsageView: React.FC<{
             style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
           >
             <option value="">全部计费来源</option>
-            <option value="org">仅组织模型 (org)</option>
-            <option value="personal_byok">仅个人 BYOK (personal_byok)</option>
+            <option value="org">仅组织模型</option>
+            <option value="personal_byok">仅个人 BYOK</option>
           </select>
         }
       >
@@ -556,7 +562,7 @@ export const QuotasUsageView: React.FC<{
                     <td className="whitespace-nowrap py-2 pr-3">
                       <StatusBadge
                         tone={l.billingSource === "org" ? "accent" : "neutral"}
-                        label={l.billingSource}
+                        label={formatBillingSourceLabel(l.billingSource)}
                       />
                     </td>
                     <td className="font-code whitespace-nowrap py-2 pr-3 text-[11px]">{l.modelKey}</td>
@@ -567,7 +573,7 @@ export const QuotasUsageView: React.FC<{
                     <td className="whitespace-nowrap py-2">
                       <StatusBadge
                         tone={l.status === "ok" ? "success" : l.status === "quota_rejected" ? "warn" : "danger"}
-                        label={l.status}
+                        label={formatLlmLogStatusLabel(l.status)}
                       />
                     </td>
                   </tr>

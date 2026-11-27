@@ -57,6 +57,7 @@ import {
   type ProviderKeySource
 } from "./ProviderKeySourceField.js";
 import { ProviderCardHeader } from "./ProviderCardHeader.js";
+import { formatReasoningEffortLabel, formatWorkbenchModeLabel } from "../utils/labels.js";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -372,7 +373,7 @@ export const ModalBackdrop: React.FC<{
           <h2 className="text-sm font-semibold">{title}</h2>
           <button
             type="button"
-            aria-label="Close modal"
+            aria-label="关闭弹窗"
             onClick={onClose}
             className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
           >
@@ -390,22 +391,22 @@ export const ModalBackdrop: React.FC<{
 };
 
 const SEARCH_SCOPE_OPTIONS: ReadonlyArray<{ id: SessionSearchScope; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "messages", label: "Messages" },
-  { id: "artifacts", label: "Artifacts" },
-  { id: "tools", label: "Tools" },
-  { id: "title", label: "Titles" }
+  { id: "all", label: "全部" },
+  { id: "messages", label: "消息" },
+  { id: "artifacts", label: "产物" },
+  { id: "tools", label: "工具" },
+  { id: "title", label: "标题" }
 ];
 
 const HIT_KIND_META: Record<
   SessionSearchHitKind,
   { label: string; Icon: React.FC<{ className?: string; style?: React.CSSProperties }> }
 > = {
-  title: { label: "Title", Icon: FileText },
-  user_message: { label: "User", Icon: User },
-  assistant_message: { label: "Assistant", Icon: Bot },
-  tool_output: { label: "Tool", Icon: Terminal },
-  artifact: { label: "Artifact", Icon: Sparkles }
+  title: { label: "标题", Icon: FileText },
+  user_message: { label: "用户", Icon: User },
+  assistant_message: { label: "助手", Icon: Bot },
+  tool_output: { label: "工具", Icon: Terminal },
+  artifact: { label: "产物", Icon: Sparkles }
 };
 
 function renderHighlightedSegments(
@@ -449,13 +450,13 @@ function formatSearchTimestamp(iso: string): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return "";
   const diffMs = Date.now() - ts;
-  if (diffMs >= 0 && diffMs < 60_000) return "Just now";
+  if (diffMs >= 0 && diffMs < 60_000) return "刚刚";
   const d = new Date(ts);
   const now = new Date();
   if (d.toDateString() === now.toDateString()) {
-    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
   }
-  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  return d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
 }
 
 export const SearchModal: React.FC = () => {
@@ -665,7 +666,7 @@ export const SearchModal: React.FC = () => {
           border: "1px solid var(--border-subtle)",
           color: "var(--text-secondary)"
         }}
-        title={`Jump to ${meta.label}: ${sub.snippet}`}
+        title={`跳转到 ${meta.label}：${sub.snippet}`}
       >
         <SubIcon className="h-3 w-3 shrink-0" style={{ color: "var(--accent)" }} />
         <span className="truncate">{label}</span>
@@ -674,7 +675,7 @@ export const SearchModal: React.FC = () => {
   };
 
   return (
-    <ModalBackdrop title="Search Conversations" onClose={() => setModalOpen("search", false)}>
+    <ModalBackdrop title="搜索对话" onClose={() => setModalOpen("search", false)}>
       <div className="relative mb-2.5">
         <Search
           className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
@@ -686,11 +687,11 @@ export const SearchModal: React.FC = () => {
           data-testid="search-modal-input"
           type="text"
           autoFocus
-          aria-label="Search conversations"
+          aria-label="搜索对话"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleInputKeyDown}
-          placeholder="Search conversations, messages, tools, or artifacts..."
+          placeholder="搜索对话标题、消息内容、工具输出或产物..."
           className="w-full rounded-xl py-2 pl-9 pr-8 text-xs outline-none"
           style={{
             backgroundColor: "var(--bg-composer)",
@@ -701,8 +702,8 @@ export const SearchModal: React.FC = () => {
         {query.length > 0 && (
           <button
             type="button"
-            aria-label="Clear search"
-            title="Clear search"
+            aria-label="清空搜索"
+            title="清空搜索"
             onClick={() => {
               setQuery("");
               inputRef.current?.focus();
@@ -716,7 +717,7 @@ export const SearchModal: React.FC = () => {
       </div>
 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div role="group" aria-label="Search scope" className="flex flex-wrap items-center gap-1">
+        <div role="group" aria-label="搜索范围" className="flex flex-wrap items-center gap-1">
           {SEARCH_SCOPE_OPTIONS.map((opt) => {
             const active = scope === opt.id;
             return (
@@ -744,7 +745,7 @@ export const SearchModal: React.FC = () => {
         <button
           type="button"
           aria-pressed={includeArchived}
-          title="Include archived conversations in search"
+          title="搜索时包含已归档对话"
           onClick={() => setIncludeArchived((v) => !v)}
           className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition"
           style={{
@@ -754,7 +755,7 @@ export const SearchModal: React.FC = () => {
           }}
         >
           <Archive className="h-3 w-3" aria-hidden="true" />
-          <span>Archived</span>
+          <span>已归档</span>
         </button>
       </div>
 
@@ -765,10 +766,10 @@ export const SearchModal: React.FC = () => {
         >
           <span role="status" aria-live="polite">
             {loading
-              ? "Searching conversations..."
+              ? "正在搜索对话..."
               : error
-                ? "Search unavailable"
-                : `${total} matching ${total === 1 ? "conversation" : "conversations"}`}
+                ? "搜索暂不可用"
+                : `找到 ${total} 条匹配对话`}
           </span>
           {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
         </div>
@@ -791,7 +792,7 @@ export const SearchModal: React.FC = () => {
             className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium hover:opacity-85"
             style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-primary)" }}
           >
-            Retry
+            重试
           </button>
         </div>
       )}
@@ -802,15 +803,15 @@ export const SearchModal: React.FC = () => {
             className="mb-1.5 flex items-center justify-between px-1 text-[11px]"
             style={{ color: "var(--text-muted)" }}
           >
-            <span>Recent conversations</span>
-            <span>Search titles, messages, tools & artifacts</span>
+            <span>最近对话</span>
+            <span>支持检索标题、消息、工具与产物</span>
           </div>
           {recentSessions.length === 0 ? (
             <div
               className="rounded-xl px-3 py-6 text-center text-xs"
               style={{ color: "var(--text-muted)" }}
             >
-              No conversations yet.
+              暂无对话。
             </div>
           ) : (
             recentSessions.map((s, idx) => (
@@ -840,12 +841,12 @@ export const SearchModal: React.FC = () => {
                         color: "var(--text-muted)"
                       }}
                     >
-                      Archived
+                      已归档
                     </span>
                   )}
                 </div>
                 <span className="font-code shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  {s.workbenchMode}
+                  {formatWorkbenchModeLabel(s.workbenchMode)}
                 </span>
               </button>
             ))
@@ -863,7 +864,7 @@ export const SearchModal: React.FC = () => {
                 color: "var(--text-muted)"
               }}
             >
-              No matching conversations, messages, tools, or artifacts found for &ldquo;{trimmedQuery}&rdquo;.
+              未找到与“{trimmedQuery}”匹配的对话、消息、工具或产物。
             </div>
           )}
 
@@ -935,7 +936,7 @@ export const SearchModal: React.FC = () => {
                             color: "var(--text-secondary)"
                           }}
                         >
-                          {item.matchCount} hits
+                          {item.matchCount} 处命中
                         </span>
                       )}
                       {item.isArchived && (
@@ -946,14 +947,14 @@ export const SearchModal: React.FC = () => {
                             color: "var(--text-muted)"
                           }}
                         >
-                          Archived
+                          已归档
                         </span>
                       )}
                       <span
                         className="font-code text-[10px]"
                         style={{ color: "var(--text-muted)" }}
                       >
-                        {item.workbenchMode}
+                        {formatWorkbenchModeLabel(item.workbenchMode)}
                       </span>
                       <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
                         {formatSearchTimestamp(item.matchedAt || item.updatedAt)}
@@ -1000,7 +1001,7 @@ export const SearchModal: React.FC = () => {
                 {extraHits.length > 0 && (
                   <div
                     className="flex flex-wrap items-center gap-1.5 px-3 pb-2 pl-8"
-                    aria-label="Additional matches in this conversation"
+                    aria-label="该对话中的其他命中结果"
                   >
                     {extraHits.map((sub, subIdx) => renderSubHitButton(item, sub, subIdx))}
                   </div>
@@ -1031,7 +1032,7 @@ export const SearchModal: React.FC = () => {
                   color: "var(--text-primary)"
                 }}
               >
-                {loadingMore ? "Loading..." : `Load more (${total - results.length} remaining)`}
+                {loadingMore ? "加载中..." : `加载更多（剩余 ${total - results.length} 条）`}
               </button>
             </div>
           )}
@@ -1069,9 +1070,9 @@ export const CustomizeModal: React.FC = () => {
     setSaveFeedback(null);
     try {
       await updateSettings({ systemInstructions: instructions });
-      setSaveFeedback({ ok: true, text: "Saved" });
+      setSaveFeedback({ ok: true, text: "已保存" });
     } catch (err) {
-      setSaveFeedback({ ok: false, text: `Save failed: ${err instanceof Error ? err.message : String(err)}` });
+      setSaveFeedback({ ok: false, text: `保存失败：${err instanceof Error ? err.message : String(err)}` });
     } finally {
       setSaving(false);
     }
@@ -1079,12 +1080,12 @@ export const CustomizeModal: React.FC = () => {
 
   return (
     <ModalBackdrop
-      title="Customize Instructions, Skills & Memory"
+      title="自定义指令、Skills 与记忆"
       onClose={() => setModalOpen("customize", false)}
     >
       <div className="space-y-4">
         <div>
-          <label className="mb-1.5 block font-semibold">Custom System Instructions</label>
+          <label className="mb-1.5 block font-semibold">自定义系统指令</label>
           <textarea
             rows={4}
             value={instructions}
@@ -1092,7 +1093,7 @@ export const CustomizeModal: React.FC = () => {
               setInstructions(e.target.value);
               setSaveFeedback(null);
             }}
-            placeholder="Define coding conventions, preferred tone, or domain constraints..."
+            placeholder="定义编码规范、回复风格或领域约束..."
             className="w-full rounded-xl p-3 outline-none"
             style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
           />
@@ -1113,7 +1114,7 @@ export const CustomizeModal: React.FC = () => {
               className="rounded-xl px-3 py-1.5 font-medium text-white disabled:opacity-60"
               style={{ backgroundColor: "var(--accent)" }}
             >
-              {saving ? "Saving..." : "Save Instructions"}
+              {saving ? "正在保存..." : "保存指令"}
             </button>
           </div>
         </div>
@@ -1218,7 +1219,7 @@ export const RoutinesModal: React.FC = () => {
     setCronError(nextCronError);
 
     if (!name.trim() || !prompt.trim()) {
-      setFeedback({ ok: false, text: "Routine name and prompt are required." });
+      setFeedback({ ok: false, text: "例行任务名称与提示词不能为空。" });
       return;
     }
     if (nextCronError) {
@@ -1250,11 +1251,11 @@ export const RoutinesModal: React.FC = () => {
           };
       await upsertRoutine(targetRoutine);
       resetFormState();
-      setFeedback({ ok: true, text: isEditing ? "Routine updated." : "Routine added." });
+      setFeedback({ ok: true, text: isEditing ? "例行任务已更新。" : "例行任务已添加。" });
     } catch (err) {
       setFeedback({
         ok: false,
-        text: `Failed to ${isEditing ? "update" : "add"} routine: ${err instanceof Error ? err.message : String(err)}`
+        text: `${isEditing ? "更新" : "添加"}例行任务失败：${err instanceof Error ? err.message : String(err)}`
       });
     } finally {
       setSavingForm(false);
@@ -1273,7 +1274,7 @@ export const RoutinesModal: React.FC = () => {
       }
     } catch (err) {
       setActionError(
-        `Failed to ${routine.enabled ? "pause" : "enable"} "${routine.name}": ${
+        `${routine.enabled ? "暂停" : "启用"}「${routine.name}」失败：${
           err instanceof Error ? err.message : String(err)
         }`
       );
@@ -1290,7 +1291,7 @@ export const RoutinesModal: React.FC = () => {
       await triggerRoutine(routine.id);
     } catch (err) {
       setActionError(
-        `Failed to run "${routine.name}": ${err instanceof Error ? err.message : String(err)}`
+        `运行「${routine.name}」失败：${err instanceof Error ? err.message : String(err)}`
       );
     } finally {
       setBusyAction(null);
@@ -1308,7 +1309,7 @@ export const RoutinesModal: React.FC = () => {
       }
     } catch (err) {
       setActionError(
-        `Failed to delete "${routine.name}": ${err instanceof Error ? err.message : String(err)}`
+        `删除「${routine.name}」失败：${err instanceof Error ? err.message : String(err)}`
       );
     } finally {
       setBusyAction(null);
@@ -1319,7 +1320,7 @@ export const RoutinesModal: React.FC = () => {
     setActionError(null);
     try {
       if (!navigator.clipboard?.writeText) {
-        throw new Error("Clipboard API unavailable.");
+        throw new Error("剪贴板 API 不可用。");
       }
       await navigator.clipboard.writeText(url);
       setCopiedId(routine.id);
@@ -1329,7 +1330,7 @@ export const RoutinesModal: React.FC = () => {
       }, 1800);
     } catch (err) {
       setActionError(
-        `Failed to copy webhook URL for "${routine.name}": ${
+        `复制「${routine.name}」的 Webhook URL 失败：${
           err instanceof Error ? err.message : String(err)
         }`
       );
@@ -1340,17 +1341,17 @@ export const RoutinesModal: React.FC = () => {
     typeof client?.getBaseUrl === "function" ? client.getBaseUrl().trim().replace(/\/+$/, "") : "";
 
   return (
-    <ModalBackdrop title="Background Routines & Automations" onClose={handleClose}>
+    <ModalBackdrop title="后台例行任务与自动化" onClose={handleClose}>
       <div className="space-y-4">
         <div
           className="space-y-2 rounded-xl p-3"
           style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="font-semibold">{editingRoutine ? "Edit Routine" : "Create Routine"}</div>
+            <div className="font-semibold">{editingRoutine ? "编辑例行任务" : "创建例行任务"}</div>
             {editingRoutine && (
               <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
-                id: {editingRoutine.id}
+                ID：{editingRoutine.id}
               </span>
             )}
           </div>
@@ -1359,8 +1360,8 @@ export const RoutinesModal: React.FC = () => {
               <input
                 ref={nameInputRef}
                 type="text"
-                aria-label="Routine name"
-                placeholder="Routine name (e.g. Daily Digest)"
+                aria-label="例行任务名称"
+                placeholder="任务名称（例如：每日总结）"
                 value={name}
                 disabled={savingForm}
                 onChange={(e) => {
@@ -1375,10 +1376,10 @@ export const RoutinesModal: React.FC = () => {
               />
               <input
                 type="text"
-                aria-label="Cron expression"
+                aria-label="Cron 表达式"
                 aria-invalid={Boolean(cronError)}
                 aria-describedby={cronError ? "routine-cron-error" : undefined}
-                placeholder="Cron expression (e.g. 0 9 * * *)"
+                placeholder="Cron 表达式（例如 0 9 * * *）"
                 value={cron}
                 disabled={savingForm}
                 onChange={(e) => {
@@ -1411,8 +1412,8 @@ export const RoutinesModal: React.FC = () => {
           </div>
           <textarea
             rows={2}
-            aria-label="Routine prompt"
-            placeholder="Autonomous prompt executed by persistent agent..."
+            aria-label="例行任务提示词"
+            placeholder="由后台助手自动执行的任务提示词..."
             value={prompt}
             disabled={savingForm}
             onChange={(e) => {
@@ -1433,7 +1434,7 @@ export const RoutinesModal: React.FC = () => {
                 disabled={savingForm}
                 onChange={(e) => setWebhookEnabled(e.target.checked)}
               />
-              <span>Enable Webhook Trigger</span>
+              <span>启用 Webhook 触发</span>
             </label>
             <div className="flex items-center gap-2">
               {feedback && (
@@ -1448,7 +1449,7 @@ export const RoutinesModal: React.FC = () => {
               {editingRoutine && (
                 <button
                   type="button"
-                  aria-label="Cancel editing routine"
+                  aria-label="取消编辑例行任务"
                   disabled={savingForm}
                   onClick={() => {
                     resetFormState();
@@ -1457,7 +1458,7 @@ export const RoutinesModal: React.FC = () => {
                   className="rounded-lg px-2.5 py-1.5 text-xs transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  Cancel
+                  取消
                 </button>
               )}
               <button
@@ -1475,7 +1476,7 @@ export const RoutinesModal: React.FC = () => {
                 ) : (
                   <Plus className="h-3.5 w-3.5" />
                 )}
-                <span>{savingForm ? "Saving..." : editingRoutine ? "Save Changes" : "Add Routine"}</span>
+                <span>{savingForm ? "正在保存..." : editingRoutine ? "保存修改" : "添加例行任务"}</span>
               </button>
             </div>
           </div>
@@ -1495,7 +1496,7 @@ export const RoutinesModal: React.FC = () => {
             <span className="min-w-0 break-words">{actionError}</span>
             <button
               type="button"
-              aria-label="Dismiss routine error"
+              aria-label="关闭例行任务错误提示"
               onClick={() => setActionError(null)}
               className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)]"
             >
@@ -1545,7 +1546,7 @@ export const RoutinesModal: React.FC = () => {
                             border: "1px solid var(--border-subtle)"
                           }}
                         >
-                          paused
+                          已暂停
                         </span>
                       )}
                       {r.webhookEnabled && (
@@ -1557,7 +1558,7 @@ export const RoutinesModal: React.FC = () => {
                             color: "var(--accent)"
                           }}
                         >
-                          webhook on
+                          Webhook 已启用
                         </span>
                       )}
                     </div>
@@ -1575,7 +1576,14 @@ export const RoutinesModal: React.FC = () => {
                       className="font-code mt-0.5 truncate text-[11px]"
                       style={{ color: r.lastStatus === "error" ? "var(--diff-del-fg)" : "var(--text-muted)" }}
                     >
-                      cron: {r.scheduleCron ?? "manual"} · status: {r.lastStatus}
+                      Cron：{r.scheduleCron ?? "手动触发"} · 状态：
+                      {r.lastStatus === "success"
+                        ? "成功"
+                        : r.lastStatus === "error"
+                          ? "失败"
+                          : r.lastStatus === "running"
+                            ? "运行中"
+                            : "空闲"}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
@@ -1583,8 +1591,8 @@ export const RoutinesModal: React.FC = () => {
                       type="button"
                       disabled={isRowBusy || savingForm}
                       aria-busy={isToggling || undefined}
-                      aria-label={r.enabled ? `Pause routine ${r.name}` : `Enable routine ${r.name}`}
-                      title={r.enabled ? "Pause routine" : "Enable routine"}
+                      aria-label={r.enabled ? `暂停例行任务 ${r.name}` : `启用例行任务 ${r.name}`}
+                      title={r.enabled ? "暂停例行任务" : "启用例行任务"}
                       onClick={() => void handleToggleEnabled(r)}
                       className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                       style={{
@@ -1599,13 +1607,13 @@ export const RoutinesModal: React.FC = () => {
                       ) : (
                         <Play className="h-3 w-3" />
                       )}
-                      <span>{r.enabled ? "Pause" : "Enable"}</span>
+                      <span>{r.enabled ? "暂停" : "启用"}</span>
                     </button>
                     <button
                       type="button"
                       disabled={isRowBusy || savingForm}
-                      aria-label={`Edit routine ${r.name}`}
-                      title="Edit routine"
+                      aria-label={`编辑例行任务 ${r.name}`}
+                      title="编辑例行任务"
                       onClick={() => handleStartEdit(r)}
                       className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                       style={{ color: "var(--text-secondary)" }}
@@ -1616,8 +1624,8 @@ export const RoutinesModal: React.FC = () => {
                       type="button"
                       disabled={isRowBusy || savingForm}
                       aria-busy={isRunning || undefined}
-                      aria-label={`Run routine ${r.name}`}
-                      title="Run now"
+                      aria-label={`运行例行任务 ${r.name}`}
+                      title="立即运行"
                       onClick={() => void handleTrigger(r)}
                       className="rounded-lg p-1.5 text-white transition disabled:cursor-not-allowed disabled:opacity-50"
                       style={{ backgroundColor: "var(--accent)" }}
@@ -1628,8 +1636,8 @@ export const RoutinesModal: React.FC = () => {
                       type="button"
                       disabled={isRowBusy || savingForm}
                       aria-busy={isDeleting || undefined}
-                      aria-label={`Delete routine ${r.name}`}
-                      title="Delete"
+                      aria-label={`删除例行任务 ${r.name}`}
+                      title="删除"
                       onClick={() => void handleDelete(r)}
                       className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
@@ -1660,14 +1668,14 @@ export const RoutinesModal: React.FC = () => {
                     </code>
                     <button
                       type="button"
-                      aria-label={`Copy webhook URL for ${r.name}`}
-                      title="Copy webhook URL"
+                      aria-label={`复制 ${r.name} 的 Webhook URL`}
+                      title="复制 Webhook URL"
                       onClick={() => void handleCopyWebhookUrl(r, webhookUrl)}
                       className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition hover:bg-[var(--bg-hover)]"
                       style={{ color: isCopied ? "var(--accent)" : "var(--text-secondary)" }}
                     >
                       {isCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                      <span>{isCopied ? "Copied" : "Copy"}</span>
+                      <span>{isCopied ? "已复制" : "复制"}</span>
                     </button>
                   </div>
                 )}
@@ -1685,7 +1693,7 @@ const PROVIDER_TYPE_META: Record<
   { label: string; defaultName: string; baseUrlPlaceholder: string }
 > = {
   openai: {
-    label: "OpenAI / Compatible",
+    label: "OpenAI / 兼容协议",
     defaultName: "OpenAI",
     baseUrlPlaceholder: "https://api.openai.com/v1"
   },
@@ -1705,9 +1713,9 @@ const PROVIDER_TYPE_META: Record<
     baseUrlPlaceholder: "https://api.deepseek.com"
   },
   mock: {
-    label: "Mock (Offline Test)",
-    defaultName: "Mock Offline",
-    baseUrlPlaceholder: "Offline mock (no URL required)"
+    label: "Mock（离线测试）",
+    defaultName: "Mock 离线",
+    baseUrlPlaceholder: "离线 Mock（无需 URL）"
   }
 };
 
@@ -1870,10 +1878,10 @@ export const SettingsModal: React.FC = () => {
     setGatewayBusy(false);
     const { connected, connectionError } = useHarnessStore.getState();
     if (connected) {
-      setGatewayFeedback({ ok: true, text: `Connected to ${url}` });
+      setGatewayFeedback({ ok: true, text: `已连接到 ${url}` });
       setGatewayInput("");
     } else {
-      setGatewayFeedback({ ok: false, text: `Failed to connect: ${connectionError ?? "unknown error"}` });
+      setGatewayFeedback({ ok: false, text: `连接失败：${connectionError ?? "未知错误"}` });
     }
   };
 
@@ -1932,8 +1940,8 @@ export const SettingsModal: React.FC = () => {
           ok: true,
           text:
             count > 0
-              ? `Fetched ${count} models. Toggle specific models below to show them in the chat selector.`
-              : "Provider returned 0 models. You can add a model ID manually below."
+              ? `已获取 ${count} 个模型，请在下方勾选要在对话选择器中显示的模型。`
+              : "供应商返回 0 个模型，可在下方手动添加模型 ID。"
         }
       }));
     } catch (err) {
@@ -1988,7 +1996,7 @@ export const SettingsModal: React.FC = () => {
 
   return (
     <ModalBackdrop
-      title="Settings · Providers & Gateway"
+      title="设置 · 供应商与网关"
       maxWidthClass="max-w-3xl"
       onClose={() => setModalOpen("settings", false)}
     >
@@ -1996,7 +2004,7 @@ export const SettingsModal: React.FC = () => {
         {isControlCenterMode && (
           <div
             role="tablist"
-            aria-label="Settings Sections"
+            aria-label="设置分组"
             className="inline-flex rounded-xl p-1"
             style={{
               backgroundColor: "var(--bg-sidebar)",
@@ -2016,7 +2024,7 @@ export const SettingsModal: React.FC = () => {
                   : { color: "var(--text-secondary)" }
               }
             >
-              Providers &amp; Connectors
+              供应商与连接器
             </button>
             <button
               type="button"
@@ -2034,7 +2042,7 @@ export const SettingsModal: React.FC = () => {
                   : { color: "var(--text-secondary)" }
               }
             >
-              Account &amp; Usage
+              账户与用量
             </button>
           </div>
         )}
@@ -2050,9 +2058,9 @@ export const SettingsModal: React.FC = () => {
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-semibold">Model Providers</h3>
+              <h3 className="text-sm font-semibold">模型供应商</h3>
               <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                Add LLM providers, fetch their model lists in one click, and enable only the models you want in the chat selector.
+                添加大模型供应商并一键拉取模型列表，按需启用要在对话选择器中展示的模型。
               </p>
             </div>
             {!shouldShowForm && (
@@ -2063,7 +2071,7 @@ export const SettingsModal: React.FC = () => {
                 style={{ backgroundColor: "var(--accent)" }}
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>Add Provider</span>
+                <span>添加供应商</span>
               </button>
             )}
           </div>
@@ -2078,7 +2086,7 @@ export const SettingsModal: React.FC = () => {
             >
               <div className="flex items-center justify-between">
                 <div className="font-semibold">
-                  {editingProviderId ? "Edit Provider" : "Add Model Provider"}
+                  {editingProviderId ? "编辑供应商" : "添加模型供应商"}
                 </div>
                 {providers.length > 0 && (
                   <button
@@ -2087,7 +2095,7 @@ export const SettingsModal: React.FC = () => {
                     className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
                     style={{ color: "var(--text-secondary)" }}
                   >
-                    Cancel
+                    取消
                   </button>
                 )}
               </div>
@@ -2098,10 +2106,10 @@ export const SettingsModal: React.FC = () => {
                     className="mb-1 block text-[11px]"
                     style={{ color: "var(--text-secondary)" }}
                   >
-                    Protocol Type
+                    协议类型
                   </label>
                   <select
-                    aria-label="Provider Protocol"
+                    aria-label="供应商协议类型"
                     value={providerType}
                     onChange={(e) => setProviderType(e.target.value as LlmProviderId)}
                     className="w-full rounded-lg px-2.5 py-1.5 outline-none"
@@ -2120,11 +2128,11 @@ export const SettingsModal: React.FC = () => {
                     className="mb-1 block text-[11px]"
                     style={{ color: "var(--text-secondary)" }}
                   >
-                    Provider Name
+                    供应商名称
                   </label>
                   <input
                     type="text"
-                    aria-label="Provider Name"
+                    aria-label="供应商名称"
                     placeholder={PROVIDER_TYPE_META[providerType].defaultName}
                     value={providerName}
                     onChange={(e) => setProviderName(e.target.value)}
@@ -2141,11 +2149,11 @@ export const SettingsModal: React.FC = () => {
                       className="mb-1 block text-[11px]"
                       style={{ color: "var(--text-secondary)" }}
                     >
-                      Base URL (optional for official endpoint)
+                      Base URL（官方端点可留空）
                     </label>
                     <input
                       type="text"
-                      aria-label="Provider Base URL"
+                      aria-label="供应商 Base URL"
                       placeholder={PROVIDER_TYPE_META[providerType].baseUrlPlaceholder}
                       value={baseUrl}
                       onChange={(e) => setBaseUrl(e.target.value)}
@@ -2175,9 +2183,9 @@ export const SettingsModal: React.FC = () => {
                           return match && !match.apiKeyEnv && match.apiKey;
                         })()
                     )}
-                    apiKeyAriaLabel="Provider API Key"
-                    apiKeyEnvAriaLabel="Provider API Key Env"
-                    keySourceGroupAriaLabel="Provider API Key Source"
+                    apiKeyAriaLabel="供应商 API Key"
+                    apiKeyEnvAriaLabel="供应商环境变量名"
+                    keySourceGroupAriaLabel="供应商 API Key 来源"
                   />
                 </>
               )}
@@ -2199,7 +2207,7 @@ export const SettingsModal: React.FC = () => {
                     border: "1px solid var(--border-subtle)"
                   }}
                 >
-                  Save Provider
+                  保存供应商
                 </button>
                 <button
                   type="button"
@@ -2213,7 +2221,7 @@ export const SettingsModal: React.FC = () => {
                   ) : (
                     <RefreshCw className="h-3.5 w-3.5" />
                   )}
-                  <span>Save & Fetch Models</span>
+                  <span>保存并获取模型</span>
                 </button>
               </div>
             </div>
@@ -2316,7 +2324,7 @@ export const SettingsModal: React.FC = () => {
                           <>
                             <input
                               type="text"
-                              placeholder="Filter models..."
+                              placeholder="筛选模型..."
                               value={modelFilterByProvider[prov.id] ?? ""}
                               onChange={(e) =>
                                 setModelFilterByProvider((prev) => ({
@@ -2341,7 +2349,7 @@ export const SettingsModal: React.FC = () => {
                                   }))
                                 }
                               />
-                              <span>Enabled only</span>
+                              <span>仅显示已启用</span>
                             </label>
                           </>
                         )}
@@ -2362,8 +2370,8 @@ export const SettingsModal: React.FC = () => {
                       {filteredModels.length === 0 ? (
                         <div className="py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
                           {provModels.length === 0
-                            ? 'No models yet. Click "Fetch Models" or enter a model ID manually.'
-                            : "No models match your current filter."}
+                            ? "暂无模型，请点击「获取模型列表」或在下方手动输入模型 ID。"
+                            : "没有匹配当前筛选条件的模型。"}
                         </div>
                       ) : (
                         <div className="slim-scroll max-h-64 space-y-1.5 overflow-y-auto pr-1">
@@ -2385,7 +2393,7 @@ export const SettingsModal: React.FC = () => {
                                   <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
                                     <input
                                       type="checkbox"
-                                      aria-label={`Enable model ${m.model}`}
+                                      aria-label={`启用模型 ${m.model}`}
                                       checked={isEnabled}
                                       onChange={(e) =>
                                         void toggleModelEnabled(m.id, e.target.checked)
@@ -2417,7 +2425,7 @@ export const SettingsModal: React.FC = () => {
                                       <>
                                         {m.supportsReasoning && (
                                           <select
-                                            aria-label={`Reasoning effort for ${m.model}`}
+                                            aria-label={`${m.model} 推理深度`}
                                             value={
                                               effortOptions.includes(m.reasoningEffort)
                                                 ? m.reasoningEffort
@@ -2433,7 +2441,7 @@ export const SettingsModal: React.FC = () => {
                                           >
                                             {effortOptions.map((eff) => (
                                               <option key={eff} value={eff}>
-                                                {eff}
+                                                {formatReasoningEffortLabel(eff)}
                                               </option>
                                             ))}
                                           </select>
@@ -2448,7 +2456,7 @@ export const SettingsModal: React.FC = () => {
                                             }}
                                           >
                                             <Check className="h-2.5 w-2.5" />
-                                            <span>Active</span>
+                                            <span>使用中</span>
                                           </span>
                                         ) : (
                                           <button
@@ -2457,7 +2465,7 @@ export const SettingsModal: React.FC = () => {
                                             className="rounded px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
                                             style={{ color: "var(--text-secondary)" }}
                                           >
-                                            Use
+                                            使用
                                           </button>
                                         )}
                                       </>
@@ -2465,8 +2473,8 @@ export const SettingsModal: React.FC = () => {
 
                                     <button
                                       type="button"
-                                      title="Edit model metadata"
-                                      aria-label={`Edit model ${m.model}`}
+                                      title="编辑模型元数据"
+                                      aria-label={`编辑模型 ${m.model}`}
                                       onClick={() => setEditingModelId(isEditingModel ? null : m.id)}
                                       className="rounded p-1 hover:bg-[var(--bg-hover)]"
                                       style={{ color: "var(--text-muted)" }}
@@ -2476,8 +2484,8 @@ export const SettingsModal: React.FC = () => {
 
                                     <button
                                       type="button"
-                                      title="Remove model"
-                                      aria-label={`Delete model ${m.model}`}
+                                      title="移除模型"
+                                      aria-label={`删除模型 ${m.model}`}
                                       onClick={() => void deleteModel(m.id)}
                                       className="rounded p-1 hover:bg-[var(--bg-hover)]"
                                       style={{ color: "var(--text-muted)" }}
@@ -2564,7 +2572,7 @@ export const SettingsModal: React.FC = () => {
               });
               setCompactionFeedback({
                 ok: true,
-                text: `Compaction policy updated: auto-compact at ${clampedThresholdPct}%, buffer ${clampedBufferPct}%.`
+                text: `压缩策略已更新：达到 ${clampedThresholdPct}% 时自动压缩，预留缓冲 ${clampedBufferPct}%。`
               });
             } catch (err) {
               setCompactionFeedback({
@@ -2580,7 +2588,7 @@ export const SettingsModal: React.FC = () => {
             setThresholdPctDraft(82);
             setBufferPctDraft(15);
             if (savedThresholdPct === 82 && savedBufferPct === 15) {
-              setCompactionFeedback({ ok: true, text: "Already using default thresholds (82% / 15%)." });
+              setCompactionFeedback({ ok: true, text: "当前已处于默认阈值（82% / 15%）。" });
               return;
             }
             setCompactionBusy(true);
@@ -2592,7 +2600,7 @@ export const SettingsModal: React.FC = () => {
               });
               setCompactionFeedback({
                 ok: true,
-                text: "Restored default compaction policy (82% threshold / 15% buffer)."
+                text: "已恢复默认压缩策略（阈值 82% / 预留 15%）。"
               });
             } catch (err) {
               setCompactionFeedback({
@@ -2616,10 +2624,10 @@ export const SettingsModal: React.FC = () => {
                 <div>
                   <h3 className="flex items-center gap-1.5 text-sm font-semibold">
                     <SlidersHorizontal className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                    <span>Context Compaction</span>
+                    <span>上下文压缩</span>
                   </h3>
                   <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    Configure automatic summarization threshold and reserved buffer ratio for the context window.
+                    配置上下文窗口的自动摘要触发阈值与预留缓冲比例。
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -2634,7 +2642,7 @@ export const SettingsModal: React.FC = () => {
                       color: "var(--text-secondary)"
                     }}
                   >
-                    Reset Defaults
+                    恢复默认
                   </button>
                   <button
                     type="button"
@@ -2645,7 +2653,7 @@ export const SettingsModal: React.FC = () => {
                     style={{ backgroundColor: "var(--accent)" }}
                   >
                     {compactionBusy && <Loader2 className="h-3 w-3 animate-spin" />}
-                    <span>Save Compaction Settings</span>
+                    <span>保存压缩设置</span>
                   </button>
                 </div>
               </div>
@@ -2664,13 +2672,13 @@ export const SettingsModal: React.FC = () => {
                       className="text-xs font-medium"
                       style={{ color: "var(--text-primary)" }}
                     >
-                      Autocompact Threshold
+                      自动压缩阈值
                     </label>
                     <div className="flex items-center gap-1">
                       <input
                         id="compaction-threshold-input"
                         type="number"
-                        aria-label="Autocompact Threshold Value (%)"
+                        aria-label="自动压缩阈值数值（%）"
                         min={40}
                         max={95}
                         step={1}
@@ -2695,7 +2703,7 @@ export const SettingsModal: React.FC = () => {
                   <input
                     ref={thresholdSliderRef}
                     type="range"
-                    aria-label="Autocompact Threshold (%)"
+                    aria-label="自动压缩阈值（%）"
                     min={40}
                     max={95}
                     step={1}
@@ -2707,7 +2715,7 @@ export const SettingsModal: React.FC = () => {
                     className="w-full accent-[var(--accent)]"
                   />
                   <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
-                    Triggers automatic summary compaction when active context usage reaches {clampedThresholdPct}% (range 40%–95%).
+                    当活跃上下文占用达到 {clampedThresholdPct}% 时自动触发摘要压缩（范围 40%–95%）。
                   </p>
                 </div>
 
@@ -2724,13 +2732,13 @@ export const SettingsModal: React.FC = () => {
                       className="text-xs font-medium"
                       style={{ color: "var(--text-primary)" }}
                     >
-                      Autocompact Buffer
+                      自动压缩预留缓冲
                     </label>
                     <div className="flex items-center gap-1">
                       <input
                         id="compaction-buffer-input"
                         type="number"
-                        aria-label="Autocompact Buffer Value (%)"
+                        aria-label="自动压缩预留缓冲数值（%）"
                         min={5}
                         max={30}
                         step={1}
@@ -2754,7 +2762,7 @@ export const SettingsModal: React.FC = () => {
                   </div>
                   <input
                     type="range"
-                    aria-label="Autocompact Buffer (%)"
+                    aria-label="自动压缩预留缓冲（%）"
                     min={5}
                     max={30}
                     step={1}
@@ -2766,7 +2774,7 @@ export const SettingsModal: React.FC = () => {
                     className="w-full accent-[var(--accent)]"
                   />
                   <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
-                    Reserves {clampedBufferPct}% headroom in Context Monitor for summarization &amp; reply generation (range 5%–30%).
+                    在上下文监控中预留 {clampedBufferPct}% 空间用于摘要生成与回复输出（范围 5%–30%）。
                   </p>
                 </div>
               </div>
@@ -2780,7 +2788,7 @@ export const SettingsModal: React.FC = () => {
                     color: "var(--text-secondary)"
                   }}
                 >
-                  Tip: Threshold ({clampedThresholdPct}%) + Buffer ({clampedBufferPct}%) exceeds 100%. Consider lowering threshold below {100 - clampedBufferPct}% so auto-compaction fires before entering the reserved buffer.
+                  提示：阈值（{clampedThresholdPct}%）+ 预留缓冲（{clampedBufferPct}%）已超过 100%，建议将阈值调低至 {100 - clampedBufferPct}% 以下，以便在进入预留区前触发自动压缩。
                 </div>
               )}
 
@@ -2815,31 +2823,31 @@ export const SettingsModal: React.FC = () => {
           >
             <div className="font-semibold">
               {executionMode === "local-daemon"
-                ? "Local Daemon & Control Center Auth"
-                : "Control Center Connection (Cloud Sandbox)"}
+                ? "本地守护进程与中控认证"
+                : "中控连接（云端沙箱）"}
             </div>
             <div className="grid grid-cols-2 gap-2 text-[11px]" style={{ color: "var(--text-secondary)" }}>
               <div>
-                Organization: <strong style={{ color: "var(--text-primary)" }}>{activeOrg?.name}</strong>
+                所属组织：<strong style={{ color: "var(--text-primary)" }}>{activeOrg?.name}</strong>
               </div>
               {executionMode === "cloud" ? (
                 <div>
-                  Workspace:{" "}
+                  工作区：
                   <strong style={{ color: "var(--text-primary)" }}>
                     {workspaces.find((w) => w.id === activeWorkspaceId)?.name ?? activeWorkspaceId}
                   </strong>
                 </div>
               ) : (
                 <div>
-                  Runtime: <strong style={{ color: "var(--text-primary)" }}>Local Daemon</strong>
+                  运行环境：<strong style={{ color: "var(--text-primary)" }}>本地守护进程</strong>
                 </div>
               )}
               <div className="col-span-2 truncate font-code">
-                Control Center: {controlCenterUrl}
+                中控地址：{controlCenterUrl}
               </div>
               {executionMode === "local-daemon" && (
                 <div className="col-span-2 truncate font-code">
-                  Local Daemon: {platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl}
+                  本地守护进程：{platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl}
                 </div>
               )}
             </div>
@@ -2849,7 +2857,7 @@ export const SettingsModal: React.FC = () => {
           className="space-y-2 rounded-xl p-3"
           style={{ backgroundColor: "var(--bg-sidebar)" }}
         >
-          <div className="font-semibold">Connect Remote Gateway / Local Daemon</div>
+          <div className="font-semibold">连接远程网关 / 本地守护进程</div>
           <div className="flex gap-2">
             <input
               type="text"
@@ -2858,7 +2866,7 @@ export const SettingsModal: React.FC = () => {
                 setGatewayInput(e.target.value);
                 setGatewayFeedback(null);
               }}
-              placeholder="http://127.0.0.1:14310 or https://cloud-control-plane..."
+              placeholder="http://127.0.0.1:14310 或 https://..."
               className="font-code flex-1 rounded-lg px-2.5 py-1.5 outline-none"
               style={{ backgroundColor: "var(--bg-elevated)" }}
             />
@@ -2869,7 +2877,7 @@ export const SettingsModal: React.FC = () => {
               className="rounded-lg px-3 py-1.5 font-medium text-white disabled:opacity-60"
               style={{ backgroundColor: "var(--accent)" }}
             >
-              {gatewayBusy ? "Connecting..." : "Connect"}
+              {gatewayBusy ? "正在连接..." : "连接"}
             </button>
           </div>
           {gatewayFeedback && (

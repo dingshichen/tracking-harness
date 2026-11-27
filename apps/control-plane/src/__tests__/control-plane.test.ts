@@ -2190,7 +2190,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     });
     const deniedCustomJson = (await deniedCustomRpc.json()) as JsonRpcResponse;
     expect(deniedCustomJson.error).toBeDefined();
-    expect(deniedCustomJson.error?.message ?? "").toMatch(/MCP security policy|catalog/i);
+    expect(deniedCustomJson.error?.message ?? "").toMatch(/组织沙箱策略|MCP 目录/);
 
     // 允许来自组织目录的已授权连接器写入工作区配置 (@author ding.shichen)
     const allowedCatalogRpc = await fetch(`${baseUrl}/rpc`, {

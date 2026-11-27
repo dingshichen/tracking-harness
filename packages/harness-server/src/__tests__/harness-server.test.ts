@@ -1458,5 +1458,16 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       "stub-env-model"
     ]);
     expect(seenAuth[0]).toBe("Bearer sk-srv-secret-104");
+
+    // 3. 无 sessionId 时仍支持 workspace.mount 与 workspace.contextPreview
+    const mountDir = path.join(tmpDir, "mounted-draft");
+    await fs.mkdir(mountDir, { recursive: true });
+    const mountRes = await rpc("workspace.mount", { rootPath: mountDir });
+    expect(mountRes.error).toBeUndefined();
+    expect((mountRes.result as { activeRoot: string }).activeRoot).toBe(mountDir);
+
+    const previewRes = await rpc("workspace.contextPreview", { workspaceRoot: mountDir });
+    expect(previewRes.error).toBeUndefined();
+    expect((previewRes.result as { categories: unknown[] }).categories).toHaveLength(8);
   }, 15_000);
 });

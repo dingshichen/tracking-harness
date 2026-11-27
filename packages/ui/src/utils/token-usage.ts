@@ -82,7 +82,7 @@ export function mergeUsageIntoSessionSummary(
   bucket.totalTokens += totTok;
   bucket.turns += turnsIncrement;
 
-  const modelKey = usage.modelKey || usage.modelId || "unknown-model";
+  const modelKey = usage.modelKey || usage.modelId || "未知模型";
   const modelLabel = usage.modelLabel || usage.modelKey || modelKey;
   const existingModel = base.byModel.find(
     (m) => m.source === source && m.modelKey === modelKey && m.providerType === usage.providerType
@@ -147,7 +147,7 @@ export function formatTokenCount(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0";
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2).replace(/\.00$/, "")}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
-  return Math.floor(n).toLocaleString();
+  return Math.floor(n).toLocaleString("zh-CN");
 }
 
 export function formatUsdAmount(usd: number): string {
@@ -160,19 +160,19 @@ export function formatUsageDateTime(iso?: string | null): string {
   if (!iso) return "—";
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return iso;
-  return new Date(ms).toLocaleString();
+  return new Date(ms).toLocaleString("zh-CN");
 }
 
 export function formatUsageSourceLabel(source: TokenUsageSource | undefined): string {
   switch (source) {
     case "org_gateway":
-      return "Org Gateway";
+      return "组织网关";
     case "local_direct":
-      return "Local Direct";
+      return "本地直连";
     case "mock":
       return "Mock";
     default:
-      return "Unknown";
+      return "未知";
   }
 }
 

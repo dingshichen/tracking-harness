@@ -11,8 +11,11 @@ export const App: React.FC = () => {
 
   if (!bridge) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center text-xs opacity-60">
-        Starting Tracking Harness Desktop...
+      <div
+        data-tauri-drag-region
+        className="flex h-screen w-screen items-center justify-center text-xs opacity-60 select-none"
+      >
+        正在启动 Tracking Harness 桌面端...
       </div>
     );
   }
