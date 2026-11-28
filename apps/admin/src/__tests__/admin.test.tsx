@@ -1182,10 +1182,11 @@ describe("apps/admin Control Center Console", () => {
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
 
-    // 1) 状态徽章与 StatCard 使用语义 CSS 变量而非硬编码浅色深字
+    // 1) 状态徽章与 StatCard 使用语义类而非硬编码浅色深字或内联样式
     const roleBadge = screen.getByText("组织管理员").closest("[data-status-tone]") as HTMLElement;
-    expect(roleBadge.style.color).toBe("var(--status-accent-fg)");
-    expect(roleBadge.style.backgroundColor).toBe("var(--status-accent-bg)");
+    expect(roleBadge.classList).toContain("text-status-accent-fg");
+    expect(roleBadge.classList).toContain("bg-status-accent-bg");
+    expect(roleBadge.style.backgroundColor).toBe("");
 
     // 2) 切换深色主题并刷新（重挂载）校验持久化
     fireEvent.click(screen.getByRole("button", { name: "深色" }));
@@ -1567,12 +1568,12 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
     expect(myUsageBtn.getAttribute("aria-current")).toBe("page");
     expect(profileBtn.getAttribute("aria-current")).toBeNull();
     expect(profileBtn.style.backgroundColor).toBe("");
-    expect(profileBtn.className).toContain("hover:bg-[var(--bg-hover)]");
+    expect(profileBtn.className).toContain("hover:bg-hover");
     expect(myUsageBtn.className.split(/\s+/)).not.toContain("transition");
 
     const themeBtn = screen.getByRole("button", { name: "浅色" });
     expect(themeBtn.style.backgroundColor).toBe("");
-    expect(themeBtn.className).toContain("hover:bg-[var(--bg-hover)]");
+    expect(themeBtn.className).toContain("hover:bg-hover");
 
     fireEvent.click(profileBtn);
     await waitFor(() => {
@@ -1599,7 +1600,7 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
 
     const overviewRefreshBtn = screen.getByRole("button", { name: "刷新" });
     expect(overviewRefreshBtn.style.backgroundColor).toBe("");
-    expect(overviewRefreshBtn.className).toContain("hover:bg-[var(--bg-hover)]");
+    expect(overviewRefreshBtn.className).toContain("hover:bg-hover");
 
     const adminNav = screen.getByLabelText("中控台导航");
     const quotasNavBtn = within(adminNav).getByRole("button", { name: "配额与用量" });
@@ -1612,7 +1613,7 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
 
     const quotasRefreshBtn = screen.getByRole("button", { name: "刷新配额与用量" });
     expect(quotasRefreshBtn.style.backgroundColor).toBe("");
-    expect(quotasRefreshBtn.className).toContain("hover:bg-[var(--bg-hover)]");
+    expect(quotasRefreshBtn.className).toContain("hover:bg-hover");
   });
 });
 
@@ -2562,8 +2563,10 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
 
     const defaultSearchSelect = within(view).getByLabelText("默认搜索供应商") as HTMLSelectElement;
     const defaultFetchSelect = within(view).getByLabelText("默认抓取供应商") as HTMLSelectElement;
-    expect(defaultSearchSelect.style.backgroundColor).toBe("var(--bg-composer)");
-    expect(defaultFetchSelect.style.backgroundColor).toBe("var(--bg-composer)");
+    expect(defaultSearchSelect.classList).toContain("bg-composer");
+    expect(defaultFetchSelect.classList).toContain("bg-composer");
+    expect(defaultSearchSelect.style.backgroundColor).toBe("");
+    expect(defaultFetchSelect.style.backgroundColor).toBe("");
 
     const fallbackChips = within(view)
       .getAllByText("DeepSeek 备用节点")
@@ -2571,7 +2574,8 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       .filter((el): el is HTMLLabelElement => Boolean(el));
     expect(fallbackChips).toHaveLength(2);
     for (const chip of fallbackChips) {
-      expect(chip.style.backgroundColor).toBe("var(--bg-composer)");
+      expect(chip.classList).toContain("bg-composer");
+      expect(chip.style.backgroundColor).toBe("");
       expect(chip.className).toContain("cursor-pointer");
     }
 
@@ -2584,18 +2588,19 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       /禁止抓取域名黑名单/
     ]) {
       const inputEl = within(view).getByLabelText(labelRe) as HTMLInputElement;
-      expect(inputEl.style.backgroundColor).toBe("var(--bg-composer)");
+      expect(inputEl.classList).toContain("bg-composer");
+      expect(inputEl.style.backgroundColor).toBe("");
     }
 
-    expect(within(view).getByTestId("web-tool-provider-row-wtp-ds-1").style.backgroundColor).toBe(
-      "var(--bg-sidebar)"
-    );
-    expect(within(view).getByRole("button", { name: "今日" }).style.backgroundColor).toBe(
-      "var(--bg-composer)"
-    );
-    expect(within(view).getByRole("button", { name: "近 7 天" }).style.backgroundColor).toBe(
-      "var(--bg-composer)"
-    );
+    const rowEl = within(view).getByTestId("web-tool-provider-row-wtp-ds-1");
+    expect(rowEl.classList).toContain("bg-sidebar");
+    expect(rowEl.style.backgroundColor).toBe("");
+    const todayBtn = within(view).getByRole("button", { name: "今日" });
+    expect(todayBtn.classList).toContain("bg-composer");
+    expect(todayBtn.style.backgroundColor).toBe("");
+    const sevenDaysBtn = within(view).getByRole("button", { name: "近 7 天" });
+    expect(sevenDaysBtn.classList).toContain("bg-composer");
+    expect(sevenDaysBtn.style.backgroundColor).toBe("");
 
     // 2. 新增与编辑表单表面令牌、关闭按钮 title、IME 保护与 Escape 收起
     const addBtn = within(view).getByTestId("add-web-tool-provider-btn");
@@ -2604,7 +2609,8 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
 
     const providerForm = within(view).getByTestId("web-tool-provider-form");
     expect(addBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(providerForm.style.backgroundColor).toBe("var(--bg-sidebar)");
+    expect(providerForm.classList).toContain("bg-sidebar");
+    expect(providerForm.style.backgroundColor).toBe("");
     const closeBtn = within(providerForm).getByRole("button", { name: "关闭表单" });
     expect(closeBtn.getAttribute("title")).toBe("关闭表单");
 
@@ -2696,6 +2702,48 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
 
     expect(within(auditorView).queryByTestId("add-web-tool-provider-btn")).toBeNull();
     expect(within(auditorView).queryByTestId("save-web-tools-config-btn")).toBeNull();
+  });
+
+  it("supports system theme preference with matchMedia dark detection and aria-pressed state", async () => {
+    const originalMatchMedia = window.matchMedia;
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-system-theme"
+    });
+    window.localStorage.removeItem("tracking-harness:admin-theme");
+
+    window.matchMedia = vi.fn(() => ({
+      matches: true,
+      media: "(prefers-color-scheme: dark)",
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn()
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      const mockClient = makeMockAdminClient({
+        refreshWithToken: vi.fn(async () => makeTokens("org_admin"))
+      });
+
+      render(<App initialClient={mockClient} />);
+      await waitFor(() => {
+        expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+      });
+
+      const systemBtn = screen.getByRole("button", { name: "跟随系统" });
+      fireEvent.click(systemBtn);
+
+      expect(window.localStorage.getItem("tracking-harness:admin-theme")).toBe("system");
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+      expect(systemBtn.getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      window.localStorage.removeItem("tracking-harness:admin-theme");
+      document.documentElement.classList.remove("dark");
+      window.matchMedia = originalMatchMedia;
+    }
   });
 
   it("supports Enter submit and clear button on AuditLogsView, copy/dismiss rotated secret and title truncation on RuntimeView, and aria-pressed/refresh consistency on QuotasUsageView & MyUsageView (#125)", async () => {

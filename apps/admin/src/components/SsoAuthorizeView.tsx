@@ -8,6 +8,7 @@ import type {
   SsoClientType
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { Button, Select } from "@tracking-harness/ui/primitives";
 import { formatOrgRoleLabel, formatPlatformRoleLabel } from "../utils/labels.js";
 import { StatusBadge } from "./AdminPrimitives.js";
 
@@ -178,19 +179,14 @@ export const SsoAuthorizeView: React.FC<{
     return (
       <div
         data-testid="sso-authorize-completed"
-        className="flex min-h-screen w-screen items-center justify-center p-6"
-        style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+        className="flex min-h-screen w-screen items-center justify-center p-6 bg-canvas text-fg"
       >
         <div
-          className="w-full max-w-md space-y-3 rounded-2xl p-6 text-center shadow-xl"
-          style={{
-            backgroundColor: "var(--bg-elevated)",
-            border: "1px solid var(--border-strong)"
-          }}
+          className="w-full max-w-md space-y-3 rounded-2xl p-6 text-center shadow-xl bg-elevated border border-strong"
         >
-          <CheckCircle2 className="mx-auto h-9 w-9 text-emerald-600" />
+          <CheckCircle2 className="mx-auto h-9 w-9 text-success" />
           <h1 className="font-editorial text-lg font-semibold">授权成功，正在跳转回应用</h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             如果没有自动跳转或关闭，请手动切换回 Tracking Harness 客户端。
           </p>
         </div>
@@ -201,20 +197,14 @@ export const SsoAuthorizeView: React.FC<{
   return (
     <div
       data-testid="sso-authorize-confirm"
-      className="flex min-h-screen w-screen items-center justify-center p-6"
-      style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+      className="flex min-h-screen w-screen items-center justify-center p-6 bg-canvas text-fg"
     >
       <div
-        className="w-full max-w-md space-y-5 rounded-2xl p-6 shadow-xl"
-        style={{
-          backgroundColor: "var(--bg-elevated)",
-          border: "1px solid var(--border-strong)"
-        }}
+        className="w-full max-w-md space-y-5 rounded-2xl p-6 shadow-xl bg-elevated border border-strong"
       >
         <div className="flex items-center gap-3">
           <div
-            className="flex h-10 w-10 items-center justify-center rounded-xl"
-            style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+            className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent"
           >
             {params.clientType === "desktop" ? (
               <Laptop className="h-5 w-5" />
@@ -224,30 +214,25 @@ export const SsoAuthorizeView: React.FC<{
           </div>
           <div>
             <h1 className="font-editorial text-lg font-semibold">授权登录 Tracking Harness</h1>
-            <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+            <p className="text-xs text-fg-secondary">
               {params.clientType === "desktop" ? "桌面客户端" : "Web 工作台"} 请求验证您的账号身份
             </p>
           </div>
         </div>
 
         <div
-          className="space-y-3 rounded-xl p-4"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-subtle)"
-          }}
+          className="space-y-3 rounded-xl p-4 bg-sidebar border border-subtle"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2.5">
               <div
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-on-solid bg-accent"
               >
                 {(user.displayName || user.email).slice(0, 1).toUpperCase()}
               </div>
               <div className="min-w-0">
                 <div className="truncate text-xs font-semibold">{user.displayName}</div>
-                <div className="font-code truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <div className="font-code truncate text-[11px] text-fg-muted">
                   {user.email}
                 </div>
               </div>
@@ -266,64 +251,59 @@ export const SsoAuthorizeView: React.FC<{
             <div>
               <label
                 htmlFor="sso-org-select"
-                className="mb-1 block text-[11px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
+                className="mb-1 block text-[11px] font-medium text-fg-secondary"
               >
                 选择登录组织
               </label>
-              <select
+              <Select
                 id="sso-org-select"
                 value={selectedOrgId}
                 onChange={(e) => setSelectedOrgId(e.target.value)}
-                className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                fullWidth
               >
                 {organizations.map((org) => (
                   <option key={org.orgId} value={org.orgId}>
                     {org.orgName}（{formatOrgRoleLabel(org.role)}）
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
           ) : (
-            <div className="flex items-center justify-between text-[11px]" style={{ color: "var(--text-secondary)" }}>
+            <div className="flex items-center justify-between text-[11px] text-fg-secondary">
               <span>所属组织</span>
               <span className="font-medium">{activeOrg.name}</span>
             </div>
           )}
 
           <div
-            className="flex items-center justify-between pt-2 text-[11px]"
-            style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
+            className="flex items-center justify-between pt-2 text-[11px] border-t border-subtle text-fg-muted"
           >
             <span>回调目标</span>
             <span className="font-code truncate max-w-[240px]">{redirectOrigin}</span>
           </div>
         </div>
 
-        <div className="flex items-start gap-2 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+        <div className="flex items-start gap-2 text-[11px] text-fg-secondary">
+          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
           <span>
             授权后将为您签发独立设备会话，用于同步工作区、组织模型与个人用量配额。您随时可在中控门户下线该设备。
           </span>
         </div>
 
         {error && (
-          <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+          <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
             {error}
           </div>
         )}
 
         <div className="space-y-2">
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="md"
             data-testid="sso-confirm-authorize-btn"
             disabled={submitting || switching}
             onClick={() => void handleConfirm()}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            className="w-full gap-2 px-4 py-2.5 font-semibold"
           >
             {submitting ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -331,28 +311,29 @@ export const SsoAuthorizeView: React.FC<{
               <ArrowRight className="h-3.5 w-3.5" />
             )}
             <span>以 {user.displayName} 继续并授权</span>
-          </button>
+          </Button>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="md"
               disabled={submitting || switching}
               onClick={() => void handleSwitch()}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-sidebar)] px-3 py-2 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              style={{ border: "1px solid var(--border-subtle)" }}
+              className="flex-1 bg-sidebar px-3"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span>切换其他账号</span>
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="ghost"
+              size="md"
               disabled={submitting || switching}
               onClick={handleDeny}
-              className="flex items-center justify-center gap-1 rounded-xl px-3 py-2 text-xs font-medium text-red-500 hover:bg-red-500/10 disabled:opacity-50"
+              className="gap-1 px-3 text-danger hover:bg-danger/10 hover:text-danger"
             >
               <X className="h-3.5 w-3.5" />
               <span>拒绝授权</span>
-            </button>
+            </Button>
           </div>
         </div>
       </div>

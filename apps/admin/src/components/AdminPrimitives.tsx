@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Badge, Button, Card } from "@tracking-harness/ui/primitives";
 
 /**
  * 中控管理后台通用展示原语与格式化工具函数。
@@ -12,20 +13,13 @@ export const PanelCard: React.FC<{
   className?: string;
   "data-testid"?: string;
 }> = ({ title, subtitle, actions, children, className = "", "data-testid": dataTestId }) => (
-  <section
-    data-testid={dataTestId}
-    className={`rounded-2xl p-4 ${className}`}
-    style={{
-      backgroundColor: "var(--bg-elevated)",
-      border: "1px solid var(--border-subtle)"
-    }}
-  >
+  <Card as="section" variant="elevated" padding="md" data-testid={dataTestId} className={className}>
     {(title || actions) && (
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           {title && <h2 className="text-sm font-semibold">{title}</h2>}
           {subtitle && (
-            <p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>
+            <p className="mt-0.5 text-xs text-fg-secondary">
               {subtitle}
             </p>
           )}
@@ -34,7 +28,7 @@ export const PanelCard: React.FC<{
       </div>
     )}
     {children}
-  </section>
+  </Card>
 );
 
 export const StatCard: React.FC<{
@@ -44,60 +38,40 @@ export const StatCard: React.FC<{
   tone?: "default" | "accent" | "success" | "warn" | "danger";
 }> = ({ label, value, hint, tone = "default" }) => {
   const colorMap: Record<NonNullable<typeof tone>, string> = {
-    default: "var(--text-primary)",
-    accent: "var(--status-accent-fg)",
-    success: "var(--status-success-fg)",
-    warn: "var(--status-warn-fg)",
-    danger: "var(--status-danger-fg)"
+    default: "text-fg",
+    accent: "text-status-accent-fg",
+    success: "text-status-success-fg",
+    warn: "text-status-warn-fg",
+    danger: "text-danger"
   };
 
   return (
-    <div
-      className="rounded-2xl p-4"
-      style={{
-        backgroundColor: "var(--bg-elevated)",
-        border: "1px solid var(--border-subtle)"
-      }}
-    >
-      <div className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+    <Card variant="elevated" padding="md">
+      <div className="text-xs font-medium text-fg-secondary">
         {label}
       </div>
       <div
-        className="font-code mt-1.5 text-2xl font-semibold tracking-tight"
-        style={{ color: colorMap[tone] }}
+        className={`font-code mt-1.5 text-2xl font-semibold tracking-tight ${colorMap[tone]}`}
       >
         {value}
       </div>
       {hint && (
-        <div className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+        <div className="mt-1 text-[11px] text-fg-muted">
           {hint}
         </div>
       )}
-    </div>
+    </Card>
   );
 };
 
 export const StatusBadge: React.FC<{
   tone: "neutral" | "success" | "warn" | "danger" | "accent";
   label: string;
-}> = ({ tone, label }) => {
-  const styles: Record<typeof tone, { bg: string; fg: string }> = {
-    neutral: { bg: "var(--status-neutral-bg)", fg: "var(--status-neutral-fg)" },
-    success: { bg: "var(--status-success-bg)", fg: "var(--status-success-fg)" },
-    warn: { bg: "var(--status-warn-bg)", fg: "var(--status-warn-fg)" },
-    danger: { bg: "var(--status-danger-bg)", fg: "var(--status-danger-fg)" },
-    accent: { bg: "var(--status-accent-bg)", fg: "var(--status-accent-fg)" }
-  };
-  return (
-    <span
-      data-status-tone={tone}
-      className="font-code inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium"
-      style={{ backgroundColor: styles[tone].bg, color: styles[tone].fg }}
-    >
-      {label}
-    </span>
-  );
-};
+}> = ({ tone, label }) => (
+  <Badge data-status-tone={tone} tone={tone} size="sm" mono>
+    {label}
+  </Badge>
+);
 
 export function formatTokens(n: number | null | undefined): string {
   if (n === null || n === undefined) return "0";
@@ -169,7 +143,6 @@ export const InlineConfirmAction: React.FC<{
   triggerAriaLabel: string;
   triggerIcon?: React.ReactNode;
   triggerClassName?: string;
-  triggerStyle?: React.CSSProperties;
   confirmLabel: string;
   confirmAriaLabel: string;
   confirmIcon?: React.ReactNode;
@@ -184,7 +157,6 @@ export const InlineConfirmAction: React.FC<{
   triggerAriaLabel,
   triggerIcon,
   triggerClassName,
-  triggerStyle,
   confirmLabel,
   confirmAriaLabel,
   confirmIcon,
@@ -211,46 +183,44 @@ export const InlineConfirmAction: React.FC<{
   if (confirming) {
     return (
       <div className="flex items-center gap-1 whitespace-nowrap" data-testid={testId}>
-        <button
-          type="button"
+        <Button
+          variant="dangerSolid"
+          size="xs"
           disabled={busy}
           aria-label={confirmAriaLabel}
           onClick={onConfirm}
-          className="flex items-center gap-1 whitespace-nowrap rounded-lg bg-red-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-red-700 disabled:opacity-50"
+          className="gap-1 whitespace-nowrap"
         >
           {confirmIcon}
           <span>{confirmLabel}</span>
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="secondary"
+          size="xs"
           disabled={busy}
           onClick={onCancel}
-          className="whitespace-nowrap rounded-lg px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-          style={{
-            backgroundColor: "var(--bg-elevated)",
-            border: "1px solid var(--border-subtle)"
-          }}
+          className="whitespace-nowrap font-normal"
         >
           取消
-        </button>
+        </Button>
       </div>
     );
   }
 
   return (
-    <button
-      type="button"
+    <Button
+      variant="danger"
+      size="xs"
       disabled={busy}
       aria-label={triggerAriaLabel}
       onClick={onRequestConfirm}
       className={
         triggerClassName ??
-        "flex items-center gap-1 whitespace-nowrap rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+        "gap-1 whitespace-nowrap font-normal"
       }
-      style={triggerStyle}
     >
       {triggerIcon}
       {triggerLabel && <span>{triggerLabel}</span>}
-    </button>
+    </Button>
   );
 };

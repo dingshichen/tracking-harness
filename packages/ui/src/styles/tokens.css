@@ -1,6 +1,45 @@
 @import "tailwindcss";
 @import "@xterm/xterm/css/xterm.css";
 
+/* 语义色注册为 Tailwind 工具类：bg-elevated、text-fg-secondary、border-subtle、text-danger、bg-danger/10 …… */
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-sidebar: var(--bg-sidebar);
+  --color-elevated: var(--bg-elevated);
+  --color-composer: var(--bg-composer);
+  --color-terminal: var(--bg-terminal);
+  --color-hover: var(--bg-hover);
+  --color-active: var(--bg-active);
+  --color-fg: var(--text-primary);
+  --color-fg-secondary: var(--text-secondary);
+  --color-fg-muted: var(--text-muted);
+  --color-subtle: var(--border-subtle);
+  --color-strong: var(--border-strong);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-on-solid: var(--on-solid);
+  --color-danger: var(--status-danger-fg);
+  --color-danger-solid: var(--danger-solid);
+  --color-danger-solid-hover: var(--danger-solid-hover);
+  --color-success: var(--status-success-fg);
+  --color-warn: var(--status-warn-fg);
+  --color-status-neutral-bg: var(--status-neutral-bg);
+  --color-status-neutral-fg: var(--status-neutral-fg);
+  --color-status-success-bg: var(--status-success-bg);
+  --color-status-success-fg: var(--status-success-fg);
+  --color-status-warn-bg: var(--status-warn-bg);
+  --color-status-warn-fg: var(--status-warn-fg);
+  --color-status-danger-bg: var(--status-danger-bg);
+  --color-status-danger-fg: var(--status-danger-fg);
+  --color-status-accent-bg: var(--status-accent-bg);
+  --color-status-accent-fg: var(--status-accent-fg);
+  --color-diff-add-bg: var(--diff-add-bg);
+  --color-diff-add-fg: var(--diff-add-fg);
+  --color-diff-del-bg: var(--diff-del-bg);
+  --color-diff-del-fg: var(--diff-del-fg);
+}
+
 :root {
   color-scheme: light;
   accent-color: var(--accent);
@@ -19,6 +58,9 @@
   --accent: #c96442;
   --accent-hover: #b85635;
   --accent-soft: rgba(201, 100, 66, 0.12);
+  --on-solid: #ffffff;
+  --danger-solid: #dc2626;
+  --danger-solid-hover: #b91c1c;
   --diff-add-bg: rgba(46, 160, 67, 0.12);
   --diff-add-fg: #1b7f37;
   --diff-del-bg: rgba(207, 34, 46, 0.1);
@@ -63,6 +105,9 @@
   --accent: #d97757;
   --accent-hover: #e48464;
   --accent-soft: rgba(217, 119, 87, 0.16);
+  --on-solid: #ffffff;
+  --danger-solid: #dc2626;
+  --danger-solid-hover: #ef4444;
   --diff-add-bg: rgba(63, 185, 80, 0.14);
   --diff-add-fg: #7ee787;
   --diff-del-bg: rgba(248, 81, 73, 0.14);
@@ -103,6 +148,26 @@ body,
 .font-code {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+.shadow-popover {
+  box-shadow: var(--shadow-popover);
+}
+
+.text-prose {
+  font-size: var(--prose-font-size, 16px);
+}
+
+.text-chat-user {
+  font-size: var(--chat-user-font-size, 14.5px);
+}
+
+.text-artifact-prose {
+  font-size: var(--artifact-prose-font-size, 15px);
+}
+
+.text-sidechat-prose {
+  font-size: var(--sidechat-prose-font-size, 13.5px);
 }
 
 /* 与 desktop-design.md 风格一致的纤细低对比度滚动条 */

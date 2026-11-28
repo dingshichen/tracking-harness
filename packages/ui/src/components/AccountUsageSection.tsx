@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { MyQuotaStatusItem } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { Badge, Button, Card, Input, Select } from "../primitives/index.js";
 import { formatLlmLogStatusLabel, formatOrgRoleLabel } from "../utils/labels.js";
 import {
   formatTokenCount,
@@ -34,10 +35,10 @@ function computeUsagePercent(used: number, max: number | null | undefined): numb
   return Math.min(100, Math.max(0, Math.round((used / max) * 100)));
 }
 
-function getQuotaBarColor(percent: number): string {
-  if (percent >= 95) return "rgb(239 68 68)";
-  if (percent >= 75) return "rgb(245 158 11)";
-  return "var(--accent)";
+function getQuotaBarClass(percent: number): string {
+  if (percent >= 95) return "bg-danger-solid";
+  if (percent >= 75) return "bg-warn";
+  return "bg-accent";
 }
 
 function getUserInitials(name?: string | null, email?: string | null): string {
@@ -155,29 +156,19 @@ export const AccountUsageSection: React.FC = () => {
       <div
         key={quota.quotaId}
         data-testid={`quota-card-${quota.period}-${quota.targetType}`}
-        className="space-y-2.5 rounded-xl p-3"
-        style={{
-          backgroundColor: "var(--bg-sidebar)",
-          border: "1px solid var(--border-subtle)"
-        }}
+        className="space-y-2.5 rounded-xl p-3 bg-sidebar border border-subtle"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-semibold">
             <span>{quota.period === "daily" ? "每日配额" : "每月配额"}</span>
             <span
-              className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-              style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+              className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-elevated text-fg-secondary"
             >
               {quota.targetType === "org" ? "组织" : "个人"}
             </span>
           </div>
           <span
-            className="font-code rounded px-1.5 py-0.5 text-[10px]"
-            style={{
-              backgroundColor:
-                utilPct >= 95 ? "rgba(239, 68, 68, 0.12)" : "var(--accent-soft)",
-              color: utilPct >= 95 ? "rgb(239 68 68)" : "var(--accent)"
-            }}
+            className={`font-code rounded px-1.5 py-0.5 text-[10px] ${utilPct >= 95 ? "bg-danger/10" : "bg-accent-soft"} ${utilPct >= 95 ? "text-danger" : "text-accent"}`}
           >
             已用 {utilPct}%
           </span>
@@ -186,24 +177,20 @@ export const AccountUsageSection: React.FC = () => {
         {hasCostLimit && (
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span style={{ color: "var(--text-secondary)" }}>费用预算</span>
-              <span className="font-code" style={{ color: "var(--text-primary)" }}>
+              <span className="text-fg-secondary">费用预算</span>
+              <span className="font-code text-fg">
                 {formatUsdAmount(quota.usedCostUsd)} / {formatUsdAmount(maxCost)}
               </span>
             </div>
             <div
-              className="h-1.5 w-full overflow-hidden rounded-full"
-              style={{ backgroundColor: "var(--bg-hover)" }}
+              className="h-1.5 w-full overflow-hidden rounded-full bg-hover"
             >
               <div
-                className="h-full rounded-full transition-all"
-                style={{
-                  width: `${costPct}%`,
-                  backgroundColor: getQuotaBarColor(costPct)
-                }}
+                className={`h-full rounded-full transition-all ${getQuotaBarClass(costPct)}`}
+                style={{ width: `${costPct}%` }}
               />
             </div>
-            <div className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+            <div className="font-code text-[10px] text-fg-muted">
               剩余 {formatUsdAmount(Math.max(0, maxCost - quota.usedCostUsd))}
             </div>
           </div>
@@ -212,31 +199,27 @@ export const AccountUsageSection: React.FC = () => {
         {hasTokenLimit && (
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span style={{ color: "var(--text-secondary)" }}>Token 预算</span>
-              <span className="font-code" style={{ color: "var(--text-primary)" }}>
+              <span className="text-fg-secondary">Token 预算</span>
+              <span className="font-code text-fg">
                 {formatTokenCount(quota.usedTokens)} / {formatTokenCount(maxTokens)}
               </span>
             </div>
             <div
-              className="h-1.5 w-full overflow-hidden rounded-full"
-              style={{ backgroundColor: "var(--bg-hover)" }}
+              className="h-1.5 w-full overflow-hidden rounded-full bg-hover"
             >
               <div
-                className="h-full rounded-full transition-all"
-                style={{
-                  width: `${tokenPct}%`,
-                  backgroundColor: getQuotaBarColor(tokenPct)
-                }}
+                className={`h-full rounded-full transition-all ${getQuotaBarClass(tokenPct)}`}
+                style={{ width: `${tokenPct}%` }}
               />
             </div>
-            <div className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+            <div className="font-code text-[10px] text-fg-muted">
               剩余 {Math.max(0, maxTokens - quota.usedTokens).toLocaleString("zh-CN")} Token
             </div>
           </div>
         )}
 
         {!hasCostLimit && !hasTokenLimit && (
-          <div className="font-code text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <div className="font-code text-[11px] text-fg-secondary">
             已用 {quota.usedTokens.toLocaleString("zh-CN")} Token · {formatUsdAmount(quota.usedCostUsd)}（不限额度）
           </div>
         )}
@@ -247,52 +230,39 @@ export const AccountUsageSection: React.FC = () => {
   return (
     <div className="space-y-5" data-testid="account-usage-section">
       {/* 1. Profile & Organization Switcher */}
-      <section
-        className="space-y-3 rounded-xl p-3.5"
-        style={{
-          backgroundColor: "var(--bg-sidebar)",
-          border: "1px solid var(--border-subtle)"
-        }}
-      >
+      <Card as="section" variant="sidebar" padding="sm" className="space-y-3 p-3.5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <div
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
-              style={{
-                backgroundColor: "var(--accent-soft)",
-                color: "var(--accent)"
-              }}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xs font-semibold bg-accent-soft text-accent"
             >
               {getUserInitials(currentUser?.displayName, currentUser?.email)}
             </div>
             <div className="min-w-0">
               {editingName ? (
                 <form onSubmit={(e) => void handleSaveName(e)} className="flex flex-wrap items-center gap-1.5">
-                  <input
+                  <Input
                     type="text"
                     aria-label="显示名称"
                     value={nameDraft}
                     onChange={(e) => setNameDraft(e.target.value)}
                     disabled={nameSaving}
-                    className="rounded-lg px-2.5 py-1 text-xs outline-none"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      color: "var(--text-primary)",
-                      border: "1px solid var(--border-subtle)"
-                    }}
+                    controlSize="xs"
+                    className="px-2.5"
                   />
-                  <button
+                  <Button
                     type="submit"
+                    variant="primary"
+                    size="xs"
                     aria-label="保存显示名称"
                     disabled={nameSaving}
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-white disabled:opacity-60"
-                    style={{ backgroundColor: "var(--accent)" }}
                   >
                     {nameSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
                     <span>保存</span>
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
                     aria-label="取消修改显示名称"
                     disabled={nameSaving}
                     onClick={() => {
@@ -300,19 +270,19 @@ export const AccountUsageSection: React.FC = () => {
                       setNameError(null);
                       setNameDraft(currentUser?.displayName ?? "");
                     }}
-                    className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="p-1"
                   >
                     <X className="h-3.5 w-3.5" />
-                  </button>
+                  </Button>
                 </form>
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <span data-testid="account-display-name" className="truncate text-sm font-semibold">
                     {currentUser?.displayName || currentUser?.email || "已登录用户"}
                   </span>
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="icon"
                     aria-label="编辑显示名称"
                     title="编辑显示名称"
                     onClick={() => {
@@ -320,24 +290,20 @@ export const AccountUsageSection: React.FC = () => {
                       setNameDraft(currentUser?.displayName ?? "");
                       setEditingName(true);
                     }}
-                    className="rounded p-1 hover:bg-[var(--bg-hover)]"
-                    style={{ color: "var(--text-muted)" }}
+                    className="rounded p-1 text-fg-muted"
                   >
                     <Pencil className="h-3 w-3" />
-                  </button>
-                  <span
-                    className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                    style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
-                  >
+                  </Button>
+                  <Badge tone="soft" size="xs">
                     {formatOrgRoleLabel(orgRole ?? "member")}
-                  </span>
+                  </Badge>
                 </div>
               )}
-              <div className="font-code mt-0.5 truncate text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <div className="font-code mt-0.5 truncate text-[11px] text-fg-secondary">
                 {currentUser?.email}
               </div>
               {nameError && (
-                <div role="alert" className="mt-1 text-[11px] text-red-500">
+                <div role="alert" className="mt-1 text-[11px] text-danger">
                   {nameError}
                 </div>
               )}
@@ -345,108 +311,87 @@ export const AccountUsageSection: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
               onClick={() => void openControlCenterPortal()}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                color: "var(--text-primary)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="px-2.5 py-1.5"
             >
               <ExternalLink className="h-3 w-3" />
               <span>中控门户</span>
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="danger"
+              size="xs"
               data-testid="account-sign-out-btn"
               onClick={() => {
                 setModalOpen("settings", false);
                 void logoutFromControlCenter();
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-red-500 hover:bg-red-500/10"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid rgba(239, 68, 68, 0.25)"
-              }}
+              className="bg-elevated border border-danger/25 hover:bg-danger/10 px-2.5 py-1.5"
             >
               <LogOut className="h-3 w-3" />
               <span>退出登录</span>
-            </button>
+            </Button>
           </div>
         </div>
 
         <div
-          className="flex flex-wrap items-center justify-between gap-2 pt-2.5"
-          style={{ borderTop: "1px solid var(--border-subtle)" }}
+          className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-subtle"
         >
-          <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-            <Building2 className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+          <div className="flex items-center gap-1.5 text-[11px] text-fg-secondary">
+            <Building2 className="h-3.5 w-3.5 text-accent" />
             <span>当前组织</span>
           </div>
           {organizations.length > 1 ? (
             <div className="flex items-center gap-2">
-              <select
+              <Select
                 aria-label="当前组织"
                 data-testid="account-org-select"
                 value={activeOrg?.id ?? ""}
                 disabled={orgSwitching}
                 onChange={(e) => void handleSwitchOrg(e.target.value)}
-                className="rounded-lg px-2.5 py-1 text-xs outline-none disabled:opacity-60"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  color: "var(--text-primary)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                controlSize="xs"
+                className="px-2.5 text-xs"
               >
                 {organizations.map((org) => (
                   <option key={org.orgId} value={org.orgId}>
                     {org.orgName}（{formatOrgRoleLabel(org.role)}）
                   </option>
                 ))}
-              </select>
+              </Select>
               {orgSwitching && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             </div>
           ) : (
             <div
               data-testid="active-org-label"
-              className="rounded-lg px-2.5 py-1 text-[11px] font-medium"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                color: "var(--text-primary)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="rounded-lg px-2.5 py-1 text-[11px] font-medium bg-elevated text-fg border border-subtle"
             >
               {activeOrg?.name || "默认组织"}
             </div>
           )}
         </div>
         {orgError && (
-          <div role="alert" className="rounded-lg bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-500">
+          <div role="alert" className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
             {orgError}
           </div>
         )}
-      </section>
+      </Card>
 
       {/* 2. Usage & Quota Controls */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold">个人配额与用量</h3>
-            <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+            <p className="mt-0.5 text-[11px] text-fg-secondary">
               网关调用计入中控台配额；本地自定义供应商仅统计 Token，不计入美元费用。
             </p>
           </div>
           <div className="flex items-center gap-1.5">
             <div
-              className="inline-flex rounded-lg p-0.5"
+              className="inline-flex rounded-lg p-0.5 bg-sidebar border border-subtle"
               role="group"
               aria-label="用量统计时间范围"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)"
-              }}
             >
               {RANGE_OPTIONS.map((opt) => {
                 const selected = myUsageRange === opt.value;
@@ -458,12 +403,9 @@ export const AccountUsageSection: React.FC = () => {
                     aria-pressed={selected}
                     disabled={accountUsageLoading}
                     onClick={() => void loadAccountUsageData(opt.value)}
-                    className="rounded-md px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-60"
-                    style={
-                      selected
-                        ? { backgroundColor: "var(--accent-soft)", color: "var(--accent)" }
-                        : { color: "var(--text-secondary)" }
-                    }
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-60 ${
+                      selected ? "bg-accent-soft text-accent" : "text-fg-secondary hover:bg-hover"
+                    }`}
                   >
                     {opt.label}
                   </button>
@@ -476,12 +418,7 @@ export const AccountUsageSection: React.FC = () => {
               title="刷新用量与配额"
               disabled={accountUsageLoading}
               onClick={() => void loadAccountUsageData(myUsageRange)}
-              className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-60"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-secondary)"
-              }}
+              className="rounded-lg p-1.5 hover:bg-hover disabled:opacity-60 bg-sidebar border border-subtle text-fg-secondary"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${accountUsageLoading ? "animate-spin" : ""}`} />
             </button>
@@ -489,7 +426,7 @@ export const AccountUsageSection: React.FC = () => {
         </div>
 
         {accountUsageError && (
-          <div role="alert" className="rounded-lg bg-red-500/10 px-3 py-2 text-[11px] text-red-500">
+          <div role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-[11px] text-danger">
             {accountUsageError}
           </div>
         )}
@@ -497,12 +434,7 @@ export const AccountUsageSection: React.FC = () => {
         {/* Quota Progress Cards */}
         {myQuotas.length === 0 ? (
           <div
-            className="rounded-xl p-3 text-[11px]"
-            style={{
-              backgroundColor: "var(--bg-sidebar)",
-              border: "1px dashed var(--border-strong)",
-              color: "var(--text-muted)"
-            }}
+            className="rounded-xl p-3 text-[11px] bg-sidebar border border-dashed border-strong text-fg-muted"
           >
             当前组织暂未对你的成员身份设置显式配额上限。
           </div>
@@ -515,10 +447,9 @@ export const AccountUsageSection: React.FC = () => {
         {/* Summary KPI Strip */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           <div
-            className="rounded-xl p-3"
-            style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+            className="rounded-xl p-3 bg-sidebar border border-subtle"
           >
-            <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+            <div className="text-[10.5px] text-fg-muted">
               组织网关 Token
             </div>
             <div
@@ -528,46 +459,43 @@ export const AccountUsageSection: React.FC = () => {
             >
               {formatTokenCount(totals?.orgTokens ?? 0)}
             </div>
-            <div className="font-code mt-0.5 text-[10px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            <div className="font-code mt-0.5 text-[10px] tabular-nums text-fg-secondary">
               {(totals?.requests ?? 0).toLocaleString("zh-CN")} 次请求
             </div>
           </div>
 
           <div
-            className="rounded-xl p-3"
-            style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+            className="rounded-xl p-3 bg-sidebar border border-subtle"
           >
-            <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+            <div className="text-[10.5px] text-fg-muted">
               组织网关费用
             </div>
             <div data-testid="kpi-org-cost" className="font-code mt-1 text-base font-semibold tabular-nums">
               {formatUsdAmount(totals?.orgCostUsd ?? 0)}
             </div>
-            <div className="font-code mt-0.5 text-[10px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            <div className="font-code mt-0.5 text-[10px] tabular-nums text-fg-secondary">
               输入 {formatTokenCount(totals?.inputTokens ?? 0)} / 输出 {formatTokenCount(totals?.outputTokens ?? 0)}
             </div>
           </div>
 
           <div
-            className="rounded-xl p-3"
-            style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+            className="rounded-xl p-3 bg-sidebar border border-subtle"
           >
-            <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+            <div className="text-[10.5px] text-fg-muted">
               网关 BYOK 代理
             </div>
             <div className="font-code mt-1 text-base font-semibold tabular-nums">
               {formatTokenCount(totals?.personalByokTokens ?? 0)}
             </div>
-            <div className="font-code mt-0.5 text-[10px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            <div className="font-code mt-0.5 text-[10px] tabular-nums text-fg-secondary">
               预估 {formatUsdAmount(totals?.personalByokCostUsd ?? 0)}
             </div>
           </div>
 
           <div
-            className="rounded-xl p-3"
-            style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+            className="rounded-xl p-3 bg-sidebar border border-subtle"
           >
-            <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+            <div className="text-[10.5px] text-fg-muted">
               {executionMode === "local-daemon" ? "本地用量（桌面端）" : "当前会话"}
             </div>
             <div
@@ -585,8 +513,7 @@ export const AccountUsageSection: React.FC = () => {
             </div>
             <div
               data-testid="kpi-local-or-session-meta"
-              className="font-code mt-0.5 text-[10px] tabular-nums"
-              style={{ color: "var(--text-secondary)" }}
+              className="font-code mt-0.5 text-[10px] tabular-nums text-fg-secondary"
             >
               {executionMode === "local-daemon"
                 ? `${localOverview.turns.toLocaleString("zh-CN")} 轮 · 不计 USD`
@@ -596,8 +523,7 @@ export const AccountUsageSection: React.FC = () => {
               (localOverview.directTokens > 0 || localOverview.mockTokens > 0) && (
                 <div
                   data-testid="kpi-local-source-split"
-                  className="font-code mt-0.5 text-[10px] tabular-nums"
-                  style={{ color: "var(--text-muted)" }}
+                  className="font-code mt-0.5 text-[10px] tabular-nums text-fg-muted"
                 >
                   直连 {formatTokenCount(localOverview.directTokens)} · Mock{" "}
                   {formatTokenCount(localOverview.mockTokens)}
@@ -608,24 +534,23 @@ export const AccountUsageSection: React.FC = () => {
 
         {/* Per-Model Breakdown: Org Gateway */}
         <div
-          className="space-y-2 rounded-xl p-3"
-          style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+          className="space-y-2 rounded-xl p-3 bg-sidebar border border-subtle"
         >
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-semibold">网关模型明细</h4>
-            <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+            <span className="font-code text-[10px] text-fg-muted">
               {gatewayModels.length} 个模型
             </span>
           </div>
           {gatewayModels.length === 0 ? (
-            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <div className="text-[11px] text-fg-muted">
               该时间范围内暂无网关模型请求记录。
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-[11px]">
                 <thead>
-                  <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
+                  <tr className="text-fg-muted border-b border-subtle">
                     <th className="py-1.5 pr-2 font-medium">模型</th>
                     <th className="py-1.5 pr-2 text-right font-medium">请求数</th>
                     <th className="py-1.5 pr-2 text-right font-medium">Token</th>
@@ -636,25 +561,25 @@ export const AccountUsageSection: React.FC = () => {
                   {gatewayModels.map((item) => (
                     <tr
                       key={item.key}
-                      style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                      className="border-b border-subtle"
                     >
                       <td className="py-1.5 pr-2">
-                        <div className="font-code font-medium" style={{ color: "var(--text-primary)" }}>
+                        <div className="font-code font-medium text-fg">
                           {item.label}
                         </div>
                         {item.key !== item.label && (
-                          <div className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+                          <div className="font-code text-[10px] text-fg-muted">
                             {item.key}
                           </div>
                         )}
                       </td>
-                      <td className="font-code py-1.5 pr-2 text-right" style={{ color: "var(--text-secondary)" }}>
+                      <td className="font-code py-1.5 pr-2 text-right text-fg-secondary">
                         {item.requests.toLocaleString("zh-CN")}
                       </td>
-                      <td className="font-code py-1.5 pr-2 text-right" style={{ color: "var(--text-primary)" }}>
+                      <td className="font-code py-1.5 pr-2 text-right text-fg">
                         {formatTokenCount(item.totalTokens)}
                       </td>
-                      <td className="font-code py-1.5 text-right" style={{ color: "var(--text-primary)" }}>
+                      <td className="font-code py-1.5 text-right text-fg">
                         {formatUsdAmount(item.costUsd)}
                       </td>
                     </tr>
@@ -669,27 +594,26 @@ export const AccountUsageSection: React.FC = () => {
         {executionMode === "local-daemon" && (
           <div
             data-testid="local-direct-usage-card"
-            className="space-y-2 rounded-xl p-3"
-            style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+            className="space-y-2 rounded-xl p-3 bg-sidebar border border-subtle"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
-                <Laptop className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                <Laptop className="h-3.5 w-3.5 text-accent" />
                 <h4 className="text-xs font-semibold">桌面端本地供应商明细</h4>
               </div>
-              <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+              <span className="text-[10px] text-fg-muted">
                 仅统计 Token · 不计 USD 费用
               </span>
             </div>
             {localModels.length === 0 ? (
-              <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <div className="text-[11px] text-fg-muted">
                 该时间范围内当前设备无本地直连或 Mock 供应商对话记录。
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left text-[11px]">
                   <thead>
-                    <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
+                    <tr className="text-fg-muted border-b border-subtle">
                       <th className="py-1.5 pr-2 font-medium">模型</th>
                       <th className="py-1.5 pr-2 font-medium">来源</th>
                       <th className="py-1.5 pr-2 text-right font-medium">轮次</th>
@@ -701,31 +625,30 @@ export const AccountUsageSection: React.FC = () => {
                     {localModels.map((item) => (
                       <tr
                         key={`${item.source}:${item.providerType ?? ""}:${item.modelKey}`}
-                        style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                        className="border-b border-subtle"
                       >
                         <td className="py-1.5 pr-2">
-                          <div className="font-code font-medium" style={{ color: "var(--text-primary)" }}>
+                          <div className="font-code font-medium text-fg">
                             {item.modelLabel || item.modelKey}
                           </div>
-                          <div className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+                          <div className="font-code text-[10px] text-fg-muted">
                             输入 {formatTokenCount(item.inputTokens)} / 输出 {formatTokenCount(item.outputTokens)}
                           </div>
                         </td>
                         <td className="py-1.5 pr-2">
                           <span
-                            className="rounded px-1.5 py-0.5 text-[10px]"
-                            style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+                            className="rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
                           >
                             {formatUsageSourceLabel(item.source)}
                           </span>
                         </td>
-                        <td className="font-code py-1.5 pr-2 text-right" style={{ color: "var(--text-secondary)" }}>
+                        <td className="font-code py-1.5 pr-2 text-right text-fg-secondary">
                           {item.turns.toLocaleString("zh-CN")}
                         </td>
-                        <td className="font-code py-1.5 pr-2 text-right" style={{ color: "var(--text-primary)" }}>
+                        <td className="font-code py-1.5 pr-2 text-right text-fg">
                           {formatTokenCount(item.totalTokens)}
                         </td>
-                        <td className="py-1.5 text-right text-[10px]" style={{ color: "var(--text-muted)" }}>
+                        <td className="py-1.5 text-right text-[10px] text-fg-muted">
                           不适用
                         </td>
                       </tr>
@@ -739,24 +662,23 @@ export const AccountUsageSection: React.FC = () => {
 
         {/* Recent Gateway Logs */}
         <div
-          className="space-y-2 rounded-xl p-3"
-          style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+          className="space-y-2 rounded-xl p-3 bg-sidebar border border-subtle"
         >
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-semibold">最近网关请求</h4>
-            <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+            <span className="font-code text-[10px] text-fg-muted">
               最近 {myUsageLogs.length} 条
             </span>
           </div>
           {myUsageLogs.length === 0 ? (
-            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <div className="text-[11px] text-fg-muted">
               该时间窗口内暂无网关请求日志。
             </div>
           ) : (
             <div className="max-h-52 overflow-y-auto overflow-x-auto">
               <table className="w-full border-collapse text-left text-[11px]">
                 <thead>
-                  <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
+                  <tr className="text-fg-muted border-b border-subtle">
                     <th className="py-1.5 pr-2 font-medium">时间</th>
                     <th className="py-1.5 pr-2 font-medium">模型</th>
                     <th className="py-1.5 pr-2 font-medium">计费来源</th>
@@ -767,40 +689,29 @@ export const AccountUsageSection: React.FC = () => {
                 </thead>
                 <tbody>
                   {myUsageLogs.slice(0, 20).map((log) => (
-                    <tr key={log.id} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                      <td className="font-code whitespace-nowrap py-1.5 pr-2 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                    <tr key={log.id} className="border-b border-subtle">
+                      <td className="font-code whitespace-nowrap py-1.5 pr-2 text-[10px] text-fg-secondary">
                         {formatUsageDateTime(log.createdAt)}
                       </td>
-                      <td className="font-code py-1.5 pr-2" style={{ color: "var(--text-primary)" }}>
+                      <td className="font-code py-1.5 pr-2 text-fg">
                         {log.modelKey}
                       </td>
                       <td className="py-1.5 pr-2">
                         <span
-                          className="rounded px-1.5 py-0.5 text-[10px]"
-                          style={{
-                            backgroundColor:
-                              log.billingSource === "org" ? "var(--accent-soft)" : "var(--bg-elevated)",
-                            color: log.billingSource === "org" ? "var(--accent)" : "var(--text-secondary)"
-                          }}
+                          className={`rounded px-1.5 py-0.5 text-[10px] ${log.billingSource === "org" ? "bg-accent-soft" : "bg-elevated"} ${log.billingSource === "org" ? "text-accent" : "text-fg-secondary"}`}
                         >
                           {log.billingSource === "org" ? "组织模型" : "个人 BYOK"}
                         </span>
                       </td>
-                      <td className="font-code py-1.5 pr-2 text-right" style={{ color: "var(--text-primary)" }}>
+                      <td className="font-code py-1.5 pr-2 text-right text-fg">
                         {formatTokenCount(log.totalTokens)}
                       </td>
-                      <td className="font-code py-1.5 pr-2 text-right" style={{ color: "var(--text-primary)" }}>
+                      <td className="font-code py-1.5 pr-2 text-right text-fg">
                         {formatUsdAmount(log.costUsd)}
                       </td>
                       <td className="py-1.5 text-right">
                         <span
-                          className="font-code text-[10px]"
-                          style={{
-                            color:
-                              log.status === "ok"
-                                ? "var(--text-secondary)"
-                                : "rgb(239 68 68)"
-                          }}
+                          className={`font-code text-[10px] ${log.status === "ok" ? "text-fg-secondary" : "text-danger"}`}
                         >
                           {formatLlmLogStatusLabel(log.status)}
                         </span>
@@ -816,27 +727,26 @@ export const AccountUsageSection: React.FC = () => {
 
       {/* 3. Active Auth Sessions & Devices */}
       <section
-        className="space-y-2.5 rounded-xl p-3"
-        style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+        className="space-y-2.5 rounded-xl p-3 bg-sidebar border border-subtle"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
-            <Shield className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <Shield className="h-3.5 w-3.5 text-accent" />
             <h4 className="text-xs font-semibold">活跃设备会话</h4>
           </div>
-          <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+          <span className="font-code text-[10px] text-fg-muted">
             {myAuthSessions.length} 个活跃
           </span>
         </div>
 
         {sessionError && (
-          <div role="alert" className="rounded-lg bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-500">
+          <div role="alert" className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
             {sessionError}
           </div>
         )}
 
         {myAuthSessions.length === 0 ? (
-          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+          <div className="text-[11px] text-fg-muted">
             暂无活跃登录刷新会话。
           </div>
         ) : (
@@ -848,11 +758,7 @@ export const AccountUsageSection: React.FC = () => {
                 <div
                   key={sess.id}
                   data-testid={`auth-session-${sess.id}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg p-2.5"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg p-2.5 bg-elevated border border-subtle"
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -864,14 +770,13 @@ export const AccountUsageSection: React.FC = () => {
                       </span>
                       {isCurrent && (
                         <span
-                          className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                          className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-accent-soft text-accent"
                         >
                           当前设备
                         </span>
                       )}
                     </div>
-                    <div className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+                    <div className="font-code text-[10px] text-fg-muted">
                       IP：{sess.ipAddress || "—"} · 最近活跃：{formatUsageDateTime(sess.lastSeenAt || sess.createdAt)} · 过期时间：{formatUsageDateTime(sess.expiresAt)}
                     </div>
                   </div>
@@ -881,8 +786,7 @@ export const AccountUsageSection: React.FC = () => {
                       aria-label={`吊销会话 ${sess.id}`}
                       disabled={isBusy}
                       onClick={() => void handleRevokeSession(sess.id)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-red-500 hover:bg-red-500/10 disabled:opacity-50"
-                      style={{ border: "1px solid rgba(239, 68, 68, 0.25)" }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-danger hover:bg-danger/10 disabled:opacity-50 border border-danger/25"
                     >
                       {isBusy ? (
                         <Loader2 className="h-3 w-3 animate-spin" />

@@ -58,7 +58,7 @@ export const MyUsageView: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="font-editorial text-xl font-semibold">我的用量与配额</h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             查看您个人通过组织模型网关的调用次数、Token 消耗、配额使用率及近期明细流水。
           </p>
         </div>
@@ -74,10 +74,9 @@ export const MyUsageView: React.FC<{
               }}
               className={`rounded-xl px-3 py-1.5 text-xs font-medium ${
                 range === r
-                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-              }`}
-              style={{ border: "1px solid var(--border-subtle)" }}
+                  ? "bg-accent-soft text-accent"
+                  : "bg-elevated text-fg-secondary hover:bg-hover"
+              } border border-subtle`}
             >
               {r === "today" ? "今日" : r === "7d" ? "近 7 天" : "近 30 天"}
             </button>
@@ -87,8 +86,7 @@ export const MyUsageView: React.FC<{
             title="刷新"
             aria-label="刷新个人用量"
             onClick={() => void load()}
-            className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-            style={{ border: "1px solid var(--border-subtle)" }}
+            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
@@ -97,7 +95,7 @@ export const MyUsageView: React.FC<{
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
@@ -129,7 +127,7 @@ export const MyUsageView: React.FC<{
         subtitle="展示适用于您当前账号与所属组织的实时配额限制"
       >
         {quotas.length === 0 ? (
-          <div className="py-4 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="py-4 text-center text-xs text-fg-muted">
             当前组织暂未设置个人或组织配额上限
           </div>
         ) : (
@@ -145,8 +143,7 @@ export const MyUsageView: React.FC<{
               return (
                 <div
                   key={q.quotaId}
-                  className="space-y-2 rounded-xl p-3"
-                  style={{ backgroundColor: "var(--bg-sidebar)" }}
+                  className="space-y-2 rounded-xl p-3 bg-sidebar"
                 >
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-1.5">
@@ -158,21 +155,19 @@ export const MyUsageView: React.FC<{
                     </div>
                     <StatusBadge tone={tone} label={`${pct}%`} />
                   </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-strong">
                     <div
-                      className="h-full rounded-full transition-all"
-                      style={{
-                        width: `${pct}%`,
-                        backgroundColor:
-                          q.utilizationRatio >= 1
-                            ? "#dc2626"
-                            : q.utilizationRatio >= 0.8
-                              ? "#d97706"
-                              : "var(--accent)"
-                      }}
+                      className={`h-full rounded-full transition-all ${
+                        q.utilizationRatio >= 1
+                          ? "bg-danger-solid"
+                          : q.utilizationRatio >= 0.8
+                            ? "bg-warn"
+                            : "bg-accent"
+                      }`}
+                      style={{ width: `${pct}%` }}
                     />
                   </div>
-                  <div className="font-code flex flex-wrap justify-between gap-2 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                  <div className="font-code flex flex-wrap justify-between gap-2 text-[11px] text-fg-secondary">
                     <span>
                       费用: {formatUsd(q.usedCostUsd)} /{" "}
                       {q.maxCostUsd !== null && q.maxCostUsd !== undefined ? formatUsd(q.maxCostUsd) : "不限"}
@@ -195,7 +190,7 @@ export const MyUsageView: React.FC<{
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <PanelCard title="按模型统计">
             {dashboard.byModel.length === 0 ? (
-              <div className="py-4 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+              <div className="py-4 text-center text-xs text-fg-muted">
                 暂无模型调用记录
               </div>
             ) : (
@@ -203,18 +198,17 @@ export const MyUsageView: React.FC<{
                 {dashboard.byModel.map((item) => (
                   <div
                     key={item.key}
-                    className="flex items-center justify-between rounded-xl px-3 py-2 text-xs"
-                    style={{ backgroundColor: "var(--bg-sidebar)" }}
+                    className="flex items-center justify-between rounded-xl px-3 py-2 text-xs bg-sidebar"
                   >
                     <div className="min-w-0">
                       <div className="font-code truncate font-medium">{item.label}</div>
-                      <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      <div className="text-[11px] text-fg-muted">
                         {item.requests} 次请求
                       </div>
                     </div>
                     <div className="font-code text-right text-[11px]">
                       <div>{formatTokens(item.totalTokens)} Token</div>
-                      <div style={{ color: "var(--text-muted)" }}>{formatUsd(item.costUsd)}</div>
+                      <div className="text-fg-muted">{formatUsd(item.costUsd)}</div>
                     </div>
                   </div>
                 ))}
@@ -224,7 +218,7 @@ export const MyUsageView: React.FC<{
 
           <PanelCard title="按工作区统计">
             {dashboard.byWorkspace.length === 0 ? (
-              <div className="py-4 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+              <div className="py-4 text-center text-xs text-fg-muted">
                 暂无工作区调用记录
               </div>
             ) : (
@@ -232,18 +226,17 @@ export const MyUsageView: React.FC<{
                 {dashboard.byWorkspace.map((item) => (
                   <div
                     key={item.key}
-                    className="flex items-center justify-between rounded-xl px-3 py-2 text-xs"
-                    style={{ backgroundColor: "var(--bg-sidebar)" }}
+                    className="flex items-center justify-between rounded-xl px-3 py-2 text-xs bg-sidebar"
                   >
                     <div className="min-w-0">
                       <div className="truncate font-medium">{item.label}</div>
-                      <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      <div className="text-[11px] text-fg-muted">
                         {item.requests} 次请求
                       </div>
                     </div>
                     <div className="font-code text-right text-[11px]">
                       <div>{formatTokens(item.totalTokens)} Token</div>
-                      <div style={{ color: "var(--text-muted)" }}>{formatUsd(item.costUsd)}</div>
+                      <div className="text-fg-muted">{formatUsd(item.costUsd)}</div>
                     </div>
                   </div>
                 ))}
@@ -255,14 +248,14 @@ export const MyUsageView: React.FC<{
 
       <PanelCard title={`近期个人调用流水 (${logs.length})`}>
         {logs.length === 0 ? (
-          <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="py-6 text-center text-xs text-fg-muted">
             暂无调用明细日志
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
+                <tr className="text-fg-muted border-b border-subtle">
                   <th className="py-2 pr-3 font-medium">时间</th>
                   <th className="py-2 pr-3 font-medium">模型</th>
                   <th className="py-2 pr-3 font-medium">Token (入/出)</th>
@@ -273,7 +266,7 @@ export const MyUsageView: React.FC<{
               </thead>
               <tbody>
                 {logs.map((l) => (
-                  <tr key={l.id} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                  <tr key={l.id} className="border-b border-subtle">
                     <td className="py-2 pr-3 text-[11px]">{formatDateTime(l.createdAt)}</td>
                     <td className="font-code py-2 pr-3 text-[11px]">{l.modelKey}</td>
                     <td className="font-code py-2 pr-3 text-[11px]">

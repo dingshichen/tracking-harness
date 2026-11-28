@@ -8,6 +8,7 @@ import type {
   OrgRole
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { Button, Input } from "@tracking-harness/ui/primitives";
 import { formatOrgRoleLabel, formatPlatformRoleLabel, formatUserStatusLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge, formatDateTime, useBusyGuard } from "./AdminPrimitives.js";
 
@@ -164,13 +165,13 @@ export const MyProfileView: React.FC<{
     <div className="space-y-4" data-testid="portal-my-profile-view">
       <div>
         <h1 className="font-editorial text-xl font-semibold">个人资料与安全</h1>
-        <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+        <p className="text-xs text-fg-secondary">
           管理您的个人信息、修改登录密码，并查看或远程下线您在桌面端、Web 端和中控门户的登录设备。
         </p>
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
@@ -180,8 +181,7 @@ export const MyProfileView: React.FC<{
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div
-              className="flex h-12 w-12 items-center justify-center rounded-2xl text-base font-bold text-white"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="flex h-12 w-12 items-center justify-center rounded-2xl text-base font-bold text-on-solid bg-accent"
             >
               {(user.displayName || user.email).slice(0, 1).toUpperCase()}
             </div>
@@ -201,10 +201,10 @@ export const MyProfileView: React.FC<{
                   label={formatUserStatusLabel(user.status)}
                 />
               </div>
-              <div className="font-code text-xs" style={{ color: "var(--text-secondary)" }}>
+              <div className="font-code text-xs text-fg-secondary">
                 {user.email}
               </div>
-              <div className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <div className="mt-1 text-[11px] text-fg-muted">
                 创建时间: {formatDateTime(user.createdAt)} · 最近登录: {formatDateTime(user.lastLoginAt)}
               </div>
             </div>
@@ -213,8 +213,7 @@ export const MyProfileView: React.FC<{
           <div className="min-w-[200px]">
             <label
               htmlFor="profile-active-org"
-              className="mb-1 block text-[11px] font-medium"
-              style={{ color: "var(--text-secondary)" }}
+              className="mb-1 block text-[11px] font-medium text-fg-secondary"
             >
               当前激活组织
             </label>
@@ -224,11 +223,7 @@ export const MyProfileView: React.FC<{
                 disabled={switchingOrg}
                 value={activeOrg.id}
                 onChange={(e) => void handleOrganizationChange(e.target.value)}
-                className="w-full rounded-xl px-3 py-2 text-xs outline-none disabled:opacity-50"
-                style={{
-                  backgroundColor: "var(--bg-composer)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="w-full rounded-xl px-3 py-2 text-xs outline-none disabled:opacity-50 bg-composer border border-subtle"
               >
                 {organizations.map((o) => (
                   <option key={o.orgId} value={o.orgId}>
@@ -238,11 +233,7 @@ export const MyProfileView: React.FC<{
               </select>
             ) : (
               <div
-                className="rounded-xl px-3 py-2 text-xs font-medium"
-                style={{
-                  backgroundColor: "var(--bg-sidebar)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="rounded-xl px-3 py-2 text-xs font-medium bg-sidebar border border-subtle"
               >
                 {activeOrg.name}
               </div>
@@ -258,43 +249,38 @@ export const MyProfileView: React.FC<{
             <div>
               <label
                 htmlFor="my-profile-email"
-                className="mb-1 block text-[11px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
+                className="mb-1 block text-[11px] font-medium text-fg-secondary"
               >
                 登录邮箱
               </label>
-              <input
+              <Input
                 id="my-profile-email"
                 type="email"
                 value={user.email}
                 disabled
-                className="font-code w-full rounded-xl px-3 py-2 text-xs opacity-70 outline-none"
-                style={{
-                  backgroundColor: "var(--bg-sidebar)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                surface="sidebar"
+                controlSize="md"
+                fullWidth
+                className="font-code opacity-70"
               />
             </div>
 
             <div>
               <label
                 htmlFor="my-profile-display-name"
-                className="mb-1 block text-[11px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
+                className="mb-1 block text-[11px] font-medium text-fg-secondary"
               >
                 显示名称
               </label>
-              <input
+              <Input
                 id="my-profile-display-name"
                 aria-label="个人显示名称"
                 type="text"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                className="w-full rounded-xl px-3 py-2 text-xs outline-none"
-                style={{
-                  backgroundColor: "var(--bg-composer)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                surface="composer"
+                controlSize="md"
+                fullWidth
               />
             </div>
 
@@ -302,21 +288,17 @@ export const MyProfileView: React.FC<{
               <div
                 role="status"
                 className={`rounded-xl px-3 py-2 text-xs ${
-                  profileMsg.ok ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" : "bg-red-500/10 text-red-500"
+                  profileMsg.ok ? "bg-success/10 text-success" : "bg-danger/10 text-danger"
                 }`}
               >
                 {profileMsg.text}
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={savingProfile}
-              className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
-            >
+            <Button type="submit" variant="primary" size="md" disabled={savingProfile} className="px-4">
               {savingProfile ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
               <span>保存资料</span>
-            </button>
+            </Button>
           </form>
         </PanelCard>
 
@@ -326,22 +308,19 @@ export const MyProfileView: React.FC<{
             <div>
               <label
                 htmlFor="my-current-password"
-                className="mb-1 block text-[11px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
+                className="mb-1 block text-[11px] font-medium text-fg-secondary"
               >
                 当前密码
               </label>
-              <input
+              <Input
                 id="my-current-password"
                 aria-label="当前密码"
                 type="password"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
-                className="w-full rounded-xl px-3 py-2 text-xs outline-none"
-                style={{
-                  backgroundColor: "var(--bg-composer)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                surface="composer"
+                controlSize="md"
+                fullWidth
               />
             </div>
 
@@ -349,48 +328,42 @@ export const MyProfileView: React.FC<{
               <div>
                 <label
                   htmlFor="my-new-password"
-                  className="mb-1 block text-[11px] font-medium"
-                  style={{ color: "var(--text-secondary)" }}
+                  className="mb-1 block text-[11px] font-medium text-fg-secondary"
                 >
                   新密码（至少 8 位）
                 </label>
-                <input
+                <Input
                   id="my-new-password"
                   aria-label="新密码"
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  className="w-full rounded-xl px-3 py-2 text-xs outline-none"
-                  style={{
-                    backgroundColor: "var(--bg-composer)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
                 />
               </div>
               <div>
                 <label
                   htmlFor="my-confirm-password"
-                  className="mb-1 block text-[11px] font-medium"
-                  style={{ color: "var(--text-secondary)" }}
+                  className="mb-1 block text-[11px] font-medium text-fg-secondary"
                 >
                   确认新密码
                 </label>
-                <input
+                <Input
                   id="my-confirm-password"
                   aria-label="确认新密码"
                   type="password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full rounded-xl px-3 py-2 text-xs outline-none"
-                  style={{
-                    backgroundColor: "var(--bg-composer)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
                 />
               </div>
             </div>
 
-            <label className="flex items-center gap-2 text-xs" style={{ color: "var(--text-secondary)" }}>
+            <label className="flex items-center gap-2 text-xs text-fg-secondary">
               <input
                 type="checkbox"
                 checked={revokeOtherSessions}
@@ -403,21 +376,17 @@ export const MyProfileView: React.FC<{
               <div
                 role="status"
                 className={`rounded-xl px-3 py-2 text-xs ${
-                  passwordMsg.ok ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" : "bg-red-500/10 text-red-500"
+                  passwordMsg.ok ? "bg-success/10 text-success" : "bg-danger/10 text-danger"
                 }`}
               >
                 {passwordMsg.text}
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={savingPassword}
-              className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
-            >
+            <Button type="submit" variant="primary" size="md" disabled={savingPassword} className="px-4">
               {savingPassword ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
               <span>更新密码</span>
-            </button>
+            </Button>
           </form>
         </PanelCard>
       </div>
@@ -427,18 +396,14 @@ export const MyProfileView: React.FC<{
         title={`登录设备与会话 (${sessions.length})`}
         subtitle="在客户端或 Web 端退出仅注销对应端会话；如需远程踢出某台设备，可在此处操作"
         actions={
-          <button
-            type="button"
-            onClick={() => void loadSessions()}
-            className="flex items-center gap-1 rounded-xl bg-[var(--bg-sidebar)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-          >
+          <Button variant="secondary" size="md" onClick={() => void loadSessions()} className="gap-1 bg-sidebar border-0 px-3 py-1.5 font-normal">
             <RefreshCw className={`h-3.5 w-3.5 ${loadingSessions ? "animate-spin" : ""}`} />
             <span>刷新</span>
-          </button>
+          </Button>
         }
       >
         {sessions.length === 0 ? (
-          <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="py-6 text-center text-xs text-fg-muted">
             暂无登录会话记录
           </div>
         ) : (
@@ -450,11 +415,10 @@ export const MyProfileView: React.FC<{
                 <div
                   key={s.id}
                   data-testid={`my-session-row-${s.id}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs"
-                  style={{ backgroundColor: "var(--bg-sidebar)" }}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs bg-sidebar"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <Laptop className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                    <Laptop className="h-4 w-4 shrink-0 text-accent" />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium">{s.deviceLabel}</span>
@@ -464,7 +428,7 @@ export const MyProfileView: React.FC<{
                           label={isRevoked ? "已注销" : "活跃"}
                         />
                       </div>
-                      <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      <div className="font-code text-[11px] text-fg-muted">
                         IP: {s.ipAddress || "—"} · 最近活跃: {formatDateTime(s.lastSeenAt)} · 过期: {formatDateTime(s.expiresAt)}
                       </div>
                     </div>
@@ -474,7 +438,7 @@ export const MyProfileView: React.FC<{
                       type="button"
                       disabled={sessionBusy.isBusy(s.id)}
                       onClick={() => void handleRevokeSession(s.id)}
-                      className="flex items-center gap-1 rounded-lg bg-red-500/10 px-2.5 py-1 text-[11px] text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+                      className="flex items-center gap-1 rounded-lg bg-danger/10 px-2.5 py-1 text-[11px] text-danger hover:bg-danger/20 disabled:opacity-50"
                     >
                       <LogOut className="h-3 w-3" />
                       <span>下线</span>

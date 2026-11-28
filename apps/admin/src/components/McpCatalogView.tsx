@@ -282,7 +282,7 @@ export const McpCatalogView: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="font-editorial text-xl font-semibold">组织 MCP 目录</h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             向成员发布经组织审批的推荐 MCP 连接器模板；敏感环境变量与请求头采用 AES-256-GCM 加密托管并仅以掩码回显。
           </p>
         </div>
@@ -290,8 +290,7 @@ export const McpCatalogView: React.FC<{
           <button
             type="button"
             onClick={() => void load()}
-            className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-            style={{ border: "1px solid var(--border-subtle)" }}
+            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
@@ -300,7 +299,7 @@ export const McpCatalogView: React.FC<{
             <button
               type="button"
               onClick={openCreateForm}
-              className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
+              className="flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-1.5 text-xs font-medium text-on-solid hover:bg-accent-hover"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>发布推荐 MCP</span>
@@ -310,7 +309,7 @@ export const McpCatalogView: React.FC<{
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
@@ -319,9 +318,9 @@ export const McpCatalogView: React.FC<{
         <PanelCard title={editingId ? "编辑组织推荐 MCP" : "发布组织推荐 MCP"}>
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 text-xs">
             {!editingId && (
-              <div className="space-y-1.5 rounded-xl p-2.5" style={{ backgroundColor: "var(--bg-sidebar)" }}>
-                <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                  <Sparkles className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+              <div className="space-y-1.5 rounded-xl p-2.5 bg-sidebar">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
+                  <Sparkles className="h-3.5 w-3.5 text-accent" />
                   <span>从内置常用模板快速预填：</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -330,8 +329,7 @@ export const McpCatalogView: React.FC<{
                       key={tpl.id}
                       type="button"
                       onClick={() => applyTemplate(tpl)}
-                      className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
-                      style={{ border: "1px solid var(--border-subtle)" }}
+                      className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] font-medium hover:bg-hover border border-subtle"
                     >
                       {tpl.name}
                     </button>
@@ -342,7 +340,7 @@ export const McpCatalogView: React.FC<{
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div>
-                <label className="mb-1 block font-medium" style={{ color: "var(--text-secondary)" }}>
+                <label className="mb-1 block font-medium text-fg-secondary">
                   连接器名称
                 </label>
                 <input
@@ -352,20 +350,18 @@ export const McpCatalogView: React.FC<{
                   placeholder="例如：企业 GitHub"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="w-full rounded-xl px-3 py-2 outline-none"
-                  style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                  className="w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
                 />
               </div>
               <div>
-                <label className="mb-1 block font-medium" style={{ color: "var(--text-secondary)" }}>
+                <label className="mb-1 block font-medium text-fg-secondary">
                   分类
                 </label>
                 <select
                   aria-label="MCP 目录分类"
                   value={category}
                   onChange={(e) => setCategory(e.target.value as McpCatalogCategory)}
-                  className="w-full rounded-xl px-3 py-2 outline-none"
-                  style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                  className="w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
                 >
                   {CATEGORIES.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -375,7 +371,7 @@ export const McpCatalogView: React.FC<{
                 </select>
               </div>
               <div>
-                <label className="mb-1 block font-medium" style={{ color: "var(--text-secondary)" }}>
+                <label className="mb-1 block font-medium text-fg-secondary">
                   传输协议
                 </label>
                 <select
@@ -384,8 +380,7 @@ export const McpCatalogView: React.FC<{
                   onChange={(e) =>
                     setTransport(e.target.value as "stdio" | "streamable_http" | "sse")
                   }
-                  className="w-full rounded-xl px-3 py-2 outline-none"
-                  style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                  className="w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
                 >
                   <option value="stdio">Stdio（本地子进程）</option>
                   <option value="streamable_http">Streamable HTTP</option>
@@ -395,7 +390,7 @@ export const McpCatalogView: React.FC<{
             </div>
 
             <div>
-              <label className="mb-1 block font-medium" style={{ color: "var(--text-secondary)" }}>
+              <label className="mb-1 block font-medium text-fg-secondary">
                 描述说明
               </label>
               <input
@@ -404,15 +399,14 @@ export const McpCatalogView: React.FC<{
                 placeholder="简要说明该连接器提供的能力与接入要求"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                className="w-full rounded-xl px-3 py-2 outline-none"
-                style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                className="w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
               />
             </div>
 
             {transport === "stdio" ? (
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 <div>
-                  <label className="mb-1 block font-medium" style={{ color: "var(--text-secondary)" }}>
+                  <label className="mb-1 block font-medium text-fg-secondary">
                     启动命令
                   </label>
                   <input
@@ -422,12 +416,11 @@ export const McpCatalogView: React.FC<{
                     placeholder="npx / uvx / node"
                     value={command}
                     onChange={(e) => setCommand(e.target.value)}
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none"
-                    style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                    className="font-code w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium" style={{ color: "var(--text-secondary)" }}>
+                  <label className="mb-1 block font-medium text-fg-secondary">
                     启动参数
                   </label>
                   <input
@@ -436,14 +429,13 @@ export const McpCatalogView: React.FC<{
                     placeholder="-y @upstash/context7-mcp"
                     value={argsInput}
                     onChange={(e) => setArgsInput(e.target.value)}
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none"
-                    style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                    className="font-code w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
                   />
                 </div>
               </div>
             ) : (
               <div>
-                <label className="mb-1 block font-medium" style={{ color: "var(--text-secondary)" }}>
+                <label className="mb-1 block font-medium text-fg-secondary">
                   服务 URL
                 </label>
                 <input
@@ -453,13 +445,12 @@ export const McpCatalogView: React.FC<{
                   placeholder="https://mcp.example.com/mcp"
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
-                  className="font-code w-full rounded-xl px-3 py-2 outline-none"
-                  style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                  className="font-code w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
                 />
               </div>
             )}
 
-            <div className="space-y-2 rounded-xl p-3" style={{ backgroundColor: "var(--bg-sidebar)" }}>
+            <div className="space-y-2 rounded-xl p-3 bg-sidebar">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium">
                   {transport === "stdio" ? "环境变量" : "HTTP 请求头"}
@@ -472,15 +463,14 @@ export const McpCatalogView: React.FC<{
                       { key: "", value: "", secret: false, secretPinned: false }
                     ])
                   }
-                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                  style={{ border: "1px solid var(--border-subtle)" }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-elevated px-2 py-1 text-[11px] hover:bg-hover border border-subtle"
                 >
                   <Plus className="h-3 w-3" />
                   <span>{transport === "stdio" ? "添加环境变量" : "添加请求头"}</span>
                 </button>
               </div>
               {activeRows.length === 0 ? (
-                <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <div className="text-[11px] text-fg-muted">
                   暂无键值项（敏感字段保存后将自动 AES-256-GCM 加密并仅掩码回显）。
                 </div>
               ) : (
@@ -506,11 +496,7 @@ export const McpCatalogView: React.FC<{
                             )
                           );
                         }}
-                        className="font-code min-w-[140px] flex-1 rounded-lg px-2.5 py-1.5 outline-none"
-                        style={{
-                          backgroundColor: "var(--bg-composer)",
-                          border: "1px solid var(--border-subtle)"
-                        }}
+                        className="font-code min-w-[140px] flex-1 rounded-lg px-2.5 py-1.5 outline-none bg-composer border border-subtle"
                       />
                       <input
                         type={row.secret && !isMaskedMcpValue(row.value) ? "password" : "text"}
@@ -523,11 +509,7 @@ export const McpCatalogView: React.FC<{
                             prev.map((r, i) => (i === idx ? { ...r, value: nextVal } : r))
                           );
                         }}
-                        className="font-code min-w-[180px] flex-[1.5] rounded-lg px-2.5 py-1.5 outline-none"
-                        style={{
-                          backgroundColor: "var(--bg-composer)",
-                          border: "1px solid var(--border-subtle)"
-                        }}
+                        className="font-code min-w-[180px] flex-[1.5] rounded-lg px-2.5 py-1.5 outline-none bg-composer border border-subtle"
                       />
                       <button
                         type="button"
@@ -542,10 +524,9 @@ export const McpCatalogView: React.FC<{
                         }
                         className={`rounded-lg px-2 py-1.5 ${
                           row.secret
-                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
-                        }`}
-                        style={{ border: "1px solid var(--border-subtle)" }}
+                            ? "bg-accent-soft text-accent"
+                            : "bg-elevated text-fg-muted hover:bg-hover"
+                        } border border-subtle`}
                       >
                         <Lock className="h-3.5 w-3.5" />
                       </button>
@@ -556,7 +537,7 @@ export const McpCatalogView: React.FC<{
                         onClick={() =>
                           setActiveRows((prev) => prev.filter((_, i) => i !== idx))
                         }
-                        className="rounded-lg p-1.5 hover:bg-red-500/10 hover:text-red-500"
+                        className="rounded-lg p-1.5 hover:bg-danger/10 hover:text-danger"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -579,15 +560,14 @@ export const McpCatalogView: React.FC<{
               <button
                 type="button"
                 onClick={resetForm}
-                className="rounded-xl bg-[var(--bg-elevated)] px-3.5 py-1.5 hover:bg-[var(--bg-hover)]"
-                style={{ border: "1px solid var(--border-subtle)" }}
+                className="rounded-xl bg-elevated px-3.5 py-1.5 hover:bg-hover border border-subtle"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-xl bg-[var(--accent)] px-4 py-1.5 font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                className="rounded-xl bg-accent px-4 py-1.5 font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
               >
                 {saving ? "保存中..." : editingId ? "更新目录项" : "发布目录项"}
               </button>
@@ -598,7 +578,7 @@ export const McpCatalogView: React.FC<{
 
       <PanelCard title={`已发布组织 MCP 连接器 (${items.length})`}>
         {items.length === 0 ? (
-          <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="py-6 text-center text-xs text-fg-muted">
             暂无组织推荐 MCP 连接器。{canWrite ? "点击右上角「发布推荐 MCP」或从内置模板一键创建。" : ""}
           </div>
         ) : (
@@ -615,8 +595,7 @@ export const McpCatalogView: React.FC<{
                 <div
                   key={item.id}
                   data-testid={`admin-mcp-catalog-item-${item.id}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs"
-                  style={{ backgroundColor: "var(--bg-sidebar)" }}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs bg-sidebar"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -628,12 +607,12 @@ export const McpCatalogView: React.FC<{
                       {headerCount > 0 && <StatusBadge tone="accent" label={`${headerCount} 个请求头`} />}
                     </div>
                     {item.description && (
-                      <div className="mt-1 truncate text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      <div className="mt-1 truncate text-[11px] text-fg-secondary">
                         {item.description}
                       </div>
                     )}
                     {targetSummary && (
-                      <div className="font-code mt-0.5 truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      <div className="font-code mt-0.5 truncate text-[11px] text-fg-muted">
                         {targetSummary}
                       </div>
                     )}
@@ -645,8 +624,7 @@ export const McpCatalogView: React.FC<{
                         type="button"
                         disabled={rowBusy}
                         onClick={() => void handleToggleItem(item)}
-                        className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                        style={{ border: "1px solid var(--border-subtle)" }}
+                        className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50 border border-subtle"
                       >
                         {item.enabled ? "停用" : "启用"}
                       </button>
@@ -656,7 +634,7 @@ export const McpCatalogView: React.FC<{
                         disabled={rowBusy}
                         aria-label={`编辑 MCP ${item.name}`}
                         onClick={() => openEditForm(item)}
-                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                        className="rounded-lg p-1.5 hover:bg-hover disabled:opacity-50"
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
@@ -665,7 +643,7 @@ export const McpCatalogView: React.FC<{
                         busy={rowBusy}
                         triggerAriaLabel={`删除 MCP ${item.name}`}
                         triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
-                        triggerClassName="rounded-lg bg-red-500/10 p-1.5 text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+                        triggerClassName="rounded-lg bg-danger/10 p-1.5 text-danger hover:bg-danger/20 disabled:opacity-50"
                         confirmLabel="确认删除"
                         confirmAriaLabel={`确认删除 MCP ${item.name}`}
                         confirmIcon={<Trash2 className="h-3 w-3" />}

@@ -145,12 +145,7 @@ const InlineRenameInput: React.FC<{
         }
       }}
       onBlur={submit}
-      className="w-full rounded-lg px-2 py-1 text-[13px] outline-none"
-      style={{
-        backgroundColor: "var(--bg-elevated)",
-        border: "1px solid var(--accent)",
-        color: "var(--text-primary)"
-      }}
+      className="w-full rounded-lg px-2 py-1 text-[13px] outline-none bg-elevated border border-accent text-fg"
     />
   );
 };
@@ -478,10 +473,7 @@ export const LeftSidebar: React.FC = () => {
           if (isRenaming) return;
           openContextMenu(e, buildSessionContextMenu(item));
         }}
-        className="group relative flex items-center rounded-lg transition"
-        style={{
-          backgroundColor: active ? "var(--bg-active)" : "transparent"
-        }}
+        className={`group relative flex items-center rounded-lg transition ${active ? "bg-active" : "bg-transparent"}`}
       >
         {isRenaming ? (
           <div className="w-full px-1 py-0.5">
@@ -519,22 +511,15 @@ export const LeftSidebar: React.FC = () => {
                   requestDeleteSession(item);
                 }
               }}
-              className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-[var(--bg-hover)] ${
+              className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-hover ${
                 item.isUnread ? "font-medium" : ""
-              }`}
-              style={{
-                color:
-                  active || item.isUnread
-                    ? "var(--text-primary)"
-                    : "var(--text-secondary)"
-              }}
+              } ${active || item.isUnread ? "text-fg" : "text-fg-secondary"}`}
               title={displayTitle}
             >
               {item.isUnread && (
                 <span
                   aria-label="未读"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: "var(--accent)" }}
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
                 />
               )}
               {item.worktree && (
@@ -543,8 +528,7 @@ export const LeftSidebar: React.FC = () => {
                   title={`独立 Git Worktree 分支：${item.worktree.branch}`}
                 >
                   <GitBranch
-                    className="h-3 w-3"
-                    style={{ color: "var(--accent)" }}
+                    className="h-3 w-3 text-accent"
                     aria-label="独立 Git Worktree"
                   />
                 </span>
@@ -568,8 +552,7 @@ export const LeftSidebar: React.FC = () => {
                   buildSessionContextMenu(item)
                 );
               }}
-              className="mr-1 rounded-md p-1 opacity-0 transition group-hover:opacity-100 focus:opacity-100 hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--text-muted)" }}
+              className="mr-1 rounded-md p-1 opacity-0 transition group-hover:opacity-100 focus:opacity-100 hover:bg-hover text-fg-muted"
             >
               <MoreHorizontal className="h-3.5 w-3.5" />
             </button>
@@ -641,11 +624,7 @@ export const LeftSidebar: React.FC = () => {
     <aside
       aria-label="左侧导航栏"
       onContextMenu={handleSidebarBackgroundContextMenu}
-      className="flex h-full w-[264px] shrink-0 flex-col select-none"
-      style={{
-        backgroundColor: "var(--bg-sidebar)",
-        borderRight: "1px solid var(--border-subtle)"
-      }}
+      className="flex h-full w-[264px] shrink-0 flex-col select-none bg-sidebar border-r border-subtle"
     >
       {/* 1. Top global controls */}
       <div
@@ -657,8 +636,7 @@ export const LeftSidebar: React.FC = () => {
             type="button"
             title="收起左侧导航栏"
             onClick={toggleLeftSidebar}
-            className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--text-secondary)" }}
+            className="rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
           >
             <PanelLeftClose className="h-4 w-4" />
           </button>
@@ -666,8 +644,7 @@ export const LeftSidebar: React.FC = () => {
             type="button"
             title="打开/关闭右侧检查器"
             onClick={toggleRightInspector}
-            className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--text-secondary)" }}
+            className="rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
           </button>
@@ -676,8 +653,7 @@ export const LeftSidebar: React.FC = () => {
             title="后退"
             disabled={navCursor <= 0}
             onClick={() => void navigateBack()}
-            className="rounded-lg p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-30"
-            style={{ color: "var(--text-secondary)" }}
+            className="rounded-lg p-1 transition hover:bg-hover disabled:opacity-30 text-fg-secondary"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
@@ -686,8 +662,7 @@ export const LeftSidebar: React.FC = () => {
             title="前进"
             disabled={navCursor >= navHistory.length - 1}
             onClick={() => void navigateForward()}
-            className="rounded-lg p-1 transition hover:bg-[var(--bg-hover)] disabled:opacity-30"
-            style={{ color: "var(--text-secondary)" }}
+            className="rounded-lg p-1 transition hover:bg-hover disabled:opacity-30 text-fg-secondary"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
@@ -703,10 +678,9 @@ export const LeftSidebar: React.FC = () => {
               setNewPresetMenuOpen(false);
               void createNewSession();
             }}
-            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--text-primary)" }}
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition hover:bg-hover text-fg"
           >
-            <Plus className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+            <Plus className="h-4 w-4 shrink-0 text-accent" />
             <span className="truncate">新建对话</span>
           </button>
           <button
@@ -718,8 +692,7 @@ export const LeftSidebar: React.FC = () => {
               setNewPresetMenuOpen(false);
               void createNewSession({ isEphemeral: true });
             }}
-            className="shrink-0 rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--text-secondary)" }}
+            className="shrink-0 rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
           >
             <EyeOff className="h-3.5 w-3.5" />
           </button>
@@ -731,8 +704,7 @@ export const LeftSidebar: React.FC = () => {
               aria-haspopup="menu"
               title="使用环境预设新建对话"
               onClick={() => setNewPresetMenuOpen((v) => !v)}
-              className="shrink-0 rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--text-secondary)" }}
+              className="shrink-0 rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
             >
               <ChevronDown className="h-3.5 w-3.5" />
             </button>
@@ -748,8 +720,7 @@ export const LeftSidebar: React.FC = () => {
                 void createNewSession({ useWorktree: true });
                 showToast("已开启独立 Git Worktree 草稿会话");
               }}
-              className="shrink-0 rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--accent)" }}
+              className="shrink-0 rounded-lg p-1.5 transition hover:bg-hover text-accent"
             >
               <GitBranch className="h-3.5 w-3.5" />
             </button>
@@ -758,16 +729,10 @@ export const LeftSidebar: React.FC = () => {
             <div
               role="menu"
               aria-label="新建对话预设列表"
-              className="absolute top-full left-0 right-0 z-30 mt-1 rounded-xl p-1.5"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid var(--border-strong)",
-                boxShadow: "var(--shadow-popover)"
-              }}
+              className="absolute top-full left-0 right-0 z-30 mt-1 rounded-xl p-1.5 bg-elevated border border-strong shadow-popover"
             >
               <div
-                className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider"
-                style={{ color: "var(--text-muted)" }}
+                className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-fg-muted"
               >
                 选择预设发起对话
               </div>
@@ -782,12 +747,12 @@ export const LeftSidebar: React.FC = () => {
                       setNewPresetMenuOpen(false);
                       startSessionWithPreset(preset.id);
                     }}
-                    className="flex w-full flex-col rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[var(--bg-hover)]"
+                    className="flex w-full flex-col rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-hover"
                   >
-                    <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
+                    <span className="truncate font-medium text-fg">
                       {preset.name}
                     </span>
-                    <span className="font-code truncate text-[10px]" style={{ color: "var(--text-muted)" }}>
+                    <span className="font-code truncate text-[10px] text-fg-muted">
                       {formatPermissionModeLabel(preset.permissionMode)} · {preset.connectorIds.length} MCP
                     </span>
                   </button>
@@ -800,8 +765,7 @@ export const LeftSidebar: React.FC = () => {
           type="button"
           title="搜索对话 (Ctrl+K)"
           onClick={() => setModalOpen("search", true)}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition hover:bg-[var(--bg-hover)]"
-          style={{ color: "var(--text-secondary)" }}
+          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition hover:bg-hover text-fg-secondary"
         >
           <Search className="h-4 w-4" />
           <span>搜索</span>
@@ -809,8 +773,7 @@ export const LeftSidebar: React.FC = () => {
         <button
           type="button"
           onClick={() => setModalOpen("customize", true)}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition hover:bg-[var(--bg-hover)]"
-          style={{ color: "var(--text-secondary)" }}
+          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition hover:bg-hover text-fg-secondary"
         >
           <SlidersHorizontal className="h-4 w-4" />
           <span>自定义</span>
@@ -818,8 +781,7 @@ export const LeftSidebar: React.FC = () => {
         <button
           type="button"
           onClick={() => setModalOpen("routines", true)}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition hover:bg-[var(--bg-hover)]"
-          style={{ color: "var(--text-secondary)" }}
+          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition hover:bg-hover text-fg-secondary"
         >
           <Clock className="h-4 w-4" />
           <span>例行任务</span>
@@ -830,8 +792,7 @@ export const LeftSidebar: React.FC = () => {
       <div className="slim-scroll mt-4 flex-1 overflow-y-auto px-2.5 pb-3">
         {sessions.length === 0 && (
           <div
-            className="px-2.5 py-6 text-center text-xs"
-            style={{ color: "var(--text-muted)" }}
+            className="px-2.5 py-6 text-center text-xs text-fg-muted"
           >
             暂无对话记录
           </div>
@@ -847,8 +808,7 @@ export const LeftSidebar: React.FC = () => {
                   __pinned__: !(p.__pinned__ ?? false)
                 }))
               }
-              className="mb-1 flex w-full items-center gap-1 px-2 py-1 text-[11px] font-medium tracking-wide"
-              style={{ color: "var(--text-muted)" }}
+              className="mb-1 flex w-full items-center gap-1 px-2 py-1 text-[11px] font-medium tracking-wide text-fg-muted"
             >
               <Pin className="h-3 w-3" />
               <span>置顶</span>
@@ -945,16 +905,14 @@ export const LeftSidebar: React.FC = () => {
                     setCollapsedGroups((p) => ({ ...p, [groupKey]: !isCollapsed }))
                   }
                   title={projectTitleParts.length > 0 ? projectTitleParts.join(" · ") : grp.name}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] font-medium tracking-wide hover:bg-[var(--bg-hover)]"
-                  style={{ color: "var(--text-muted)" }}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] font-medium tracking-wide text-fg-muted hover:bg-hover"
                 >
                   <Folder className="h-3 w-3 shrink-0" />
                   <span className="truncate">{grp.name}</span>
                   {hasProjectConfig && (
                     <BookOpen
                       data-testid={`group-project-badge-${grp.id}`}
-                      className="h-3 w-3 shrink-0"
-                      style={{ color: "var(--accent)" }}
+                      className="h-3 w-3 shrink-0 text-accent"
                       aria-label="已配置分组指令或参考资料"
                     />
                   )}
@@ -970,12 +928,11 @@ export const LeftSidebar: React.FC = () => {
                     aria-label={`分组设置：${grp.name}`}
                     title="分组设置（专属指令与参考资料）"
                     onClick={openGroupSettings}
-                    className="rounded p-0.5 opacity-0 transition group-hover/grp:opacity-100 focus:opacity-100 hover:bg-[var(--bg-hover)]"
-                    style={{ color: "var(--text-muted)" }}
+                    className="rounded p-0.5 text-fg-muted opacity-0 transition group-hover/grp:opacity-100 focus:opacity-100 hover:bg-hover"
                   >
                     <SlidersHorizontal className="h-3 w-3" />
                   </button>
-                  <span className="font-code px-1 text-[10px]" style={{ color: "var(--text-muted)" }}>
+                  <span className="font-code px-1 text-[10px] text-fg-muted">
                     {groupItems.length}
                   </span>
                 </div>
@@ -985,8 +942,7 @@ export const LeftSidebar: React.FC = () => {
                 <div className="space-y-0.5">
                   {groupItems.length === 0 ? (
                     <div
-                      className="px-2.5 py-1 text-[11px]"
-                      style={{ color: "var(--text-muted)" }}
+                      className="px-2.5 py-1 text-[11px] text-fg-muted"
                     >
                       暂无对话
                     </div>
@@ -1008,8 +964,7 @@ export const LeftSidebar: React.FC = () => {
                 onClick={() =>
                   setCollapsedGroups((p) => ({ ...p, [group.label]: !isCollapsed }))
                 }
-                className="mb-1 flex w-full items-center gap-1 px-2 py-1 text-[11px] font-medium tracking-wide uppercase"
-                style={{ color: "var(--text-muted)" }}
+                className="mb-1 flex w-full items-center gap-1 px-2 py-1 text-[11px] font-medium tracking-wide uppercase text-fg-muted"
               >
                 <span>{group.label}</span>
                 <ChevronDown
@@ -1027,7 +982,7 @@ export const LeftSidebar: React.FC = () => {
         })}
 
         {archivedSessions.length > 0 && (
-          <div className="mt-4 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+          <div className="mt-4 pt-2 border-t border-subtle">
             <button
               type="button"
               onClick={() =>
@@ -1036,8 +991,7 @@ export const LeftSidebar: React.FC = () => {
                   __archived__: !(p.__archived__ ?? true)
                 }))
               }
-              className="mb-1 flex w-full items-center justify-between gap-1 px-2 py-1 text-[11px] font-medium tracking-wide"
-              style={{ color: "var(--text-muted)" }}
+              className="mb-1 flex w-full items-center justify-between gap-1 px-2 py-1 text-[11px] font-medium tracking-wide text-fg-muted"
             >
               <span className="flex items-center gap-1.5">
                 <Archive className="h-3 w-3" />
@@ -1060,8 +1014,7 @@ export const LeftSidebar: React.FC = () => {
       {/* 4. Sticky Account & Gateway Footer */}
       <div
         ref={gatewayRef}
-        className="relative flex items-center justify-between gap-1 px-2.5 py-2"
-        style={{ borderTop: "1px solid var(--border-subtle)" }}
+        className="relative flex items-center justify-between gap-1 px-2.5 py-2 border-t border-subtle"
       >
         <button
           type="button"
@@ -1071,26 +1024,24 @@ export const LeftSidebar: React.FC = () => {
           aria-expanded={gatewayOpen}
           aria-haspopup="menu"
           onClick={() => setGatewayOpen((v) => !v)}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-[var(--bg-hover)]"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-hover"
         >
-          <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span className="flex min-w-0 flex-1 flex-col leading-tight">
             <span
               data-testid="sidebar-account-name"
-              className="truncate text-xs font-medium"
-              style={{ color: "var(--text-primary)" }}
+              className="truncate text-xs font-medium text-fg"
             >
               {accountDisplayName}
             </span>
             <span
               data-testid="sidebar-environment-label"
-              className="truncate text-[11px]"
-              style={{ color: "var(--text-muted)" }}
+              className="truncate text-[11px] text-fg-muted"
             >
               {environmentSubLabel}
             </span>
           </span>
-          <ChevronDown className="h-3 w-3 shrink-0" style={{ color: "var(--text-muted)" }} />
+          <ChevronDown className="h-3 w-3 shrink-0 text-fg-muted" />
         </button>
 
         <div className="flex shrink-0 items-center gap-0.5">
@@ -1098,8 +1049,7 @@ export const LeftSidebar: React.FC = () => {
             type="button"
             title={theme === "light" ? "切换到深色主题" : "切换到浅色主题"}
             onClick={toggleTheme}
-            className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--text-secondary)" }}
+            className="rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
           >
             {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
           </button>
@@ -1107,8 +1057,7 @@ export const LeftSidebar: React.FC = () => {
             type="button"
             title="设置"
             onClick={() => setModalOpen("settings", true)}
-            className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--text-secondary)" }}
+            className="rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
           >
             <Settings className="h-3.5 w-3.5" />
           </button>
@@ -1116,20 +1065,15 @@ export const LeftSidebar: React.FC = () => {
 
         {gatewayOpen && (
           <div
-            className="absolute bottom-full left-2.5 z-30 mb-1.5 w-68 rounded-xl p-2"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: "1px solid var(--border-strong)",
-              boxShadow: "var(--shadow-popover)"
-            }}
+            className="absolute bottom-full left-2.5 z-30 mb-1.5 w-68 rounded-xl p-2 bg-elevated border border-strong shadow-popover"
           >
             {currentUser ? (
               <div className="space-y-2 text-xs">
-                <div className="px-2 py-1" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                  <div className="truncate font-semibold" style={{ color: "var(--text-primary)" }}>
+                <div className="px-2 py-1 border-b border-subtle">
+                  <div className="truncate font-semibold text-fg">
                     {currentUser.displayName}
                   </div>
-                  <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  <div className="truncate text-[11px] text-fg-muted">
                     {currentUser.email} · {activeOrg?.name}
                   </div>
                 </div>
@@ -1137,8 +1081,7 @@ export const LeftSidebar: React.FC = () => {
                 {executionMode === "cloud" ? (
                   <div>
                     <div
-                      className="px-2 py-0.5 text-[10px] font-medium uppercase"
-                      style={{ color: "var(--text-muted)" }}
+                      className="px-2 py-0.5 text-[10px] font-medium uppercase text-fg-muted"
                     >
                       工作区
                     </div>
@@ -1151,15 +1094,12 @@ export const LeftSidebar: React.FC = () => {
                             setGatewayOpen(false);
                             void selectWorkspace(ws.id);
                           }}
-                          className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
-                          style={{
-                            backgroundColor: ws.id === activeWorkspaceId ? "var(--bg-active)" : "transparent"
-                          }}
+                          className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition hover:bg-hover ${ws.id === activeWorkspaceId ? "bg-active" : "bg-transparent"}`}
                         >
-                          <span className="truncate" style={{ color: "var(--text-primary)" }}>
+                          <span className="truncate text-fg">
                             {ws.name}
                           </span>
-                          <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+                          <span className="font-code text-[10px] text-fg-muted">
                             {formatSandboxStatusLabel(ws.sandboxStatus)}
                           </span>
                         </button>
@@ -1181,16 +1121,11 @@ export const LeftSidebar: React.FC = () => {
                         placeholder="新工作区名称..."
                         value={newWorkspaceName}
                         onChange={(e) => setNewWorkspaceName(e.target.value)}
-                        className="min-w-0 flex-1 rounded-lg px-2 py-1 text-[11px] outline-none"
-                        style={{
-                          backgroundColor: "var(--bg-composer)",
-                          border: "1px solid var(--border-subtle)"
-                        }}
+                        className="min-w-0 flex-1 rounded-lg px-2 py-1 text-[11px] outline-none bg-composer border border-subtle"
                       />
                       <button
                         type="submit"
-                        className="rounded-lg px-2 py-1 text-[11px] font-medium text-white"
-                        style={{ backgroundColor: "var(--accent)" }}
+                        className="rounded-lg px-2 py-1 text-[11px] font-medium text-on-solid bg-accent"
                       >
                         新建
                       </button>
@@ -1199,18 +1134,17 @@ export const LeftSidebar: React.FC = () => {
                 ) : (
                   <div className="px-2 py-1">
                     <div
-                      className="text-[10px] font-medium uppercase"
-                      style={{ color: "var(--text-muted)" }}
+                      className="text-[10px] font-medium uppercase text-fg-muted"
                     >
                       本地运行时
                     </div>
-                    <div className="font-code mt-0.5 truncate text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    <div className="font-code mt-0.5 truncate text-[11px] text-fg-secondary">
                       {platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl || "http://127.0.0.1:14310"}
                     </div>
                   </div>
                 )}
 
-                <div className="space-y-0.5 pt-1" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                <div className="space-y-0.5 pt-1 border-t border-subtle">
                   <button
                     type="button"
                     data-testid="sidebar-account-usage-btn"
@@ -1218,10 +1152,9 @@ export const LeftSidebar: React.FC = () => {
                       setGatewayOpen(false);
                       openSettings("account");
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
-                    style={{ color: "var(--text-primary)" }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover text-fg"
                   >
-                    <SlidersHorizontal className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-accent" />
                     <span>账户与个人用量</span>
                   </button>
                   <button
@@ -1230,10 +1163,9 @@ export const LeftSidebar: React.FC = () => {
                       setGatewayOpen(false);
                       void openControlCenterPortal();
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
-                    style={{ color: "var(--text-primary)" }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover text-fg"
                   >
-                    <ExternalLink className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                    <ExternalLink className="h-3.5 w-3.5 text-accent" />
                     <span>账号与用量（中控门户）</span>
                   </button>
                   <button
@@ -1242,7 +1174,7 @@ export const LeftSidebar: React.FC = () => {
                       setGatewayOpen(false);
                       void logoutFromControlCenter();
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-red-500 transition hover:bg-red-500/10"
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-danger transition hover:bg-danger/10"
                   >
                     <LogOut className="h-3.5 w-3.5" />
                     <span>退出登录</span>
@@ -1252,8 +1184,7 @@ export const LeftSidebar: React.FC = () => {
             ) : (
               <>
                 <div
-                  className="px-2 py-1 text-[11px] font-medium uppercase"
-                  style={{ color: "var(--text-muted)" }}
+                  className="px-2 py-1 text-[11px] font-medium uppercase text-fg-muted"
                 >
                   切换网关
                 </div>
@@ -1265,10 +1196,10 @@ export const LeftSidebar: React.FC = () => {
                       setGatewayOpen(false);
                       if (gw.url) void setServerUrl(gw.url);
                     }}
-                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[var(--bg-hover)]"
+                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-hover"
                   >
-                    <span style={{ color: "var(--text-primary)" }}>{gw.label}</span>
-                    <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    <span className="text-fg">{gw.label}</span>
+                    <span className="font-code text-[11px] text-fg-muted">
                       {gw.type}
                     </span>
                   </button>
@@ -1325,7 +1256,7 @@ export const LeftSidebar: React.FC = () => {
             className="space-y-4"
           >
             <div className="space-y-1.5">
-              <label className="block text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+              <label className="block text-[11px] font-medium text-fg-secondary">
                 分组名称
               </label>
               <input
@@ -1335,18 +1266,14 @@ export const LeftSidebar: React.FC = () => {
                 value={groupNameInput}
                 onChange={(e) => setGroupNameInput(e.target.value)}
                 placeholder="输入分组名称（如：产品架构研究、专项代码重构）"
-                className="w-full rounded-xl px-3 py-2 text-xs outline-none"
-                style={{
-                  backgroundColor: "var(--bg-composer)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
               />
             </div>
 
             {groupDialog.kind !== "rename" && (
               <>
                 <div className="space-y-1.5">
-                  <label className="block text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                  <label className="block text-[11px] font-medium text-fg-secondary">
                     分组简介（可选）
                   </label>
                   <input
@@ -1355,16 +1282,12 @@ export const LeftSidebar: React.FC = () => {
                     value={groupDescInput}
                     onChange={(e) => setGroupDescInput(e.target.value)}
                     placeholder="简述该分组的目标或研究范围"
-                    className="w-full rounded-xl px-3 py-2 text-xs outline-none"
-                    style={{
-                      backgroundColor: "var(--bg-composer)",
-                      border: "1px solid var(--border-subtle)"
-                    }}
+                    className="w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                  <label className="block text-[11px] font-medium text-fg-secondary">
                     专属系统指令（可选）
                   </label>
                   <textarea
@@ -1373,19 +1296,15 @@ export const LeftSidebar: React.FC = () => {
                     value={groupInstructionsInput}
                     onChange={(e) => setGroupInstructionsInput(e.target.value)}
                     placeholder="为此分组下的对话绑定专属约束或输出规范（仅该分组会话生效，移出分组即失效）"
-                    className="w-full resize-y rounded-xl px-3 py-2 text-xs leading-relaxed outline-none"
-                    style={{
-                      backgroundColor: "var(--bg-composer)",
-                      border: "1px solid var(--border-subtle)"
-                    }}
+                    className="w-full resize-y rounded-xl px-3 py-2 text-xs leading-relaxed outline-none bg-composer border border-subtle"
                   />
-                  <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  <p className="text-[11px] text-fg-muted">
                     系统提示词注入顺序：组织策略 → 分组专属指令 → 用户全局指令。
                   </p>
                 </div>
 
                 <div className="space-y-2">
-                  <label className="block text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                  <label className="block text-[11px] font-medium text-fg-secondary">
                     关联参考资料（工作区文件路径）
                   </label>
                   <div className="flex gap-2">
@@ -1401,21 +1320,13 @@ export const LeftSidebar: React.FC = () => {
                         }
                       }}
                       placeholder="例如：docs/architecture.md"
-                      className="font-code min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-composer)",
-                        border: "1px solid var(--border-subtle)"
-                      }}
+                      className="font-code min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs outline-none bg-composer border border-subtle"
                     />
                     <button
                       type="button"
                       disabled={!groupRefPathDraft.trim()}
                       onClick={() => addGroupReferencePath(groupRefPathDraft)}
-                      className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                      style={{
-                        backgroundColor: "var(--bg-elevated)",
-                        border: "1px solid var(--border-subtle)"
-                      }}
+                      className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium transition bg-elevated border border-subtle hover:bg-hover disabled:opacity-40"
                     >
                       添加路径
                     </button>
@@ -1430,12 +1341,7 @@ export const LeftSidebar: React.FC = () => {
                           addGroupReferencePath(e.target.value);
                         }
                       }}
-                      className="w-full rounded-xl px-3 py-1.5 text-xs outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-composer)",
-                        border: "1px solid var(--border-subtle)",
-                        color: "var(--text-secondary)"
-                      }}
+                      className="w-full rounded-xl px-3 py-1.5 text-xs outline-none bg-composer border border-subtle text-fg-secondary"
                     >
                       <option value="">从当前工作区文件中快速选择...</option>
                       {workspaceFilePaths
@@ -1452,20 +1358,15 @@ export const LeftSidebar: React.FC = () => {
                   {groupRefsInput.length > 0 && (
                     <div
                       data-testid="group-dialog-references-list"
-                      className="slim-scroll max-h-32 space-y-1 overflow-y-auto rounded-xl p-2"
-                      style={{
-                        backgroundColor: "var(--bg-sidebar)",
-                        border: "1px solid var(--border-subtle)"
-                      }}
+                      className="slim-scroll max-h-32 space-y-1 overflow-y-auto rounded-xl p-2 bg-sidebar border border-subtle"
                     >
                       {groupRefsInput.map((ref) => (
                         <div
                           key={ref.id}
-                          className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs"
-                          style={{ backgroundColor: "var(--bg-elevated)" }}
+                          className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs bg-elevated"
                         >
                           <span className="flex min-w-0 items-center gap-1.5">
-                            <FileText className="h-3 w-3 shrink-0" style={{ color: "var(--accent)" }} />
+                            <FileText className="h-3 w-3 shrink-0 text-accent" />
                             <span className="font-code truncate" title={ref.path}>
                               {ref.path}
                             </span>
@@ -1476,7 +1377,7 @@ export const LeftSidebar: React.FC = () => {
                             onClick={() =>
                               setGroupRefsInput((prev) => prev.filter((item) => item.id !== ref.id))
                             }
-                            className="shrink-0 rounded p-1 text-red-500 hover:bg-red-500/10"
+                            className="shrink-0 rounded p-1 text-danger hover:bg-danger/10"
                           >
                             <Trash2 className="h-3 w-3" />
                           </button>
@@ -1492,15 +1393,14 @@ export const LeftSidebar: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setGroupDialog(null)}
-                className="rounded-lg px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+                className="rounded-lg px-3 py-1.5 text-xs hover:bg-hover"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={!groupNameInput.trim()}
-                className="rounded-lg px-3.5 py-1.5 text-xs font-medium text-white disabled:opacity-40"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="rounded-lg px-3.5 py-1.5 text-xs font-medium text-on-solid disabled:opacity-40 bg-accent"
               >
                 {groupDialog.kind === "settings" ? "保存配置" : "确定"}
               </button>
@@ -1521,11 +1421,11 @@ export const LeftSidebar: React.FC = () => {
           }}
         >
           <div className="space-y-4">
-            <p className="leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-              确定要永久删除对话「<strong style={{ color: "var(--text-primary)" }}>{deleteTarget.title}</strong>」吗？删除后聊天记录与检查点将无法恢复。
+            <p className="leading-relaxed text-fg-secondary">
+              确定要永久删除对话「<strong className="text-fg">{deleteTarget.title}</strong>」吗？删除后聊天记录与检查点将无法恢复。
             </p>
             {deleteError && (
-              <p role="alert" className="text-xs text-red-500">
+              <p role="alert" className="text-xs text-danger">
                 {deleteError}
               </p>
             )}
@@ -1537,7 +1437,7 @@ export const LeftSidebar: React.FC = () => {
                   setDeleteTarget(null);
                   setDeleteError(null);
                 }}
-                className="rounded-lg px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                className="rounded-lg px-3 py-1.5 text-xs hover:bg-hover disabled:opacity-50"
               >
                 取消
               </button>
@@ -1568,7 +1468,7 @@ export const LeftSidebar: React.FC = () => {
                     }
                   })();
                 }}
-                className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-red-700 disabled:opacity-50"
+                className="rounded-lg bg-danger-solid px-3.5 py-1.5 text-xs font-medium text-on-solid transition hover:bg-danger-solid-hover disabled:opacity-50"
               >
                 {deletingSession ? "删除中..." : "确认删除"}
               </button>

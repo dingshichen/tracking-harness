@@ -25,7 +25,7 @@ export const DesktopWindowControls: React.FC<{
         aria-label="最小化"
         title="最小化"
         onClick={() => void platformBridge.minimizeWindow?.()}
-        className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary transition hover:bg-hover hover:text-fg"
       >
         <Minus className="h-3.5 w-3.5" />
       </button>
@@ -34,7 +34,7 @@ export const DesktopWindowControls: React.FC<{
         aria-label="最大化"
         title="最大化"
         onClick={() => void platformBridge.toggleMaximizeWindow?.()}
-        className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary transition hover:bg-hover hover:text-fg"
       >
         <Maximize2 className="h-3 w-3" />
       </button>
@@ -43,7 +43,7 @@ export const DesktopWindowControls: React.FC<{
         aria-label="关闭窗口"
         title="关闭窗口"
         onClick={() => void platformBridge.closeWindow?.()}
-        className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-red-500/20 hover:text-red-500"
+        className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary transition hover:bg-danger/20 hover:text-danger"
       >
         <X className="h-3.5 w-3.5" />
       </button>

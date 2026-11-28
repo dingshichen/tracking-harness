@@ -429,26 +429,17 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
         role="menu"
         aria-label="工作目录菜单"
         data-testid="composer-workspace-popover"
-        className="w-72 rounded-2xl p-1.5 text-xs"
+        className="w-72 rounded-2xl border border-strong bg-elevated p-1.5 text-xs shadow-popover"
         style={{
           position: "fixed",
           left: popoverCoords.left,
           top: popoverCoords.top,
           zIndex: 45,
-          maxWidth: "calc(100vw - 16px)",
-          backgroundColor: "var(--bg-elevated)",
-          border: "1px solid var(--border-strong)",
-          boxShadow: "var(--shadow-popover)"
+          maxWidth: "calc(100vw - 16px)"
         }}
       >
-        <div
-          className="mb-1 flex items-center gap-1.5 rounded-xl px-2.5 py-1.5"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-subtle)"
-          }}
-        >
-          <Search className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+        <div className="mb-1 flex items-center gap-1.5 rounded-xl border border-subtle bg-sidebar px-2.5 py-1.5">
+          <Search className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
           <input
             ref={searchInputRef}
             type="text"
@@ -483,19 +474,18 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
               }
             }}
             placeholder="搜索文件夹..."
-            className="min-w-0 flex-1 bg-transparent text-xs outline-none"
-            style={{ color: "var(--text-primary)" }}
+            className="min-w-0 flex-1 bg-transparent text-xs text-fg outline-none"
           />
         </div>
 
-        <div className="px-2.5 py-1 text-[10.5px] font-medium" style={{ color: "var(--text-muted)" }}>
+        <div className="px-2.5 py-1 text-[10.5px] font-medium text-fg-muted">
           最近使用
         </div>
 
         <div className="slim-scroll max-h-56 space-y-0.5 overflow-y-auto">
           {filteredFolders.length === 0 ? (
             <div className="space-y-1.5 px-2.5 py-2">
-              <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <div className="text-[11px] text-fg-muted">
                 {recentFolders.length === 0 ? "暂无最近工作目录" : "未找到匹配的文件夹"}
               </div>
               {looksLikeAbsolutePath && (
@@ -504,8 +494,7 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
                   role="menuitem"
                   disabled={busy}
                   onClick={() => void handleSelectFolder(searchQuery.trim())}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
-                  style={{ color: "var(--accent)" }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] font-medium text-accent transition hover:bg-hover"
                 >
                   <span className="truncate">挂载路径：{searchQuery.trim()}</span>
                 </button>
@@ -533,22 +522,21 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
                     setBranchMenuOpen(false);
                   }}
                   onClick={() => void handleSelectFolder(dir)}
-                  className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition ${
-                    isHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
+                  className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-fg transition ${
+                    isHighlighted ? "bg-hover" : "hover:bg-hover"
                   }`}
-                  style={{ color: "var(--text-primary)" }}
                 >
                   <span className="min-w-0 truncate">{name}</span>
                   <span className="flex shrink-0 items-center gap-1.5">
                     {parentHint && (
-                      <span className="max-w-[92px] truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                      <span className="max-w-[92px] truncate text-[10.5px] text-fg-muted">
                         {parentHint}
                       </span>
                     )}
                     {switchingPath === dir ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--accent)" }} />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
                     ) : isCurrent ? (
-                      <Check className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                      <Check className="h-3.5 w-3.5 text-accent" />
                     ) : null}
                   </span>
                 </button>
@@ -557,7 +545,7 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
           )}
         </div>
 
-        <div className="my-1 border-t border-[var(--border-subtle)]" />
+        <div className="my-1 border-t border-subtle" />
 
         <button
           type="button"
@@ -569,16 +557,15 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
             closePopover(false);
             void onOpenFolder();
           }}
-          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
-          style={{ color: "var(--text-primary)" }}
+          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-fg transition hover:bg-hover"
         >
-          <FolderOpen className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-secondary)" }} />
+          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
           <span>打开文件夹...</span>
         </button>
 
         {isGitRepo && (
           <>
-            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <div className="my-1 border-t border-subtle" />
             <button
               ref={branchTriggerRef}
               type="button"
@@ -598,16 +585,15 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
                   openBranchMenu();
                 }
               }}
-              className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition ${
-                branchMenuOpen ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
+              className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-fg transition ${
+                branchMenuOpen ? "bg-hover" : "hover:bg-hover"
               }`}
-              style={{ color: "var(--text-primary)" }}
             >
               <span className="flex items-center gap-2">
-                <GitBranch className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-secondary)" }} />
+                <GitBranch className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
                 <span>分支</span>
               </span>
-              <span className="flex min-w-0 items-center gap-1" style={{ color: "var(--text-muted)" }}>
+              <span className="flex min-w-0 items-center gap-1 text-fg-muted">
                 <span className="font-code max-w-[120px] truncate text-[11px]">
                   {environment?.gitBranch || "HEAD"}
                 </span>
@@ -624,7 +610,7 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
           role="menu"
           aria-label="Git 分支切换菜单"
           data-testid="composer-branch-submenu"
-          className="slim-scroll w-60 rounded-2xl p-1.5 text-xs"
+          className="slim-scroll w-60 rounded-2xl border border-strong bg-elevated p-1.5 text-xs shadow-popover"
           style={{
             position: "fixed",
             left: branchCoords.left,
@@ -634,21 +620,12 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
             maxHeight: branchCoords.maxHeight
               ? `${branchCoords.maxHeight}px`
               : "calc(100vh - 16px)",
-            overflowY: "auto",
-            backgroundColor: "var(--bg-elevated)",
-            border: "1px solid var(--border-strong)",
-            boxShadow: "var(--shadow-popover)"
+            overflowY: "auto"
           }}
         >
           {branches.length > 6 && (
-            <div
-              className="mb-1 flex items-center gap-1.5 rounded-xl px-2 py-1"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)"
-              }}
-            >
-              <Search className="h-3 w-3 shrink-0" style={{ color: "var(--text-muted)" }} />
+            <div className="mb-1 flex items-center gap-1.5 rounded-xl border border-subtle bg-sidebar px-2 py-1">
+              <Search className="h-3 w-3 shrink-0 text-fg-muted" />
               <input
                 type="text"
                 aria-label="搜索分支"
@@ -656,26 +633,22 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
                 value={branchSearchQuery}
                 onChange={(e) => setBranchSearchQuery(e.target.value)}
                 placeholder="搜索分支..."
-                className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none"
-                style={{ color: "var(--text-primary)" }}
+                className="min-w-0 flex-1 bg-transparent text-[11.5px] text-fg outline-none"
               />
             </div>
           )}
 
           {branchLoading ? (
-            <div
-              className="flex items-center gap-2 px-2.5 py-2 text-[11px]"
-              style={{ color: "var(--text-muted)" }}
-            >
+            <div className="flex items-center gap-2 px-2.5 py-2 text-[11px] text-fg-muted">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               <span>正在加载分支...</span>
             </div>
           ) : branchError ? (
-            <div className="px-2.5 py-2 text-[11px]" style={{ color: "var(--diff-del-fg)" }}>
+            <div className="px-2.5 py-2 text-[11px] text-diff-del-fg">
               {branchError}
             </div>
           ) : filteredBranches.length === 0 ? (
-            <div className="px-2.5 py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <div className="px-2.5 py-2 text-[11px] text-fg-muted">
               {branches.length === 0 ? "暂无本地分支" : "未找到匹配的分支"}
             </div>
           ) : (
@@ -694,16 +667,15 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
                     data-testid="workspace-branch-option"
                     data-branch-name={branch.name}
                     onClick={() => void handleSelectBranch(branch.name, isCurrent)}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-                    style={{
-                      color: isCurrent ? "var(--text-primary)" : "var(--text-secondary)"
-                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50 ${
+                      isCurrent ? "text-fg" : "text-fg-secondary"
+                    }`}
                   >
                     <span className="font-code min-w-0 truncate text-[11.5px]">{branch.name}</span>
                     {switchingBranch === branch.name ? (
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
                     ) : isCurrent ? (
-                      <Check className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+                      <Check className="h-3.5 w-3.5 shrink-0 text-accent" />
                     ) : null}
                   </button>
                 );
@@ -726,10 +698,9 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
         title={triggerTitle}
         data-testid="composer-workspace-btn"
         onClick={() => setOpen((prev) => !prev)}
-        className={`inline-flex min-w-0 max-w-[160px] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
-          open ? "bg-[var(--bg-hover)] text-[var(--text-primary)]" : ""
+        className={`inline-flex min-w-0 max-w-[160px] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg ${
+          open ? "bg-hover text-fg" : "text-fg-secondary"
         }`}
-        style={{ color: open ? "var(--text-primary)" : "var(--text-secondary)" }}
       >
         {switchingPath ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />

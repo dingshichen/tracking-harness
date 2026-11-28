@@ -95,7 +95,7 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+        <label className="text-[11px] text-fg-secondary">
           {keySource === "env"
             ? "环境变量（apiKeyEnv）"
             : `API Key${isEditing && hasExistingDirectKey ? "（留空则保留当前密钥）" : ""}`}
@@ -103,22 +103,14 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
         <div
           role="radiogroup"
           aria-label={keySourceGroupAriaLabel}
-          className="inline-flex rounded-lg p-0.5 text-[11px]"
-          style={{
-            backgroundColor: "var(--bg-elevated)",
-            border: "1px solid var(--border-subtle)"
-          }}
+          className="inline-flex rounded-lg p-0.5 text-[11px] bg-elevated border border-subtle"
         >
           <button
             type="button"
             role="radio"
             aria-checked={keySource === "direct"}
             onClick={() => onKeySourceChange("direct")}
-            className="flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition"
-            style={{
-              backgroundColor: keySource === "direct" ? "var(--bg-active)" : "transparent",
-              color: keySource === "direct" ? "var(--text-primary)" : "var(--text-muted)"
-            }}
+            className={`flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${keySource === "direct" ? "bg-active" : "bg-transparent"} ${keySource === "direct" ? "text-fg" : "text-fg-muted"}`}
           >
             <KeyRound className="h-3 w-3" />
             <span>直接填写 API Key</span>
@@ -128,11 +120,7 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
             role="radio"
             aria-checked={keySource === "env"}
             onClick={() => onKeySourceChange("env")}
-            className="flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition"
-            style={{
-              backgroundColor: keySource === "env" ? "var(--bg-active)" : "transparent",
-              color: keySource === "env" ? "var(--text-primary)" : "var(--text-muted)"
-            }}
+            className={`flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${keySource === "env" ? "bg-active" : "bg-transparent"} ${keySource === "env" ? "text-fg" : "text-fg-muted"}`}
           >
             <Terminal className="h-3 w-3" />
             <span>环境变量（apiKeyEnv）</span>
@@ -148,10 +136,9 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
             placeholder={envPlaceholder}
             value={apiKeyEnv}
             onChange={(e) => onApiKeyEnvChange(e.target.value)}
-            className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
-            style={{ backgroundColor: "var(--bg-elevated)" }}
+            className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
           />
-          <p className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+          <p className="text-[10.5px] text-fg-muted">
             运行时从本地守护进程的 <code className="font-code">process.env.{apiKeyEnv.trim() || envPlaceholder}</code> 读取，不会将明文密钥写入本地 SQLite。
           </p>
         </div>
@@ -163,15 +150,13 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
             placeholder="sk-..."
             value={apiKey}
             onChange={(e) => onApiKeyChange(e.target.value)}
-            className="font-code flex-1 rounded-lg px-2.5 py-1.5 outline-none"
-            style={{ backgroundColor: "var(--bg-elevated)" }}
+            className="font-code flex-1 rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
           />
           <button
             type="button"
             aria-label={showApiKey ? "隐藏 API Key" : "显示 API Key"}
             onClick={onToggleShowApiKey}
-            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
-            style={{ backgroundColor: "var(--bg-elevated)" }}
+            className="rounded-lg p-1.5 hover:bg-hover bg-elevated"
           >
             {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
           </button>

@@ -1,6 +1,7 @@
 import React from "react";
 import { ChevronDown, ChevronRight, Loader2, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import type { ProviderConfig } from "@tracking-harness/protocol";
+import { Badge, Button } from "../primitives/index.js";
 
 export interface ProviderCardHeaderProps {
   provider: ProviderConfig;
@@ -48,7 +49,7 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
             aria-label={`${isExpanded ? "收起" : "展开"}${subjectLabel} ${provider.name}`}
             title={isExpanded ? `收起${subjectLabel}` : `展开${subjectLabel}`}
             onClick={onToggleExpand}
-            className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
+            className="rounded p-0.5 hover:bg-hover"
           >
             {isExpanded ? (
               <ChevronDown className="h-3.5 w-3.5" />
@@ -73,31 +74,24 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
             {provider.name}
           </span>
 
-          <span
-            className="font-code shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px]"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              color: "var(--text-secondary)"
-            }}
-          >
+          <Badge tone="elevated" size="xs" mono className="border-0">
             {protocolLabel}
-          </span>
+          </Badge>
 
           {provider.apiKeyEnv && (
-            <span
-              className="font-code max-w-full truncate rounded px-1.5 py-0.5 text-[10px]"
-              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+            <Badge
+              tone="soft"
+              size="xs"
+              mono
+              className="max-w-full shrink truncate"
               title={`API Key 从环境变量 process.env.${provider.apiKeyEnv} 读取`}
             >
               env:{provider.apiKeyEnv}
-            </span>
+            </Badge>
           )}
 
           <span
-            className="font-code shrink-0 whitespace-nowrap text-[11px] tabular-nums"
-            style={{
-              color: enabledCount > 0 ? "var(--accent)" : "var(--text-muted)"
-            }}
+            className={`font-code shrink-0 whitespace-nowrap text-[11px] tabular-nums ${enabledCount > 0 ? "text-accent" : "text-fg-muted"}`}
           >
             已启用 {enabledCount}/{totalCount}
           </span>
@@ -108,13 +102,13 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
         data-testid="provider-card-actions"
         className="ml-auto flex shrink-0 items-center gap-1.5"
       >
-        <button
-          type="button"
+        <Button
+          variant="primary"
+          size="xs"
           aria-label={`获取 ${provider.name} 模型列表`}
           disabled={isFetching}
           onClick={onFetchModels}
-          className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50"
-          style={{ backgroundColor: "var(--accent)" }}
+          className="shrink-0 gap-1 whitespace-nowrap px-2.5"
         >
           {isFetching ? (
             <Loader2 className="h-3 w-3 animate-spin" />
@@ -122,27 +116,29 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
             <RefreshCw className="h-3 w-3" />
           )}
           <span>{isFetching ? "正在获取..." : "获取模型列表"}</span>
-        </button>
+        </Button>
 
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon"
           title={`编辑${subjectLabel}`}
           aria-label={`编辑${subjectLabel} ${provider.name}`}
           onClick={onEdit}
-          className="shrink-0 rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+          className="shrink-0 text-fg"
         >
           <Pencil className="h-3.5 w-3.5" />
-        </button>
+        </Button>
 
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon"
           title={`删除${subjectLabel}`}
           aria-label={`删除${subjectLabel} ${provider.name}`}
           onClick={onDelete}
-          className="shrink-0 rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+          className="shrink-0 text-fg"
         >
           <Trash2 className="h-3.5 w-3.5" />
-        </button>
+        </Button>
       </div>
     </div>
   );

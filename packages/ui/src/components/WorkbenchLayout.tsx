@@ -511,8 +511,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   return (
     <div
       onContextMenu={handleFallbackContextMenu}
-      className="flex h-screen w-screen overflow-hidden"
-      style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+      className="flex h-screen w-screen overflow-hidden bg-canvas text-fg"
     >
       {renderLeftSidebarInline && <LeftSidebar />}
       {((compactWorkspace && leftSidebarOpen) ||
@@ -541,8 +540,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         {/* Minimal Frameless Header Bar */}
         <header
           data-tauri-drag-region
-          className="flex h-11 shrink-0 items-center justify-between px-3 text-xs select-none"
-          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+          className="flex h-11 shrink-0 items-center justify-between px-3 text-xs select-none border-b border-subtle"
         >
           <div className="flex items-center gap-2">
             {!leftSidebarVisibleAnywhere && (
@@ -557,15 +555,14 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     toggleLeftSidebar();
                   }
                 }}
-                className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                className="rounded-lg p-1.5 hover:bg-hover"
               >
                 <PanelLeftOpen className="h-4 w-4" />
               </button>
             )}
             <span
               data-testid="workbench-header-title"
-              className="max-w-[280px] truncate font-medium sm:max-w-[420px]"
-              style={{ color: "var(--text-secondary)" }}
+              className="max-w-[280px] truncate font-medium sm:max-w-[420px] text-fg-secondary"
               title={headerTitle}
             >
               {headerTitle}
@@ -573,11 +570,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
             {isEphemeralActive && (
               <span
                 data-testid="ephemeral-session-badge"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                style={{
-                  backgroundColor: "var(--accent-soft)",
-                  color: "var(--accent)"
-                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium bg-accent-soft text-accent"
               >
                 <EyeOff className="h-3 w-3" />
                 <span>临时会话</span>
@@ -589,30 +582,26 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 data-testid="close-ephemeral-session-btn"
                 title="结束临时会话并彻底清理本地记录"
                 onClick={() => void closeEphemeralSession()}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
-                style={{
-                  border: "1px solid var(--border-subtle)",
-                  color: "var(--text-secondary)"
-                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition hover:bg-hover border border-subtle text-fg-secondary"
               >
                 <X className="h-3 w-3" />
                 <span>结束临时会话</span>
               </button>
             )}
             {!connected && connectionError && (
-              <span className="flex items-center gap-1 rounded-full bg-red-500/15 py-0.5 pl-2 pr-1 text-[11px] text-red-500">
+              <span className="flex items-center gap-1 rounded-full bg-danger/15 py-0.5 pl-2 pr-1 text-[11px] text-danger">
                 <span>已断开（{connectionError}）</span>
                 <button
                   type="button"
                   onClick={() => void init(client.getBaseUrl())}
-                  className="rounded-full px-1.5 py-0.5 font-medium hover:bg-red-500/15"
+                  className="rounded-full px-1.5 py-0.5 font-medium hover:bg-danger/15"
                 >
                   重试
                 </button>
                 <button
                   type="button"
                   onClick={() => setModalOpen("settings", true)}
-                  className="rounded-full px-1.5 py-0.5 font-medium hover:bg-red-500/15"
+                  className="rounded-full px-1.5 py-0.5 font-medium hover:bg-danger/15"
                 >
                   设置
                 </button>
@@ -630,11 +619,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                   aria-expanded={exportMenuOpen}
                   title="导出当前会话记录"
                   onClick={() => setExportMenuOpen((v) => !v)}
-                  className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
-                  style={{
-                    backgroundColor: exportMenuOpen ? "var(--bg-hover)" : "transparent",
-                    color: "var(--text-secondary)"
-                  }}
+                  className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover text-fg-secondary ${exportMenuOpen ? "bg-hover" : "bg-transparent"}`}
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>导出</span>
@@ -644,12 +629,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     role="menu"
                     data-testid="workbench-export-menu"
                     aria-label="选择会话导出格式"
-                    className="absolute right-0 top-full z-40 mt-1 min-w-[164px] rounded-xl p-1"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      border: "1px solid var(--border-strong)",
-                      boxShadow: "var(--shadow-popover)"
-                    }}
+                    className="absolute right-0 top-full z-40 mt-1 min-w-[164px] rounded-xl p-1 bg-elevated border border-strong shadow-popover"
                   >
                     <button
                       type="button"
@@ -659,8 +639,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                         setExportMenuOpen(false);
                         void exportSession(activeSessionId, "markdown");
                       }}
-                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-[var(--bg-hover)]"
-                      style={{ color: "var(--text-primary)" }}
+                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-hover text-fg"
                     >
                       导出为 Markdown
                     </button>
@@ -672,8 +651,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                         setExportMenuOpen(false);
                         void exportSession(activeSessionId, "json");
                       }}
-                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-[var(--bg-hover)]"
-                      style={{ color: "var(--text-primary)" }}
+                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-hover text-fg"
                     >
                       导出为 JSON
                     </button>
@@ -687,8 +665,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 data-testid="header-share-session-btn"
                 title="在组织内只读分享当前会话"
                 onClick={() => openShareModal("session")}
-                className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
-                style={{ color: "var(--text-secondary)" }}
+                className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover text-fg-secondary"
               >
                 <Share2 className="h-3.5 w-3.5" />
                 <span>分享</span>
@@ -699,8 +676,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               data-density={viewDensity}
               title="切换视图密度 (Ctrl+O)"
               onClick={cycleViewDensity}
-              className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--text-secondary)" }}
+              className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover text-fg-secondary"
             >
               <Eye className="h-3.5 w-3.5" />
               <span>{formatViewDensityLabel(viewDensity)}</span>
@@ -710,11 +686,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               type="button"
               title="打开侧边对话 (Ctrl+;)"
               onClick={() => setModalOpen("sideChat", !sideChatOpen)}
-              className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
-              style={{
-                backgroundColor: sideChatOpen ? "var(--accent-soft)" : "transparent",
-                color: sideChatOpen ? "var(--accent)" : "var(--text-secondary)"
-              }}
+              className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover ${sideChatOpen ? "bg-accent-soft" : "bg-transparent"} ${sideChatOpen ? "text-accent" : "text-fg-secondary"}`}
             >
               <MessageSquareDashed className="h-3.5 w-3.5" />
               <span>侧边对话</span>
@@ -726,7 +698,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 title="展开右侧检查器"
                 aria-label="展开右侧检查器"
                 onClick={toggleRightInspector}
-                className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                className="rounded-lg p-1.5 hover:bg-hover"
               >
                 <PanelRightOpen className="h-4 w-4" />
               </button>
@@ -736,8 +708,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <>
                 <span
                   aria-hidden="true"
-                  className="mx-0.5 h-3.5 w-px"
-                  style={{ backgroundColor: "var(--border-subtle)" }}
+                  className="mx-0.5 h-3.5 w-px bg-subtle"
                 />
                 <DesktopWindowControls platformBridge={platformBridge} />
               </>
@@ -823,19 +794,15 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           data-toast-anchor={!hasOpenModal && toastAnchorStyle ? "conversation-column" : undefined}
           className={`pointer-events-none fixed ${hasOpenModal ? "top-2.5" : "top-14"} ${
             !hasOpenModal && toastAnchorStyle ? "" : "left-1/2"
-          } z-[100] max-w-[min(25rem,calc(100vw-2rem))] -translate-x-1/2 truncate rounded-full px-4 py-1.5 text-center text-xs font-medium xl:max-w-[min(32rem,calc(100vw-2rem))]`}
-          style={{
-            backgroundColor: "var(--bg-elevated)",
-            border: "1px solid var(--border-strong)",
-            boxShadow: "var(--shadow-popover)",
-            color: "var(--text-primary)",
-            ...(!hasOpenModal && toastAnchorStyle
+          } z-[100] max-w-[min(25rem,calc(100vw-2rem))] -translate-x-1/2 truncate rounded-full px-4 py-1.5 text-center text-xs font-medium xl:max-w-[min(32rem,calc(100vw-2rem))] bg-elevated border border-strong shadow-popover text-fg`}
+          style={
+            !hasOpenModal && toastAnchorStyle
               ? {
                   left: `${toastAnchorStyle.left}px`,
                   maxWidth: `${toastAnchorStyle.maxWidth}px`
                 }
-              : {})
-          }}
+              : undefined
+          }
         >
           {toastMessage.text}
         </div>

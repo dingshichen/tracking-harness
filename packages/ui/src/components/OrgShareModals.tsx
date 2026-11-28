@@ -61,8 +61,8 @@ function renderArtifactPreviewBody(artifact: ArtifactRecord, theme: "light" | "d
         title={artifact.title}
         sandbox="allow-scripts"
         srcDoc={artifact.content}
-        className="h-80 w-full rounded-lg border-0"
-        style={{ backgroundColor: "var(--bg-canvas)", colorScheme: theme }}
+        className="h-80 w-full rounded-lg border-0 bg-canvas"
+        style={{ colorScheme: theme }}
       />
     );
   }
@@ -71,8 +71,7 @@ function renderArtifactPreviewBody(artifact: ArtifactRecord, theme: "light" | "d
   }
   return (
     <article
-      className="font-editorial min-w-0 break-words text-sm leading-6"
-      style={{ color: "var(--text-primary)" }}
+      className="font-editorial min-w-0 break-words text-sm leading-6 text-fg"
     >
       <MarkdownContent content={artifact.content} />
     </article>
@@ -241,12 +240,7 @@ export const OrgShareModal: React.FC = () => {
     >
       <div className="space-y-4">
         <div
-          className="flex items-start gap-2 rounded-xl p-3 text-xs"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-subtle)",
-            color: "var(--text-secondary)"
-          }}
+          className="flex items-start gap-2 rounded-xl p-3 text-xs bg-sidebar border border-subtle text-fg-secondary"
         >
           <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <div>
@@ -259,11 +253,7 @@ export const OrgShareModal: React.FC = () => {
         </div>
 
         <div
-          className="space-y-3 rounded-xl p-3.5"
-          style={{
-            backgroundColor: "var(--bg-canvas)",
-            border: "1px solid var(--border-subtle)"
-          }}
+          className="space-y-3 rounded-xl p-3.5 bg-canvas border border-subtle"
         >
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <label className="block sm:col-span-2">
@@ -274,11 +264,7 @@ export const OrgShareModal: React.FC = () => {
                 value={customTitle}
                 onChange={(e) => setCustomTitle(e.target.value)}
                 placeholder="输入便于团队识别的分享标题"
-                className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-strong)"
-                }}
+                className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none bg-elevated border border-strong"
               />
             </label>
             <label className="block">
@@ -287,11 +273,7 @@ export const OrgShareModal: React.FC = () => {
                 aria-label="分享有效期"
                 value={expiryValue}
                 onChange={(e) => setExpiryValue(e.target.value)}
-                className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-strong)"
-                }}
+                className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none bg-elevated border border-strong"
               >
                 {EXPIRY_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -303,7 +285,7 @@ export const OrgShareModal: React.FC = () => {
           </div>
 
           {!canCreate && (
-            <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+            <div className="text-xs text-fg-muted">
               {shareModalKind === "artifact"
                 ? "当前没有可分享的产物内容。"
                 : "当前会话暂无消息内容，发起对话后可生成分享链接。"}
@@ -312,18 +294,14 @@ export const OrgShareModal: React.FC = () => {
 
           {errorText && (
             <div
-              className="rounded-lg px-2.5 py-1.5 text-xs"
-              style={{
-                backgroundColor: "color-mix(in srgb, #ef4444 12%, transparent)",
-                color: "#ef4444"
-              }}
+              className="rounded-lg px-2.5 py-1.5 text-xs bg-danger/10 text-danger"
             >
               {errorText}
             </div>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <div className="text-[11px] text-fg-muted">
               {shareModalKind === "artifact" && targetArtifact
                 ? `目标产物：${targetArtifact.title}`
                 : `包含 ${messages.length} 条消息、${artifacts.length} 个产物快照`}
@@ -333,11 +311,7 @@ export const OrgShareModal: React.FC = () => {
               data-testid="create-org-share-btn"
               disabled={!canCreate || creating}
               onClick={() => void handleCreate()}
-              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-              style={{
-                backgroundColor: "var(--accent)",
-                color: "#ffffff"
-              }}
+              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50 bg-accent text-on-solid"
             >
               {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />}
               <span>生成只读链接</span>
@@ -347,18 +321,14 @@ export const OrgShareModal: React.FC = () => {
           {latestCreatedId && (
             <div
               data-testid="created-org-share-banner"
-              className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs bg-sidebar border border-subtle"
             >
               <span className="font-code min-w-0 truncate">{buildShareLink(latestCreatedId)}</span>
               <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
                   onClick={() => void handleCopyLink(latestCreatedId)}
-                  className="rounded px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                  className="rounded px-2 py-1 text-[11px] hover:bg-hover"
                 >
                   {copiedId === latestCreatedId ? "已复制" : "复制"}
                 </button>
@@ -368,7 +338,7 @@ export const OrgShareModal: React.FC = () => {
                     closeShareModal();
                     void openSharedPreview(latestCreatedId);
                   }}
-                  className="rounded px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                  className="rounded px-2 py-1 text-[11px] hover:bg-hover"
                 >
                   打开预览
                 </button>
@@ -381,26 +351,19 @@ export const OrgShareModal: React.FC = () => {
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-medium">分享记录</div>
             <div
-              className="flex rounded-lg p-0.5 text-[11px]"
-              style={{ backgroundColor: "var(--bg-hover)" }}
+              className="flex rounded-lg p-0.5 text-[11px] bg-hover"
             >
               <button
                 type="button"
                 onClick={() => setScope("org")}
-                className="rounded-md px-2 py-0.5"
-                style={{
-                  backgroundColor: scope === "org" ? "var(--bg-elevated)" : "transparent"
-                }}
+                className={`rounded-md px-2 py-0.5 ${scope === "org" ? "bg-elevated" : "bg-transparent"}`}
               >
                 全组织
               </button>
               <button
                 type="button"
                 onClick={() => setScope("mine")}
-                className="rounded-md px-2 py-0.5"
-                style={{
-                  backgroundColor: scope === "mine" ? "var(--bg-elevated)" : "transparent"
-                }}
+                className={`rounded-md px-2 py-0.5 ${scope === "mine" ? "bg-elevated" : "bg-transparent"}`}
               >
                 我创建的
               </button>
@@ -408,18 +371,13 @@ export const OrgShareModal: React.FC = () => {
           </div>
 
           {orgSharesLoading ? (
-            <div className="flex items-center gap-2 py-4 text-xs" style={{ color: "var(--text-muted)" }}>
+            <div className="flex items-center gap-2 py-4 text-xs text-fg-muted">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               <span>正在加载分享记录...</span>
             </div>
           ) : orgShares.length === 0 ? (
             <div
-              className="rounded-xl p-4 text-center text-xs"
-              style={{
-                backgroundColor: "var(--bg-canvas)",
-                border: "1px dashed var(--border-subtle)",
-                color: "var(--text-muted)"
-              }}
+              className="rounded-xl p-4 text-center text-xs bg-canvas border border-dashed border-subtle text-fg-muted"
             >
               暂无组织只读分享记录
             </div>
@@ -432,37 +390,25 @@ export const OrgShareModal: React.FC = () => {
                   <div
                     key={item.id}
                     data-testid={`org-share-row-${item.id}`}
-                    className="flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-xs"
-                    style={{
-                      backgroundColor: "var(--bg-canvas)",
-                      border: "1px solid var(--border-subtle)"
-                    }}
+                    className="flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-xs bg-canvas border border-subtle"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate font-medium">{item.title}</span>
                         <span
-                          className="shrink-0 rounded px-1.5 py-0.5 text-[10px]"
-                          style={{
-                            backgroundColor: "var(--bg-elevated)",
-                            color: "var(--text-secondary)"
-                          }}
+                          className="shrink-0 rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
                         >
                           {item.kind === "artifact" ? "产物" : "会话"}
                         </span>
                         <span
-                          className="shrink-0 rounded px-1.5 py-0.5 text-[10px]"
-                          style={{
-                            backgroundColor: isActive
-                              ? "color-mix(in srgb, #10b981 14%, transparent)"
-                              : "var(--bg-hover)",
-                            color: isActive ? "#10b981" : "var(--text-muted)"
-                          }}
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
+                            isActive ? "bg-status-success-bg text-success" : "bg-hover text-fg-muted"
+                          }`}
                         >
                           {statusLabel}
                         </span>
                       </div>
-                      <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      <div className="mt-0.5 text-[11px] text-fg-muted">
                         创建人：{item.creatorDisplayName} · 访问 {item.viewCount} 次 ·{" "}
                         {new Date(item.createdAt).toLocaleString("zh-CN")}
                       </div>
@@ -478,7 +424,7 @@ export const OrgShareModal: React.FC = () => {
                           closeShareModal();
                           void openSharedPreview(item.id);
                         }}
-                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        className="rounded-lg p-1.5 hover:bg-hover disabled:opacity-40"
                       >
                         <Eye className="h-3.5 w-3.5" />
                       </button>
@@ -488,7 +434,7 @@ export const OrgShareModal: React.FC = () => {
                         aria-label={`复制分享链接 ${item.title}`}
                         disabled={!isActive}
                         onClick={() => void handleCopyLink(item.id)}
-                        className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        className="rounded-lg p-1.5 hover:bg-hover disabled:opacity-40"
                       >
                         {copiedId === item.id ? (
                           <Check className="h-3.5 w-3.5" />
@@ -503,7 +449,7 @@ export const OrgShareModal: React.FC = () => {
                           aria-label={`撤销分享 ${item.title}`}
                           disabled={revokingId === item.id}
                           onClick={() => void handleRevoke(item.id)}
-                          className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                          className="rounded-lg p-1.5 hover:bg-hover disabled:opacity-50"
                         >
                           {revokingId === item.id ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -547,38 +493,29 @@ export const OrgSharePreviewModal: React.FC = () => {
       maxWidthClass="max-w-3xl"
     >
       {sharedPreviewLoading ? (
-        <div className="flex items-center justify-center gap-2 py-12 text-xs" style={{ color: "var(--text-muted)" }}>
+        <div className="flex items-center justify-center gap-2 py-12 text-xs text-fg-muted">
           <Loader2 className="h-4 w-4 animate-spin" />
           <span>正在校验组织权限并加载只读快照...</span>
         </div>
       ) : sharedPreviewError ? (
         <div
           data-testid="org-share-preview-error"
-          className="flex flex-col items-center gap-2 rounded-xl p-6 text-center text-xs"
-          style={{
-            backgroundColor: "var(--bg-canvas)",
-            border: "1px solid var(--border-subtle)"
-          }}
+          className="flex flex-col items-center gap-2 rounded-xl p-6 text-center text-xs bg-canvas border border-subtle"
         >
-          <ShieldAlert className="h-6 w-6 text-amber-500" />
+          <ShieldAlert className="h-6 w-6 text-warn" />
           <div className="text-sm font-medium">无法打开只读分享</div>
-          <div style={{ color: "var(--text-secondary)" }}>{sharedPreviewError}</div>
+          <div className="text-fg-secondary">{sharedPreviewError}</div>
         </div>
       ) : sharedPreviewDetail ? (
         <div data-testid="org-share-preview-content" className="space-y-4">
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-            style={{
-              backgroundColor: "var(--bg-sidebar)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-secondary)"
-            }}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar border border-subtle text-fg-secondary"
           >
             <div className="flex items-center gap-1.5">
               <Lock className="h-3.5 w-3.5" />
               <span>只读快照 · 仅限当前组织成员查看</span>
             </div>
-            <div className="flex items-center gap-3 text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <div className="flex items-center gap-3 text-[11px] text-fg-muted">
               <span className="flex items-center gap-1">
                 <User className="h-3 w-3" />
                 {sharedPreviewDetail.creatorDisplayName}
@@ -590,11 +527,7 @@ export const OrgSharePreviewModal: React.FC = () => {
 
           {sharedPreviewDetail.snapshot.kind === "artifact" ? (
             <div
-              className="rounded-xl p-4"
-              style={{
-                backgroundColor: "var(--bg-canvas)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="rounded-xl p-4 bg-canvas border border-subtle"
             >
               <div className="mb-2 flex items-center gap-1.5 text-xs font-medium">
                 <FileCode2 className="h-3.5 w-3.5" />
@@ -607,14 +540,10 @@ export const OrgSharePreviewModal: React.FC = () => {
               {sharedPreviewDetail.snapshot.messages.map((msg) => (
                 <div
                   key={msg.id}
-                  className="rounded-xl p-3 text-xs"
-                  style={{
-                    backgroundColor: msg.role === "user" ? "var(--bg-composer)" : "var(--bg-canvas)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className={`rounded-xl p-3 text-xs border border-subtle ${msg.role === "user" ? "bg-composer" : "bg-canvas"}`}
                 >
-                  <div className="mb-1.5 flex items-center justify-between text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    <span className="font-medium" style={{ color: "var(--text-primary)" }}>
+                  <div className="mb-1.5 flex items-center justify-between text-[11px] text-fg-muted">
+                    <span className="font-medium text-fg">
                       {msg.role === "user" ? "成员提问" : "智能体回复"}
                     </span>
                     <span>{new Date(msg.createdAt).toLocaleString("zh-CN")}</span>
@@ -627,16 +556,12 @@ export const OrgSharePreviewModal: React.FC = () => {
                       {msg.toolCalls.map((tc, idx) => (
                         <div
                           key={`${msg.id}-tc-${idx}`}
-                          className="font-code flex items-center gap-1.5 rounded px-2 py-1 text-[11px]"
-                          style={{
-                            backgroundColor: "var(--bg-elevated)",
-                            color: "var(--text-secondary)"
-                          }}
+                          className="font-code flex items-center gap-1.5 rounded px-2 py-1 text-[11px] bg-elevated text-fg-secondary"
                         >
                           <Wrench className="h-3 w-3 shrink-0" />
                           <span className="truncate">{tc.toolName}</span>
                           {tc.durationMs !== undefined && (
-                            <span style={{ color: "var(--text-muted)" }}>{tc.durationMs}ms</span>
+                            <span className="text-fg-muted">{tc.durationMs}ms</span>
                           )}
                         </div>
                       ))}
@@ -651,11 +576,7 @@ export const OrgSharePreviewModal: React.FC = () => {
                   {sharedPreviewDetail.snapshot.artifacts.map((art) => (
                     <div
                       key={art.artifactId}
-                      className="rounded-xl p-3"
-                      style={{
-                        backgroundColor: "var(--bg-canvas)",
-                        border: "1px solid var(--border-subtle)"
-                      }}
+                      className="rounded-xl p-3 bg-canvas border border-subtle"
                     >
                       <div className="mb-2 flex items-center gap-1.5 text-xs font-medium">
                         <FileCode2 className="h-3.5 w-3.5" />

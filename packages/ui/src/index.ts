@@ -31,3 +31,4 @@ export * from "./utils/file-encoding.js";
 export * from "./utils/sso-pkce.js";
 export * from "./utils/preferences.js";
 export * from "./utils/token-usage.js";
+export * from "./primitives/index.js";

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, RefreshCw, X } from "lucide-react";
 import type { AuditLogRecord } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { Button, Input, Select } from "@tracking-harness/ui/primitives";
 import { formatAuditResultLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
 
@@ -48,7 +49,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="font-editorial text-xl font-semibold">审计日志</h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             记录所有敏感认证、角色变更、密钥轮换、沙箱启停及跨租户拒绝行为，只读追加不可篡改。
           </p>
         </div>
@@ -60,14 +61,15 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
           className="flex flex-wrap items-center gap-2"
         >
           <div className="relative w-72 max-w-full sm:w-80">
-            <input
+            <Input
               type="text"
               aria-label="按动作过滤审计日志"
               placeholder="按动作过滤（如 user / provider / auth）"
               value={actionFilter}
               onChange={(e) => setActionFilter(e.target.value)}
-              className={`w-full rounded-xl py-1.5 pl-3 text-xs outline-none ${actionFilter ? "pr-7" : "pr-3"}`}
-              style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+              controlSize="md"
+              fullWidth
+              className={`pl-3 ${actionFilter ? "pr-7" : "pr-3"}`}
             />
             {actionFilter && (
               <button
@@ -79,13 +81,13 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                   setActionFilter("");
                   void load("", resultFilter);
                 }}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
               >
                 <X className="h-3 w-3" />
               </button>
             )}
           </div>
-          <select
+          <Select
             aria-label="按结果过滤审计日志"
             value={resultFilter}
             onChange={(e) => {
@@ -93,41 +95,37 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
               setResultFilter(val);
               void load(actionFilter, val);
             }}
-            className="rounded-xl px-2.5 py-1.5 text-xs outline-none"
-            style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+            controlSize="md"
+            className="px-2.5"
           >
             <option value="">全部结果</option>
             <option value="success">成功</option>
             <option value="denied">已拒绝</option>
             <option value="failed">失败</option>
-          </select>
-          <button
-            type="submit"
-            className="flex items-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-            style={{ border: "1px solid var(--border-subtle)" }}
-          >
+          </Select>
+          <Button type="submit" variant="secondary" size="md" className="gap-1 px-3 py-1.5 font-normal">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>查询</span>
-          </button>
+          </Button>
         </form>
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
 
       <PanelCard title={`审计事件流 (${logs.length})`}>
         {logs.length === 0 ? (
-          <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="py-6 text-center text-xs text-fg-muted">
             无匹配的审计记录
           </div>
         ) : (
           <div className="slim-scroll overflow-x-auto" data-testid="audit-logs-table-container">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
+                <tr className="text-fg-muted border-b border-subtle">
                   <th className="whitespace-nowrap py-2 pr-2 font-medium xl:pr-3">时间</th>
                   <th className="whitespace-nowrap py-2 pr-2 font-medium xl:pr-3">操作者</th>
                   <th className="whitespace-nowrap py-2 pr-2 font-medium xl:pr-3">动作</th>
@@ -151,7 +149,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
 
                   return (
                     <React.Fragment key={row.id}>
-                      <tr style={{ borderBottom: isExpanded ? "none" : "1px solid var(--border-subtle)" }}>
+                      <tr className={`${isExpanded ? "" : "border-b border-subtle"}`}>
                         <td className="whitespace-nowrap py-2 pr-2 text-[11px] xl:pr-3">
                           {formatDateTime(row.createdAt)}
                         </td>
@@ -194,10 +192,10 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                               aria-label={`查看审计详情 ${row.action} ${row.id.slice(0, 8)}`}
                               title={rawJson}
                               onClick={() => toggleExpanded(row.id)}
-                              className={`flex max-w-[140px] items-center gap-1 rounded-lg px-2 py-1 text-left text-[var(--text-secondary)] xl:max-w-[250px] ${
+                              className={`flex max-w-[140px] items-center gap-1 rounded-lg px-2 py-1 text-left text-fg-secondary xl:max-w-[250px] ${
                                 isExpanded
-                                  ? "bg-[var(--bg-active)]"
-                                  : "bg-[var(--bg-sidebar)] hover:bg-[var(--bg-hover)]"
+                                  ? "bg-active"
+                                  : "bg-sidebar hover:bg-hover"
                               }`}
                             >
                               <span className="font-code min-w-0 flex-1 truncate text-[11px]">{rawJson}</span>
@@ -208,7 +206,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                               )}
                             </button>
                           ) : (
-                            <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            <span className="font-code text-[11px] text-fg-muted">
                               —
                             </span>
                           )}
@@ -217,19 +215,14 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                       {isExpanded && hasDetail && (
                         <tr
                           data-testid={`audit-detail-row-${row.id}`}
-                          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                          className="border-b border-subtle"
                         >
                           <td colSpan={6} className="pb-3 pt-1">
                             <div
-                              className="rounded-xl p-3"
-                              style={{
-                                backgroundColor: "var(--bg-sidebar)",
-                                border: "1px solid var(--border-subtle)"
-                              }}
+                              className="rounded-xl p-3 bg-sidebar border border-subtle"
                             >
                               <div
-                                className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                                style={{ color: "var(--text-muted)" }}
+                                className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-fg-muted"
                               >
                                 <span>完整审计详情 · {row.action}</span>
                                 <span className="font-code">
@@ -238,8 +231,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                                 </span>
                               </div>
                               <pre
-                                className="slim-scroll font-code max-h-60 overflow-auto whitespace-pre-wrap break-all text-[11px] leading-relaxed"
-                                style={{ color: "var(--text-primary)" }}
+                                className="slim-scroll font-code max-h-60 overflow-auto whitespace-pre-wrap break-all text-[11px] leading-relaxed text-fg"
                               >
                                 {prettyJson}
                               </pre>

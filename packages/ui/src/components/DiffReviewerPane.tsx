@@ -25,27 +25,27 @@ function getLineCommentTarget(line: ParsedDiffLine): CommentTarget | null {
 }
 
 function getLineColors(kind: ParsedDiffLine["kind"]): {
-  backgroundColor: string;
-  color: string;
+  rowClass: string;
+  gutterClass: string;
   sigil: string;
 } {
   if (kind === "add") {
     return {
-      backgroundColor: "var(--diff-add-bg)",
-      color: "var(--diff-add-fg)",
+      rowClass: "bg-diff-add-bg text-diff-add-fg",
+      gutterClass: "bg-diff-add-bg",
       sigil: "+"
     };
   }
   if (kind === "del") {
     return {
-      backgroundColor: "var(--diff-del-bg)",
-      color: "var(--diff-del-fg)",
+      rowClass: "bg-diff-del-bg text-diff-del-fg",
+      gutterClass: "bg-diff-del-bg",
       sigil: "-"
     };
   }
   return {
-    backgroundColor: "transparent",
-    color: "var(--text-primary)",
+    rowClass: "bg-transparent text-fg",
+    gutterClass: "bg-transparent",
     sigil: " "
   };
 }
@@ -65,15 +65,10 @@ const InlineCommentEditor: React.FC<{
   <div
     className={`${
       sticky ? "sticky left-2 my-1 w-[min(360px,calc(100%-16px))]" : "mx-2 my-1.5"
-    } flex items-center gap-2 rounded-lg p-2`}
-    style={{
-      backgroundColor: "var(--bg-sidebar)",
-      border: "1px solid var(--border-strong)"
-    }}
+    } flex items-center gap-2 rounded-lg p-2 bg-sidebar border border-strong`}
   >
     <span
-      className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px]"
-      style={{ backgroundColor: "var(--bg-hover)", color: "var(--text-secondary)" }}
+      className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px] bg-hover text-fg-secondary"
     >
       L{target.line} · {formatDiffSideLabel(target.side)}
     </span>
@@ -94,15 +89,13 @@ const InlineCommentEditor: React.FC<{
       }}
       aria-label={`第 ${target.line} 行批注`}
       placeholder={`添加第 ${target.line} 行的批注...`}
-      className="font-ui min-w-0 flex-1 bg-transparent text-xs outline-none"
-      style={{ color: "var(--text-primary)" }}
+      className="font-ui min-w-0 flex-1 bg-transparent text-xs outline-none text-fg"
     />
     <button
       type="button"
       disabled={!commentText.trim()}
       onClick={onSubmit}
-      className="font-ui shrink-0 rounded px-2 py-1 text-[11px] font-medium text-white disabled:opacity-40"
-      style={{ backgroundColor: "var(--accent)" }}
+      className="font-ui shrink-0 rounded px-2 py-1 text-[11px] font-medium text-on-solid disabled:opacity-40 bg-accent"
     >
       添加
     </button>
@@ -111,8 +104,7 @@ const InlineCommentEditor: React.FC<{
       title="取消行内批注"
       aria-label="取消行内批注"
       onClick={onCancel}
-      className="shrink-0 rounded p-1 hover:bg-[var(--bg-hover)]"
-      style={{ color: "var(--text-muted)" }}
+      className="shrink-0 rounded p-1 hover:bg-hover text-fg-muted"
     >
       <X className="h-3 w-3" />
     </button>
@@ -290,15 +282,10 @@ export const DiffReviewerPane: React.FC = () => {
         viewMode === "split"
           ? "w-[56%] min-w-0 max-w-[820px]"
           : "w-[46%] min-w-0 max-w-[660px]"
-      }`}
-      style={{
-        backgroundColor: "var(--bg-elevated)",
-        borderLeft: "1px solid var(--border-subtle)"
-      }}
+      } bg-elevated border-l border-subtle`}
     >
       <header
-        className="flex shrink-0 flex-col gap-1.5 px-3 py-2 text-xs"
-        style={{ borderBottom: "1px solid var(--border-subtle)" }}
+        className="flex shrink-0 flex-col gap-1.5 px-3 py-2 text-xs border-b border-subtle"
       >
         <div className="flex items-start justify-between gap-2">
           <span
@@ -312,18 +299,13 @@ export const DiffReviewerPane: React.FC = () => {
             <div
               role="group"
               aria-label="Diff 视图模式"
-              className="flex shrink-0 items-center whitespace-nowrap rounded-lg p-0.5 text-[11px]"
-              style={{ backgroundColor: "var(--bg-hover)" }}
+              className="flex shrink-0 items-center whitespace-nowrap rounded-lg p-0.5 text-[11px] bg-hover"
             >
               <button
                 type="button"
                 aria-pressed={viewMode === "inline"}
                 onClick={() => setViewMode("inline")}
-                className="shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 transition"
-                style={{
-                  backgroundColor: viewMode === "inline" ? "var(--bg-elevated)" : "transparent",
-                  color: viewMode === "inline" ? "var(--text-primary)" : "var(--text-secondary)"
-                }}
+                className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 transition ${viewMode === "inline" ? "bg-elevated" : "bg-transparent"} ${viewMode === "inline" ? "text-fg" : "text-fg-secondary"}`}
               >
                 内联
               </button>
@@ -331,11 +313,7 @@ export const DiffReviewerPane: React.FC = () => {
                 type="button"
                 aria-pressed={viewMode === "split"}
                 onClick={() => setViewMode("split")}
-                className="shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 transition"
-                style={{
-                  backgroundColor: viewMode === "split" ? "var(--bg-elevated)" : "transparent",
-                  color: viewMode === "split" ? "var(--text-primary)" : "var(--text-secondary)"
-                }}
+                className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 transition ${viewMode === "split" ? "bg-elevated" : "bg-transparent"} ${viewMode === "split" ? "text-fg" : "text-fg-secondary"}`}
               >
                 并排
               </button>
@@ -352,8 +330,7 @@ export const DiffReviewerPane: React.FC = () => {
                     : `提交 ${inlineComments.length} 条批注`
                 }
                 onClick={() => void submitInlineComments()}
-                className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium text-on-solid disabled:cursor-not-allowed disabled:opacity-50 bg-accent"
               >
                 <Send className="h-3 w-3 shrink-0" />
                 <span>
@@ -370,7 +347,7 @@ export const DiffReviewerPane: React.FC = () => {
             title="关闭 Diff 审查"
             aria-label="关闭 Diff 审查"
             onClick={() => togglePanel("diff")}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-[var(--bg-hover)]"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-hover"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -383,12 +360,7 @@ export const DiffReviewerPane: React.FC = () => {
               title={active?.filePath}
               value={active?.diffId ?? ""}
               onChange={(e) => openDiff(e.target.value)}
-              className="font-code w-full min-w-[140px] truncate rounded-md px-2 py-1 text-[11px] outline-none"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-primary)"
-              }}
+              className="font-code w-full min-w-[140px] truncate rounded-md px-2 py-1 text-[11px] outline-none bg-sidebar border border-subtle text-fg"
             >
               {diffs.map((d) => (
                 <option key={d.diffId} value={d.diffId}>
@@ -402,36 +374,30 @@ export const DiffReviewerPane: React.FC = () => {
 
       <div className="slim-scroll min-h-0 flex-1 overflow-y-auto p-3">
         {!active ? (
-          <div className="py-12 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="py-12 text-center text-xs text-fg-muted">
             当前会话暂未记录任何文件修改。
           </div>
         ) : parsed.hunks.length === 0 ? (
-          <div className="py-10 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="py-10 text-center text-xs text-fg-muted">
             {parsed.notice ?? "当前补丁暂未包含具体行变更。"}
           </div>
         ) : viewMode === "inline" ? (
           <div
             data-diff-view="inline"
-            className="slim-scroll overflow-x-auto rounded-lg"
-            style={{ border: "1px solid var(--border-subtle)" }}
+            className="slim-scroll overflow-x-auto rounded-lg border border-subtle"
           >
             <div className="font-code min-w-full w-max text-[12px] leading-5">
               {parsed.hunks.map((hunk, hunkIdx) => (
                 <div key={`hunk-${hunkIdx}`}>
                   <div
                     data-diff-hunk-header=""
-                    className="flex select-none items-center py-1 text-[11px]"
-                    style={{
-                      backgroundColor: "var(--bg-sidebar)",
-                      color: "var(--text-muted)",
-                      borderTop: hunkIdx > 0 ? "1px solid var(--border-subtle)" : undefined,
-                      borderBottom: "1px solid var(--border-subtle)"
-                    }}
+                    className={`flex select-none items-center py-1 text-[11px] bg-sidebar text-fg-muted border-b border-subtle ${
+                      hunkIdx > 0 ? "border-t" : ""
+                    }`}
                   >
                     <span
                       data-diff-hunk-text=""
-                      className="font-code sticky left-0 inline-block whitespace-pre px-3"
-                      style={{ backgroundColor: "var(--bg-sidebar)" }}
+                      className="font-code sticky left-0 inline-block whitespace-pre px-3 bg-sidebar"
                     >
                       {hunk.header}
                     </span>
@@ -466,41 +432,28 @@ export const DiffReviewerPane: React.FC = () => {
                             }
                           }}
                           onContextMenu={(e) => openLineContextMenu(e, line, target)}
-                          className="group flex min-h-[20px] cursor-pointer items-stretch hover:brightness-95"
-                          style={{
-                            backgroundColor: colors.backgroundColor,
-                            color: colors.color,
-                            boxShadow:
-                              savedCount > 0 ? "inset 2px 0 0 var(--accent)" : undefined
-                          }}
+                          className={`group flex min-h-[20px] cursor-pointer items-stretch hover:brightness-95 ${colors.rowClass} ${
+                            savedCount > 0 ? "shadow-[inset_2px_0_0_var(--accent)]" : ""
+                          }`}
                         >
                           <span
                             data-diff-gutter=""
-                            className="sticky left-0 z-10 flex shrink-0 items-stretch"
-                            style={{ backgroundColor: "var(--bg-elevated)" }}
+                            className="sticky left-0 z-10 flex shrink-0 items-stretch bg-elevated"
                           >
                             <span
-                              className="flex shrink-0 items-stretch"
-                              style={{
-                                backgroundColor: colors.backgroundColor,
-                                boxShadow:
-                                  savedCount > 0 ? "inset 2px 0 0 var(--accent)" : undefined
-                              }}
+                              className={`flex shrink-0 items-stretch ${colors.gutterClass} ${
+                                savedCount > 0 ? "shadow-[inset_2px_0_0_var(--accent)]" : ""
+                              }`}
                             >
                               <span
                                 data-col="old-line"
-                                className="w-9 shrink-0 select-none pr-1.5 text-right text-[11px] tabular-nums"
-                                style={{ color: "var(--text-muted)" }}
+                                className="w-9 shrink-0 select-none pr-1.5 text-right text-[11px] tabular-nums text-fg-muted"
                               >
                                 {line.oldLine ?? ""}
                               </span>
                               <span
                                 data-col="new-line"
-                                className="w-9 shrink-0 select-none pr-2 text-right text-[11px] tabular-nums"
-                                style={{
-                                  color: "var(--text-muted)",
-                                  borderRight: "1px solid var(--border-subtle)"
-                                }}
+                                className="w-9 shrink-0 select-none pr-2 text-right text-[11px] tabular-nums text-fg-muted border-r border-subtle"
                               >
                                 {line.newLine ?? ""}
                               </span>
@@ -518,11 +471,7 @@ export const DiffReviewerPane: React.FC = () => {
                           <span className="flex w-7 shrink-0 items-center justify-end pr-2">
                             {savedCount > 0 ? (
                               <span
-                                className="inline-flex items-center gap-0.5 rounded px-1 text-[10px]"
-                                style={{
-                                  backgroundColor: "var(--accent-soft)",
-                                  color: "var(--accent)"
-                                }}
+                                className="inline-flex items-center gap-0.5 rounded px-1 text-[10px] bg-accent-soft text-accent"
                               >
                                 <MessageSquare className="h-2.5 w-2.5" />
                                 {savedCount}
@@ -535,11 +484,7 @@ export const DiffReviewerPane: React.FC = () => {
 
                         {line.noNewlineAtEof && (
                           <div
-                            className="select-none py-0.5 text-[11px] italic"
-                            style={{
-                              backgroundColor: "var(--bg-sidebar)",
-                              color: "var(--text-muted)"
-                            }}
+                            className="select-none py-0.5 text-[11px] italic bg-sidebar text-fg-muted"
                           >
                             <span className="sticky left-0 inline-block px-3">
                               \ No newline at end of file
@@ -567,8 +512,7 @@ export const DiffReviewerPane: React.FC = () => {
         ) : (
           <div
             data-diff-view="split"
-            className="overflow-hidden rounded-lg"
-            style={{ border: "1px solid var(--border-subtle)" }}
+            className="overflow-hidden rounded-lg border border-subtle"
           >
             <div className="font-code text-[12px] leading-5">
               {parsed.hunks.map((hunk, hunkIdx) => {
@@ -577,13 +521,9 @@ export const DiffReviewerPane: React.FC = () => {
                   <div key={`split-hunk-${hunkIdx}`}>
                     <div
                       data-diff-hunk-header=""
-                      className="slim-scroll select-none overflow-x-auto px-3 py-1 text-[11px]"
-                      style={{
-                        backgroundColor: "var(--bg-sidebar)",
-                        color: "var(--text-muted)",
-                        borderTop: hunkIdx > 0 ? "1px solid var(--border-subtle)" : undefined,
-                        borderBottom: "1px solid var(--border-subtle)"
-                      }}
+                      className={`slim-scroll select-none overflow-x-auto px-3 py-1 text-[11px] bg-sidebar text-fg-muted border-b border-subtle ${
+                        hunkIdx > 0 ? "border-t" : ""
+                      }`}
                     >
                       <span className="font-code whitespace-pre">{hunk.header}</span>
                     </div>
@@ -613,12 +553,8 @@ export const DiffReviewerPane: React.FC = () => {
                             ) : (
                               <div
                                 aria-hidden="true"
-                                className="min-h-[20px]"
-                                style={{
-                                  backgroundColor: "var(--bg-sidebar)",
-                                  opacity: 0.45,
-                                  borderRight: "1px solid var(--border-subtle)"
-                                }}
+                                className="min-h-[20px] bg-sidebar border-r border-subtle"
+                                style={{ opacity: 0.45 }}
                               />
                             )}
 
@@ -637,11 +573,8 @@ export const DiffReviewerPane: React.FC = () => {
                             ) : (
                               <div
                                 aria-hidden="true"
-                                className="min-h-[20px]"
-                                style={{
-                                  backgroundColor: "var(--bg-sidebar)",
-                                  opacity: 0.45
-                                }}
+                                className="min-h-[20px] bg-sidebar"
+                                style={{ opacity: 0.45 }}
                               />
                             )}
                           </div>
@@ -669,8 +602,7 @@ export const DiffReviewerPane: React.FC = () => {
       {inlineComments.length > 0 && (
         <div
           data-inline-comment-list=""
-          className="slim-scroll max-h-[min(15rem,45%)] shrink-0 space-y-2 overflow-y-auto px-3 py-2 text-xs"
-          style={{ borderTop: "1px solid var(--border-subtle)" }}
+          className="slim-scroll max-h-[min(15rem,45%)] shrink-0 space-y-2 overflow-y-auto px-3 py-2 text-xs border-t border-subtle"
         >
           {commentsByFile.map(([filePath, comments]) => {
             const isActiveFile = active?.filePath === filePath;
@@ -683,18 +615,13 @@ export const DiffReviewerPane: React.FC = () => {
                 className="space-y-1"
               >
                 <div
-                  className="flex items-center gap-1.5 text-[10px] font-semibold"
-                  style={{ color: isActiveFile ? "var(--accent)" : "var(--text-muted)" }}
+                  className={`flex items-center gap-1.5 text-[10px] font-semibold ${isActiveFile ? "text-accent" : "text-fg-muted"}`}
                 >
                   <span className="font-code truncate" title={filePath}>
                     {filePath}
                   </span>
                   <span
-                    className="shrink-0 rounded px-1 tabular-nums"
-                    style={{
-                      backgroundColor: "var(--bg-hover)",
-                      color: isActiveFile ? "var(--accent)" : "var(--text-muted)"
-                    }}
+                    className={`shrink-0 rounded px-1 tabular-nums bg-hover ${isActiveFile ? "text-accent" : "text-fg-muted"}`}
                   >
                     {comments.length}
                   </span>
@@ -705,27 +632,20 @@ export const DiffReviewerPane: React.FC = () => {
                     key={c.id}
                     data-comment-file={filePath}
                     data-inline-comment-item=""
-                    className="rounded px-2 py-1.5"
-                    style={{
-                      backgroundColor: isActiveFile ? "var(--bg-hover)" : undefined,
-                      borderLeft: isActiveFile
-                        ? "2px solid var(--accent)"
-                        : "2px solid transparent"
-                    }}
+                    className={`rounded px-2 py-1.5 border-l-2 ${
+                      isActiveFile ? "bg-hover border-l-accent" : "border-l-transparent"
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[11px] leading-4">
                         <code
-                          className="font-code min-w-0 max-w-full break-words font-medium"
-                          style={{
-                            color: "var(--text-secondary)",
-                            overflowWrap: "anywhere"
-                          }}
+                          className="font-code min-w-0 max-w-full break-words font-medium text-fg-secondary"
+                          style={{ overflowWrap: "anywhere" }}
                           title={`${c.filePath}:${c.line}`}
                         >
                           {c.filePath}:{c.line}
                         </code>
-                        <span className="shrink-0 text-[10px]" style={{ color: "var(--text-muted)" }}>
+                        <span className="shrink-0 text-[10px] text-fg-muted">
                           （{formatDiffSideLabel(c.side)}）
                         </span>
                       </div>
@@ -734,19 +654,16 @@ export const DiffReviewerPane: React.FC = () => {
                         title="删除行内批注"
                         aria-label={`删除 ${c.filePath}:${c.line}（${formatDiffSideLabel(c.side)}）的行内批注`}
                         onClick={() => removeInlineComment(c.id)}
-                        className="shrink-0 rounded p-0.5 transition hover:bg-[var(--bg-active)]"
+                        className="shrink-0 rounded p-0.5 transition hover:bg-active"
                       >
-                        <Trash2 className="h-3 w-3" style={{ color: "var(--text-muted)" }} />
+                        <Trash2 className="h-3 w-3 text-fg-muted" />
                       </button>
                     </div>
                     <span
                       data-inline-comment-text=""
                       title={c.comment}
-                      className="mt-0.5 block whitespace-pre-wrap break-words text-xs leading-relaxed"
-                      style={{
-                        color: "var(--text-primary)",
-                        overflowWrap: "anywhere"
-                      }}
+                      className="mt-0.5 block whitespace-pre-wrap break-words text-xs leading-relaxed text-fg"
+                      style={{ overflowWrap: "anywhere" }}
                     >
                       {c.comment}
                     </span>
@@ -802,20 +719,14 @@ const SplitSideCell: React.FC<{
         }
       }}
       onContextMenu={onContextMenu}
-      className="group flex min-h-[20px] min-w-0 cursor-pointer items-stretch hover:brightness-95"
-      style={{
-        backgroundColor: colors.backgroundColor,
-        color: colors.color,
-        borderRight: side === "left" ? "1px solid var(--border-subtle)" : undefined,
-        boxShadow: savedCount > 0 ? "inset 2px 0 0 var(--accent)" : undefined
-      }}
+      className={`group flex min-h-[20px] min-w-0 cursor-pointer items-stretch hover:brightness-95 ${
+        colors.rowClass
+      } ${savedCount > 0 ? "shadow-[inset_2px_0_0_var(--accent)]" : ""} ${
+        side === "left" ? "border-r border-subtle" : ""
+      }`}
     >
       <span
-        className="w-9 shrink-0 select-none pr-1.5 text-right text-[11px] tabular-nums"
-        style={{
-          color: "var(--text-muted)",
-          borderRight: "1px solid var(--border-subtle)"
-        }}
+        className="w-9 shrink-0 select-none pr-1.5 text-right text-[11px] tabular-nums text-fg-muted border-r border-subtle"
       >
         {lineNum ?? ""}
       </span>
