@@ -2851,10 +2851,12 @@ async function main() {
       const artifactChecks = await page.evaluate(() => {
         const pane = document.querySelector('section[aria-label="产物预览"]');
         const inspector = document.querySelector('aside[aria-label="右侧检查器"]');
+        const mainHeader = document.querySelector("main > header");
         const header = pane?.querySelector("header");
         const titleEl = pane?.querySelector("header [data-testid='artifact-header-title']") ?? pane?.querySelector("header span");
         const titleStyle = titleEl ? getComputedStyle(titleEl) : null;
         const paneRect = pane?.getBoundingClientRect() ?? null;
+        const mainHeaderRect = mainHeader?.getBoundingClientRect() ?? null;
         const headerRect = header?.getBoundingClientRect() ?? null;
         const titleRect = titleEl?.getBoundingClientRect() ?? null;
         const headerButtons = Array.from(header?.querySelectorAll("button") ?? []);
@@ -2879,6 +2881,14 @@ async function main() {
             scrollWidth: titleEl ? titleEl.scrollWidth : 0,
             clientWidth: titleEl ? titleEl.clientWidth : 0,
             notTruncated: Boolean(titleEl && titleEl.clientWidth > 0 && titleEl.scrollWidth <= titleEl.clientWidth + 1),
+            headerHeightPx: headerRect ? Math.round(headerRect.height) : 0,
+            mainHeaderHeightPx: mainHeaderRect ? Math.round(mainHeaderRect.height) : 0,
+            singleRowAligned: Boolean(
+              headerRect &&
+                mainHeaderRect &&
+                headerRect.height <= 48 &&
+                Math.abs(headerRect.height - mainHeaderRect.height) <= 4
+            ),
             withinHeader: Boolean(
               headerRect &&
                 paneRect &&
@@ -2912,6 +2922,7 @@ async function main() {
         artifactChecks.headerTitle.ariaLabel !== "Architecture Summary" ||
         artifactChecks.headerTitle.role !== "heading" ||
         !artifactChecks.headerTitle.notTruncated ||
+        !artifactChecks.headerTitle.singleRowAligned ||
         !artifactChecks.headerTitle.withinHeader ||
         !artifactChecks.headerTitle.allButtonsVisible ||
         artifactChecks.headerTitle.textOverflow !== "ellipsis" ||
@@ -8052,6 +8063,47 @@ async function main() {
         const diskBody = await fs.promises.readFile(savedScriptPath, "utf8");
         if (!diskBody.includes("def greet(name: str)")) {
           throw new Error(`工作区保存的 Helper_Script.py 内容异常: ${diskBody}`);
+        }
+
+        // Issue #155：校验分屏产物顶栏保持单行（<= 48px）且保存 Toast 避让产物标题与顶栏操作区
+        const saveToastEl = desktopPage.getByTestId("workbench-toast");
+        await saveToastEl.waitFor({ state: "visible", timeout: 4_000 }).catch(() => {});
+        const splitArtifactToastCheck = await desktopPage.evaluate(() => {
+          const header = document.querySelector('section[aria-label="产物预览"] header');
+          const titleEl = document.querySelector('[data-testid="artifact-header-title"]');
+          const toastEl = document.querySelector('[data-testid="workbench-toast"]');
+          const convCol = document.querySelector('[data-testid="main-conversation-column"]');
+          const box = (el) => {
+            const r = el?.getBoundingClientRect();
+            return r && r.width > 0 && r.height > 0
+              ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }
+              : null;
+          };
+          const overlaps = (a, b) => {
+            if (!a || !b) return false;
+            return !(a.right <= b.left + 0.5 || a.left >= b.right - 0.5 || a.bottom <= b.top + 0.5 || a.top >= b.bottom - 0.5);
+          };
+          const hb = box(header);
+          const tbTitle = box(titleEl);
+          const toastB = box(toastEl);
+          const convB = box(convCol);
+          return {
+            headerHeightPx: hb ? Math.round(hb.height) : 0,
+            toastVisible: Boolean(toastB),
+            toastAnchor: toastEl?.getAttribute("data-toast-anchor") ?? "",
+            overlapsArtifactHeader: overlaps(toastB, hb),
+            overlapsArtifactTitle: overlaps(toastB, tbTitle),
+            withinConversationWidth: Boolean(!toastB || !convB || (toastB.left >= convB.left - 0.5 && toastB.right <= convB.right + 0.5))
+          };
+        });
+        if (
+          splitArtifactToastCheck.headerHeightPx <= 0 ||
+          splitArtifactToastCheck.headerHeightPx > 48 ||
+          splitArtifactToastCheck.overlapsArtifactHeader ||
+          splitArtifactToastCheck.overlapsArtifactTitle ||
+          !splitArtifactToastCheck.withinConversationWidth
+        ) {
+          throw new Error(`15j 产物顶栏单行或保存 Toast 避让校验失败: ${JSON.stringify(splitArtifactToastCheck)}`);
         }
 
         const telemetry = await collectDomTelemetry(desktopPage);

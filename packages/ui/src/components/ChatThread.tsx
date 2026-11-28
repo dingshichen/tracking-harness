@@ -741,7 +741,7 @@ const MessageActionConfirmDialog: React.FC<{
                   key={file.filePath}
                   className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
                   style={{
-                    backgroundColor: "var(--bg-main)",
+                    backgroundColor: "var(--bg-canvas)",
                     border: "1px solid var(--border-subtle)"
                   }}
                 >
@@ -854,7 +854,7 @@ const MessageActionConfirmDialog: React.FC<{
             className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition hover:opacity-90 disabled:opacity-50"
             style={{
               backgroundColor: "var(--accent)",
-              color: "var(--accent-contrast, #ffffff)"
+              color: "#ffffff"
             }}
           >
             {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
@@ -1047,7 +1047,7 @@ const UserMessageRow: React.FC = () => {
               }}
               className="w-full resize-y rounded-xl px-3 py-2 text-sm outline-none"
               style={{
-                backgroundColor: "var(--bg-main)",
+                backgroundColor: "var(--bg-canvas)",
                 border: "1px solid var(--border-strong)",
                 color: "var(--text-primary)"
               }}
@@ -1074,7 +1074,7 @@ const UserMessageRow: React.FC = () => {
                 className="rounded-lg px-3 py-1 text-xs font-medium transition hover:opacity-90 disabled:opacity-50"
                 style={{
                   backgroundColor: "var(--accent)",
-                  color: "var(--accent-contrast, #ffffff)"
+                  color: "#ffffff"
                 }}
               >
                 保存并重发

@@ -243,7 +243,7 @@ export const OrgShareModal: React.FC = () => {
         <div
           className="flex items-start gap-2 rounded-xl p-3 text-xs"
           style={{
-            backgroundColor: "var(--bg-subtle)",
+            backgroundColor: "var(--bg-sidebar)",
             border: "1px solid var(--border-subtle)",
             color: "var(--text-secondary)"
           }}
@@ -277,7 +277,7 @@ export const OrgShareModal: React.FC = () => {
                 className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none"
                 style={{
                   backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-default)"
+                  border: "1px solid var(--border-strong)"
                 }}
               />
             </label>
@@ -290,7 +290,7 @@ export const OrgShareModal: React.FC = () => {
                 className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none"
                 style={{
                   backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-default)"
+                  border: "1px solid var(--border-strong)"
                 }}
               >
                 {EXPIRY_OPTIONS.map((opt) => (
@@ -333,10 +333,10 @@ export const OrgShareModal: React.FC = () => {
               data-testid="create-org-share-btn"
               disabled={!canCreate || creating}
               onClick={() => void handleCreate()}
-              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
               style={{
                 backgroundColor: "var(--accent)",
-                color: "var(--text-on-accent)"
+                color: "#ffffff"
               }}
             >
               {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />}
@@ -349,7 +349,7 @@ export const OrgShareModal: React.FC = () => {
               data-testid="created-org-share-banner"
               className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs"
               style={{
-                backgroundColor: "var(--bg-subtle)",
+                backgroundColor: "var(--bg-sidebar)",
                 border: "1px solid var(--border-subtle)"
               }}
             >
@@ -382,7 +382,7 @@ export const OrgShareModal: React.FC = () => {
             <div className="text-xs font-medium">分享记录</div>
             <div
               className="flex rounded-lg p-0.5 text-[11px]"
-              style={{ backgroundColor: "var(--bg-subtle)" }}
+              style={{ backgroundColor: "var(--bg-hover)" }}
             >
               <button
                 type="button"
@@ -569,7 +569,7 @@ export const OrgSharePreviewModal: React.FC = () => {
           <div
             className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
             style={{
-              backgroundColor: "var(--bg-subtle)",
+              backgroundColor: "var(--bg-sidebar)",
               border: "1px solid var(--border-subtle)",
               color: "var(--text-secondary)"
             }}
@@ -609,7 +609,7 @@ export const OrgSharePreviewModal: React.FC = () => {
                   key={msg.id}
                   className="rounded-xl p-3 text-xs"
                   style={{
-                    backgroundColor: msg.role === "user" ? "var(--bg-subtle)" : "var(--bg-canvas)",
+                    backgroundColor: msg.role === "user" ? "var(--bg-composer)" : "var(--bg-canvas)",
                     border: "1px solid var(--border-subtle)"
                   }}
                 >

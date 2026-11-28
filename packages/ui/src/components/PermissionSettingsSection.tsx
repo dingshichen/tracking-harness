@@ -60,7 +60,7 @@ const RULE_BUCKETS: RuleBucketMeta[] = [
     placeholder: "例如 delete, mcp__*",
     badgeStyle: {
       backgroundColor: "rgba(239, 68, 68, 0.12)",
-      color: "var(--danger, #ef4444)",
+      color: "var(--status-danger-fg)",
       border: "1px solid rgba(239, 68, 68, 0.25)"
     }
   }
@@ -243,7 +243,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
             onChange={(e) => void handleDefaultModeChange(e.target.value as PermissionMode)}
             className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs outline-none disabled:opacity-60"
             style={{
-              backgroundColor: "var(--bg-card)",
+              backgroundColor: "var(--bg-elevated)",
               border: "1px solid var(--border-subtle)",
               color: "var(--text-primary)"
             }}
@@ -289,7 +289,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                   className="font-code inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px]"
                   style={{
                     backgroundColor: "rgba(239, 68, 68, 0.12)",
-                    color: "var(--danger, #ef4444)",
+                    color: "var(--status-danger-fg)",
                     border: "1px solid rgba(239, 68, 68, 0.25)"
                   }}
                 >
@@ -334,7 +334,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                 data-testid={`tool-rule-bucket-${bucket.key}`}
                 className="space-y-2 rounded-lg p-2.5"
                 style={{
-                  backgroundColor: "var(--bg-card)",
+                  backgroundColor: "var(--bg-elevated)",
                   border: "1px solid var(--border-subtle)"
                 }}
               >
