@@ -36,7 +36,7 @@ services:
 networks:
   th_sandbox_internal:
     driver: bridge
-    internal: true
+    # 需允许云端沙箱内浏览器/终端访问外部网络（不启用 internal: true），同时保持不映射宿主机端口且不注入中心凭据
 
 volumes:
   th_pg_data:
