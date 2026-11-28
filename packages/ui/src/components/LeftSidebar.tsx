@@ -194,7 +194,6 @@ export const LeftSidebar: React.FC = () => {
     selectWorkspace,
     createWorkspace,
     executionMode,
-    platformBridge,
     openControlCenterPortal,
     logoutFromControlCenter,
     presets,
@@ -1071,24 +1070,15 @@ export const LeftSidebar: React.FC = () => {
           aria-expanded={gatewayOpen}
           aria-haspopup="menu"
           onClick={() => setGatewayOpen((v) => !v)}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-[var(--bg-hover)]"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
         >
           <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
-          <span className="flex min-w-0 flex-1 flex-col leading-tight">
-            <span
-              data-testid="sidebar-account-name"
-              className="truncate text-xs font-medium"
-              style={{ color: "var(--text-primary)" }}
-            >
-              {accountDisplayName}
-            </span>
-            <span
-              data-testid="sidebar-environment-label"
-              className="truncate text-[11px]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              {environmentSubLabel}
-            </span>
+          <span
+            data-testid="sidebar-account-name"
+            className="min-w-0 flex-1 truncate text-xs font-medium"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {accountDisplayName}
           </span>
           <ChevronDown className="h-3 w-3 shrink-0" style={{ color: "var(--text-muted)" }} />
         </button>
@@ -1134,7 +1124,7 @@ export const LeftSidebar: React.FC = () => {
                   </div>
                 </div>
 
-                {executionMode === "cloud" ? (
+                {executionMode === "cloud" && (
                   <div>
                     <div
                       className="px-2 py-0.5 text-[10px] font-medium uppercase"
@@ -1196,21 +1186,12 @@ export const LeftSidebar: React.FC = () => {
                       </button>
                     </form>
                   </div>
-                ) : (
-                  <div className="px-2 py-1">
-                    <div
-                      className="text-[10px] font-medium uppercase"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      本地运行时
-                    </div>
-                    <div className="font-code mt-0.5 truncate text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                      {platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl || "http://127.0.0.1:14310"}
-                    </div>
-                  </div>
                 )}
 
-                <div className="space-y-0.5 pt-1" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                <div
+                  className={executionMode === "cloud" ? "space-y-0.5 pt-1" : "space-y-0.5"}
+                  style={executionMode === "cloud" ? { borderTop: "1px solid var(--border-subtle)" } : undefined}
+                >
                   <button
                     type="button"
                     data-testid="sidebar-account-usage-btn"

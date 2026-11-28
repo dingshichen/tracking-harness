@@ -684,8 +684,8 @@ async function main() {
         timeout: 5_000
       });
       const starterPromptCount = await page.locator("button[data-starter-prompt]").count();
-      if (starterPromptCount < 3) {
-        throw new Error(`空会话首屏应展示至少 3 个快捷提示卡片，实际为: ${starterPromptCount}`);
+      if (starterPromptCount !== 0) {
+        throw new Error(`空会话欢迎页不应渲染示例问题卡片，实际为: ${starterPromptCount}`);
       }
       await page.locator("[data-welcome-model-setup]").waitFor({ state: "visible", timeout: 5_000 });
 
@@ -724,7 +724,7 @@ async function main() {
         throw new Error(`Web 模式下不应渲染桌面窗口控制按钮，实际发现 ${webWindowControls} 个`);
       }
 
-      // Issue #124: Web 云沙箱模式下 LeftSidebar 双行底栏完整可读且配 title，RightInspector 不得误标 This computer
+      // Issue #124: Web 云沙箱模式下 LeftSidebar 精简为单行用户名并配完整 title，RightInspector 严禁误标 This computer
       const webIdentityCheck = await page.evaluate((wsId) => {
         const trigger = document.querySelector('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
         const nameEl = document.querySelector('[data-testid="sidebar-account-name"]');
@@ -732,17 +732,13 @@ async function main() {
         const inspector = document.querySelector('aside[aria-label="右侧检查器"]');
         const hostEl = document.querySelector('[data-testid="environment-host-label"]');
         const wsEl = document.querySelector('[data-testid="environment-workspace-label"]');
-        const nameRect = nameEl?.getBoundingClientRect();
-        const envRect = envEl?.getBoundingClientRect();
         return {
           triggerFound: Boolean(trigger),
           triggerTitle: trigger?.getAttribute("title") ?? "",
           triggerAriaLabel: trigger?.getAttribute("aria-label") ?? "",
           accountText: nameEl?.textContent?.trim() ?? "",
           accountTruncated: Boolean(nameEl && nameEl.scrollWidth > nameEl.clientWidth + 1),
-          envText: envEl?.textContent?.trim() ?? "",
-          envTruncated: Boolean(envEl && envEl.scrollWidth > envEl.clientWidth + 1),
-          stackedVertically: Boolean(nameRect && envRect && envRect.top >= nameRect.bottom - 1),
+          envLabelExists: Boolean(envEl),
           inspectorHasThisComputer: Boolean(inspector?.textContent?.includes("本机") || inspector?.textContent?.includes("This computer")),
           hostLabelText: hostEl?.textContent?.trim() ?? "",
           hostLabelTitle: hostEl?.getAttribute("title") ?? "",
@@ -758,9 +754,7 @@ async function main() {
         !webIdentityCheck.triggerAriaLabel.includes("E2E Admin") ||
         webIdentityCheck.accountText !== "E2E Admin" ||
         webIdentityCheck.accountTruncated ||
-        webIdentityCheck.envText !== "默认工作区" ||
-        webIdentityCheck.envTruncated ||
-        !webIdentityCheck.stackedVertically ||
+        webIdentityCheck.envLabelExists ||
         webIdentityCheck.inspectorHasThisComputer ||
         !webIdentityCheck.hostLabelText.includes("云端沙箱") ||
         webIdentityCheck.workspaceLabelText !== "默认工作区" ||
@@ -910,20 +904,11 @@ async function main() {
       await page.locator('select[aria-label="当前模型"]').waitFor({ state: "visible", timeout: 5_000 });
       await page.locator("[data-welcome-model-setup]").waitFor({ state: "hidden", timeout: 5_000 });
 
-      // 验证点击空态快捷提示卡片可直接填入 Composer 并聚焦
-      const firstStarter = page.locator("button[data-starter-prompt]").first();
-      await firstStarter.click();
-      const composerState = await page.evaluate(() => {
-        const el = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
-        return {
-          value: el instanceof HTMLTextAreaElement ? el.value : "",
-          focused: el === document.activeElement
-        };
-      });
-      if (!composerState.value.trim() || !composerState.focused) {
-        throw new Error(`点击快捷提示卡片后未填入 Composer 或未聚焦: ${JSON.stringify(composerState)}`);
+      // 欢迎页不再渲染示例问题快捷卡片
+      const remainingStarterCount = await page.locator("button[data-starter-prompt]").count();
+      if (remainingStarterCount !== 0) {
+        throw new Error(`欢迎页不应再展示示例问题卡片，实际为: ${remainingStarterCount}`);
       }
-      await page.locator('textarea[placeholder="输入 / 查看快捷命令"]').fill("");
       return { screenshot, noModelSideScreenshot };
     });
 
@@ -6141,14 +6126,15 @@ async function main() {
       await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.waitForTimeout(600);
 
-      // 验证 Desktop 永久使用 Local Daemon：左侧栏无 Workspaces 与 Cloud Sandbox 模式切换器
-      const accountBtn = desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("本地守护进程")');
+      // 验证 Desktop 永久使用 Local Daemon：左侧栏无 Workspaces、Cloud Sandbox 与「本地运行时」栏
+      const accountBtn = desktopPage.locator('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
       await accountBtn.waitFor({ state: "visible", timeout: 5_000 });
       await accountBtn.click();
       const cloudSwitchCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("云端沙箱")').count();
       const wsHeaderCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] >> text=工作区').count();
-      if (cloudSwitchCount !== 0 || wsHeaderCount !== 0) {
-        throw new Error(`Desktop 端不应包含 Cloud Sandbox 或云端 Workspaces: ${JSON.stringify({ cloudSwitchCount, wsHeaderCount })}`);
+      const localRuntimeCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] >> text=本地运行时').count();
+      if (cloudSwitchCount !== 0 || wsHeaderCount !== 0 || localRuntimeCount !== 0) {
+        throw new Error(`Desktop 端不应包含 Cloud Sandbox、云端 Workspaces 或本地运行时栏: ${JSON.stringify({ cloudSwitchCount, wsHeaderCount, localRuntimeCount })}`);
       }
       await accountBtn.click();
 
@@ -6210,24 +6196,20 @@ async function main() {
         );
       }
 
-      // Issue #124: Desktop Local Daemon 模式下 LeftSidebar 底栏双行完整可读，RightInspector 保留 This computer
+      // Issue #124: Desktop Local Daemon 模式下 LeftSidebar 底栏精简为单行用户名且配完整 title，RightInspector 保留本机与本地路径
       const desktopIdentityCheck = await desktopPage.evaluate(() => {
         const trigger = document.querySelector('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
         const nameEl = document.querySelector('[data-testid="sidebar-account-name"]');
         const envEl = document.querySelector('[data-testid="sidebar-environment-label"]');
         const hostEl = document.querySelector('[data-testid="environment-host-label"]');
         const wsEl = document.querySelector('[data-testid="environment-workspace-label"]');
-        const nameRect = nameEl?.getBoundingClientRect();
-        const envRect = envEl?.getBoundingClientRect();
         return {
           triggerFound: Boolean(trigger),
           triggerTitle: trigger?.getAttribute("title") ?? "",
           triggerAriaLabel: trigger?.getAttribute("aria-label") ?? "",
           accountText: nameEl?.textContent?.trim() ?? "",
           accountTruncated: Boolean(nameEl && nameEl.scrollWidth > nameEl.clientWidth + 1),
-          envText: envEl?.textContent?.trim() ?? "",
-          envTruncated: Boolean(envEl && envEl.scrollWidth > envEl.clientWidth + 1),
-          stackedVertically: Boolean(nameRect && envRect && envRect.top >= nameRect.bottom - 1),
+          envLabelExists: Boolean(envEl),
           hostLabelText: hostEl?.textContent?.trim() ?? "",
           workspaceLabelTitle: wsEl?.getAttribute("title") ?? ""
         };
@@ -6239,9 +6221,7 @@ async function main() {
         !desktopIdentityCheck.triggerAriaLabel.includes("E2E Admin") ||
         desktopIdentityCheck.accountText !== "E2E Admin" ||
         desktopIdentityCheck.accountTruncated ||
-        desktopIdentityCheck.envText !== "本地守护进程" ||
-        desktopIdentityCheck.envTruncated ||
-        !desktopIdentityCheck.stackedVertically ||
+        desktopIdentityCheck.envLabelExists ||
         desktopIdentityCheck.hostLabelText !== "本机" ||
         !desktopIdentityCheck.workspaceLabelTitle
       ) {
@@ -8743,7 +8723,7 @@ async function main() {
             await expandBtn.click();
           }
         }
-        const accountBtn = desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("本地守护进程")');
+        const accountBtn = desktopPage.locator('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
         await accountBtn.waitFor({ state: "visible", timeout: 5_000 });
         await accountBtn.click();
         const openAccountUsageBtn = desktopPage.locator('[data-testid="sidebar-account-usage-btn"]');

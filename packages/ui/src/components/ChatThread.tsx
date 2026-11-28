@@ -8,20 +8,17 @@ import {
 } from "@assistant-ui/react";
 import {
   AlertTriangle,
-  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Circle,
   Clock,
-  Compass,
   EyeOff,
   FileDiff,
   FileText,
   Folder,
   GitBranch,
-  GitCompare,
   Globe,
   Image as ImageIcon,
   Loader2,
@@ -32,7 +29,6 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
-  Terminal,
   X,
   XCircle
 } from "lucide-react";
@@ -2301,47 +2297,8 @@ export const SessionErrorCard: React.FC = () => {
   );
 };
 
-interface StarterPromptItem {
-  id: string;
-  title: string;
-  description: string;
-  prompt: string;
-  Icon: React.FC<{ className?: string; style?: React.CSSProperties }>;
-}
-
-const STARTER_PROMPTS: StarterPromptItem[] = [
-  {
-    id: "architecture",
-    title: "梳理仓库架构",
-    description: "查看核心包结构、入口文件与事件流转",
-    prompt: "请梳理当前工作区的整体架构、核心子包、入口文件以及请求/事件流转方式。",
-    Icon: Compass
-  },
-  {
-    id: "git-review",
-    title: "审查本地 Git 变更",
-    description: "汇总 Diff 变动并排查潜在边界问题",
-    prompt: "请审查当前工作区的本地 Git 变更，重点指出潜在边界情况或回归风险。",
-    Icon: GitCompare
-  },
-  {
-    id: "diagnostics",
-    title: "诊断构建与测试",
-    description: "运行检查并定位失败原因",
-    prompt: "请检查当前项目的构建、类型检查与测试套件，并汇总失败项及根因。",
-    Icon: Terminal
-  },
-  {
-    id: "plan-artifact",
-    title: "起草实施方案",
-    description: "拆解需求范围并生成 Markdown 产物",
-    prompt: "请帮我分步骤规划一个新功能，并输出结构化的 Markdown 方案摘要产物。",
-    Icon: FileText
-  }
-];
-
 /**
- * 空会话首屏欢迎态：提供克制的模型配置一步直达引导与可点击快捷提示卡片。
+ * 空会话首屏欢迎态：提供克制的标题引导、Worktree/预设入口与无模型一步直达配置引导。
  * @author ding.shichen
  */
 const EmptySessionWelcome: React.FC = () => {
@@ -2359,7 +2316,6 @@ const EmptySessionWelcome: React.FC = () => {
   const openSettings = useHarnessStore((s) => s.openSettings);
   const pendingSessionGroupId = useHarnessStore((s) => s.pendingSessionGroupId);
   const sessionGroups = useHarnessStore((s) => s.sessionGroups);
-  const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
   const setModalOpen = useHarnessStore((s) => s.setModalOpen);
   const presets = useHarnessStore((s) => s.presets);
   const activePresetId = useHarnessStore((s) => s.activePresetId);
@@ -2642,50 +2598,6 @@ const EmptySessionWelcome: React.FC = () => {
           })}
         </div>
       )}
-
-      <div className="mt-5 w-full @container">
-        <div
-          aria-label="快捷开始提示"
-          className="grid grid-cols-1 gap-2.5 @md:grid-cols-2"
-        >
-          {STARTER_PROMPTS.map((item) => {
-            const Icon = item.Icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-starter-prompt={item.id}
-                onClick={() => insertIntoComposer(item.prompt, "replace")}
-                className="group flex flex-col justify-between rounded-2xl px-3.5 py-3 text-left transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-                style={{
-                  backgroundColor: "var(--bg-sidebar)",
-                  border: "1px solid var(--border-subtle)"
-                }}
-              >
-                <div className="flex w-full items-center gap-2">
-                  <Icon className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
-                  <span
-                    className="truncate text-[13px] font-medium"
-                    style={{ color: "var(--text-primary)" }}
-                  >
-                    {item.title}
-                  </span>
-                  <ArrowUpRight
-                    className="ml-auto h-3.5 w-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-70 group-focus-visible:opacity-70"
-                    style={{ color: "var(--text-secondary)" }}
-                  />
-                </div>
-                <span
-                  className="mt-1 text-[11.5px] leading-snug"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  {item.description}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
     </div>
   );
 };

@@ -3759,16 +3759,12 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(useHarnessStore.getState().settingsModalOpen).toBe(false);
 
-    // 2. 点击快捷提示卡片后直接填入 Composer 输入框并聚焦
-    const starterBtn = screen.getByRole("button", { name: /梳理仓库架构/ });
-    fireEvent.click(starterBtn);
-    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement;
-    await waitFor(() => {
-      expect(textarea.value).toContain("梳理当前工作区的整体架构");
-      expect(document.activeElement).toBe(textarea);
-    });
+    // 2. 欢迎页已精简：不再渲染 4 个示例问题快捷卡片
+    expect(document.querySelectorAll("button[data-starter-prompt]").length).toBe(0);
+    expect(screen.queryByRole("button", { name: /梳理仓库架构/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /审查本地 Git 变更/ })).toBeNull();
 
-    // 3. 配置并启用模型后，无模型引导自动消失，快捷提示卡片仍保留
+    // 3. 配置并启用模型后，无模型引导自动消失
     act(() => {
       useHarnessStore.setState({
         settings: {
@@ -3797,7 +3793,7 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
     });
 
     expect(screen.queryByText("暂未配置可用模型")).toBeNull();
-    expect(screen.getByRole("button", { name: /审查本地 Git 变更/ })).toBeTruthy();
+    expect(document.querySelectorAll("button[data-starter-prompt]").length).toBe(0);
   });
 
   it("无关滚动容器（如主聊天区切换会话重置 scrollTop）不会误关侧边栏右键菜单，滚动锚点祖先容器时正常关闭", async () => {
@@ -8951,6 +8947,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       </ContextMenuProvider>
     );
     const webTrigger = screen.getByRole("button", { name: /Dev User/ });
+    expect(within(webTrigger).queryByTestId("sidebar-environment-label")).toBeNull();
     fireEvent.click(webTrigger);
 
     expect(screen.getByText("dev@company.com · Engineering")).toBeTruthy();
@@ -8960,7 +8957,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
 
     cleanup();
 
-    // 2. Desktop Local Daemon 模式：无 Workspaces，无 Cloud Sandbox 模式切换器
+    // 2. Desktop Local Daemon 模式：无 Workspaces，无 Cloud Sandbox 模式切换器，且精简底栏副标题与本地运行时栏
     useHarnessStore.setState({
       leftSidebarOpen: true,
       platformBridge: createBrowserPlatformBridge({
@@ -8987,13 +8984,14 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       </ContextMenuProvider>
     );
     const desktopTrigger = screen.getByRole("button", { name: /Dev User/ });
-    expect(within(desktopTrigger).getByText(/本地守护进程/)).toBeTruthy();
+    expect(within(desktopTrigger).getByTestId("sidebar-account-name").textContent).toBe("Dev User");
+    expect(within(desktopTrigger).queryByTestId("sidebar-environment-label")).toBeNull();
     fireEvent.click(desktopTrigger);
 
     expect(screen.queryByText("Workspaces")).toBeNull();
     expect(screen.queryByRole("button", { name: "云端沙箱" })).toBeNull();
-    expect(screen.getByText("本地运行时")).toBeTruthy();
-    expect(screen.getByText("http://127.0.0.1:14310")).toBeTruthy();
+    expect(screen.queryByText("本地运行时")).toBeNull();
+    expect(screen.queryByText("http://127.0.0.1:14310")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /账号与用量/ }));
     cleanup();
@@ -14714,9 +14712,7 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
       "账户与工作区菜单：E2E Admin · Default Workspace"
     );
     expect(within(accountTrigger).getByTestId("sidebar-account-name").textContent).toBe("E2E Admin");
-    expect(within(accountTrigger).getByTestId("sidebar-environment-label").textContent).toBe(
-      "Default Workspace"
-    );
+    expect(within(accountTrigger).queryByTestId("sidebar-environment-label")).toBeNull();
 
     const rightInspector = screen.getByLabelText("右侧检查器");
     expect(within(rightInspector).queryByText(/本机/)).toBeNull();
@@ -14810,9 +14806,7 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
       "账户与工作区菜单：E2E Admin · 本地守护进程"
     );
     expect(within(accountTrigger).getByTestId("sidebar-account-name").textContent).toBe("E2E Admin");
-    expect(within(accountTrigger).getByTestId("sidebar-environment-label").textContent).toBe(
-      "本地守护进程"
-    );
+    expect(within(accountTrigger).queryByTestId("sidebar-environment-label")).toBeNull();
 
     const rightInspector = screen.getByLabelText("右侧检查器");
     expect(within(rightInspector).getByTestId("environment-host-label").textContent).toBe(
