@@ -617,11 +617,23 @@ export const RightInspector: React.FC<{
             {workspaceDisplayLabel}
           </div>
           {environment?.gitBranch && (
-            <div className="mt-1 flex items-center gap-2 font-code text-[11px] text-fg-muted">
-              <span>git:{environment.gitBranch}</span>
+            <div
+              data-testid="environment-git-summary"
+              className="mt-1 flex min-w-0 items-center gap-1.5 font-code text-[11px] text-fg-muted"
+            >
+              <span
+                data-testid="environment-git-branch"
+                className="min-w-0 truncate"
+                title={`git:${environment.gitBranch}`}
+              >
+                git:{environment.gitBranch}
+              </span>
               {typeof environment.gitDirtyCount === "number" && environment.gitDirtyCount > 0 && (
-                <span className="text-accent">
-                  ({environment.gitDirtyCount} 项变更)
+                <span
+                  data-testid="environment-git-dirty-count"
+                  className="shrink-0 whitespace-nowrap text-accent"
+                >
+                  {`(${environment.gitDirtyCount} 项变更)`}
                 </span>
               )}
             </div>
@@ -640,7 +652,7 @@ export const RightInspector: React.FC<{
                   <span>独立 Git Worktree</span>
                 </div>
                 <span
-                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${(environment?.gitDirtyCount ?? 0) > 0 ? "bg-accent-soft" : "bg-hover"} ${(environment?.gitDirtyCount ?? 0) > 0 ? "text-accent" : "text-fg-muted"}`}
+                  className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] ${(environment?.gitDirtyCount ?? 0) > 0 ? "bg-accent-soft" : "bg-hover"} ${(environment?.gitDirtyCount ?? 0) > 0 ? "text-accent" : "text-fg-muted"}`}
                 >
                   {(environment?.gitDirtyCount ?? 0) > 0
                     ? `${environment?.gitDirtyCount} 项未提交`
@@ -651,7 +663,7 @@ export const RightInspector: React.FC<{
                 <div className="flex items-center justify-between gap-1.5">
                   <span
                     data-testid="environment-worktree-branch"
-                    className="truncate font-code text-fg"
+                    className="min-w-0 truncate font-code text-fg"
                     title={activeSession.worktree.branch}
                   >
                     {activeSession.worktree.branch}
@@ -680,7 +692,7 @@ export const RightInspector: React.FC<{
                 <div className="flex items-center justify-between gap-1.5">
                   <span
                     data-testid="environment-worktree-path"
-                    className="truncate font-code text-[10.5px] text-fg-secondary"
+                    className="min-w-0 truncate font-code text-[10.5px] text-fg-secondary"
                     title={activeSession.worktree.path}
                   >
                     {activeSession.worktree.path}
