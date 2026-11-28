@@ -343,12 +343,14 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("token.delta"),
     messageId: z.string(),
-    delta: z.string()
+    delta: z.string(),
+    segmentIndex: z.number().int().nonnegative().optional()
   }),
   z.object({
     type: z.literal("reasoning.delta"),
     messageId: z.string(),
-    delta: z.string()
+    delta: z.string(),
+    segmentIndex: z.number().int().nonnegative().optional()
   }),
   z.object({
     type: z.literal("message.completed"),
@@ -367,7 +369,19 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     toolCallId: z.string(),
     toolName: z.string(),
     args: z.record(z.string(), z.unknown()),
-    category: ToolCategorySchema.default("system")
+    category: ToolCategorySchema.default("system"),
+    messageId: z.string().optional(),
+    parentToolCallId: z.string().optional(),
+    segmentIndex: z.number().int().nonnegative().optional()
+  }),
+  z.object({
+    type: z.literal("tool.updated"),
+    toolCallId: z.string(),
+    toolName: z.string().optional(),
+    args: z.record(z.string(), z.unknown()),
+    messageId: z.string().optional(),
+    parentToolCallId: z.string().optional(),
+    segmentIndex: z.number().int().nonnegative().optional()
   }),
   z.object({
     type: z.literal("tool.output"),
@@ -379,9 +393,12 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     type: z.literal("tool.completed"),
     toolCallId: z.string(),
     toolName: z.string(),
+    args: z.record(z.string(), z.unknown()).optional(),
     result: z.string(),
     durationMs: z.number().nonnegative(),
-    isError: z.boolean().default(false)
+    isError: z.boolean().default(false),
+    messageId: z.string().optional(),
+    parentToolCallId: z.string().optional()
   }),
   z.object({
     type: z.literal("todo.updated"),

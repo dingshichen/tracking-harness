@@ -27,6 +27,7 @@ export class HarnessRpcClient {
   private baseUrl: string;
   private rpcId = 1;
   private ws: WebSocket | null = null;
+  private sseAbortController: AbortController | null = null;
   private subscribedSessionId: string | null = null;
   private lastSeq = 0;
   private eventListener: ((env: HarnessEventEnvelope) => void) | null = null;
@@ -171,9 +172,76 @@ export class HarnessRpcClient {
     this.lastSeq = afterSeq;
     this.eventListener = onEvent;
     let disposed = false;
+    let consecutiveWsFailures = 0;
+
+    const deliverEnvelope = (envelope: HarnessEventEnvelope) => {
+      if (envelope.seq > this.lastSeq) {
+        this.lastSeq = envelope.seq;
+      }
+      this.eventListener?.(envelope);
+    };
+
+    const connectSseFallback = async () => {
+      if (disposed || this.subscribedSessionId !== sessionId || typeof fetch !== "function") {
+        return;
+      }
+      this.sseAbortController?.abort();
+      const controller = new AbortController();
+      this.sseAbortController = controller;
+      try {
+        const res = await fetch(
+          `${this.baseUrl}/events/${encodeURIComponent(sessionId)}?afterSeq=${this.lastSeq}`,
+          {
+            method: "GET",
+            headers: this.buildHeaders({ Accept: "text/event-stream" }),
+            signal: controller.signal
+          }
+        );
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE HTTP ${res.status}`);
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!disposed && this.subscribedSessionId === sessionId) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundaryIdx = buffer.indexOf("\n\n");
+          while (boundaryIdx >= 0) {
+            const rawEvent = buffer.slice(0, boundaryIdx);
+            buffer = buffer.slice(boundaryIdx + 2);
+            boundaryIdx = buffer.indexOf("\n\n");
+            const dataLines = rawEvent
+              .split(/\r?\n/)
+              .filter((line) => line.startsWith("data:"))
+              .map((line) => line.slice(5).trim());
+            if (dataLines.length === 0) continue;
+            try {
+              const parsed = JSON.parse(dataLines.join("\n")) as HarnessEventEnvelope;
+              if (parsed && typeof parsed.seq === "number" && parsed.event) {
+                deliverEnvelope(parsed);
+              }
+            } catch {
+              // 忽略心跳或非事件数据帧
+            }
+          }
+        }
+      } catch {
+        // 连接断开或被代理阻断时延迟重试
+      } finally {
+        if (!disposed && this.subscribedSessionId === sessionId && !controller.signal.aborted) {
+          this.reconnectTimer = setTimeout(() => void connect(), 1500);
+        }
+      }
+    };
 
     const connect = async () => {
-      if (disposed || typeof WebSocket === "undefined") return;
+      if (disposed || this.subscribedSessionId !== sessionId) return;
+      if (typeof WebSocket === "undefined") {
+        void connectSseFallback();
+        return;
+      }
       let wsUrl = `${this.baseUrl.replace(/^http/, "ws")}/ws`;
       const workspaceId = this.authOptions.getWorkspaceId?.();
       if (workspaceId && this.authOptions.requestWsTicket) {
@@ -184,8 +252,13 @@ export class HarnessRpcClient {
             wsUrl = `${wsUrl}?ticket=${encodeURIComponent(ticket)}`;
           }
         } catch {
+          consecutiveWsFailures += 1;
           if (!disposed && this.subscribedSessionId === sessionId) {
-            this.reconnectTimer = setTimeout(() => void connect(), 2000);
+            if (consecutiveWsFailures >= 2) {
+              void connectSseFallback();
+            } else {
+              this.reconnectTimer = setTimeout(() => void connect(), 2000);
+            }
           }
           return;
         }
@@ -194,6 +267,7 @@ export class HarnessRpcClient {
       if (disposed || this.subscribedSessionId !== sessionId) return;
       const socket = new WebSocket(wsUrl);
       this.ws = socket;
+      let socketActivated = false;
 
       socket.onopen = () => {
         socket.send(
@@ -211,11 +285,15 @@ export class HarnessRpcClient {
             type?: string;
             envelope?: HarnessEventEnvelope;
           };
+          if (data.type === "subscribed") {
+            socketActivated = true;
+            consecutiveWsFailures = 0;
+            return;
+          }
           if (data.type === "event" && data.envelope) {
-            if (data.envelope.seq > this.lastSeq) {
-              this.lastSeq = data.envelope.seq;
-            }
-            this.eventListener?.(data.envelope);
+            socketActivated = true;
+            consecutiveWsFailures = 0;
+            deliverEnvelope(data.envelope);
           }
         } catch {
           // 忽略格式错误的消息
@@ -223,8 +301,16 @@ export class HarnessRpcClient {
       };
 
       socket.onclose = () => {
+        if (!socketActivated) {
+          consecutiveWsFailures += 1;
+        }
         if (!disposed && this.subscribedSessionId === sessionId && this.ws === socket) {
-          this.reconnectTimer = setTimeout(() => void connect(), 1500);
+          if (consecutiveWsFailures >= 2) {
+            this.ws = null;
+            void connectSseFallback();
+          } else {
+            this.reconnectTimer = setTimeout(() => void connect(), 1500);
+          }
         }
       };
     };
@@ -264,6 +350,10 @@ export class HarnessRpcClient {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.sseAbortController) {
+      this.sseAbortController.abort();
+      this.sseAbortController = null;
     }
     if (this.ws) {
       const target = this.ws;

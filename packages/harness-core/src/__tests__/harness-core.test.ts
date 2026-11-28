@@ -3793,4 +3793,180 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     expect(delEph.wasEphemeral).toBe(true);
     expect(deleteThreadSpy).toHaveBeenCalledWith(eph.id);
   });
+
+  it("extracts multi-provider reasoning, partial tool args, <think> tags, and interleaved segmentIndex in HarnessEngine", async () => {
+    const {
+      AIMessage,
+      AIMessageChunk
+    } = await import("@langchain/core/messages");
+    const {
+      extractPartialJsonPreviewArgs,
+      extractReasoningAndTextFromMessage,
+      ThinkTagStreamParser,
+      ToolCallStreamAssembler
+    } = await import("../index.js");
+
+    // 1. 跨 chunk 分片的 <think>...</think> 解析且不误伤正文内代码标签
+    const thinkParser = new ThinkTagStreamParser();
+    const c1 = thinkParser.feed("<th");
+    const c2 = thinkParser.feed("ink>先分析目录结构");
+    const c3 = thinkParser.feed("再定位入口</th");
+    const c4 = thinkParser.feed("ink>\n正式回复：示例 `<think>` 标签保留。");
+    const c5 = thinkParser.flush();
+    expect(c1.reasoningDelta + c2.reasoningDelta + c3.reasoningDelta + c4.reasoningDelta + c5.reasoningDelta).toBe(
+      "先分析目录结构再定位入口"
+    );
+    expect(c1.textDelta + c2.textDelta + c3.textDelta + c4.textDelta + c5.textDelta).toBe(
+      "正式回复：示例 `<think>` 标签保留。"
+    );
+
+    // 2. Anthropic / OpenAI Responses / Gemini / DeepSeek 跨供应商思考块提取且不重复拼接
+    const anthropicChunk = new AIMessageChunk({
+      content: [
+        { type: "thinking", thinking: "Anthropic 扩展思考分片" },
+        { type: "text", text: "Anthropic 正文" }
+      ]
+    });
+    expect(extractReasoningAndTextFromMessage(anthropicChunk)).toEqual({
+      reasoningDelta: "Anthropic 扩展思考分片",
+      textDelta: "Anthropic 正文"
+    });
+
+    const openAiResponsesChunk = new AIMessageChunk({
+      content: [{ type: "reasoning", reasoning: "OpenAI 推理摘要" }],
+      additional_kwargs: {
+        reasoning: { summary: [{ type: "summary_text", text: "OpenAI 推理摘要" }] }
+      }
+    });
+    expect(extractReasoningAndTextFromMessage(openAiResponsesChunk)).toEqual({
+      reasoningDelta: "OpenAI 推理摘要",
+      textDelta: ""
+    });
+
+    const geminiThoughtChunk = new AIMessageChunk({
+      content: [
+        { type: "text", text: "Gemini 思考内容", thought: true } as never,
+        { type: "text", text: "Gemini 回复正文" }
+      ]
+    });
+    expect(extractReasoningAndTextFromMessage(geminiThoughtChunk)).toEqual({
+      reasoningDelta: "Gemini 思考内容",
+      textDelta: "Gemini 回复正文"
+    });
+
+    // 3. 流式未闭合 JSON 增量参数嗅探与完整 AIMessage 参数补齐
+    expect(
+      extractPartialJsonPreviewArgs('{"file_path":"/src/App.tsx","content":"import React from ')
+    ).toEqual({ file_path: "/src/App.tsx" });
+
+    const assembler = new ToolCallStreamAssembler();
+    const a1 = assembler.ingestStreamChunk(
+      new AIMessageChunk({
+        content: "",
+        tool_call_chunks: [{ id: "tc_1", name: "write_file", args: '{"file_pa', index: 0 }]
+      }),
+      "step-1"
+    );
+    expect(a1).toEqual([
+      { kind: "started", toolCallId: "tc_1", toolName: "write_file", args: {} }
+    ]);
+
+    const a2 = assembler.ingestStreamChunk(
+      new AIMessageChunk({
+        content: "",
+        tool_call_chunks: [{ args: 'th":"/src/App.tsx","content":"const x = 1;', index: 0 }]
+      }),
+      "step-1"
+    );
+    expect(a2).toEqual([
+      {
+        kind: "updated",
+        toolCallId: "tc_1",
+        toolName: "write_file",
+        args: { file_path: "/src/App.tsx" }
+      }
+    ]);
+
+    const a3 = assembler.ingestStreamChunk(
+      new AIMessage({
+        content: "",
+        tool_calls: [
+          {
+            id: "tc_1",
+            name: "write_file",
+            args: { file_path: "/src/App.tsx", content: "const x = 1;" }
+          }
+        ]
+      }),
+      "update:step-1"
+    );
+    expect(a3).toEqual([
+      {
+        kind: "updated",
+        toolCallId: "tc_1",
+        toolName: "write_file",
+        args: { file_path: "/src/App.tsx", content: "const x = 1;" }
+      }
+    ]);
+
+    // 4. HarnessEngine 多步交错回合（思考+工具 -> 过渡正文 -> 思考+工具 -> 最终正文）产生递增 segmentIndex
+    const driver = createInMemoryDriver();
+    const scriptedModel = new DeterministicMockChatModel({
+      scriptedResponses: [
+        {
+          reasoning: "先读取 README 确认上下文",
+          content: "已发起读取操作，稍后继续写入。",
+          toolCalls: [{ id: "tc_interleave_1", name: "read_file", args: { file_path: "/README.md" } }]
+        },
+        {
+          reasoning: "根据读取结果写入新文件",
+          content: "",
+          toolCalls: [
+            {
+              id: "tc_interleave_2",
+              name: "write_file",
+              args: { file_path: "/summary.md", content: "# Done\n" }
+            }
+          ]
+        },
+        {
+          reasoning: "核对写入状态",
+          content: "全部步骤已执行完毕。"
+        }
+      ]
+    });
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: {
+        mockModelFactory: () => scriptedModel
+      }
+    });
+    await enableMockProviderAndModel(engine);
+    const session = await engine.createSession({ title: "交错流式分段验证" });
+    await engine.sendMessage({ sessionId: session.id, content: "请读取并生成摘要" });
+    await waitForStatus(engine, session.id, "idle");
+
+    const detail = await engine.getSessionDetail(session.id, 0);
+    const segmentTrace = detail.events
+      .map((env) => env.event)
+      .filter(
+        (ev) =>
+          ev.type === "reasoning.delta" ||
+          ev.type === "token.delta" ||
+          ev.type === "tool.started"
+      )
+      .map((ev) => `${ev.type}:${ev.segmentIndex ?? -1}`);
+
+    expect(segmentTrace.some((item) => item === "reasoning.delta:0")).toBe(true);
+    expect(segmentTrace.some((item) => item === "token.delta:1")).toBe(true);
+    expect(segmentTrace.some((item) => item === "tool.started:2")).toBe(true);
+    expect(segmentTrace.some((item) => item.startsWith("token.delta:") && Number(item.split(":")[1]) >= 3)).toBe(
+      true
+    );
+
+    const completedMsg = detail.events.find((e) => e.event.type === "message.completed");
+    expect(completedMsg?.event.type === "message.completed" && completedMsg.event.content).toContain(
+      "已发起读取操作，稍后继续写入。\n\n全部步骤已执行完毕。"
+    );
+  });
 });

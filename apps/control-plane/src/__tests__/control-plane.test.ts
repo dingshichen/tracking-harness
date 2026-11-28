@@ -3181,4 +3181,169 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(serialized).not.toContain("TopSecretEphemeralPrompt107");
     expect(serialized).not.toContain("BlockedPrompt107");
   }, 20_000);
+
+  it("buffers early /ws subscribe frames while sandbox startup is still awaiting so streaming tokens are never dropped", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-ws-race-"));
+    const innerManager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: innerManager });
+    const origEnsure = cp.workspaceService.ensureWorkspaceSandboxRunning.bind(cp.workspaceService);
+    let delayNextEnsure = false;
+    cp.workspaceService.ensureWorkspaceSandboxRunning = async (wsId: string) => {
+      if (delayNextEnsure) {
+        await new Promise((r) => setTimeout(r, 90));
+      }
+      return origEnsure(wsId);
+    };
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Stream Org",
+        email: "admin@stream.test",
+        displayName: "Admin",
+        password: "Password123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const auth = (await bootRes.json()) as AuthTokensResponse;
+
+    const provRes = await fetch(`${baseUrl}/api/admin/providers`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auth.accessToken}`
+      },
+      body: JSON.stringify({ name: "Stream Mock", type: "mock", enabled: true })
+    });
+    const prov = (await provRes.json()) as ControlProviderSummary;
+
+    await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auth.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: prov.id,
+        modelKey: "mock-echo-agent",
+        label: "Mock Stream Agent",
+        enabled: true,
+        supportsReasoning: true,
+        isDefault: true
+      })
+    });
+
+    const wsList = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${auth.accessToken}` }
+      })
+    ).json()) as WorkspaceSummary[];
+    const workspaceId = wsList[0]!.id;
+
+    const createSessRes = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${auth.accessToken}`,
+          "X-Workspace-Id": workspaceId
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "session.create",
+          params: { title: "WS Race Test" }
+        })
+      })
+    ).json()) as JsonRpcResponse;
+    const sessionId = (createSessRes.result as { id: string }).id;
+
+    const ticketRes = (await (
+      await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${auth.accessToken}`
+        },
+        body: JSON.stringify({ purpose: "ws", workspaceId })
+      })
+    ).json()) as { ticket: string };
+
+    // 模拟 ensureWorkspaceSandboxRunning 异步耗时期间客户端在 onopen 首帧立即发出 subscribe
+    delayNextEnsure = true;
+    const receivedEvents: string[] = [];
+    let subscribedAck = false;
+
+    const ws = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/ws?ticket=${encodeURIComponent(ticketRes.ticket)}`);
+    cleanups.push(async () => {
+      ws.close();
+    });
+
+    const subscribedPromise = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Timed out waiting for subscribed ACK")), 5000);
+      ws.on("open", () => {
+        ws.send(JSON.stringify({ type: "subscribe", sessionId, afterSeq: 0 }));
+      });
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(String(raw)) as { type?: string; envelope?: HarnessEventEnvelope };
+        if (msg.type === "subscribed") {
+          subscribedAck = true;
+          clearTimeout(timer);
+          resolve();
+        } else if (msg.type === "event" && msg.envelope) {
+          receivedEvents.push(msg.envelope.event.type);
+        }
+      });
+      ws.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+
+    await subscribedPromise;
+    expect(subscribedAck).toBe(true);
+    delayNextEnsure = false;
+
+    const idlePromise = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Timed out waiting for streamed idle")), 8000);
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(String(raw)) as { type?: string; envelope?: HarnessEventEnvelope };
+        if (
+          msg.type === "event" &&
+          msg.envelope?.event.type === "session.status" &&
+          msg.envelope.event.status === "idle"
+        ) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+
+    await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auth.accessToken}`,
+        "X-Workspace-Id": workspaceId
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "session.send",
+        params: { sessionId, content: "Verify realtime streaming via WS" }
+      })
+    });
+
+    await idlePromise;
+    expect(receivedEvents).toContain("reasoning.delta");
+    expect(receivedEvents).toContain("token.delta");
+    expect(receivedEvents).toContain("message.completed");
+  }, 20_000);
 });

@@ -337,7 +337,11 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         }
         forwardHeaders[key] = value;
       });
+      forwardHeaders["cache-control"] = "no-cache, no-transform";
+      forwardHeaders["x-accel-buffering"] = "no";
+      req.raw.socket?.setNoDelay?.(true);
       reply.raw.writeHead(upstream.status, forwardHeaders);
+      reply.raw.flushHeaders?.();
 
       const accumulator = new SseUsageAccumulator(protocol);
       const reader = upstream.body.getReader();

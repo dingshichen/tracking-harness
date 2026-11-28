@@ -9,6 +9,7 @@ export * from "./components/DesktopWindowControls.js";
 export * from "./components/LeftSidebar.js";
 export * from "./components/RightInspector.js";
 export * from "./components/ChatThread.js";
+export * from "./components/AgentActivityBar.js";
 export * from "./components/ComposerDock.js";
 export * from "./components/ContextMenu.js";
 export * from "./components/ArtifactsPane.js";

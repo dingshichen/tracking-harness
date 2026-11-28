@@ -270,8 +270,11 @@ export function reconstructExportMessages(
         break;
       }
       case "tool.started": {
-        const msg = ensureLatestAssistant(env.seq, env.timestamp);
-        if (!msg.toolCalls.some((t) => t.toolCallId === ev.toolCallId)) {
+        const msg = ev.messageId
+          ? ensureAssistant(ev.messageId, env.seq, env.timestamp)
+          : ensureLatestAssistant(env.seq, env.timestamp);
+        const existingTc = msg.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
+        if (!existingTc) {
           msg.toolCalls.push({
             toolCallId: ev.toolCallId,
             toolName: ev.toolName,
@@ -281,6 +284,21 @@ export function reconstructExportMessages(
             seq: env.seq,
             timestamp: env.timestamp
           });
+        } else if (ev.args && Object.keys(ev.args).length > 0) {
+          existingTc.args = { ...existingTc.args, ...ev.args };
+        }
+        break;
+      }
+      case "tool.updated": {
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const tc = messages[i]!.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
+          if (tc) {
+            if (ev.toolName) tc.toolName = ev.toolName;
+            if (ev.args && Object.keys(ev.args).length > 0) {
+              tc.args = { ...tc.args, ...ev.args };
+            }
+            break;
+          }
         }
         break;
       }
@@ -293,15 +311,37 @@ export function reconstructExportMessages(
         break;
       }
       case "tool.completed": {
+        let matched = false;
         for (let i = messages.length - 1; i >= 0; i -= 1) {
           const tc = messages[i]!.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
           if (tc) {
+            matched = true;
+            if (ev.args && Object.keys(ev.args).length > 0) {
+              tc.args = { ...tc.args, ...ev.args };
+            }
             tc.result = ev.result || (toolOutputs.get(ev.toolCallId)?.join("") ?? "");
             tc.durationMs = ev.durationMs;
             tc.isError = ev.isError;
             tc.status = ev.isError ? "error" : "complete";
             break;
           }
+        }
+        if (!matched) {
+          const msg = ev.messageId
+            ? ensureAssistant(ev.messageId, env.seq, env.timestamp)
+            : ensureLatestAssistant(env.seq, env.timestamp);
+          msg.toolCalls.push({
+            toolCallId: ev.toolCallId,
+            toolName: ev.toolName,
+            category: "system",
+            status: ev.isError ? "error" : "complete",
+            args: ev.args ?? {},
+            result: ev.result || (toolOutputs.get(ev.toolCallId)?.join("") ?? ""),
+            durationMs: ev.durationMs,
+            isError: ev.isError,
+            seq: env.seq,
+            timestamp: env.timestamp
+          });
         }
         break;
       }

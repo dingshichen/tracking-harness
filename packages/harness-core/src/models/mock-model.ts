@@ -37,7 +37,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
   private readonly scriptedResponses: NonNullable<
     DeterministicMockChatModelOptions["scriptedResponses"]
   >;
-  private callIndex = 0;
+  private callCounter: { value: number } = { value: 0 };
   private boundToolNames: string[] = [];
 
   constructor(options: DeterministicMockChatModelOptions = {}) {
@@ -69,7 +69,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
       scriptedResponses: this.scriptedResponses
     });
     clone.boundToolNames = names;
-    clone.callIndex = this.callIndex;
+    clone.callCounter = this.callCounter;
     return clone;
   }
 
@@ -216,8 +216,9 @@ export class DeterministicMockChatModel extends BaseChatModel {
     toolCalls?: Array<{ id?: string; name: string; args: Record<string, unknown> }>;
   } {
     if (this.scriptedResponses.length > 0) {
-      const scripted = this.scriptedResponses[this.callIndex % this.scriptedResponses.length]!;
-      this.callIndex += 1;
+      const scripted =
+        this.scriptedResponses[this.callCounter.value % this.scriptedResponses.length]!;
+      this.callCounter.value += 1;
       return scripted;
     }
 
