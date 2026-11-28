@@ -8,6 +8,7 @@ import { DEFAULT_WORKTREE_BRANCH_PREFIX } from "@tracking-harness/protocol";
 import type {
   ArtifactRecord,
   ContextSnapshot,
+  EnvironmentInfo,
   EnvironmentPreset,
   FileDiffRecord,
   HarnessEventEnvelope,
@@ -882,7 +883,7 @@ describe("packages/ui Workbench", () => {
     // + 菜单：方向键移动高亮（默认首项，ArrowDown 后为第二项 Add folder）
     fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
-    expect(screen.getByText("添加文件夹").closest("button")!.className.endsWith("bg-[var(--bg-hover)]")).toBe(true);
+    expect(screen.getByText("添加文件夹").closest("button")!.className.endsWith("bg-hover")).toBe(true);
 
     // + 菜单：外部点击收起
     fireEvent.mouseDown(document.body);
@@ -3264,14 +3265,16 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(hunkText).toBeTruthy();
     expect(hunkText.classList).toContain("sticky");
     expect(hunkText.classList).toContain("left-0");
-    expect(hunkText.style.backgroundColor).toBe("var(--bg-sidebar)");
+    expect(hunkText.classList).toContain("bg-sidebar");
+    expect(hunkText.style.backgroundColor).toBe("");
 
     expect(gutters).toHaveLength(2);
     for (const gutter of gutters) {
       expect(gutter.classList).toContain("sticky");
       expect(gutter.classList).toContain("left-0");
       expect(gutter.classList).toContain("z-10");
-      expect(gutter.style.backgroundColor).toBe("var(--bg-elevated)");
+      expect(gutter.classList).toContain("bg-elevated");
+      expect(gutter.style.backgroundColor).toBe("");
       expect(gutter.querySelector('[data-col="old-line"]')).toBeTruthy();
       expect(gutter.querySelector('[data-col="new-line"]')).toBeTruthy();
     }
@@ -4415,10 +4418,11 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     const { container } = render(<BuiltInBrowserPane platformBridge={bridge} />);
 
-    // 1. 面板内任何元素都不应硬编码 bg-white，视口容器跟随 --bg-canvas 与 dark colorScheme
+    // 1. 面板内任何元素都不应硬编码 bg-white，视口容器跟随 bg-canvas 与 dark colorScheme
     expect(container.querySelector(".bg-white")).toBeNull();
     const viewport = screen.getByTestId("browser-viewport-container");
-    expect(viewport.style.backgroundColor).toBe("var(--bg-canvas)");
+    expect(viewport.classList).toContain("bg-canvas");
+    expect(viewport.style.backgroundColor).toBe("");
     expect(viewport.style.colorScheme).toBe("dark");
 
     // 2. 空态默认不向 example.com 发起请求，且刷新/返回空态按钮带可访问标签并处于禁用态
@@ -4448,7 +4452,8 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     const firstIframe = screen.getByTitle("内置浏览器") as HTMLIFrameElement;
     expect(firstIframe.getAttribute("src")).toBe("http://127.0.0.1:3000");
     expect(firstIframe.className).not.toContain("bg-white");
-    expect(firstIframe.style.backgroundColor).toBe("var(--bg-canvas)");
+    expect(firstIframe.classList).toContain("bg-canvas");
+    expect(firstIframe.style.backgroundColor).toBe("");
     expect(firstIframe.style.colorScheme).toBe("dark");
 
     // 4. 点击刷新按钮安全重载 iframe（通过 key 变更重新挂载，保持无 allow-same-origin 隔离）
@@ -4506,7 +4511,8 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     const previewBody = screen.getByTestId("artifacts-preview-body");
     const htmlIframe = within(previewBody).getByTitle("Theme Card") as HTMLIFrameElement;
     expect(htmlIframe.className).not.toContain("bg-white");
-    expect(htmlIframe.style.backgroundColor).toBe("var(--bg-canvas)");
+    expect(htmlIframe.classList).toContain("bg-canvas");
+    expect(htmlIframe.style.backgroundColor).toBe("");
     expect(htmlIframe.style.colorScheme).toBe("dark");
     expect(htmlIframe.getAttribute("sandbox")).toBe("allow-scripts");
 
@@ -4515,7 +4521,8 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     });
     const svgIframe = within(previewBody).getByTitle("Vector Diagram") as HTMLIFrameElement;
     expect(svgIframe.className).not.toContain("bg-white");
-    expect(svgIframe.style.backgroundColor).toBe("var(--bg-canvas)");
+    expect(svgIframe.classList).toContain("bg-canvas");
+    expect(svgIframe.style.backgroundColor).toBe("");
     expect(svgIframe.style.colorScheme).toBe("light");
     expect(svgIframe.getAttribute("sandbox")).toBe("allow-scripts");
   });
@@ -5134,7 +5141,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     // 4. 按 ArrowLeft 返回主菜单，主菜单保留高亮在 Connectors，再 ArrowDown 到 Plugins 并按 Enter 进入
     fireEvent.keyDown(textarea, { key: "ArrowLeft" });
     expect(screen.queryByTestId("composer-plus-submenu-connectors")).toBeNull();
-    expect(within(plusMenu).getByText("连接器").closest("button")!.className).toContain("bg-[var(--bg-hover)]");
+    expect(within(plusMenu).getByText("连接器").closest("button")!.className).toContain("bg-hover");
 
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     fireEvent.keyDown(textarea, { key: "Enter" });
@@ -5819,7 +5826,8 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
     expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
     expect(browserBtn.getAttribute("aria-pressed")).toBe("false");
     expect(filesBtn.getAttribute("aria-pressed")).toBe("true");
-    expect((diffBtn as HTMLButtonElement).style.backgroundColor).toBe("transparent");
+    expect((diffBtn as HTMLButtonElement).classList).toContain("bg-transparent");
+    expect((diffBtn as HTMLButtonElement).style.backgroundColor).toBe("");
 
     // 单击 ± 一次即可直接关闭 Artifact 并切回 Diff Reviewer
     fireEvent.click(diffBtn);
@@ -5850,7 +5858,8 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
     expect(useHarnessStore.getState().openPanels).toEqual(["files"]);
     expect(browserBtn.getAttribute("aria-pressed")).toBe("false");
     expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
-    expect((browserBtn as HTMLButtonElement).style.backgroundColor).toBe("transparent");
+    expect((browserBtn as HTMLButtonElement).classList).toContain("bg-transparent");
+    expect((browserBtn as HTMLButtonElement).style.backgroundColor).toBe("");
 
     fireEvent.click(browserBtn);
     expect(screen.queryByLabelText("产物预览")).toBeNull();
@@ -5962,7 +5971,8 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
     });
     expect(screen.getByLabelText("产物预览")).toBeTruthy();
     expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
-    expect((diffBtn as HTMLButtonElement).style.backgroundColor).toBe("transparent");
+    expect((diffBtn as HTMLButtonElement).classList).toContain("bg-transparent");
+    expect((diffBtn as HTMLButtonElement).style.backgroundColor).toBe("");
 
     fireEvent.click(diffBtn);
     expect(screen.queryByLabelText("产物预览")).toBeNull();
@@ -7391,20 +7401,21 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
 
     expect(okCapsule.getAttribute("data-tool-status")).toBe("complete");
     expect(within(okCapsule).queryByTestId("tool-call-failed-badge")).toBeNull();
-    expect((okCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-add-fg)");
+    expect((okCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
 
     expect(errCapsule.getAttribute("data-tool-status")).toBe("error");
-    expect(errCapsule.style.borderColor).toBe("var(--diff-del-fg)");
+    expect(errCapsule.classList).toContain("border-diff-del-fg");
     expect(within(errCapsule).getByTestId("tool-call-failed-badge").textContent).toBe("失败");
-    expect((errCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-del-fg)");
+    expect((errCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-del-fg");
 
     // 展开失败胶囊，断言输出区带错误态底色、边框与 .slim-scroll
     fireEvent.click(within(errCapsule).getByRole("button"));
     const errorOutput = within(errCapsule).getByTestId("tool-call-error-output");
     expect(errorOutput.textContent).toContain("EACCES permission denied");
     expect(errorOutput.className).toContain("slim-scroll");
-    expect(errorOutput.style.backgroundColor).toBe("var(--diff-del-bg)");
-    expect(errorOutput.style.borderColor).toBe("var(--diff-del-fg)");
+    expect(errorOutput.classList).toContain("bg-diff-del-bg");
+    expect(errorOutput.classList).toContain("border-diff-del-fg");
+    expect(errorOutput.style.backgroundColor).toBe("");
 
     // 切换到 Summary 视图密度：成功胶囊折叠隐藏，失败胶囊仍保持可见
     act(() => {
@@ -7993,13 +8004,13 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     const lsCapsule = container.querySelector('[data-tool-name="ls"]') as HTMLElement;
     const clarifyCapsule = container.querySelector('[data-tool-name="request_clarification"]') as HTMLElement;
     expect(lsCapsule.getAttribute("data-tool-status")).toBe("complete");
-    expect((lsCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-add-fg)");
+    expect((lsCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
 
     expect(clarifyCapsule.getAttribute("data-tool-status")).toBe("awaiting-input");
     expect(within(clarifyCapsule).getByTestId("tool-call-awaiting-badge").textContent).toBe(
       "等待输入"
     );
-    expect((clarifyCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--accent)");
+    expect((clarifyCapsule.querySelector("svg") as SVGElement).classList).toContain("text-accent");
     expect(screen.getByText("Clarify task scope")).toBeTruthy();
 
     // Summary 密度下仍保留 awaiting-input 胶囊，已完成胶囊则折叠
@@ -8081,7 +8092,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     ) as HTMLElement;
     expect(settledCapsule.getAttribute("data-tool-status")).toBe("complete");
     expect(within(settledCapsule).queryByTestId("tool-call-awaiting-badge")).toBeNull();
-    expect((settledCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-add-fg)");
+    expect((settledCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
 
     // 5. 验证 awaiting_approval 与 awaiting_takeover 工具胶囊同样显示等待输入态
     act(() => {
@@ -11405,7 +11416,8 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     fireEvent.click(within(appearanceSection).getByTestId("send-shortcut-option-ctrl_enter"));
     fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
 
-    expect(screen.getByTestId("composer-send-shortcut-hint").textContent).toContain("Ctrl+Enter");
+    expect(screen.queryByTestId("composer-send-shortcut-hint")).toBeNull();
+    expect(screen.getByRole("button", { name: "发送消息" }).getAttribute("title")).toContain("Ctrl+Enter");
     expect(textarea.getAttribute("data-send-shortcut")).toBe("ctrl_enter");
 
     fireEvent.change(textarea, { target: { value: "Line 1" } });
@@ -13767,9 +13779,10 @@ describe("Issue #115: 全局 Toast 安全区定位与非遮挡回归", () => {
       expect(toast.className).toContain("truncate");
       expect(toast.className).toContain("max-w-[min(25rem,calc(100vw-2rem))]");
       expect(toast.className).not.toContain("bottom-5");
-      expect(toast.style.backgroundColor).toBe("var(--bg-elevated)");
-      expect(toast.style.borderColor).toBe("var(--border-strong)");
-      expect(toast.style.color).toBe("var(--text-primary)");
+      expect(toast.classList).toContain("bg-elevated");
+      expect(toast.classList).toContain("border-strong");
+      expect(toast.classList).toContain("text-fg");
+      expect(toast.style.backgroundColor).toBe("");
 
       const header = document.querySelector("main > header") as HTMLElement;
       const composerDock = screen.getByTestId("composer-dock");
@@ -15486,11 +15499,12 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     expect(screen.queryByRole("tablist", { name: "工作模式" })).toBeNull();
     expect(screen.getByTestId("workbench-header-title").textContent).toBe("新对话");
 
-    // 1. 非 Git 目录时隐藏独立 Git Worktree 入口
+    // 1. 非 Git 目录时隐藏独立 Git Worktree 入口（欢迎页不再渲染重复卡片）
     expect(screen.queryByTestId("new-session-worktree-toggle-bar")).toBeNull();
+    expect(screen.queryByTestId("composer-worktree-toggle")).toBeNull();
     expect(screen.queryByTestId("sidebar-new-worktree-session-btn")).toBeNull();
 
-    // 2. 挂载 Git 仓库后无需切换模式即自动展示 Worktree 入口
+    // 2. 挂载 Git 仓库后无需切换模式即自动在底栏展示 Worktree 开关
     await act(async () => {
       useHarnessStore.setState({
         environment: {
@@ -15506,11 +15520,13 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
         }
       });
     });
-    expect(screen.getByTestId("new-session-worktree-toggle-bar")).toBeTruthy();
+    expect(screen.queryByTestId("new-session-worktree-toggle-bar")).toBeNull();
+    expect(screen.getByTestId("composer-worktree-toggle")).toBeTruthy();
     expect(screen.getByTestId("sidebar-new-worktree-session-btn")).toBeTruthy();
 
-    // 3. 在空会话欢迎卡片中开启开关并发送首条消息，传递 useWorktree: true
-    fireEvent.click(screen.getByTestId("new-session-worktree-toggle"));
+    // 3. 在底栏开启 Worktree 开关并发送首条消息，传递 useWorktree: true
+    fireEvent.click(screen.getByTestId("composer-worktree-toggle"));
+    expect(screen.getByTestId("composer-worktree-toggle").getAttribute("aria-checked")).toBe("true");
     await act(async () => {
       await useHarnessStore.getState().sendMessage("Start parallel code task");
     });
@@ -15552,6 +15568,8 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     expect(screen.getByTestId("environment-worktree-card")).toBeTruthy();
     expect(screen.getByTestId("environment-worktree-branch").textContent).toBe("feat/worktree-feature");
     expect(screen.getByTestId("environment-worktree-path").textContent).toBe("/worktrees/sess-wt-ui");
+    expect(screen.getByTestId("composer-worktree-toggle").getAttribute("aria-checked")).toBe("true");
+    expect((screen.getByTestId("composer-worktree-toggle") as HTMLButtonElement).disabled).toBe(true);
 
     // 触发删除 Worktree 会话 -> 弹窗显示 dirty 告警与合并命令并强制要求勾选风险确认
     const sidebar = screen.getByLabelText("左侧导航栏");
@@ -16455,11 +16473,13 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
 
       const badge = screen.getByTestId("browser-notification-permission-badge");
       expect(badge.getAttribute("data-permission-state")).toBe("denied");
-      expect(badge.getAttribute("style") ?? "").toContain("var(--status-warn-bg)");
-      expect(badge.getAttribute("style") ?? "").toContain("var(--status-warn-fg)");
+      expect(badge.classList).toContain("bg-status-warn-bg");
+      expect(badge.classList).toContain("text-status-warn-fg");
+      expect(badge.style.backgroundColor).toBe("");
 
       const toggle = screen.getByTestId("setting-notifications-toggle");
-      expect(toggle.getAttribute("style") ?? "").toContain("var(--status-warn-fg)");
+      expect(toggle.classList).toContain("bg-warn");
+      expect(toggle.style.backgroundColor).toBe("");
 
       const hint = screen.getByTestId("browser-notification-denied-hint");
       expect(hint.textContent).toContain("站点权限");
@@ -16585,10 +16605,13 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     const expirySelect = screen.getByLabelText("分享有效期") as HTMLSelectElement;
     const createBtn = screen.getByTestId("create-org-share-btn") as HTMLButtonElement;
 
-    expect(titleInput.getAttribute("style") ?? "").toContain("var(--border-strong)");
-    expect(expirySelect.getAttribute("style") ?? "").toContain("var(--border-strong)");
-    expect(createBtn.className).toContain("text-white");
-    expect(createBtn.style.color).toMatch(/#ffffff|rgb\(255,\s*255,\s*255\)/i);
+    expect(titleInput.classList).toContain("border-strong");
+    expect(titleInput.style.borderColor).toBe("");
+    expect(expirySelect.classList).toContain("border-strong");
+    expect(expirySelect.style.borderColor).toBe("");
+    expect(createBtn.classList).toContain("bg-accent");
+    expect(createBtn.classList).toContain("text-on-solid");
+    expect(createBtn.style.color).toBe("");
   });
 
   it("configures auto-archive policy with validation and reset defaults (#107)", async () => {
@@ -16809,5 +16832,217 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
     }
+  });
+});
+
+describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () => {
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      activeSessionId: null,
+      activeEphemeralSession: null,
+      sessions: [],
+      messages: [],
+      pendingSessionUseWorktree: false,
+      pendingSessionIsEphemeral: false,
+      recentWorkspaceRoots: [],
+      environment: null
+    });
+  });
+
+  it("renders workspace folder popover, searches/switches recent folders, toggles git branches, and manages Worktree checkbox states", async () => {
+    const now = "2026-11-28T12:00:00.000Z";
+    const repoEnv: EnvironmentInfo = {
+      hostLabel: "This computer",
+      mode: "local",
+      platform: "win32",
+      workspaceRoots: ["D:/work/tracking_harness"],
+      activeRoot: "D:/work/tracking_harness",
+      isGitRepo: true,
+      gitRepoRoot: "D:/work/tracking_harness",
+      gitBranch: "main",
+      vncAvailable: false
+    };
+    const otherEnv: EnvironmentInfo = {
+      hostLabel: "This computer",
+      mode: "local",
+      platform: "win32",
+      workspaceRoots: ["D:/work/chatd-v13"],
+      activeRoot: "D:/work/chatd-v13",
+      isGitRepo: false,
+      vncAvailable: false
+    };
+    const regularSession: SessionSummary = {
+      id: "sess-reg-footer",
+      title: "普通已有会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "D:/work/tracking_harness",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "workspace.mount") {
+        return params?.rootPath === "D:/work/chatd-v13" ? otherEnv : repoEnv;
+      }
+      if (method === "workspace.gitBranches") {
+        return {
+          isGitRepo: true,
+          currentBranch: "main",
+          branches: [
+            { name: "main", current: true },
+            { name: "feat/footer-popover", current: false }
+          ]
+        };
+      }
+      if (method === "workspace.checkoutBranch") {
+        return {
+          ...repoEnv,
+          gitBranch: String(params?.branch ?? "main")
+        };
+      }
+      if (method === "workspace.tree") return [];
+      if (method === "skills.list") return [];
+      if (method === "memories.list") return [];
+      if (method === "workspace.contextPreview") return null;
+      if (method === "session.get") {
+        return {
+          session: regularSession,
+          events: [],
+          artifacts: [],
+          diffs: [],
+          todos: [],
+          environment: repoEnv
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      activeSessionId: null,
+      activeEphemeralSession: null,
+      pendingSessionUseWorktree: false,
+      pendingSessionIsEphemeral: false,
+      sessions: [regularSession],
+      recentWorkspaceRoots: ["D:/work/tracking_harness", "D:/work/chatd-v13"],
+      environment: repoEnv,
+      settings: {
+        activeModelId: "prov-1::gpt",
+        permissionMode: "auto",
+        systemInstructions: "",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        providers: [{ id: "prov-1", name: "Mock", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "prov-1::gpt",
+            providerId: "prov-1",
+            provider: "mock",
+            model: "mock-model",
+            label: "Mock Model",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 128000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: [],
+        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+      }
+    });
+
+    const pickFolderMock = vi.fn(async () => "D:/work/picked-repo");
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    render(<WorkbenchLayout platformBridge={{ ...bridge, pickFolder: pickFolderMock }} />);
+
+    // 1. 底栏不再展示 Enter ↵ 文案，而是展示当前工作目录按钮与 Worktree 开关
+    expect(screen.queryByTestId("composer-send-shortcut-hint")).toBeNull();
+    const wsBtn = screen.getByTestId("composer-workspace-btn");
+    expect(wsBtn.textContent).toContain("tracking_harness");
+    expect(wsBtn.getAttribute("title")).toContain("D:/work/tracking_harness");
+    expect(screen.getByTestId("composer-worktree-toggle")).toBeTruthy();
+
+    // 2. 点击工作目录按钮弹出菜单：支持搜索最近文件夹并切换目录
+    fireEvent.click(wsBtn);
+    const popover = await screen.findByTestId("composer-workspace-popover");
+    expect(within(popover).getAllByTestId("workspace-recent-folder-item").length).toBeGreaterThanOrEqual(2);
+
+    const searchInput = within(popover).getByTestId("workspace-folder-search-input");
+    fireEvent.change(searchInput, { target: { value: "chatd" } });
+    const filteredItems = within(popover).getAllByTestId("workspace-recent-folder-item");
+    expect(filteredItems).toHaveLength(1);
+    expect(filteredItems[0]!.textContent).toContain("chatd-v13");
+
+    // 3. Git 分支级联菜单：先清空搜索后打开分支子菜单并切换分支
+    fireEvent.change(searchInput, { target: { value: "" } });
+    const branchTrigger = within(popover).getByTestId("workspace-branch-trigger");
+    expect(branchTrigger.textContent).toContain("main");
+    fireEvent.click(branchTrigger);
+
+    const branchSubMenu = await screen.findByTestId("composer-branch-submenu");
+    await waitFor(() => {
+      expect(within(branchSubMenu).getAllByTestId("workspace-branch-option")).toHaveLength(2);
+    });
+    const featOption = within(branchSubMenu)
+      .getAllByTestId("workspace-branch-option")
+      .find((el) => el.getAttribute("data-branch-name") === "feat/footer-popover");
+    expect(featOption).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(featOption!);
+    });
+    expect(call).toHaveBeenCalledWith("workspace.checkoutBranch", {
+      branch: "feat/footer-popover"
+    });
+    expect(useHarnessStore.getState().environment?.gitBranch).toBe("feat/footer-popover");
+
+    // 4. 切换至非 Git 目录后，隐藏分支菜单项与 Worktree 开关，并持久化最近目录
+    fireEvent.click(screen.getByTestId("composer-workspace-btn"));
+    const popover2 = await screen.findByTestId("composer-workspace-popover");
+    const chatdItem = within(popover2)
+      .getAllByTestId("workspace-recent-folder-item")
+      .find((el) => el.getAttribute("data-folder-path") === "D:/work/chatd-v13");
+    await act(async () => {
+      fireEvent.click(chatdItem!);
+    });
+    expect(call).toHaveBeenCalledWith("workspace.mount", { rootPath: "D:/work/chatd-v13" });
+    expect(screen.getByTestId("composer-workspace-btn").textContent).toContain("chatd-v13");
+    expect(screen.queryByTestId("composer-worktree-toggle")).toBeNull();
+    const persistedPrefs = JSON.parse(localStorage.getItem("tracking-harness:ui-prefs") ?? "{}") as {
+      recentWorkspaceRoots?: string[];
+    };
+    expect(persistedPrefs.recentWorkspaceRoots?.[0]).toBe("D:/work/chatd-v13");
+
+    // 点击「打开文件夹...」调用 platformBridge.pickFolder
+    fireEvent.click(screen.getByTestId("composer-workspace-btn"));
+    const popover3 = await screen.findByTestId("composer-workspace-popover");
+    expect(within(popover3).queryByTestId("workspace-branch-trigger")).toBeNull();
+    await act(async () => {
+      fireEvent.click(within(popover3).getByTestId("workspace-open-folder-btn"));
+    });
+    expect(pickFolderMock).toHaveBeenCalledTimes(1);
+
+    // 5. 选中已有普通会话后隐藏 Worktree 开关
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(regularSession.id, true);
+    });
+    expect(screen.queryByTestId("composer-worktree-toggle")).toBeNull();
   });
 });

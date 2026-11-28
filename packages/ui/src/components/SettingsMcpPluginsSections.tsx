@@ -872,16 +872,15 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
       ref={mcpSectionRef}
       tabIndex={-1}
       data-testid="settings-mcp-section"
-      className="space-y-3 pt-4 outline-none"
-      style={{ borderTop: "1px solid var(--border-subtle)" }}
+      className="space-y-3 pt-4 outline-none border-t border-subtle"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Plug className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <Plug className="h-3.5 w-3.5 text-accent" />
             <span>MCP 连接器</span>
           </h3>
-          <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <p className="mt-0.5 text-[11px] text-fg-secondary">
             接入本地 Stdio 命令或远程 SSE / Streamable HTTP MCP 服务，支持环境变量、请求头配置与实时连通性测试。
           </p>
         </div>
@@ -891,12 +890,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
             aria-label="浏览 MCP 模板"
             aria-expanded={templatesOpen}
             onClick={() => setTemplatesOpen((v) => !v)}
-            className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
-            style={{
-              backgroundColor: templatesOpen ? "var(--accent-soft)" : "var(--bg-elevated)",
-              color: templatesOpen ? "var(--accent)" : "var(--text-primary)",
-              border: "1px solid var(--border-subtle)"
-            }}
+            className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-hover border border-subtle ${templatesOpen ? "bg-accent-soft" : "bg-elevated"} ${templatesOpen ? "text-accent" : "text-fg"}`}
           >
             <BookOpen className="h-3.5 w-3.5" />
             <span>模板库</span>
@@ -906,8 +900,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
               ref={addMcpButtonRef}
               type="button"
               onClick={openAddMcpForm}
-              className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-on-solid bg-accent"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>添加连接器</span>
@@ -919,16 +912,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
       {hasSandboxPolicyRestrictions && sandboxPolicy && (
         <div
           data-testid="mcp-sandbox-policy-banner"
-          className="flex items-start gap-2 rounded-xl px-3 py-2 text-[11px]"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-strong)",
-            color: "var(--text-secondary)"
-          }}
+          className="flex items-start gap-2 rounded-xl px-3 py-2 text-[11px] bg-sidebar border border-strong text-fg-secondary"
         >
-          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
           <div className="space-y-0.5">
-            <div className="font-medium" style={{ color: "var(--text-primary)" }}>
+            <div className="font-medium text-fg">
               云端沙箱 MCP 策略已启用
             </div>
             <div>
@@ -956,23 +944,18 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
       {templatesOpen && (
         <div
           data-testid="mcp-templates-panel"
-          className="space-y-3 rounded-xl p-3"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-strong)"
-          }}
+          className="space-y-3 rounded-xl p-3 bg-sidebar border border-strong"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold">
-              <Sparkles className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+              <Sparkles className="h-3.5 w-3.5 text-accent" />
               <span>连接器目录与快捷模板</span>
             </div>
             <button
               type="button"
               aria-label="关闭 MCP 模板"
               onClick={() => setTemplatesOpen(false)}
-              className="rounded p-1 hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--text-muted)" }}
+              className="rounded p-1 hover:bg-hover text-fg-muted"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -980,7 +963,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
 
           {orgMcpCatalog.length > 0 && (
             <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+              <div className="text-[11px] font-semibold text-fg-secondary">
                 组织推荐（{orgMcpCatalog.length}）
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -988,30 +971,24 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   <div
                     key={item.id}
                     data-testid={`org-mcp-template-${item.id}`}
-                    className="flex flex-col justify-between gap-2 rounded-xl p-2.5"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      border: "1px solid var(--border-subtle)"
-                    }}
+                    className="flex flex-col justify-between gap-2 rounded-xl p-2.5 bg-elevated border border-subtle"
                   >
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-semibold">{item.name}</span>
                         <span
-                          className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                          className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-accent-soft text-accent"
                         >
                           组织
                         </span>
                         <span
-                          className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                          style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
+                          className="font-code rounded px-1.5 py-0.5 text-[10px] bg-sidebar text-fg-secondary"
                         >
                           {MCP_TRANSPORT_META[item.transport].shortLabel}
                         </span>
                       </div>
                       {item.description && (
-                        <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                        <div className="text-[11px] text-fg-secondary">
                           {item.description}
                         </div>
                       )}
@@ -1020,8 +997,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       type="button"
                       aria-label={`使用组织模板 ${item.name}`}
                       onClick={() => applyOrgCatalogTemplate(item)}
-                      className="self-start rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
-                      style={{ backgroundColor: "var(--accent)" }}
+                      className="self-start rounded-lg px-2.5 py-1 text-[11px] font-medium text-on-solid bg-accent"
                     >
                       使用模板
                     </button>
@@ -1032,7 +1008,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
           )}
 
           <div className="space-y-1.5">
-            <div className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+            <div className="text-[11px] font-semibold text-fg-secondary">
               内置模板（{BUILTIN_MCP_TEMPLATES.length}）
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1040,29 +1016,23 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                 <div
                   key={tpl.id}
                   data-testid={`builtin-mcp-template-${tpl.id}`}
-                  className="flex flex-col justify-between gap-2 rounded-xl p-2.5"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="flex flex-col justify-between gap-2 rounded-xl p-2.5 bg-elevated border border-subtle"
                 >
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-semibold">{tpl.name}</span>
                       <span
-                        className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                        style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
+                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-sidebar text-fg-secondary"
                       >
                         {MCP_TRANSPORT_META[tpl.transport].shortLabel}
                       </span>
                       <span
-                        className="rounded px-1.5 py-0.5 text-[10px]"
-                        style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-muted)" }}
+                        className="rounded px-1.5 py-0.5 text-[10px] bg-sidebar text-fg-muted"
                       >
                         {tpl.category}
                       </span>
                     </div>
-                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    <div className="text-[11px] text-fg-secondary">
                       {tpl.description}
                     </div>
                   </div>
@@ -1070,12 +1040,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                     type="button"
                     aria-label={`使用模板 ${tpl.name}`}
                     onClick={() => applyBuiltinTemplate(tpl)}
-                    className="self-start rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
-                    style={{
-                      backgroundColor: "var(--bg-sidebar)",
-                      color: "var(--accent)",
-                      border: "1px solid var(--border-subtle)"
-                    }}
+                    className="self-start rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-hover bg-sidebar text-accent border border-subtle"
                   >
                     使用模板
                   </button>
@@ -1088,11 +1053,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
 
       {mcpFormOpen && (
         <div
-          className="space-y-2.5 rounded-xl p-3.5"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-strong)"
-          }}
+          className="space-y-2.5 rounded-xl p-3.5 bg-sidebar border border-strong"
         >
           <div className="flex items-center justify-between">
             <div className="font-semibold">
@@ -1101,8 +1062,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
             <button
               type="button"
               onClick={resetMcpForm}
-              className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--text-secondary)" }}
+              className="rounded px-2 py-0.5 text-[11px] hover:bg-hover text-fg-secondary"
             >
               取消
             </button>
@@ -1111,8 +1071,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label
-                className="mb-1 block text-[11px]"
-                style={{ color: "var(--text-secondary)" }}
+                className="mb-1 block text-[11px] text-fg-secondary"
               >
                 连接器名称
               </label>
@@ -1126,19 +1085,13 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   setMcpName(e.target.value);
                   if (mcpFormError) setMcpFormError(null);
                 }}
-                className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  color: "var(--text-primary)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated text-fg border border-subtle"
               />
             </div>
 
             <div>
               <label
-                className="mb-1 block text-[11px]"
-                style={{ color: "var(--text-secondary)" }}
+                className="mb-1 block text-[11px] text-fg-secondary"
               >
                 传输方式
               </label>
@@ -1149,12 +1102,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   setMcpTransport(e.target.value as McpTransport);
                   if (mcpFormError) setMcpFormError(null);
                 }}
-                className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  color: "var(--text-primary)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated text-fg border border-subtle"
               >
                 {(Object.keys(MCP_TRANSPORT_META) as McpTransport[]).map((key) => (
                   <option key={key} value={key}>
@@ -1167,8 +1115,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
 
           <div>
             <label
-              className="mb-1 block text-[11px]"
-              style={{ color: "var(--text-secondary)" }}
+              className="mb-1 block text-[11px] text-fg-secondary"
             >
               描述（可选）
             </label>
@@ -1178,12 +1125,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
               placeholder="可选说明该连接器提供的工具用途"
               value={mcpDescription}
               onChange={(e) => setMcpDescription(e.target.value)}
-              className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                color: "var(--text-primary)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated text-fg border border-subtle"
             />
           </div>
 
@@ -1191,8 +1133,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label
-                  className="mb-1 block text-[11px]"
-                  style={{ color: "var(--text-secondary)" }}
+                  className="mb-1 block text-[11px] text-fg-secondary"
                 >
                   启动命令
                 </label>
@@ -1205,19 +1146,13 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                     setMcpCommand(e.target.value);
                     if (mcpFormError) setMcpFormError(null);
                   }}
-                  className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    color: "var(--text-primary)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated text-fg border border-subtle"
                 />
               </div>
 
               <div>
                 <label
-                  className="mb-1 block text-[11px]"
-                  style={{ color: "var(--text-secondary)" }}
+                  className="mb-1 block text-[11px] text-fg-secondary"
                 >
                   启动参数（可选）
                 </label>
@@ -1227,20 +1162,14 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   placeholder="例如 -y @upstash/context7-mcp"
                   value={mcpArgsInput}
                   onChange={(e) => setMcpArgsInput(e.target.value)}
-                  className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    color: "var(--text-primary)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated text-fg border border-subtle"
                 />
               </div>
             </div>
           ) : (
             <div>
               <label
-                className="mb-1 block text-[11px]"
-                style={{ color: "var(--text-secondary)" }}
+                className="mb-1 block text-[11px] text-fg-secondary"
               >
                 服务器 URL
               </label>
@@ -1253,12 +1182,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   setMcpUrl(e.target.value);
                   if (mcpFormError) setMcpFormError(null);
                 }}
-                className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  color: "var(--text-primary)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated text-fg border border-subtle"
               />
             </div>
           )}
@@ -1266,14 +1190,10 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
           {/* 环境变量 (stdio) 或请求头 (HTTP/SSE) 键值对编辑区 */}
           <div
             data-testid={isEnvMode ? "mcp-env-editor" : "mcp-headers-editor"}
-            className="space-y-2 rounded-xl p-2.5"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)"
-            }}
+            className="space-y-2 rounded-xl p-2.5 bg-elevated border border-subtle"
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+              <div className="text-[11px] font-medium text-fg-secondary">
                 {isEnvMode ? "环境变量（env）" : "HTTP 请求头（headers）"}
               </div>
               <button
@@ -1292,12 +1212,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                     }
                   ])
                 }
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
-                style={{
-                  backgroundColor: "var(--bg-sidebar)",
-                  color: "var(--text-primary)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-hover bg-sidebar text-fg border border-subtle"
               >
                 <Plus className="h-3 w-3" />
                 <span>{isEnvMode ? "添加变量" : "添加请求头"}</span>
@@ -1305,7 +1220,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
             </div>
 
             {kvRows.length === 0 ? (
-              <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <div className="text-[11px] text-fg-muted">
                 {isEnvMode
                   ? "暂未配置环境变量。敏感值（Token / Key / Secret）在重新加载时会自动脱敏。"
                   : "暂未配置 HTTP 请求头。Authorization 与 API Key 请求头在重新加载时会自动脱敏。"}
@@ -1333,12 +1248,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                           )
                         );
                       }}
-                      className="font-code min-w-[130px] flex-1 rounded-lg px-2 py-1 text-[11px] outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-sidebar)",
-                        color: "var(--text-primary)",
-                        border: "1px solid var(--border-subtle)"
-                      }}
+                      className="font-code min-w-[130px] flex-1 rounded-lg px-2 py-1 text-[11px] outline-none bg-sidebar text-fg border border-subtle"
                     />
                     <div className="flex min-w-[160px] flex-[1.4] items-center gap-1">
                       <input
@@ -1355,12 +1265,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                             ? "已保存的敏感值已脱敏，输入新值即可替换。"
                             : undefined
                         }
-                        className="font-code min-w-0 flex-1 rounded-lg px-2 py-1 text-[11px] outline-none"
-                        style={{
-                          backgroundColor: "var(--bg-sidebar)",
-                          color: "var(--text-primary)",
-                          border: "1px solid var(--border-subtle)"
-                        }}
+                        className="font-code min-w-0 flex-1 rounded-lg px-2 py-1 text-[11px] outline-none bg-sidebar text-fg border border-subtle"
                       />
                       {row.secret && !row.maskedFromServer && (
                         <button
@@ -1378,8 +1283,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                               )
                             )
                           }
-                          className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
-                          style={{ color: "var(--text-muted)" }}
+                          className="rounded-lg p-1 hover:bg-hover text-fg-muted"
                         >
                           {row.showPlain ? (
                             <EyeOff className="h-3.5 w-3.5" />
@@ -1404,12 +1308,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                           )
                         )
                       }
-                      className="rounded-lg p-1"
-                      style={{
-                        backgroundColor: row.secret ? "var(--accent-soft)" : "var(--bg-sidebar)",
-                        color: row.secret ? "var(--accent)" : "var(--text-muted)",
-                        border: "1px solid var(--border-subtle)"
-                      }}
+                      className={`rounded-lg p-1 border border-subtle ${row.secret ? "bg-accent-soft" : "bg-sidebar"} ${row.secret ? "text-accent" : "text-fg-muted"}`}
                     >
                       <Lock className="h-3 w-3" />
                     </button>
@@ -1420,8 +1319,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       onClick={() =>
                         setKvRows((prev) => prev.filter((_, i) => i !== idx))
                       }
-                      className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
-                      style={{ color: "var(--text-muted)" }}
+                      className="rounded-lg p-1 hover:bg-hover text-fg-muted"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -1434,11 +1332,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
           {mcpTransport !== "stdio" && (
             <div
               data-testid="mcp-oauth-config-section"
-              className="space-y-2 rounded-lg p-2.5"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="space-y-2 rounded-lg p-2.5 bg-elevated border border-subtle"
             >
               <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium">
                 <input
@@ -1455,7 +1349,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
               {mcpOAuthEnabled && (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <label className="block">
-                    <span className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    <span className="mb-1 block text-[11px] text-fg-secondary">
                       Authorization URL *
                     </span>
                     <input
@@ -1465,15 +1359,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       value={mcpOAuthAuthUrl}
                       onChange={(e) => setMcpOAuthAuthUrl(e.target.value)}
                       placeholder="https://auth.example.com/oauth/authorize"
-                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-canvas)",
-                        border: "1px solid var(--border-strong)"
-                      }}
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-strong"
                     />
                   </label>
                   <label className="block">
-                    <span className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    <span className="mb-1 block text-[11px] text-fg-secondary">
                       Token URL *
                     </span>
                     <input
@@ -1483,15 +1373,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       value={mcpOAuthTokenUrl}
                       onChange={(e) => setMcpOAuthTokenUrl(e.target.value)}
                       placeholder="https://auth.example.com/oauth/token"
-                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-canvas)",
-                        border: "1px solid var(--border-strong)"
-                      }}
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-strong"
                     />
                   </label>
                   <label className="block">
-                    <span className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    <span className="mb-1 block text-[11px] text-fg-secondary">
                       Client ID *
                     </span>
                     <input
@@ -1501,15 +1387,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       value={mcpOAuthClientId}
                       onChange={(e) => setMcpOAuthClientId(e.target.value)}
                       placeholder="client_xxx"
-                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-canvas)",
-                        border: "1px solid var(--border-strong)"
-                      }}
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-strong"
                     />
                   </label>
                   <label className="block">
-                    <span className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    <span className="mb-1 block text-[11px] text-fg-secondary">
                       Client Secret（可选，仅加密托管于中控）
                     </span>
                     <input
@@ -1519,15 +1401,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       value={mcpOAuthClientSecret}
                       onChange={(e) => setMcpOAuthClientSecret(e.target.value)}
                       placeholder="留空则使用纯 PKCE"
-                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-canvas)",
-                        border: "1px solid var(--border-strong)"
-                      }}
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-strong"
                     />
                   </label>
                   <label className="block sm:col-span-2">
-                    <span className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    <span className="mb-1 block text-[11px] text-fg-secondary">
                       Scopes（空格或逗号分隔）
                     </span>
                     <input
@@ -1537,11 +1415,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       value={mcpOAuthScopesInput}
                       onChange={(e) => setMcpOAuthScopesInput(e.target.value)}
                       placeholder="read write offline_access"
-                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-canvas)",
-                        border: "1px solid var(--border-strong)"
-                      }}
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-strong"
                     />
                   </label>
                 </div>
@@ -1564,18 +1438,13 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
               role="status"
               data-testid="mcp-test-result"
               className={`space-y-1.5 rounded-lg px-2.5 py-2 text-[11px] ${
-                mcpFormTestResult.ok ? "" : "bg-red-500/10"
+                mcpFormTestResult.ok ? "bg-accent-soft text-fg" : "bg-danger/10 text-diff-del-fg"
               }`}
-              style={
-                mcpFormTestResult.ok
-                  ? { backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }
-                  : { color: "var(--diff-del-fg)" }
-              }
             >
               <div className="flex items-center gap-1.5 font-medium">
                 {mcpFormTestResult.ok ? (
                   <>
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-accent" />
                     <span>
                       已连通 · {mcpFormTestResult.toolCount} 个工具 · {mcpFormTestResult.latencyMs}ms
                     </span>
@@ -1592,17 +1461,13 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   {mcpFormTestResult.tools.slice(0, 8).map((tool) => (
                     <span
                       key={tool.name}
-                      className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                      style={{
-                        backgroundColor: "var(--bg-elevated)",
-                        color: "var(--text-secondary)"
-                      }}
+                      className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
                     >
                       {tool.name}
                     </span>
                   ))}
                   {mcpFormTestResult.tools.length > 8 && (
-                    <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                    <span className="text-[10px] text-fg-muted">
                       另有 {mcpFormTestResult.tools.length - 8} 个
                     </span>
                   )}
@@ -1615,8 +1480,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
             <div
               role="alert"
               data-testid="mcp-form-error"
-              className="rounded-lg bg-red-500/10 px-2.5 py-1.5 text-[11px]"
-              style={{ color: "var(--diff-del-fg)" }}
+              className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-diff-del-fg"
             >
               {mcpFormError}
             </div>
@@ -1629,17 +1493,12 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
               aria-label="测试 MCP 连接"
               disabled={mcpTestingForm || mcpFormBusy}
               onClick={() => void handleTestDraftConnection()}
-              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                color: "var(--text-primary)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium hover:bg-hover disabled:opacity-50 bg-elevated text-fg border border-subtle"
             >
               {mcpTestingForm ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Wrench className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                <Wrench className="h-3.5 w-3.5 text-accent" />
               )}
               <span>{mcpTestingForm ? "正在测试..." : "测试连接"}</span>
             </button>
@@ -1648,11 +1507,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
               <button
                 type="button"
                 onClick={resetMcpForm}
-                className="rounded-lg px-3 py-1.5 font-medium hover:bg-[var(--bg-hover)]"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="rounded-lg px-3 py-1.5 font-medium hover:bg-hover bg-elevated border border-subtle"
               >
                 取消
               </button>
@@ -1660,8 +1515,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                 type="button"
                 disabled={mcpFormBusy}
                 onClick={() => void handleSaveMcpServer()}
-                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-white disabled:opacity-50"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-on-solid disabled:opacity-50 bg-accent"
               >
                 {mcpFormBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 <span>{editingMcpId ? "更新连接器" : "保存连接器"}</span>
@@ -1675,13 +1529,8 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
         <div
           role="status"
           className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
-            mcpFeedback.ok ? "" : "bg-red-500/10"
+            mcpFeedback.ok ? "bg-accent-soft text-fg" : "bg-danger/10 text-diff-del-fg"
           }`}
-          style={
-            mcpFeedback.ok
-              ? { backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }
-              : { color: "var(--diff-del-fg)" }
-          }
         >
           {mcpFeedback.text}
         </div>
@@ -1690,12 +1539,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
       {mcpServers.length === 0 ? (
         !mcpFormOpen && (
           <div
-            className="rounded-xl px-3.5 py-3 text-[11px]"
-            style={{
-              backgroundColor: "var(--bg-sidebar)",
-              border: "1px dashed var(--border-strong)",
-              color: "var(--text-muted)"
-            }}
+            className="rounded-xl px-3.5 py-3 text-[11px] bg-sidebar border border-dashed border-strong text-fg-muted"
           >
             暂未配置 MCP 连接器，点击「添加连接器」即可接入本地 Stdio 或远程 HTTP/SSE 服务。
           </div>
@@ -1715,11 +1559,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
               <div
                 key={srv.id}
                 data-testid={`mcp-item-${srv.id}`}
-                className="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5"
-                style={{
-                  backgroundColor: "var(--bg-sidebar)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 bg-sidebar border border-subtle"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1731,54 +1571,35 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                     />
                     <span className="truncate font-semibold">{srv.name}</span>
                     <span
-                      className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                      style={{
-                        backgroundColor: "var(--bg-elevated)",
-                        color: "var(--text-secondary)"
-                      }}
+                      className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
                     >
                       {MCP_TRANSPORT_META[srv.transport].shortLabel}
                     </span>
                     <span
-                      className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                      style={
-                        srv.enabled
-                          ? { backgroundColor: "var(--accent-soft)", color: "var(--accent)" }
-                          : { backgroundColor: "var(--bg-elevated)", color: "var(--text-muted)" }
-                      }
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        srv.enabled ? "bg-accent-soft text-accent" : "bg-elevated text-fg-muted"
+                      }`}
                     >
                       {srv.enabled ? "已启用" : "已停用"}
                     </span>
                     {(srv.toolCount > 0 || srv.lastTestStatus === "ok") && (
                       <span
                         data-testid={`mcp-tool-count-${srv.id}`}
-                        className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                        style={{
-                          backgroundColor: "var(--bg-elevated)",
-                          color: "var(--text-secondary)"
-                        }}
+                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
                       >
                         {srv.toolCount} 个工具
                       </span>
                     )}
                     {envCount > 0 && (
                       <span
-                        className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                        style={{
-                          backgroundColor: "var(--bg-elevated)",
-                          color: "var(--text-muted)"
-                        }}
+                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-muted"
                       >
                         {envCount} 个环境变量
                       </span>
                     )}
                     {headerCount > 0 && (
                       <span
-                        className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                        style={{
-                          backgroundColor: "var(--bg-elevated)",
-                          color: "var(--text-muted)"
-                        }}
+                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-muted"
                       >
                         {headerCount} 个请求头
                       </span>
@@ -1789,15 +1610,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       return (
                         <span
                           data-testid={`mcp-oauth-status-${srv.id}`}
-                          className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                          style={{
-                            backgroundColor:
-                              oauthConn?.status === "connected"
-                                ? "color-mix(in srgb, #10b981 14%, transparent)"
-                                : "var(--bg-elevated)",
-                            color:
-                              oauthConn?.status === "connected" ? "#10b981" : "var(--text-secondary)"
-                          }}
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            oauthConn?.status === "connected"
+                              ? "bg-status-success-bg text-success"
+                              : "bg-elevated text-fg-secondary"
+                          }`}
                         >
                           OAuth {statusLabel}
                           {oauthConn?.tokenMasked ? ` · ${oauthConn.tokenMasked}` : ""}
@@ -1807,8 +1624,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   </div>
                   {srv.description && (
                     <div
-                      className="mt-1 truncate pl-6 text-[11px]"
-                      style={{ color: "var(--text-secondary)" }}
+                      className="mt-1 truncate pl-6 text-[11px] text-fg-secondary"
                     >
                       {srv.description}
                     </div>
@@ -1816,8 +1632,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                   {detailLine && (
                     <div
                       title={detailLine}
-                      className="font-code mt-0.5 truncate pl-6 text-[11px]"
-                      style={{ color: "var(--text-muted)" }}
+                      className="font-code mt-0.5 truncate pl-6 text-[11px] text-fg-muted"
                     >
                       {detailLine}
                     </div>
@@ -1836,11 +1651,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                               data-testid={`mcp-oauth-authorize-${srv.id}`}
                               disabled={oauthBusy}
                               onClick={() => void handleStartMcpOAuth(srv)}
-                              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium"
-                              style={{
-                                backgroundColor: "var(--accent-soft)",
-                                color: "var(--accent)"
-                              }}
+                              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium bg-accent-soft text-accent"
                             >
                               <ExternalLink className="h-3 w-3" />
                               <span>{oauthConn?.status === "connected" ? "重新授权" : "授权连接"}</span>
@@ -1852,11 +1663,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                                   data-testid={`mcp-oauth-refresh-${srv.id}`}
                                   disabled={oauthBusy}
                                   onClick={() => void handleRefreshMcpOAuth(srv)}
-                                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px]"
-                                  style={{
-                                    backgroundColor: "var(--bg-elevated)",
-                                    color: "var(--text-secondary)"
-                                  }}
+                                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] bg-elevated text-fg-secondary"
                                 >
                                   <RefreshCw className="h-3 w-3" />
                                   <span>刷新令牌</span>
@@ -1868,11 +1675,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                                 data-testid={`mcp-oauth-revoke-${srv.id}`}
                                 disabled={oauthBusy}
                                 onClick={() => void handleRevokeMcpOAuth(srv)}
-                                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px]"
-                                style={{
-                                  backgroundColor: "var(--bg-elevated)",
-                                  color: "var(--text-muted)"
-                                }}
+                                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] bg-elevated text-fg-muted"
                               >
                                 <Unlink className="h-3 w-3" />
                                 <span>撤销授权</span>
@@ -1892,19 +1695,14 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                                   }))
                                 }
                                 placeholder="输入备用授权码"
-                                className="font-code w-44 rounded px-2 py-0.5 text-[11px] outline-none"
-                                style={{
-                                  backgroundColor: "var(--bg-elevated)",
-                                  border: "1px solid var(--border-strong)"
-                                }}
+                                className="font-code w-44 rounded px-2 py-0.5 text-[11px] outline-none bg-elevated border border-strong"
                               />
                               <button
                                 type="button"
                                 data-testid={`mcp-oauth-manual-submit-${srv.id}`}
                                 disabled={oauthBusy || !(manualOAuthCodeById[srv.id] ?? "").trim()}
                                 onClick={() => void handleCompleteManualOAuth(srv)}
-                                className="rounded px-2 py-0.5 text-[11px] font-medium text-white disabled:opacity-50"
-                                style={{ backgroundColor: "var(--accent)" }}
+                                className="rounded px-2 py-0.5 text-[11px] font-medium text-on-solid disabled:opacity-50 bg-accent"
                               >
                                 完成授权
                               </button>
@@ -1922,7 +1720,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                     aria-label={`测试连接器 ${srv.name}`}
                     disabled={isTesting}
                     onClick={() => void handleTestSavedServer(srv)}
-                    className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                    className="rounded-lg p-1.5 hover:bg-hover disabled:opacity-50"
                   >
                     {isTesting ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1935,7 +1733,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                     title="编辑连接器"
                     aria-label={`编辑连接器 ${srv.name}`}
                     onClick={() => openEditMcpForm(srv)}
-                    className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                    className="rounded-lg p-1.5 hover:bg-hover"
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </button>
@@ -1944,7 +1742,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                     title="删除连接器"
                     aria-label={`删除连接器 ${srv.name}`}
                     onClick={() => void handleDeleteMcpServer(srv)}
-                    className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                    className="rounded-lg p-1.5 hover:bg-hover"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -2115,16 +1913,15 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
       ref={sectionRef}
       tabIndex={-1}
       data-testid="settings-plugins-section"
-      className="space-y-3 pt-4 outline-none"
-      style={{ borderTop: "1px solid var(--border-subtle)" }}
+      className="space-y-3 pt-4 outline-none border-t border-subtle"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Blocks className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <Blocks className="h-3.5 w-3.5 text-accent" />
             <span>插件与能力包</span>
           </h3>
-          <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <p className="mt-0.5 text-[11px] text-fg-secondary">
             将多个 Skills 与 MCP 连接器打包为可一键启停的能力包，并与引擎和上下文监控同步生效。
           </p>
         </div>
@@ -2134,8 +1931,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
             type="button"
             aria-label="添加插件"
             onClick={openAddForm}
-            className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-on-solid bg-accent"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>添加插件</span>
@@ -2146,11 +1942,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
       {formOpen && (
         <div
           data-testid="plugin-form"
-          className="space-y-2.5 rounded-xl p-3.5"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-strong)"
-          }}
+          className="space-y-2.5 rounded-xl p-3.5 bg-sidebar border border-strong"
         >
           <div className="flex items-center justify-between">
             <div className="font-semibold">
@@ -2159,8 +1951,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
             <button
               type="button"
               onClick={resetForm}
-              className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--text-secondary)" }}
+              className="rounded px-2 py-0.5 text-[11px] hover:bg-hover text-fg-secondary"
             >
               取消
             </button>
@@ -2168,7 +1959,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <label className="mb-1 block text-[11px] text-fg-secondary">
                 插件名称
               </label>
               <input
@@ -2181,17 +1972,12 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                   setName(e.target.value);
                   if (error) setError(null);
                 }}
-                className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  color: "var(--text-primary)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated text-fg border border-subtle"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <label className="mb-1 block text-[11px] text-fg-secondary">
                 描述
               </label>
               <input
@@ -2200,29 +1986,20 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                 placeholder="一键同步启用的 Skills 与连接器"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  color: "var(--text-primary)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated text-fg border border-subtle"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div
-              className="space-y-1.5 rounded-xl p-2.5"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="space-y-1.5 rounded-xl p-2.5 bg-elevated border border-subtle"
             >
-              <div className="text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+              <div className="text-[11px] font-medium text-fg-secondary">
                 已关联 Skills（{selectedSkills.length}）
               </div>
               {skills.length === 0 ? (
-                <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <div className="text-[11px] text-fg-muted">
                   暂未发现工作区 Skills。
                 </div>
               ) : (
@@ -2255,27 +2032,18 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                 placeholder="额外 Skill ID（逗号分隔）"
                 value={customSkillsInput}
                 onChange={(e) => setCustomSkillsInput(e.target.value)}
-                className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
-                style={{
-                  backgroundColor: "var(--bg-sidebar)",
-                  color: "var(--text-primary)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-sidebar text-fg border border-subtle"
               />
             </div>
 
             <div
-              className="space-y-1.5 rounded-xl p-2.5"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="space-y-1.5 rounded-xl p-2.5 bg-elevated border border-subtle"
             >
-              <div className="text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+              <div className="text-[11px] font-medium text-fg-secondary">
                 已关联 MCP 连接器（{selectedMcps.length}）
               </div>
               {mcpServers.length === 0 ? (
-                <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <div className="text-[11px] text-fg-muted">
                   请先在上方添加 MCP 连接器再关联到此插件。
                 </div>
               ) : (
@@ -2297,7 +2065,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                           }
                         />
                         <span className="truncate">{srv.name}</span>
-                        <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+                        <span className="font-code text-[10px] text-fg-muted">
                           （{MCP_TRANSPORT_META[srv.transport].shortLabel}）
                         </span>
                       </label>
@@ -2322,8 +2090,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
             <div
               role="alert"
               data-testid="plugin-form-error"
-              className="rounded-lg bg-red-500/10 px-2.5 py-1.5 text-[11px]"
-              style={{ color: "var(--diff-del-fg)" }}
+              className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-diff-del-fg"
             >
               {error}
             </div>
@@ -2333,11 +2100,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
             <button
               type="button"
               onClick={resetForm}
-              className="rounded-lg px-3 py-1.5 font-medium hover:bg-[var(--bg-hover)]"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="rounded-lg px-3 py-1.5 font-medium hover:bg-hover bg-elevated border border-subtle"
             >
               取消
             </button>
@@ -2345,8 +2108,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
               type="button"
               disabled={busy}
               onClick={() => void handleSave()}
-              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-white disabled:opacity-50"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-on-solid disabled:opacity-50 bg-accent"
             >
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               <span>{editingPluginId ? "更新插件" : "保存插件"}</span>
@@ -2359,13 +2121,8 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
         <div
           role="status"
           className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
-            feedback.ok ? "" : "bg-red-500/10"
+            feedback.ok ? "bg-accent-soft text-fg" : "bg-danger/10 text-diff-del-fg"
           }`}
-          style={
-            feedback.ok
-              ? { backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }
-              : { color: "var(--diff-del-fg)" }
-          }
         >
           {feedback.text}
         </div>
@@ -2374,12 +2131,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
       {plugins.length === 0 ? (
         !formOpen && (
           <div
-            className="rounded-xl px-3.5 py-3 text-[11px]"
-            style={{
-              backgroundColor: "var(--bg-sidebar)",
-              border: "1px dashed var(--border-strong)",
-              color: "var(--text-muted)"
-            }}
+            className="rounded-xl px-3.5 py-3 text-[11px] bg-sidebar border border-dashed border-strong text-fg-muted"
           >
             暂未配置插件，点击「添加插件」即可将 Skills 与 MCP 连接器打包管理。
           </div>
@@ -2390,11 +2142,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
             <div
               key={pl.id}
               data-testid={`plugin-item-${pl.id}`}
-              className="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 bg-sidebar border border-subtle"
             >
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -2406,29 +2154,21 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                   />
                   <span className="truncate font-semibold">{pl.name}</span>
                   <span
-                    className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                    style={
-                      pl.enabled
-                        ? { backgroundColor: "var(--accent-soft)", color: "var(--accent)" }
-                        : { backgroundColor: "var(--bg-elevated)", color: "var(--text-muted)" }
-                    }
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                      pl.enabled ? "bg-accent-soft text-accent" : "bg-elevated text-fg-muted"
+                    }`}
                   >
                     {pl.enabled ? "已启用" : "已停用"}
                   </span>
                   <span
-                    className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      color: "var(--text-secondary)"
-                    }}
+                    className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
                   >
                     {pl.skills.length} 个 Skill · {pl.mcpServerIds.length} 个 MCP
                   </span>
                 </div>
                 {pl.description && (
                   <div
-                    className="mt-1 truncate pl-6 text-[11px]"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="mt-1 truncate pl-6 text-[11px] text-fg-secondary"
                   >
                     {pl.description}
                   </div>
@@ -2441,7 +2181,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                   title="编辑插件"
                   aria-label={`编辑插件 ${pl.name}`}
                   onClick={() => openEditForm(pl)}
-                  className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                  className="rounded-lg p-1.5 hover:bg-hover"
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
@@ -2450,7 +2190,7 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
                   title="删除插件"
                   aria-label={`删除插件 ${pl.name}`}
                   onClick={() => void handleDelete(pl)}
-                  className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+                  className="rounded-lg p-1.5 hover:bg-hover"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>

@@ -7,6 +7,7 @@ import {
   normalizeAutoArchiveDays
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { Button, Card, Input } from "../primitives/index.js";
 
 /**
  * Settings 弹窗内的「自动归档策略」分区：
@@ -132,56 +133,45 @@ export const AutoArchiveSettingsSection: React.FC<{
       ref={sectionRef}
       tabIndex={-1}
       data-testid="settings-auto-archive-section"
-      className="space-y-3 pt-4 outline-none"
-      style={{ borderTop: "1px solid var(--border-subtle)" }}
+      className="space-y-3 pt-4 outline-none border-t border-subtle"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Archive className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <Archive className="h-3.5 w-3.5 text-accent" />
             <span>自动归档策略</span>
           </h3>
-          <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <p className="mt-0.5 text-[11px] text-fg-secondary">
             超过指定天数无活动的普通对话将在启动或策略保存时自动移入已归档列表，临时会话不参与归档。
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="xs"
             data-testid="reset-auto-archive-btn"
             disabled={busy || isDefault}
             onClick={() => void handleResetDefaults()}
-            className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-secondary)"
-            }}
+            className="px-2.5 py-1.5 text-fg-secondary disabled:opacity-45"
           >
             恢复默认归档
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="primary"
+            size="xs"
             data-testid="save-auto-archive-btn"
             disabled={busy || !hasChanges || !isDaysValid}
             onClick={() => void handleSave()}
-            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-45"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="px-3 py-1.5 disabled:opacity-45"
           >
             {busy && <Loader2 className="h-3 w-3 animate-spin" />}
             <span>保存归档策略</span>
-          </button>
+          </Button>
         </div>
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div
-          className="space-y-2 rounded-xl p-3"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-subtle)"
-          }}
-        >
+        <Card variant="sidebar" padding="sm" className="space-y-2">
           <label className="flex cursor-pointer items-start gap-2.5">
             <input
               type="checkbox"
@@ -191,13 +181,13 @@ export const AutoArchiveSettingsSection: React.FC<{
                 setEnabledDraft(e.target.checked);
                 if (feedback) setFeedback(null);
               }}
-              className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--accent)]"
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-accent"
             />
             <span className="min-w-0">
-              <span className="block text-xs font-medium" style={{ color: "var(--text-primary)" }}>
+              <span className="block text-xs font-medium text-fg">
                 超过指定天数无活动自动归档
               </span>
-              <span className="mt-0.5 block text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <span className="mt-0.5 block text-[11px] text-fg-muted">
                 开启后可随时在侧栏「已归档」中恢复对话，取消归档后会刷新活跃时间避免立即再次归档。
               </span>
             </span>
@@ -212,31 +202,24 @@ export const AutoArchiveSettingsSection: React.FC<{
                 setSkipPinnedDraft(e.target.checked);
                 if (feedback) setFeedback(null);
               }}
-              className="h-3.5 w-3.5 shrink-0 accent-[var(--accent)]"
+              className="h-3.5 w-3.5 shrink-0 accent-accent"
             />
-            <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+            <span className="text-[11px] text-fg-secondary">
               跳过已置顶对话
             </span>
           </label>
-        </div>
+        </Card>
 
-        <div
-          className="rounded-xl p-3"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-subtle)"
-          }}
-        >
+        <Card variant="sidebar" padding="sm">
           <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="auto-archive-days-input"
-              className="text-xs font-medium"
-              style={{ color: "var(--text-primary)" }}
+              className="text-xs font-medium text-fg"
             >
               无活动天数阈值
             </label>
             <div className="flex items-center gap-1.5">
-              <input
+              <Input
                 ref={daysInputRef}
                 id="auto-archive-days-input"
                 type="number"
@@ -251,21 +234,17 @@ export const AutoArchiveSettingsSection: React.FC<{
                   if (feedback) setFeedback(null);
                 }}
                 aria-label="无活动天数阈值"
-                className="font-code w-20 rounded-lg px-2 py-1 text-right text-xs outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: isDaysValid
-                    ? "1px solid var(--border-subtle)"
-                    : "1px solid var(--diff-del-fg)",
-                  color: "var(--text-primary)"
-                }}
+                controlSize="xs"
+                className={`font-code w-20 text-right text-xs focus-visible:ring-2 focus-visible:ring-accent ${
+                  isDaysValid ? "border-subtle" : "border-diff-del-fg"
+                }`}
               />
-              <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <span className="text-[11px] text-fg-secondary">
                 天
               </span>
             </div>
           </div>
-          <p className="mt-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+          <p className="mt-1.5 text-[11px] text-fg-muted">
             允许范围：{MIN_AUTO_ARCHIVE_DAYS}–{MAX_AUTO_ARCHIVE_DAYS} 天（默认{" "}
             {DEFAULT_AUTO_ARCHIVE_DAYS} 天）。
           </p>
@@ -273,26 +252,20 @@ export const AutoArchiveSettingsSection: React.FC<{
             <div
               data-testid="auto-archive-days-error"
               role="alert"
-              className="mt-1.5 text-[11px]"
-              style={{ color: "var(--diff-del-fg)" }}
+              className="mt-1.5 text-[11px] text-diff-del-fg"
             >
               请输入 {MIN_AUTO_ARCHIVE_DAYS} 至 {MAX_AUTO_ARCHIVE_DAYS} 之间的整数天数。
             </div>
           )}
-        </div>
+        </Card>
       </div>
 
       {feedback && (
         <div
           data-testid="auto-archive-feedback"
           className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
-            feedback.ok ? "" : "bg-red-500/10"
+            feedback.ok ? "bg-accent-soft text-fg" : "bg-danger/10 text-diff-del-fg"
           }`}
-          style={
-            feedback.ok
-              ? { backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }
-              : { color: "var(--diff-del-fg)" }
-          }
         >
           {feedback.text}
         </div>

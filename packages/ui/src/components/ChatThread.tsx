@@ -33,7 +33,6 @@ import {
   XCircle
 } from "lucide-react";
 import {
-  DEFAULT_WORKTREE_BRANCH_PREFIX,
   getEnabledModels,
   type AttachmentRef,
   type ClarifyingQuestion,
@@ -43,7 +42,6 @@ import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { formatPermissionModeLabel, formatTakeoverReasonLabel } from "../utils/labels.js";
 import {
   isAwaitingInterruptStatus,
-  isEnvironmentGitRepo,
   useHarnessStore,
   type PendingInterruptState,
   type UiChatMessage
@@ -51,6 +49,7 @@ import {
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
+import { Badge, Button } from "../primitives/index.js";
 import { formatCompactTokens } from "../utils/context-metrics.js";
 import { formatTokenCount, formatUsageSourceLabel } from "../utils/token-usage.js";
 
@@ -59,11 +58,7 @@ const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
   return (
     <div
       data-testid="editorial-prose-block"
-      className="leading-[1.72]"
-      style={{
-        color: "var(--text-primary)",
-        fontSize: "var(--prose-font-size, 16px)"
-      }}
+      className="leading-[1.72] text-fg text-prose"
     >
       <MarkdownContent content={text} />
     </div>
@@ -78,25 +73,19 @@ const ReasoningPart: React.FC<{ text: string }> = ({ text }) => {
 
   return (
     <div
-      className="mb-2 rounded-xl px-3 py-2 text-xs"
-      style={{
-        backgroundColor: "var(--bg-sidebar)",
-        border: "1px solid var(--border-subtle)"
-      }}
+      className="mb-2 rounded-xl px-3 py-2 text-xs bg-sidebar border border-subtle"
     >
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1.5 font-medium"
-        style={{ color: "var(--text-secondary)" }}
+        className="flex items-center gap-1.5 font-medium text-fg-secondary"
       >
         {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
         <span>思考过程</span>
       </button>
       {expanded && (
         <div
-          className="mt-1.5 whitespace-pre-wrap leading-relaxed"
-          style={{ color: "var(--text-muted)" }}
+          className="mt-1.5 whitespace-pre-wrap leading-relaxed text-fg-muted"
         >
           {text}
         </div>
@@ -210,15 +199,13 @@ export const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
       data-tool-call-id={toolCallId}
       data-tool-name={toolName}
       data-tool-status={toolStatusAttr}
-      className="my-1.5 rounded-xl px-3 py-2 text-xs"
-      style={{
-        backgroundColor: "var(--bg-sidebar)",
-        border: isFailed
-          ? "1px solid var(--diff-del-fg)"
+      className={`my-1.5 rounded-xl px-3 py-2 text-xs bg-sidebar border ${
+        isFailed
+          ? "border-diff-del-fg"
           : isAwaitingInput
-            ? "1px solid var(--accent)"
-            : "1px solid var(--border-subtle)"
-      }}
+            ? "border-accent"
+            : "border-subtle"
+      }`}
     >
       <button
         type="button"
@@ -229,93 +216,72 @@ export const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
         <div className="flex min-w-0 items-center gap-2">
           {isAwaitingInput ? (
             <Clock
-              className="h-3.5 w-3.5 shrink-0"
-              style={{ color: "var(--accent)" }}
+              className="h-3.5 w-3.5 shrink-0 text-accent"
               aria-hidden="true"
             />
           ) : isRunning ? (
             <Loader2
-              className="h-3.5 w-3.5 shrink-0 animate-spin"
-              style={{ color: "var(--accent)" }}
+              className="h-3.5 w-3.5 shrink-0 animate-spin text-accent"
               aria-hidden="true"
             />
           ) : isFailed ? (
             <XCircle
-              className="h-3.5 w-3.5 shrink-0"
-              style={{ color: "var(--diff-del-fg)" }}
+              className="h-3.5 w-3.5 shrink-0 text-diff-del-fg"
               aria-hidden="true"
             />
           ) : toolName === "web_search" || toolName === "web_fetch" ? (
             <Globe
-              className="h-3.5 w-3.5 shrink-0"
-              style={{ color: "var(--accent)" }}
+              className="h-3.5 w-3.5 shrink-0 text-accent"
               aria-hidden="true"
             />
           ) : (
             <CheckCircle2
-              className="h-3.5 w-3.5 shrink-0"
-              style={{ color: "var(--diff-add-fg)" }}
+              className="h-3.5 w-3.5 shrink-0 text-diff-add-fg"
               aria-hidden="true"
             />
           )}
           <span
             className={`truncate font-medium ${
               toolName === "web_search" || toolName === "web_fetch" ? "" : "font-code"
-            }`}
-            style={{ color: "var(--text-primary)" }}
+            } text-fg`}
           >
             {webHeaderTitle}
           </span>
           {webSearchResults && !isFailed && (
-            <span
-              data-testid="web-search-result-count"
-              className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-              style={{
-                backgroundColor: "var(--accent-soft)",
-                color: "var(--accent)"
-              }}
-            >
+            <Badge data-testid="web-search-result-count" tone="soft" size="xs" pill>
               {webSearchResults.length} 条结果
-            </span>
+            </Badge>
           )}
           {isAwaitingInput && (
-            <span
-              data-testid="tool-call-awaiting-badge"
-              className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-              style={{
-                backgroundColor: "var(--accent-soft)",
-                color: "var(--accent)"
-              }}
-            >
+            <Badge data-testid="tool-call-awaiting-badge" tone="soft" size="xs" pill>
               等待输入
-            </span>
+            </Badge>
           )}
           {isFailed && (
-            <span
+            <Badge
               data-testid="tool-call-failed-badge"
-              className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-              style={{
-                backgroundColor: "var(--diff-del-bg)",
-                color: "var(--diff-del-fg)"
-              }}
+              tone="danger"
+              size="xs"
+              pill
+              className="bg-diff-del-bg text-diff-del-fg"
             >
               失败
-            </span>
+            </Badge>
           )}
         </div>
-        <span className="shrink-0" style={{ color: isFailed ? "var(--diff-del-fg)" : "var(--text-muted)" }}>
+        <span className={`shrink-0 ${isFailed ? "text-diff-del-fg" : "text-fg-muted"}`}>
           {isVerbose ? "收起" : "详情"}
         </span>
       </button>
 
       {isVerbose && (
-        <div className="mt-2 space-y-1.5 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+        <div className="mt-2 space-y-1.5 pt-2 border-t border-subtle">
           {(webSearchResults || webFetchDoc) && !showRawJson ? (
             <div className="space-y-2">
               {webSearchResults && (
                 <div className="space-y-1.5" data-testid="web-search-results-card">
                   {webSearchResults.length === 0 ? (
-                    <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    <div className="text-[11px] text-fg-muted">
                       未检索到匹配网页结果。
                     </div>
                   ) : (
@@ -331,40 +297,33 @@ export const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
                       return (
                         <div
                           key={`${item.url ?? idx}`}
-                          className="rounded-lg px-2.5 py-2"
-                          style={{
-                            backgroundColor: "var(--bg-elevated)",
-                            border: "1px solid var(--border-subtle)"
-                          }}
+                          className="rounded-lg px-2.5 py-2 bg-elevated border border-subtle"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <a
                               href={item.url}
                               target="_blank"
                               rel="noreferrer"
-                              className="truncate text-[11.5px] font-medium hover:underline"
-                              style={{ color: "var(--accent)" }}
+                              className="truncate text-[11.5px] font-medium hover:underline text-accent"
                             >
                               {item.title || item.url}
                             </a>
                             {typeof item.score === "number" && (
                               <span
-                                className="font-code shrink-0 text-[10px]"
-                                style={{ color: "var(--text-muted)" }}
+                                className="font-code shrink-0 text-[10px] text-fg-muted"
                               >
                                 相关度 {item.score.toFixed(2)}
                               </span>
                             )}
                           </div>
                           {host && (
-                            <div className="font-code truncate text-[10px]" style={{ color: "var(--text-muted)" }}>
+                            <div className="font-code truncate text-[10px] text-fg-muted">
                               {host}
                             </div>
                           )}
                           {(item.snippet || item.summary) && (
                             <p
-                              className="mt-1 line-clamp-2 text-[11px] leading-relaxed"
-                              style={{ color: "var(--text-secondary)" }}
+                              className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-fg-secondary"
                             >
                               {item.snippet || item.summary}
                             </p>
@@ -378,32 +337,26 @@ export const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
 
               {webFetchDoc && (
                 <div
-                  className="space-y-1.5 rounded-lg px-2.5 py-2"
+                  className="space-y-1.5 rounded-lg px-2.5 py-2 bg-elevated border border-subtle"
                   data-testid="web-fetch-result-card"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <a
                       href={webFetchDoc.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="truncate text-[11.5px] font-medium hover:underline"
-                      style={{ color: "var(--accent)" }}
+                      className="truncate text-[11.5px] font-medium hover:underline text-accent"
                     >
                       {webFetchDoc.title || webFetchDoc.url}
                     </a>
-                    <span className="font-code shrink-0 text-[10px]" style={{ color: "var(--text-muted)" }}>
+                    <span className="font-code shrink-0 text-[10px] text-fg-muted">
                       {webFetchDoc.totalChars ?? (webFetchDoc.content?.length ?? 0)} 字符
                       {webFetchDoc.truncated ? "（已截断）" : ""}
                     </span>
                   </div>
                   {webFetchDoc.content && (
                     <pre
-                      className="slim-scroll max-h-40 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed"
-                      style={{ color: "var(--text-secondary)" }}
+                      className="slim-scroll max-h-40 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed text-fg-secondary"
                     >
                       {webFetchDoc.content.slice(0, 1200)}
                       {webFetchDoc.content.length > 1200 ? "\n..." : ""}
@@ -416,8 +369,7 @@ export const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowRawJson(true)}
-                  className="text-[10.5px] hover:underline"
-                  style={{ color: "var(--text-muted)" }}
+                  className="text-[10.5px] hover:underline text-fg-muted"
                 >
                   查看原始 JSON
                 </button>
@@ -430,32 +382,24 @@ export const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowRawJson(false)}
-                    className="text-[10.5px] hover:underline"
-                    style={{ color: "var(--text-muted)" }}
+                    className="text-[10.5px] hover:underline text-fg-muted"
                   >
                     返回卡片视图
                   </button>
                 </div>
               )}
               {/* Verbose 工具参数/结果：长行不折行但保留可见横滑（.slim-scroll），可滚到行尾（Issue #21） */}
-              <pre className="font-code slim-scroll overflow-x-auto text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <pre className="font-code slim-scroll overflow-x-auto text-[11px] text-fg-secondary">
                 {JSON.stringify(args, null, 2)}
               </pre>
               {result !== undefined && (
                 <pre
                   data-testid={isFailed ? "tool-call-error-output" : "tool-call-output"}
                   className={`font-code slim-scroll max-h-40 overflow-auto text-[11px] ${
-                    isFailed ? "rounded-lg p-2" : ""
-                  }`}
-                  style={
                     isFailed
-                      ? {
-                          backgroundColor: "var(--diff-del-bg)",
-                          border: "1px solid var(--diff-del-fg)",
-                          color: "var(--diff-del-fg)"
-                        }
-                      : { color: "var(--text-muted)" }
-                  }
+                      ? "rounded-lg p-2 bg-diff-del-bg border border-diff-del-fg text-diff-del-fg"
+                      : "text-fg-muted"
+                  }`}
                 >
                   {webErrorText
                     ? webErrorText
@@ -518,15 +462,15 @@ function isImageAttachment(att: AttachmentRef): boolean {
  */
 function renderAttachmentIcon(att: AttachmentRef): React.ReactNode {
   if (isImageAttachment(att)) {
-    return <ImageIcon className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />;
+    return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />;
   }
   if (att.kind === "folder") {
-    return <Folder className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-secondary)" }} aria-hidden="true" />;
+    return <Folder className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />;
   }
   if (att.kind === "connector") {
-    return <Plug className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-secondary)" }} aria-hidden="true" />;
+    return <Plug className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />;
   }
-  return <FileText className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-secondary)" }} aria-hidden="true" />;
+  return <FileText className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />;
 }
 
 interface AffectedFileSummary {
@@ -691,7 +635,7 @@ const MessageActionConfirmDialog: React.FC<{
   return (
     <ModalBackdrop title={modal.title} onClose={onClose} maxWidthClass="max-w-lg">
       <div className="space-y-4 text-sm" data-testid="message-action-dialog">
-        <p className="leading-relaxed" style={{ color: "var(--text-primary)" }}>
+        <p className="leading-relaxed text-fg">
           {modal.description}
         </p>
 
@@ -699,16 +643,10 @@ const MessageActionConfirmDialog: React.FC<{
         <div
           role="note"
           data-testid="rewind-nonfile-warning"
-          className="flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 text-xs leading-relaxed"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-strong)",
-            color: "var(--text-secondary)"
-          }}
+          className="flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 text-xs leading-relaxed bg-sidebar border border-strong text-fg-secondary"
         >
           <AlertTriangle
-            className="mt-0.5 h-4 w-4 shrink-0"
-            style={{ color: "var(--status-warn-fg, var(--accent))" }}
+            className="mt-0.5 h-4 w-4 shrink-0 text-warn"
             aria-hidden="true"
           />
           <span>
@@ -718,15 +656,10 @@ const MessageActionConfirmDialog: React.FC<{
 
         {/* 受影响文件列表 */}
         <div
-          className="rounded-xl p-3"
-          style={{
-            backgroundColor: "var(--bg-composer)",
-            border: "1px solid var(--border-subtle)"
-          }}
+          className="rounded-xl p-3 bg-composer border border-subtle"
         >
           <div
-            className="mb-2 flex items-center justify-between text-xs font-medium"
-            style={{ color: "var(--text-secondary)" }}
+            className="mb-2 flex items-center justify-between text-xs font-medium text-fg-secondary"
           >
             <span>受影响的工作区文件变更（{modal.affectedFiles.length}）</span>
             <span>受影响回合：{modal.affectedTurnCount}</span>
@@ -736,22 +669,18 @@ const MessageActionConfirmDialog: React.FC<{
               {modal.affectedFiles.map((file) => (
                 <li
                   key={file.filePath}
-                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
-                  style={{
-                    backgroundColor: "var(--bg-canvas)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 bg-canvas border border-subtle"
                 >
                   <span className="font-code min-w-0 truncate" title={file.filePath}>
                     {file.filePath}
                   </span>
                   <span className="font-code shrink-0 text-[11px]">
                     {file.willDelete ? (
-                      <span style={{ color: "var(--diff-del-fg)" }}>新建文件（还原将删除）</span>
+                      <span className="text-diff-del-fg">新建文件（还原将删除）</span>
                     ) : (
                       <>
-                        <span style={{ color: "var(--diff-add-fg)" }}>+{file.additions}</span>{" "}
-                        <span style={{ color: "var(--diff-del-fg)" }}>-{file.deletions}</span>
+                        <span className="text-diff-add-fg">+{file.additions}</span>{" "}
+                        <span className="text-diff-del-fg">-{file.deletions}</span>
                       </>
                     )}
                   </span>
@@ -759,7 +688,7 @@ const MessageActionConfirmDialog: React.FC<{
               ))}
             </ul>
           ) : (
-            <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+            <p className="text-xs text-fg-muted">
               该范围内未检测到工作区文件变更记录。
             </p>
           )}
@@ -769,11 +698,7 @@ const MessageActionConfirmDialog: React.FC<{
         <div role="radiogroup" aria-label="选择回退策略" className="space-y-2">
           <label
             data-testid="rewind-mode-chat-only"
-            className="flex cursor-pointer items-start gap-2.5 rounded-xl px-3.5 py-2.5 transition"
-            style={{
-              backgroundColor: !restoreFiles ? "var(--accent-soft)" : "var(--bg-sidebar)",
-              border: !restoreFiles ? "1px solid var(--accent)" : "1px solid var(--border-subtle)"
-            }}
+            className={`flex cursor-pointer items-start gap-2.5 rounded-xl px-3.5 py-2.5 transition border ${!restoreFiles ? "bg-accent-soft" : "bg-sidebar"} ${!restoreFiles ? "border-accent" : "border-subtle"}`}
           >
             <input
               type="radio"
@@ -783,10 +708,10 @@ const MessageActionConfirmDialog: React.FC<{
               onChange={() => setRestoreFiles(false)}
             />
             <div className="min-w-0">
-              <div className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
+              <div className="text-xs font-medium text-fg">
                 仅回退对话
               </div>
-              <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <div className="mt-0.5 text-[11px] text-fg-secondary">
                 仅裁剪对话历史与检查点状态，保留当前工作区中的全部文件修改。
               </div>
             </div>
@@ -796,15 +721,7 @@ const MessageActionConfirmDialog: React.FC<{
             data-testid="rewind-mode-restore-files"
             className={`flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 transition ${
               hasAffectedFiles ? "cursor-pointer" : "cursor-not-allowed opacity-55"
-            }`}
-            style={{
-              backgroundColor:
-                restoreFiles && hasAffectedFiles ? "var(--accent-soft)" : "var(--bg-sidebar)",
-              border:
-                restoreFiles && hasAffectedFiles
-                  ? "1px solid var(--accent)"
-                  : "1px solid var(--border-subtle)"
-            }}
+            } border ${restoreFiles && hasAffectedFiles ? "bg-accent-soft" : "bg-sidebar"} ${restoreFiles && hasAffectedFiles ? "border-accent" : "border-subtle"}`}
           >
             <input
               type="radio"
@@ -817,10 +734,10 @@ const MessageActionConfirmDialog: React.FC<{
               }}
             />
             <div className="min-w-0">
-              <div className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
+              <div className="text-xs font-medium text-fg">
                 回退对话并还原该回合文件变更
               </div>
-              <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <div className="mt-0.5 text-[11px] text-fg-secondary">
                 {hasAffectedFiles
                   ? `将受影响的 ${modal.affectedFiles.length} 个文件恢复到修改前内容（回合内新建的文件将被移除）。`
                   : "当前范围内无文件变更快照可还原。"}
@@ -834,12 +751,7 @@ const MessageActionConfirmDialog: React.FC<{
             type="button"
             disabled={submitting}
             onClick={onClose}
-            className="rounded-lg px-3 py-1.5 text-xs font-medium transition hover:opacity-85 disabled:opacity-50"
-            style={{
-              backgroundColor: "var(--bg-sidebar)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-secondary)"
-            }}
+            className="rounded-lg px-3 py-1.5 text-xs font-medium transition hover:opacity-85 disabled:opacity-50 bg-sidebar border border-subtle text-fg-secondary"
           >
             取消
           </button>
@@ -848,11 +760,7 @@ const MessageActionConfirmDialog: React.FC<{
             data-testid="message-action-confirm-btn"
             disabled={submitting}
             onClick={() => void handleConfirm()}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition hover:opacity-90 disabled:opacity-50"
-            style={{
-              backgroundColor: "var(--accent)",
-              color: "#ffffff"
-            }}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition hover:opacity-90 disabled:opacity-50 bg-accent text-on-solid"
           >
             {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
             <span>{modal.confirmLabel}</span>
@@ -1005,17 +913,9 @@ const UserMessageRow: React.FC = () => {
       <div
         className={`flex min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 leading-relaxed transition-shadow duration-300 ${
           isEditing ? "w-full max-w-[82%]" : "max-w-[82%]"
+        } bg-composer border text-fg text-chat-user ${
+          highlighted || isEditing ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
         }`}
-        style={{
-          backgroundColor: "var(--bg-composer)",
-          border:
-            highlighted || isEditing
-              ? "1px solid var(--accent)"
-              : "1px solid var(--border-subtle)",
-          boxShadow: highlighted || isEditing ? "0 0 0 2px var(--accent-soft)" : undefined,
-          color: "var(--text-primary)",
-          fontSize: "var(--chat-user-font-size, 14.5px)"
-        }}
       >
         {isEditing ? (
           <div className="flex flex-col gap-2" data-testid="user-message-edit-box">
@@ -1042,24 +942,14 @@ const UserMessageRow: React.FC = () => {
                   submitEdit();
                 }
               }}
-              className="w-full resize-y rounded-xl px-3 py-2 text-sm outline-none"
-              style={{
-                backgroundColor: "var(--bg-canvas)",
-                border: "1px solid var(--border-strong)",
-                color: "var(--text-primary)"
-              }}
+              className="w-full resize-y rounded-xl px-3 py-2 text-sm outline-none bg-canvas border border-strong text-fg"
             />
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
                 data-testid="user-message-edit-cancel"
                 onClick={() => setIsEditing(false)}
-                className="rounded-lg px-2.5 py-1 text-xs transition hover:opacity-85"
-                style={{
-                  backgroundColor: "var(--bg-sidebar)",
-                  border: "1px solid var(--border-subtle)",
-                  color: "var(--text-secondary)"
-                }}
+                className="rounded-lg px-2.5 py-1 text-xs transition hover:opacity-85 bg-sidebar border border-subtle text-fg-secondary"
               >
                 取消
               </button>
@@ -1068,11 +958,7 @@ const UserMessageRow: React.FC = () => {
                 data-testid="user-message-edit-submit"
                 disabled={isMutationBlocked}
                 onClick={submitEdit}
-                className="rounded-lg px-3 py-1 text-xs font-medium transition hover:opacity-90 disabled:opacity-50"
-                style={{
-                  backgroundColor: "var(--accent)",
-                  color: "#ffffff"
-                }}
+                className="rounded-lg px-3 py-1 text-xs font-medium transition hover:opacity-90 disabled:opacity-50 bg-accent text-on-solid"
               >
                 保存并重发
               </button>
@@ -1094,19 +980,13 @@ const UserMessageRow: React.FC = () => {
                   title={att.name}
                   data-attachment-id={att.id}
                   data-attachment-kind={att.kind}
-                  className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs"
-                  style={{
-                    backgroundColor: "var(--bg-sidebar)",
-                    border: "1px solid var(--border-strong)",
-                    color: "var(--text-primary)"
-                  }}
+                  className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs bg-sidebar border border-strong text-fg"
                 >
                   {renderAttachmentIcon(att)}
                   <span className="min-w-0 truncate font-medium">{att.name}</span>
                   {sizeLabel && (
                     <span
-                      className="shrink-0 text-[10px]"
-                      style={{ color: "var(--text-muted)" }}
+                      className="shrink-0 text-[10px] text-fg-muted"
                     >
                       {sizeLabel}
                     </span>
@@ -1130,11 +1010,7 @@ const UserMessageRow: React.FC = () => {
             title={isMutationBlocked ? "当前回合运行中，暂不可编辑重发" : "编辑并重发此消息"}
             disabled={isMutationBlocked}
             onClick={startEditing}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
-            style={{
-              color: "var(--text-secondary)",
-              backgroundColor: "transparent"
-            }}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
           >
             <Pencil className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>编辑重发</span>
@@ -1148,11 +1024,7 @@ const UserMessageRow: React.FC = () => {
             onClick={() =>
               actions?.forkFromMessage({ messageId: message.id, userMessageId: message.id })
             }
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
-            style={{
-              color: "var(--text-secondary)",
-              backgroundColor: "transparent"
-            }}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
           >
             <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>从此分叉</span>
@@ -1169,11 +1041,7 @@ const UserMessageRow: React.FC = () => {
                 title: "确认回退到该消息之前"
               })
             }
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
-            style={{
-              color: "var(--text-secondary)",
-              backgroundColor: "transparent"
-            }}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
           >
             <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>回退到此处前</span>
@@ -1255,22 +1123,14 @@ const AssistantMessageRow: React.FC = () => {
 
   return (
     <div
-      className="group rounded-2xl py-3 transition-colors duration-300"
+      className={`group rounded-2xl py-3 transition-colors duration-300 ${
+        highlighted ? "bg-accent-soft px-3 ring-1 ring-accent" : ""
+      }`}
       data-message-id={message.id}
       data-message-role="assistant"
       data-checkpoint-id={resolvedCheckpointId ?? undefined}
       data-turn-user-message-id={turnUserMsgId ?? undefined}
       data-search-highlighted={highlighted ? "true" : undefined}
-      style={
-        highlighted
-          ? {
-              backgroundColor: "var(--accent-soft)",
-              boxShadow: "0 0 0 1px var(--accent)",
-              paddingLeft: "12px",
-              paddingRight: "12px"
-            }
-          : undefined
-      }
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         const selected = window.getSelection()?.toString().trim() ?? "";
@@ -1407,18 +1267,14 @@ const AssistantMessageRow: React.FC = () => {
               type="button"
               data-pill-kind="diff"
               onClick={() => openDiff(d.diffId)}
-              className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition hover:opacity-85"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition hover:opacity-85 bg-sidebar border border-subtle"
             >
-              <FileDiff className="h-3.5 w-3.5" style={{ color: "var(--text-secondary)" }} />
+              <FileDiff className="h-3.5 w-3.5 text-fg-secondary" />
               <span className="font-code">{d.filePath}</span>
-              <span className="font-code" style={{ color: "var(--diff-add-fg)" }}>
+              <span className="font-code text-diff-add-fg">
                 +{d.additions}
               </span>
-              <span className="font-code" style={{ color: "var(--diff-del-fg)" }}>
+              <span className="font-code text-diff-del-fg">
                 -{d.deletions}
               </span>
             </button>
@@ -1429,11 +1285,7 @@ const AssistantMessageRow: React.FC = () => {
               type="button"
               data-pill-kind="artifact"
               onClick={() => openArtifact(a.artifactId)}
-              className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition hover:opacity-85"
-              style={{
-                backgroundColor: "var(--accent-soft)",
-                color: "var(--accent)"
-              }}
+              className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition hover:opacity-85 bg-accent-soft text-accent"
             >
               <Sparkles className="h-3.5 w-3.5" />
               <span>
@@ -1462,11 +1314,7 @@ const AssistantMessageRow: React.FC = () => {
                   userMessageId: turnUserMsgId
                 })
               }
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
-              style={{
-                color: "var(--text-secondary)",
-                backgroundColor: "transparent"
-              }}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
             >
               <RefreshCw className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>重新生成</span>
@@ -1485,11 +1333,7 @@ const AssistantMessageRow: React.FC = () => {
                 checkpointId: resolvedCheckpointId
               })
             }
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
-            style={{
-              color: "var(--text-secondary)",
-              backgroundColor: "transparent"
-            }}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
           >
             <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>从此分叉</span>
@@ -1508,11 +1352,7 @@ const AssistantMessageRow: React.FC = () => {
               }
               disabled={isActionBusy}
               onClick={triggerRewind}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
-              style={{
-                color: "var(--text-secondary)",
-                backgroundColor: "transparent"
-              }}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
             >
               <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>
@@ -1522,8 +1362,7 @@ const AssistantMessageRow: React.FC = () => {
           ) : null}
           {resolvedCheckpointId && (
             <span
-              className="font-code ml-1 text-[10px] select-none"
-              style={{ color: "var(--text-muted)" }}
+              className="font-code ml-1 text-[10px] select-none text-fg-muted"
               title={`LangGraph 检查点：${resolvedCheckpointId}`}
               data-testid="msg-checkpoint-badge"
             >
@@ -1536,8 +1375,7 @@ const AssistantMessageRow: React.FC = () => {
       {usage && (usage.totalTokens > 0 || usage.inputTokens > 0 || usage.outputTokens > 0) && (
         <div
           data-testid="message-token-usage"
-          className="font-code mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px]"
-          style={{ color: "var(--text-muted)" }}
+          className="font-code mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-fg-muted"
         >
           <span>{formatUsageSourceLabel(usage.source)}</span>
           {usage.modelLabel && <span>· {usage.modelLabel}</span>}
@@ -1563,17 +1401,12 @@ export const LiveTodoStrip: React.FC = () => {
     <div data-live-todo-container className="min-w-0 shrink-0 px-6 pb-3">
       <section
         aria-label="实时执行计划"
-        className="mx-auto w-full min-w-0 max-w-[740px] rounded-xl px-3 py-2"
-        style={{
-          backgroundColor: "var(--bg-sidebar)",
-          border: "1px solid var(--border-subtle)"
-        }}
+        className="mx-auto w-full min-w-0 max-w-[740px] rounded-xl px-3 py-2 bg-sidebar border border-subtle"
       >
         <div className="flex min-w-0 items-center gap-2">
-          <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span
-            className="min-w-0 truncate text-[11px] font-medium tracking-[0.06em]"
-            style={{ color: "var(--text-secondary)" }}
+            className="min-w-0 truncate text-[11px] font-medium tracking-[0.06em] text-fg-secondary"
           >
             实时执行计划
           </span>
@@ -1583,8 +1416,7 @@ export const LiveTodoStrip: React.FC = () => {
             aria-controls={contentId}
             aria-label={expanded ? "收起执行计划" : "展开执行计划"}
             onClick={() => setExpanded((v) => !v)}
-            className="ml-auto flex min-h-6 shrink-0 items-center gap-1 rounded-md px-1.5 py-1 transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-            style={{ color: "var(--text-secondary)" }}
+            className="ml-auto flex min-h-6 shrink-0 items-center gap-1 rounded-md px-1.5 py-1 transition hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent text-fg-secondary"
           >
             <span className="text-[10px]">
               已完成 {todos.filter((t) => t.status === "completed").length}/{todos.length}
@@ -1601,18 +1433,16 @@ export const LiveTodoStrip: React.FC = () => {
             {todos.map((todo) => (
               <div key={todo.id} className="flex min-w-0 items-start gap-2 text-[12px] leading-5">
                 {todo.status === "completed" ? (
-                  <CheckCircle2 className="mt-[3px] h-3.5 w-3.5 shrink-0" style={{ color: "var(--diff-add-fg)" }} />
+                  <CheckCircle2 className="mt-[3px] h-3.5 w-3.5 shrink-0 text-diff-add-fg" />
                 ) : todo.status === "in_progress" ? (
-                  <Loader2 className="mt-[3px] h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                  <Loader2 className="mt-[3px] h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
                 ) : (
-                  <Circle className="mt-[3px] h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+                  <Circle className="mt-[3px] h-3.5 w-3.5 shrink-0 text-fg-muted" />
                 )}
                 <span
-                  className="min-w-0 break-words"
-                  style={{
-                    color: todo.status === "completed" ? "var(--text-muted)" : "var(--text-primary)",
-                    textDecoration: todo.status === "completed" ? "line-through" : "none"
-                  }}
+                  className={`min-w-0 break-words ${
+                    todo.status === "completed" ? "line-through text-fg-muted" : "text-fg"
+                  }`}
                 >
                   {todo.content}
                 </span>
@@ -1722,11 +1552,7 @@ const InterruptErrorAlert: React.FC<{ message: string | null }> = ({ message }) 
   return (
     <div
       role="alert"
-      className="mt-3 break-words rounded-lg px-2.5 py-1.5 text-[11px]"
-      style={{
-        backgroundColor: "var(--diff-del-bg)",
-        color: "var(--diff-del-fg)"
-      }}
+      className="mt-3 break-words rounded-lg px-2.5 py-1.5 text-[11px] bg-diff-del-bg text-diff-del-fg"
     >
       {message}
     </div>
@@ -1741,43 +1567,33 @@ const InterruptActionButton: React.FC<{
   onClick: () => void;
   children: React.ReactNode;
 }> = ({ variant, disabled = false, loading = false, muted = false, onClick, children }) => {
-  const baseStyle: React.CSSProperties =
-    variant === "primary"
-      ? muted
-        ? {
-            backgroundColor: "var(--bg-hover)",
-            color: "var(--text-muted)",
-            border: "1px solid var(--border-subtle)"
-          }
-        : {
-            backgroundColor: "var(--accent)",
-            color: "#ffffff"
-          }
-      : {
-          backgroundColor: "var(--bg-hover)",
-          color: "var(--text-primary)"
-        };
+  const buttonVariant =
+    variant === "primary" ? (muted ? "secondary" : "primary") : "secondary";
+  const stateClasses =
+    variant === "primary" && muted
+      ? "bg-hover text-fg-muted border border-subtle"
+      : variant === "secondary"
+        ? "bg-hover text-fg border-0 font-normal"
+        : "";
 
   return (
-    <button
-      type="button"
+    <Button
+      variant={buttonVariant}
+      size="md"
       disabled={disabled}
-      aria-busy={loading || undefined}
+      loading={loading}
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded-xl text-xs ${
-        variant === "primary" ? "px-3.5 py-1.5 font-medium" : "px-3 py-1.5"
-      } ${
+      className={`${variant === "primary" ? "px-3.5 py-1.5" : "px-3 py-1.5"} ${
         loading
           ? "cursor-wait opacity-75"
           : disabled
             ? "cursor-not-allowed opacity-65"
-            : "cursor-pointer hover:opacity-90"
-      }`}
-      style={baseStyle}
+            : "hover:opacity-90"
+      } ${stateClasses}`.trim()}
     >
       {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
       <span>{children}</span>
-    </button>
+    </Button>
   );
 };
 
@@ -1787,19 +1603,15 @@ const ClarificationOptionIndicator: React.FC<{
 }> = ({ multiSelect, selected }) => (
   <span
     aria-hidden="true"
-    className={`flex h-4 w-4 shrink-0 items-center justify-center ${
+    className={`flex h-4 w-4 shrink-0 items-center justify-center border-[1.5px] ${
       multiSelect ? "rounded-[5px]" : "rounded-full"
-    }`}
-    style={{
-      backgroundColor: selected ? "var(--accent)" : "transparent",
-      border: selected ? "1.5px solid var(--accent)" : "1.5px solid var(--border-strong)"
-    }}
+    } ${selected ? "border-accent bg-accent" : "border-strong bg-transparent"}`}
   >
     {selected &&
       (multiSelect ? (
-        <Check className="h-3 w-3 text-white" strokeWidth={2.5} />
+        <Check className="h-3 w-3 text-on-solid" strokeWidth={2.5} />
       ) : (
-        <span className="h-1.5 w-1.5 rounded-full bg-white" />
+        <span className="h-1.5 w-1.5 rounded-full bg-on-solid" />
       ))}
   </span>
 );
@@ -1867,26 +1679,21 @@ const ClarificationCard: React.FC<{
 
   return (
     <div
-      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4"
-      style={{
-        backgroundColor: "var(--bg-elevated)",
-        border: "1px solid var(--border-strong)",
-        boxShadow: "var(--shadow-popover)"
-      }}
+      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-strong shadow-popover"
     >
       <div className="flex items-start justify-between gap-2">
         <div>
-          <div className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
+          <div className="text-sm font-semibold text-fg">
             {interrupt.title}
           </div>
           {interrupt.description && (
-            <div className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+            <div className="mt-1 text-xs text-fg-secondary">
               {interrupt.description}
             </div>
           )}
         </div>
         {interrupt.questions.length > 1 && (
-          <span className="shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>
+          <span className="shrink-0 text-[11px] text-fg-muted">
             已回答 {answeredCount}/{interrupt.questions.length}
           </span>
         )}
@@ -1900,11 +1707,11 @@ const ClarificationCard: React.FC<{
           return (
             <div key={q.id} className="space-y-1.5">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <div className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
+                <div className="text-xs font-medium text-fg">
                   {q.question}
                 </div>
                 {q.multiSelect && (
-                  <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  <span className="text-[11px] text-fg-muted">
                     可多选
                   </span>
                 )}
@@ -1927,13 +1734,7 @@ const ClarificationCard: React.FC<{
                       aria-checked={selected}
                       disabled={isSubmitting}
                       onClick={() => handleOptionSelect(q, opt.id)}
-                      className="flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-65"
-                      style={{
-                        backgroundColor: selected ? "var(--accent-soft)" : "var(--bg-sidebar)",
-                        border: selected
-                          ? "1px solid var(--accent)"
-                          : "1px solid var(--border-subtle)"
-                      }}
+                      className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-65 border ${selected ? "bg-accent-soft" : "bg-sidebar"} ${selected ? "border-accent" : "border-subtle"}`}
                     >
                       <span className="flex min-w-0 items-center gap-2.5">
                         <ClarificationOptionIndicator
@@ -1942,15 +1743,13 @@ const ClarificationCard: React.FC<{
                         />
                         <span className="min-w-0">
                           <span
-                            className="block break-words font-medium"
-                            style={{ color: "var(--text-primary)" }}
+                            className="block break-words font-medium text-fg"
                           >
                             {opt.label}
                           </span>
                           {opt.description && (
                             <span
-                              className="mt-0.5 block break-words text-[11px]"
-                              style={{ color: "var(--text-secondary)" }}
+                              className="mt-0.5 block break-words text-[11px] text-fg-secondary"
                             >
                               {opt.description}
                             </span>
@@ -1959,13 +1758,7 @@ const ClarificationCard: React.FC<{
                       </span>
                       {opt.recommended && (
                         <span
-                          className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                          style={{
-                            backgroundColor: selected
-                              ? "var(--accent)"
-                              : "var(--accent-soft)",
-                            color: selected ? "#ffffff" : "var(--accent)"
-                          }}
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${selected ? "bg-accent" : "bg-accent-soft"} ${selected ? "text-on-solid" : "text-accent"}`}
                         >
                           推荐
                         </span>
@@ -1988,14 +1781,7 @@ const ClarificationCard: React.FC<{
                       void handleContinue();
                     }
                   }}
-                  className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none transition disabled:cursor-not-allowed disabled:opacity-65"
-                  style={{
-                    backgroundColor: "var(--bg-sidebar)",
-                    color: "var(--text-primary)",
-                    border: hasFreeText
-                      ? "1px solid var(--accent)"
-                      : "1px solid var(--border-subtle)"
-                  }}
+                  className={`w-full rounded-lg px-2.5 py-1.5 text-xs outline-none transition disabled:cursor-not-allowed disabled:opacity-65 bg-sidebar text-fg border ${hasFreeText ? "border-accent" : "border-subtle"}`}
                 />
               )}
             </div>
@@ -2006,7 +1792,7 @@ const ClarificationCard: React.FC<{
       <InterruptErrorAlert message={displayError} />
 
       <div className="mt-3 flex items-center justify-between gap-2">
-        <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+        <span className="text-[11px] text-fg-muted">
           {!canSubmit ? "请选择一个选项或输入自定义回答后继续。" : ""}
         </span>
         <InterruptActionButton
@@ -2037,22 +1823,17 @@ const ApprovalCard: React.FC<{
 
   return (
     <div
-      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4"
-      style={{
-        backgroundColor: "var(--bg-elevated)",
-        border: "1px solid var(--accent)"
-      }}
+      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-accent"
     >
       <div className="flex items-center gap-2 text-sm font-semibold">
-        <AlertTriangle className="h-4 w-4" style={{ color: "var(--accent)" }} />
+        <AlertTriangle className="h-4 w-4 text-accent" />
         <span>需要工具审批：{interrupt.toolName}</span>
       </div>
-      <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+      <p className="mt-1 text-xs text-fg-secondary">
         {interrupt.description}
       </p>
       <pre
-        className="font-code slim-scroll mt-2 max-h-36 overflow-auto rounded-lg p-2 text-[11px]"
-        style={{ backgroundColor: "var(--bg-sidebar)" }}
+        className="font-code slim-scroll mt-2 max-h-36 overflow-auto rounded-lg p-2 text-[11px] bg-sidebar"
       >
         {JSON.stringify(interrupt.args, null, 2)}
       </pre>
@@ -2094,34 +1875,30 @@ const TakeoverCard: React.FC<{
 
   return (
     <div
-      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4"
-      style={{
-        backgroundColor: "var(--bg-elevated)",
-        border: "1px solid var(--accent)"
-      }}
+      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-accent"
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm font-semibold">
-          <MonitorPlay className="h-4 w-4" style={{ color: "var(--accent)" }} />
+          <MonitorPlay className="h-4 w-4 text-accent" />
           <span>需要人工接管（{formatTakeoverReasonLabel(interrupt.reason)}）</span>
         </div>
-        <span className="font-code text-xs" style={{ color: "var(--text-muted)" }}>
+        <span className="font-code text-xs text-fg-muted">
           {interrupt.url}
         </span>
       </div>
-      <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+      <p className="mt-1 text-xs text-fg-secondary">
         {interrupt.message}
       </p>
 
       {interrupt.vncUrl && platformBridge.renderTakeoverViewport ? (
-        <div className="mt-3 h-72 w-full overflow-hidden rounded-xl border border-[var(--border-subtle)]">
+        <div className="mt-3 h-72 w-full overflow-hidden rounded-xl border border-subtle">
           {platformBridge.renderTakeoverViewport({ vncUrl: interrupt.vncUrl })}
         </div>
       ) : interrupt.screenshotBase64 ? (
         <img
           alt="接管页面截图"
           src={`data:image/png;base64,${interrupt.screenshotBase64}`}
-          className="mt-3 max-h-60 rounded-xl border border-[var(--border-subtle)]"
+          className="mt-3 max-h-60 rounded-xl border border-subtle"
         />
       ) : null}
 
@@ -2222,34 +1999,23 @@ export const SessionErrorCard: React.FC = () => {
     <div
       role="alert"
       data-testid="session-error-card"
-      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl px-4 py-3 text-xs"
-      style={{
-        backgroundColor: "var(--diff-del-bg)",
-        border: "1px solid var(--diff-del-fg)",
-        color: "var(--text-primary)"
-      }}
+      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl px-4 py-3 text-xs bg-diff-del-bg border border-diff-del-fg text-fg"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2.5">
           <AlertTriangle
-            className="mt-0.5 h-4 w-4 shrink-0"
-            style={{ color: "var(--diff-del-fg)" }}
+            className="mt-0.5 h-4 w-4 shrink-0 text-diff-del-fg"
             aria-hidden="true"
           />
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[13px] font-semibold" style={{ color: "var(--diff-del-fg)" }}>
+              <span className="text-[13px] font-semibold text-diff-del-fg">
                 {titleText}
               </span>
               {sessionError.code && (
                 <span
                   data-testid="session-error-code"
-                  className="font-code rounded-md px-1.5 py-0.5 text-[10px] font-medium"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)",
-                    color: "var(--text-secondary)"
-                  }}
+                  className="font-code rounded-md px-1.5 py-0.5 text-[10px] font-medium bg-elevated border border-subtle text-fg-secondary"
                 >
                   {sessionError.code}
                 </span>
@@ -2257,24 +2023,18 @@ export const SessionErrorCard: React.FC = () => {
             </div>
             <p
               data-testid="session-error-message"
-              className="break-words text-[12.5px] leading-relaxed"
-              style={{ color: "var(--text-primary)" }}
+              className="break-words text-[12.5px] leading-relaxed text-fg"
             >
               {sessionError.message}
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <span className="text-[11px] text-fg-secondary">
                 {guidanceText}
               </span>
               <button
                 type="button"
                 onClick={() => openSettings("providers")}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-strong)",
-                  color: "var(--text-primary)"
-                }}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition hover:bg-hover bg-elevated border border-strong text-fg"
               >
                 <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
                 <span>打开设置</span>
@@ -2287,8 +2047,7 @@ export const SessionErrorCard: React.FC = () => {
           aria-label="关闭错误提示"
           title="关闭错误提示"
           onClick={clearSessionError}
-          className="shrink-0 rounded-lg p-1 transition hover:bg-[var(--bg-hover)]"
-          style={{ color: "var(--text-secondary)" }}
+          className="shrink-0 rounded-lg p-1 transition hover:bg-hover text-fg-secondary"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -2298,7 +2057,7 @@ export const SessionErrorCard: React.FC = () => {
 };
 
 /**
- * 空会话首屏欢迎态：提供克制的标题引导、Worktree/预设入口与无模型一步直达配置引导。
+ * 空会话首屏欢迎态：提供克制的标题引导、预设入口与无模型一步直达配置引导。
  * @author ding.shichen
  */
 const EmptySessionWelcome: React.FC = () => {
@@ -2307,13 +2066,9 @@ const EmptySessionWelcome: React.FC = () => {
   const authStatus = useHarnessStore((s) => s.authStatus);
   const executionMode = useHarnessStore((s) => s.executionMode);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
-  const environment = useHarnessStore((s) => s.environment);
-  const pendingSessionUseWorktree = useHarnessStore((s) => s.pendingSessionUseWorktree);
-  const setPendingSessionUseWorktree = useHarnessStore((s) => s.setPendingSessionUseWorktree);
   const pendingSessionIsEphemeral = useHarnessStore((s) => s.pendingSessionIsEphemeral);
   const activeEphemeralSession = useHarnessStore((s) => s.activeEphemeralSession);
   const createNewSession = useHarnessStore((s) => s.createNewSession);
-  const openSettings = useHarnessStore((s) => s.openSettings);
   const pendingSessionGroupId = useHarnessStore((s) => s.pendingSessionGroupId);
   const sessionGroups = useHarnessStore((s) => s.sessionGroups);
   const setModalOpen = useHarnessStore((s) => s.setModalOpen);
@@ -2323,10 +2078,6 @@ const EmptySessionWelcome: React.FC = () => {
   const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
 
   const isEphemeralMode = Boolean(pendingSessionIsEphemeral || activeEphemeralSession);
-  const canToggleWorktree =
-    activeSessionId === null && !isEphemeralMode && isEnvironmentGitRepo(environment);
-  const worktreeBranchPrefix =
-    settings?.worktreePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
 
   const pendingGroup = useMemo(
     () =>
@@ -2360,21 +2111,18 @@ const EmptySessionWelcome: React.FC = () => {
     >
       <div
         data-testid="empty-session-welcome-icon"
-        className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl"
-        style={{ backgroundColor: "var(--accent-soft)" }}
+        className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl bg-accent-soft"
       >
-        <Sparkles className="h-5 w-5" style={{ color: "var(--accent)" }} />
+        <Sparkles className="h-5 w-5 text-accent" />
       </div>
 
       <h1
-        className="font-editorial text-[26px] font-normal leading-tight"
-        style={{ color: "var(--text-primary)" }}
+        className="font-editorial text-[26px] font-normal leading-tight text-fg"
       >
         今天想一起完成什么？
       </h1>
       <p
-        className="mt-2 max-w-lg text-[12.5px] leading-relaxed"
-        style={{ color: "var(--text-secondary)" }}
+        className="mt-2 max-w-lg text-[12.5px] leading-relaxed text-fg-secondary"
       >
         可以直接提出问题，输入 <code className="font-code">@</code> 引用工作区文件，或点击{" "}
         <code className="font-code">+</code> 挂载本地仓库、连接器与插件。
@@ -2383,19 +2131,15 @@ const EmptySessionWelcome: React.FC = () => {
       {isEphemeralMode && (
         <div
           data-testid="ephemeral-session-welcome-banner"
-          className="mt-4 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left"
-          style={{
-            backgroundColor: "var(--accent-soft)",
-            border: "1px solid var(--accent)"
-          }}
+          className="mt-4 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left bg-accent-soft border border-accent"
         >
           <div className="flex min-w-0 items-start gap-2.5">
-            <EyeOff className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+            <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
             <div className="min-w-0">
-              <div className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              <div className="text-[12.5px] font-semibold text-fg">
                 临时会话模式（关闭即彻底清理）
               </div>
-              <p className="mt-0.5 text-[11px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-fg-secondary">
                 不会写入历史记录、全文索引或本地缓存；禁止置顶、归档、分组、Worktree 与组织分享。模型请求仍受企业中控配额与审计管控。
               </p>
             </div>
@@ -2404,12 +2148,7 @@ const EmptySessionWelcome: React.FC = () => {
             type="button"
             data-testid="switch-to-normal-session-btn"
             onClick={() => void createNewSession({ isEphemeral: false })}
-            className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-hover)]"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-primary)"
-            }}
+            className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium transition hover:bg-hover bg-elevated border border-subtle text-fg"
           >
             切回普通对话
           </button>
@@ -2419,12 +2158,7 @@ const EmptySessionWelcome: React.FC = () => {
       {pendingGroup && (
         <div
           data-testid="draft-session-group-hint"
-          className="mt-3 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full px-3 py-1 text-[11.5px]"
-          style={{
-            backgroundColor: "var(--accent-soft)",
-            border: "1px solid var(--border-subtle)",
-            color: "var(--accent)"
-          }}
+          className="mt-3 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] bg-accent-soft border border-subtle text-accent"
         >
           <span>将在分组「{pendingGroup.name}」中创建</span>
           {(pendingGroup.systemInstructions?.trim() || (pendingGroup.references?.length ?? 0) > 0) && (
@@ -2441,106 +2175,24 @@ const EmptySessionWelcome: React.FC = () => {
         </div>
       )}
 
-      {canToggleWorktree && (
-        <div
-          data-testid="new-session-worktree-toggle-bar"
-          className="mt-4 flex w-full flex-wrap items-center justify-between gap-2.5 rounded-2xl px-4 py-2.5 text-left"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: pendingSessionUseWorktree
-              ? "1px solid var(--accent)"
-              : "1px solid var(--border-strong)"
-          }}
-        >
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-              style={{
-                backgroundColor: pendingSessionUseWorktree
-                  ? "var(--accent-soft)"
-                  : "var(--bg-hover)",
-                color: pendingSessionUseWorktree ? "var(--accent)" : "var(--text-secondary)"
-              }}
-            >
-              <GitBranch className="h-3.5 w-3.5" />
-            </span>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[12.5px] font-medium" style={{ color: "var(--text-primary)" }}>
-                  使用独立 Git Worktree
-                </span>
-                <span
-                  className="rounded-md px-1.5 py-0.5 font-code text-[10.5px]"
-                  style={{
-                    backgroundColor: "var(--bg-hover)",
-                    color: "var(--text-secondary)"
-                  }}
-                >
-                  分支前缀：{worktreeBranchPrefix}
-                </span>
-              </div>
-              <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                新建隔离分支与工作区目录，避免多会话并行改码互相覆盖
-              </p>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => openSettings("worktree")}
-              className="rounded-lg px-2 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              修改前缀
-            </button>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={pendingSessionUseWorktree}
-              aria-label="使用独立 Git Worktree"
-              data-testid="new-session-worktree-toggle"
-              onClick={() => setPendingSessionUseWorktree(!pendingSessionUseWorktree)}
-              className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition"
-              style={{
-                backgroundColor: pendingSessionUseWorktree
-                  ? "var(--accent)"
-                  : "var(--border-strong)"
-              }}
-            >
-              <span
-                className="inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform"
-                style={{
-                  transform: pendingSessionUseWorktree ? "translateX(18px)" : "translateX(3px)"
-                }}
-              />
-            </button>
-          </div>
-        </div>
-      )}
-
       {showModelSetup && (
         <div
           role="region"
           aria-label="模型配置引导"
           data-welcome-model-setup
-          className="mt-5 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-strong)"
-          }}
+          className="mt-5 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left bg-sidebar border border-strong"
         >
           <div className="flex min-w-0 items-center gap-3">
             <span
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
-              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent"
             >
               <SlidersHorizontal className="h-4 w-4" />
             </span>
             <div className="min-w-0">
-              <div className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
+              <div className="text-[13px] font-medium text-fg">
                 暂未配置可用模型
               </div>
-              <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+              <div className="text-[11.5px] text-fg-secondary">
                 {isCloudManagedOnly
                   ? "请联系组织管理员在中控台分配可用模型，或打开设置查看已分配模型。"
                   : "请在设置中配置 API 供应商或本地模型后开始对话。"}
@@ -2551,8 +2203,7 @@ const EmptySessionWelcome: React.FC = () => {
             type="button"
             aria-label="前往设置配置模型"
             onClick={() => setModalOpen("settings", true)}
-            className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium text-white transition hover:opacity-90"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium text-on-solid transition hover:opacity-90 bg-accent"
           >
             配置模型
           </button>
@@ -2565,7 +2216,7 @@ const EmptySessionWelcome: React.FC = () => {
           aria-label="新会话环境预设"
           className="mt-4 flex w-full flex-wrap items-center justify-center gap-1.5"
         >
-          <span className="text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
+          <span className="text-[11px] font-medium text-fg-muted">
             预设：
           </span>
           {presets.map((preset) => {
@@ -2579,14 +2230,7 @@ const EmptySessionWelcome: React.FC = () => {
                 aria-pressed={isActive}
                 disabled={busyPresetId !== null}
                 onClick={() => void handleUsePreset(preset.id)}
-                className="inline-flex max-w-[200px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-[var(--bg-hover)] disabled:opacity-60"
-                style={{
-                  backgroundColor: isActive ? "var(--accent-soft)" : "var(--bg-sidebar)",
-                  border: isActive
-                    ? "1px solid var(--accent)"
-                    : "1px solid var(--border-subtle)",
-                  color: isActive ? "var(--accent)" : "var(--text-secondary)"
-                }}
+                className={`inline-flex max-w-[200px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover disabled:opacity-60 border ${isActive ? "bg-accent-soft" : "bg-sidebar"} ${isActive ? "border-accent" : "border-subtle"} ${isActive ? "text-accent" : "text-fg-secondary"}`}
                 title={`${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP`}
               >
                 <span className="truncate font-medium">{preset.name}</span>
@@ -2966,12 +2610,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 className="my-3 flex items-center justify-center"
               >
                 <span
-                  className="font-code inline-flex max-w-full items-center gap-1.5 truncate rounded-full px-3 py-1 text-[11px]"
-                  style={{
-                    backgroundColor: "var(--bg-sidebar)",
-                    border: "1px solid var(--border-subtle)",
-                    color: "var(--text-secondary)"
-                  }}
+                  className="font-code inline-flex max-w-full items-center gap-1.5 truncate rounded-full px-3 py-1 text-[11px] bg-sidebar border border-subtle text-fg-secondary"
                 >
                   <span>
                     上下文已{compactions[compactions.length - 1]!.trigger === "auto" ? "自动" : "手动"}压缩 ·{" "}

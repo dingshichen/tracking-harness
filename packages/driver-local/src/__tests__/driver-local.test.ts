@@ -5,10 +5,12 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  checkoutGitBranch,
   createGitWorktree,
   createLocalDriver,
   detectGitContext,
   inspectGitWorktree,
+  listGitBranches,
   normalizeSkillText,
   parseSkillFrontmatter,
   removeGitWorktree
@@ -1470,4 +1472,50 @@ describe("driver-local", () => {
     expect(await driver.persistence.events.readAfter(eph.id, 0)).toHaveLength(0);
     expect(await driver.persistence.sessions.get(regular.id)).not.toBeNull();
   });
+
+  it("lists and checks out local Git branches safely with validation and conflict guards", async () => {
+    const nonGitDir = await makeTempWorkspace();
+    expect(await listGitBranches(nonGitDir)).toEqual({ isGitRepo: false, branches: [] });
+    await expect(checkoutGitBranch(nonGitDir, "main")).rejects.toThrow("不是 Git 仓库");
+
+    const repoDir = await makeTempWorkspace();
+    await runGit(repoDir, ["init"]);
+    await runGit(repoDir, ["config", "user.name", "Branch Tester"]);
+    await runGit(repoDir, ["config", "user.email", "branch@example.com"]);
+    await fs.writeFile(path.join(repoDir, "README.md"), "# Init\n", "utf8");
+    await runGit(repoDir, ["add", "README.md"]);
+    await runGit(repoDir, ["commit", "-m", "init"]);
+    await runGit(repoDir, ["branch", "-M", "main"]);
+
+    await runGit(repoDir, ["checkout", "-b", "feat/demo"]);
+    await fs.writeFile(path.join(repoDir, "README.md"), "# Feat Demo\n", "utf8");
+    await runGit(repoDir, ["add", "README.md"]);
+    await runGit(repoDir, ["commit", "-m", "feat commit"]);
+
+    const branchList = await listGitBranches(repoDir);
+    expect(branchList.isGitRepo).toBe(true);
+    expect(branchList.currentBranch).toBe("feat/demo");
+    expect(branchList.branches[0]).toEqual({ name: "feat/demo", current: true });
+    expect(branchList.branches.some((b) => b.name === "main" && !b.current)).toBe(true);
+
+    // 幂等切换当前分支不抛错
+    await expect(checkoutGitBranch(repoDir, "feat/demo")).resolves.toBeUndefined();
+
+    // 拦截选项注入与不存在的分支
+    await expect(checkoutGitBranch(repoDir, "--force")).rejects.toThrow("无效的 Git 分支名");
+    await expect(checkoutGitBranch(repoDir, "missing-branch")).rejects.toThrow("不存在");
+
+    // 切换至 main 成功并更新环境信息
+    const driver = createTrackedDriver({
+      workspaceRoot: repoDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const nextEnv = await driver.env.checkoutGitBranch!(repoDir, "main");
+    expect(nextEnv.gitBranch).toBe("main");
+
+    // 未提交修改冲突时阻止切换并透出错误
+    await fs.writeFile(path.join(repoDir, "README.md"), "# Uncommitted conflict\n", "utf8");
+    await expect(driver.env.checkoutGitBranch!(repoDir, "feat/demo")).rejects.toThrow("切换分支");
+  }, 20_000);
 });

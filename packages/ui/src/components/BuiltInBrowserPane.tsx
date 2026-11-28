@@ -111,21 +111,16 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
   return (
     <section
       aria-label="内置浏览器"
-      className="flex h-full w-[420px] min-w-0 max-w-full flex-col"
-      style={{
-        backgroundColor: "var(--bg-elevated)",
-        borderLeft: "1px solid var(--border-subtle)"
-      }}
+      className="flex h-full w-[420px] min-w-0 max-w-full flex-col bg-elevated border-l border-subtle"
     >
       <header
-        className="flex h-10 items-center justify-between gap-2 px-3 text-xs"
-        style={{ borderBottom: "1px solid var(--border-subtle)" }}
+        className="flex h-10 items-center justify-between gap-2 px-3 text-xs border-b border-subtle"
       >
         <div className="flex items-center gap-1.5">
           {vncUrl ? (
-            <MonitorPlay className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <MonitorPlay className="h-3.5 w-3.5 text-accent" />
           ) : (
-            <Globe className="h-3.5 w-3.5" style={{ color: "var(--text-secondary)" }} />
+            <Globe className="h-3.5 w-3.5 text-fg-secondary" />
           )}
           <span className="font-semibold">
             {vncUrl ? "远程接管 (noVNC)" : "内置浏览器"}
@@ -136,7 +131,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
           title="关闭内置浏览器"
           aria-label="关闭内置浏览器"
           onClick={() => togglePanel("browser")}
-          className="rounded p-1 hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+          className="rounded p-1 hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -150,8 +145,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             e.preventDefault();
             navigateToSafeUrl(urlInput);
           }}
-          className="flex flex-col gap-1 px-2.5 py-1.5"
-          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+          className="flex flex-col gap-1 px-2.5 py-1.5 border-b border-subtle"
         >
           <div className="flex items-center gap-1.5">
             <label htmlFor={addressInputId} className="sr-only">
@@ -170,18 +164,12 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                 setUrlInput(e.target.value);
                 if (urlError) setUrlError(null);
               }}
-              className="font-code min-w-0 flex-1 rounded-lg px-2 py-1 text-[11px] outline-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent)]"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                color: "var(--text-primary)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="font-code min-w-0 flex-1 rounded-lg px-2 py-1 text-[11px] outline-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent bg-sidebar text-fg border border-subtle"
             />
             <button
               type="submit"
               title="访问地址"
-              className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] text-on-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent bg-accent"
             >
               前往
             </button>
@@ -191,8 +179,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               title="刷新页面"
               aria-label="刷新页面"
               onClick={handleReload}
-              className="shrink-0 rounded-lg p-1.5 transition enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-              style={{ color: "var(--text-secondary)" }}
+              className="shrink-0 rounded-lg p-1.5 transition enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent text-fg-secondary"
             >
               <RotateCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`} />
             </button>
@@ -202,14 +189,13 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               title="返回起始页"
               aria-label="返回起始页"
               onClick={handleClear}
-              className="shrink-0 rounded-lg p-1.5 transition enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-              style={{ color: "var(--text-secondary)" }}
+              className="shrink-0 rounded-lg p-1.5 transition enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent text-fg-secondary"
             >
               <Home className="h-3.5 w-3.5" />
             </button>
           </div>
           {urlError && (
-            <div id={urlErrorId} role="alert" className="text-[11px] text-red-500">
+            <div id={urlErrorId} role="alert" className="text-[11px] text-danger">
               {urlError}
             </div>
           )}
@@ -219,25 +205,20 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
       <div
         data-testid="browser-viewport-container"
         aria-busy={isLoading}
-        className="relative flex-1 overflow-hidden"
-        style={{
-          backgroundColor: "var(--bg-canvas)",
-          colorScheme: theme
-        }}
+        className="relative flex-1 overflow-hidden bg-canvas"
+        style={{ colorScheme: theme }}
       >
         {isLoading && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 animate-pulse"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 animate-pulse bg-accent"
           />
         )}
         {vncUrl && platformBridge.renderTakeoverViewport ? (
           platformBridge.renderTakeoverViewport({ vncUrl })
         ) : environment?.vncAvailable && platformBridge.renderTakeoverViewport ? (
           <div
-            className="flex h-full flex-col items-center justify-center p-4 text-center text-xs"
-            style={{ color: "var(--text-secondary)" }}
+            className="flex h-full flex-col items-center justify-center p-4 text-center text-xs text-fg-secondary"
           >
             沙箱内远程图形浏览器已就绪，触发浏览器任务或人工接管后将自动接入实时 noVNC 画面。
           </div>
@@ -247,20 +228,17 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             className="slim-scroll flex h-full flex-col items-center justify-center overflow-y-auto px-5 py-6 text-center"
           >
             <div
-              className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl"
-              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+              className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl bg-accent-soft text-accent"
             >
               <Globe className="h-5 w-5" />
             </div>
             <h2
-              className="text-sm font-medium"
-              style={{ color: "var(--text-primary)" }}
+              className="text-sm font-medium text-fg"
             >
               预览本地服务或网页
             </h2>
             <p
-              className="mt-1.5 max-w-[300px] text-xs leading-relaxed"
-              style={{ color: "var(--text-secondary)" }}
+              className="mt-1.5 max-w-[300px] text-xs leading-relaxed text-fg-secondary"
             >
               在上方地址栏输入 <code className="font-code">http://</code> 或{" "}
               <code className="font-code">https://</code> 网址并回车，或直接点击下方常用本地服务。
@@ -274,37 +252,29 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                   data-browser-preset={preset.url}
                   title={`预览 ${preset.url}`}
                   onClick={() => navigateToSafeUrl(preset.url)}
-                  className="group flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="group flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left transition hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent bg-elevated border border-subtle"
                 >
                   <div className="min-w-0 flex-1">
                     <div
-                      className="truncate text-xs font-medium"
-                      style={{ color: "var(--text-primary)" }}
+                      className="truncate text-xs font-medium text-fg"
                     >
                       {preset.label}
                     </div>
                     <div
-                      className="font-code truncate text-[11px]"
-                      style={{ color: "var(--text-secondary)" }}
+                      className="font-code truncate text-[11px] text-fg-secondary"
                     >
                       {preset.url}
                     </div>
                   </div>
                   <ArrowUpRight
-                    className="h-3.5 w-3.5 shrink-0 opacity-50 transition-opacity group-hover:opacity-100"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="h-3.5 w-3.5 shrink-0 opacity-50 transition-opacity group-hover:opacity-100 text-fg-secondary"
                   />
                 </button>
               ))}
             </div>
 
             <div
-              className="mt-5 flex items-center gap-1.5 text-[11px]"
-              style={{ color: "var(--text-muted)" }}
+              className="mt-5 flex items-center gap-1.5 text-[11px] text-fg-muted"
             >
               <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
               <span>隔离沙箱预览 · 已保护宿主会话与 Cookie</span>
@@ -319,11 +289,8 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             referrerPolicy="no-referrer"
             onLoad={() => setIsLoading(false)}
             onError={() => setIsLoading(false)}
-            className="h-full w-full border-0"
-            style={{
-              backgroundColor: "var(--bg-canvas)",
-              colorScheme: theme
-            }}
+            className="h-full w-full border-0 bg-canvas"
+            style={{ colorScheme: theme }}
           />
         )}
       </div>

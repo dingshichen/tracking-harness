@@ -104,18 +104,10 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = "", compa
           }
         ]);
       }}
-      className="overflow-hidden rounded-xl"
-      style={{
-        backgroundColor: "var(--bg-sidebar)",
-        border: "1px solid var(--border-subtle)"
-      }}
+      className="overflow-hidden rounded-xl bg-sidebar border border-subtle"
     >
       <div
-        className="flex items-center justify-between px-3 py-1.5 text-[11px]"
-        style={{
-          borderBottom: "1px solid var(--border-subtle)",
-          color: "var(--text-muted)"
-        }}
+        className="flex items-center justify-between px-3 py-1.5 text-[11px] border-b border-subtle text-fg-muted"
       >
         <span className="font-code lowercase">{language || "code"}</span>
         <button
@@ -123,8 +115,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = "", compa
           aria-label={copied ? "已复制代码" : "复制代码"}
           title="复制代码"
           onClick={() => void handleCopy()}
-          className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-[var(--bg-hover)]"
-          style={{ color: copied ? "var(--diff-add-fg)" : "var(--text-secondary)" }}
+          className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-hover ${copied ? "text-diff-add-fg" : "text-fg-secondary"}`}
         >
           {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
           <span>{copied ? "已复制" : "复制"}</span>
@@ -132,14 +123,10 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = "", compa
       </div>
       <pre
         // 长行不折行但保留可见横滑（.slim-scroll），静止时能看到滚动条且可滚到行尾（Issue #21）
-        className="font-code slim-scroll overflow-x-auto leading-relaxed"
-        style={{
-          color: "var(--text-primary)",
-          padding: compact ? "0.625rem" : "0.75rem",
-          fontSize: compact
+        className="font-code slim-scroll overflow-x-auto leading-relaxed text-fg"
+        style={{ padding: compact ? "0.625rem" : "0.75rem", fontSize: compact
             ? "calc(11.5px * var(--prose-font-scale, 1))"
-            : "calc(12.5px * var(--prose-font-scale, 1))"
-        }}
+            : "calc(12.5px * var(--prose-font-scale, 1))" }}
       >
         <code>{code}</code>
       </pre>
@@ -315,12 +302,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         out.push(
           <code
             key={`${keyPrefix}-code-${nodeKey++}`}
-            className="font-code rounded-md px-1.5 py-0.5 text-[0.84em]"
-            style={{
-              backgroundColor: "var(--bg-hover)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-primary)"
-            }}
+            className="font-code rounded-md px-1.5 py-0.5 text-[0.84em] bg-hover border border-subtle text-fg"
           >
             {codeText}
           </code>
@@ -347,8 +329,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
               href={safeHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="underline underline-offset-2 transition hover:opacity-80"
-              style={{ color: "var(--accent)", textDecorationColor: "var(--accent)" }}
+              className="underline underline-offset-2 transition hover:opacity-80 text-accent decoration-accent"
             >
               {renderInline(link.label, k)}
             </a>
@@ -753,8 +734,7 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
         return (
           <Tag
             key={k}
-            className={HEADING_CLASSES[block.level]}
-            style={{ color: "var(--text-primary)" }}
+            className={`${HEADING_CLASSES[block.level]} text-fg`}
           >
             {renderInline(block.text, k)}
           </Tag>
@@ -764,8 +744,7 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
         return (
           <p
             key={k}
-            className={`font-editorial ${compact ? "leading-relaxed" : "leading-[1.72]"}`}
-            style={{ color: "var(--text-primary)" }}
+            className={`font-editorial ${compact ? "leading-relaxed" : "leading-[1.72]"} text-fg`}
           >
             {renderInline(block.text, k)}
           </p>
@@ -776,19 +755,14 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
         return (
           <hr
             key={k}
-            className="my-3 border-0"
-            style={{ borderTop: "1px solid var(--border-subtle)" }}
+            className="my-3 border-0 border-t border-subtle"
           />
         );
       case "blockquote":
         return (
           <blockquote
             key={k}
-            className="font-editorial space-y-2 py-0.5 pl-3.5"
-            style={{
-              borderLeft: "3px solid var(--accent)",
-              color: "var(--text-secondary)"
-            }}
+            className="font-editorial space-y-2 border-l-[3px] border-l-accent py-0.5 pl-3.5 text-fg-secondary"
           >
             {renderBlocks(block.blocks, compact, k)}
           </blockquote>
@@ -801,8 +775,7 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
             start={block.ordered && block.start !== 1 ? block.start : undefined}
             className={`font-editorial space-y-1.5 pl-6 ${
               block.ordered ? "list-decimal" : "list-disc"
-            } ${compact ? "leading-relaxed" : "leading-[1.68]"}`}
-            style={{ color: "var(--text-primary)" }}
+            } ${compact ? "leading-relaxed" : "leading-[1.68]"} text-fg`}
           >
             {block.items.map((item, itemIdx) => {
               const itemKey = `${k}-li-${itemIdx}`;
@@ -816,7 +789,7 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
                         readOnly
                         tabIndex={-1}
                         aria-label={item.checked ? "已完成任务" : "未完成任务"}
-                        className="h-3.5 w-3.5 translate-y-[2px] accent-[var(--accent)]"
+                        className="h-3.5 w-3.5 translate-y-[2px] accent-accent"
                       />
                       <span>{renderInline(item.text, itemKey)}</span>
                     </span>
@@ -838,24 +811,19 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
         return (
           <div
             key={k}
-            className="overflow-x-auto rounded-xl"
-            style={{ border: "1px solid var(--border-subtle)" }}
+            className="overflow-x-auto rounded-xl border border-subtle"
           >
             <table
               className="font-ui w-full border-collapse text-left"
               style={{ fontSize: "calc(13px * var(--prose-font-scale, 1))" }}
             >
               <thead>
-                <tr style={{ backgroundColor: "var(--bg-sidebar)" }}>
+                <tr className="bg-sidebar">
                   {block.headers.map((h, hIdx) => (
                     <th
                       key={`${k}-th-${hIdx}`}
-                      className="px-3 py-2 font-semibold"
-                      style={{
-                        textAlign: block.alignments[hIdx] ?? "left",
-                        color: "var(--text-primary)",
-                        borderBottom: "1px solid var(--border-subtle)"
-                      }}
+                      className="px-3 py-2 font-semibold text-fg border-b border-subtle"
+                      style={{ textAlign: block.alignments[hIdx] ?? "left" }}
                     >
                       {renderInline(h, `${k}-th-${hIdx}`)}
                     </th>
@@ -866,18 +834,13 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
                 {block.rows.map((row, rIdx) => (
                   <tr
                     key={`${k}-tr-${rIdx}`}
-                    style={{
-                      borderTop: rIdx > 0 ? "1px solid var(--border-subtle)" : undefined
-                    }}
+                    className={`${rIdx > 0 ? "border-t border-subtle" : ""}`}
                   >
                     {block.headers.map((_, cIdx) => (
                       <td
                         key={`${k}-td-${rIdx}-${cIdx}`}
-                        className="px-3 py-2"
-                        style={{
-                          textAlign: block.alignments[cIdx] ?? "left",
-                          color: "var(--text-primary)"
-                        }}
+                        className="px-3 py-2 text-fg"
+                        style={{ textAlign: block.alignments[cIdx] ?? "left" }}
                       >
                         {renderInline(row[cIdx] ?? "", `${k}-td-${rIdx}-${cIdx}`)}
                       </td>

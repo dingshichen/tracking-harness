@@ -58,7 +58,7 @@ export const VncTakeoverViewport: React.FC<VncTakeoverViewportProps> = ({
 
   return (
     <div className="relative h-full w-full bg-[#121110]">
-      <div className="font-code absolute left-2.5 top-2 z-10 rounded-full bg-black/65 px-2.5 py-0.5 text-[10px] text-white">
+      <div className="font-code absolute left-2.5 top-2 z-10 rounded-full bg-black/65 px-2.5 py-0.5 text-[10px] text-on-solid">
         noVNC · {statusLabel}
       </div>
       <div ref={containerRef} className="h-full w-full" />

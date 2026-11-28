@@ -19,6 +19,7 @@ import {
   type EnvironmentInfo,
   type EnvironmentPreset,
   type FileDiffRecord,
+  type GitBranchList,
   type HarnessEventEnvelope,
   type HarnessSettings,
   type HarnessSettingsPatch,
@@ -97,10 +98,11 @@ import {
   buildTaskNotificationPayload,
   dispatchPlatformNotification,
   isWorkbenchWindowFocused,
+  mergeRecentWorkspaceRoots,
   parseInitialUiPrefs,
   readStoredUiPrefs,
   resolveEffectiveTheme,
-  resolveSystemTheme,
+  subscribeSystemTheme,
   UI_PREF_KEYS,
   UI_PREFS_KEY,
   type FontSizePreset,
@@ -403,6 +405,7 @@ export interface HarnessUiState {
   pendingSessionWorkspaceRoot: string | null;
   pendingSessionUseWorktree: boolean;
   pendingSessionIsEphemeral: boolean;
+  recentWorkspaceRoots: string[];
   messages: UiChatMessage[];
   pendingAttachments: AttachmentRef[];
   pendingComposerInsertion: { text: string; mode: "append" | "replace"; seq: number } | null;
@@ -620,6 +623,8 @@ export interface HarnessUiState {
   submitInlineComments: () => Promise<void>;
 
   mountFolder: (rootPath: string) => Promise<void>;
+  listGitBranches: () => Promise<GitBranchList>;
+  checkoutGitBranch: (branch: string) => Promise<void>;
   refreshCustomizeAssets: () => Promise<void>;
   toggleSkill: (id: string, enabled: boolean) => Promise<SkillSummary>;
   readSkillContent: (input: { id?: string; path?: string }) => Promise<{
@@ -1941,6 +1946,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   pendingSessionWorkspaceRoot: null,
   pendingSessionUseWorktree: false,
   pendingSessionIsEphemeral: false,
+  recentWorkspaceRoots: initialUiPrefs.recentWorkspaceRoots,
   messages: [],
   pendingAttachments: [],
   pendingComposerInsertion: null,
@@ -3083,6 +3089,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const currentEpoch = serverEpoch;
     const startActionSeq = sessionActionSeq;
     const startSelectSeq = selectSessionSeq;
+    const lastStoredSessionId = readStoredUiPrefs().activeSessionId;
     const tracking = {
       seq: currentSeq,
       epoch: currentEpoch,
@@ -3144,6 +3151,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               prunedDrafts[id] = draft;
             }
           }
+          const sessionRecentRoots = mergedSessions
+            .map((item) => item.worktree?.repoRoot ?? item.workspaceRoot)
+            .filter((r): r is string => Boolean(r && r.trim()));
+          const envRoot = env?.gitRepoRoot || env?.activeRoot;
+          const nextRecentRoots = mergeRecentWorkspaceRoots(sessionRecentRoots, [
+            ...(envRoot ? [envRoot] : []),
+            ...s.recentWorkspaceRoots
+          ]);
+          const recentRootsChanged =
+            nextRecentRoots.length !== s.recentWorkspaceRoots.length ||
+            nextRecentRoots.some((item, idx) => item !== s.recentWorkspaceRoots[idx]);
           return {
             connected: true,
             sessions: mergedSessions,
@@ -3155,6 +3173,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             routines,
             workspaceTree: tree,
             environment: env,
+            recentWorkspaceRoots: recentRootsChanged ? nextRecentRoots : s.recentWorkspaceRoots,
             sessionDrafts: prunedDrafts,
             ...(s.activeSessionId === null
               ? {
@@ -3175,7 +3194,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         if (!hasConcurrentSessionActivity) {
           if (mergedSessions.length > 0) {
             // 优先恢复上次选中的会话，已不存在则回退到首个非归档会话
-            const lastId = readStoredUiPrefs().activeSessionId;
+            const lastId = lastStoredSessionId;
             const target =
               mergedSessions.find((item) => item.id === lastId) ??
               mergedSessions.find((item) => !item.isArchived) ??
@@ -3722,15 +3741,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           client.call("memories.list")
         ]);
         if (startEpoch !== serverEpoch || get().activeSessionId !== null) return;
-        set({
+        const mountedPresetRoot = mountedEnv.gitRepoRoot || mountedEnv.activeRoot || targetRoot;
+        set((s) => ({
           environment: mountedEnv,
           workspaceTree: tree,
           skills,
           memories,
+          recentWorkspaceRoots: mergeRecentWorkspaceRoots(
+            s.recentWorkspaceRoots,
+            mountedPresetRoot ? [mountedPresetRoot] : []
+          ),
           pendingSessionUseWorktree: isEnvironmentGitRepo(mountedEnv)
             ? (options?.useWorktree ?? Boolean(settings?.worktreePreferences?.defaultUseWorktree))
             : false
-        });
+        }));
       }
       await syncPresetMcpConnectors(get, set, preset);
       if (startEpoch !== serverEpoch || get().activeSessionId !== null) return;
@@ -3876,6 +3900,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         compactions: built.compactions,
         sessionUsage: detail.usage ?? built.sessionUsage,
         environment: detail.environment ?? s.environment,
+        recentWorkspaceRoots: (() => {
+          const selectedRoot =
+            detail.session.worktree?.repoRoot ??
+            detail.environment?.gitRepoRoot ??
+            detail.environment?.activeRoot ??
+            detail.session.workspaceRoot;
+          return selectedRoot
+            ? mergeRecentWorkspaceRoots(s.recentWorkspaceRoots, [selectedRoot])
+            : s.recentWorkspaceRoots;
+        })(),
         pendingInterrupt: built.pendingInterrupt,
         interruptSubmitting: false,
         interruptError: null,
@@ -5105,11 +5139,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       client.call("skills.list"),
       client.call("memories.list")
     ]);
+    const mountedRoot = env.gitRepoRoot || env.activeRoot || rootPath;
     set((s) => ({
       environment: env,
       workspaceTree: tree,
       skills,
       memories,
+      recentWorkspaceRoots: mergeRecentWorkspaceRoots(
+        s.recentWorkspaceRoots,
+        mountedRoot ? [mountedRoot] : []
+      ),
       activePresetId: null,
       ...(s.activeSessionId === null
         ? {
@@ -5120,6 +5159,57 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           }
         : {})
     }));
+    await refreshBaselineContext(get, set);
+  },
+
+  listGitBranches: async () => {
+    const { client, activeSessionId, environment } = get();
+    const fallback = (): GitBranchList => {
+      const isGitRepo = isEnvironmentGitRepo(environment);
+      const currentBranch = environment?.gitBranch;
+      return {
+        isGitRepo,
+        ...(currentBranch ? { currentBranch } : {}),
+        branches: currentBranch ? [{ name: currentBranch, current: true }] : []
+      };
+    };
+    if (!client || typeof client.call !== "function") {
+      return fallback();
+    }
+    try {
+      const res = await client.call(
+        "workspace.gitBranches",
+        activeSessionId ? { sessionId: activeSessionId } : undefined
+      );
+      if (res && typeof res.isGitRepo === "boolean" && Array.isArray(res.branches)) {
+        return res;
+      }
+      return fallback();
+    } catch {
+      return fallback();
+    }
+  },
+
+  checkoutGitBranch: async (branch: string) => {
+    const { client, activeSessionId } = get();
+    const env = await client.call(
+      "workspace.checkoutBranch",
+      activeSessionId ? { sessionId: activeSessionId, branch } : { branch }
+    );
+    const [tree, skills, memories] = await Promise.all([
+      client.call(
+        "workspace.tree",
+        activeSessionId ? { sessionId: activeSessionId, maxDepth: 3 } : { maxDepth: 3 }
+      ),
+      client.call("skills.list"),
+      client.call("memories.list")
+    ]);
+    set({
+      environment: env,
+      workspaceTree: tree,
+      skills,
+      memories
+    });
     await refreshBaselineContext(get, set);
   },
 
@@ -6416,26 +6506,13 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 }
 
 // 监听系统浅色/深色偏好变化，仅在 themePreference === "system" 时跟随切换
-if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-  try {
-    const colorSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    const onColorSchemeChange = () => {
-      const current = useHarnessStore.getState();
-      if (current.themePreference !== "system") return;
-      const nextTheme = resolveSystemTheme();
-      if (current.theme !== nextTheme) {
-        useHarnessStore.setState({ theme: nextTheme });
-      }
-    };
-    if (typeof colorSchemeQuery.addEventListener === "function") {
-      colorSchemeQuery.addEventListener("change", onColorSchemeChange);
-    } else if (typeof colorSchemeQuery.addListener === "function") {
-      colorSchemeQuery.addListener(onColorSchemeChange);
-    }
-  } catch {
-    // 忽略测试环境或受限环境 matchMedia 监听异常
+subscribeSystemTheme((nextTheme) => {
+  const current = useHarnessStore.getState();
+  if (current.themePreference !== "system") return;
+  if (current.theme !== nextTheme) {
+    useHarnessStore.setState({ theme: nextTheme });
   }
-}
+});
 
 // 偏好变化时同步落盘、应用主题与正文字号，并在任务运行态变化时同步 Desktop 防休眠
 useHarnessStore.subscribe((state, prev) => {

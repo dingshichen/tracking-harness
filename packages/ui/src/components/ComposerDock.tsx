@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
+  Check,
   ChevronRight,
   Clock,
   FolderPlus,
@@ -25,6 +26,7 @@ import {
   X
 } from "lucide-react";
 import {
+  DEFAULT_WORKTREE_BRANCH_PREFIX,
   getEnabledModels,
   type ContextSnapshot,
   type ModelConfig,
@@ -35,6 +37,7 @@ import {
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
   isAwaitingInterruptStatus,
+  isEnvironmentGitRepo,
   resolveActiveSession,
   useHarnessStore
 } from "../store/useHarnessStore.js";
@@ -52,6 +55,7 @@ import {
   buildEditableContextMenuItems,
   useOptionalContextMenu
 } from "./ContextMenu.js";
+import { WorkspaceFolderPopover } from "./WorkspaceFolderPopover.js";
 
 function flattenTreePaths(nodes: WorkspaceTreeNode[]): string[] {
   const out: string[] = [];
@@ -218,7 +222,7 @@ export const ContextRingGauge: React.FC<{
       data-testid="context-ring-gauge"
       data-allocated-percent={allocatedPct}
       data-used-percent={activePct}
-      className="group relative inline-flex items-center justify-center rounded-md p-0.5 transition hover:bg-[var(--bg-hover)]"
+      className="group relative inline-flex items-center justify-center rounded-md p-0.5 transition hover:bg-hover"
     >
       <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
         <circle
@@ -263,19 +267,13 @@ export const ContextRingGauge: React.FC<{
       {metrics && (
         <div
           role="tooltip"
-          className="font-code pointer-events-none absolute right-0 bottom-full z-30 mb-2 hidden w-60 rounded-xl p-2.5 text-left text-[11px] group-hover:block group-focus-visible:block"
-          style={{
-            backgroundColor: "var(--bg-elevated)",
-            border: "1px solid var(--border-strong)",
-            color: "var(--text-primary)",
-            boxShadow: "var(--shadow-popover)"
-          }}
+          className="font-code pointer-events-none absolute right-0 bottom-full z-30 mb-2 hidden w-60 rounded-xl p-2.5 text-left text-[11px] group-hover:block group-focus-visible:block bg-elevated border border-strong text-fg shadow-popover"
         >
           <div className="mb-1.5 flex items-baseline justify-between font-semibold">
             <span>上下文预算</span>
             <span>已分配 {allocatedText}</span>
           </div>
-          <div className="space-y-0.5 text-[10.5px]" style={{ color: "var(--text-secondary)" }}>
+          <div className="space-y-0.5 text-[10.5px] text-fg-secondary">
             <div className="flex justify-between">
               <span>活跃已用</span>
               <span>
@@ -296,8 +294,7 @@ export const ContextRingGauge: React.FC<{
             </div>
           </div>
           <div
-            className="mt-1.5 pt-1 text-[10px]"
-            style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
+            className="mt-1.5 pt-1 text-[10px] border-t border-subtle text-fg-muted"
           >
             {inspectorToggleHint}
           </div>
@@ -320,6 +317,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     authStatus,
     executionMode,
     effectiveCatalog,
+    environment,
+    recentWorkspaceRoots,
     contextSnapshot,
     rightInspectorOpen,
     sideChatOpen,
@@ -329,6 +328,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     removePendingAttachment,
     workspaceTree,
     mountFolder,
+    listGitBranches,
+    checkoutGitBranch,
     toggleMcpServer,
     togglePlugin,
     setPermissionMode,
@@ -336,6 +337,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     setSessionReasoningEffort,
     pendingSessionReasoningEffort,
     pendingSessionPermissionMode,
+    pendingSessionUseWorktree,
+    setPendingSessionUseWorktree,
+    pendingSessionIsEphemeral,
     sendShortcut,
     sendMessage,
     compactSession,
@@ -389,6 +393,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeSessionId,
     activeEphemeralSession
   });
+  const isEphemeralMode = Boolean(pendingSessionIsEphemeral || activeEphemeralSession);
+  const canToggleDraftWorktree =
+    activeSessionId === null && !isEphemeralMode && isEnvironmentGitRepo(environment);
+  const hasActiveSessionWorktree = Boolean(activeSession?.worktree);
+  const showWorktreeToggle = canToggleDraftWorktree || hasActiveSessionWorktree;
+  const worktreeChecked = hasActiveSessionWorktree ? true : pendingSessionUseWorktree;
+  const worktreeBranchPrefix =
+    settings?.worktreePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
   const preferredModelId =
     activeSession?.modelId && enabledModels.some((m) => m.id === activeSession.modelId)
@@ -1230,7 +1242,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   // 当前高亮项用 hover 同款背景突出显示（键盘与鼠标共用视觉）
   const itemCls = (menu: "plus" | "at" | "slash", i: number, base: string) =>
-    `${base} ${activeMenu === menu && hl === i ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"}`;
+    `${base} ${activeMenu === menu && hl === i ? "bg-hover" : "hover:bg-hover"}`;
 
   const plusMenuPortal = plusMenuOpen ? (
     <div ref={plusPortalRef} data-plus-menu-portal="true">
@@ -1239,19 +1251,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         role="menu"
         aria-label="上下文扩展菜单"
         data-testid="composer-plus-menu"
-        className="slim-scroll w-64 rounded-2xl p-1.5 text-xs"
-        style={{
-          position: "fixed",
-          left: mainCoords.left,
-          top: mainCoords.top,
-          zIndex: 45,
-          maxWidth: "calc(100vw - 16px)",
-          maxHeight: "calc(100vh - 16px)",
-          overflowY: "auto",
-          backgroundColor: "var(--bg-elevated)",
-          border: "1px solid var(--border-strong)",
-          boxShadow: "var(--shadow-popover)"
-        }}
+        className="slim-scroll w-64 rounded-2xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
+        style={{ position: "fixed", left: mainCoords.left, top: mainCoords.top, zIndex: 45, maxWidth: "calc(100vw - 16px)", maxHeight: "calc(100vh - 16px)", overflowY: "auto" }}
       >
         <button
           type="button"
@@ -1268,7 +1269,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             <ImagePlus className="h-3.5 w-3.5" />
             <span>添加文件或图片</span>
           </span>
-          <span className="font-code text-[10px]" style={{ color: "var(--text-muted)" }}>
+          <span className="font-code text-[10px] text-fg-muted">
             Ctrl+U
           </span>
         </button>
@@ -1311,7 +1312,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </span>
         </button>
 
-        <div className="my-1 border-t border-[var(--border-subtle)]" />
+        <div className="my-1 border-t border-subtle" />
 
         <button
           ref={connectorsBtnRef}
@@ -1354,19 +1355,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           role="menu"
           aria-label={subMenu === "connectors" ? "连接器子菜单" : "插件子菜单"}
           data-testid={`composer-plus-submenu-${subMenu}`}
-          className="slim-scroll w-56 rounded-2xl p-1.5 text-xs"
-          style={{
-            position: "fixed",
-            left: subCoords.left,
-            top: subCoords.top,
-            zIndex: 46,
-            maxWidth: "calc(100vw - 16px)",
-            maxHeight: subCoords.maxHeight ? `${subCoords.maxHeight}px` : "calc(100vh - 16px)",
-            overflowY: "auto",
-            backgroundColor: "var(--bg-elevated)",
-            border: "1px solid var(--border-strong)",
-            boxShadow: "var(--shadow-popover)"
-          }}
+          className="slim-scroll w-56 rounded-2xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
+          style={{ position: "fixed", left: subCoords.left, top: subCoords.top, zIndex: 46, maxWidth: "calc(100vw - 16px)", maxHeight: subCoords.maxHeight ? `${subCoords.maxHeight}px` : "calc(100vh - 16px)", overflowY: "auto" }}
         >
           {subMenu === "connectors" && (settings?.mcpServers ?? []).length === 0 ? (
             (() => {
@@ -1374,7 +1364,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               const isSubHighlighted = subMenuFocused && safeSubHl === 0;
               return (
                 <div className="space-y-1.5 p-1">
-                  <div className="px-2 pt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  <div className="px-2 pt-1 text-[11px] text-fg-muted">
                     暂未配置 MCP 连接器
                   </div>
                   <button
@@ -1388,9 +1378,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     }}
                     onClick={() => addItem?.onSelect()}
                     className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-                      isSubHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
-                    }`}
-                    style={{ color: "var(--accent)" }}
+                      isSubHighlighted ? "bg-hover" : "hover:bg-hover"
+                    } text-accent`}
                   >
                     <Plus className="h-3.5 w-3.5 shrink-0" />
                     <span>前往设置添加连接器</span>
@@ -1404,7 +1393,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               const isSubHighlighted = subMenuFocused && safeSubHl === 0;
               return (
                 <div className="space-y-1.5 p-1">
-                  <div className="px-2 pt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  <div className="px-2 pt-1 text-[11px] text-fg-muted">
                     当前会话未加载插件
                   </div>
                   <button
@@ -1418,9 +1407,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     }}
                     onClick={() => manageItem?.onSelect()}
                     className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-                      isSubHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
-                    }`}
-                    style={{ color: "var(--accent)" }}
+                      isSubHighlighted ? "bg-hover" : "hover:bg-hover"
+                    } text-accent`}
                   >
                     <Settings className="h-3.5 w-3.5 shrink-0" />
                     <span>前往设置管理插件</span>
@@ -1429,7 +1417,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               );
             })()
           ) : activeSubMenuItems.length === 0 ? (
-            <div className="px-2.5 py-2" style={{ color: "var(--text-muted)" }}>
+            <div className="px-2.5 py-2 text-fg-muted">
               当前会话未加载插件
             </div>
           ) : (
@@ -1439,7 +1427,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 if (item.kind === "action") {
                   return (
                     <React.Fragment key={item.id}>
-                      <div className="my-1 border-t border-[var(--border-subtle)]" />
+                      <div className="my-1 border-t border-subtle" />
                       <button
                         type="button"
                         role="menuitem"
@@ -1451,9 +1439,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                         }}
                         onClick={() => item.onSelect()}
                         className={`flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium transition ${
-                          isSubHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
-                        }`}
-                        style={{ color: "var(--text-secondary)" }}
+                          isSubHighlighted ? "bg-hover" : "hover:bg-hover"
+                        } text-fg-secondary`}
                       >
                         <Settings className="h-3 w-3 shrink-0" />
                         <span>{item.label}</span>
@@ -1474,13 +1461,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     }}
                     onClick={() => item.onSelect()}
                     className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
-                      isSubHighlighted ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
+                      isSubHighlighted ? "bg-hover" : "hover:bg-hover"
                     }`}
                   >
                     <span className="min-w-0 truncate">{item.label}</span>
                     <span
-                      className="shrink-0"
-                      style={{ color: item.enabled ? "var(--accent)" : "var(--text-muted)" }}
+                      className={`shrink-0 ${item.enabled ? "text-accent" : "text-fg-muted"}`}
                     >
                       {item.statusText}
                     </span>
@@ -1508,17 +1494,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       {/* Mid-flight Interrupt & Steer Strip */}
       {isRunning && (
         <div
-          className="mb-2 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-xs"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-strong)"
-          }}
+          className="mb-2 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-xs bg-sidebar border border-strong"
         >
           <button
             type="button"
             onClick={() => void abortRun()}
-            className="flex items-center gap-1 rounded-lg px-2 py-1 font-medium"
-            style={{ backgroundColor: "var(--accent)", color: "#fff" }}
+            className="flex items-center gap-1 rounded-lg px-2 py-1 font-medium bg-accent text-on-solid"
           >
             <Square className="h-3 w-3 fill-current" />
             <span>停止</span>
@@ -1569,8 +1550,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               void steerRun(steerInput);
               setSteerInput("");
             }}
-            className="rounded-lg p-1 disabled:opacity-30"
-            style={{ color: "var(--accent)" }}
+            className="rounded-lg p-1 disabled:opacity-30 text-accent"
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -1582,16 +1562,10 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         <div
           role="status"
           data-testid="composer-interrupt-guard"
-          className="mb-2 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-xs"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-strong)",
-            color: "var(--text-secondary)"
-          }}
+          className="mb-2 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-xs bg-sidebar border border-strong text-fg-secondary"
         >
           <Clock
-            className="h-3.5 w-3.5 shrink-0"
-            style={{ color: "var(--accent)" }}
+            className="h-3.5 w-3.5 shrink-0 text-accent"
             aria-hidden="true"
           />
           <span className="min-w-0 truncate">{awaitingNoticeText}</span>
@@ -1605,11 +1579,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             <span
               key={att.id}
               title={att.name}
-              className="flex max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="flex max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs bg-sidebar border border-subtle"
             >
               <span className="min-w-0 truncate">{att.name}</span>
               <button
@@ -1627,12 +1597,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               role="status"
               aria-live="polite"
               data-testid="composer-upload-loading"
-              className="flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-secondary)"
-              }}
+              className="flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs bg-sidebar border border-subtle text-fg-secondary"
             >
               <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
               <span>
@@ -1647,12 +1612,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         <div
           role="alert"
           data-testid="composer-upload-error"
-          className="mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-          style={{
-            backgroundColor: "var(--diff-del-bg)",
-            border: "1px solid var(--diff-del-fg)",
-            color: "var(--diff-del-fg)"
-          }}
+          className="mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-diff-del-bg border border-diff-del-fg text-diff-del-fg"
         >
           <span className="min-w-0 break-words">{uploadError}</span>
           <button
@@ -1660,7 +1620,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             aria-label="关闭上传错误提示"
             title="关闭上传错误提示"
             onClick={() => setUploadError(null)}
-            className="shrink-0 rounded-md p-0.5 transition hover:bg-[var(--bg-hover)]"
+            className="shrink-0 rounded-md p-0.5 transition hover:bg-hover"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -1677,18 +1637,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               closeFolderPrompt();
             }
           }}
-          className="mb-2 space-y-1.5 rounded-xl px-3 py-2 text-xs"
-          style={{
-            backgroundColor: "var(--bg-elevated)",
-            border: folderError
-              ? "1px solid var(--diff-del-fg)"
-              : "1px solid var(--border-strong)"
-          }}
+          className={`mb-2 space-y-1.5 rounded-xl px-3 py-2 text-xs bg-elevated border ${folderError ? "border-diff-del-fg" : "border-strong"}`}
         >
           <div className="flex items-center gap-2">
             <FolderPlus
-              className="h-3.5 w-3.5 shrink-0"
-              style={{ color: "var(--text-muted)" }}
+              className="h-3.5 w-3.5 shrink-0 text-fg-muted"
               aria-hidden="true"
             />
             <input
@@ -1718,16 +1671,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 }
               }}
               placeholder="输入本地或容器内的工作区目录路径..."
-              className="min-w-0 flex-1 bg-transparent outline-none"
-              style={{ color: "var(--text-primary)" }}
+              className="min-w-0 flex-1 bg-transparent outline-none text-fg"
             />
             <button
               type="button"
               disabled={mountingFolder}
               aria-busy={mountingFolder || undefined}
               onClick={() => void handleMountFolderSubmit()}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 font-medium text-white transition disabled:cursor-not-allowed disabled:opacity-60"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 font-medium text-on-solid transition disabled:cursor-not-allowed disabled:opacity-60 bg-accent"
             >
               {mountingFolder && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
               <span>{mountingFolder ? "正在挂载..." : "挂载"}</span>
@@ -1738,8 +1689,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               aria-label="取消挂载文件夹"
               title="取消挂载文件夹 (Esc)"
               onClick={closeFolderPrompt}
-              className="shrink-0 rounded-md p-1 transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
-              style={{ color: "var(--text-secondary)" }}
+              className="shrink-0 rounded-md p-1 transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -1750,11 +1700,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               id="folder-mount-error"
               role="alert"
               data-testid="folder-mount-error"
-              className="break-words rounded-lg px-2.5 py-1 text-[11px]"
-              style={{
-                backgroundColor: "var(--diff-del-bg)",
-                color: "var(--diff-del-fg)"
-              }}
+              className="break-words rounded-lg px-2.5 py-1 text-[11px] bg-diff-del-bg text-diff-del-fg"
             >
               {folderError}
             </div>
@@ -1766,12 +1712,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         <div
           role="alert"
           data-testid="vision-unsupported-warning"
-          className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-          style={{
-            backgroundColor: "var(--diff-del-bg)",
-            border: "1px solid var(--diff-del-fg)",
-            color: "var(--text-primary)"
-          }}
+          className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-diff-del-bg border border-diff-del-fg text-fg"
         >
           <span>
             当前模型 <strong>{activeModel.label}</strong> 不支持读图，请切换支持读图的模型或在设置中开启读图能力。
@@ -1781,8 +1722,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <button
                 type="button"
                 onClick={() => void setActiveModel(visionModels[0]!.id)}
-                className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-white"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-on-solid bg-accent"
               >
                 切换为 {visionModels[0]!.label}
               </button>
@@ -1790,11 +1730,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             <button
               type="button"
               onClick={() => setModalOpen("settings", true)}
-              className="shrink-0 rounded-lg px-2.5 py-1 font-medium hover:bg-[var(--bg-hover)]"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="shrink-0 rounded-lg px-2.5 py-1 font-medium hover:bg-hover bg-elevated border border-subtle"
             >
               去设置开启读图
             </button>
@@ -1804,12 +1740,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
       {showModelWarning && (
         <div
-          className="mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-          style={{
-            backgroundColor: "var(--accent-soft)",
-            border: "1px solid var(--accent)",
-            color: "var(--text-primary)"
-          }}
+          className="mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-accent-soft border border-accent text-fg"
         >
           <span>
             {authStatus === "authenticated" && executionMode === "cloud"
@@ -1822,8 +1753,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               setModelWarning(false);
               setModalOpen("settings", true);
             }}
-            className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-white"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-on-solid bg-accent"
           >
             前往设置
           </button>
@@ -1846,12 +1776,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         {/* @ File Autocomplete Menu */}
         {atCandidates.length > 0 && !paletteDismissed && (
           <div
-            className="absolute bottom-16 left-10 z-30 w-80 rounded-xl p-1.5 text-xs"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: "1px solid var(--border-strong)",
-              boxShadow: "var(--shadow-popover)"
-            }}
+            className="absolute bottom-16 left-10 z-30 w-80 rounded-xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
           >
             {atCandidates.map((p, i) => (
               <button
@@ -1872,12 +1797,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         {/* / Slash Command Palette */}
         {activeMenu === "slash" && (
           <div
-            className="absolute bottom-16 left-10 z-30 w-80 rounded-xl p-1.5 text-xs"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: "1px solid var(--border-strong)",
-              boxShadow: "var(--shadow-popover)"
-            }}
+            className="absolute bottom-16 left-10 z-30 w-80 rounded-xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
           >
             {slashItems.map((c, i) => (
               <button
@@ -1887,7 +1807,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 className={itemCls("slash", i, "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5")}
               >
                 <span className="font-code font-medium">{c.cmd}</span>
-                <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <span className="text-[11px] text-fg-muted">
                   {c.desc}
                 </span>
               </button>
@@ -1898,13 +1818,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         <ComposerPrimitive.Root
           onSubmit={handleSendAttempt}
           data-awaiting-interrupt={isAwaitingInterrupt ? "true" : "false"}
-          className="flex items-end gap-2 rounded-3xl px-3 py-2"
-          style={{
-            backgroundColor: "var(--bg-composer)",
-            border: isAwaitingInterrupt
-              ? "1px solid var(--border-subtle)"
-              : "1px solid var(--border-strong)"
-          }}
+          className={`flex items-end gap-2 rounded-3xl px-3 py-2 bg-composer border ${isAwaitingInterrupt ? "border-subtle" : "border-strong"}`}
         >
           <button
             type="button"
@@ -1918,12 +1832,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 setSubMenuFocused(false);
               }
             }}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-base font-medium transition hover:bg-[var(--bg-hover)]"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-primary)"
-            }}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-base font-medium transition hover:bg-hover bg-elevated border border-subtle text-fg"
           >
             +
           </button>
@@ -1984,8 +1893,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 })
               );
             }}
-            className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] outline-none"
-            style={{ color: "var(--text-primary)" }}
+            className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] outline-none text-fg"
           />
 
           <button
@@ -2000,8 +1908,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             }
             disabled={sendDisabled}
             onClick={handleSendButtonClick}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition disabled:cursor-not-allowed disabled:opacity-35"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-on-solid transition disabled:cursor-not-allowed disabled:opacity-35 bg-accent"
           >
             <ArrowUp className="h-4 w-4" />
           </button>
@@ -2010,28 +1917,83 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
       {/* Bottom Micro Status Bar */}
       <div
-        className="mt-1.5 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 px-2 text-[11px]"
-        style={{ color: "var(--text-muted)" }}
+        className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 px-2 text-[11px] text-fg-muted"
       >
-        <span
-          data-testid="composer-send-shortcut-hint"
-          title={
-            sendShortcut === "ctrl_enter"
-              ? "发送快捷键：Ctrl+Enter（Enter 换行）"
-              : "发送快捷键：Enter（Shift+Enter 换行）"
-          }
-          className="font-code mr-auto hidden min-w-0 truncate text-[10px] sm:inline"
-          style={{ color: "var(--text-muted)" }}
-        >
-          {sendShortcut === "ctrl_enter" ? "Ctrl+Enter ↵" : "Enter ↵"}
-        </span>
+        <div className="mr-auto flex min-w-0 items-center gap-2">
+          <WorkspaceFolderPopover
+            environment={environment}
+            activeSession={activeSession}
+            sessions={sessions}
+            recentWorkspaceRoots={recentWorkspaceRoots}
+            isRunning={isRunning}
+            onMountFolder={mountFolder}
+            onOpenFolder={handlePickFolder}
+            onListGitBranches={listGitBranches}
+            onCheckoutGitBranch={checkoutGitBranch}
+            onToast={showToast}
+            onCloseFocusRestore={() => focusComposerInput()}
+          />
+
+          {showWorktreeToggle && (
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={worktreeChecked}
+              aria-label="Worktree"
+              data-testid="composer-worktree-toggle"
+              disabled={hasActiveSessionWorktree}
+              title={
+                hasActiveSessionWorktree && activeSession?.worktree
+                  ? `当前会话运行于独立 Git Worktree：${activeSession.worktree.branch}（${activeSession.worktree.path}）`
+                  : `使用独立 Git Worktree（分支前缀：${worktreeBranchPrefix}）· 右键可修改前缀`
+              }
+              onClick={() => {
+                if (hasActiveSessionWorktree) return;
+                setPendingSessionUseWorktree(!pendingSessionUseWorktree);
+              }}
+              onContextMenu={(e) => {
+                if (hasActiveSessionWorktree || !ctxMenu) return;
+                ctxMenu.openContextMenu(e, [
+                  {
+                    id: "toggle-worktree",
+                    label: pendingSessionUseWorktree ? "关闭 Worktree" : "开启 Worktree",
+                    onSelect: () => setPendingSessionUseWorktree(!pendingSessionUseWorktree)
+                  },
+                  {
+                    id: "worktree-settings",
+                    label: "修改 Worktree 分支前缀...",
+                    onSelect: () => openSettings("worktree")
+                  }
+                ]);
+              }}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] transition ${
+                worktreeChecked ? "text-fg" : "text-fg-secondary"
+              } ${
+                hasActiveSessionWorktree
+                  ? "cursor-default opacity-80"
+                  : "cursor-pointer hover:bg-hover hover:text-fg"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`flex h-3.5 w-3.5 items-center justify-center rounded-[4px] border-[1.5px] transition-colors text-on-solid ${
+                  worktreeChecked
+                    ? "border-accent bg-accent"
+                    : "border-strong bg-transparent"
+                }`}
+              >
+                {worktreeChecked && <Check className="h-2.5 w-2.5 stroke-[2.75]" />}
+              </span>
+              <span>Worktree</span>
+            </button>
+          )}
+        </div>
         {enabledModels.length === 0 ? (
           <button
             type="button"
             aria-label="前往设置配置模型"
             onClick={() => setModalOpen("settings", true)}
-            className="rounded-md px-1.5 py-0.5 transition hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--accent)" }}
+            className="rounded-md px-1.5 py-0.5 transition hover:bg-hover text-accent"
           >
             前往设置配置模型
           </button>
@@ -2040,7 +2002,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             aria-label="当前模型"
             value={activeModel?.id ?? ""}
             onChange={(e) => void setActiveModel(e.target.value)}
-            className="bg-transparent outline-none hover:text-[var(--text-primary)]"
+            className="bg-transparent outline-none hover:text-fg"
           >
             {modelGroups.length > 1
               ? modelGroups.map((group) => (
@@ -2076,21 +2038,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               const val = e.target.value;
               void setSessionReasoningEffort(val ? (val as ReasoningEffort) : null);
             }}
-            className="rounded-md px-1.5 py-0.5 outline-none transition hover:text-[var(--text-primary)]"
-            style={{
-              backgroundColor:
-                (activeSession
+            className={`rounded-md px-1.5 py-0.5 outline-none transition hover:text-fg ${(activeSession
                   ? activeSession.reasoningEffort
-                  : pendingSessionReasoningEffort) === "off"
-                  ? "var(--accent-soft)"
-                  : "var(--bg-sidebar)",
-              color:
-                (activeSession
+                  : pendingSessionReasoningEffort) === "off" ? "bg-accent-soft" : "bg-sidebar"} ${(activeSession
                   ? activeSession.reasoningEffort
-                  : pendingSessionReasoningEffort) === "off"
-                  ? "var(--accent)"
-                  : "var(--text-secondary)"
-            }}
+                  : pendingSessionReasoningEffort) === "off" ? "text-accent" : "text-fg-secondary"}`}
           >
             <option value="">默认（{formatReasoningEffortLabel(activeModel.reasoningEffort)}）</option>
             <option value="off">关闭（快速）</option>
@@ -2116,8 +2068,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             "auto"
           }
           onChange={(e) => void setPermissionMode(e.target.value as PermissionMode)}
-          className="rounded-md px-1.5 py-0.5 outline-none"
-          style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
+          className="rounded-md px-1.5 py-0.5 outline-none bg-sidebar text-fg-secondary"
         >
           {(["auto", "ask", "plan", "code"] as PermissionMode[]).map((mode) => {
             const allowedModes = effectiveCatalog?.policy?.allowedPermissionModes;

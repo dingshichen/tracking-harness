@@ -7846,13 +7846,13 @@ async function main() {
           await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
         }
         await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 10_000 });
-        const hintAfterReload = (await desktopPage.getByTestId("composer-send-shortcut-hint").textContent()) || "";
+        const sendBtnTitleAfterReload = (await desktopPage.getByRole("button", { name: "发送消息" }).getAttribute("title")) || "";
         const persistedScale = await desktopPage.evaluate(() => ({
           scale: document.documentElement.style.getPropertyValue("--prose-font-scale"),
           shortcut: document.querySelector('[data-testid="composer-input"]')?.getAttribute("data-send-shortcut")
         }));
-        if (!hintAfterReload.includes("Ctrl+Enter") || persistedScale.scale !== "1.125" || persistedScale.shortcut !== "ctrl_enter") {
-          throw new Error(`刷新后外观/快捷键偏好未持久化: ${JSON.stringify({ hintAfterReload, persistedScale })}`);
+        if (!sendBtnTitleAfterReload.includes("Ctrl+Enter") || persistedScale.scale !== "1.125" || persistedScale.shortcut !== "ctrl_enter") {
+          throw new Error(`刷新后外观/快捷键偏好未持久化: ${JSON.stringify({ sendBtnTitleAfterReload, persistedScale })}`);
         }
 
         // 在 Ctrl+Enter 模式下：普通 Enter 换行不发送；IME 组合态回车不发送；Ctrl+Enter 正常发送
@@ -8932,9 +8932,10 @@ async function main() {
         }
         await desktopPage.waitForTimeout(150);
         const nonGitBarCount = await desktopPage.locator('[data-testid="new-session-worktree-toggle-bar"]').count();
+        const nonGitFooterToggleCount = await desktopPage.locator('[data-testid="composer-worktree-toggle"]').count();
         const nonGitSidebarBtnCount = await desktopPage.locator('[data-testid="sidebar-new-worktree-session-btn"]').count();
-        if (nonGitBarCount !== 0 || nonGitSidebarBtnCount !== 0) {
-          throw new Error(`15m 非 Git 工作区不应显示 Worktree 入口: bar=${nonGitBarCount}, btn=${nonGitSidebarBtnCount}`);
+        if (nonGitBarCount !== 0 || nonGitFooterToggleCount !== 0 || nonGitSidebarBtnCount !== 0) {
+          throw new Error(`15m 非 Git 工作区不应显示 Worktree 入口: bar=${nonGitBarCount}, footer=${nonGitFooterToggleCount}, btn=${nonGitSidebarBtnCount}`);
         }
 
         // 2) 初始化并挂载真实 Git 仓库后刷新并选中 Git 锚点会话，校验无需切换模式即自动显示 Worktree 入口
@@ -8971,12 +8972,12 @@ async function main() {
 
         await navGit.getByRole("button", { name: "新建对话", exact: true }).click();
         await desktopPage.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
-        const toggleBar = desktopPage.locator('[data-testid="new-session-worktree-toggle-bar"]');
-        await toggleBar.waitFor({ state: "visible", timeout: 5_000 });
+        const footerWorktreeToggle = desktopPage.locator('[data-testid="composer-worktree-toggle"]');
+        await footerWorktreeToggle.waitFor({ state: "visible", timeout: 5_000 });
         await desktopPage.locator('[data-testid="sidebar-new-worktree-session-btn"]').waitFor({ state: "visible", timeout: 5_000 });
 
-        // 3) 点击“修改前缀”打开 Settings「Git Worktree 隔离偏好」，校验非法拦截与合法保存
-        await toggleBar.getByRole("button", { name: "修改前缀", exact: true }).click();
+        // 3) 打开 Settings「Git Worktree 隔离偏好」，校验非法前缀拦截与合法保存
+        await desktopPage.locator('button[title="设置"]').click();
         const settingsDialog = desktopPage.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
         await settingsDialog.waitFor({ state: "visible", timeout: 5_000 });
         const worktreeSection = settingsDialog.locator('[data-testid="settings-worktree-preferences-section"]');
@@ -9008,8 +9009,8 @@ async function main() {
         await closeAnyModal(desktopPage);
         await settingsDialog.waitFor({ state: "hidden", timeout: 3_000 });
 
-        // 4) 开启 Worktree 开关创建并行会话 S1 并写 /shared.txt，校验 RightInspector 与 PTY cwd
-        const switchBtn = desktopPage.locator('[data-testid="new-session-worktree-toggle"]');
+        // 4) 开启底栏 Worktree 开关创建并行会话 S1 并写 /shared.txt，校验 RightInspector 与 PTY cwd
+        const switchBtn = desktopPage.locator('[data-testid="composer-worktree-toggle"]');
         if ((await switchBtn.getAttribute("aria-checked")) !== "true") {
           await switchBtn.click();
         }

@@ -1378,4 +1378,35 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
       )
     ).toBe(false);
   });
+
+  it("validates workspace.gitBranches and workspace.checkoutBranch RPC schemas", () => {
+    const listParams = RpcMethodSchemas["workspace.gitBranches"].params.parse({
+      sessionId: "sess_git_1"
+    });
+    expect(listParams?.sessionId).toBe("sess_git_1");
+    expect(RpcMethodSchemas["workspace.gitBranches"].params.parse(undefined)).toBeUndefined();
+
+    const listResult = RpcMethodSchemas["workspace.gitBranches"].result.parse({
+      isGitRepo: true,
+      currentBranch: "main",
+      branches: [
+        { name: "main", current: true },
+        { name: "feat/ui", current: false }
+      ]
+    });
+    expect(listResult.branches).toHaveLength(2);
+    expect(listResult.branches[0]?.current).toBe(true);
+
+    const checkoutParams = RpcMethodSchemas["workspace.checkoutBranch"].params.parse({
+      sessionId: "sess_git_1",
+      branch: "  feat/ui  "
+    });
+    expect(checkoutParams.branch).toBe("feat/ui");
+
+    expect(() =>
+      RpcMethodSchemas["workspace.checkoutBranch"].params.parse({
+        branch: "   "
+      })
+    ).toThrow();
+  });
 });

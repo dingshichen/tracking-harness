@@ -44,6 +44,7 @@ import {
   type DiscoveredModel,
   type EnvironmentInfo,
   type FileDiffRecord,
+  type GitBranchList,
   type HarnessEvent,
   type HarnessEventEnvelope,
   type HarnessSettings,
@@ -1582,6 +1583,62 @@ export class HarnessEngine {
       this.activeAgents.delete(sessionId);
     }
     return this.driver.env.getEnvironmentInfo(resolvedRoot);
+  }
+
+  /**
+   * 列出当前工作区或指定会话目录的 Git 本地分支列表。
+   * @author ding.shichen
+   */
+  async listGitBranches(sessionId?: string): Promise<GitBranchList> {
+    const session = sessionId
+      ? await this.driver.persistence.sessions.get(sessionId)
+      : undefined;
+    const targetRoot = session ? session.workspaceRoot : this.driver.fs.getRootPath();
+    if (this.driver.env.listGitBranches) {
+      return this.driver.env.listGitBranches(targetRoot);
+    }
+    const env = await this.driver.env.getEnvironmentInfo(targetRoot);
+    const isGitRepo = Boolean(env.isGitRepo || env.gitBranch);
+    return {
+      isGitRepo,
+      ...(env.gitBranch ? { currentBranch: env.gitBranch } : {}),
+      branches: env.gitBranch ? [{ name: env.gitBranch, current: true }] : []
+    };
+  }
+
+  /**
+   * 在当前工作区或指定会话目录切换 Git 本地分支，并失效对应的 Agent 缓存。
+   * @author ding.shichen
+   */
+  async checkoutGitBranch(
+    sessionId: string | undefined,
+    branch: string
+  ): Promise<EnvironmentInfo> {
+    let targetRoot = this.driver.fs.getRootPath();
+    if (sessionId) {
+      const session = await this.driver.persistence.sessions.get(sessionId);
+      if (!session) {
+        throw new Error(`Session not found: ${sessionId}`);
+      }
+      if (
+        this.startingRuns.has(sessionId) ||
+        this.activeAbortControllers.has(sessionId) ||
+        session.status === "running"
+      ) {
+        throw new Error("当前会话正在运行，请等待完成或先停止后再切换分支。");
+      }
+      targetRoot = session.workspaceRoot;
+    }
+
+    if (!this.driver.env.checkoutGitBranch) {
+      throw new Error("当前运行驱动不支持切换 Git 分支。");
+    }
+
+    const env = await this.driver.env.checkoutGitBranch(targetRoot, branch);
+    if (sessionId) {
+      this.activeAgents.delete(sessionId);
+    }
+    return env;
   }
 
   private async assertSessionAvailableForMutation(

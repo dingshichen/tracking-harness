@@ -11,6 +11,7 @@ import {
   DiscoveredModelSchema,
   EnvironmentInfoSchema,
   EnvironmentPresetSchema,
+  GitBranchListSchema,
   HarnessSettingsPatchSchema,
   HarnessSettingsSchema,
   LlmProviderIdSchema,
@@ -500,6 +501,21 @@ export const RpcMethodSchemas = {
     params: z.object({
       sessionId: z.string().optional()
     }).optional(),
+    result: EnvironmentInfoSchema
+  },
+  "workspace.gitBranches": {
+    params: z
+      .object({
+        sessionId: z.string().optional()
+      })
+      .optional(),
+    result: GitBranchListSchema
+  },
+  "workspace.checkoutBranch": {
+    params: z.object({
+      sessionId: z.string().optional(),
+      branch: z.string().trim().min(1)
+    }),
     result: EnvironmentInfoSchema
   },
   "workspace.storageStats": {

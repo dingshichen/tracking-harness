@@ -7,6 +7,8 @@ import { promisify } from "node:util";
 import {
   normalizeWorktreeBranchPrefix,
   type CreateGitWorktreeOptions,
+  type GitBranchInfo,
+  type GitBranchList,
   type RemoveGitWorktreeOptions,
   type RemoveGitWorktreeResult,
   type SessionWorktreeInfo,
@@ -421,4 +423,96 @@ export async function removeGitWorktree(
   }
 
   return { removed: true, branchDeleted };
+}
+
+/**
+ * 列出工作区所属 Git 仓库的本地分支，按最近提交倒序并将当前分支置顶。
+ * @author ding.shichen
+ */
+export async function listGitBranches(activeRoot: string): Promise<GitBranchList> {
+  const resolved = path.resolve(activeRoot);
+  const ctx = await detectGitContext(resolved);
+  if (!ctx.isGitRepo) {
+    return { isGitRepo: false, branches: [] };
+  }
+
+  let rawBranches: string[] = [];
+  try {
+    const out = await execGit(
+      ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"],
+      resolved,
+      4000
+    );
+    rawBranches = out
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  } catch {
+    rawBranches = [];
+  }
+
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  if (ctx.gitBranch && rawBranches.includes(ctx.gitBranch)) {
+    seen.add(ctx.gitBranch);
+    ordered.push(ctx.gitBranch);
+  }
+  for (const name of rawBranches) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    ordered.push(name);
+  }
+
+  const branches: GitBranchInfo[] = ordered.map((name) => ({
+    name,
+    current: Boolean(ctx.gitBranch && name === ctx.gitBranch)
+  }));
+
+  return {
+    isGitRepo: true,
+    ...(ctx.gitBranch ? { currentBranch: ctx.gitBranch } : {}),
+    branches
+  };
+}
+
+/**
+ * 在指定工作区目录切换 Git 本地分支（仅支持已存在的本地分支，拒绝选项注入与非法分支名）。
+ * @author ding.shichen
+ */
+export async function checkoutGitBranch(activeRoot: string, branch: string): Promise<void> {
+  const target = branch.trim();
+  if (!target || target.startsWith("-")) {
+    throw new Error(`无效的 Git 分支名：${branch}`);
+  }
+
+  const resolved = path.resolve(activeRoot);
+  const ctx = await detectGitContext(resolved);
+  if (!ctx.isGitRepo) {
+    throw new Error("当前工作区不是 Git 仓库，无法切换分支。");
+  }
+
+  try {
+    await execGit(["check-ref-format", "--branch", target], resolved, 3000);
+  } catch {
+    throw new Error(`无效的 Git 分支名：${target}`);
+  }
+
+  if (!(await gitRefExists(resolved, `refs/heads/${target}`))) {
+    throw new Error(`本地分支 "${target}" 不存在。`);
+  }
+
+  if (ctx.gitBranch === target) {
+    return;
+  }
+
+  try {
+    await execGit(["checkout", target], resolved, 10_000);
+  } catch (err) {
+    const stderr =
+      typeof err === "object" && err !== null && "stderr" in err
+        ? String((err as { stderr?: unknown }).stderr ?? "").trim()
+        : "";
+    const detail = stderr || (err instanceof Error ? err.message : String(err));
+    throw new Error(`切换分支 "${target}" 失败：${detail}`);
+  }
 }

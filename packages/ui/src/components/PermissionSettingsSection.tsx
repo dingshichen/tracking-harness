@@ -7,6 +7,7 @@ import {
   type ToolPermissionDecision
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { Button, Card, Input, Select } from "../primitives/index.js";
 import { formatPermissionModeLabel } from "../utils/labels.js";
 
 const ALL_MODES: Array<{ value: PermissionMode; label: string; hint: string }> = [
@@ -24,7 +25,7 @@ interface RuleBucketMeta {
   title: string;
   description: string;
   placeholder: string;
-  badgeStyle: React.CSSProperties;
+  badgeClass: string;
 }
 
 const RULE_BUCKETS: RuleBucketMeta[] = [
@@ -34,11 +35,7 @@ const RULE_BUCKETS: RuleBucketMeta[] = [
     title: "始终允许",
     description: "匹配的工具跳过人工审批提示（仍受组织禁用列表约束）。",
     placeholder: "例如 write_file, mcp__docs_*",
-    badgeStyle: {
-      backgroundColor: "var(--accent-soft)",
-      color: "var(--accent)",
-      border: "1px solid var(--border-subtle)"
-    }
+    badgeClass: "bg-accent-soft text-accent border border-subtle"
   },
   {
     key: "ask",
@@ -46,11 +43,7 @@ const RULE_BUCKETS: RuleBucketMeta[] = [
     title: "始终询问",
     description: "即使处于编码或自动模式，调用匹配工具前仍暂停等待人工审批。",
     placeholder: "例如 execute, browser_*",
-    badgeStyle: {
-      backgroundColor: "var(--bg-elevated)",
-      color: "var(--text-primary)",
-      border: "1px solid var(--border-strong)"
-    }
+    badgeClass: "bg-elevated text-fg border border-strong"
   },
   {
     key: "deny",
@@ -58,11 +51,7 @@ const RULE_BUCKETS: RuleBucketMeta[] = [
     title: "始终拒绝",
     description: "在所有模式下隐藏并阻止匹配工具（无法通过审批绕过）。",
     placeholder: "例如 delete, mcp__*",
-    badgeStyle: {
-      backgroundColor: "rgba(239, 68, 68, 0.12)",
-      color: "var(--status-danger-fg)",
-      border: "1px solid rgba(239, 68, 68, 0.25)"
-    }
+    badgeClass: "bg-status-danger-bg text-danger border border-danger/25"
   }
 ];
 
@@ -178,16 +167,15 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
       ref={sectionRef}
       tabIndex={-1}
       data-testid="settings-permissions-section"
-      className="space-y-3 pt-4 outline-none"
-      style={{ borderTop: "1px solid var(--border-subtle)" }}
+      className="space-y-3 pt-4 outline-none border-t border-subtle"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Shield className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <Shield className="h-3.5 w-3.5 text-accent" />
             <span>权限与工具规则</span>
           </h3>
-          <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <p className="mt-0.5 text-[11px] text-fg-secondary">
             配置默认执行权限模式与按工具粒度的允许 / 询问 / 拒绝规则（支持 * 通配符匹配）。
           </p>
         </div>
@@ -197,30 +185,16 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
         <div
           data-testid="settings-permissions-feedback"
           className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] ${
-            feedback.ok ? "" : "bg-red-500/10 text-red-500"
+            feedback.ok ? "bg-accent-soft text-fg" : "bg-danger/10 text-danger"
           }`}
-          style={
-            feedback.ok
-              ? {
-                  backgroundColor: "var(--accent-soft)",
-                  color: "var(--text-primary)"
-                }
-              : undefined
-          }
         >
-          {feedback.ok && <Check className="h-3 w-3 shrink-0" style={{ color: "var(--accent)" }} />}
+          {feedback.ok && <Check className="h-3 w-3 shrink-0 text-accent" />}
           <span>{feedback.text}</span>
         </div>
       )}
 
       {/* Default Execution Permission Mode */}
-      <div
-        className="rounded-xl p-3"
-        style={{
-          backgroundColor: "var(--bg-sidebar)",
-          border: "1px solid var(--border-subtle)"
-        }}
-      >
+      <Card variant="sidebar" padding="sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <label
@@ -229,11 +203,11 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
             >
               默认权限模式
             </label>
-            <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <p className="mt-0.5 text-[11px] text-fg-muted">
               {ALL_MODES.find((m) => m.value === currentDefaultMode)?.hint}
             </p>
           </div>
-          <select
+          <Select
             ref={permissionModeSelectRef}
             id="settings-default-permission-mode"
             data-testid="settings-default-permission-mode"
@@ -241,12 +215,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
             disabled={busy}
             value={currentDefaultMode}
             onChange={(e) => void handleDefaultModeChange(e.target.value as PermissionMode)}
-            className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs outline-none disabled:opacity-60"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-primary)"
-            }}
+            className="shrink-0"
           >
             {ALL_MODES.map((m) => {
               const policyLocked = Boolean(allowedModes && !allowedModes.includes(m.value));
@@ -257,26 +226,24 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                 </option>
               );
             })}
-          </select>
+          </Select>
         </div>
-      </div>
+      </Card>
 
       {/* Organization Enforced Denylist (Read-only) */}
       {(isControlCenterMode || orgDeniedTools.length > 0) && (
-        <div
+        <Card
           data-testid="settings-org-denied-tools"
-          className="space-y-2 rounded-xl p-3"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-subtle)"
-          }}
+          variant="sidebar"
+          padding="sm"
+          className="space-y-2"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-medium">
-              <Lock className="h-3.5 w-3.5 text-red-500" />
+              <Lock className="h-3.5 w-3.5 text-danger" />
               <span>组织策略禁用列表（只读）</span>
             </div>
-            <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+            <span className="text-[10px] text-fg-muted">
               在询问 / 编码 / 自动 / 规划模式下均强制生效
             </span>
           </div>
@@ -286,12 +253,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                 <span
                   key={pattern}
                   data-testid="settings-org-denied-tool-pill"
-                  className="font-code inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px]"
-                  style={{
-                    backgroundColor: "rgba(239, 68, 68, 0.12)",
-                    color: "var(--status-danger-fg)",
-                    border: "1px solid rgba(239, 68, 68, 0.25)"
-                  }}
+                  className="font-code inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] bg-status-danger-bg text-danger border border-danger/25"
                 >
                   <ShieldAlert className="h-3 w-3" />
                   <span>{pattern}</span>
@@ -299,28 +261,26 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
               ))}
             </div>
           ) : (
-            <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <p className="text-[11px] text-fg-muted">
               当前组织策略未禁用任何工具。
             </p>
           )}
-        </div>
+        </Card>
       )}
 
       {/* Personal Per-Tool Rules (Allow / Ask / Deny) */}
-      <div
+      <Card
         data-testid="settings-tool-permission-rules"
-        className="space-y-2.5 rounded-xl p-3"
-        style={{
-          backgroundColor: "var(--bg-sidebar)",
-          border: "1px solid var(--border-subtle)"
-        }}
+        variant="sidebar"
+        padding="sm"
+        className="space-y-2.5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-medium">
-            <ShieldCheck className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <ShieldCheck className="h-3.5 w-3.5 text-accent" />
             <span>按工具权限规则</span>
           </div>
-          <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+          <span className="text-[10px] text-fg-muted">
             优先级：组织拒绝 &gt; 个人拒绝 &gt; 个人询问 &gt; 个人允许
           </span>
         </div>
@@ -329,18 +289,16 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
           {RULE_BUCKETS.map((bucket) => {
             const list = rules[bucket.key];
             return (
-              <div
+              <Card
                 key={bucket.key}
                 data-testid={`tool-rule-bucket-${bucket.key}`}
+                variant="elevated"
+                padding="none"
                 className="space-y-2 rounded-lg p-2.5"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-subtle)"
-                }}
               >
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-xs font-medium">{bucket.title}</span>
-                  <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                  <span className="text-[10px] text-fg-muted">
                     {bucket.description}
                   </span>
                 </div>
@@ -350,8 +308,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                     {list.map((pattern) => (
                       <span
                         key={pattern}
-                        className="font-code inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px]"
-                        style={bucket.badgeStyle}
+                        className={`font-code inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] ${bucket.badgeClass}`}
                       >
                         <span>{pattern}</span>
                         <button
@@ -367,13 +324,13 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                     ))}
                   </div>
                 ) : (
-                  <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  <div className="text-[11px] text-fg-muted">
                     暂未配置「{bucket.shortLabel}」规则。
                   </div>
                 )}
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <input
+                  <Input
                     type="text"
                     disabled={busy}
                     data-testid={`tool-rule-input-${bucket.key}`}
@@ -389,49 +346,42 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                         void handleAddRule(bucket.key, drafts[bucket.key]);
                       }
                     }}
-                    className="font-code min-w-[160px] flex-1 rounded-lg px-2.5 py-1 text-[11px] outline-none"
-                    style={{
-                      backgroundColor: "var(--bg-composer)",
-                      border: "1px solid var(--border-subtle)"
-                    }}
+                    surface="composer"
+                    controlSize="xs"
+                    className="font-code min-w-[160px] flex-1 px-2.5"
                   />
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="xs"
                     disabled={busy || !drafts[bucket.key].trim()}
                     data-testid={`tool-rule-add-${bucket.key}`}
                     onClick={() => void handleAddRule(bucket.key, drafts[bucket.key])}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium disabled:opacity-45"
-                    style={{
-                      backgroundColor: "var(--bg-sidebar)",
-                      color: "var(--text-primary)",
-                      border: "1px solid var(--border-subtle)"
-                    }}
+                    className="shrink-0 gap-1 bg-sidebar px-2.5 disabled:opacity-45"
                   >
                     <Plus className="h-3 w-3" />
                     <span>添加规则</span>
-                  </button>
+                  </Button>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1 text-[10px]">
-                  <span style={{ color: "var(--text-muted)" }}>快捷添加：</span>
+                  <span className="text-fg-muted">快捷添加：</span>
                   {SUGGESTED_PATTERNS.map((preset) => (
                     <button
                       key={preset}
                       type="button"
                       disabled={busy || list.includes(preset)}
                       onClick={() => void handleAddRule(bucket.key, preset)}
-                      className="font-code rounded px-1.5 py-0.5 transition hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                      style={{ color: "var(--text-secondary)" }}
+                      className="font-code rounded px-1.5 py-0.5 transition hover:bg-hover disabled:opacity-40 text-fg-secondary"
                     >
                       +{preset}
                     </button>
                   ))}
                 </div>
-              </div>
+              </Card>
             );
           })}
         </div>
-      </div>
+      </Card>
     </section>
   );
 };

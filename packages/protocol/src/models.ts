@@ -333,6 +333,35 @@ export const EnvironmentInfoSchema = z.object({
 export type EnvironmentInfo = z.infer<typeof EnvironmentInfoSchema>;
 
 /**
+ * Git 本地分支条目数据结构 Schema。
+ * @author ding.shichen
+ */
+export const GitBranchInfoSchema = z.object({
+  name: z.string().min(1),
+  current: z.boolean().default(false)
+});
+/**
+ * Git 本地分支条目类型。
+ * @author ding.shichen
+ */
+export type GitBranchInfo = z.infer<typeof GitBranchInfoSchema>;
+
+/**
+ * 工作区 Git 分支列表响应数据结构 Schema。
+ * @author ding.shichen
+ */
+export const GitBranchListSchema = z.object({
+  isGitRepo: z.boolean(),
+  currentBranch: z.string().optional(),
+  branches: z.array(GitBranchInfoSchema).default([])
+});
+/**
+ * 工作区 Git 分支列表响应类型。
+ * @author ding.shichen
+ */
+export type GitBranchList = z.infer<typeof GitBranchListSchema>;
+
+/**
  * Code 工作台独立 Git Worktree 默认分支前缀。
  * @author ding.shichen
  */

@@ -210,7 +210,7 @@ export const QuotasUsageView: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="font-editorial text-xl font-semibold">配额与用量看板</h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             硬性限额拦截组织模型超限调用（HTTP 402 QUOTA_EXCEEDED），实时统计组织模型网关消耗。
           </p>
         </div>
@@ -226,10 +226,9 @@ export const QuotasUsageView: React.FC<{
               }}
               className={`rounded-xl px-3 py-1.5 text-xs font-medium ${
                 range === r
-                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-              }`}
-              style={{ border: "1px solid var(--border-subtle)" }}
+                  ? "bg-accent-soft text-accent"
+                  : "bg-elevated text-fg-secondary hover:bg-hover"
+              } border border-subtle`}
             >
               {r === "today" ? "今日" : r === "7d" ? "近 7 天" : "近 30 天"}
             </button>
@@ -239,8 +238,7 @@ export const QuotasUsageView: React.FC<{
             title="刷新"
             aria-label="刷新配额与用量"
             onClick={() => void load()}
-            className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-            style={{ border: "1px solid var(--border-subtle)" }}
+            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
@@ -249,7 +247,7 @@ export const QuotasUsageView: React.FC<{
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
@@ -289,8 +287,7 @@ export const QuotasUsageView: React.FC<{
             <div className="space-y-1 md:col-span-3">
               <label
                 htmlFor="quota-target-type"
-                className="block text-[11px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
+                className="block text-[11px] font-medium text-fg-secondary"
               >
                 目标维度
               </label>
@@ -298,8 +295,7 @@ export const QuotasUsageView: React.FC<{
                 id="quota-target-type"
                 value={targetType}
                 onChange={(e) => handleTargetTypeChange(e.target.value as QuotaTargetType)}
-                className="w-full rounded-xl px-2.5 py-2 text-xs outline-none"
-                style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                className="w-full rounded-xl px-2.5 py-2 text-xs outline-none bg-composer border border-subtle"
               >
                 <option value="org">组织</option>
                 <option value="user">成员</option>
@@ -312,8 +308,7 @@ export const QuotasUsageView: React.FC<{
               <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="quota-target-id"
-                  className="block text-[11px] font-medium"
-                  style={{ color: "var(--text-secondary)" }}
+                  className="block text-[11px] font-medium text-fg-secondary"
                 >
                   目标对象
                 </label>
@@ -324,8 +319,7 @@ export const QuotasUsageView: React.FC<{
                       setCustomTargetMode(false);
                       setTargetId(targetOptions[0]?.value ?? "");
                     }}
-                    className="text-[11px] underline-offset-2 hover:underline"
-                    style={{ color: "var(--status-accent-fg)" }}
+                    className="text-[11px] underline-offset-2 hover:underline text-status-accent-fg"
                   >
                     返回列表选择
                   </button>
@@ -344,8 +338,7 @@ export const QuotasUsageView: React.FC<{
                     }
                   }}
                   required
-                  className="w-full rounded-xl px-2.5 py-2 text-xs outline-none"
-                  style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                  className="w-full rounded-xl px-2.5 py-2 text-xs outline-none bg-composer border border-subtle"
                 >
                   {targetOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -362,8 +355,7 @@ export const QuotasUsageView: React.FC<{
                   value={targetId}
                   onChange={(e) => setTargetId(e.target.value)}
                   required
-                  className="font-code w-full rounded-xl px-2.5 py-2 text-xs outline-none"
-                  style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                  className="font-code w-full rounded-xl px-2.5 py-2 text-xs outline-none bg-composer border border-subtle"
                 />
               )}
             </div>
@@ -371,8 +363,7 @@ export const QuotasUsageView: React.FC<{
             <div className="space-y-1 md:col-span-3">
               <label
                 htmlFor="quota-period"
-                className="block text-[11px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
+                className="block text-[11px] font-medium text-fg-secondary"
               >
                 周期
               </label>
@@ -380,8 +371,7 @@ export const QuotasUsageView: React.FC<{
                 id="quota-period"
                 value={period}
                 onChange={(e) => setPeriod(e.target.value as QuotaPeriod)}
-                className="w-full rounded-xl px-2.5 py-2 text-xs outline-none"
-                style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                className="w-full rounded-xl px-2.5 py-2 text-xs outline-none bg-composer border border-subtle"
               >
                 <option value="monthly">每月</option>
                 <option value="daily">每日</option>
@@ -391,16 +381,14 @@ export const QuotasUsageView: React.FC<{
             <div className="space-y-1 md:col-span-4">
               <label
                 htmlFor="quota-max-cost-usd"
-                className="block text-[11px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
+                className="block text-[11px] font-medium text-fg-secondary"
               >
                 费用上限 (USD)
               </label>
               <div
-                className="flex items-center rounded-xl px-2.5 py-2"
-                style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                className="flex items-center rounded-xl px-2.5 py-2 bg-composer border border-subtle"
               >
-                <span className="font-code mr-1.5 text-xs" style={{ color: "var(--text-muted)" }}>
+                <span className="font-code mr-1.5 text-xs text-fg-muted">
                   $
                 </span>
                 <input
@@ -414,8 +402,7 @@ export const QuotasUsageView: React.FC<{
                   className="font-code min-w-0 flex-1 bg-transparent text-xs outline-none"
                 />
                 <span
-                  className="font-code ml-1.5 shrink-0 text-[11px] font-medium"
-                  style={{ color: "var(--text-muted)" }}
+                  className="font-code ml-1.5 shrink-0 text-[11px] font-medium text-fg-muted"
                 >
                   USD
                 </span>
@@ -425,14 +412,12 @@ export const QuotasUsageView: React.FC<{
             <div className="space-y-1 md:col-span-5">
               <label
                 htmlFor="quota-max-tokens"
-                className="block text-[11px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
+                className="block text-[11px] font-medium text-fg-secondary"
               >
                 Token 上限
               </label>
               <div
-                className="flex items-center rounded-xl px-2.5 py-2"
-                style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                className="flex items-center rounded-xl px-2.5 py-2 bg-composer border border-subtle"
               >
                 <input
                   id="quota-max-tokens"
@@ -443,7 +428,7 @@ export const QuotasUsageView: React.FC<{
                   onChange={(e) => setMaxTotalTokens(e.target.value)}
                   className="font-code min-w-0 flex-1 bg-transparent text-xs outline-none"
                 />
-                <span className="font-code ml-1.5 shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <span className="font-code ml-1.5 shrink-0 text-[11px] text-fg-muted">
                   Token
                 </span>
               </div>
@@ -453,7 +438,7 @@ export const QuotasUsageView: React.FC<{
               <button
                 type="submit"
                 disabled={saving}
-                className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-accent px-3 py-2 text-xs font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5 shrink-0" />
                 <span>新增配额</span>
@@ -470,19 +455,18 @@ export const QuotasUsageView: React.FC<{
               <div
                 key={q.id}
                 data-testid={`admin-quota-row-${q.id}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                style={{ backgroundColor: "var(--bg-sidebar)" }}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge tone="accent" label={formatQuotaTargetTypeLabel(q.targetType)} />
                   <span className="font-medium">{targetDisplay.primary}</span>
                   {targetDisplay.secondary && (
-                    <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    <span className="font-code text-[11px] text-fg-muted">
                       {targetDisplay.secondary}
                     </span>
                   )}
                   <StatusBadge tone="neutral" label={formatQuotaPeriodLabel(q.period)} />
-                  <span style={{ color: "var(--text-secondary)" }}>
+                  <span className="text-fg-secondary">
                     费用上限: {q.maxCostUsd !== null && q.maxCostUsd !== undefined ? formatUsd(q.maxCostUsd) : "不限"} ·
                     Token 上限:{" "}
                     {q.maxTotalTokens !== null && q.maxTotalTokens !== undefined
@@ -496,7 +480,7 @@ export const QuotasUsageView: React.FC<{
                     busy={busy}
                     triggerAriaLabel={`删除配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
                     triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
-                    triggerClassName="rounded-lg bg-red-500/10 p-1.5 text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+                    triggerClassName="rounded-lg bg-danger/10 p-1.5 text-danger hover:bg-danger/20 disabled:opacity-50"
                     confirmLabel="确认删除"
                     confirmAriaLabel={`确认删除配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
                     confirmIcon={<Trash2 className="h-3 w-3" />}
@@ -523,8 +507,7 @@ export const QuotasUsageView: React.FC<{
               setBillingFilter(val);
               void load(range, val);
             }}
-            className="rounded-lg px-2.5 py-1 text-xs outline-none"
-            style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+            className="rounded-lg px-2.5 py-1 text-xs outline-none bg-sidebar border border-subtle"
           >
             <option value="">全部计费来源</option>
             <option value="org">仅组织模型</option>
@@ -533,14 +516,14 @@ export const QuotasUsageView: React.FC<{
         }
       >
         {logs.length === 0 ? (
-          <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="py-6 text-center text-xs text-fg-muted">
             暂无用量明细日志
           </div>
         ) : (
           <div className="slim-scroll overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
+                <tr className="text-fg-muted border-b border-subtle">
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">时间</th>
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">用户</th>
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">来源</th>
@@ -552,7 +535,7 @@ export const QuotasUsageView: React.FC<{
               </thead>
               <tbody>
                 {logs.map((l) => (
-                  <tr key={l.id} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                  <tr key={l.id} className="border-b border-subtle">
                     <td className="whitespace-nowrap py-2 pr-3 text-[11px]">{formatDateTime(l.createdAt)}</td>
                     <td className="py-2 pr-3">
                       <div

@@ -254,6 +254,14 @@ async function executeRpcMethod(
       }
       return driver.env.getEnvironmentInfo(driver.fs.getRootPath());
     }
+    case "workspace.gitBranches": {
+      const p = (params as { sessionId?: string } | undefined) ?? {};
+      return engine.listGitBranches(p.sessionId);
+    }
+    case "workspace.checkoutBranch": {
+      const p = params as { sessionId?: string; branch: string };
+      return engine.checkoutGitBranch(p.sessionId, p.branch);
+    }
     case "workspace.storageStats": {
       if (driver.env.getStorageStats) {
         return driver.env.getStorageStats(driver.fs.getRootPath());

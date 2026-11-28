@@ -150,7 +150,7 @@ export const UsersView: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="font-editorial text-xl font-semibold">用户与组织成员</h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             禁用成员将即时吊销其所有访问与刷新会话、断开长连接并停止运行中的云端沙箱。
           </p>
         </div>
@@ -158,8 +158,7 @@ export const UsersView: React.FC<{
           <button
             type="button"
             onClick={() => void load()}
-            className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-            style={{ border: "1px solid var(--border-subtle)" }}
+            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
@@ -168,7 +167,7 @@ export const UsersView: React.FC<{
             <button
               type="button"
               onClick={() => setCreateOpen((v) => !v)}
-              className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
+              className="flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-on-solid hover:bg-accent-hover"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新建用户</span>
@@ -178,7 +177,7 @@ export const UsersView: React.FC<{
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
@@ -193,8 +192,7 @@ export const UsersView: React.FC<{
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
-              className="rounded-xl px-3 py-2 text-xs outline-none"
-              style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+              className="rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
             />
             <input
               type="text"
@@ -203,8 +201,7 @@ export const UsersView: React.FC<{
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               required
-              className="rounded-xl px-3 py-2 text-xs outline-none"
-              style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+              className="rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
             />
             <input
               type="password"
@@ -214,16 +211,14 @@ export const UsersView: React.FC<{
               onChange={(e) => setPassword(e.target.value)}
               required
               minLength={8}
-              className="rounded-xl px-3 py-2 text-xs outline-none"
-              style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+              className="rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
             />
             <div className="flex gap-2">
               <select
                 aria-label="新用户组织角色"
                 value={orgRole}
                 onChange={(e) => setOrgRole(e.target.value as OrgRole)}
-                className="flex-1 rounded-xl px-2.5 py-2 text-xs outline-none"
-                style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                className="flex-1 rounded-xl px-2.5 py-2 text-xs outline-none bg-composer border border-subtle"
               >
                 <option value="member">普通成员</option>
                 <option value="auditor">审计员（只读）</option>
@@ -232,7 +227,7 @@ export const UsersView: React.FC<{
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                className="rounded-xl bg-accent px-4 py-2 text-xs font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
               >
                 {saving ? "创建中..." : "确认创建"}
               </button>
@@ -245,7 +240,7 @@ export const UsersView: React.FC<{
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
-              <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
+              <tr className="text-fg-muted border-b border-subtle">
                 <th className="py-2 pr-3 font-medium">用户</th>
                 <th className="py-2 pr-3 font-medium">组织角色</th>
                 <th className="py-2 pr-3 font-medium">平台身份</th>
@@ -261,11 +256,11 @@ export const UsersView: React.FC<{
                   <tr
                     key={u.id}
                     data-testid={`admin-user-row-${u.userId}`}
-                    style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                    className="border-b border-subtle"
                   >
                     <td className="py-2.5 pr-3">
                       <div className="font-medium">{u.displayName}</div>
-                      <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      <div className="font-code text-[11px] text-fg-muted">
                         {u.email}
                       </div>
                     </td>
@@ -276,8 +271,7 @@ export const UsersView: React.FC<{
                           disabled={rowBusy}
                           value={u.orgRole}
                           onChange={(e) => void handleRoleChange(u, e.target.value as OrgRole)}
-                          className="rounded-lg px-2 py-1 text-xs outline-none disabled:opacity-50"
-                          style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+                          className="rounded-lg px-2 py-1 text-xs outline-none disabled:opacity-50 bg-sidebar border border-subtle"
                         >
                           <option value="member">普通成员</option>
                           <option value="auditor">审计员（只读）</option>
@@ -299,7 +293,7 @@ export const UsersView: React.FC<{
                         label={formatUserStatusLabel(u.userStatus)}
                       />
                     </td>
-                    <td className="py-2.5 pr-3 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
                       {formatDateTime(u.lastLoginAt)}
                     </td>
                     <td className="py-2.5">
@@ -307,7 +301,7 @@ export const UsersView: React.FC<{
                         <button
                           type="button"
                           onClick={() => void openSessions(u)}
-                          className="rounded-lg bg-[var(--bg-sidebar)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                          className="rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover"
                         >
                           在线会话
                         </button>
@@ -319,11 +313,7 @@ export const UsersView: React.FC<{
                               triggerLabel="禁用"
                               triggerAriaLabel={`禁用成员 ${u.displayName}`}
                               triggerIcon={<UserX className="h-3 w-3" />}
-                              triggerClassName="flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                              triggerStyle={{
-                                backgroundColor: "var(--bg-sidebar)",
-                                color: "var(--status-danger-fg)"
-                              }}
+                              triggerClassName="flex items-center gap-1 whitespace-nowrap rounded-lg bg-sidebar px-2.5 py-1 text-[11px] font-normal text-danger hover:bg-hover disabled:opacity-50"
                               confirmLabel="确认禁用"
                               confirmAriaLabel={`确认禁用成员 ${u.displayName}`}
                               confirmIcon={<UserX className="h-3 w-3" />}
@@ -338,11 +328,7 @@ export const UsersView: React.FC<{
                               disabled={rowBusy}
                               aria-label={`启用成员 ${u.displayName}`}
                               onClick={() => void handleToggleStatus(u)}
-                              className="flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                              style={{
-                                backgroundColor: "var(--bg-sidebar)",
-                                color: "var(--status-success-fg)"
-                              }}
+                              className="flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50 bg-sidebar text-status-success-fg"
                             >
                               <UserCheck className="h-3 w-3" />
                               <span>启用</span>
@@ -366,18 +352,18 @@ export const UsersView: React.FC<{
             <button
               type="button"
               onClick={() => setSelectedUser(null)}
-              className="rounded-lg px-2.5 py-1 text-xs hover:bg-[var(--bg-hover)]"
+              className="rounded-lg px-2.5 py-1 text-xs hover:bg-hover"
             >
               关闭
             </button>
           }
         >
           {sessionsLoading ? (
-            <div className="py-4 text-xs" style={{ color: "var(--text-muted)" }}>
+            <div className="py-4 text-xs text-fg-muted">
               加载会话中...
             </div>
           ) : sessions.length === 0 ? (
-            <div className="py-4 text-xs" style={{ color: "var(--text-muted)" }}>
+            <div className="py-4 text-xs text-fg-muted">
               无登录会话记录
             </div>
           ) : (
@@ -386,8 +372,7 @@ export const UsersView: React.FC<{
                 <div
                   key={s.id}
                   data-testid={`admin-user-session-row-${s.id}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                  style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar border border-subtle"
                 >
                   <div>
                     <div className="flex items-center gap-2 font-medium">
@@ -397,7 +382,7 @@ export const UsersView: React.FC<{
                         label={s.revokedAt ? "已吊销" : "有效"}
                       />
                     </div>
-                    <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    <div className="font-code text-[11px] text-fg-muted">
                       IP: {s.ipAddress || "—"} · 最近活跃: {formatDateTime(s.lastSeenAt)} · 过期:{" "}
                       {formatDateTime(s.expiresAt)}
                     </div>
@@ -409,7 +394,7 @@ export const UsersView: React.FC<{
                       triggerLabel="强踢吊销"
                       triggerAriaLabel={`强踢吊销会话 ${s.deviceLabel}`}
                       triggerIcon={<ShieldAlert className="h-3 w-3" />}
-                      triggerClassName="flex items-center gap-1 whitespace-nowrap rounded-lg bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+                      triggerClassName="flex items-center gap-1 whitespace-nowrap rounded-lg bg-danger/10 px-2.5 py-1 text-[11px] font-medium text-danger hover:bg-danger/20 disabled:opacity-50"
                       confirmLabel="确认吊销"
                       confirmAriaLabel={`确认吊销会话 ${s.deviceLabel}`}
                       confirmIcon={<ShieldAlert className="h-3 w-3" />}

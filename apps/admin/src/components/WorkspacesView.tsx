@@ -64,15 +64,14 @@ export const WorkspacesView: React.FC<{
       <div className="flex items-center justify-between">
         <div>
           <h1 className="font-editorial text-xl font-semibold">工作区与沙箱</h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             每工作区独立持久化卷（SQLite /data/harness.db），仅内部隔离网络鉴权接入，支持生命周期启停控制。
           </p>
         </div>
         <button
           type="button"
           onClick={() => void load()}
-          className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-          style={{ border: "1px solid var(--border-subtle)" }}
+          className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>
@@ -80,21 +79,21 @@ export const WorkspacesView: React.FC<{
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
 
       <PanelCard title={`全部工作区 (${workspaces.length})`}>
         {workspaces.length === 0 ? (
-          <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="py-6 text-center text-xs text-fg-muted">
             暂无工作区
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
+                <tr className="text-fg-muted border-b border-subtle">
                   <th className="py-2 pr-3 font-medium">工作区名称</th>
                   <th className="py-2 pr-3 font-medium">所属成员</th>
                   <th className="py-2 pr-3 font-medium">沙箱状态</th>
@@ -114,17 +113,17 @@ export const WorkspacesView: React.FC<{
                           ? "danger"
                           : "neutral";
                   return (
-                    <tr key={ws.id} data-testid={`admin-workspace-row-${ws.id}`} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                    <tr key={ws.id} data-testid={`admin-workspace-row-${ws.id}`} className="border-b border-subtle">
                       <td className="py-2.5 pr-3">
                         <div className="font-medium">{ws.name}</div>
-                        <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        <div className="font-code text-[11px] text-fg-muted">
                           {ws.id}
                         </div>
                       </td>
                       <td className="py-2.5 pr-3">
                         <div>{ws.ownerDisplayName || ws.ownerUserId}</div>
                         {ws.ownerEmail && (
-                          <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          <div className="font-code text-[11px] text-fg-muted">
                             {ws.ownerEmail}
                           </div>
                         )}
@@ -132,12 +131,12 @@ export const WorkspacesView: React.FC<{
                       <td className="py-2.5 pr-3">
                         <StatusBadge tone={tone} label={formatSandboxStatusLabel(ws.sandboxStatus)} />
                         {ws.lastError && (
-                          <div className="mt-1 max-w-xs truncate text-[11px] text-red-500" title={ws.lastError}>
+                          <div className="mt-1 max-w-xs truncate text-[11px] text-danger" title={ws.lastError}>
                             {ws.lastError}
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 pr-3 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
                         {formatDateTime(ws.lastActiveAt)}
                       </td>
                       <td className="py-2.5">
@@ -145,7 +144,7 @@ export const WorkspacesView: React.FC<{
                           <button
                             type="button"
                             onClick={() => onInspectRuntime(ws.id)}
-                            className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                            className="flex items-center gap-1 rounded-lg bg-sidebar px-2 py-1 text-[11px] hover:bg-hover"
                           >
                             <Activity className="h-3 w-3" />
                             <span>运行数据</span>
@@ -157,7 +156,7 @@ export const WorkspacesView: React.FC<{
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void act(ws.id, () => client.wakeWorkspace(ws.id))}
-                                  className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] text-green-600 hover:bg-green-500/10 disabled:opacity-50"
+                                  className="flex items-center gap-1 rounded-lg bg-sidebar px-2 py-1 text-[11px] text-success hover:bg-success/10 disabled:opacity-50"
                                 >
                                   <Play className="h-3 w-3" />
                                   <span>唤醒</span>
@@ -168,7 +167,7 @@ export const WorkspacesView: React.FC<{
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void act(ws.id, () => client.stopWorkspace(ws.id))}
-                                  className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] text-amber-600 hover:bg-amber-500/10 disabled:opacity-50"
+                                  className="flex items-center gap-1 rounded-lg bg-sidebar px-2 py-1 text-[11px] text-warn hover:bg-warn/10 disabled:opacity-50"
                                 >
                                   <Square className="h-3 w-3" />
                                   <span>停止</span>
@@ -178,7 +177,7 @@ export const WorkspacesView: React.FC<{
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void act(ws.id, () => client.restartWorkspace(ws.id))}
-                                className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                                className="flex items-center gap-1 rounded-lg bg-sidebar px-2 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
                               >
                                 <RotateCcw className="h-3 w-3" />
                                 <span>重启</span>

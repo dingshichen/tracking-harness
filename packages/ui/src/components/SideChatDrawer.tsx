@@ -163,25 +163,18 @@ export const SideChatDrawer: React.FC<{
         ];
         ctxMenu.openContextMenu(e, items);
       }}
-      className={`flex h-full ${compact ? "w-[280px]" : "w-[360px]"} shrink-0 flex-col`}
-      style={{
-        backgroundColor: "var(--bg-elevated)",
-        borderLeft: "1px solid var(--border-subtle)",
-        boxShadow: "var(--shadow-popover)"
-      }}
+      className={`flex h-full ${compact ? "w-[280px]" : "w-[360px]"} shrink-0 flex-col bg-elevated border-l border-subtle shadow-popover`}
     >
       <header
         data-tauri-drag-region
-        className="flex h-11 shrink-0 items-center justify-between gap-2 px-3 select-none"
-        style={{ borderBottom: "1px solid var(--border-subtle)" }}
+        className="flex h-11 shrink-0 items-center justify-between gap-2 px-3 select-none border-b border-subtle"
       >
         <div
           className="flex min-w-0 items-center gap-2 text-xs font-semibold"
           title="侧边对话（独立上下文 · Ctrl+;）"
         >
           <MessageSquareDashed
-            className="h-4 w-4 shrink-0"
-            style={{ color: "var(--accent)" }}
+            className="h-4 w-4 shrink-0 text-accent"
             aria-hidden="true"
           />
           <span data-testid="side-chat-title" className="truncate">
@@ -198,7 +191,7 @@ export const SideChatDrawer: React.FC<{
                 clearSideChat();
                 inputRef.current?.focus();
               }}
-              className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary transition hover:bg-hover hover:text-fg"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -209,7 +202,7 @@ export const SideChatDrawer: React.FC<{
             aria-label="收起侧边对话"
             data-icon="panel-right-close"
             onClick={() => setModalOpen("sideChat", false)}
-            className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary transition hover:bg-hover hover:text-fg"
           >
             <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -217,8 +210,7 @@ export const SideChatDrawer: React.FC<{
             <>
               <span
                 aria-hidden="true"
-                className="mx-1 h-3.5 w-px"
-                style={{ backgroundColor: "var(--border-subtle)" }}
+                className="mx-1 h-3.5 w-px bg-subtle"
               />
               <DesktopWindowControls platformBridge={platformBridge} />
             </>
@@ -226,7 +218,7 @@ export const SideChatDrawer: React.FC<{
         </div>
       </header>
 
-      <div className="px-3.5 py-1.5 text-[11px]" style={{ color: "var(--text-muted)", backgroundColor: "var(--bg-sidebar)" }}>
+      <div className="px-3.5 py-1.5 text-[11px] text-fg-muted bg-sidebar">
         只读继承主线程上下文，追问内容不会写入主对话历史。
       </div>
 
@@ -259,7 +251,7 @@ export const SideChatDrawer: React.FC<{
         className="slim-scroll flex-1 space-y-2.5 overflow-y-auto p-3.5 text-xs"
       >
         {sideChatMessages.length === 0 ? (
-          <div className="py-12 text-center" style={{ color: "var(--text-muted)" }}>
+          <div className="py-12 text-center text-fg-muted">
             随时发起临时查证或追问，不会干扰当前主任务线程。
           </div>
         ) : (
@@ -290,15 +282,8 @@ export const SideChatDrawer: React.FC<{
                 ]);
               }}
               className={`rounded-xl px-3 py-2 leading-relaxed ${
-                m.role === "user" ? "ml-6" : "mr-4 font-editorial"
+                m.role === "user" ? "ml-6 bg-composer" : "mr-4 bg-sidebar font-editorial text-sidechat-prose"
               }`}
-              style={{
-                backgroundColor:
-                  m.role === "user" ? "var(--bg-composer)" : "var(--bg-sidebar)",
-                ...(m.role === "assistant"
-                  ? { fontSize: "var(--sidechat-prose-font-size, 13.5px)" }
-                  : {})
-              }}
             >
               {m.role === "assistant" && m.text ? (
                 <MarkdownContent content={m.text} compact />
@@ -314,12 +299,7 @@ export const SideChatDrawer: React.FC<{
         <div
           role="status"
           aria-live="polite"
-          className="mx-2.5 mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-          style={{
-            backgroundColor: "var(--accent-soft)",
-            border: "1px solid var(--accent)",
-            color: "var(--text-primary)"
-          }}
+          className="mx-2.5 mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-accent-soft border border-accent text-fg"
         >
           <span className="min-w-0 leading-snug">
             {authStatus === "authenticated" && executionMode === "cloud"
@@ -329,8 +309,7 @@ export const SideChatDrawer: React.FC<{
           <button
             type="button"
             onClick={() => openSettings("providers")}
-            className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-white transition hover:opacity-90"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-on-solid transition hover:opacity-90 bg-accent"
           >
             打开设置
           </button>
@@ -343,8 +322,7 @@ export const SideChatDrawer: React.FC<{
           if (isComposingRef.current || Date.now() <= blockedSubmitUntilRef.current) return;
           submitSidePrompt();
         }}
-        className="flex items-center gap-2 p-2.5"
-        style={{ borderTop: "1px solid var(--border-subtle)" }}
+        className="flex items-center gap-2 p-2.5 border-t border-subtle"
       >
         <input
           ref={inputRef}
@@ -379,11 +357,7 @@ export const SideChatDrawer: React.FC<{
             );
           }}
           placeholder="输入侧边追问..."
-          className="min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs outline-none placeholder:text-[var(--text-muted)]"
-          style={{
-            backgroundColor: "var(--bg-composer)",
-            color: "var(--text-primary)"
-          }}
+          className="min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs outline-none placeholder:text-fg-muted bg-composer text-fg"
         />
         <button
           type="submit"
@@ -393,8 +367,7 @@ export const SideChatDrawer: React.FC<{
           onClick={() => {
             blockedSubmitUntilRef.current = 0;
           }}
-          className="rounded-full p-1.5 text-white disabled:opacity-40"
-          style={{ backgroundColor: "var(--accent)" }}
+          className="rounded-full p-1.5 text-on-solid disabled:opacity-40 bg-accent"
         >
           <ArrowUp className="h-3.5 w-3.5" />
         </button>

@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   Loader2,
   LogOut,
+  Monitor,
   Moon,
   Plug,
   Shield,
@@ -33,6 +34,14 @@ import {
   resolveDefaultAdminControlCenterUrl,
   savePersistedAdminSession
 } from "./api/admin-client.js";
+import {
+  applyThemeToDocument,
+  parseThemePreference,
+  resolveEffectiveTheme,
+  subscribeSystemTheme,
+  THEME_PREFERENCE_OPTIONS,
+  type ThemePreference
+} from "@tracking-harness/ui/theme";
 import { AdminLoginView } from "./components/AdminLoginView.js";
 import { StatusBadge } from "./components/AdminPrimitives.js";
 import { AuditLogsView } from "./components/AuditLogsView.js";
@@ -97,18 +106,21 @@ const ALL_NAV_ITEMS: NavItem[] = [...PERSONAL_NAV_ITEMS, ...ADMIN_NAV_ITEMS];
 
 const ADMIN_THEME_STORAGE_KEY = "tracking-harness:admin-theme";
 
-function loadPersistedAdminTheme(): "light" | "dark" {
+function loadPersistedAdminTheme(): ThemePreference {
   if (typeof window === "undefined") return "light";
   try {
-    const saved = window.localStorage.getItem(ADMIN_THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
-    document.documentElement.classList.toggle("dark", saved === "dark");
-    return saved;
+    const pref = parseThemePreference(
+      window.localStorage.getItem(ADMIN_THEME_STORAGE_KEY),
+      "light"
+    );
+    applyThemeToDocument(resolveEffectiveTheme(pref));
+    return pref;
   } catch {
     return "light";
   }
 }
 
-function savePersistedAdminTheme(theme: "light" | "dark"): void {
+function savePersistedAdminTheme(theme: ThemePreference): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(ADMIN_THEME_STORAGE_KEY, theme);
@@ -140,7 +152,9 @@ export const App: React.FC<{
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AdminTabId | null>(() => readInitialTabFromLocation());
   const [inspectWorkspaceId, setInspectWorkspaceId] = useState<string | null>(null);
-  const [theme, setTheme] = useState<"light" | "dark">(() => loadPersistedAdminTheme());
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
+    loadPersistedAdminTheme()
+  );
   const [authError, setAuthError] = useState<string | null>(null);
   const [ssoAuthorizing, setSsoAuthorizing] = useState(false);
   const [ssoCompleted, setSsoCompleted] = useState(false);
@@ -188,9 +202,14 @@ export const App: React.FC<{
   );
 
   useLayoutEffect(() => {
-    document.documentElement.classList.toggle("dark", theme === "dark");
-    savePersistedAdminTheme(theme);
-  }, [theme]);
+    applyThemeToDocument(resolveEffectiveTheme(themePreference));
+    savePersistedAdminTheme(themePreference);
+  }, [themePreference]);
+
+  useEffect(() => {
+    if (themePreference !== "system") return;
+    return subscribeSystemTheme(applyThemeToDocument);
+  }, [themePreference]);
 
   const applyTokens = (tokens: AuthTokensResponse, baseUrl?: string) => {
     const resolvedUrl = (baseUrl ?? ccUrl).replace(/\/+$/, "");
@@ -319,10 +338,9 @@ export const App: React.FC<{
   if (authState === "checking" || ssoAuthorizing) {
     return (
       <div
-        className="flex h-screen w-screen items-center justify-center gap-2 text-xs"
-        style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-secondary)" }}
+        className="flex h-screen w-screen items-center justify-center gap-2 text-xs bg-canvas text-fg-secondary"
       >
-        <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent)" }} />
+        <Loader2 className="h-4 w-4 animate-spin text-accent" />
         <span>{ssoAuthorizing ? "正在签发单点登录授权并返回应用..." : "正在校验中控中心会话..."}</span>
       </div>
     );
@@ -333,16 +351,14 @@ export const App: React.FC<{
     return (
       <div
         data-testid="sso-invalid-request"
-        className="flex min-h-screen w-screen items-center justify-center p-6"
-        style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+        className="flex min-h-screen w-screen items-center justify-center p-6 bg-canvas text-fg"
       >
         <div
-          className="max-w-md space-y-4 rounded-2xl p-6 text-center shadow-lg"
-          style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-strong)" }}
+          className="max-w-md space-y-4 rounded-2xl p-6 text-center shadow-lg bg-elevated border border-strong"
         >
-          <ShieldAlert className="mx-auto h-8 w-8 text-red-500" />
+          <ShieldAlert className="mx-auto h-8 w-8 text-danger" />
           <h1 className="font-editorial text-lg font-semibold">无效的单点登录请求</h1>
-          <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs leading-relaxed text-fg-secondary">
             {ssoParsed.parseError}
           </p>
           <button
@@ -351,7 +367,7 @@ export const App: React.FC<{
               window.history.replaceState({}, "", "/");
               window.location.reload();
             }}
-            className="rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
+            className="rounded-xl bg-accent px-4 py-2 text-xs font-medium text-on-solid hover:bg-accent-hover"
           >
             前往中控中心首页
           </button>
@@ -364,16 +380,14 @@ export const App: React.FC<{
     return (
       <div
         data-testid="sso-authorize-completed"
-        className="flex min-h-screen w-screen items-center justify-center p-6"
-        style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+        className="flex min-h-screen w-screen items-center justify-center p-6 bg-canvas text-fg"
       >
         <div
-          className="max-w-md space-y-3 rounded-2xl p-6 text-center shadow-lg"
-          style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-strong)" }}
+          className="max-w-md space-y-3 rounded-2xl p-6 text-center shadow-lg bg-elevated border border-strong"
         >
-          <Shield className="mx-auto h-8 w-8 text-emerald-600" />
+          <Shield className="mx-auto h-8 w-8 text-success" />
           <h1 className="font-editorial text-lg font-semibold">授权完成，正在返回应用</h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             如果您从桌面客户端发起登录，可切换回客户端或关闭此标签页。
           </p>
         </div>
@@ -450,8 +464,8 @@ export const App: React.FC<{
         onClick={() => setActiveTab(item.id)}
         className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium ${
           active
-            ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-            : "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            ? "bg-active text-fg"
+            : "bg-transparent text-fg-secondary hover:bg-hover hover:text-fg"
         }`}
       >
         <Icon className="h-4 w-4 shrink-0" />
@@ -463,13 +477,11 @@ export const App: React.FC<{
   return (
     <div
       data-testid="admin-console-shell"
-      className="flex h-screen w-screen overflow-hidden"
-      style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+      className="flex h-screen w-screen overflow-hidden bg-canvas text-fg"
     >
       <aside
         aria-label="中控导航栏"
-        className="flex w-48 shrink-0 flex-col justify-between p-2.5 xl:w-64 xl:p-3"
-        style={{ backgroundColor: "var(--bg-sidebar)", borderRight: "1px solid var(--border-subtle)" }}
+        className="flex w-48 shrink-0 flex-col justify-between p-2.5 xl:w-64 xl:p-3 bg-sidebar border-r border-subtle"
       >
         <div className="space-y-4 overflow-y-auto slim-scroll pr-0.5">
           <div
@@ -478,23 +490,21 @@ export const App: React.FC<{
             className="flex items-center gap-2.5 px-2 pt-1"
           >
             <div
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
-              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent"
             >
               <Shield className="h-4 w-4" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="truncate text-xs font-semibold leading-tight">Tracking Harness</div>
               <div className="mt-0.5 flex items-center gap-1 text-[11px] leading-tight">
-                <span className="shrink-0 font-medium" style={{ color: "var(--text-secondary)" }}>
+                <span className="shrink-0 font-medium text-fg-secondary">
                   中控中心
                 </span>
-                <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
+                <span aria-hidden="true" className="text-fg-muted">
                   ·
                 </span>
                 <span
-                  className="min-w-0 truncate"
-                  style={{ color: "var(--text-muted)" }}
+                  className="min-w-0 truncate text-fg-muted"
                   title={activeOrg?.name ?? "未命名组织"}
                 >
                   {activeOrg?.name ?? "未命名组织"}
@@ -506,8 +516,7 @@ export const App: React.FC<{
           <nav aria-label="中控台导航" className="space-y-4">
             <div className="space-y-1">
               <div
-                className="px-3 text-[10px] font-semibold uppercase tracking-wider"
-                style={{ color: "var(--text-muted)" }}
+                className="px-3 text-[10px] font-semibold uppercase tracking-wider text-fg-muted"
               >
                 个人中心
               </div>
@@ -517,8 +526,7 @@ export const App: React.FC<{
             {visibleAdminItems.length > 0 && (
               <div className="space-y-1">
                 <div
-                  className="px-3 text-[10px] font-semibold uppercase tracking-wider"
-                  style={{ color: "var(--text-muted)" }}
+                  className="px-3 text-[10px] font-semibold uppercase tracking-wider text-fg-muted"
                 >
                   组织管理
                 </div>
@@ -528,7 +536,7 @@ export const App: React.FC<{
           </nav>
         </div>
 
-        <div className="space-y-2 pt-3" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+        <div className="space-y-2 pt-3 border-t border-subtle">
           <div className="space-y-1 px-2" data-testid="sidebar-user-card">
             <div className="flex items-center gap-2 text-xs">
               <span className="min-w-0 flex-1 truncate font-medium" title={user?.displayName}>
@@ -536,9 +544,8 @@ export const App: React.FC<{
               </span>
             </div>
             <div
-              className="font-code truncate text-[11px]"
+              className="font-code truncate text-[11px] text-fg-muted"
               title={user?.email}
-              style={{ color: "var(--text-muted)" }}
             >
               {user?.email}
             </div>
@@ -551,19 +558,36 @@ export const App: React.FC<{
           </div>
 
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-              className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-              style={{ border: "1px solid var(--border-subtle)" }}
+            <div
+              role="group"
+              aria-label="主题"
+              className="flex flex-1 items-center gap-0.5 rounded-xl bg-elevated p-0.5 border border-subtle"
             >
-              {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-              <span>{theme === "light" ? "深色" : "浅色"}</span>
-            </button>
+              {THEME_PREFERENCE_OPTIONS.map(({ id, label }) => {
+                const selected = themePreference === id;
+                const Icon = id === "light" ? Sun : id === "dark" ? Moon : Monitor;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-label={label}
+                    title={label}
+                    aria-pressed={selected}
+                    onClick={() => setThemePreference(id)}
+                    className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-medium transition ${
+                      selected ? "bg-active text-fg" : "text-fg-secondary hover:bg-hover"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
             <button
               type="button"
               onClick={() => void handleLogout()}
-              className="flex items-center justify-center gap-1 rounded-xl bg-red-500/10 px-3 py-1.5 text-xs text-red-500 hover:bg-red-500/20"
+              className="flex items-center justify-center gap-1 rounded-xl bg-danger/10 px-3 py-1.5 text-xs text-danger hover:bg-danger/20"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span>退出</span>

@@ -55,10 +55,10 @@ const STATUS_LABELS: Record<TerminalConnectionStatus, string> = {
   disconnected: "已断开"
 };
 
-function getStatusDotColor(status: TerminalConnectionStatus): string {
-  if (status === "connected") return "var(--diff-add-fg)";
-  if (status === "connecting") return "#b8872e";
-  return "var(--text-muted)";
+function getStatusDotClass(status: TerminalConnectionStatus): string {
+  if (status === "connected") return "bg-diff-add-fg";
+  if (status === "connecting") return "bg-warn";
+  return "bg-fg-muted";
 }
 
 function clampTerminalHeight(value: number): number {
@@ -517,11 +517,8 @@ export const TerminalPane: React.FC = () => {
           }
         ]);
       }}
-      className="relative flex shrink-0 flex-col bg-[var(--bg-terminal)]"
-      style={{
-        height,
-        borderTop: "1px solid var(--border-subtle)"
-      }}
+      className="relative flex shrink-0 flex-col bg-terminal border-t border-subtle"
+      style={{ height }}
     >
       <div
         role="separator"
@@ -547,12 +544,11 @@ export const TerminalPane: React.FC = () => {
           }
         }}
       >
-        <GripHorizontal className="h-3 w-5 text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+        <GripHorizontal className="h-3 w-5 text-fg-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
       </div>
 
       <div
-        className="flex h-9 shrink-0 items-center justify-between gap-2 px-3 text-xs text-[var(--text-secondary)]"
-        style={{ borderBottom: "1px solid var(--border-subtle)" }}
+        className="flex h-9 shrink-0 items-center justify-between gap-2 px-3 text-xs text-fg-secondary border-b border-subtle"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1">
           <div
@@ -611,21 +607,13 @@ export const TerminalPane: React.FC = () => {
                       }
                     ]);
                   }}
-                  className="group/tab flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 transition-colors"
-                  style={{
-                    backgroundColor: isActive ? "var(--bg-elevated)" : "transparent",
-                    color: isActive ? "var(--text-primary)" : "var(--text-secondary)",
-                    border: isActive
-                      ? "1px solid var(--border-subtle)"
-                      : "1px solid transparent"
-                  }}
+                  className={`group/tab flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 transition-colors border ${isActive ? "bg-elevated" : "bg-transparent"} ${isActive ? "text-fg" : "text-fg-secondary"} ${isActive ? "border-subtle" : "border-transparent"}`}
                 >
                   {isEditing ? (
                     <div className="flex items-center gap-1.5 px-0.5">
                       <span
                         data-testid={`terminal-tab-dot-${tab.id}`}
-                        className="h-1.5 w-1.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: getStatusDotColor(tab.status) }}
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${getStatusDotClass(tab.status)}`}
                       />
                       <input
                         ref={editInputRef}
@@ -645,7 +633,7 @@ export const TerminalPane: React.FC = () => {
                             setEditingTabId(null);
                           }
                         }}
-                        className="font-code w-24 rounded bg-[var(--bg-hover)] px-1 py-0.5 text-[11px] text-[var(--text-primary)] outline-none"
+                        className="font-code w-24 rounded bg-hover px-1 py-0.5 text-[11px] text-fg outline-none"
                       />
                     </div>
                   ) : (
@@ -674,13 +662,12 @@ export const TerminalPane: React.FC = () => {
                           handleSelectTab(prev.id);
                         }
                       }}
-                      className="flex items-center gap-1.5 rounded px-1 py-0.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]"
+                      className="flex items-center gap-1.5 rounded px-1 py-0.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-accent"
                     >
                       <span
                         data-testid={`terminal-tab-dot-${tab.id}`}
                         aria-label={`${tab.title}: ${STATUS_LABELS[tab.status]}`}
-                        className="h-1.5 w-1.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: getStatusDotColor(tab.status) }}
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${getStatusDotClass(tab.status)}`}
                       />
                       <span className="font-code max-w-[140px] truncate text-[11px] font-medium">
                         {tab.title}
@@ -698,7 +685,7 @@ export const TerminalPane: React.FC = () => {
                         if (editingTabId === tab.id) setEditingTabId(null);
                         void closeTerminalTab(activeSessionId, tab.id);
                       }}
-                      className={`rounded p-0.5 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
+                      className={`rounded p-0.5 transition-colors hover:bg-hover hover:text-fg ${
                         isActive ? "opacity-75 hover:opacity-100" : "opacity-50 group-hover/tab:opacity-100"
                       }`}
                     >
@@ -716,7 +703,7 @@ export const TerminalPane: React.FC = () => {
               title="新建终端"
               aria-label="新建终端"
               onClick={handleNewTab}
-              className="shrink-0 rounded p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="shrink-0 rounded p-1 transition-colors hover:bg-hover hover:text-fg"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
@@ -727,12 +714,11 @@ export const TerminalPane: React.FC = () => {
           <span
             role="status"
             aria-label={`终端连接：${STATUS_LABELS[connectionStatus]}`}
-            className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]"
+            className="flex items-center gap-1.5 text-[11px] text-fg-muted"
           >
             <span
               data-testid="terminal-connection-dot"
-              className="h-1.5 w-1.5 rounded-full"
-              style={{ backgroundColor: getStatusDotColor(connectionStatus) }}
+              className={`h-1.5 w-1.5 rounded-full ${getStatusDotClass(connectionStatus)}`}
             />
             {STATUS_LABELS[connectionStatus]}
           </span>
@@ -742,7 +728,7 @@ export const TerminalPane: React.FC = () => {
               type="button"
               title="重连终端"
               aria-label="重连终端"
-              className="rounded p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="rounded p-1 transition-colors hover:bg-hover hover:text-fg"
               onClick={() => {
                 setFocusOnTabActivate(true);
                 reconnectTerminalTab(activeSessionId, activeTab.id);
@@ -756,7 +742,7 @@ export const TerminalPane: React.FC = () => {
             type="button"
             title="清空终端"
             aria-label="清空终端"
-            className="rounded p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="rounded p-1 transition-colors hover:bg-hover hover:text-fg"
             onClick={() => {
               void clearActiveTerminal();
             }}
@@ -767,7 +753,7 @@ export const TerminalPane: React.FC = () => {
             type="button"
             title="关闭终端"
             aria-label="关闭终端"
-            className="rounded p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="rounded p-1 transition-colors hover:bg-hover hover:text-fg"
             onClick={() => togglePanel("terminal")}
           >
             <X className="h-3.5 w-3.5" />
@@ -789,18 +775,13 @@ export const TerminalPane: React.FC = () => {
           />
         ))
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-xs text-[var(--text-muted)]">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-xs text-fg-muted">
           <span>{activeSessionId ? "暂无活跃终端标签页。" : "请先选择或新建一个会话以打开终端。"}</span>
           {activeSessionId && (
             <button
               type="button"
               onClick={handleNewTab}
-              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors hover:bg-[var(--bg-hover)]"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                color: "var(--text-primary)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors hover:bg-hover bg-elevated text-fg border border-subtle"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新建终端</span>
