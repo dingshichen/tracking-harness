@@ -5197,7 +5197,11 @@ async function main() {
         const initialSessionInfo = await page.evaluate(() => {
           const rows = Array.from(document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]'));
           const ids = rows.map((el) => el.getAttribute("data-session-id")).filter(Boolean);
-          const active = rows.find((el) => el instanceof HTMLElement && el.style.backgroundColor.includes("bg-active"));
+          const active = rows.find(
+            (el) =>
+              el.classList.contains("bg-active") ||
+              (el instanceof HTMLElement && el.style.backgroundColor.includes("bg-active"))
+          );
           return {
             ids,
             activeId: (active || rows[0])?.getAttribute("data-session-id") ?? null
@@ -5254,10 +5258,18 @@ async function main() {
         // 2) 点击左侧栏 + New 进入未建会话草稿态，先验证 Diff 批注与待发附件彻底隔离且不产生新列表项
         await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
         await page.waitForFunction(
-          (prevCount) =>
-            document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length === prevCount &&
-            document.querySelectorAll('[data-message-role="user"]').length === 0 &&
-            !document.querySelector('aside[aria-label="左侧导航栏"] [data-session-id][style*="bg-active"]'),
+          (prevCount) => {
+            const rows = Array.from(document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]'));
+            return (
+              rows.length === prevCount &&
+              document.querySelectorAll('[data-message-role="user"]').length === 0 &&
+              !rows.some(
+                (el) =>
+                  el.classList.contains("bg-active") ||
+                  (el instanceof HTMLElement && el.style.backgroundColor.includes("bg-active"))
+              )
+            );
+          },
           initialSessionInfo.ids.length,
           { timeout: 8_000 }
         );
@@ -5316,7 +5328,11 @@ async function main() {
         await page.waitForFunction(
           (targetId) => {
             const row = document.querySelector(`aside[aria-label="左侧导航栏"] [data-session-id="${targetId}"]`);
-            return Boolean(row instanceof HTMLElement && row.style.backgroundColor.includes("bg-active"));
+            return Boolean(
+              row &&
+                (row.classList.contains("bg-active") ||
+                  (row instanceof HTMLElement && row.style.backgroundColor.includes("bg-active")))
+            );
           },
           sessionBId,
           { timeout: 8_000 }
@@ -5349,7 +5365,11 @@ async function main() {
         await page.waitForFunction(
           (targetId) => {
             const row = document.querySelector(`aside[aria-label="左侧导航栏"] [data-session-id="${targetId}"]`);
-            return Boolean(row instanceof HTMLElement && row.style.backgroundColor.includes("bg-active"));
+            return Boolean(
+              row &&
+                (row.classList.contains("bg-active") ||
+                  (row instanceof HTMLElement && row.style.backgroundColor.includes("bg-active")))
+            );
           },
           sessionAId,
           { timeout: 8_000 }
@@ -6745,7 +6765,11 @@ async function main() {
 
       const artifactSessionId = await desktopPage.evaluate(() => {
         const rows = Array.from(document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]'));
-        const active = rows.find((el) => el instanceof HTMLElement && el.style.backgroundColor.includes("bg-active"));
+        const active = rows.find(
+          (el) =>
+            el.classList.contains("bg-active") ||
+            (el instanceof HTMLElement && el.style.backgroundColor.includes("bg-active"))
+        );
         return (active || rows[0])?.getAttribute("data-session-id") ?? null;
       });
       if (!artifactSessionId) {
@@ -9811,9 +9835,66 @@ async function main() {
         await adminPage.locator('[data-testid="web-tools-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="web-tools-view"] button:has-text("刷新") svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
         await assertSingleActiveNav("联网工具");
+        // #161 校验总开关关闭时子开关禁用降阶、策略状态栏与中文化空态
+        const webToolsPreFormCheck = await adminPage.evaluate(() => {
+          const root = document.querySelector('[data-testid="web-tools-view"]');
+          if (!root) return { ok: false, reason: "missing web-tools-view" };
+          const searchToggle = root.querySelector('[data-testid="web-tools-search-toggle"]');
+          const fetchToggle = root.querySelector('[data-testid="web-tools-fetch-toggle"]');
+          const statusBar = root.querySelector('[data-testid="web-tools-policy-status-bar"]');
+          const emptyBox = root.querySelector('[data-testid="web-tool-providers-empty"]');
+          return {
+            ok: true,
+            searchCursor: searchToggle ? getComputedStyle(searchToggle).cursor : "",
+            searchOpacity: searchToggle ? Number(getComputedStyle(searchToggle).opacity) : 1,
+            searchText: searchToggle?.textContent ?? "",
+            fetchCursor: fetchToggle ? getComputedStyle(fetchToggle).cursor : "",
+            fetchOpacity: fetchToggle ? Number(getComputedStyle(fetchToggle).opacity) : 1,
+            fetchText: fetchToggle?.textContent ?? "",
+            statusText: statusBar?.textContent ?? "",
+            emptyText: emptyBox?.textContent ?? ""
+          };
+        });
+        if (
+          !webToolsPreFormCheck.ok ||
+          webToolsPreFormCheck.searchCursor !== "not-allowed" ||
+          webToolsPreFormCheck.fetchCursor !== "not-allowed" ||
+          webToolsPreFormCheck.searchOpacity >= 0.8 ||
+          webToolsPreFormCheck.fetchOpacity >= 0.8 ||
+          !webToolsPreFormCheck.searchText.includes("需先启用组织联网工具") ||
+          !webToolsPreFormCheck.fetchText.includes("需先启用组织联网工具") ||
+          !webToolsPreFormCheck.statusText.includes("已同步") ||
+          webToolsPreFormCheck.emptyText.includes("Search & Fetch")
+        ) {
+          throw new Error(`联网工具页总开关关闭态或空态校验失败 (#161): ${JSON.stringify(webToolsPreFormCheck)}`);
+        }
         await assertAdminViewTelemetry("WebTools Light");
         await adminPage.locator('[data-testid="add-web-tool-provider-btn"]').click();
         await adminPage.locator('[data-testid="web-tool-provider-form"]').waitFor({ state: "visible", timeout: 5_000 });
+        // #161 校验展开态右上角切换为「收起表单」，以及各凭据来源具备可见 <label> 与加密说明
+        const toggleBtnTextLight = (await adminPage.locator('[data-testid="add-web-tool-provider-btn"]').textContent()) ?? "";
+        if (!toggleBtnTextLight.includes("收起表单")) {
+          throw new Error(`联网工具表单展开后右上角按钮未切换为「收起表单」(#161): ${toggleBtnTextLight}`);
+        }
+        const providerForm = adminPage.locator('[data-testid="web-tool-provider-form"]');
+        const envCredBtn = providerForm.getByRole("button", { name: "服务端环境变量" });
+        await envCredBtn.click();
+        await providerForm.locator('label[for="web-tool-provider-api-key-env"]').waitFor({ state: "visible", timeout: 3_000 });
+        const directCredBtn = providerForm.getByRole("button", { name: "独立托管密钥" });
+        await directCredBtn.click();
+        await providerForm.locator('label[for="web-tool-provider-api-key"]').waitFor({ state: "visible", timeout: 3_000 });
+        const directCredCheck = await providerForm.evaluate((el) => {
+          const input = el.querySelector("#web-tool-provider-api-key");
+          const text = el.textContent ?? "";
+          return {
+            hasPasswordType: input instanceof HTMLInputElement && input.type === "password",
+            hasEncryptionNote: text.includes("AES-256-GCM"),
+            hasSearchAndFetch: text.includes("Search & Fetch")
+          };
+        });
+        if (!directCredCheck.hasPasswordType || !directCredCheck.hasEncryptionNote || directCredCheck.hasSearchAndFetch) {
+          throw new Error(`联网工具独立密钥标签/说明或中文化校验失败 (#161): ${JSON.stringify(directCredCheck)}`);
+        }
         await assertWebToolsSurfaces("Light", true);
         await assertAdminViewTelemetry("WebTools Light Form");
         const webToolsLightShot = await snap(adminPage, "16j-admin-web-tools-light.png");
@@ -9927,13 +10008,15 @@ async function main() {
         }
         const auditDarkShot = await snap(adminPage, "16e-admin-audit-dark.png");
 
-        // #154 校验「联网工具」深色主题表单表面令牌、Esc 收起并切回审计日志
+        // #154/#161 校验「联网工具」深色主题表单表面令牌、凭据标签、Esc 收起并切回审计日志
         await nav.getByText("联网工具").click();
         await adminPage.locator('[data-testid="web-tools-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="web-tools-view"] button:has-text("刷新") svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
         await assertSingleActiveNav("联网工具");
         await adminPage.locator('[data-testid="add-web-tool-provider-btn"]').click();
         await adminPage.locator('[data-testid="web-tool-provider-form"]').waitFor({ state: "visible", timeout: 5_000 });
+        await adminPage.locator('[data-testid="web-tool-provider-form"]').getByRole("button", { name: "独立托管密钥" }).click();
+        await adminPage.locator('label[for="web-tool-provider-api-key"]').waitFor({ state: "visible", timeout: 3_000 });
         const darkWebToolsTelemetry = await assertAdminViewTelemetry("WebTools Dark Form");
         if (!darkWebToolsTelemetry.darkTheme) {
           throw new Error(`Admin WebTools 深色主题未生效 (#154): ${JSON.stringify(darkWebToolsTelemetry)}`);
@@ -9995,12 +10078,17 @@ async function main() {
           await expandedDetail.waitFor({ state: "hidden", timeout: 5_000 });
         }
 
-        // #154 校验「联网工具」1024x768 紧凑视口无溢出及表单控件背景令牌
+        // #154/#161 校验「联网工具」1024x768 紧凑视口无溢出、表单控件背景令牌及中文化空态
         await nav.getByText("联网工具").click();
         await adminPage.locator('[data-testid="web-tools-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="web-tools-view"] button:has-text("刷新") svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
         await assertAdminViewTelemetry("WebTools Compact 1024");
         await assertWebToolsSurfaces("Compact 1024", false);
+        const compactEmptyText =
+          (await adminPage.locator('[data-testid="web-tool-providers-empty"]').textContent()) ?? "";
+        if (compactEmptyText.includes("Search & Fetch")) {
+          throw new Error(`1024px 紧凑屏联网工具空态残留英文 Search & Fetch (#161): ${compactEmptyText}`);
+        }
         const webToolsCompactShot = await snap(adminPage, "16l-admin-web-tools-compact-1024.png");
 
         return {
@@ -10281,6 +10369,15 @@ async function main() {
         auditorWebToolsSwitchCheck.some((item) => !item.found || item.cursor !== "default" || !item.disabled)
       ) {
         throw new Error(`auditor 角色在联网工具页开关只读态与光标异常 (#154): ${JSON.stringify(auditorWebToolsSwitchCheck)}`);
+      }
+      const auditorEmptyText =
+        (await rbacPage.locator('[data-testid="web-tool-providers-empty"]').textContent()) ?? "";
+      if (
+        !auditorEmptyText.includes("当前组织暂未配置联网工具供应商，请联系组织管理员添加") ||
+        auditorEmptyText.includes("点击右上角") ||
+        auditorEmptyText.includes("Search & Fetch")
+      ) {
+        throw new Error(`auditor 角色在联网工具页空态引导文案违反 RBAC 裁剪或中文化规范 (#161): ${auditorEmptyText}`);
       }
       const auditorTelemetry = await collectDomTelemetry(rbacPage);
       if (auditorTelemetry.horizontalOverflowPx > 0 || auditorTelemetry.unlabeledVisibleButtonsCount > 0) {

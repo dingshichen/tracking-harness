@@ -99,6 +99,7 @@ export const WebToolsView: React.FC<{
   const [loading, setLoading] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
   const [configNotice, setConfigNotice] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [formOpen, setFormOpen] = useState(false);
@@ -233,6 +234,7 @@ export const WebToolsView: React.FC<{
 
   const openCreateForm = () => {
     const defaultLink = llmProviders.find((p) => p.type === "deepseek" && p.enabled && p.hasApiKey);
+    setActionNotice(null);
     setEditingId(null);
     setPName("DeepSeek 官方联网搜索");
     setPType("deepseek");
@@ -247,6 +249,7 @@ export const WebToolsView: React.FC<{
   };
 
   const openEditForm = (item: WebToolProviderSummary) => {
+    setActionNotice(null);
     setEditingId(item.id);
     setPName(item.name);
     setPType(item.type);
@@ -281,6 +284,7 @@ export const WebToolsView: React.FC<{
     e.preventDefault();
     if (!canWrite) return;
     setSubmittingProvider(true);
+    setActionNotice(null);
     setError(null);
     try {
       const payload = {
@@ -295,10 +299,13 @@ export const WebToolsView: React.FC<{
         remark: pRemark.trim() || undefined
       };
 
+      let noticeText: string;
       if (editingId) {
-        await client.updateWebToolProvider(editingId, payload);
+        const updated = await client.updateWebToolProvider(editingId, payload);
+        noticeText = `已更新联网供应商「${updated.name || payload.name}」`;
       } else {
         const created = await client.createWebToolProvider(payload);
+        let autoBound = false;
         // 若组织尚未绑定默认搜索/抓取供应商且新建项已启用，自动补全绑定方便即开即用
         if (created.enabled && (!savedConfig.defaultSearchProviderId || !savedConfig.defaultFetchProviderId)) {
           const nextPatch: Partial<OrgWebToolsSettings> = {};
@@ -306,10 +313,15 @@ export const WebToolsView: React.FC<{
           if (!savedConfig.defaultFetchProviderId) nextPatch.defaultFetchProviderId = created.id;
           const nextCfg = await client.updateWebToolsConfig(nextPatch);
           applyConfigToForm(nextCfg);
+          autoBound = true;
         }
+        noticeText = autoBound
+          ? `已添加联网供应商「${created.name}」并自动设为默认路由`
+          : `已添加联网供应商「${created.name}」`;
       }
       resetProviderForm();
       await loadAll();
+      setActionNotice(noticeText);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -332,10 +344,13 @@ export const WebToolsView: React.FC<{
   const handleToggleProvider = (item: WebToolProviderSummary) =>
     run(`toggle:${item.id}`, async () => {
       if (!canWrite) return;
+      setActionNotice(null);
       setError(null);
       try {
-        await client.updateWebToolProvider(item.id, { enabled: !item.enabled });
+        const nextEnabled = !item.enabled;
+        await client.updateWebToolProvider(item.id, { enabled: nextEnabled });
         await loadAll();
+        setActionNotice(`已${nextEnabled ? "启用" : "停用"}联网供应商「${item.name}」`);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -344,11 +359,14 @@ export const WebToolsView: React.FC<{
   const handleDeleteProvider = (providerId: string) =>
     run(`delete:${providerId}`, async () => {
       if (!canWrite) return;
+      const targetName = providers.find((p) => p.id === providerId)?.name ?? providerId;
+      setActionNotice(null);
       setError(null);
       try {
         await client.deleteWebToolProvider(providerId);
         setConfirmDeleteId(null);
         await loadAll();
+        setActionNotice(`已删除联网供应商「${targetName}」`);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -388,15 +406,6 @@ export const WebToolsView: React.FC<{
         </div>
       )}
 
-      {configNotice && (
-        <div
-          className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs bg-status-success-bg text-status-success-fg"
-        >
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-          <span>{configNotice}</span>
-        </div>
-      )}
-
       {/* 1. 组织总控与路由策略 */}
       <PanelCard
         title="组织联网策略与路由"
@@ -426,49 +435,91 @@ export const WebToolsView: React.FC<{
               />
             </label>
 
-            <label
-              className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-xs ${
-                canWrite ? "cursor-pointer" : "cursor-default opacity-75"
-              } border border-subtle`}
+            <div
+              data-testid="web-tools-search-toggle"
+              aria-disabled={!canWrite || !config.enabled || undefined}
+              className={`flex flex-col justify-center rounded-xl text-xs border border-subtle ${
+                !canWrite
+                  ? "cursor-default"
+                  : config.enabled
+                    ? "cursor-pointer"
+                    : "cursor-not-allowed bg-sidebar opacity-60"
+              }`}
             >
-              <div>
-                <div className="font-medium">开放网页搜索</div>
-                <div className="font-code text-[11px] text-fg-muted">
-                  web_search
+              <label
+                className={`flex items-center justify-between gap-2 px-3 py-2.5 ${
+                  !canWrite
+                    ? "cursor-default opacity-75"
+                    : config.enabled
+                      ? "cursor-pointer"
+                      : "cursor-not-allowed"
+                }`}
+              >
+                <div>
+                  <div className="font-medium">开放网页搜索</div>
+                  <div className="font-code text-[11px] text-fg-muted">
+                    web_search
+                  </div>
                 </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={config.searchEnabled}
-                disabled={!canWrite || !config.enabled}
-                onChange={(e) => {
-                  setConfigNotice(null);
-                  setConfig((p) => ({ ...p, searchEnabled: e.target.checked }));
-                }}
-              />
-            </label>
+                <input
+                  type="checkbox"
+                  checked={config.searchEnabled}
+                  disabled={!canWrite || !config.enabled}
+                  onChange={(e) => {
+                    setConfigNotice(null);
+                    setConfig((p) => ({ ...p, searchEnabled: e.target.checked }));
+                  }}
+                />
+              </label>
+              {!config.enabled && (
+                <div className="-mt-1.5 px-3 pb-2 text-[11px] text-fg-muted">
+                  需先启用组织联网工具
+                </div>
+              )}
+            </div>
 
-            <label
-              className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-xs ${
-                canWrite ? "cursor-pointer" : "cursor-default opacity-75"
-              } border border-subtle`}
+            <div
+              data-testid="web-tools-fetch-toggle"
+              aria-disabled={!canWrite || !config.enabled || undefined}
+              className={`flex flex-col justify-center rounded-xl text-xs border border-subtle ${
+                !canWrite
+                  ? "cursor-default"
+                  : config.enabled
+                    ? "cursor-pointer"
+                    : "cursor-not-allowed bg-sidebar opacity-60"
+              }`}
             >
-              <div>
-                <div className="font-medium">开放网页抓取</div>
-                <div className="font-code text-[11px] text-fg-muted">
-                  web_fetch
+              <label
+                className={`flex items-center justify-between gap-2 px-3 py-2.5 ${
+                  !canWrite
+                    ? "cursor-default opacity-75"
+                    : config.enabled
+                      ? "cursor-pointer"
+                      : "cursor-not-allowed"
+                }`}
+              >
+                <div>
+                  <div className="font-medium">开放网页抓取</div>
+                  <div className="font-code text-[11px] text-fg-muted">
+                    web_fetch
+                  </div>
                 </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={config.fetchEnabled}
-                disabled={!canWrite || !config.enabled}
-                onChange={(e) => {
-                  setConfigNotice(null);
-                  setConfig((p) => ({ ...p, fetchEnabled: e.target.checked }));
-                }}
-              />
-            </label>
+                <input
+                  type="checkbox"
+                  checked={config.fetchEnabled}
+                  disabled={!canWrite || !config.enabled}
+                  onChange={(e) => {
+                    setConfigNotice(null);
+                    setConfig((p) => ({ ...p, fetchEnabled: e.target.checked }));
+                  }}
+                />
+              </label>
+              {!config.enabled && (
+                <div className="-mt-1.5 px-3 pb-2 text-[11px] text-fg-muted">
+                  需先启用组织联网工具
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="grid gap-3 md:grid-cols-2">
@@ -722,39 +773,79 @@ export const WebToolsView: React.FC<{
             </label>
           </div>
 
-          {canWrite && (
-            <div className="flex items-center justify-end gap-2 pt-1">
-              {isConfigDirty && (
-                <Button
-                  variant="secondary"
-                  size="md"
-                  onClick={() => {
-                    applyConfigToForm(savedConfig);
-                    setConfigNotice(null);
-                  }}
-                  className="bg-transparent px-3 py-1.5 font-normal"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>放弃更改</span>
-                </Button>
+          <div
+            data-testid="web-tools-policy-status-bar"
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs transition-colors bg-sidebar border ${
+              canWrite && isConfigDirty ? "border-accent" : "border-subtle"
+            }`}
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {canWrite && isConfigDirty ? (
+                <>
+                  <StatusBadge tone="warn" label="存在未保存变更" />
+                  <span data-testid="web-tools-config-unsaved-notice" className="text-fg-secondary">
+                    策略草稿尚未保存，点击右侧「保存配置」后同步下发
+                  </span>
+                </>
+              ) : configNotice ? (
+                <>
+                  <StatusBadge tone="success" label="已同步" />
+                  <span
+                    role="status"
+                    data-testid="web-tools-config-saved-notice"
+                    className="text-status-success-fg"
+                  >
+                    {configNotice}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <StatusBadge tone="neutral" label="已同步" />
+                  <span className="text-fg-secondary">
+                    {canWrite
+                      ? "当前组织联网策略已与工作区运行时同步"
+                      : "当前组织联网策略已与工作区运行时同步（只读模式）"}
+                  </span>
+                </>
               )}
-              <Button
-                type="submit"
-                variant="primary"
-                size="md"
-                disabled={savingConfig || !isConfigDirty}
-                data-testid="save-web-tools-config-btn"
-                className="py-1.5"
-              >
-                {savingConfig ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Save className="h-3.5 w-3.5" />
-                )}
-                <span>保存配置</span>
-              </Button>
             </div>
-          )}
+
+            {canWrite && (
+              <div className="flex shrink-0 items-center gap-2">
+                {isConfigDirty && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    data-testid="discard-web-tools-config-btn"
+                    onClick={() => {
+                      applyConfigToForm(savedConfig);
+                      setConfigNotice(null);
+                    }}
+                    className="bg-transparent px-3 py-1.5 font-normal"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>放弃更改</span>
+                  </Button>
+                )}
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  disabled={savingConfig || !isConfigDirty}
+                  data-testid="save-web-tools-config-btn"
+                  className="py-1.5"
+                >
+                  {savingConfig ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  <span>{savingConfig ? "保存中..." : "保存配置"}</span>
+                </Button>
+              </div>
+            )}
+          </div>
         </form>
       </PanelCard>
 
@@ -765,21 +856,55 @@ export const WebToolsView: React.FC<{
         actions={
           canWrite ? (
             <Button
-              variant="primary"
+              variant={formOpen ? "secondary" : "primary"}
               size="md"
-              onClick={openCreateForm}
-              aria-expanded={formOpen && !editingId}
+              disabled={submittingProvider}
+              onClick={formOpen ? resetProviderForm : openCreateForm}
+              aria-expanded={formOpen}
+              aria-controls="web-tool-provider-form"
               data-testid="add-web-tool-provider-btn"
               className="gap-1 px-3 py-1.5"
             >
-              <Plus className="h-3.5 w-3.5" />
-              <span>新增联网供应商</span>
+              {formOpen ? (
+                <>
+                  <X className="h-3.5 w-3.5" />
+                  <span>收起表单</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>新增联网供应商</span>
+                </>
+              )}
             </Button>
           ) : undefined
         }
       >
+        {actionNotice && (
+          <div
+            role="status"
+            data-testid="web-tools-action-notice"
+            className="mb-3 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-status-success-bg text-status-success-fg"
+          >
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              <span>{actionNotice}</span>
+            </span>
+            <button
+              type="button"
+              aria-label="关闭操作提示"
+              title="关闭操作提示"
+              onClick={() => setActionNotice(null)}
+              className="rounded p-0.5 hover:bg-hover"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {formOpen && canWrite && (
           <form
+            id="web-tool-provider-form"
             data-testid="web-tool-provider-form"
             onSubmit={(e) => void handleSubmitProvider(e)}
             className="mb-4 space-y-3 rounded-xl p-3.5 bg-sidebar border border-subtle"
@@ -864,6 +989,7 @@ export const WebToolsView: React.FC<{
                       key={src}
                       type="button"
                       disabled={disabled}
+                      aria-pressed={pCredSource === src}
                       onClick={() => setPCredSource(src)}
                       className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs disabled:opacity-40 border ${pCredSource === src ? "bg-accent-soft" : "bg-elevated"} ${pCredSource === src ? "text-accent" : "text-fg-secondary"} ${pCredSource === src ? "border-accent" : "border-subtle"}`}
                     >
@@ -880,7 +1006,15 @@ export const WebToolsView: React.FC<{
 
               {pCredSource === "linked_llm_provider" && (
                 <div className="space-y-1 text-xs">
+                  <label
+                    htmlFor="web-tool-linked-llm-provider"
+                    className="block font-medium text-fg-secondary"
+                  >
+                    关联组织模型供应商
+                  </label>
                   <select
+                    id="web-tool-linked-llm-provider"
+                    aria-label="关联组织模型供应商"
                     value={pLinkedId}
                     onChange={(e) => setPLinkedId(e.target.value)}
                     className="w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
@@ -901,23 +1035,50 @@ export const WebToolsView: React.FC<{
               )}
 
               {pCredSource === "direct" && (
-                <input
-                  type="password"
-                  value={pApiKey}
-                  onChange={(e) => setPApiKey(e.target.value)}
-                  placeholder={editingId ? "留空保留现有加密密钥，填写则覆盖更新" : "输入 sk-... API Key"}
-                  className="font-code w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
-                />
+                <div className="space-y-1 text-xs">
+                  <label
+                    htmlFor="web-tool-provider-api-key"
+                    className="block font-medium text-fg-secondary"
+                  >
+                    独立 API Key（AES-256-GCM 加密托管）
+                  </label>
+                  <input
+                    id="web-tool-provider-api-key"
+                    aria-label="独立 API Key"
+                    type="password"
+                    autoComplete="new-password"
+                    value={pApiKey}
+                    onChange={(e) => setPApiKey(e.target.value)}
+                    placeholder={editingId ? "留空保留现有加密密钥，填写则覆盖更新" : "输入 sk-... API Key"}
+                    className="font-code w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
+                  />
+                  <p className="text-[11px] text-fg-muted">
+                    密钥采用 AES-256-GCM 加密托管于中控数据库，保存后仅展示脱敏掩码，永不明文回显，亦不注入沙箱环境变量。
+                  </p>
+                </div>
               )}
 
               {pCredSource === "env" && (
-                <input
-                  type="text"
-                  value={pApiKeyEnv}
-                  onChange={(e) => setPApiKeyEnv(e.target.value)}
-                  placeholder="例如：DEEPSEEK_API_KEY"
-                  className="font-code w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
-                />
+                <div className="space-y-1 text-xs">
+                  <label
+                    htmlFor="web-tool-provider-api-key-env"
+                    className="block font-medium text-fg-secondary"
+                  >
+                    服务端环境变量名
+                  </label>
+                  <input
+                    id="web-tool-provider-api-key-env"
+                    aria-label="服务端环境变量名"
+                    type="text"
+                    value={pApiKeyEnv}
+                    onChange={(e) => setPApiKeyEnv(e.target.value)}
+                    placeholder="例如：DEEPSEEK_API_KEY"
+                    className="font-code w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
+                  />
+                  <p className="text-[11px] text-fg-muted">
+                    运行时从中控服务进程环境变量读取对应 API Key，不落盘存储明文密钥。
+                  </p>
+                </div>
               )}
             </div>
 
@@ -963,9 +1124,16 @@ export const WebToolsView: React.FC<{
         )}
 
         {providers.length === 0 ? (
-          <div className="rounded-xl py-8 text-center text-xs text-fg-muted">
-            暂未配置联网工具供应商。点击右上角「新增联网供应商」接入 DeepSeek Search & Fetch API。
-          </div>
+          (!formOpen || !canWrite) && (
+            <div
+              data-testid="web-tool-providers-empty"
+              className="rounded-xl py-8 text-center text-xs text-fg-muted"
+            >
+              {canWrite
+                ? "暂未配置联网工具供应商。点击右上角「新增联网供应商」接入 DeepSeek 网页搜索与抓取 API。"
+                : "当前组织暂未配置联网工具供应商，请联系组织管理员添加。"}
+            </div>
+          )
         ) : (
           <div className="space-y-2.5">
             {providers.map((item) => {
