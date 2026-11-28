@@ -39,6 +39,7 @@ import {
   isAwaitingInterruptStatus,
   isEnvironmentGitRepo,
   resolveActiveSession,
+  resolveRightPaneVisibility,
   useHarnessStore
 } from "../store/useHarnessStore.js";
 import {
@@ -322,6 +323,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     contextSnapshot,
     rightInspectorOpen,
     sideChatOpen,
+    openPanels,
+    activeArtifactId,
+    openBrowserPanel,
     toggleRightInspector,
     pendingAttachments,
     addPendingAttachment,
@@ -384,6 +388,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const isRunning = activeSessionStatus === "running";
   const isAwaitingInterrupt =
     Boolean(pendingInterrupt) || isAwaitingInterruptStatus(activeSessionStatus);
+  const { showBrowser } = resolveRightPaneVisibility(openPanels, activeArtifactId);
   const hasText = inputValue.trim().length > 0;
   const hasPendingAttachments = pendingAttachments.length > 0;
   const hasImageAttachment = pendingAttachments.some((a) => a.kind === "image");
@@ -429,7 +434,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     awaitingKind === "approval"
       ? "等待你在上方批准工具执行后继续。斜杠命令（/）仍可使用。"
       : awaitingKind === "takeover"
-        ? "请先在上方完成浏览器接管操作再继续。斜杠命令（/）仍可使用。"
+        ? "请先在接管画面完成验证或登录并交还 Agent 后再继续。斜杠命令（/）仍可使用。"
         : "等待你在上方回答澄清问题后继续。斜杠命令（/）仍可使用。";
   const composerPlaceholder = isAwaitingInterrupt
     ? "请先处理上方的待确认提示..."
@@ -1568,7 +1573,23 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             className="h-3.5 w-3.5 shrink-0 text-accent"
             aria-hidden="true"
           />
-          <span className="min-w-0 truncate">{awaitingNoticeText}</span>
+          <span className="min-w-0 flex-1 truncate">{awaitingNoticeText}</span>
+          {awaitingKind === "takeover" && !showBrowser && (
+            <button
+              type="button"
+              data-testid="composer-reopen-takeover-btn"
+              onClick={() =>
+                openBrowserPanel(
+                  pendingInterrupt?.kind === "takeover" && pendingInterrupt.target === "desktop"
+                    ? "desktop"
+                    : "browser"
+                )
+              }
+              className="shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-medium text-accent transition hover:bg-hover"
+            >
+              打开接管画面
+            </button>
+          )}
         </div>
       )}
 

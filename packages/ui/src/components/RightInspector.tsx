@@ -8,6 +8,7 @@ import {
   Globe,
   Loader2,
   Minimize2,
+  Monitor,
   MoreHorizontal,
   PanelRightClose,
   Pencil,
@@ -33,7 +34,8 @@ import {
 } from "../utils/context-metrics.js";
 import {
   formatContextCategoryLabel,
-  formatPermissionModeLabel
+  formatPermissionModeLabel,
+  formatTakeoverReasonLabel
 } from "../utils/labels.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
@@ -139,6 +141,7 @@ export const RightInspector: React.FC<{
     activeArtifactId,
     openArtifact,
     togglePanel,
+    openBrowserPanel,
     environment,
     contextSnapshot,
     compactions,
@@ -535,9 +538,22 @@ export const RightInspector: React.FC<{
             title="打开/关闭内置浏览器 / noVNC"
             aria-pressed={browserActive}
             onClick={() => togglePanel("browser")}
-            className={`rounded-lg p-1.5 transition hover:bg-hover ${browserActive ? "bg-active" : "bg-transparent"} ${browserActive ? "text-fg" : "text-fg-secondary"}`}
+            className={`relative rounded-lg p-1.5 transition hover:bg-hover ${browserActive ? "bg-active" : "bg-transparent"} ${
+              pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover"
+                ? "text-accent"
+                : browserActive
+                  ? "text-fg"
+                  : "text-fg-secondary"
+            }`}
           >
             <Globe className="h-3.5 w-3.5" />
+            {(pendingInterrupt?.kind === "takeover" ||
+              activeSessionStatus === "awaiting_takeover") && (
+              <span
+                aria-hidden="true"
+                className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
+              />
+            )}
           </button>
           <button
             type="button"
@@ -750,6 +766,55 @@ export const RightInspector: React.FC<{
               </div>
             </div>
           )}
+
+          {(pendingInterrupt?.kind === "takeover" ||
+            activeSessionStatus === "awaiting_takeover") && (
+            <div
+              data-testid="inspector-takeover-alert"
+              className="mt-2.5 rounded-xl border border-accent bg-accent-soft p-2.5 text-[11px]"
+            >
+              <div className="font-medium text-accent">
+                等待人工接管
+                {pendingInterrupt?.kind === "takeover"
+                  ? ` · ${formatTakeoverReasonLabel(pendingInterrupt.reason)}`
+                  : ""}
+              </div>
+              <div className="mt-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="inspector-browser-takeover-btn"
+                  onClick={() => openBrowserPanel("browser")}
+                  className="flex-1 rounded-lg bg-elevated px-2 py-1 font-medium text-fg border border-subtle transition hover:bg-hover"
+                >
+                  浏览器画面
+                </button>
+                <button
+                  type="button"
+                  data-testid="inspector-desktop-takeover-btn"
+                  onClick={() => openBrowserPanel("desktop")}
+                  className="flex-1 rounded-lg bg-elevated px-2 py-1 font-medium text-fg border border-subtle transition hover:bg-hover"
+                >
+                  接手沙箱桌面
+                </button>
+              </div>
+            </div>
+          )}
+
+          {pendingInterrupt?.kind !== "takeover" &&
+            activeSessionStatus !== "awaiting_takeover" &&
+            (environment?.vncAvailable || environment?.mode === "sandbox") && (
+              <div className="mt-2">
+                <button
+                  type="button"
+                  data-testid="inspector-desktop-takeover-btn"
+                  onClick={() => openBrowserPanel("desktop")}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-subtle bg-elevated px-2.5 py-1.5 text-[11px] font-medium text-fg transition hover:bg-hover"
+                >
+                  <Monitor className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                  <span>接手沙箱桌面</span>
+                </button>
+              </div>
+            )}
 
           {presetEditorOpen && (
             <form

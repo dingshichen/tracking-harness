@@ -423,6 +423,7 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     type: z.literal("takeover.requested"),
     interruptId: z.string(),
     reason: z.enum(["captcha", "login", "mfa", "manual"]),
+    target: z.enum(["browser", "desktop"]).optional(),
     url: z.string(),
     vncUrl: z.string().optional(),
     message: z.string(),

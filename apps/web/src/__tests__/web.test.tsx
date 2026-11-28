@@ -7,6 +7,12 @@ import { App } from "../App.js";
 
 afterEach(() => {
   cleanup();
+  useHarnessStore.setState({
+    pendingInterrupt: null,
+    openPanels: [],
+    activeArtifactId: null,
+    browserAutoOpenedForTakeover: false
+  });
   vi.unstubAllEnvs();
   delete (window as unknown as { __CONTROL_CENTER_URL__?: string }).__CONTROL_CENTER_URL__;
 });
@@ -70,7 +76,8 @@ describe("apps/web", () => {
 
     render(<App />);
     expect(screen.getByText(/需要人工接管/)).toBeTruthy();
-    expect(screen.getByText(/noVNC/)).toBeTruthy();
+    expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
+    expect(screen.getAllByText(/noVNC/).length).toBeGreaterThanOrEqual(1);
   });
 
   it("passes VITE_CONTROL_CENTER_URL and VITE_HARNESS_URL to bootstrapControlCenter", () => {

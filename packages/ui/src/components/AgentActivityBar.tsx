@@ -14,6 +14,7 @@ import {
   type PendingInterruptState,
   type UiToolCallRecord
 } from "../store/useHarnessStore.js";
+import { formatTakeoverReasonLabel } from "../utils/labels.js";
 
 export interface AgentActivityBarProps {
   segmentId: string;
@@ -173,7 +174,7 @@ export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean
     case "request_clarification":
       return active ? "正在请求需求澄清" : "已完成需求澄清";
     case "browser_request_takeover":
-      return active ? "等待人工接管浏览器" : "已完成浏览器接管";
+      return active ? "等待人工接管" : "已完成人工接管";
     case "browser_navigate": {
       const host = extractUrlHost(args.url);
       return active
@@ -338,7 +339,7 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
           return "等待需求澄清确认";
         }
         if (pendingInterrupt?.kind === "takeover") {
-          return "等待人工接管浏览器";
+          return `等待人工接管 · ${formatTakeoverReasonLabel(pendingInterrupt.reason)}`;
         }
         return `等待确认 · ${formatToolSingleLineAction(activeRunningTool, true)}`;
       }
