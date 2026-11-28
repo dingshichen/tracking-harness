@@ -1207,7 +1207,7 @@ export const SettingsMcpSection: React.FC<{
           >
             <div className="flex items-center justify-between gap-2">
               <div className="text-[11px] font-medium text-fg-secondary">
-                {isEnvMode ? "环境变量（env）" : "HTTP 请求头（headers）"}
+                {isEnvMode ? "环境变量" : "HTTP 请求头"}
               </div>
               <button
                 type="button"

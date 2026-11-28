@@ -400,41 +400,97 @@ async function sendPrompt(page, text) {
   await sendBtn.click({ timeout: 8_000 });
 }
 
+/**
+ * 在非 verbose 模式下临时展开所有已折叠的 AgentActivityBar，执行回调后精确恢复折叠态。
+ * 使用唯一临时标记索引，避免多条消息复用 seg_act_0 时发生严格模式选择器冲突。
+ * @author ding.shichen
+ */
+async function withExpandedActivityBars(page, fn) {
+  const markedCount = await page.evaluate(() => {
+    const toggles = Array.from(
+      document.querySelectorAll(
+        '[data-message-role="assistant"] [data-testid="agent-activity-toggle"][aria-expanded="false"]'
+      )
+    );
+    toggles.forEach((btn, idx) => btn.setAttribute("data-e2e-temp-toggle", String(idx)));
+    return toggles.length;
+  });
+
+  for (let i = 0; i < markedCount; i += 1) {
+    const toggle = page.locator(`[data-e2e-temp-toggle="${i}"]`);
+    if ((await toggle.getAttribute("aria-expanded").catch(() => null)) === "false") {
+      await toggle.click();
+    }
+  }
+
+  try {
+    return await fn();
+  } finally {
+    for (let i = 0; i < markedCount; i += 1) {
+      const toggle = page.locator(`[data-e2e-temp-toggle="${i}"]`);
+      if ((await toggle.getAttribute("aria-expanded").catch(() => null)) === "true") {
+        await toggle.click().catch(() => {});
+      }
+    }
+    await page
+      .evaluate(() => {
+        document
+          .querySelectorAll("[data-e2e-temp-toggle]")
+          .forEach((el) => el.removeAttribute("data-e2e-temp-toggle"));
+      })
+      .catch(() => {});
+  }
+}
+
 /** Issue #6：按助手回合校验徽章归属，避免全局计数被新增历史消息掩盖。 */
 async function assertScopedMessagePills(page, { includeFile = false } = {}) {
-  const rows = page.locator('[data-message-role="assistant"]');
-  const rowForTool = (toolName) => rows.filter({
-    has: page.locator(`[data-tool-name="${toolName}"]`)
-  });
-  const todoRow = rowForTool("write_todos");
-  const artifactRow = rowForTool("emit_artifact");
-  await artifactRow.locator('[data-pill-kind="artifact"]').waitFor({ state: "attached", timeout: 15_000 });
-  const telemetry = {
-    assistantMessageCount: await rows.count(),
-    todoArtifactPills: await todoRow.locator('[data-pill-kind="artifact"]').count(),
-    todoDiffPills: await todoRow.locator('[data-pill-kind="diff"]').count(),
-    artifactArtifactPills: await artifactRow.locator('[data-pill-kind="artifact"]').count(),
-    artifactDiffPills: await artifactRow.locator('[data-pill-kind="diff"]').count(),
-    fileArtifactPills: null,
-    fileDiffPills: null,
-    totalArtifactPills: await page.locator('[data-message-role="assistant"] [data-pill-kind="artifact"]').count()
-  };
+  await page
+    .locator('[data-message-role="assistant"] [data-pill-kind="artifact"]')
+    .first()
+    .waitFor({ state: "attached", timeout: 15_000 });
   if (includeFile) {
-    const fileRow = rowForTool("write_file");
-    await fileRow.locator('[data-pill-kind="diff"]').first().waitFor({ state: "attached", timeout: 15_000 });
-    telemetry.fileArtifactPills = await fileRow.locator('[data-pill-kind="artifact"]').count();
-    telemetry.fileDiffPills = await fileRow.locator('[data-pill-kind="diff"]').count();
+    await page
+      .locator('[data-message-role="assistant"] [data-pill-kind="diff"]')
+      .first()
+      .waitFor({ state: "attached", timeout: 15_000 });
   }
-  const valid = telemetry.todoArtifactPills === 0 &&
-    telemetry.todoDiffPills === 0 &&
-    telemetry.artifactArtifactPills === 1 &&
-    telemetry.artifactDiffPills === 0 &&
-    telemetry.totalArtifactPills === 1 &&
-    (!includeFile || (telemetry.fileArtifactPills === 0 && telemetry.fileDiffPills >= 1));
-  if (!valid) {
-    throw new Error(`Diff/Artifact 徽章跨消息重复或缺失: ${JSON.stringify(telemetry)}`);
-  }
-  return telemetry;
+
+  return withExpandedActivityBars(page, async () => {
+    const rows = page.locator('[data-message-role="assistant"]');
+    const rowForTool = (toolName) =>
+      rows.filter({
+        has: page.locator(`[data-tool-name="${toolName}"]`)
+      });
+    const todoRow = rowForTool("write_todos");
+    const artifactRow = rowForTool("emit_artifact");
+    await artifactRow.locator('[data-pill-kind="artifact"]').waitFor({ state: "attached", timeout: 15_000 });
+    const telemetry = {
+      assistantMessageCount: await rows.count(),
+      todoArtifactPills: await todoRow.locator('[data-pill-kind="artifact"]').count(),
+      todoDiffPills: await todoRow.locator('[data-pill-kind="diff"]').count(),
+      artifactArtifactPills: await artifactRow.locator('[data-pill-kind="artifact"]').count(),
+      artifactDiffPills: await artifactRow.locator('[data-pill-kind="diff"]').count(),
+      fileArtifactPills: null,
+      fileDiffPills: null,
+      totalArtifactPills: await page.locator('[data-message-role="assistant"] [data-pill-kind="artifact"]').count()
+    };
+    if (includeFile) {
+      const fileRow = rowForTool("write_file");
+      await fileRow.locator('[data-pill-kind="diff"]').first().waitFor({ state: "attached", timeout: 15_000 });
+      telemetry.fileArtifactPills = await fileRow.locator('[data-pill-kind="artifact"]').count();
+      telemetry.fileDiffPills = await fileRow.locator('[data-pill-kind="diff"]').count();
+    }
+    const valid = telemetry.todoArtifactPills === 0 &&
+      telemetry.todoDiffPills === 0 &&
+      telemetry.artifactArtifactPills === 1 &&
+      telemetry.artifactDiffPills === 0 &&
+      telemetry.totalArtifactPills === 1 &&
+      (!includeFile || (telemetry.fileArtifactPills === 0 && telemetry.fileDiffPills >= 1));
+    if (!valid) {
+      throw new Error(`Diff/Artifact 徽章跨消息重复或缺失: ${JSON.stringify(telemetry)}`);
+    }
+    return telemetry;
+  });
 }
 
 async function assertLiveTodoVisibleAfterScroll(page) {
@@ -912,6 +968,26 @@ async function main() {
       await page.locator(`[data-testid="org-model-item-${adminModel.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
 
       await page.waitForTimeout(300);
+      const webToolsLayoutCheck = await settingsDlg03.evaluate(() => {
+        const searchCard = document.querySelector('[data-testid="org-web-tools-search-card"]');
+        const fetchCard = document.querySelector('[data-testid="org-web-tools-fetch-card"]');
+        if (!searchCard || !fetchCard) return null;
+        const sr = searchCard.getBoundingClientRect();
+        const fr = fetchCard.getBoundingClientRect();
+        return {
+          searchVisible: sr.width > 0 && sr.height > 0,
+          fetchVisible: fr.width > 0 && fr.height > 0,
+          gapPx: Math.round(fr.left - sr.right)
+        };
+      });
+      if (
+        !webToolsLayoutCheck ||
+        !webToolsLayoutCheck.searchVisible ||
+        !webToolsLayoutCheck.fetchVisible ||
+        webToolsLayoutCheck.gapPx < 8
+      ) {
+        throw new Error(`03 组织联网工具双卡分隔校验失败: ${JSON.stringify(webToolsLayoutCheck)}`);
+      }
       const screenshot = await snap(page, "03-settings-provider-mock.png");
 
       await closeAnyModal(page);
@@ -1077,6 +1153,14 @@ async function main() {
           darkControls.inputBg === "rgb(255, 255, 255)"
         ) {
           throw new Error(`深色模式 Settings MCP 控件背景异常泛白: ${JSON.stringify(darkControls)}`);
+        }
+        const envEditorText = (await dialog.locator('[data-testid="mcp-env-editor"]').textContent()) || "";
+        if (
+          !envEditorText.includes("环境变量") ||
+          envEditorText.includes("环境变量（env）") ||
+          envEditorText.includes("HTTP 请求头（headers）")
+        ) {
+          throw new Error(`03c MCP 连接器表单标签残留双语重复拼写: ${envEditorText}`);
         }
         const darkScreenshot = await snap(page, "03c-settings-mcp-connectors-dark.png");
         await closeAnyModal(page);
@@ -1319,8 +1403,10 @@ async function main() {
             { timeout: 5_000 }
           );
 
+          await dialog.getByTestId("settings-nav-plugins").click();
           await pluginsSection.locator('button[aria-label="删除插件 E2E Docs Suite"]').click();
           await pluginCard.waitFor({ state: "detached", timeout: 5_000 });
+          await dialog.getByTestId("settings-nav-mcp").click();
           await dialog.locator('button[aria-label="删除连接器 Stub Live E2E"]').click();
           await stubCard.waitFor({ state: "detached", timeout: 5_000 });
           await closeAnyModal(page);
@@ -2871,10 +2957,25 @@ async function main() {
         const screenshot = await snap(page, "05-clarify-card.png");
         await continueBtn.click();
         await page.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
-        await page
-          .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
-          .last()
-          .waitFor({ state: "attached", timeout: 15_000 });
+        await page.waitForFunction(
+          () => {
+            const pending = document.querySelectorAll(
+              '[data-testid="agent-activity-bar"][data-activity-state="running"], [data-testid="agent-activity-bar"][data-activity-state="awaiting"]'
+            );
+            const complete = document.querySelectorAll(
+              '[data-testid="agent-activity-bar"][data-activity-state="complete"]'
+            );
+            return pending.length === 0 && complete.length > 0;
+          },
+          undefined,
+          { timeout: 15_000 }
+        );
+        await withExpandedActivityBars(page, async () => {
+          await page
+            .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
+            .last()
+            .waitFor({ state: "attached", timeout: 15_000 });
+        });
         await page
           .locator('textarea[placeholder="输入 / 查看快捷命令"]')
           .waitFor({ state: "visible", timeout: 10_000 });
@@ -4425,23 +4526,41 @@ async function main() {
         const cronErr = dialog.locator('[data-testid="routine-cron-error"]');
         await cronErr.waitFor({ state: "visible", timeout: 5_000 });
         const cronErrText = (await cronErr.textContent()) || "";
-        if (!cronErrText.includes("Invalid cron expression") || !cronErrText.includes("0 9 * * *")) {
+        if (
+          !cronErrText.includes("Cron 表达式格式无效") ||
+          !cronErrText.includes("0 9 * * *") ||
+          cronErrText.includes("Invalid cron expression")
+        ) {
           throw new Error(`非法 Cron 错误提示内容异常: ${cronErrText}`);
         }
         if (/configuration entry|illegal characters|CronPattern/i.test(cronErrText)) {
           throw new Error(`非法 Cron 错误提示不得直接暴露底层 croner 原文: ${cronErrText}`);
         }
         const layoutCheck = await dialog.evaluate((dlg) => {
+          const nameLabel = dlg.querySelector('label[for="routine-name-input"]');
+          const cronLabel = dlg.querySelector('label[for="routine-cron-input"]');
+          const promptLabel = dlg.querySelector('label[for="routine-prompt-input"]');
           const nameEl = dlg.querySelector('input[aria-label="例行任务名称"]');
           const cronEl = dlg.querySelector('input[aria-label="Cron 表达式"]');
           const promptEl = dlg.querySelector('textarea[aria-label="例行任务提示词"]');
           const errEl = dlg.querySelector('[data-testid="routine-cron-error"]');
-          if (!nameEl || !cronEl || !promptEl || !errEl) return null;
+          if (!nameLabel || !cronLabel || !promptLabel || !nameEl || !cronEl || !promptEl || !errEl) return null;
           const nameRect = nameEl.getBoundingClientRect();
           const cronRect = cronEl.getBoundingClientRect();
           const promptRect = promptEl.getBoundingClientRect();
           const errRect = errEl.getBoundingClientRect();
+          const labelVisible = (el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
           return {
+            labelsValid:
+              labelVisible(nameLabel) &&
+              labelVisible(cronLabel) &&
+              labelVisible(promptLabel) &&
+              nameLabel.textContent?.trim() === "任务名称" &&
+              cronLabel.textContent?.trim() === "定时 Cron（可选）" &&
+              promptLabel.textContent?.trim() === "任务提示词",
             topAligned: Math.abs(nameRect.top - cronRect.top) <= 1,
             heightAligned: Math.abs(nameRect.height - cronRect.height) <= 1,
             cronWidth: Math.round(cronRect.width),
@@ -4453,6 +4572,7 @@ async function main() {
         });
         if (
           !layoutCheck ||
+          !layoutCheck.labelsValid ||
           !layoutCheck.topAligned ||
           !layoutCheck.heightAligned ||
           layoutCheck.insideHalfGrid ||
@@ -5614,8 +5734,14 @@ async function main() {
         // 1) 工具调用失败 (isError: true)：先创建普通文件，再尝试把该文件路径当作父目录写入，触发确定性 EEXIST/ENOTDIR 错误
         await sendPrompt(page, "[write:/autopilot-e2e-probe-64.txt] Seed regular file for #64");
         await page
-          .locator('[data-tool-name="write_file"][data-tool-status="complete"]')
+          .locator('[data-message-role="assistant"] [data-pill-kind="diff"]', {
+            hasText: "autopilot-e2e-probe-64.txt"
+          })
           .first()
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await page
+          .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
+          .last()
           .waitFor({ state: "visible", timeout: 15_000 });
         const afterList = await rpcCall("session.list", {}, "err64-list-after");
         const created = afterList.find((s) => !beforeIds.has(s.id));
@@ -6248,10 +6374,12 @@ async function main() {
       // Desktop 独立连接 Local Daemon（拥有独立的本地 SQLite），需在本地生成含 Todo / Diff / Artifact 的会话
       await sendPrompt(desktopPage, "Plan [todo] for desktop validation");
       await desktopPage
-        .locator('[data-message-role="assistant"]')
-        .filter({ has: desktopPage.locator('[data-tool-name="write_todos"]') })
-        .locator('[data-tool-status="complete"]')
-        .waitFor({ state: "attached", timeout: 15_000 });
+        .locator('section[aria-label="实时执行计划"]')
+        .waitFor({ state: "visible", timeout: 15_000 });
+      await desktopPage
+        .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
+        .last()
+        .waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage
         .locator('button[aria-label="发送消息"]')
         .waitFor({ state: "visible", timeout: 10_000 });
@@ -6266,18 +6394,17 @@ async function main() {
 
       await sendPrompt(desktopPage, "Create [write:/desktop-probe.md] on local daemon");
       await desktopPage
-        .locator('[data-message-role="assistant"]')
-        .filter({ has: desktopPage.locator('[data-tool-name="write_file"]') })
-        .locator('[data-pill-kind="diff"]')
+        .locator('[data-message-role="assistant"] [data-pill-kind="diff"]', {
+          hasText: "desktop-probe.md"
+        })
         .first()
         .waitFor({ state: "attached", timeout: 15_000 });
 
       await sendPrompt(desktopPage, "Build [artifact] Produce architecture overview artifact");
       await desktopPage.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage
-        .locator('[data-message-role="assistant"]')
-        .filter({ has: desktopPage.locator('[data-tool-name="emit_artifact"]') })
-        .locator('[data-pill-kind="artifact"]')
+        .locator('[data-message-role="assistant"] [data-pill-kind="artifact"]')
+        .first()
         .waitFor({ state: "attached", timeout: 15_000 });
 
       const telemetry = await collectDomTelemetry(desktopPage);
@@ -7837,6 +7964,13 @@ async function main() {
           { timeout: 10_000 }
         );
 
+        const inspector = desktopPage.locator('aside[aria-label="右侧检查器"]');
+        const inspectorContextToggle = inspector.locator('[data-testid="inspector-context-toggle"]');
+        await inspectorContextToggle.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await inspectorContextToggle.getAttribute("aria-expanded")) !== "true") {
+          await inspectorContextToggle.click();
+        }
+
         await desktopPage.waitForFunction(
           (exp) => {
             const buttons = Array.from(
@@ -7853,7 +7987,6 @@ async function main() {
           { timeout: 10_000 }
         );
 
-        const inspector = desktopPage.locator('aside[aria-label="右侧检查器"]');
         const inspectorSkillsBtn = inspector
           .locator("button")
           .filter({ has: desktopPage.locator('span:text-is("Skills")') })
@@ -8023,10 +8156,25 @@ async function main() {
         await desktopPage.locator('button[role="radio"]:has-text("Markdown Report")').click();
         await desktopPage.getByRole("button", { name: "继续", exact: true }).click();
         await desktopPage.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
-        await desktopPage
-          .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
-          .last()
-          .waitFor({ state: "attached", timeout: 15_000 });
+        await desktopPage.waitForFunction(
+          () => {
+            const pending = document.querySelectorAll(
+              '[data-testid="agent-activity-bar"][data-activity-state="running"], [data-testid="agent-activity-bar"][data-activity-state="awaiting"]'
+            );
+            const complete = document.querySelectorAll(
+              '[data-testid="agent-activity-bar"][data-activity-state="complete"]'
+            );
+            return pending.length === 0 && complete.length > 0;
+          },
+          undefined,
+          { timeout: 15_000 }
+        );
+        await withExpandedActivityBars(desktopPage, async () => {
+          await desktopPage
+            .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
+            .last()
+            .waitFor({ state: "attached", timeout: 15_000 });
+        });
 
         await desktopPage.waitForFunction(
           () => {
@@ -9145,9 +9293,9 @@ async function main() {
         }
         await sendPrompt(desktopPage, "[write:/shared.txt] alpha from worktree 1");
         await desktopPage
-          .locator('[data-message-role="assistant"]')
-          .filter({ has: desktopPage.locator('[data-tool-name="write_file"]') })
-          .locator('[data-pill-kind="diff"]')
+          .locator('[data-message-role="assistant"] [data-pill-kind="diff"]', {
+            hasText: "shared.txt"
+          })
           .first()
           .waitFor({ state: "attached", timeout: 15_000 });
 
@@ -9211,9 +9359,9 @@ async function main() {
         await desktopPage.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 5_000 });
         await sendPrompt(desktopPage, "[write:/shared.txt] beta from worktree 2");
         await desktopPage
-          .locator('[data-message-role="assistant"]')
-          .filter({ has: desktopPage.locator('[data-tool-name="write_file"]') })
-          .locator('[data-pill-kind="diff"]')
+          .locator('[data-message-role="assistant"] [data-pill-kind="diff"]', {
+            hasText: "shared.txt"
+          })
           .first()
           .waitFor({ state: "attached", timeout: 15_000 });
 

@@ -1012,7 +1012,7 @@ export const CustomizeModal: React.FC = () => {
 };
 
 const ROUTINE_CRON_ERROR_MESSAGE =
-  "Invalid cron expression. Use 5 fields (e.g. 0 9 * * *), or leave blank for manual trigger.";
+  "Cron 表达式格式无效，请填写 5 段表达式（例如 0 9 * * *），或留空仅支持手动/Webhook 触发。";
 
 function validateRoutineCronField(rawCron: string): string | null {
   const trimmed = rawCron.trim();
@@ -1239,39 +1239,57 @@ export const RoutinesModal: React.FC = () => {
             )}
           </div>
           <div className="space-y-1.5">
-            <div className="grid grid-cols-2 items-stretch gap-2">
-              <input
-                ref={nameInputRef}
-                type="text"
-                aria-label="例行任务名称"
-                placeholder="任务名称（例如：每日总结）"
-                value={name}
-                disabled={savingForm}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  if (feedback) setFeedback(null);
-                }}
-                className="w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60 bg-elevated border border-subtle"
-              />
-              <input
-                type="text"
-                aria-label="Cron 表达式"
-                aria-invalid={Boolean(cronError)}
-                aria-describedby={cronError ? "routine-cron-error" : undefined}
-                placeholder="Cron 表达式（例如 0 9 * * *）"
-                value={cron}
-                disabled={savingForm}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setCron(next);
-                  if (cronError) {
-                    setCronError(validateRoutineCronField(next));
-                  }
-                  if (feedback?.ok) setFeedback(null);
-                }}
-                onBlur={() => setCronError(validateRoutineCronField(cron))}
-                className={`font-code w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60 bg-elevated border ${cronError ? "border-diff-del-fg" : "border-subtle"}`}
-              />
+            <div className="grid grid-cols-2 items-start gap-2">
+              <div className="min-w-0 space-y-1">
+                <label
+                  htmlFor="routine-name-input"
+                  className="block text-[11px] font-medium text-fg-secondary"
+                >
+                  任务名称
+                </label>
+                <input
+                  id="routine-name-input"
+                  ref={nameInputRef}
+                  type="text"
+                  aria-label="例行任务名称"
+                  placeholder="任务名称（例如：每日总结）"
+                  value={name}
+                  disabled={savingForm}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (feedback) setFeedback(null);
+                  }}
+                  className="w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60 bg-elevated border border-subtle"
+                />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <label
+                  htmlFor="routine-cron-input"
+                  className="block text-[11px] font-medium text-fg-secondary"
+                >
+                  定时 Cron（可选）
+                </label>
+                <input
+                  id="routine-cron-input"
+                  type="text"
+                  aria-label="Cron 表达式"
+                  aria-invalid={Boolean(cronError)}
+                  aria-describedby={cronError ? "routine-cron-error" : undefined}
+                  placeholder="Cron 表达式（例如 0 9 * * *）"
+                  value={cron}
+                  disabled={savingForm}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setCron(next);
+                    if (cronError) {
+                      setCronError(validateRoutineCronField(next));
+                    }
+                    if (feedback?.ok) setFeedback(null);
+                  }}
+                  onBlur={() => setCronError(validateRoutineCronField(cron))}
+                  className={`font-code w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60 bg-elevated border ${cronError ? "border-diff-del-fg" : "border-subtle"}`}
+                />
+              </div>
             </div>
             {cronError && (
               <p
@@ -1284,18 +1302,27 @@ export const RoutinesModal: React.FC = () => {
               </p>
             )}
           </div>
-          <textarea
-            rows={2}
-            aria-label="例行任务提示词"
-            placeholder="由后台助手自动执行的任务提示词..."
-            value={prompt}
-            disabled={savingForm}
-            onChange={(e) => {
-              setPrompt(e.target.value);
-              if (feedback) setFeedback(null);
-            }}
-            className="w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60 bg-elevated border border-subtle"
-          />
+          <div className="space-y-1">
+            <label
+              htmlFor="routine-prompt-input"
+              className="block text-[11px] font-medium text-fg-secondary"
+            >
+              任务提示词
+            </label>
+            <textarea
+              id="routine-prompt-input"
+              rows={2}
+              aria-label="例行任务提示词"
+              placeholder="由后台助手自动执行的任务提示词..."
+              value={prompt}
+              disabled={savingForm}
+              onChange={(e) => {
+                setPrompt(e.target.value);
+                if (feedback) setFeedback(null);
+              }}
+              className="w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60 bg-elevated border border-subtle"
+            />
+          </div>
           <div className="flex items-center justify-between gap-2">
             <label className="flex cursor-pointer items-center gap-1.5">
               <input

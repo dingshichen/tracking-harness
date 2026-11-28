@@ -1343,26 +1343,40 @@ describe("packages/ui form state sync & feedback", () => {
     useHarnessStore.setState({ routinesModalOpen: true, routines: [], upsertRoutine });
 
     render(<RoutinesModal />);
+    const nameLabel = screen.getByText("任务名称");
+    const cronLabel = screen.getByText("定时 Cron（可选）");
+    const promptLabel = screen.getByText("任务提示词");
     const nameInput = screen.getByLabelText("例行任务名称");
+    const cronInput = screen.getByLabelText("Cron 表达式");
+    const promptInput = screen.getByLabelText("例行任务提示词");
+
+    expect(nameLabel.getAttribute("for")).toBe("routine-name-input");
+    expect(nameInput.id).toBe("routine-name-input");
+    expect(cronLabel.getAttribute("for")).toBe("routine-cron-input");
+    expect(cronInput.id).toBe("routine-cron-input");
+    expect(promptLabel.getAttribute("for")).toBe("routine-prompt-input");
+    expect(promptInput.id).toBe("routine-prompt-input");
+
     fireEvent.change(nameInput, {
       target: { value: "Invalid Cron Probe" }
     });
-    const cronInput = screen.getByLabelText("Cron 表达式");
     fireEvent.change(cronInput, {
       target: { value: "not a cron at all" }
     });
-    fireEvent.change(screen.getByLabelText("例行任务提示词"), {
+    fireEvent.change(promptInput, {
       target: { value: "Should be blocked" }
     });
     fireEvent.click(screen.getByText("添加例行任务"));
 
     const errorEl = screen.getByTestId("routine-cron-error");
-    expect(errorEl.textContent).toContain("Invalid cron expression");
+    expect(errorEl.textContent).toContain("Cron 表达式格式无效");
     expect(errorEl.textContent).toContain("0 9 * * *");
+    expect(errorEl.textContent).toContain("手动/Webhook 触发");
+    expect(errorEl.textContent).not.toContain("Invalid cron expression");
     expect(errorEl.textContent).not.toMatch(/configuration entry|illegal characters|CronPattern/i);
     // 错误提示需放在两列输入行下方并占满表单宽度，避免挤在右半列破坏两列对齐
-    expect(nameInput.parentElement).toBe(cronInput.parentElement);
-    expect(nameInput.parentElement?.className).toContain("grid-cols-2");
+    expect(nameInput.closest(".grid-cols-2")).toBeTruthy();
+    expect(nameInput.closest(".grid-cols-2")).toBe(cronInput.closest(".grid-cols-2"));
     expect(errorEl.closest(".grid-cols-2")).toBeNull();
     expect(errorEl.className).toContain("w-full");
     expect(cronInput.getAttribute("aria-invalid")).toBe("true");
@@ -5493,6 +5507,9 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     const dialog = await screen.findByRole("dialog", { name: "设置" });
     fireEvent.click(within(dialog).getByTestId("settings-nav-mcp"));
     fireEvent.click(within(dialog).getByRole("button", { name: "添加连接器" }));
+    const stdioEnvEditor = within(dialog).getByTestId("mcp-env-editor");
+    expect(stdioEnvEditor.textContent).toContain("环境变量");
+    expect(stdioEnvEditor.textContent).not.toContain("环境变量（env）");
 
     fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
       target: { value: "Context7" }
@@ -5529,6 +5546,9 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     fireEvent.change(within(dialog).getByLabelText("MCP 传输方式"), {
       target: { value: "streamable_http" }
     });
+    const httpHeadersEditor = within(dialog).getByTestId("mcp-headers-editor");
+    expect(httpHeadersEditor.textContent).toContain("HTTP 请求头");
+    expect(httpHeadersEditor.textContent).not.toContain("HTTP 请求头（headers）");
     fireEvent.change(within(dialog).getByLabelText("MCP 服务器 URL"), {
       target: { value: "https://mcp.example.com/mcp" }
     });

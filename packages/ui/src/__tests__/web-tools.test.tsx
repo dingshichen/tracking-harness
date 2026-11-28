@@ -73,8 +73,66 @@ describe("UI web tools display and settings", () => {
     expect(summary.textContent).toContain("组织联网工具");
     expect(summary.textContent).toContain("已启用");
     expect(summary.textContent).toContain("DeepSeek 官方联网搜索");
+    const grid = screen.getByTestId("org-web-tools-grid");
+    const searchCard = screen.getByTestId("org-web-tools-search-card");
+    const fetchCard = screen.getByTestId("org-web-tools-fetch-card");
+    expect(grid.contains(searchCard)).toBe(true);
+    expect(grid.contains(fetchCard)).toBe(true);
+    expect(searchCard.className).toContain("bg-sidebar");
+    expect(searchCard.className).toContain("border-subtle");
+    expect(searchCard.className).toContain("rounded-xl");
+    expect(fetchCard.className).toContain("bg-sidebar");
+    expect(fetchCard.className).toContain("border-subtle");
+    expect(fetchCard.className).toContain("rounded-xl");
+    expect(searchCard.textContent).toContain("网页搜索");
+    expect(searchCard.textContent).toContain("DeepSeek 官方联网搜索");
+    expect(fetchCard.textContent).toContain("网页抓取");
+    expect(fetchCard.textContent).toContain("DeepSeek 官方联网搜索");
     expect(screen.getAllByText("+web_search").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("+web_fetch").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("renders separate disabled web tool cards without text sticking in ControlCenterProvidersSection (#163)", () => {
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u1",
+        email: "user@test.dev",
+        displayName: "Tester",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-11-27T00:00:00.000Z"
+      },
+      effectiveCatalog: {
+        models: [],
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["auto", "ask"],
+          deniedTools: [],
+          systemInstructionsPrefix: ""
+        },
+        webTools: {
+          enabled: false,
+          searchEnabled: false,
+          fetchEnabled: false,
+          defaultSearchCount: 10,
+          maxFetchContentChars: 40000
+        }
+      }
+    });
+
+    render(<ControlCenterProvidersSection />);
+
+    const summary = screen.getByTestId("org-web-tools-summary");
+    expect(summary.textContent).toContain("未开启");
+    const searchCard = screen.getByTestId("org-web-tools-search-card");
+    const fetchCard = screen.getByTestId("org-web-tools-fetch-card");
+    expect(searchCard).not.toBe(fetchCard);
+    expect(searchCard.textContent).toContain("网页搜索");
+    expect(searchCard.textContent).toContain("未开放");
+    expect(fetchCard.textContent).toContain("网页抓取");
+    expect(fetchCard.textContent).toContain("未开放");
   });
 
   it("renders web_search source cards, web_fetch preview with truncation badge, and failure state in ToolCallCapsule", () => {
