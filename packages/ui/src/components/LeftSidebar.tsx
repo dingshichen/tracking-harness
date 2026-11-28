@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  EyeOff,
   FileText,
   Folder,
   GitBranch,
@@ -169,6 +170,7 @@ export const LeftSidebar: React.FC = () => {
     moveSessionToGroup,
     toggleSessionArchive,
     deleteSession,
+    exportSession,
     createSessionGroup,
     renameSessionGroup,
     updateSessionGroup,
@@ -257,11 +259,11 @@ export const LeftSidebar: React.FC = () => {
   );
 
   const archivedSessions = useMemo(
-    () => sessions.filter((s) => Boolean(s.isArchived)),
+    () => sessions.filter((s) => !s.isEphemeral && Boolean(s.isArchived)),
     [sessions]
   );
   const activeSessions = useMemo(
-    () => sessions.filter((s) => !s.isArchived),
+    () => sessions.filter((s) => !s.isEphemeral && !s.isArchived),
     [sessions]
   );
   const pinnedSessions = useMemo(
@@ -420,6 +422,26 @@ export const LeftSidebar: React.FC = () => {
         label: "移动到分组",
         children: groupChildren
       },
+      {
+        id: "session-export",
+        label: "导出对话",
+        children: [
+          {
+            id: "session-export-markdown",
+            label: "导出为 Markdown",
+            onSelect: () => {
+              void exportSession(item.id, "markdown");
+            }
+          },
+          {
+            id: "session-export-json",
+            label: "导出为 JSON",
+            onSelect: () => {
+              void exportSession(item.id, "json");
+            }
+          }
+        ]
+      },
       { id: "session-div-2", type: "divider" },
       {
         id: "session-archive",
@@ -572,6 +594,13 @@ export const LeftSidebar: React.FC = () => {
           void createNewSession();
         }
       },
+      {
+        id: "sb-new-ephemeral-chat",
+        label: "新建临时会话",
+        onSelect: () => {
+          void createNewSession({ isEphemeral: true });
+        }
+      },
       ...(presets.length > 0
         ? [
             {
@@ -679,6 +708,20 @@ export const LeftSidebar: React.FC = () => {
           >
             <Plus className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
             <span className="truncate">新建对话</span>
+          </button>
+          <button
+            type="button"
+            data-testid="sidebar-new-ephemeral-session-btn"
+            aria-label="新建临时会话"
+            title="新建临时会话（关闭即彻底清理）"
+            onClick={() => {
+              setNewPresetMenuOpen(false);
+              void createNewSession({ isEphemeral: true });
+            }}
+            className="shrink-0 rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)]"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <EyeOff className="h-3.5 w-3.5" />
           </button>
           {presets.length > 0 && (
             <button

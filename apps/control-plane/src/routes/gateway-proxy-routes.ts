@@ -220,13 +220,57 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       headers["x-harness-internal-token"] = endpoint.internalToken;
     }
 
-    const body = req.body as { method?: string } | undefined;
+    const body = req.body as { method?: string; params?: Record<string, unknown> } | undefined;
     const upstream = await fetch(`${endpoint.serverUrl}/rpc`, {
       method: "POST",
       headers,
       body: JSON.stringify(req.body)
     });
     const text = await upstream.text();
+
+    if (upstream.ok && body?.method === "session.create") {
+      try {
+        const parsed = JSON.parse(text) as { result?: { id?: string; isEphemeral?: boolean } };
+        if (parsed.result?.isEphemeral && parsed.result.id) {
+          await deps.auditService.record({
+            orgId: ctx.activeOrg.id,
+            actorUserId: ctx.user.id,
+            actorEmail: ctx.user.email,
+            action: "session.ephemeral.create",
+            targetType: "session",
+            targetId: parsed.result.id,
+            sourceIp: ctx.sourceIp,
+            result: "success",
+            detail: { workspaceId, ephemeral: true }
+          });
+        }
+      } catch {
+        // 忽略审计解析异常，不阻塞沙箱主流程
+      }
+    } else if (upstream.ok && body?.method === "session.delete") {
+      try {
+        const parsed = JSON.parse(text) as {
+          result?: { deleted?: boolean; wasEphemeral?: boolean };
+        };
+        const targetSessionId =
+          typeof body.params?.sessionId === "string" ? body.params.sessionId : undefined;
+        if (parsed.result?.wasEphemeral && targetSessionId) {
+          await deps.auditService.record({
+            orgId: ctx.activeOrg.id,
+            actorUserId: ctx.user.id,
+            actorEmail: ctx.user.email,
+            action: "session.ephemeral.cleanup",
+            targetType: "session",
+            targetId: targetSessionId,
+            sourceIp: ctx.sourceIp,
+            result: "success",
+            detail: { workspaceId, ephemeral: true, deleted: Boolean(parsed.result.deleted) }
+          });
+        }
+      } catch {
+        // 忽略审计解析异常，不阻塞沙箱主流程
+      }
+    }
 
     if (body?.method === "routine.upsert" || body?.method === "routine.delete") {
       try {

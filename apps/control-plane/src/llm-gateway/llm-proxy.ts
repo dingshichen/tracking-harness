@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { LlmProviderIdSchema, type LlmProviderId } from "@tracking-harness/protocol";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError, newId } from "../errors.js";
+import type { AuditService } from "../services/audit-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
 import { extractUsageFromJsonObject, SseUsageAccumulator } from "./usage-extractor.js";
@@ -10,7 +11,16 @@ export interface LlmProxyDeps {
   authService: AuthService;
   providerModelService: ProviderModelService;
   quotaUsageService: QuotaUsageService;
+  auditService?: AuditService;
   fetchImpl?: typeof fetch;
+}
+
+function extractClientIp(req: FastifyRequest): string | null {
+  const fwd = req.headers["x-forwarded-for"];
+  if (typeof fwd === "string" && fwd.trim()) {
+    return fwd.split(",")[0]?.trim() || null;
+  }
+  return req.ip || null;
 }
 
 const DEFAULT_UPSTREAM_BASE: Record<Exclude<LlmProviderId, "mock">, string> = {
@@ -156,23 +166,54 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       (typeof sessionIdHeader === "string" && sessionIdHeader.trim()) ||
       tokenClaims.sessionId ||
       null;
+    const isEphemeral = req.headers["x-harness-session-ephemeral"] === "true";
+    const sourceIp = extractClientIp(req);
 
     const requestId = newId("llmr");
 
-    // 中控网关仅代理组织托管模型，强制执行硬配额校验
-    await deps.quotaUsageService.assertWithinQuota({
-      requestId,
-      orgId: tokenClaims.orgId,
-      userId: tokenClaims.userId,
-      workspaceId: tokenClaims.workspaceId,
-      sessionId,
-      providerId: resolved.provider.id,
-      modelId: resolved.model.id,
-      providerType: protocol,
-      modelKey: resolved.model.modelKey,
-      billingSource,
-      callSource
-    });
+    // 中控网关仅代理组织托管模型，强制执行硬配额校验并写入企业合规审计日志
+    try {
+      await deps.quotaUsageService.assertWithinQuota({
+        requestId,
+        orgId: tokenClaims.orgId,
+        userId: tokenClaims.userId,
+        workspaceId: tokenClaims.workspaceId,
+        sessionId,
+        providerId: resolved.provider.id,
+        modelId: resolved.model.id,
+        providerType: protocol,
+        modelKey: resolved.model.modelKey,
+        billingSource,
+        callSource
+      });
+    } catch (err) {
+      const httpErr = err instanceof HttpError ? err : null;
+      await deps.auditService
+        ?.record({
+          orgId: tokenClaims.orgId,
+          actorUserId: tokenClaims.userId,
+          action: "llm.invoke",
+          targetType: "llm_model",
+          targetId: resolved.model.id,
+          sourceIp,
+          result: httpErr?.statusCode === 402 ? "denied" : "failed",
+          detail: {
+            requestId,
+            workspaceId: tokenClaims.workspaceId,
+            sessionId,
+            ephemeral: isEphemeral,
+            providerId: resolved.provider.id,
+            providerType: protocol,
+            modelKey: resolved.model.modelKey,
+            billingSource,
+            callSource,
+            httpStatus: httpErr?.statusCode ?? 500,
+            errorCode: httpErr?.code ?? "QUOTA_CHECK_ERROR"
+          }
+        })
+        .catch(() => {});
+      throw err;
+    }
 
     const rawQueryIndex = req.url.indexOf("?");
     const rawQueryString = rawQueryIndex >= 0 ? req.url.slice(rawQueryIndex + 1) : "";
@@ -252,6 +293,31 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         status: "error",
         errorCode: "UPSTREAM_FETCH_ERROR"
       });
+      await deps.auditService
+        ?.record({
+          orgId: tokenClaims.orgId,
+          actorUserId: tokenClaims.userId,
+          action: "llm.invoke",
+          targetType: "llm_model",
+          targetId: resolved.model.id,
+          sourceIp,
+          result: "failed",
+          detail: {
+            requestId,
+            workspaceId: tokenClaims.workspaceId,
+            sessionId,
+            ephemeral: isEphemeral,
+            providerId: resolved.provider.id,
+            providerType: protocol,
+            modelKey: resolved.model.modelKey,
+            billingSource,
+            callSource,
+            latencyMs,
+            httpStatus: 502,
+            errorCode: "UPSTREAM_FETCH_ERROR"
+          }
+        })
+        .catch(() => {});
       throw new HttpError(
         502,
         "UPSTREAM_FETCH_ERROR",
@@ -317,6 +383,33 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             errorCode: streamFailed ? "STREAM_INTERRUPTED" : null
           })
           .catch(() => {});
+        await deps.auditService
+          ?.record({
+            orgId: tokenClaims.orgId,
+            actorUserId: tokenClaims.userId,
+            action: "llm.invoke",
+            targetType: "llm_model",
+            targetId: resolved.model.id,
+            sourceIp,
+            result: streamFailed ? "failed" : "success",
+            detail: {
+              requestId,
+              workspaceId: tokenClaims.workspaceId,
+              sessionId,
+              ephemeral: isEphemeral,
+              providerId: resolved.provider.id,
+              providerType: protocol,
+              modelKey: resolved.model.modelKey,
+              billingSource,
+              callSource,
+              inputTokens: usage.inputTokens,
+              outputTokens: usage.outputTokens,
+              latencyMs,
+              httpStatus: upstream.status,
+              ...(streamFailed ? { errorCode: "STREAM_INTERRUPTED" } : {})
+            }
+          })
+          .catch(() => {});
       }
       return reply;
     }
@@ -371,6 +464,33 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         httpStatus: upstream.status,
         status: upstream.ok ? "ok" : "error",
         errorCode: upstream.ok ? null : `UPSTREAM_HTTP_${upstream.status}`
+      })
+      .catch(() => {});
+    await deps.auditService
+      ?.record({
+        orgId: tokenClaims.orgId,
+        actorUserId: tokenClaims.userId,
+        action: "llm.invoke",
+        targetType: "llm_model",
+        targetId: resolved.model.id,
+        sourceIp,
+        result: upstream.ok ? "success" : "failed",
+        detail: {
+          requestId,
+          workspaceId: tokenClaims.workspaceId,
+          sessionId,
+          ephemeral: isEphemeral,
+          providerId: resolved.provider.id,
+          providerType: protocol,
+          modelKey: resolved.model.modelKey,
+          billingSource,
+          callSource,
+          inputTokens: extracted.inputTokens,
+          outputTokens: extracted.outputTokens,
+          latencyMs,
+          httpStatus: upstream.status,
+          ...(!upstream.ok ? { errorCode: `UPSTREAM_HTTP_${upstream.status}` } : {})
+        }
       })
       .catch(() => {});
 

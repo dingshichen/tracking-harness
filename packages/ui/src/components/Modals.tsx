@@ -21,6 +21,7 @@ import {
   User,
   X
 } from "lucide-react";
+import { AutoArchiveSettingsSection } from "./AutoArchiveSettingsSection.js";
 import {
   findHighlightRanges,
   validateCronExpression,
@@ -586,7 +587,7 @@ export const SearchModal: React.FC = () => {
   if (!searchModalOpen) return null;
 
   const recentSessions = sessions
-    .filter((s) => includeArchived || !s.isArchived)
+    .filter((s) => !s.isEphemeral && (includeArchived || !s.isArchived))
     .slice(0, PAGE_SIZE);
 
   const navigateToResult = (sessionId: string, target?: SessionLocateTarget) => {
@@ -1776,6 +1777,8 @@ export const SettingsModal: React.FC = () => {
   const compactionSectionRef = useRef<HTMLElement>(null);
   const worktreeSectionRef = useRef<HTMLElement>(null);
   const worktreePrefixInputRef = useRef<HTMLInputElement>(null);
+  const autoArchiveSectionRef = useRef<HTMLElement>(null);
+  const autoArchiveDaysInputRef = useRef<HTMLInputElement>(null);
   const appearanceSectionRef = useRef<HTMLElement>(null);
   const thresholdSliderRef = useRef<HTMLInputElement>(null);
 
@@ -1818,6 +1821,10 @@ export const SettingsModal: React.FC = () => {
       clearSettingsFocusSection();
       worktreeSectionRef.current?.scrollIntoView?.({ block: "nearest" });
       worktreePrefixInputRef.current?.focus();
+    } else if (settingsFocusSection === "autoArchive") {
+      clearSettingsFocusSection();
+      autoArchiveSectionRef.current?.scrollIntoView?.({ block: "nearest" });
+      autoArchiveDaysInputRef.current?.focus();
     } else if (settingsFocusSection === "appearance") {
       clearSettingsFocusSection();
       appearanceSectionRef.current?.scrollIntoView?.({ block: "nearest" });
@@ -2814,6 +2821,12 @@ export const SettingsModal: React.FC = () => {
         <WorktreePreferencesSection
           sectionRef={worktreeSectionRef}
           prefixInputRef={worktreePrefixInputRef}
+        />
+
+        {/* 2c2. Auto Archive Policy Section */}
+        <AutoArchiveSettingsSection
+          sectionRef={autoArchiveSectionRef}
+          daysInputRef={autoArchiveDaysInputRef}
         />
 
         {/* 2d. Appearance & Preferences Section */}

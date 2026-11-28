@@ -98,6 +98,28 @@ export class HarnessRpcClient {
     return json.result as RpcResult<M>;
   }
 
+  /**
+   * 通过 keepalive POST 尽力发送单向 JSON-RPC（用于页面卸载或刷新时清理临时会话）。
+   * @author ding.shichen
+   */
+  sendKeepaliveRpc<M extends RpcMethodName>(method: M, params?: RpcParams<M>): void {
+    try {
+      void fetch(`${this.baseUrl}/rpc`, {
+        method: "POST",
+        keepalive: true,
+        headers: this.buildHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: this.rpcId++,
+          method,
+          params: params ?? {}
+        })
+      }).catch(() => {});
+    } catch {
+      // 忽略卸载阶段同步抛出异常
+    }
+  }
+
   async uploadFile(
     input: {
       name: string;

@@ -274,6 +274,9 @@ export async function createHarnessServer(
   app.get("/ws/terminal/:sessionId", { websocket: true }, handleTerminalWs);
   app.get("/ws/terminal/:sessionId/:terminalId", { websocket: true }, handleTerminalWs);
 
+  // 服务启动时清理上次异常退出遗留的企业合规临时会话
+  await engine.purgeEphemeralSessions().catch(() => 0);
+
   return {
     app,
     engine,
@@ -283,6 +286,7 @@ export async function createHarnessServer(
     },
     close: async () => {
       ptyManager.closeAll();
+      await engine.purgeEphemeralSessions().catch(() => 0);
       await app.close();
       await driver.close();
     }

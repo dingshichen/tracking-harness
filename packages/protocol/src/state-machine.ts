@@ -112,6 +112,7 @@ export const SessionSummarySchema = z.object({
   isUnread: z.boolean().optional(),
   isPinned: z.boolean().optional(),
   isArchived: z.boolean().optional(),
+  isEphemeral: z.boolean().optional(),
   groupId: z.string().optional(),
   worktree: SessionWorktreeInfoSchema.optional(),
   createdAt: z.string(),

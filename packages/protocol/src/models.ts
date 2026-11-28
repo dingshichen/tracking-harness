@@ -503,6 +503,105 @@ export const WorktreePreferencesPatchSchema = z.object({
 export type WorktreePreferencesPatch = z.infer<typeof WorktreePreferencesPatchSchema>;
 
 /**
+ * 自动归档策略默认参数与边界常量。
+ * @author ding.shichen
+ */
+export const DEFAULT_AUTO_ARCHIVE_DAYS = 30;
+export const MIN_AUTO_ARCHIVE_DAYS = 1;
+export const MAX_AUTO_ARCHIVE_DAYS = 365;
+
+/**
+ * 规范化自动归档无活动天数阈值至合法整数区间 [1, 365]。
+ * @author ding.shichen
+ */
+export function normalizeAutoArchiveDays(raw?: number | null): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    return DEFAULT_AUTO_ARCHIVE_DAYS;
+  }
+  const rounded = Math.round(raw);
+  if (rounded < MIN_AUTO_ARCHIVE_DAYS) return MIN_AUTO_ARCHIVE_DAYS;
+  if (rounded > MAX_AUTO_ARCHIVE_DAYS) return MAX_AUTO_ARCHIVE_DAYS;
+  return rounded;
+}
+
+/**
+ * 历史会话自动归档策略配置数据结构 Schema。
+ * @author ding.shichen
+ */
+export const AutoArchivePolicySchema = z.object({
+  enabled: z.boolean().default(false),
+  inactiveDays: z
+    .number()
+    .int()
+    .min(MIN_AUTO_ARCHIVE_DAYS)
+    .max(MAX_AUTO_ARCHIVE_DAYS)
+    .default(DEFAULT_AUTO_ARCHIVE_DAYS),
+  skipPinned: z.boolean().default(true)
+});
+/**
+ * 历史会话自动归档策略配置类型。
+ * @author ding.shichen
+ */
+export type AutoArchivePolicy = z.infer<typeof AutoArchivePolicySchema>;
+
+/**
+ * 自动归档策略部分更新 Schema（不注入默认值，防止部分更新覆盖已有字段）。
+ * @author ding.shichen
+ */
+export const AutoArchivePolicyPatchSchema = z.object({
+  enabled: z.boolean().optional(),
+  inactiveDays: z
+    .number()
+    .int()
+    .min(MIN_AUTO_ARCHIVE_DAYS)
+    .max(MAX_AUTO_ARCHIVE_DAYS)
+    .optional(),
+  skipPinned: z.boolean().optional()
+});
+/**
+ * 自动归档策略部分更新类型。
+ * @author ding.shichen
+ */
+export type AutoArchivePolicyPatch = z.infer<typeof AutoArchivePolicyPatchSchema>;
+
+/**
+ * 判断指定会话在当前自动归档策略与时间戳下是否应自动归档。
+ * 默认跳过已归档、临时会话、运行中/中断态及已置顶（当 skipPinned 为 true 时）会话。
+ * @author ding.shichen
+ */
+export function shouldAutoArchiveSession(
+  session: {
+    status: string;
+    isArchived?: boolean;
+    isPinned?: boolean;
+    isEphemeral?: boolean;
+    updatedAt?: string;
+    createdAt?: string;
+  },
+  policy?: Partial<AutoArchivePolicy> | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (!policy?.enabled) return false;
+  if (session.isArchived || session.isEphemeral) return false;
+  if (policy.skipPinned !== false && session.isPinned) return false;
+  if (
+    session.status === "running" ||
+    session.status === "awaiting_approval" ||
+    session.status === "awaiting_clarification" ||
+    session.status === "awaiting_takeover"
+  ) {
+    return false;
+  }
+  const activityRaw = session.updatedAt || session.createdAt;
+  if (!activityRaw) return false;
+  const lastActivityMs = Date.parse(activityRaw);
+  if (!Number.isFinite(lastActivityMs)) return false;
+  const inactiveDays = normalizeAutoArchiveDays(policy.inactiveDays);
+  const thresholdMs = inactiveDays * 86_400_000;
+  return nowMs - lastActivityMs >= thresholdMs;
+}
+
+/**
  * 工作区环境预设模板数据结构 Schema。
  * @author ding.shichen
  */
@@ -558,7 +657,8 @@ export const HarnessSettingsSchema = z.object({
   disabledMemoryPaths: z.array(z.string()).default([]),
   activeGatewayId: z.string().default("local-daemon"),
   gateways: z.array(GatewayEndpointSchema).default([]),
-  worktreePreferences: WorktreePreferencesSchema.optional()
+  worktreePreferences: WorktreePreferencesSchema.optional(),
+  autoArchivePolicy: AutoArchivePolicySchema.optional()
 });
 /**
  * Harness 全局配置类型。
@@ -586,7 +686,8 @@ export const HarnessSettingsPatchSchema = z.object({
   disabledMemoryPaths: z.array(z.string()).optional(),
   activeGatewayId: z.string().optional(),
   gateways: z.array(GatewayEndpointSchema).optional(),
-  worktreePreferences: WorktreePreferencesPatchSchema.optional()
+  worktreePreferences: WorktreePreferencesPatchSchema.optional(),
+  autoArchivePolicy: AutoArchivePolicyPatchSchema.optional()
 });
 /**
  * Harness 全局配置部分更新类型。
@@ -773,6 +874,18 @@ export function normalizeHarnessSettings(
       defaults?.worktreePreferences?.defaultUseWorktree ??
       false
   };
+  const rawAutoArchive = raw?.autoArchivePolicy;
+  const defaultAutoArchive = defaults?.autoArchivePolicy;
+  const mergedAutoArchivePolicy =
+    rawAutoArchive || defaultAutoArchive
+      ? {
+          enabled: rawAutoArchive?.enabled ?? defaultAutoArchive?.enabled ?? false,
+          inactiveDays: normalizeAutoArchiveDays(
+            rawAutoArchive?.inactiveDays ?? defaultAutoArchive?.inactiveDays
+          ),
+          skipPinned: rawAutoArchive?.skipPinned ?? defaultAutoArchive?.skipPinned ?? true
+        }
+      : undefined;
   return HarnessSettingsSchema.parse({
     ...defaults,
     ...raw,
@@ -788,7 +901,8 @@ export function normalizeHarnessSettings(
       new Set(raw?.disabledMemoryPaths ?? defaults?.disabledMemoryPaths ?? [])
     ),
     gateways: raw?.gateways ?? defaults?.gateways ?? [],
-    worktreePreferences: mergedWorktreePreferences
+    worktreePreferences: mergedWorktreePreferences,
+    ...(mergedAutoArchivePolicy ? { autoArchivePolicy: mergedAutoArchivePolicy } : {})
   });
 }
 

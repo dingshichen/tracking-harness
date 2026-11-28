@@ -3733,4 +3733,64 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       await new Promise<void>((resolve) => remoteMcpServer.close(() => resolve()));
     }
   });
+
+  it("supports session export, auto-archive policy with unarchive bump, and ephemeral session restrictions", async () => {
+    const driver = createInMemoryDriver();
+    const deleteThreadSpy = vi.spyOn(
+      driver.persistence.checkpointer as unknown as { deleteThread: (threadId: string) => Promise<void> },
+      "deleteThread"
+    );
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    const oldIso = new Date(Date.now() - 40 * 86_400_000).toISOString();
+    const recentIso = new Date(Date.now() - 2 * 86_400_000).toISOString();
+
+    const sOld = await engine.createSession({ title: "超期普通会话" });
+    await driver.persistence.sessions.update(sOld.id, { updatedAt: oldIso });
+
+    const sPinned = await engine.createSession({ title: "超期置顶会话" });
+    await driver.persistence.sessions.update(sPinned.id, { isPinned: true, updatedAt: oldIso });
+
+    const sFresh = await engine.createSession({ title: "近期活跃会话" });
+    await driver.persistence.sessions.update(sFresh.id, { updatedAt: recentIso });
+
+    const eph = await engine.createSession({ title: "内核临时会话", isEphemeral: true });
+    expect(eph.isEphemeral).toBe(true);
+    expect((await engine.listSessions()).map((s) => s.id)).not.toContain(eph.id);
+
+    // 临时会话禁止置顶、归档与分组
+    await expect(engine.updateSession({ sessionId: eph.id, isPinned: true })).rejects.toThrow();
+    await expect(engine.updateSession({ sessionId: eph.id, isArchived: true })).rejects.toThrow();
+    await expect(engine.updateSession({ sessionId: eph.id, groupId: "grp-1" })).rejects.toThrow();
+
+    // 自动归档仅归档超期且未置顶的普通会话
+    await engine.updateSettings({
+      autoArchivePolicy: { enabled: true, inactiveDays: 30, skipPinned: true }
+    });
+    expect((await engine.getSessionDetail(sOld.id, 0)).session.isArchived).toBe(true);
+    expect((await engine.getSessionDetail(sPinned.id, 0)).session.isArchived).toBeFalsy();
+    expect((await engine.getSessionDetail(sFresh.id, 0)).session.isArchived).toBeFalsy();
+
+    // 手动取消归档后刷新 updatedAt，再次触发自动归档不会立即重新归档
+    const unarchived = await engine.updateSession({ sessionId: sOld.id, isArchived: false });
+    expect(unarchived.isArchived).toBe(false);
+    expect(Date.now() - Date.parse(unarchived.updatedAt)).toBeLessThan(60_000);
+    const secondRun = await engine.runAutoArchive();
+    expect(secondRun.archivedCount).toBe(0);
+
+    // 对话导出 Markdown / JSON 与临时会话删除清理检查点
+    await engine.sendMessage({ sessionId: sFresh.id, content: "验证导出消息" });
+    await waitForStatus(engine, sFresh.id, "idle");
+    const mdRes = await engine.exportSession({ sessionId: sFresh.id, format: "markdown" });
+    expect(mdRes.mimeType).toBe("text/markdown;charset=utf-8");
+    expect(mdRes.content).toContain("验证导出消息");
+    const jsonRes = await engine.exportSession({ sessionId: sFresh.id, format: "json" });
+    expect(JSON.parse(jsonRes.content).schemaVersion).toBe(1);
+
+    const delEph = await engine.deleteSession(eph.id);
+    expect(delEph.deleted).toBe(true);
+    expect(delEph.wasEphemeral).toBe(true);
+    expect(deleteThreadSpy).toHaveBeenCalledWith(eph.id);
+  });
 });

@@ -284,6 +284,7 @@ export async function createControlPlaneServer(
     authService,
     providerModelService,
     quotaUsageService,
+    auditService,
     fetchImpl: options.fetchImpl
   });
   registerWebToolsProxyRoutes(app, {

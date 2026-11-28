@@ -1,9 +1,22 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
-import { Eye, MessageSquareDashed, PanelLeftOpen, PanelRightOpen, Share2 } from "lucide-react";
+import {
+  Download,
+  Eye,
+  EyeOff,
+  MessageSquareDashed,
+  PanelLeftOpen,
+  PanelRightOpen,
+  Share2,
+  X
+} from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
-import { resolveRightPaneVisibility, useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  resolveActiveSession,
+  resolveRightPaneVisibility,
+  useHarnessStore
+} from "../store/useHarnessStore.js";
 import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/labels.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
@@ -155,6 +168,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     setModalOpen,
     activeArtifactId,
     sessions,
+    activeEphemeralSession,
+    pendingSessionIsEphemeral,
     activeSessionId,
     artifacts,
     connected,
@@ -164,6 +179,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     toggleTheme,
     setPlatformBridge,
     createNewSession,
+    closeEphemeralSession,
+    exportSession,
     insertIntoComposer,
     sendSideChat,
     toastMessage,
@@ -229,6 +246,22 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     return () => document.removeEventListener("contextmenu", suppressNativeMenu);
   }, []);
 
+  // 页面卸载前尽最大努力通过 keepalive 通知清理激活中的临时会话
+  useEffect(() => {
+    const cleanupEphemeralOnExit = () => {
+      const state = useHarnessStore.getState();
+      const ephemeral = state.activeEphemeralSession;
+      if (!ephemeral) return;
+      state.client.sendKeepaliveRpc("session.delete", { sessionId: ephemeral.id });
+    };
+    window.addEventListener("pagehide", cleanupEphemeralOnExit);
+    window.addEventListener("beforeunload", cleanupEphemeralOnExit);
+    return () => {
+      window.removeEventListener("pagehide", cleanupEphemeralOnExit);
+      window.removeEventListener("beforeunload", cleanupEphemeralOnExit);
+    };
+  }, []);
+
   const handleFallbackContextMenu = (e: React.MouseEvent) => {
     const editable = isTextEditableElement(e.target);
     if (editable) {
@@ -276,6 +309,13 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         }
       },
       {
+        id: "ws-new-ephemeral-chat",
+        label: "新建临时会话",
+        onSelect: () => {
+          void createNewSession({ isEphemeral: true });
+        }
+      },
+      {
         id: "ws-sidechat",
         label: sideChatOpen ? "收起侧边对话" : "打开侧边对话",
         shortcut: "Ctrl+;",
@@ -303,10 +343,47 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   const { showFiles, showDiff, showBrowser, showTerminal, showArtifact } =
     resolveRightPaneVisibility(openPanels, activeArtifactId);
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
-  const headerTitle = activeSession
-    ? formatSessionTitleForDisplay(activeSession.title)
-    : "新对话";
+  const activeSession = resolveActiveSession({
+    sessions,
+    activeSessionId,
+    activeEphemeralSession
+  });
+  const isEphemeralActive = Boolean(
+    activeEphemeralSession || pendingSessionIsEphemeral || activeSession?.isEphemeral
+  );
+  const headerTitle =
+    isEphemeralActive && !activeSession
+      ? "临时会话"
+      : activeSession
+        ? formatSessionTitleForDisplay(activeSession.title)
+        : "新对话";
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setExportMenuOpen(false);
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [exportMenuOpen]);
+
   const workspaceRef = useRef<HTMLDivElement>(null);
   const conversationColumnRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
@@ -493,6 +570,35 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
             >
               {headerTitle}
             </span>
+            {isEphemeralActive && (
+              <span
+                data-testid="ephemeral-session-badge"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  color: "var(--accent)"
+                }}
+              >
+                <EyeOff className="h-3 w-3" />
+                <span>临时会话</span>
+              </span>
+            )}
+            {activeEphemeralSession && (
+              <button
+                type="button"
+                data-testid="close-ephemeral-session-btn"
+                title="结束临时会话并彻底清理本地记录"
+                onClick={() => void closeEphemeralSession()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
+                style={{
+                  border: "1px solid var(--border-subtle)",
+                  color: "var(--text-secondary)"
+                }}
+              >
+                <X className="h-3 w-3" />
+                <span>结束临时会话</span>
+              </button>
+            )}
             {!connected && connectionError && (
               <span className="flex items-center gap-1 rounded-full bg-red-500/15 py-0.5 pl-2 pr-1 text-[11px] text-red-500">
                 <span>已断开（{connectionError}）</span>
@@ -515,7 +621,67 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {authStatus === "authenticated" && activeSessionId && (
+            {activeSessionId && (
+              <div ref={exportMenuRef} className="relative">
+                <button
+                  type="button"
+                  data-testid="workbench-export-btn"
+                  aria-haspopup="menu"
+                  aria-expanded={exportMenuOpen}
+                  title="导出当前会话记录"
+                  onClick={() => setExportMenuOpen((v) => !v)}
+                  className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
+                  style={{
+                    backgroundColor: exportMenuOpen ? "var(--bg-hover)" : "transparent",
+                    color: "var(--text-secondary)"
+                  }}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>导出</span>
+                </button>
+                {exportMenuOpen && (
+                  <div
+                    role="menu"
+                    data-testid="workbench-export-menu"
+                    aria-label="选择会话导出格式"
+                    className="absolute right-0 top-full z-40 mt-1 min-w-[164px] rounded-xl p-1"
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      border: "1px solid var(--border-strong)",
+                      boxShadow: "var(--shadow-popover)"
+                    }}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="export-session-markdown-btn"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        void exportSession(activeSessionId, "markdown");
+                      }}
+                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      导出为 Markdown
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="export-session-json-btn"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        void exportSession(activeSessionId, "json");
+                      }}
+                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      导出为 JSON
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {authStatus === "authenticated" && activeSessionId && !isEphemeralActive && (
               <button
                 type="button"
                 data-testid="header-share-session-btn"

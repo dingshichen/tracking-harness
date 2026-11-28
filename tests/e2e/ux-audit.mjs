@@ -5864,6 +5864,214 @@ async function main() {
       }
     });
 
+    // 10c. 会话导出（Markdown/JSON）、自动归档策略配置与企业合规临时会话 (#107)
+    await runScenario(scenarios, "10c-web-export-auto-archive-ephemeral", async () => {
+      const rpcCall = async (method, params, id) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const expandSidebarIfNeeded = async () => {
+        await page
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 10_000 });
+        const sidebar = page.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          await page.locator('button[aria-label="展开左侧导航栏"]').click();
+          await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return sidebar;
+      };
+
+      const origSettings = await rpcCall("settings.get", {}, "10c-orig-settings");
+      const origAutoArchivePolicy = origSettings?.autoArchivePolicy ?? {
+        enabled: false,
+        inactiveDays: 30,
+        skipPinned: true
+      };
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expandSidebarIfNeeded();
+        const lightBtn = page.locator('button[title="切换到浅色主题"]');
+        if (await lightBtn.isVisible().catch(() => false)) {
+          await lightBtn.click();
+          await page.waitForTimeout(150);
+        }
+
+        // 1) 自动归档策略配置（浅色 + 深色主题校验与截图）
+        await page.locator('button[title="设置"]').click();
+        const settingsDialog = page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+        await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
+        const autoArchiveSection = settingsDialog.getByTestId("settings-auto-archive-section");
+        await autoArchiveSection.scrollIntoViewIfNeeded();
+        await autoArchiveSection.waitFor({ state: "visible", timeout: 5_000 });
+
+        const daysInput = autoArchiveSection.getByTestId("auto-archive-days-input");
+        const enabledToggle = autoArchiveSection.getByTestId("auto-archive-enabled-toggle");
+        if (!(await enabledToggle.isChecked())) {
+          await enabledToggle.check();
+        }
+        await daysInput.fill("14");
+        await autoArchiveSection.getByTestId("save-auto-archive-btn").click();
+        await autoArchiveSection.getByTestId("auto-archive-feedback").waitFor({ state: "visible", timeout: 8_000 });
+
+        const autoArchiveLightScreenshot = await snap(
+          page,
+          "10c-web-auto-archive-settings-light.png"
+        );
+
+        await closeAnyModal(page);
+        await page.locator('button[title="切换到深色主题"]').click();
+        await page.waitForTimeout(150);
+        await page.locator('button[title="设置"]').click();
+        await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
+        await autoArchiveSection.scrollIntoViewIfNeeded();
+        await autoArchiveSection.waitFor({ state: "visible", timeout: 5_000 });
+        const autoArchiveDarkScreenshot = await snap(
+          page,
+          "10c-web-auto-archive-settings-dark.png"
+        );
+        await closeAnyModal(page);
+        await page.locator('button[title="切换到浅色主题"]').click();
+        await page.waitForTimeout(150);
+
+        // 2) 新建企业合规临时会话 -> 欢迎态校验 -> 发送对话 -> 导出 -> 重载隔离验证
+        const sidebar = await expandSidebarIfNeeded();
+        const beforeList = await rpcCall("session.list", {}, "10c-before-list");
+        if (!Array.isArray(beforeList)) {
+          throw new Error(`10c session.list 返回非数组: ${JSON.stringify(beforeList)}`);
+        }
+
+        await sidebar.getByTestId("sidebar-new-ephemeral-session-btn").click();
+        await page.getByTestId("ephemeral-session-welcome-banner").waitFor({
+          state: "visible",
+          timeout: 8_000
+        });
+        await page.getByTestId("ephemeral-session-badge").waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+
+        const welcomeTelemetry = await collectDomTelemetry(page);
+        const ephemeralWelcomeScreenshot = await snap(
+          page,
+          "10c-web-ephemeral-session-welcome.png"
+        );
+
+        const uniqueProbe = `EphemeralE2EProbe107_${Date.now()}`;
+        await sendPrompt(page, `${uniqueProbe} 请简短确认收到临时对话请求`);
+        await page
+          .locator('[data-message-role="assistant"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 });
+        await page.getByTestId("close-ephemeral-session-btn").waitFor({
+          state: "visible",
+          timeout: 8_000
+        });
+
+        const shareBtnCount = await page.getByTestId("header-share-session-btn").count();
+        if (shareBtnCount !== 0) {
+          throw new Error(`10c 临时会话顶栏不应渲染组织内分享按钮, count=${shareBtnCount}`);
+        }
+
+        const duringList = await rpcCall("session.list", {}, "10c-during-list");
+        if (!Array.isArray(duringList) || duringList.length !== beforeList.length) {
+          throw new Error(
+            `10c 临时会话不应出现在 session.list: before=${beforeList.length}, during=${Array.isArray(duringList) ? duringList.length : typeof duringList}`
+          );
+        }
+
+        const prefsRaw = await page.evaluate(() =>
+          globalThis.localStorage?.getItem("tracking-harness:ui-prefs") ?? ""
+        );
+        if (prefsRaw.includes(uniqueProbe)) {
+          throw new Error("10c 临时会话内容不应泄漏到 localStorage");
+        }
+
+        // 测试顶栏导出为 Markdown 与 JSON
+        await page.getByTestId("workbench-export-btn").click();
+        await page.getByTestId("workbench-export-menu").waitFor({ state: "visible", timeout: 5_000 });
+        const [mdDownload] = await Promise.all([
+          page.waitForEvent("download", { timeout: 8_000 }),
+          page.getByTestId("export-session-markdown-btn").click()
+        ]);
+        const mdFileName = mdDownload.suggestedFilename();
+        if (!mdFileName.endsWith(".md")) {
+          throw new Error(`10c 导出 Markdown 文件名异常: ${mdFileName}`);
+        }
+
+        await page.getByTestId("workbench-export-btn").click();
+        await page.getByTestId("workbench-export-menu").waitFor({ state: "visible", timeout: 5_000 });
+        const [jsonDownload] = await Promise.all([
+          page.waitForEvent("download", { timeout: 8_000 }),
+          page.getByTestId("export-session-json-btn").click()
+        ]);
+        const jsonFileName = jsonDownload.suggestedFilename();
+        if (!jsonFileName.endsWith(".json")) {
+          throw new Error(`10c 导出 JSON 文件名异常: ${jsonFileName}`);
+        }
+
+        const activeTelemetry = await collectDomTelemetry(page);
+        const ephemeralActiveScreenshot = await snap(
+          page,
+          "10c-web-ephemeral-session-active.png"
+        );
+
+        // 重载页面后验证临时会话彻底清理且不留在侧栏或 FTS5 搜索索引
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await expandSidebarIfNeeded();
+        await page.waitForTimeout(300);
+
+        const afterList = await rpcCall("session.list", {}, "10c-after-list");
+        if (!Array.isArray(afterList) || afterList.some((s) => (s.title || "").includes(uniqueProbe))) {
+          throw new Error(`10c reload 后 session.list 仍残留临时会话: ${JSON.stringify(afterList)}`);
+        }
+        const searchAfter = await rpcCall(
+          "session.search",
+          { query: uniqueProbe, scope: "all", includeArchived: true },
+          "10c-search-after"
+        );
+        if ((searchAfter?.items?.length ?? 0) !== 0) {
+          throw new Error(`10c reload 后 FTS5 搜索仍命中临时会话: ${JSON.stringify(searchAfter)}`);
+        }
+
+        return {
+          autoArchiveLightScreenshot,
+          autoArchiveDarkScreenshot,
+          ephemeralWelcomeScreenshot,
+          ephemeralActiveScreenshot,
+          welcomeTelemetry,
+          activeTelemetry,
+          mdFileName,
+          jsonFileName
+        };
+      } finally {
+        await rpcCall(
+          "settings.update",
+          { autoArchivePolicy: origAutoArchivePolicy },
+          "10c-restore-settings"
+        ).catch(() => {});
+        await closeAnyModal(page).catch(() => {});
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）

@@ -1634,4 +1634,129 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     expect(listPorcelain).not.toContain(s1.id);
     expect(listPorcelain).not.toContain(s2.id);
   }, 20_000);
+
+  it("handles session.export, session.runAutoArchive, and ephemeral session RPC lifecycle & shutdown cleanup", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-107-"));
+    const dbPath = path.join(tmpDir, "harness-107.db");
+    let driver: ReturnType<typeof createLocalDriver> | null = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath,
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    let closed = false;
+    cleanups.push(async () => {
+      if (!closed) {
+        await server.close();
+      }
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const rpc = async (method: string, params: Record<string, unknown> = {}) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: Math.random(), method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    const settingsRes = await rpc("settings.update", {
+      activeModelId: "prov-mock::mock-echo-agent",
+      providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-mock::mock-echo-agent",
+          providerId: "prov-mock",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock Agent",
+          enabled: true
+        }
+      ]
+    });
+    expect(settingsRes.error).toBeUndefined();
+
+    const createdReg = await rpc("session.create", { title: "中文会话导出" });
+    const reg = createdReg.result as { id: string };
+    const sendRegRes = await rpc("session.send", { sessionId: reg.id, content: "请保留这段UTF8文本" });
+    expect(sendRegRes.error).toBeUndefined();
+
+    for (let i = 0; i < 60; i += 1) {
+      const detail = (await rpc("session.get", { sessionId: reg.id })).result as {
+        session: { status: string };
+        events?: unknown[];
+      };
+      if (detail.session.status === "idle" && (detail.events?.length ?? 0) >= 2) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const mdExport = (await rpc("session.export", { sessionId: reg.id, format: "markdown" }))
+      .result as { mimeType: string; fileName: string; content: string };
+    expect(mdExport.mimeType).toBe("text/markdown;charset=utf-8");
+    expect(mdExport.fileName).toMatch(/\.md$/);
+    expect(mdExport.content).toContain("请保留这段UTF8文本");
+
+    const jsonExport = (await rpc("session.export", { sessionId: reg.id, format: "json" }))
+      .result as { mimeType: string; content: string };
+    expect(jsonExport.mimeType).toBe("application/json;charset=utf-8");
+    const parsedJson = JSON.parse(jsonExport.content) as {
+      schemaVersion: number;
+      messages: Array<{ content: string }>;
+    };
+    expect(parsedJson.schemaVersion).toBe(1);
+    expect(parsedJson.messages.some((m) => m.content.includes("请保留这段UTF8文本"))).toBe(true);
+
+    const ephRes = await rpc("session.create", { title: "服务端临时会话", isEphemeral: true });
+    const eph = ephRes.result as { id: string; isEphemeral?: boolean };
+    expect(eph.isEphemeral).toBe(true);
+    await rpc("session.send", { sessionId: eph.id, content: "ServerEphemeralLeakProbe77" });
+
+    for (let i = 0; i < 40; i += 1) {
+      const detail = (await rpc("session.get", { sessionId: eph.id })).result as {
+        session: { status: string };
+      };
+      if (detail.session.status === "idle") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const visibleSessions = (await rpc("session.list")).result as Array<{ id: string }>;
+    expect(visibleSessions.some((s) => s.id === eph.id)).toBe(false);
+
+    const searchSecret = (await rpc("session.search", { query: "ServerEphemeralLeakProbe77" }))
+      .result as { items: unknown[] };
+    expect(searchSecret.items).toHaveLength(0);
+
+    const pinBlocked = await rpc("session.update", { sessionId: eph.id, isPinned: true });
+    expect(pinBlocked.error).toBeDefined();
+
+    const deletedEph = (await rpc("session.delete", { sessionId: eph.id })).result as {
+      deleted: boolean;
+      wasEphemeral?: boolean;
+    };
+    expect(deletedEph).toEqual({ deleted: true, wasEphemeral: true });
+
+    const runArchive = (await rpc("session.runAutoArchive", {})).result as { archivedCount: number };
+    expect(runArchive.archivedCount).toBe(0);
+
+    const leftoverEph = (await rpc("session.create", { title: "关机清理临时", isEphemeral: true }))
+      .result as { id: string };
+    await server.close();
+    closed = true;
+    driver = null;
+
+    const reopenDriver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath,
+      enableBrowser: false
+    });
+    try {
+      expect(await reopenDriver.persistence.sessions.get(leftoverEph.id)).toBeNull();
+      expect(await reopenDriver.persistence.sessions.get(reg.id)).not.toBeNull();
+    } finally {
+      await reopenDriver.close();
+    }
+  }, 20_000);
 });

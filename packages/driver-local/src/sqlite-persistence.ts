@@ -48,6 +48,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
   readonly routines: IRoutineRepository;
   readonly settings: ISettingsRepository;
   private readonly emitter = new EventEmitter();
+  private readonly ephemeralSessionIds = new Set<string>();
 
   constructor(dbPath: string) {
     if (dbPath !== ":memory:") {
@@ -57,6 +58,12 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     this.db.pragma("journal_mode = WAL");
     this.checkpointer = new SqliteSaver(this.db);
     this.initSchema();
+    const existingEphemeralRows = this.db
+      .prepare("SELECT id FROM sessions WHERE is_ephemeral = 1")
+      .all() as Array<{ id: string }>;
+    for (const row of existingEphemeralRows) {
+      this.ephemeralSessionIds.add(row.id);
+    }
 
     this.kvStore = {
       get: async (namespace, key) => {
@@ -124,19 +131,21 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
 
     this.sessions = {
       create: async (session) => {
+        const isEphemeral = Boolean(session.isEphemeral);
         const normalized: SessionSummary = {
           ...session,
           isUnread: Boolean(session.isUnread),
-          isPinned: Boolean(session.isPinned),
-          isArchived: Boolean(session.isArchived),
-          groupId: session.groupId || undefined,
-          worktree: session.worktree ?? undefined
+          isPinned: isEphemeral ? false : Boolean(session.isPinned),
+          isArchived: isEphemeral ? false : Boolean(session.isArchived),
+          ...(isEphemeral ? { isEphemeral: true } : {}),
+          groupId: isEphemeral ? undefined : session.groupId || undefined,
+          worktree: isEphemeral ? undefined : (session.worktree ?? undefined)
         };
         const createTx = this.db.transaction((item: SessionSummary) => {
           this.db
             .prepare(
-              `INSERT INTO sessions (id, title, status, permission_mode, workspace_root, model_id, reasoning_effort, last_seq, is_unread, is_pinned, is_archived, group_id, worktree_json, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              `INSERT INTO sessions (id, title, status, permission_mode, workspace_root, model_id, reasoning_effort, last_seq, is_unread, is_pinned, is_archived, is_ephemeral, group_id, worktree_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
             )
             .run(
               item.id,
@@ -150,20 +159,25 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
               item.isUnread ? 1 : 0,
               item.isPinned ? 1 : 0,
               item.isArchived ? 1 : 0,
+              item.isEphemeral ? 1 : 0,
               item.groupId ?? null,
               item.worktree ? JSON.stringify(item.worktree) : null,
               item.createdAt,
               item.updatedAt
             );
-          this.upsertSearchDoc({
-            sessionId: item.id,
-            docKey: "title",
-            hitKind: "title",
-            seq: 0,
-            titleText: item.title,
-            bodyText: "",
-            matchedAt: item.updatedAt || item.createdAt
-          });
+          if (item.isEphemeral) {
+            this.ephemeralSessionIds.add(item.id);
+          } else {
+            this.upsertSearchDoc({
+              sessionId: item.id,
+              docKey: "title",
+              hitKind: "title",
+              seq: 0,
+              titleText: item.title,
+              bodyText: "",
+              matchedAt: item.updatedAt || item.createdAt
+            });
+          }
         });
         createTx(normalized);
         return normalized;
@@ -176,27 +190,35 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       },
       list: async () => {
         const rows = this.db
-          .prepare("SELECT * FROM sessions ORDER BY updated_at DESC")
+          .prepare("SELECT * FROM sessions WHERE is_ephemeral = 0 ORDER BY updated_at DESC")
           .all() as SessionRow[];
         return rows.map(rowToSession);
       },
       update: async (sessionId, patch) => {
         const existing = await this.sessions.get(sessionId);
         if (!existing) throw new Error(`Session not found: ${sessionId}`);
-        const nextGroupId =
-          patch.groupId === null ? undefined : (patch.groupId ?? existing.groupId);
+        const isEphemeral = Boolean(existing.isEphemeral);
+        const nextGroupId = isEphemeral
+          ? undefined
+          : patch.groupId === null
+            ? undefined
+            : (patch.groupId ?? existing.groupId);
         const nextReasoningEffort =
           patch.reasoningEffort === null
             ? undefined
             : (patch.reasoningEffort ?? existing.reasoningEffort);
-        const nextWorktree =
-          patch.worktree === null ? undefined : (patch.worktree ?? existing.worktree);
+        const nextWorktree = isEphemeral
+          ? undefined
+          : patch.worktree === null
+            ? undefined
+            : (patch.worktree ?? existing.worktree);
         const merged: SessionSummary = {
           ...existing,
           ...patch,
           isUnread: patch.isUnread ?? Boolean(existing.isUnread),
-          isPinned: patch.isPinned ?? Boolean(existing.isPinned),
-          isArchived: patch.isArchived ?? Boolean(existing.isArchived),
+          isPinned: isEphemeral ? false : (patch.isPinned ?? Boolean(existing.isPinned)),
+          isArchived: isEphemeral ? false : (patch.isArchived ?? Boolean(existing.isArchived)),
+          ...(isEphemeral ? { isEphemeral: true } : {}),
           groupId: nextGroupId,
           reasoningEffort: nextReasoningEffort,
           worktree: nextWorktree
@@ -224,7 +246,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
               item.updatedAt,
               sessionId
             );
-          if (titleChanged) {
+          if (titleChanged && !item.isEphemeral) {
             this.upsertSearchDoc({
               sessionId,
               docKey: "title",
@@ -253,9 +275,34 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
             this.db.prepare(`DELETE FROM ${t.name} WHERE thread_id = ?`).run(targetId);
           }
           const info = this.db.prepare("DELETE FROM sessions WHERE id = ?").run(targetId);
+          this.ephemeralSessionIds.delete(targetId);
           return info.changes > 0;
         });
         return deleteTx(sessionId);
+      },
+      purgeEphemeral: async () => {
+        const purgeTx = this.db.transaction((): number => {
+          const rows = this.db
+            .prepare("SELECT id FROM sessions WHERE is_ephemeral = 1")
+            .all() as Array<{ id: string }>;
+          if (rows.length === 0) return 0;
+          const cpTables = this.db
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('checkpoints', 'writes')"
+            )
+            .all() as Array<{ name: string }>;
+          for (const { id } of rows) {
+            this.deleteSessionSearchDocs(id);
+            this.db.prepare("DELETE FROM event_log WHERE session_id = ?").run(id);
+            for (const t of cpTables) {
+              this.db.prepare(`DELETE FROM ${t.name} WHERE thread_id = ?`).run(id);
+            }
+            this.ephemeralSessionIds.delete(id);
+          }
+          const info = this.db.prepare("DELETE FROM sessions WHERE is_ephemeral = 1").run();
+          return info.changes;
+        });
+        return purgeTx();
       },
       setStatus: async (sessionId, status: SessionStatus) => {
         return this.sessions.update(sessionId, {
@@ -401,33 +448,35 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           .get(targetSessionId) as SessionRow | undefined;
         if (sRow) {
           const session = rowToSession(sRow);
-          const evRows = this.db
-            .prepare(
-              "SELECT session_id, seq, run_id, timestamp, event_json FROM event_log WHERE session_id = ? ORDER BY seq ASC"
-            )
-            .all(targetSessionId) as Array<{
-            session_id: string;
-            seq: number;
-            run_id: string;
-            timestamp: string;
-            event_json: string;
-          }>;
-          const envelopes: HarnessEventEnvelope[] = [];
-          for (const r of evRows) {
-            try {
-              envelopes.push({
-                seq: r.seq,
-                sessionId: r.session_id,
-                runId: r.run_id,
-                timestamp: r.timestamp,
-                event: JSON.parse(r.event_json) as HarnessEvent
-              });
-            } catch {
-              // 忽略损坏的历史事件条目
+          if (!session.isEphemeral) {
+            const evRows = this.db
+              .prepare(
+                "SELECT session_id, seq, run_id, timestamp, event_json FROM event_log WHERE session_id = ? ORDER BY seq ASC"
+              )
+              .all(targetSessionId) as Array<{
+              session_id: string;
+              seq: number;
+              run_id: string;
+              timestamp: string;
+              event_json: string;
+            }>;
+            const envelopes: HarnessEventEnvelope[] = [];
+            for (const r of evRows) {
+              try {
+                envelopes.push({
+                  seq: r.seq,
+                  sessionId: r.session_id,
+                  runId: r.run_id,
+                  timestamp: r.timestamp,
+                  event: JSON.parse(r.event_json) as HarnessEvent
+                });
+              } catch {
+                // 忽略损坏的历史事件条目
+              }
             }
-          }
-          for (const doc of extractSearchDocsFromSessionEvents(session, envelopes)) {
-            this.upsertSearchDoc(doc);
+            for (const doc of extractSearchDocsFromSessionEvents(session, envelopes)) {
+              this.upsertSearchDoc(doc);
+            }
           }
         }
         return { deletedCount: delInfo.changes, nextSeqBase };
@@ -558,6 +607,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         is_unread INTEGER NOT NULL DEFAULT 0,
         is_pinned INTEGER NOT NULL DEFAULT 0,
         is_archived INTEGER NOT NULL DEFAULT 0,
+        is_ephemeral INTEGER NOT NULL DEFAULT 0,
         group_id TEXT,
         worktree_json TEXT,
         created_at TEXT NOT NULL,
@@ -611,6 +661,9 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     if (!cols.has("is_archived")) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0;");
     }
+    if (!cols.has("is_ephemeral")) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN is_ephemeral INTEGER NOT NULL DEFAULT 0;");
+    }
     if (!cols.has("group_id")) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN group_id TEXT;");
     }
@@ -624,6 +677,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       this.db.exec("ALTER TABLE sessions DROP COLUMN workbench_mode;");
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions (group_id);");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_ephemeral ON sessions (is_ephemeral);");
 
     const groupCols = new Set(
       (this.db.prepare("PRAGMA table_info(session_groups)").all() as Array<{ name: string }>).map(
@@ -764,13 +818,16 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
 
     const rebuildTx = this.db.transaction(() => {
       this.db.exec("DELETE FROM search_docs_fts; DELETE FROM search_docs;");
-      const sessionRows = this.db.prepare("SELECT * FROM sessions").all() as SessionRow[];
+      const sessionRows = this.db
+        .prepare("SELECT * FROM sessions WHERE is_ephemeral = 0")
+        .all() as SessionRow[];
       const eventStmt = this.db.prepare(
         "SELECT session_id, seq, run_id, timestamp, event_json FROM event_log WHERE session_id = ? ORDER BY seq ASC"
       );
 
       for (const sRow of sessionRows) {
         const session = rowToSession(sRow);
+        if (session.isEphemeral) continue;
         const evRows = eventStmt.all(session.id) as Array<{
           session_id: string;
           seq: number;
@@ -816,6 +873,9 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     timestamp: string,
     event: HarnessEvent
   ): void {
+    if (this.ephemeralSessionIds.has(sessionId)) {
+      return;
+    }
     switch (event.type) {
       case "message.user": {
         const attachmentNames =
@@ -1005,7 +1065,10 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
 
     const hitKinds = getHitKindsForScope(params.scope ?? "all");
     const kindPlaceholders = hitKinds.map(() => "?").join(", ");
-    const filterClauses: string[] = [`d.hit_kind IN (${kindPlaceholders})`];
+    const filterClauses: string[] = [
+      `d.hit_kind IN (${kindPlaceholders})`,
+      "s.is_ephemeral = 0"
+    ];
     const filterArgs: unknown[] = [...hitKinds];
 
     if (params.includeArchived === false) {
@@ -1026,7 +1089,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       d.message_id, d.artifact_id, d.artifact_title, d.tool_call_id, d.tool_name,
       d.title_text, d.body_text, d.matched_at,
       s.id, s.title, s.status, s.permission_mode, s.workspace_root,
-      s.model_id, s.reasoning_effort, s.last_seq, s.is_unread, s.is_pinned, s.is_archived, s.group_id,
+      s.model_id, s.reasoning_effort, s.last_seq, s.is_unread, s.is_pinned, s.is_archived, s.is_ephemeral, s.group_id,
       s.worktree_json, s.created_at, s.updated_at
     `;
 
@@ -1118,6 +1181,7 @@ interface SessionRow {
   is_unread?: number | null;
   is_pinned?: number | null;
   is_archived?: number | null;
+  is_ephemeral?: number | null;
   group_id?: string | null;
   worktree_json?: string | null;
   created_at: string;
@@ -1183,6 +1247,7 @@ function rowToSession(row: SessionRow): SessionSummary {
     isUnread: Boolean(row.is_unread),
     isPinned: Boolean(row.is_pinned),
     isArchived: Boolean(row.is_archived),
+    ...(row.is_ephemeral ? { isEphemeral: true } : {}),
     groupId: row.group_id ?? undefined,
     ...(worktree ? { worktree } : {}),
     createdAt: row.created_at,

@@ -1384,4 +1384,90 @@ describe("driver-local", () => {
     ).resolves.toBeUndefined();
     expect(failedCalls).toHaveLength(2);
   });
+
+  it("isolates ephemeral sessions from list/FTS5 search and purges all ephemeral records", async () => {
+    const ws = await makeTempWorkspace();
+    const dbPath = path.join(ws, "ephemeral-isolation.db");
+    const driver = resources.trackClosable(
+      createLocalDriver({
+        workspaceRoot: ws,
+        dbPath,
+        enableBrowser: false
+      })
+    );
+
+    const now = new Date().toISOString();
+    const regular = await driver.persistence.sessions.create({
+      id: "sess-reg-dl-107",
+      title: "普通持久化会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: ws,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+    const eph = await driver.persistence.sessions.create({
+      id: "sess-eph-dl-107-1",
+      title: "合规临时会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: ws,
+      isEphemeral: true,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+    const eph2 = await driver.persistence.sessions.create({
+      id: "sess-eph-dl-107-2",
+      title: "待单条删除临时会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: ws,
+      isEphemeral: true,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+
+    await driver.persistence.events.append(regular.id, "run-reg", {
+      type: "message.user",
+      messageId: "msg-reg-1",
+      content: "RegularSearchNeedle88 可检索普通内容",
+      attachments: []
+    });
+    await driver.persistence.events.append(eph.id, "run-eph", {
+      type: "message.user",
+      messageId: "msg-eph-1",
+      content: "EphemeralSecretNeedle99 绝不可写入全文索引",
+      attachments: []
+    });
+
+    const visibleList = await driver.persistence.sessions.list();
+    expect(visibleList.map((s) => s.id)).toContain(regular.id);
+    expect(visibleList.map((s) => s.id)).not.toContain(eph.id);
+
+    const secretSearch = await driver.persistence.searchSessions!({
+      query: "EphemeralSecretNeedle99",
+      scope: "all",
+      includeArchived: true
+    });
+    expect(secretSearch.items).toHaveLength(0);
+
+    const regularSearch = await driver.persistence.searchSessions!({
+      query: "RegularSearchNeedle88",
+      scope: "all",
+      includeArchived: true
+    });
+    expect(regularSearch.items.map((item) => item.sessionId)).toContain(regular.id);
+
+    expect(await driver.persistence.sessions.delete(eph2.id)).toBe(true);
+    expect(await driver.persistence.sessions.get(eph2.id)).toBeNull();
+
+    const purged = await driver.persistence.sessions.purgeEphemeral?.();
+    expect(purged).toBeGreaterThanOrEqual(1);
+    expect(await driver.persistence.sessions.get(eph.id)).toBeNull();
+    expect(await driver.persistence.events.readAfter(eph.id, 0)).toHaveLength(0);
+    expect(await driver.persistence.sessions.get(regular.id)).not.toBeNull();
+  });
 });

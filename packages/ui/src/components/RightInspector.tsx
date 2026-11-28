@@ -22,6 +22,7 @@ import type { ContextAssetItem, EnvironmentPreset } from "@tracking-harness/prot
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
   isAwaitingInterruptStatus,
+  resolveActiveSession,
   resolveRightPaneVisibility,
   useHarnessStore
 } from "../store/useHarnessStore.js";
@@ -151,6 +152,7 @@ export const RightInspector: React.FC<{
     sessionUsage,
     settings,
     sessions,
+    activeEphemeralSession,
     activeSessionId,
     pendingSessionPermissionMode,
     executionMode,
@@ -230,7 +232,11 @@ export const RightInspector: React.FC<{
     () => new Set((settings?.mcpServers ?? []).filter((s) => s.enabled).map((s) => s.id)),
     [settings?.mcpServers]
   );
-  const activeSession = sessions.find((item) => item.id === activeSessionId);
+  const activeSession = resolveActiveSession({
+    sessions,
+    activeSessionId,
+    activeEphemeralSession
+  });
   const activePermissionMode =
     activeSession?.permissionMode ??
     pendingSessionPermissionMode ??

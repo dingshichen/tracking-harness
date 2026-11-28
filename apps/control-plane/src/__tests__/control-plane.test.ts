@@ -2973,4 +2973,212 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(resolvedAfterRevoke.connected).toBe(false);
     expect(resolvedAfterRevoke.authorizationHeader).toBeNull();
   }, 20_000);
+
+  it("audits ephemeral session lifecycle & enforces LLM quota + llm.invoke audit without leaking secrets or prompts (#107)", async () => {
+    const upstream = await startMockLlmUpstream();
+    cleanups.push(() => upstream.close());
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-107-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Compliance Lab",
+          email: "owner@comp.test",
+          displayName: "Owner",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "dev@comp.test",
+        displayName: "Dev",
+        password: "Password123!",
+        orgRole: "member"
+      })
+    });
+
+    const devAuth = (await (
+      await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "dev@comp.test", password: "Password123!" })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const orgProv = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          name: "Org OpenAI",
+          type: "openai",
+          baseUrl: upstream.baseUrl,
+          apiKey: "sk-org-secret-107"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const orgModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: orgProv.id,
+          modelKey: "gpt-4o-mini",
+          label: "Compliance Model",
+          enabled: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    await fetch(`${baseUrl}/api/admin/quotas`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        targetType: "org",
+        targetId: boot.activeOrg.id,
+        period: "monthly",
+        maxTotalTokens: 100,
+        enabled: true
+      })
+    });
+
+    const devWs = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${devAuth.accessToken}`
+        },
+        body: JSON.stringify({ name: "EphemeralAuditWs" })
+      })
+    ).json()) as WorkspaceSummary;
+
+    const ephCreateRes = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${devAuth.accessToken}`,
+          "X-Workspace-Id": devWs.id
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1071,
+          method: "session.create",
+          params: { title: "中控审计临时会话", isEphemeral: true }
+        })
+      })
+    ).json()) as JsonRpcResponse;
+    const ephSession = ephCreateRes.result as { id: string; isEphemeral?: boolean };
+    expect(ephSession.isEphemeral).toBe(true);
+
+    const runtimeCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${devAuth.accessToken}` }
+      })
+    ).json()) as ManagedRuntimeContext;
+
+    const firstCall = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai/${orgModel.id}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`,
+          "X-Workspace-Id": devWs.id,
+          "X-Tracking-Session-Id": ephSession.id,
+          "X-Tracking-Session-Ephemeral": "1"
+        },
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          stream: true,
+          messages: [{ role: "user", content: "TopSecretEphemeralPrompt107" }]
+        })
+      }
+    );
+    expect(firstCall.status).toBe(200);
+    await firstCall.text();
+
+    const blockedCall = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai/${orgModel.id}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`,
+          "X-Workspace-Id": devWs.id,
+          "X-Tracking-Session-Id": ephSession.id,
+          "X-Tracking-Session-Ephemeral": "1"
+        },
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          stream: false,
+          messages: [{ role: "user", content: "BlockedPrompt107" }]
+        })
+      }
+    );
+    expect(blockedCall.status).toBe(402);
+
+    const ephDelRes = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${devAuth.accessToken}`,
+          "X-Workspace-Id": devWs.id
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1072,
+          method: "session.delete",
+          params: { sessionId: ephSession.id }
+        })
+      })
+    ).json()) as JsonRpcResponse;
+    expect(ephDelRes.result).toEqual({ deleted: true, wasEphemeral: true });
+
+    const auditDump = await cp.db.query<{
+      action: string;
+      result: string;
+      detail_json: unknown;
+    }>(`SELECT action, result, detail_json FROM cc_audit_logs`);
+    const actions = auditDump.rows.map((r) => `${r.action}:${r.result}`);
+    expect(actions).toContain("session.ephemeral.create:success");
+    expect(actions).toContain("session.ephemeral.cleanup:success");
+    expect(actions).toContain("llm.invoke:success");
+    expect(actions).toContain("llm.invoke:denied");
+
+    const serialized = JSON.stringify(auditDump.rows);
+    expect(serialized).not.toContain("sk-org-secret-107");
+    expect(serialized).not.toContain("TopSecretEphemeralPrompt107");
+    expect(serialized).not.toContain("BlockedPrompt107");
+  }, 20_000);
 });
