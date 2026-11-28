@@ -4586,13 +4586,14 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
 
       render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge()} />);
 
-      // 1440×900 且右侧检查器打开时，顶栏通过容器查询保持单行 h-11 齐平且标题容器使用 @[350px]:min-w-0（#155）
+      // 无论面板处于何种宽度，顶栏始终保持单行 h-11 flex-nowrap 不折行且标题容器 min-w-0 flex-1（#155 / #162）
       expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
       const artifactPane = screen.getByLabelText("产物预览");
       expect(artifactPane.className).toContain("@container");
       const header = artifactPane.querySelector("header") as HTMLElement;
-      expect(header.className).toContain("@[350px]:h-11");
-      expect(header.className).toContain("@[350px]:flex-nowrap");
+      expect(header.className).toContain("h-11");
+      expect(header.className).toContain("flex-nowrap");
+      expect(header.className).not.toContain("flex-wrap");
 
       const shortTitleEl = within(artifactPane).getByRole("heading", {
         name: "Architecture Summary"
@@ -4600,8 +4601,12 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
       expect(shortTitleEl.textContent).toBe("Architecture Summary");
       expect(shortTitleEl.getAttribute("title")).toBe("Architecture Summary");
       expect(shortTitleEl.getAttribute("aria-label")).toBe("Architecture Summary");
-      expect(shortTitleEl.parentElement?.className).toContain("@[350px]:min-w-0");
+      expect(shortTitleEl.parentElement?.className).toContain("min-w-0");
+      expect(shortTitleEl.parentElement?.className).toContain("flex-1");
       expect(shortTitleEl.parentElement?.className).not.toContain("min-w-[min(100%,220px)]");
+      expect(shortTitleEl.className).toContain("min-w-0");
+      expect(shortTitleEl.className).toContain("flex-1");
+      expect(shortTitleEl.className).toContain("truncate");
       expect(shortTitleEl.scrollWidth).toBeLessThanOrEqual(shortTitleEl.clientWidth);
 
       // 切换到长标题产物：保留截断样式与完整 tooltip / aria-label
@@ -4949,8 +4954,9 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       expect(artifactPane.className).toContain("@container");
       expect(artifactPane.className).toContain("min-w-0");
       expect(artifactPane.className).not.toContain("min-w-[340px]");
-      expect(artifactPane.querySelector("header")?.className).toContain("@[350px]:h-11");
-      expect(artifactPane.querySelector("header")?.className).toContain("@[350px]:flex-nowrap");
+      expect(artifactPane.querySelector("header")?.className).toContain("h-11");
+      expect(artifactPane.querySelector("header")?.className).toContain("flex-nowrap");
+      expect(artifactPane.querySelector("header")?.className).not.toContain("flex-wrap");
 
       const titleSpan = within(artifactPane).getByText("Architecture Summary");
       expect(titleSpan.getAttribute("title")).toBe("Architecture Summary");
@@ -16711,12 +16717,17 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     expect(artifactPane.className).toContain("@container");
 
     const artifactHeader = screen.getByTestId("artifact-pane-header");
-    expect(artifactHeader.className).toContain("@[350px]:h-11");
-    expect(artifactHeader.className).toContain("@[350px]:flex-nowrap");
+    expect(artifactHeader.className).toContain("h-11");
+    expect(artifactHeader.className).toContain("flex-nowrap");
+    expect(artifactHeader.className).not.toContain("flex-wrap");
 
     const titleEl = screen.getByTestId("artifact-header-title");
-    expect(titleEl.parentElement?.className).toContain("@[350px]:min-w-0");
+    expect(titleEl.parentElement?.className).toContain("min-w-0");
+    expect(titleEl.parentElement?.className).toContain("flex-1");
     expect(titleEl.parentElement?.className).not.toContain("min-w-[min(100%,220px)]");
+    expect(titleEl.className).toContain("min-w-0");
+    expect(titleEl.className).toContain("flex-1");
+    expect(titleEl.className).toContain("truncate");
     expect(screen.getByTestId("artifact-share-btn")).toBeTruthy();
 
     await waitFor(() => {
@@ -17602,5 +17613,171 @@ describe("RightInspector 移除会话用量与默认折叠上下文/MCP 连接�
     fireEvent.click(mcpToggle);
     expect(mcpToggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("inspector-mcp-panel")).toBeNull();
+  });
+
+  it("keeps ArtifactsPane header single-row with overflow menu at compact width and restores inline actions on widen (#162)", () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    let observedTarget: Element | null = null;
+
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe = vi.fn((el: Element) => {
+        observedTarget = el;
+      });
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+
+    const openShareModalMock = vi.fn();
+    const saveArtifactMock = vi.fn(async () => "D:\\repo\\Architecture_Summary.md");
+    const sampleArtifact: ArtifactRecord = {
+      artifactId: "art-compact-162",
+      title: "Architecture Summary",
+      kind: "markdown",
+      content: "# Compact Header\n\nBody.",
+      version: 1,
+      createdAt: new Date().toISOString()
+    };
+
+    try {
+      useHarnessStore.setState({
+        authStatus: "authenticated",
+        artifacts: [sampleArtifact],
+        activeArtifactId: sampleArtifact.artifactId,
+        openShareModal: openShareModalMock,
+        saveArtifactToWorkspace: saveArtifactMock
+      });
+
+      render(<ArtifactsPane />);
+
+      const artifactPane = screen.getByLabelText("产物预览");
+      const header = screen.getByTestId("artifact-pane-header");
+      expect(header.className).toContain("h-11");
+      expect(header.className).toContain("flex-nowrap");
+      expect(header.className).not.toContain("flex-wrap");
+
+      // 触发紧凑宽度（1024px 三栏下约 324px）
+      expect(resizeCallback).toBeTruthy();
+      expect(observedTarget).toBe(artifactPane);
+      act(() => {
+        resizeCallback?.(
+          [{ target: observedTarget!, contentRect: { width: 324 } } as ResizeObserverEntry],
+          {} as ResizeObserver
+        );
+      });
+
+      // 标题保持 min-w-0 flex-1 truncate 与完整 title
+      const titleEl = screen.getByTestId("artifact-header-title");
+      expect(titleEl.className).toContain("min-w-0");
+      expect(titleEl.className).toContain("flex-1");
+      expect(titleEl.className).toContain("truncate");
+      expect(titleEl.getAttribute("title")).toBe("Architecture Summary");
+
+      // 紧凑态顶栏仅直显 5 个按钮（预览/代码/复制/更多/关闭），分享等收纳进菜单
+      expect(header.querySelectorAll("button")).toHaveLength(5);
+      expect(screen.queryByTestId("artifact-share-btn")).toBeNull();
+      const moreBtn = screen.getByTestId("artifact-more-actions-btn");
+      expect(moreBtn).toBeTruthy();
+
+      // 展开更多菜单可见保存/分享/导出三项，点击分享后关闭菜单并触发弹窗
+      fireEvent.click(moreBtn);
+      const menu = screen.getByTestId("artifact-more-actions-menu");
+      expect(within(menu).getByTestId("artifact-menu-save-workspace-btn")).toBeTruthy();
+      expect(within(menu).getByTestId("artifact-menu-share-btn")).toBeTruthy();
+      expect(within(menu).getByTestId("artifact-menu-export-btn")).toBeTruthy();
+
+      fireEvent.click(within(menu).getByTestId("artifact-menu-share-btn"));
+      expect(openShareModalMock).toHaveBeenCalledWith("artifact", "art-compact-162");
+      expect(screen.queryByTestId("artifact-more-actions-menu")).toBeNull();
+
+      // 重新打开后按 Escape 应独立关闭菜单，且不冒泡到外层 window 监听器（避免误关 SideChatDrawer）
+      const bubbleEscapeSpy = vi.fn();
+      window.addEventListener("keydown", bubbleEscapeSpy);
+      try {
+        fireEvent.click(moreBtn);
+        expect(screen.getByTestId("artifact-more-actions-menu")).toBeTruthy();
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.queryByTestId("artifact-more-actions-menu")).toBeNull();
+        expect(bubbleEscapeSpy).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener("keydown", bubbleEscapeSpy);
+      }
+
+      // 恢复宽态（>= 360px）后收回菜单并恢复直显全部图标按钮
+      act(() => {
+        resizeCallback?.(
+          [{ target: observedTarget!, contentRect: { width: 384 } } as ResizeObserverEntry],
+          {} as ResizeObserver
+        );
+      });
+      expect(screen.queryByTestId("artifact-more-actions-btn")).toBeNull();
+      expect(screen.getByTestId("artifact-share-btn")).toBeTruthy();
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it("truncates long git branch and prevents dirty count wrapping in RightInspector (#162)", () => {
+    const now = new Date().toISOString();
+    const longBranch = "feat/write-shared-txt-alpha-f-246698f1";
+    useHarnessStore.setState({
+      sessions: [
+        {
+          id: "sess-wt-162",
+          title: "Worktree 长分支展示测试",
+          status: "idle",
+          permissionMode: "code",
+          workspaceRoot: "D:\\repo\\.worktrees\\wt-162",
+          worktree: {
+            path: "D:\\repo\\.worktrees\\wt-162",
+            branch: longBranch,
+            repoRoot: "D:\\repo",
+            baseBranch: "main"
+          },
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-wt-162",
+      environment: {
+        hostLabel: "本机",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: ["D:\\repo"],
+        activeRoot: "D:\\repo\\.worktrees\\wt-162",
+        gitBranch: longBranch,
+        gitDirtyCount: 1,
+        vncAvailable: false
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<RightInspector platformBridge={bridge} />);
+
+    const summary = screen.getByTestId("environment-git-summary");
+    expect(summary.className).toContain("flex");
+    expect(summary.className).toContain("min-w-0");
+
+    const branchEl = screen.getByTestId("environment-git-branch");
+    expect(branchEl.textContent).toBe(`git:${longBranch}`);
+    expect(branchEl.getAttribute("title")).toBe(`git:${longBranch}`);
+    expect(branchEl.className).toContain("min-w-0");
+    expect(branchEl.className).toContain("truncate");
+
+    const dirtyEl = screen.getByTestId("environment-git-dirty-count");
+    expect(dirtyEl.textContent).toBe("(1 项变更)");
+    expect(dirtyEl.className).toContain("shrink-0");
+    expect(dirtyEl.className).toContain("whitespace-nowrap");
+
+    const wtBranchEl = screen.getByTestId("environment-worktree-branch");
+    expect(wtBranchEl.className).toContain("min-w-0");
+    expect(wtBranchEl.className).toContain("truncate");
+    const wtPathEl = screen.getByTestId("environment-worktree-path");
+    expect(wtPathEl.className).toContain("min-w-0");
+    expect(wtPathEl.className).toContain("truncate");
   });
 });

@@ -403,9 +403,10 @@ async function sendPrompt(page, text) {
 /** Issue #6：按助手回合校验徽章归属，避免全局计数被新增历史消息掩盖。 */
 async function assertScopedMessagePills(page, { includeFile = false } = {}) {
   const rows = page.locator('[data-message-role="assistant"]');
-  const rowForTool = (toolName) => rows.filter({
-    has: page.locator(`[data-tool-name="${toolName}"]`)
-  });
+  const rowForTool = (toolName) =>
+    rows.filter({
+      has: page.locator(`[data-tool-name="${toolName}"], code:text-is("${toolName}")`)
+    });
   const todoRow = rowForTool("write_todos");
   const artifactRow = rowForTool("emit_artifact");
   await artifactRow.locator('[data-pill-kind="artifact"]').waitFor({ state: "attached", timeout: 15_000 });
@@ -1319,8 +1320,10 @@ async function main() {
             { timeout: 5_000 }
           );
 
+          await dialog.getByTestId("settings-nav-plugins").click();
           await pluginsSection.locator('button[aria-label="删除插件 E2E Docs Suite"]').click();
           await pluginCard.waitFor({ state: "detached", timeout: 5_000 });
+          await dialog.getByTestId("settings-nav-mcp").click();
           await dialog.locator('button[aria-label="删除连接器 Stub Live E2E"]').click();
           await stubCard.waitFor({ state: "detached", timeout: 5_000 });
           await closeAnyModal(page);
@@ -2872,9 +2875,33 @@ async function main() {
         await continueBtn.click();
         await page.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
         await page
+          .locator('[data-tool-name="request_clarification"][data-tool-status="awaiting-input"]')
+          .waitFor({ state: "detached", timeout: 15_000 });
+        const clarifyBar = page
+          .locator('[data-testid="agent-activity-bar"]')
+          .filter({ has: page.locator('[data-testid="agent-activity-step-count"]') })
+          .last();
+        await clarifyBar.waitFor({ state: "visible", timeout: 10_000 });
+        await page.waitForFunction(
+          () => {
+            const bars = Array.from(
+              document.querySelectorAll('[data-testid="agent-activity-bar"]')
+            ).filter((el) => el.querySelector('[data-testid="agent-activity-step-count"]'));
+            const last = bars[bars.length - 1];
+            return last?.getAttribute("data-activity-state") === "complete";
+          },
+          undefined,
+          { timeout: 15_000 }
+        );
+        const clarifyToggle = clarifyBar.locator('[data-testid="agent-activity-toggle"]');
+        if ((await clarifyToggle.getAttribute("aria-expanded")) !== "true") {
+          await clarifyToggle.click();
+        }
+        await clarifyBar
           .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
           .last()
-          .waitFor({ state: "attached", timeout: 15_000 });
+          .waitFor({ state: "attached", timeout: 5_000 });
+        await clarifyToggle.click();
         await page
           .locator('textarea[placeholder="输入 / 查看快捷命令"]')
           .waitFor({ state: "visible", timeout: 10_000 });
@@ -5614,7 +5641,9 @@ async function main() {
         // 1) 工具调用失败 (isError: true)：先创建普通文件，再尝试把该文件路径当作父目录写入，触发确定性 EEXIST/ENOTDIR 错误
         await sendPrompt(page, "[write:/autopilot-e2e-probe-64.txt] Seed regular file for #64");
         await page
-          .locator('[data-tool-name="write_file"][data-tool-status="complete"]')
+          .locator('[data-message-role="assistant"] [data-pill-kind="diff"]', {
+            hasText: "autopilot-e2e-probe-64.txt"
+          })
           .first()
           .waitFor({ state: "visible", timeout: 15_000 });
         const afterList = await rpcCall("session.list", {}, "err64-list-after");
@@ -6249,8 +6278,8 @@ async function main() {
       await sendPrompt(desktopPage, "Plan [todo] for desktop validation");
       await desktopPage
         .locator('[data-message-role="assistant"]')
-        .filter({ has: desktopPage.locator('[data-tool-name="write_todos"]') })
-        .locator('[data-tool-status="complete"]')
+        .filter({ has: desktopPage.locator('[data-tool-name="write_todos"], code:text-is("write_todos")') })
+        .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
         .waitFor({ state: "attached", timeout: 15_000 });
       await desktopPage
         .locator('button[aria-label="发送消息"]')
@@ -6267,7 +6296,7 @@ async function main() {
       await sendPrompt(desktopPage, "Create [write:/desktop-probe.md] on local daemon");
       await desktopPage
         .locator('[data-message-role="assistant"]')
-        .filter({ has: desktopPage.locator('[data-tool-name="write_file"]') })
+        .filter({ has: desktopPage.locator('[data-tool-name="write_file"], code:text-is("write_file")') })
         .locator('[data-pill-kind="diff"]')
         .first()
         .waitFor({ state: "attached", timeout: 15_000 });
@@ -6276,7 +6305,7 @@ async function main() {
       await desktopPage.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage
         .locator('[data-message-role="assistant"]')
-        .filter({ has: desktopPage.locator('[data-tool-name="emit_artifact"]') })
+        .filter({ has: desktopPage.locator('[data-tool-name="emit_artifact"], code:text-is("emit_artifact")') })
         .locator('[data-pill-kind="artifact"]')
         .waitFor({ state: "attached", timeout: 15_000 });
 
@@ -6630,31 +6659,53 @@ async function main() {
       const compactSideChatTelemetry = await collectDomTelemetry(desktopPage);
       const compactArtifactSideChatCheck = await desktopPage.evaluate(() => {
         const main = document.querySelector("main");
+        const mainHeader = document.querySelector("main > header");
         const conv = document.querySelector('[data-testid="main-conversation-column"]');
         const pane = document.querySelector('section[aria-label="产物预览"]');
+        const artifactHeader = pane?.querySelector("header");
         const side = document.querySelector('aside[aria-label="侧边对话抽屉"]');
+        const sideHeader = side?.querySelector(":scope > header");
         const body = pane?.querySelector('[data-testid="artifacts-preview-body"]');
-        const titleEl = pane?.querySelector("header span");
+        const titleEl = pane?.querySelector('[data-testid="artifact-header-title"]') ?? pane?.querySelector("header span");
         const sideTitleEl = side?.querySelector('[data-testid="side-chat-title"]');
         const sideCloseBtn = side?.querySelector('button[aria-label="收起侧边对话"]');
         const headerButtons = Array.from(pane?.querySelectorAll("header button") ?? []);
         const mainRect = main?.getBoundingClientRect() ?? null;
+        const mainHeaderRect = mainHeader?.getBoundingClientRect() ?? null;
         const convRect = conv?.getBoundingClientRect() ?? null;
         const paneRect = pane?.getBoundingClientRect() ?? null;
+        const artifactHeaderRect = artifactHeader?.getBoundingClientRect() ?? null;
         const sideRect = side?.getBoundingClientRect() ?? null;
+        const sideHeaderRect = sideHeader?.getBoundingClientRect() ?? null;
         const titleRect = titleEl?.getBoundingClientRect() ?? null;
         const bodyRect = body?.getBoundingClientRect() ?? null;
         const bodyText = body instanceof HTMLElement ? body.innerText : "";
         const titleText = titleEl instanceof HTMLElement ? titleEl.innerText.trim() : "";
+        const titleAttr = titleEl?.getAttribute("title") ?? "";
         const sideTitleText = sideTitleEl instanceof HTMLElement ? sideTitleEl.innerText.trim() : "";
         const sideTitleTooltip = sideTitleEl?.parentElement?.getAttribute("title") ?? "";
         const sideCloseIcon = sideCloseBtn?.getAttribute("data-icon") ?? "";
         const sideTitleNotTruncated = Boolean(
           sideTitleEl && sideTitleEl.scrollWidth <= sideTitleEl.clientWidth + 1
         );
+        const mainHeaderHeightPx = mainHeaderRect ? Math.round(mainHeaderRect.height) : 0;
+        const artifactHeaderHeightPx = artifactHeaderRect ? Math.round(artifactHeaderRect.height) : 0;
+        const sideHeaderHeightPx = sideHeaderRect ? Math.round(sideHeaderRect.height) : 0;
+        const headersHeightAligned44 =
+          mainHeaderHeightPx === 44 &&
+          artifactHeaderHeightPx === 44 &&
+          sideHeaderHeightPx === 44;
         const allButtonsWithinPane = headerButtons.length >= 5 && headerButtons.every((btn) => {
           const r = btn.getBoundingClientRect();
           return Boolean(paneRect && r.width > 0 && r.left >= paneRect.left - 0.5 && r.right <= paneRect.right + 0.5);
+        });
+        const allButtonsSingleRowAligned = headerButtons.length >= 5 && headerButtons.every((btn) => {
+          const r = btn.getBoundingClientRect();
+          return Boolean(
+            artifactHeaderRect &&
+              r.top >= artifactHeaderRect.top - 0.5 &&
+              r.bottom <= artifactHeaderRect.bottom + 0.5
+          );
         });
         const listItems = Array.from(body?.querySelectorAll("li") ?? []);
         const promptItem = listItems.find((li) => (li.textContent || "").includes("Produce architecture overview artifact"));
@@ -6664,9 +6715,15 @@ async function main() {
           convWidth: convRect ? Math.round(convRect.width) : 0,
           paneWidth: paneRect ? Math.round(paneRect.width) : 0,
           sideWidth: sideRect ? Math.round(sideRect.width) : 0,
+          mainHeaderHeightPx,
+          artifactHeaderHeightPx,
+          sideHeaderHeightPx,
+          headersHeightAligned44,
           paneFitsInMain: Boolean(mainRect && paneRect && paneRect.left >= mainRect.left - 0.5 && paneRect.right <= mainRect.right + 0.5),
           paneClearOfSideChat: Boolean(paneRect && sideRect && paneRect.right <= sideRect.left + 0.5),
           titleText,
+          titleAttr,
+          titleSingleLine: Boolean(titleRect && titleRect.height > 0 && titleRect.height <= 24),
           titleNotTruncated: Boolean(titleEl && titleEl.scrollWidth <= titleEl.clientWidth + 1),
           sideTitleText,
           sideTitleTooltip,
@@ -6674,6 +6731,7 @@ async function main() {
           sideTitleNotTruncated,
           titleWithinPane: Boolean(paneRect && titleRect && titleRect.right <= paneRect.right + 0.5),
           allButtonsWithinPane,
+          allButtonsSingleRowAligned,
           bodyScrollWidth: body ? body.scrollWidth : 0,
           bodyClientWidth: body ? body.clientWidth : 0,
           bodyFitsHorizontally: Boolean(body && body.scrollWidth <= body.clientWidth + 1),
@@ -6688,9 +6746,12 @@ async function main() {
         !compactSideChatTelemetry.composerUnobstructed ||
         compactSideChatTelemetry.unlabeledVisibleButtonsCount > 0 ||
         compactArtifactSideChatCheck.convWidth < 380 ||
+        !compactArtifactSideChatCheck.headersHeightAligned44 ||
         !compactArtifactSideChatCheck.paneFitsInMain ||
         !compactArtifactSideChatCheck.paneClearOfSideChat ||
         compactArtifactSideChatCheck.titleText !== "Architecture Summary" ||
+        compactArtifactSideChatCheck.titleAttr !== "Architecture Summary" ||
+        !compactArtifactSideChatCheck.titleSingleLine ||
         !compactArtifactSideChatCheck.titleNotTruncated ||
         compactArtifactSideChatCheck.sideTitleText !== "侧边对话" ||
         !compactArtifactSideChatCheck.sideTitleTooltip.includes("独立上下文") ||
@@ -6698,6 +6759,7 @@ async function main() {
         !compactArtifactSideChatCheck.sideTitleNotTruncated ||
         !compactArtifactSideChatCheck.titleWithinPane ||
         !compactArtifactSideChatCheck.allButtonsWithinPane ||
+        !compactArtifactSideChatCheck.allButtonsSingleRowAligned ||
         !compactArtifactSideChatCheck.bodyFitsHorizontally ||
         !compactArtifactSideChatCheck.hasFullPromptText ||
         !compactArtifactSideChatCheck.promptFitsInBody
@@ -6707,6 +6769,20 @@ async function main() {
         );
       }
       const compactSideChatScreenshot = await snap(desktopPage, "13d-desktop-compact-1024-sidechat.png");
+
+      // 校验紧凑屏下 Artifacts 顶栏收纳菜单的展开与 Esc 独立关闭（不误关侧边对话）
+      const moreArtifactBtn = desktopPage.getByTestId("artifact-more-actions-btn");
+      await moreArtifactBtn.waitFor({ state: "visible", timeout: 3_000 });
+      await moreArtifactBtn.click();
+      const moreArtifactMenu = desktopPage.getByTestId("artifact-more-actions-menu");
+      await moreArtifactMenu.waitFor({ state: "visible", timeout: 3_000 });
+      await moreArtifactMenu.getByTestId("artifact-menu-save-workspace-btn").waitFor({ state: "visible", timeout: 3_000 });
+      await moreArtifactMenu.getByTestId("artifact-menu-export-btn").waitFor({ state: "visible", timeout: 3_000 });
+      await desktopPage.keyboard.press("Escape");
+      await moreArtifactMenu.waitFor({ state: "hidden", timeout: 3_000 });
+      if (!(await desktopPage.locator('aside[aria-label="侧边对话抽屉"]').isVisible())) {
+        throw new Error("13d 按 Escape 关闭产物更多菜单时误关闭了侧边对话抽屉");
+      }
 
       // 13e. Issue #69 (情形 A + 1024px 检查器抽屉化)：在 1024x768 + Side Chat + Artifacts 状态下，
       // 核对 ContextRingGauge 文案并单击顶栏 Expand right inspector -> 立即关闭 Side Chat 并以 fixed 覆盖抽屉打开 RightInspector
@@ -7837,6 +7913,12 @@ async function main() {
           { timeout: 10_000 }
         );
 
+        const ctxToggle15e = desktopPage.locator('aside[aria-label="右侧检查器"] [data-testid="inspector-context-toggle"]');
+        await ctxToggle15e.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await ctxToggle15e.getAttribute("aria-expanded")) !== "true") {
+          await ctxToggle15e.click();
+        }
+
         await desktopPage.waitForFunction(
           (exp) => {
             const buttons = Array.from(
@@ -8024,9 +8106,17 @@ async function main() {
         await desktopPage.getByRole("button", { name: "继续", exact: true }).click();
         await desktopPage.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
         await desktopPage
-          .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
-          .last()
-          .waitFor({ state: "attached", timeout: 15_000 });
+          .locator('[data-tool-name="request_clarification"][data-tool-status="awaiting-input"]')
+          .waitFor({ state: "detached", timeout: 15_000 });
+        await desktopPage.waitForFunction(
+          () => {
+            const bars = document.querySelectorAll('[data-testid="agent-activity-bar"]');
+            const last = bars[bars.length - 1];
+            return last?.getAttribute("data-activity-state") === "complete";
+          },
+          undefined,
+          { timeout: 15_000 }
+        );
 
         await desktopPage.waitForFunction(
           () => {
@@ -9146,7 +9236,7 @@ async function main() {
         await sendPrompt(desktopPage, "[write:/shared.txt] alpha from worktree 1");
         await desktopPage
           .locator('[data-message-role="assistant"]')
-          .filter({ has: desktopPage.locator('[data-tool-name="write_file"]') })
+          .filter({ has: desktopPage.locator('[data-tool-name="write_file"], code:text-is("write_file")') })
           .locator('[data-pill-kind="diff"]')
           .first()
           .waitFor({ state: "attached", timeout: 15_000 });
@@ -9169,6 +9259,71 @@ async function main() {
         const uiPath = (await wtCard.locator('[data-testid="environment-worktree-path"]').innerText()).trim();
         if (uiBranch !== s1.worktree.branch || uiPath !== s1.worktree.path) {
           throw new Error(`15m RightInspector Worktree 信息不匹配: ui=(${uiBranch}, ${uiPath}), expected=(${s1.worktree.branch}, ${s1.worktree.path})`);
+        }
+
+        // 校验运行环境 Git 分支摘要行单行省略且变更数严格单行不折行（#162）
+        await rightInspector.locator('[data-testid="environment-git-dirty-count"]').waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+        const gitSummaryCheck = await desktopPage.evaluate((expectedBranch) => {
+          const inspector = document.querySelector('aside[aria-label="右侧检查器"]');
+          const summary = inspector?.querySelector('[data-testid="environment-git-summary"]');
+          const branchEl = inspector?.querySelector('[data-testid="environment-git-branch"]');
+          const dirtyEl = inspector?.querySelector('[data-testid="environment-git-dirty-count"]');
+          const inspectorRect = inspector?.getBoundingClientRect() ?? null;
+          const summaryRect = summary?.getBoundingClientRect() ?? null;
+          const branchRect = branchEl?.getBoundingClientRect() ?? null;
+          const dirtyRect = dirtyEl?.getBoundingClientRect() ?? null;
+          const branchStyle = branchEl ? getComputedStyle(branchEl) : null;
+          const dirtyStyle = dirtyEl ? getComputedStyle(dirtyEl) : null;
+          let dirtyLineCount = 0;
+          if (dirtyEl) {
+            const range = document.createRange();
+            range.selectNodeContents(dirtyEl);
+            const tops = new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top)));
+            dirtyLineCount = tops.size;
+          }
+          return {
+            branchText: branchEl?.textContent?.trim() ?? "",
+            branchTitle: branchEl?.getAttribute("title") ?? "",
+            expectedTitle: `git:${expectedBranch}`,
+            branchTextOverflow: branchStyle?.textOverflow ?? "",
+            branchWhiteSpace: branchStyle?.whiteSpace ?? "",
+            dirtyText: dirtyEl?.textContent?.trim() ?? "",
+            dirtyWhiteSpace: dirtyStyle?.whiteSpace ?? "",
+            dirtyLineCount,
+            summaryHeightPx: summaryRect ? Math.round(summaryRect.height) : 0,
+            branchHeightPx: branchRect ? Math.round(branchRect.height) : 0,
+            dirtyHeightPx: dirtyRect ? Math.round(dirtyRect.height) : 0,
+            sameSingleRow: Boolean(
+              summaryRect &&
+                branchRect &&
+                dirtyRect &&
+                summaryRect.height <= 24 &&
+                branchRect.height <= 24 &&
+                dirtyRect.height <= 24 &&
+                Math.abs(branchRect.top - dirtyRect.top) <= 4
+            ),
+            withinInspector: Boolean(
+              inspectorRect &&
+                branchRect &&
+                dirtyRect &&
+                branchRect.right <= inspectorRect.right + 0.5 &&
+                dirtyRect.right <= inspectorRect.right + 0.5
+            )
+          };
+        }, s1.worktree.branch);
+        if (
+          gitSummaryCheck.branchTitle !== gitSummaryCheck.expectedTitle ||
+          gitSummaryCheck.branchTextOverflow !== "ellipsis" ||
+          gitSummaryCheck.branchWhiteSpace !== "nowrap" ||
+          gitSummaryCheck.dirtyWhiteSpace !== "nowrap" ||
+          gitSummaryCheck.dirtyLineCount !== 1 ||
+          !gitSummaryCheck.sameSingleRow ||
+          !gitSummaryCheck.withinInspector
+        ) {
+          throw new Error(`15m 右侧检查器 Git 摘要行单行截断与变更数不折行校验失败: ${JSON.stringify(gitSummaryCheck)}`);
         }
 
         // 打开终端（若 Code 模式已自动展开则直接复用），确认 S1 的 PTY cwd 指向 s1.worktree.path
@@ -9212,7 +9367,7 @@ async function main() {
         await sendPrompt(desktopPage, "[write:/shared.txt] beta from worktree 2");
         await desktopPage
           .locator('[data-message-role="assistant"]')
-          .filter({ has: desktopPage.locator('[data-tool-name="write_file"]') })
+          .filter({ has: desktopPage.locator('[data-tool-name="write_file"], code:text-is("write_file")') })
           .locator('[data-pill-kind="diff"]')
           .first()
           .waitFor({ state: "attached", timeout: 15_000 });
