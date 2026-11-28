@@ -2421,7 +2421,7 @@ const EmptySessionWelcome: React.FC = () => {
       {pendingGroup && (
         <div
           data-testid="draft-session-group-hint"
-          className="mt-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px]"
+          className="mt-3 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full px-3 py-1 text-[11.5px]"
           style={{
             backgroundColor: "var(--accent-soft)",
             border: "1px solid var(--border-subtle)",
@@ -2429,6 +2429,17 @@ const EmptySessionWelcome: React.FC = () => {
           }}
         >
           <span>将在分组「{pendingGroup.name}」中创建</span>
+          {(pendingGroup.systemInstructions?.trim() || (pendingGroup.references?.length ?? 0) > 0) && (
+            <span className="opacity-85">
+              ·{" "}
+              {[
+                pendingGroup.systemInstructions?.trim() ? "含专属指令" : "",
+                pendingGroup.references?.length ? `${pendingGroup.references.length} 份参考资料` : ""
+              ]
+                .filter(Boolean)
+                .join("、")}
+            </span>
+          )}
         </div>
       )}
 

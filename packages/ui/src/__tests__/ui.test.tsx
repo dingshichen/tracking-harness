@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { DEFAULT_WORKTREE_BRANCH_PREFIX } from "@tracking-harness/protocol";
 import type {
   ArtifactRecord,
+  ContextSnapshot,
   EnvironmentPreset,
   FileDiffRecord,
   HarnessEventEnvelope,
@@ -15936,6 +15937,147 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     expect(within(welcomeRoot).getByRole("heading", { name: "今天想一起完成什么？" })).toBeTruthy();
     expect(scrollViewport.scrollTop).toBe(0);
     expect(container.querySelector('[data-draft-new-session="true"]')).toBeTruthy();
+  });
+
+  it("configures SessionGroup project instructions and references via sidebar modal and displays group references in RightInspector (#106)", async () => {
+    const group: SessionGroup = {
+      id: "grp-proj-1",
+      name: "架构研究",
+      description: "核心协议调研",
+      systemInstructions: "先给结论再附依据。",
+      references: [{ id: "ref-1", path: "README.md", label: "README.md" }],
+      sortOrder: 0,
+      createdAt: "2026-11-27T00:00:00.000Z",
+      updatedAt: "2026-11-27T00:00:00.000Z"
+    };
+    const groupedSession: SessionSummary = {
+      id: "sess-grp-proj",
+      title: "协议梳理",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      groupId: group.id,
+      lastSeq: 1,
+      createdAt: "2026-11-27T00:00:00.000Z",
+      updatedAt: "2026-11-27T00:00:00.000Z"
+    };
+    const snapshotWithRefs: ContextSnapshot = {
+      usedTokens: 1200,
+      totalTokens: 128000,
+      usedPercent: 1,
+      reservedTokens: 19200,
+      reservedPercent: 15,
+      allocatedTokens: 20400,
+      allocatedPercent: 16,
+      freeTokens: 107600,
+      freePercent: 84,
+      categories: [
+        { key: "messages", label: "对话消息", tokens: 400, percent: 0.3, color: "#C96442" },
+        { key: "memory_files", label: "记忆文件", tokens: 300, percent: 0.2, color: "#7C8B99" },
+        { key: "system_prompt", label: "系统提示词", tokens: 500, percent: 0.4, color: "#8E7CC3" }
+      ],
+      mcpToolsList: [],
+      memoryFilesList: [],
+      skillsList: [],
+      groupReferencesList: [
+        { id: "ref-1", name: "README.md", source: "README.md", tokens: 120 }
+      ]
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "sessionGroup.update") {
+        const p = params as {
+          groupId: string;
+          name?: string;
+          description?: string;
+          systemInstructions?: string;
+          references?: SessionGroup["references"];
+        };
+        return {
+          ...group,
+          ...(p.name !== undefined ? { name: p.name } : {}),
+          ...(p.description !== undefined ? { description: p.description } : {}),
+          ...(p.systemInstructions !== undefined ? { systemInstructions: p.systemInstructions } : {}),
+          ...(p.references !== undefined ? { references: p.references } : {}),
+          updatedAt: "2026-11-27T01:00:00.000Z"
+        };
+      }
+      if (method === "session.get") {
+        return {
+          session: groupedSession,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: snapshotWithRefs
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      sessions: [groupedSession],
+      sessionGroups: [group],
+      activeSessionId: groupedSession.id,
+      contextSnapshot: snapshotWithRefs,
+      workspaceTree: [
+        { name: "README.md", path: "/README.md", kind: "file" },
+        {
+          name: "docs",
+          path: "/docs",
+          kind: "directory",
+          children: [{ name: "spec.md", path: "/docs/spec.md", kind: "file" }]
+        }
+      ]
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 右侧检查器展示分组参考资料清单
+    expect(screen.getByTestId("group-project-badge-grp-proj-1")).toBeTruthy();
+    expect(screen.getByText("分组参考资料")).toBeTruthy();
+    expect(within(screen.getByRole("complementary", { name: "右侧检查器" })).getByText("README.md")).toBeTruthy();
+
+    // 右键分组打开「分组设置（指令与参考资料）」弹窗并修改提交
+    const sidebar = screen.getByLabelText("左侧导航栏");
+    fireEvent.contextMenu(within(sidebar).getByText("架构研究"), { clientX: 80, clientY: 160 });
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("分组设置（指令与参考资料）")
+    );
+
+    const dialogForm = await screen.findByTestId("session-group-dialog-form");
+    fireEvent.change(within(dialogForm).getByLabelText("分组专属指令"), {
+      target: { value: "必须标注代码文件路径与行号。" }
+    });
+    fireEvent.change(within(dialogForm).getByLabelText("从工作区选择参考资料"), {
+      target: { value: "docs/spec.md" }
+    });
+    fireEvent.click(within(dialogForm).getByRole("button", { name: "保存配置" }));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "sessionGroup.update",
+        expect.objectContaining({
+          groupId: "grp-proj-1",
+          systemInstructions: "必须标注代码文件路径与行号。",
+          references: expect.arrayContaining([
+            expect.objectContaining({ path: "README.md" }),
+            expect.objectContaining({ path: "docs/spec.md" })
+          ])
+        })
+      );
+    });
   });
 
   it("renders OrgShareModal & OrgSharePreviewModal for creating, previewing, revoking and rejecting unauthorized org shares", async () => {

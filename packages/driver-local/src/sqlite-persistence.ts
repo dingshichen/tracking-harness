@@ -27,6 +27,8 @@ import {
   type RoutineDefinition,
   type SearchableSessionDoc,
   type SessionGroup,
+  type SessionGroupReference,
+  type SessionGroupUpdatePatch,
   type SessionSearchHitKind,
   type SessionSearchParams,
   type SessionSearchResponse,
@@ -277,25 +279,77 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         return row ? rowToSessionGroup(row) : null;
       },
       create: async (group) => {
-        this.db
-          .prepare(
-            `INSERT INTO session_groups (id, name, sort_order, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?)`
-          )
-          .run(group.id, group.name, group.sortOrder, group.createdAt, group.updatedAt);
-        return group;
-      },
-      rename: async (groupId, name) => {
-        const existing = await this.sessionGroups.get(groupId);
-        if (!existing) throw new Error(`Session group not found: ${groupId}`);
-        const updated: SessionGroup = {
-          ...existing,
-          name,
-          updatedAt: new Date().toISOString()
+        const normalized: SessionGroup = {
+          ...group,
+          ...(group.description?.trim() ? { description: group.description.trim() } : {}),
+          ...(group.systemInstructions?.trim()
+            ? { systemInstructions: group.systemInstructions.trim() }
+            : {}),
+          ...(group.references && group.references.length > 0
+            ? { references: group.references }
+            : {})
         };
         this.db
-          .prepare("UPDATE session_groups SET name = ?, updated_at = ? WHERE id = ?")
-          .run(updated.name, updated.updatedAt, groupId);
+          .prepare(
+            `INSERT INTO session_groups (id, name, description, system_instructions, references_json, sort_order, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            normalized.id,
+            normalized.name,
+            normalized.description ?? "",
+            normalized.systemInstructions ?? "",
+            JSON.stringify(normalized.references ?? []),
+            normalized.sortOrder,
+            normalized.createdAt,
+            normalized.updatedAt
+          );
+        return normalized;
+      },
+      rename: async (groupId, name) => {
+        return this.sessionGroups.update(groupId, { name });
+      },
+      update: async (groupId, patch: SessionGroupUpdatePatch) => {
+        const existing = await this.sessionGroups.get(groupId);
+        if (!existing) throw new Error(`Session group not found: ${groupId}`);
+        const nextDescription =
+          patch.description !== undefined
+            ? patch.description.trim() || undefined
+            : existing.description;
+        const nextInstructions =
+          patch.systemInstructions !== undefined
+            ? patch.systemInstructions.trim() || undefined
+            : existing.systemInstructions;
+        const nextReferences =
+          patch.references !== undefined
+            ? patch.references.length > 0
+              ? patch.references
+              : undefined
+            : existing.references;
+        const updated: SessionGroup = {
+          ...existing,
+          name: patch.name !== undefined ? patch.name : existing.name,
+          sortOrder: patch.sortOrder !== undefined ? patch.sortOrder : existing.sortOrder,
+          description: nextDescription,
+          systemInstructions: nextInstructions,
+          references: nextReferences,
+          updatedAt: patch.updatedAt ?? new Date().toISOString()
+        };
+        this.db
+          .prepare(
+            `UPDATE session_groups
+             SET name = ?, description = ?, system_instructions = ?, references_json = ?, sort_order = ?, updated_at = ?
+             WHERE id = ?`
+          )
+          .run(
+            updated.name,
+            updated.description ?? "",
+            updated.systemInstructions ?? "",
+            JSON.stringify(updated.references ?? []),
+            updated.sortOrder,
+            updated.updatedAt,
+            groupId
+          );
         return updated;
       },
       delete: async (groupId) => {
@@ -512,6 +566,9 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       CREATE TABLE IF NOT EXISTS session_groups (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        system_instructions TEXT NOT NULL DEFAULT '',
+        references_json TEXT NOT NULL DEFAULT '[]',
         sort_order INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -567,6 +624,25 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       this.db.exec("ALTER TABLE sessions DROP COLUMN workbench_mode;");
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions (group_id);");
+
+    const groupCols = new Set(
+      (this.db.prepare("PRAGMA table_info(session_groups)").all() as Array<{ name: string }>).map(
+        (c) => c.name
+      )
+    );
+    if (!groupCols.has("description")) {
+      this.db.exec("ALTER TABLE session_groups ADD COLUMN description TEXT NOT NULL DEFAULT '';");
+    }
+    if (!groupCols.has("system_instructions")) {
+      this.db.exec(
+        "ALTER TABLE session_groups ADD COLUMN system_instructions TEXT NOT NULL DEFAULT '';"
+      );
+    }
+    if (!groupCols.has("references_json")) {
+      this.db.exec(
+        "ALTER TABLE session_groups ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]';"
+      );
+    }
 
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS search_meta (
@@ -1051,6 +1127,9 @@ interface SessionRow {
 interface SessionGroupRow {
   id: string;
   name: string;
+  description?: string | null;
+  system_instructions?: string | null;
+  references_json?: string | null;
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -1111,10 +1190,30 @@ function rowToSession(row: SessionRow): SessionSummary {
   };
 }
 
+function parseSessionGroupReferences(raw?: string | null): SessionGroupReference[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SessionGroupReference =>
+        Boolean(item) && typeof item.id === "string" && typeof item.path === "string"
+    );
+  } catch {
+    return [];
+  }
+}
+
 function rowToSessionGroup(row: SessionGroupRow): SessionGroup {
+  const description = row.description?.trim() || undefined;
+  const systemInstructions = row.system_instructions?.trim() || undefined;
+  const references = parseSessionGroupReferences(row.references_json);
   return {
     id: row.id,
     name: row.name,
+    ...(description ? { description } : {}),
+    ...(systemInstructions ? { systemInstructions } : {}),
+    ...(references.length > 0 ? { references } : {}),
     sortOrder: row.sort_order,
     createdAt: row.created_at,
     updatedAt: row.updated_at

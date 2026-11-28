@@ -147,12 +147,18 @@ async function executeRpcMethod(
     case "sessionGroup.list":
       return engine.listSessionGroups();
     case "sessionGroup.create": {
-      const p = params as { name: string };
-      return engine.createSessionGroup(p.name);
+      return engine.createSessionGroup(
+        params as Parameters<HarnessEngine["createSessionGroup"]>[0]
+      );
     }
     case "sessionGroup.rename": {
       const p = params as { groupId: string; name: string };
       return engine.renameSessionGroup(p.groupId, p.name);
+    }
+    case "sessionGroup.update": {
+      return engine.updateSessionGroup(
+        params as Parameters<HarnessEngine["updateSessionGroup"]>[0]
+      );
     }
     case "sessionGroup.delete": {
       const p = params as { groupId: string };
@@ -211,7 +217,9 @@ async function executeRpcMethod(
       return engine.mountWorkspace(p.sessionId, p.rootPath);
     }
     case "workspace.contextPreview": {
-      const p = (params as { modelId?: string; workspaceRoot?: string } | undefined) ?? {};
+      const p =
+        (params as { modelId?: string; workspaceRoot?: string; groupId?: string } | undefined) ??
+        {};
       return engine.getBaselineContextPreview(p);
     }
     case "workspace.tree": {

@@ -1223,6 +1223,59 @@ describe("driver-local", () => {
     }
   });
 
+  it("persists session group instructions and references and migrates legacy session_groups tables (#106)", async () => {
+    const root = await makeTempWorkspace();
+    const dbPath = path.join(root, ".tracking-harness", "legacy-groups.db");
+    const Database = (await import("better-sqlite3")).default;
+    await fs.mkdir(path.dirname(dbPath), { recursive: true });
+    const legacyDb = new Database(dbPath);
+    legacyDb.exec(`
+      CREATE TABLE session_groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO session_groups VALUES ('grp-old', '旧版分组', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    `);
+    legacyDb.close();
+
+    const driver = createLocalDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
+    try {
+      const migrated = await driver.persistence.sessionGroups.get("grp-old");
+      expect(migrated?.name).toBe("旧版分组");
+      expect(migrated?.systemInstructions).toBeUndefined();
+      expect(migrated?.references).toBeUndefined();
+
+      const updatedLegacy = await driver.persistence.sessionGroups.update("grp-old", {
+        description: "研究型项目分组",
+        systemInstructions: "所有结论必须附带数据来源。",
+        references: [{ id: "ref-1", path: "docs/spec.md", label: "规格说明书" }]
+      });
+      expect(updatedLegacy.description).toBe("研究型项目分组");
+      expect(updatedLegacy.systemInstructions).toBe("所有结论必须附带数据来源。");
+      expect(updatedLegacy.references).toEqual([
+        { id: "ref-1", path: "docs/spec.md", label: "规格说明书" }
+      ]);
+
+      const created = await driver.persistence.sessionGroups.create({
+        id: "grp-new",
+        name: "架构专项",
+        description: "架构评审",
+        systemInstructions: "优先关注兼容性边界。",
+        references: [{ id: "ref-2", path: "README.md" }],
+        sortOrder: 1,
+        createdAt: "2026-11-27T00:00:00.000Z",
+        updatedAt: "2026-11-27T00:00:00.000Z"
+      });
+      expect(created.systemInstructions).toBe("优先关注兼容性边界。");
+      expect((await driver.persistence.sessionGroups.get("grp-new"))?.references).toHaveLength(1);
+    } finally {
+      await driver.close();
+    }
+  });
+
   it("releases tracked SQLite drivers before removing temp directories so unclosed handles never trigger EBUSY (#153)", async () => {
     const dir = await makeTempWorkspace();
     const localRegistry = new TestResourceRegistry();

@@ -61,12 +61,31 @@ export function assertValidSessionTransition(from: SessionStatus, to: SessionSta
 }
 
 /**
- * 会话自定义分组数据结构 Schema。
+ * 会话分组关联参考资料条目数据结构 Schema（指向工作区内的文档或代码路径）。
+ * @author ding.shichen
+ */
+export const SessionGroupReferenceSchema = z.object({
+  id: z.string(),
+  path: z.string().trim().min(1),
+  label: z.string().trim().optional(),
+  note: z.string().optional()
+});
+/**
+ * 会话分组关联参考资料条目类型。
+ * @author ding.shichen
+ */
+export type SessionGroupReference = z.infer<typeof SessionGroupReferenceSchema>;
+
+/**
+ * 会话自定义分组（轻量 Project）数据结构 Schema，支持专属系统指令与关联参考资料。
  * @author ding.shichen
  */
 export const SessionGroupSchema = z.object({
   id: z.string(),
   name: z.string(),
+  description: z.string().optional(),
+  systemInstructions: z.string().optional(),
+  references: z.array(SessionGroupReferenceSchema).optional(),
   sortOrder: z.number().int().default(0),
   createdAt: z.string(),
   updatedAt: z.string()

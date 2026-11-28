@@ -47,6 +47,7 @@ import {
   type RoutineDefinition,
   type SessionDetail,
   type SessionGroup,
+  type SessionGroupReference,
   type SessionSearchHitKind,
   type SessionSearchParams,
   type SessionSearchResponse,
@@ -539,8 +540,25 @@ export interface HarnessUiState {
     force?: boolean;
     deleteBranch?: boolean;
   }) => Promise<{ removed: boolean; branchDeleted: boolean }>;
-  createSessionGroup: (name: string, assignSessionId?: string) => Promise<SessionGroup | null>;
+  createSessionGroup: (
+    nameOrInput:
+      | string
+      | {
+          name: string;
+          description?: string;
+          systemInstructions?: string;
+          references?: SessionGroupReference[];
+        },
+    assignSessionId?: string
+  ) => Promise<SessionGroup | null>;
   renameSessionGroup: (groupId: string, name: string) => Promise<void>;
+  updateSessionGroup: (input: {
+    groupId: string;
+    name?: string;
+    description?: string;
+    systemInstructions?: string;
+    references?: SessionGroupReference[];
+  }) => Promise<SessionGroup | null>;
   deleteSessionGroup: (groupId: string) => Promise<void>;
   insertIntoComposer: (text: string, mode?: "append" | "replace") => void;
   clearPendingComposerInsertion: () => void;
@@ -1455,7 +1473,14 @@ async function refreshBaselineContext(
   get: () => HarnessUiState,
   set: (partial: Partial<HarnessUiState>) => void
 ): Promise<void> {
-  const { client, activeSessionId, settings, pendingSessionWorkspaceRoot, environment } = get();
+  const {
+    client,
+    activeSessionId,
+    settings,
+    pendingSessionWorkspaceRoot,
+    pendingSessionGroupId,
+    environment
+  } = get();
   if (!client || typeof client.call !== "function") {
     return;
   }
@@ -1469,7 +1494,8 @@ async function refreshBaselineContext(
     }
     const snapshot = await client.call("workspace.contextPreview", {
       modelId: settings?.activeModelId || undefined,
-      workspaceRoot: pendingSessionWorkspaceRoot ?? environment?.activeRoot ?? undefined
+      workspaceRoot: pendingSessionWorkspaceRoot ?? environment?.activeRoot ?? undefined,
+      groupId: pendingSessionGroupId ?? undefined
     });
     if (
       snapshot &&
@@ -3826,7 +3852,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   moveSessionToGroup: async (sessionId: string, groupId: string | null) => {
-    const { client, sessionGroups, showToast } = get();
+    const { client, sessionGroups, activeSessionId, showToast } = get();
     const updated = await client.call("session.update", {
       sessionId,
       groupId
@@ -3834,6 +3860,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({
       sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
     }));
+    if (activeSessionId === sessionId) {
+      void refreshBaselineContext(get, set);
+    }
     if (groupId) {
       const grp = sessionGroups.find((g) => g.id === groupId);
       showToast(grp ? `已移动到分组「${grp.name}」` : "已移动到分组");
@@ -4056,11 +4085,22 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     return { removed: res.removed, branchDeleted: res.branchDeleted };
   },
 
-  createSessionGroup: async (name: string, assignSessionId?: string) => {
-    const trimmed = name.trim();
+  createSessionGroup: async (nameOrInput, assignSessionId) => {
+    const payload =
+      typeof nameOrInput === "string" ? { name: nameOrInput } : nameOrInput;
+    const trimmed = payload.name.trim();
     if (!trimmed) return null;
     const { client, showToast } = get();
-    const created = await client.call("sessionGroup.create", { name: trimmed });
+    const created = await client.call("sessionGroup.create", {
+      name: trimmed,
+      ...(payload.description?.trim() ? { description: payload.description.trim() } : {}),
+      ...(payload.systemInstructions?.trim()
+        ? { systemInstructions: payload.systemInstructions.trim() }
+        : {}),
+      ...(payload.references && payload.references.length > 0
+        ? { references: payload.references }
+        : {})
+    });
     set((s) => ({ sessionGroups: [...s.sessionGroups, created] }));
     if (assignSessionId) {
       await get().moveSessionToGroup(assignSessionId, created.id);
@@ -4081,8 +4121,49 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     showToast("已重命名分组");
   },
 
+  updateSessionGroup: async (input) => {
+    const { client, activeSessionId, sessions, pendingSessionGroupId, showToast } = get();
+    const payload: {
+      groupId: string;
+      name?: string;
+      description?: string;
+      systemInstructions?: string;
+      references?: SessionGroupReference[];
+    } = { groupId: input.groupId };
+    if (input.name !== undefined) {
+      const trimmed = input.name.trim();
+      if (!trimmed) return null;
+      payload.name = trimmed;
+    }
+    if (input.description !== undefined) payload.description = input.description;
+    if (input.systemInstructions !== undefined) {
+      payload.systemInstructions = input.systemInstructions;
+    }
+    if (input.references !== undefined) payload.references = input.references;
+
+    const updated = await client.call("sessionGroup.update", payload);
+    set((s) => ({
+      sessionGroups: s.sessionGroups.map((g) => (g.id === input.groupId ? updated : g))
+    }));
+    const activeSession = activeSessionId
+      ? sessions.find((item) => item.id === activeSessionId)
+      : undefined;
+    if (
+      activeSession?.groupId === input.groupId ||
+      (!activeSessionId && pendingSessionGroupId === input.groupId)
+    ) {
+      void refreshBaselineContext(get, set);
+    }
+    showToast(`已更新分组「${updated.name}」配置`);
+    return updated;
+  },
+
   deleteSessionGroup: async (groupId: string) => {
-    const { client, showToast } = get();
+    const { client, activeSessionId, sessions, pendingSessionGroupId, showToast } = get();
+    const affectedActive =
+      (activeSessionId &&
+        sessions.find((item) => item.id === activeSessionId)?.groupId === groupId) ||
+      (!activeSessionId && pendingSessionGroupId === groupId);
     await client.call("sessionGroup.delete", { groupId });
     set((s) => ({
       pendingSessionGroupId: s.pendingSessionGroupId === groupId ? null : s.pendingSessionGroupId,
@@ -4091,6 +4172,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         item.groupId === groupId ? { ...item, groupId: undefined } : item
       )
     }));
+    if (affectedActive) {
+      void refreshBaselineContext(get, set);
+    }
     showToast("已解散分组");
   },
 

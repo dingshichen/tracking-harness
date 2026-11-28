@@ -141,6 +141,12 @@ function createTestDriver(): IHarnessDriver {
       groups.set(id, next);
       return next;
     },
+    update: async (id, patch) => {
+      const cur = groups.get(id)!;
+      const next = { ...cur, ...patch, updatedAt: patch.updatedAt ?? new Date().toISOString() };
+      groups.set(id, next);
+      return next;
+    },
     delete: async (id) => groups.delete(id)
   };
   const eventsStore: IEventLogStore = {

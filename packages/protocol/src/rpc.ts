@@ -39,7 +39,11 @@ import {
   SessionSearchParamsSchema,
   SessionSearchResponseSchema
 } from "./session-search.js";
-import { SessionGroupSchema, SessionSummarySchema } from "./state-machine.js";
+import {
+  SessionGroupReferenceSchema,
+  SessionGroupSchema,
+  SessionSummarySchema
+} from "./state-machine.js";
 
 /**
  * JSON-RPC 2.0 请求报文数据结构 Schema。
@@ -217,7 +221,10 @@ export const RpcMethodSchemas = {
   },
   "sessionGroup.create": {
     params: z.object({
-      name: z.string().min(1)
+      name: z.string().min(1),
+      description: z.string().optional(),
+      systemInstructions: z.string().optional(),
+      references: z.array(SessionGroupReferenceSchema).optional()
     }),
     result: SessionGroupSchema
   },
@@ -225,6 +232,16 @@ export const RpcMethodSchemas = {
     params: z.object({
       groupId: z.string(),
       name: z.string().min(1)
+    }),
+    result: SessionGroupSchema
+  },
+  "sessionGroup.update": {
+    params: z.object({
+      groupId: z.string(),
+      name: z.string().min(1).optional(),
+      description: z.string().optional(),
+      systemInstructions: z.string().optional(),
+      references: z.array(SessionGroupReferenceSchema).optional()
     }),
     result: SessionGroupSchema
   },
@@ -423,7 +440,8 @@ export const RpcMethodSchemas = {
     params: z
       .object({
         modelId: z.string().optional(),
-        workspaceRoot: z.string().optional()
+        workspaceRoot: z.string().optional(),
+        groupId: z.string().optional()
       })
       .optional(),
     result: ContextSnapshotSchema

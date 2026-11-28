@@ -308,6 +308,17 @@ export interface ISessionRepository {
 }
 
 /**
+ * 会话自定义分组更新补丁类型。
+ * @author ding.shichen
+ */
+export type SessionGroupUpdatePatch = Partial<
+  Pick<
+    SessionGroup,
+    "name" | "description" | "systemInstructions" | "references" | "sortOrder" | "updatedAt"
+  >
+>;
+
+/**
  * 会话自定义分组持久化仓储接口。
  * @author ding.shichen
  */
@@ -320,6 +331,8 @@ export interface ISessionGroupRepository {
   create(group: SessionGroup): Promise<SessionGroup>;
   /** 重命名指定会话分组 */
   rename(groupId: string, name: string): Promise<SessionGroup>;
+  /** 更新分组名称、简介、专属指令及参考资料 */
+  update(groupId: string, patch: SessionGroupUpdatePatch): Promise<SessionGroup>;
   /** 删除指定会话分组 */
   delete(groupId: string): Promise<boolean>;
 }
