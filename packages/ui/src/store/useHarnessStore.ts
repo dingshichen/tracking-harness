@@ -12,6 +12,7 @@ import {
   type AuthUser,
   type ClarifyingQuestion,
   type ContextSnapshot,
+  type CreateOrgShareInput,
   type DiscoveredModel,
   type EffectiveCatalogResponse,
   type EnvironmentInfo,
@@ -23,6 +24,7 @@ import {
   type InlineDiffComment,
   type LlmProviderId,
   type LocalUsageSummary,
+  type McpOAuthConnectionSummary,
   type McpServerConfig,
   type McpTestResult,
   type MemoryFileSummary,
@@ -35,6 +37,9 @@ import {
   type OrganizationSummary,
   type OrgMembershipItem,
   type OrgRole,
+  type OrgShareDetail,
+  type OrgShareKind,
+  type OrgShareSummary,
   type PermissionMode,
   type PluginConfig,
   type ProviderConfig,
@@ -52,6 +57,8 @@ import {
   type SessionWorktreeStatus,
   type SkillSummary,
   type SsoExchangeRequest,
+  type StartMcpOAuthInput,
+  type StartMcpOAuthResponse,
   type TodoItem,
   type TurnCheckpoint,
   type TokenUsageSummary,
@@ -362,6 +369,17 @@ export interface HarnessUiState {
   settingsModalOpen: boolean;
   settingsFocusSection: SettingsSection | null;
   worktreeCleanupModal: WorktreeCleanupModalState | null;
+  shareModalOpen: boolean;
+  shareModalKind: OrgShareKind;
+  shareTargetArtifactId: string | null;
+  orgShares: OrgShareSummary[];
+  orgSharesLoading: boolean;
+  sharedPreviewOpen: boolean;
+  sharedPreviewLoading: boolean;
+  sharedPreviewError: string | null;
+  sharedPreviewDetail: OrgShareDetail | null;
+  mcpOAuthConnections: McpOAuthConnectionSummary[];
+  mcpOAuthLoading: boolean;
 
   // 历史记录导航（< >）
   navHistory: string[];
@@ -614,6 +632,18 @@ export interface HarnessUiState {
   deletePlugin: (pluginId: string) => Promise<void>;
   upsertMcpServer: (server: McpServerConfig) => Promise<void>;
   deleteMcpServer: (serverId: string) => Promise<void>;
+  openShareModal: (kind: OrgShareKind, artifactId?: string | null) => void;
+  closeShareModal: () => void;
+  createOrgShare: (input: CreateOrgShareInput) => Promise<OrgShareSummary>;
+  loadOrgShares: (scope?: "mine" | "org") => Promise<void>;
+  revokeOrgShare: (shareId: string) => Promise<void>;
+  openSharedPreview: (shareId: string) => Promise<void>;
+  closeSharedPreview: () => void;
+  loadMcpOAuthConnections: () => Promise<void>;
+  startMcpOAuthFlow: (input: StartMcpOAuthInput) => Promise<StartMcpOAuthResponse>;
+  completeMcpOAuthCallback: (input: { state: string; code: string }) => Promise<McpOAuthConnectionSummary>;
+  refreshMcpOAuthConnection: (mcpServerId: string) => Promise<McpOAuthConnectionSummary>;
+  revokeMcpOAuthConnection: (mcpServerId: string) => Promise<void>;
   savePreset: (name: string) => Promise<EnvironmentPreset | null>;
   renamePreset: (presetId: string, name: string) => Promise<EnvironmentPreset | null>;
   updatePresetFromCurrent: (presetId: string) => Promise<EnvironmentPreset | null>;
@@ -1579,7 +1609,17 @@ const UNAUTHENTICATED_AUTH_RESET = {
   myAuthSessions: [] as AuthSessionSummary[],
   localUsageSummary: null as LocalUsageSummary | null,
   accountUsageLoading: false,
-  accountUsageError: null as string | null
+  accountUsageError: null as string | null,
+  shareModalOpen: false,
+  shareTargetArtifactId: null as string | null,
+  orgShares: [] as OrgShareSummary[],
+  orgSharesLoading: false,
+  sharedPreviewOpen: false,
+  sharedPreviewLoading: false,
+  sharedPreviewError: null as string | null,
+  sharedPreviewDetail: null as OrgShareDetail | null,
+  mcpOAuthConnections: [] as McpOAuthConnectionSummary[],
+  mcpOAuthLoading: false
 };
 
 /**
@@ -1635,6 +1675,41 @@ async function hydrateControlCenterSession(
     ssoFlowState: "idle",
     ssoAuthorizeUrl: null
   });
+
+  if (typeof window !== "undefined") {
+    try {
+      const currentUrl = new URL(window.location.href);
+      const shareId = currentUrl.searchParams.get("share")?.trim();
+      const mcpCode = currentUrl.searchParams.get("mcp_oauth_code")?.trim();
+      const mcpState = currentUrl.searchParams.get("mcp_oauth_state")?.trim();
+      let urlChanged = false;
+      if (shareId) {
+        currentUrl.searchParams.delete("share");
+        urlChanged = true;
+        void get().openSharedPreview(shareId);
+      }
+      if (mcpCode && mcpState) {
+        currentUrl.searchParams.delete("mcp_oauth_code");
+        currentUrl.searchParams.delete("mcp_oauth_state");
+        urlChanged = true;
+        void get()
+          .completeMcpOAuthCallback({ code: mcpCode, state: mcpState })
+          .then(() => {
+            get().showToast("MCP OAuth 2.0 授权已完成。");
+          })
+          .catch((err) => {
+            get().showToast(
+              err instanceof Error ? err.message : "MCP OAuth 2.0 授权完成失败。"
+            );
+          });
+      }
+      if (urlChanged) {
+        window.history.replaceState({}, "", currentUrl.toString());
+      }
+    } catch {
+      // 忽略非法 URL 解析异常
+    }
+  }
 }
 
 /**
@@ -1785,6 +1860,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   settingsModalOpen: false,
   settingsFocusSection: null,
   worktreeCleanupModal: null,
+  shareModalOpen: false,
+  shareModalKind: "session",
+  shareTargetArtifactId: null,
+  orgShares: [],
+  orgSharesLoading: false,
+  sharedPreviewOpen: false,
+  sharedPreviewLoading: false,
+  sharedPreviewError: null,
+  sharedPreviewDetail: null,
+  mcpOAuthConnections: [],
+  mcpOAuthLoading: false,
 
   navHistory: [],
   navCursor: -1,
@@ -2387,13 +2473,18 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       typeof controlCenterClient.getMe === "function"
         ? controlCenterClient.getMe().catch(() => null)
         : Promise.resolve(null);
+    const mcpOAuthPromise =
+      typeof controlCenterClient.listMcpOAuthConnections === "function"
+        ? controlCenterClient.listMcpOAuthConnections().catch(() => null)
+        : Promise.resolve(null);
 
     if (executionMode === "local-daemon") {
-      const [catalog, usageRes, quotasRes, meRes] = await Promise.all([
+      const [catalog, usageRes, quotasRes, meRes, mcpOAuthRes] = await Promise.all([
         controlCenterClient.getEffectiveCatalog(),
         usagePromise,
         quotasPromise,
-        mePromise
+        mePromise,
+        mcpOAuthPromise
       ]);
       set({
         workspaces: [],
@@ -2403,6 +2494,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           ? { myUsageDashboard: usageRes.dashboard, myUsageLogs: usageRes.logs }
           : {}),
         ...(Array.isArray(quotasRes) ? { myQuotas: quotasRes } : {}),
+        ...(Array.isArray(mcpOAuthRes) ? { mcpOAuthConnections: mcpOAuthRes } : {}),
         ...(meRes
           ? {
               currentUser: meRes.user,
@@ -2416,12 +2508,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return;
     }
 
-    const [workspacesRaw, catalog, usageRes, quotasRes, meRes] = await Promise.all([
+    const [workspacesRaw, catalog, usageRes, quotasRes, meRes, mcpOAuthRes] = await Promise.all([
       controlCenterClient.listWorkspaces(),
       controlCenterClient.getEffectiveCatalog(),
       usagePromise,
       quotasPromise,
-      mePromise
+      mePromise,
+      mcpOAuthPromise
     ]);
     let workspaces = workspacesRaw;
     if (workspaces.length === 0) {
@@ -2441,6 +2534,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? { myUsageDashboard: usageRes.dashboard, myUsageLogs: usageRes.logs }
         : {}),
       ...(Array.isArray(quotasRes) ? { myQuotas: quotasRes } : {}),
+      ...(Array.isArray(mcpOAuthRes) ? { mcpOAuthConnections: mcpOAuthRes } : {}),
       ...(meRes
         ? {
             currentUser: meRes.user,
@@ -2451,6 +2545,186 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           }
         : {})
     });
+  },
+
+  openShareModal: (kind, artifactId = null) => {
+    set({
+      shareModalOpen: true,
+      shareModalKind: kind,
+      shareTargetArtifactId: artifactId ?? null
+    });
+  },
+
+  closeShareModal: () => {
+    set({ shareModalOpen: false, shareTargetArtifactId: null });
+  },
+
+  createOrgShare: async (input) => {
+    const { controlCenterClient } = get();
+    if (typeof controlCenterClient.createOrgShare !== "function") {
+      throw new Error("当前运行环境不支持组织内分享功能。");
+    }
+    const summary = await controlCenterClient.createOrgShare(input);
+    set((s) => ({
+      orgShares: [summary, ...s.orgShares.filter((item) => item.id !== summary.id)]
+    }));
+    return summary;
+  },
+
+  loadOrgShares: async (scope = "org") => {
+    const { controlCenterClient } = get();
+    if (
+      !controlCenterClient.getAccessToken() ||
+      typeof controlCenterClient.listOrgShares !== "function"
+    ) {
+      return;
+    }
+    set({ orgSharesLoading: true });
+    try {
+      const orgShares = await controlCenterClient.listOrgShares(scope);
+      set({ orgShares, orgSharesLoading: false });
+    } catch {
+      set({ orgSharesLoading: false });
+    }
+  },
+
+  revokeOrgShare: async (shareId) => {
+    const { controlCenterClient } = get();
+    if (typeof controlCenterClient.revokeOrgShare !== "function") {
+      throw new Error("当前运行环境不支持撤销分享。");
+    }
+    const updated = await controlCenterClient.revokeOrgShare(shareId);
+    set((s) => ({
+      orgShares: s.orgShares.map((item) => (item.id === shareId ? updated : item)),
+      sharedPreviewDetail:
+        s.sharedPreviewDetail?.id === shareId
+          ? { ...s.sharedPreviewDetail, ...updated }
+          : s.sharedPreviewDetail
+    }));
+  },
+
+  openSharedPreview: async (shareId) => {
+    const { controlCenterClient } = get();
+    set({
+      sharedPreviewOpen: true,
+      sharedPreviewLoading: true,
+      sharedPreviewError: null,
+      sharedPreviewDetail: null
+    });
+    if (typeof controlCenterClient.getOrgShare !== "function") {
+      set({
+        sharedPreviewLoading: false,
+        sharedPreviewError: "当前运行环境不支持只读分享预览。"
+      });
+      return;
+    }
+    try {
+      const detail = await controlCenterClient.getOrgShare(shareId);
+      set({
+        sharedPreviewLoading: false,
+        sharedPreviewError: null,
+        sharedPreviewDetail: detail
+      });
+    } catch (err) {
+      set({
+        sharedPreviewLoading: false,
+        sharedPreviewError:
+          err instanceof Error ? err.message : "无法读取只读分享内容，请确认权限和链接有效期。",
+        sharedPreviewDetail: null
+      });
+    }
+  },
+
+  closeSharedPreview: () => {
+    set({
+      sharedPreviewOpen: false,
+      sharedPreviewLoading: false,
+      sharedPreviewError: null,
+      sharedPreviewDetail: null
+    });
+  },
+
+  loadMcpOAuthConnections: async () => {
+    const { controlCenterClient } = get();
+    if (
+      !controlCenterClient.getAccessToken() ||
+      typeof controlCenterClient.listMcpOAuthConnections !== "function"
+    ) {
+      return;
+    }
+    set({ mcpOAuthLoading: true });
+    try {
+      const connections = await controlCenterClient.listMcpOAuthConnections();
+      set({ mcpOAuthConnections: connections, mcpOAuthLoading: false });
+    } catch {
+      set({ mcpOAuthLoading: false });
+    }
+  },
+
+  startMcpOAuthFlow: async (input) => {
+    const { controlCenterClient } = get();
+    if (typeof controlCenterClient.startMcpOAuth !== "function") {
+      throw new Error("当前中控客户端不支持 MCP OAuth 2.0 授权。");
+    }
+    const res = await controlCenterClient.startMcpOAuth(input);
+    set((s) => ({
+      mcpOAuthConnections: [
+        res.connection,
+        ...s.mcpOAuthConnections.filter((c) => c.mcpServerId !== res.connection.mcpServerId)
+      ]
+    }));
+    return res;
+  },
+
+  completeMcpOAuthCallback: async (input) => {
+    const { controlCenterClient } = get();
+    if (typeof controlCenterClient.completeMcpOAuthCallback !== "function") {
+      throw new Error("当前中控客户端不支持 MCP OAuth 2.0 回调交换。");
+    }
+    const conn = await controlCenterClient.completeMcpOAuthCallback(input);
+    set((s) => ({
+      mcpOAuthConnections: [
+        conn,
+        ...s.mcpOAuthConnections.filter((c) => c.mcpServerId !== conn.mcpServerId)
+      ]
+    }));
+    return conn;
+  },
+
+  refreshMcpOAuthConnection: async (mcpServerId) => {
+    const { controlCenterClient } = get();
+    if (typeof controlCenterClient.refreshMcpOAuthConnection !== "function") {
+      throw new Error("当前中控客户端不支持刷新 MCP OAuth 2.0 令牌。");
+    }
+    const conn = await controlCenterClient.refreshMcpOAuthConnection(mcpServerId);
+    set((s) => ({
+      mcpOAuthConnections: [
+        conn,
+        ...s.mcpOAuthConnections.filter((c) => c.mcpServerId !== conn.mcpServerId)
+      ]
+    }));
+    return conn;
+  },
+
+  revokeMcpOAuthConnection: async (mcpServerId) => {
+    const { controlCenterClient } = get();
+    if (typeof controlCenterClient.revokeMcpOAuthConnection !== "function") {
+      throw new Error("当前中控客户端不支持撤销 MCP OAuth 2.0 授权。");
+    }
+    await controlCenterClient.revokeMcpOAuthConnection(mcpServerId);
+    set((s) => ({
+      mcpOAuthConnections: s.mcpOAuthConnections.map((c) =>
+        c.mcpServerId === mcpServerId
+          ? {
+              ...c,
+              status: "revoked",
+              hasAccessToken: false,
+              hasRefreshToken: false,
+              tokenMasked: null
+            }
+          : c
+      )
+    }));
   },
 
   loadAccountUsageData: async (range) => {
@@ -2573,6 +2847,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       myUsageDashboard: null,
       myUsageLogs: [],
       myQuotas: [],
+      shareModalOpen: false,
+      shareTargetArtifactId: null,
+      orgShares: [],
+      sharedPreviewOpen: false,
+      sharedPreviewError: null,
+      sharedPreviewDetail: null,
+      mcpOAuthConnections: [],
       ...(executionMode === "cloud"
         ? {
             workspaces: [],
@@ -5851,6 +6132,43 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
   }
 }));
+
+// 监听浏览器弹窗回传的远程 MCP OAuth 2.0 授权码
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("message", (event: MessageEvent) => {
+    const payload = event.data as
+      | { type?: unknown; code?: unknown; state?: unknown; error?: unknown }
+      | null
+      | undefined;
+    if (!payload || payload.type !== "tracking-harness-mcp-oauth-callback") return;
+    const state = useHarnessStore.getState();
+    if (state.authStatus !== "authenticated") return;
+    try {
+      const ccOrigin = new URL(state.controlCenterUrl).origin;
+      if (event.origin && event.origin !== ccOrigin) return;
+    } catch {
+      return;
+    }
+    const errText = typeof payload.error === "string" ? payload.error.trim() : "";
+    if (errText) {
+      state.showToast(`MCP OAuth 2.0 授权失败：${errText}`);
+      return;
+    }
+    const code = typeof payload.code === "string" ? payload.code.trim() : "";
+    const oauthState = typeof payload.state === "string" ? payload.state.trim() : "";
+    if (!code || !oauthState) return;
+    void state
+      .completeMcpOAuthCallback({ code, state: oauthState })
+      .then(() => {
+        useHarnessStore.getState().showToast("MCP OAuth 2.0 授权已完成。");
+      })
+      .catch((err) => {
+        useHarnessStore
+          .getState()
+          .showToast(err instanceof Error ? err.message : "MCP OAuth 2.0 授权完成失败。");
+      });
+  });
+}
 
 // 监听系统浅色/深色偏好变化，仅在 themePreference === "system" 时跟随切换
 if (typeof window !== "undefined" && typeof window.matchMedia === "function") {

@@ -21,25 +21,132 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
   return stdout.trim();
 }
 
-const tempDirs: string[] = [];
+const RETRYABLE_FS_ERROR_CODES = new Set(["EBUSY", "EPERM", "ENOTEMPTY", "EMFILE", "ENFILE"]);
+
+type FsRmFn = (
+  targetPath: string,
+  options: { recursive: boolean; force: boolean; maxRetries: number; retryDelay: number }
+) => Promise<void>;
+
+interface RemoveDirOptions {
+  maxRetries?: number;
+  retryDelayMs?: number;
+  rmImpl?: FsRmFn;
+}
+
+interface ClosableResource {
+  close: () => Promise<void> | void;
+}
+
+async function removeDirWithRetry(dir: string, options: RemoveDirOptions = {}): Promise<void> {
+  const maxRetries = options.maxRetries ?? 6;
+  const retryDelayMs = options.retryDelayMs ?? 120;
+  const rmImpl: FsRmFn =
+    options.rmImpl ?? ((targetPath, rmOpts) => fs.rm(targetPath, rmOpts));
+
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rmImpl(dir, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100
+      });
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") {
+        return;
+      }
+      if (!code || !RETRYABLE_FS_ERROR_CODES.has(code) || attempt >= maxRetries) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs * (attempt + 1)));
+    }
+  }
+}
+
+/**
+ * 统一追踪测试期间创建的 driver、原生 SQLite 连接与临时目录，
+ * 确保 afterEach 严格先关闭所有句柄再带退避重试删除目录，杜绝 Windows EBUSY 锁冲突与跨用例污染。
+ * @author ding.shichen
+ */
+class TestResourceRegistry {
+  private readonly closables: ClosableResource[] = [];
+  private readonly tempDirs: string[] = [];
+
+  trackClosable<T extends ClosableResource>(resource: T): T {
+    this.closables.push(resource);
+    return resource;
+  }
+
+  trackDir(dir: string): string {
+    this.tempDirs.push(dir);
+    return dir;
+  }
+
+  async cleanup(options: RemoveDirOptions = {}): Promise<void> {
+    const closablesToRelease = this.closables.splice(0).reverse();
+    const dirsToRemove = Array.from(new Set(this.tempDirs.splice(0).reverse()));
+    const errors: unknown[] = [];
+
+    for (const resource of closablesToRelease) {
+      try {
+        await resource.close();
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+
+    for (const dir of dirsToRemove) {
+      try {
+        await removeDirWithRetry(dir, options);
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+
+    if (errors.length === 1) {
+      throw errors[0];
+    }
+    if (errors.length > 1) {
+      throw new AggregateError(errors, `清理 ${errors.length} 项测试资源失败`);
+    }
+  }
+}
+
+const resources = new TestResourceRegistry();
 
 async function makeTempWorkspace(): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "th-local-"));
-  tempDirs.push(dir);
-  return dir;
+  return resources.trackDir(dir);
+}
+
+function createTrackedDriver(
+  options?: Parameters<typeof createLocalDriver>[0]
+): ReturnType<typeof createLocalDriver> {
+  return resources.trackClosable(createLocalDriver(options));
+}
+
+function trackSqliteDb<T extends { open: boolean; close: () => unknown }>(db: T): T {
+  resources.trackClosable({
+    close: () => {
+      if (db.open) {
+        db.close();
+      }
+    }
+  });
+  return db;
 }
 
 afterEach(async () => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
+  await resources.cleanup();
+}, 15_000);
 
 describe("driver-local", () => {
   it("performs safe FS read/write/edit/grep/tree and blocks traversal", async () => {
     const root = await makeTempWorkspace();
-    const driver = createLocalDriver({
+    const driver = createTrackedDriver({
       workspaceRoot: root,
       dbPath: ":memory:",
       enableBrowser: false
@@ -74,7 +181,7 @@ describe("driver-local", () => {
     const root = await makeTempWorkspace();
     const dbPath = path.join(root, ".tracking-harness", "test.db");
 
-    const driver1 = createLocalDriver({
+    const driver1 = createTrackedDriver({
       workspaceRoot: root,
       dbPath,
       enableBrowser: false
@@ -108,7 +215,7 @@ describe("driver-local", () => {
     await driver1.close();
 
     // 重新打开 SQLite 数据库以验证持久化和 seq 回放游标
-    const driver2 = createLocalDriver({
+    const driver2 = createTrackedDriver({
       workspaceRoot: root,
       dbPath,
       enableBrowser: false
@@ -153,14 +260,14 @@ describe("driver-local", () => {
     } finally {
       await driver2.close();
     }
-  });
+  }, 15_000);
 
   it("migrates legacy SQLite sessions tables lacking metadata columns", async () => {
     const root = await makeTempWorkspace();
     const dbPath = path.join(root, ".tracking-harness", "legacy.db");
     const Database = (await import("better-sqlite3")).default;
     await fs.mkdir(path.dirname(dbPath), { recursive: true });
-    const legacyDb = new Database(dbPath);
+    const legacyDb = trackSqliteDb(new Database(dbPath));
     legacyDb.exec(`
       CREATE TABLE sessions (
         id TEXT PRIMARY KEY,
@@ -178,7 +285,7 @@ describe("driver-local", () => {
     `);
     legacyDb.close();
 
-    const driver = createLocalDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
+    const driver = createTrackedDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
     try {
       const migrated = await driver.persistence.sessions.get("s-old");
       expect(migrated?.isUnread).toBe(false);
@@ -201,7 +308,7 @@ describe("driver-local", () => {
       await driver.close();
     }
     // 校验静态迁移已彻底移除旧列 workbench_mode
-    const checkDb = new Database(dbPath);
+    const checkDb = trackSqliteDb(new Database(dbPath));
     try {
       const migratedCols = (
         checkDb.prepare("PRAGMA table_info(sessions)").all() as Array<{ name: string }>
@@ -210,13 +317,13 @@ describe("driver-local", () => {
     } finally {
       checkDb.close();
     }
-  });
+  }, 15_000);
 
   it("persists, updates, lists, and deletes environment presets in SQLite", async () => {
     const root = await makeTempWorkspace();
     const dbPath = path.join(root, ".tracking-harness", "presets.db");
 
-    const driver1 = createLocalDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
+    const driver1 = createTrackedDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
     await driver1.persistence.settings.savePreset({
       id: "preset-1",
       name: "Frontend Review",
@@ -244,7 +351,7 @@ describe("driver-local", () => {
     });
     await driver1.close();
 
-    const driver2 = createLocalDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
+    const driver2 = createTrackedDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
     try {
       const list = await driver2.persistence.settings.listPresets();
       expect(list.map((p) => p.id)).toEqual(["preset-2", "preset-1"]);
@@ -265,105 +372,101 @@ describe("driver-local", () => {
     const homeDir = await makeTempWorkspace();
     const sharedDir = await makeTempWorkspace();
 
+    await fs.mkdir(path.join(wsDir, ".tracking-harness", "skills", "priority-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(wsDir, ".tracking-harness", "skills", "priority-skill", "SKILL.md"),
+      "---\nname: priority-skill\ndescription: Workspace tracking-harness wins\n---\n# TH\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(wsDir, ".agents", "skills", "priority-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(wsDir, ".agents", "skills", "priority-skill", "SKILL.md"),
+      "---\nname: priority-skill\ndescription: Should be shadowed by tracking-harness\n---\n# Shadowed\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(wsDir, ".agents", "skills", "ws-agent-skill", "references"), { recursive: true });
+    await fs.writeFile(
+      path.join(wsDir, ".agents", "skills", "ws-agent-skill", "SKILL.md"),
+      [
+        "---",
+        "name: ws-agent-skill",
+        "description: >-",
+        "  Folded workspace agent",
+        "  description line.",
+        "---",
+        "# Workspace Agent Skill"
+      ].join("\n"),
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(wsDir, ".agents", "skills", "ws-agent-skill", "references", "guide.md"),
+      "Workspace guide content\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(homeDir, ".agents", "skills", "ws-agent-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(homeDir, ".agents", "skills", "ws-agent-skill", "SKILL.md"),
+      "---\ndescription: Shadowed home agent skill\n---\n# Home Shadowed\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(homeDir, ".agents", "skills", "user-agent-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(homeDir, ".agents", "skills", "user-agent-skill", "SKILL.md"),
+      "---\nname: user-agent-skill\ndescription: |\n  Literal user line 1\n  Literal user line 2\n---\n# User Skill\n",
+      "utf8"
+    );
+
+    await fs.writeFile(
+      path.join(sharedDir, "SKILL.md"),
+      "---\nname: symlinked-agent-skill\ndescription: Linked global skill\n---\n# Linked\n",
+      "utf8"
+    );
+    await fs.symlink(
+      sharedDir,
+      path.join(homeDir, ".agents", "skills", "symlinked-agent-skill"),
+      process.platform === "win32" ? "junction" : "dir"
+    );
+
+    await fs.writeFile(path.join(wsDir, "secret.txt"), "top-secret\n", "utf8");
+
+    const driver = createTrackedDriver({
+      workspaceRoot: wsDir,
+      dbPath: ":memory:",
+      homeDir,
+      enableBrowser: false
+    });
+
     try {
-      await fs.mkdir(path.join(wsDir, ".tracking-harness", "skills", "priority-skill"), { recursive: true });
-      await fs.writeFile(
-        path.join(wsDir, ".tracking-harness", "skills", "priority-skill", "SKILL.md"),
-        "---\nname: priority-skill\ndescription: Workspace tracking-harness wins\n---\n# TH\n",
-        "utf8"
-      );
+      const skills = await driver.env.listSkills(wsDir);
+      const byId = new Map(skills.map((s) => [s.id, s]));
 
-      await fs.mkdir(path.join(wsDir, ".agents", "skills", "priority-skill"), { recursive: true });
-      await fs.writeFile(
-        path.join(wsDir, ".agents", "skills", "priority-skill", "SKILL.md"),
-        "---\nname: priority-skill\ndescription: Should be shadowed by tracking-harness\n---\n# Shadowed\n",
-        "utf8"
-      );
+      expect(byId.get("priority-skill")?.description).toBe("Workspace tracking-harness wins");
+      expect(byId.get("ws-agent-skill")?.description).toBe("Folded workspace agent description line.");
+      expect(byId.get("ws-agent-skill")?.path).toBe("/skills/ws-agent-skill/SKILL.md");
+      expect(byId.get("user-agent-skill")?.description).toContain("Literal user line 1");
+      expect(byId.get("symlinked-agent-skill")?.description).toBe("Linked global skill");
 
-      await fs.mkdir(path.join(wsDir, ".agents", "skills", "ws-agent-skill", "references"), { recursive: true });
-      await fs.writeFile(
-        path.join(wsDir, ".agents", "skills", "ws-agent-skill", "SKILL.md"),
-        [
-          "---",
-          "name: ws-agent-skill",
-          "description: >-",
-          "  Folded workspace agent",
-          "  description line.",
-          "---",
-          "# Workspace Agent Skill"
-        ].join("\n"),
-        "utf8"
-      );
-      await fs.writeFile(
-        path.join(wsDir, ".agents", "skills", "ws-agent-skill", "references", "guide.md"),
-        "Workspace guide content\n",
-        "utf8"
-      );
+      const readSkill = await driver.env.readSkillFile?.(wsDir, "/skills/ws-agent-skill/SKILL.md");
+      expect(readSkill).toContain("# Workspace Agent Skill");
 
-      await fs.mkdir(path.join(homeDir, ".agents", "skills", "ws-agent-skill"), { recursive: true });
-      await fs.writeFile(
-        path.join(homeDir, ".agents", "skills", "ws-agent-skill", "SKILL.md"),
-        "---\ndescription: Shadowed home agent skill\n---\n# Home Shadowed\n",
-        "utf8"
-      );
+      const readRef = await driver.env.readSkillFile?.(wsDir, "/skills/ws-agent-skill/references/guide.md");
+      expect(readRef).toBe("Workspace guide content\n");
 
-      await fs.mkdir(path.join(homeDir, ".agents", "skills", "user-agent-skill"), { recursive: true });
-      await fs.writeFile(
-        path.join(homeDir, ".agents", "skills", "user-agent-skill", "SKILL.md"),
-        "---\nname: user-agent-skill\ndescription: |\n  Literal user line 1\n  Literal user line 2\n---\n# User Skill\n",
-        "utf8"
-      );
-
-      await fs.writeFile(
-        path.join(sharedDir, "SKILL.md"),
-        "---\nname: symlinked-agent-skill\ndescription: Linked global skill\n---\n# Linked\n",
-        "utf8"
-      );
-      await fs.symlink(
-        sharedDir,
-        path.join(homeDir, ".agents", "skills", "symlinked-agent-skill"),
-        process.platform === "win32" ? "junction" : "dir"
-      );
-
-      await fs.writeFile(path.join(wsDir, "secret.txt"), "top-secret\n", "utf8");
-
-      const driver = createLocalDriver({
-        workspaceRoot: wsDir,
-        dbPath: ":memory:",
-        homeDir
-      });
-
-      try {
-        const skills = await driver.env.listSkills(wsDir);
-        const byId = new Map(skills.map((s) => [s.id, s]));
-
-        expect(byId.get("priority-skill")?.description).toBe("Workspace tracking-harness wins");
-        expect(byId.get("ws-agent-skill")?.description).toBe("Folded workspace agent description line.");
-        expect(byId.get("ws-agent-skill")?.path).toBe("/skills/ws-agent-skill/SKILL.md");
-        expect(byId.get("user-agent-skill")?.description).toContain("Literal user line 1");
-        expect(byId.get("symlinked-agent-skill")?.description).toBe("Linked global skill");
-
-        const readSkill = await driver.env.readSkillFile?.(wsDir, "/skills/ws-agent-skill/SKILL.md");
-        expect(readSkill).toContain("# Workspace Agent Skill");
-
-        const readRef = await driver.env.readSkillFile?.(wsDir, "/skills/ws-agent-skill/references/guide.md");
-        expect(readRef).toBe("Workspace guide content\n");
-
-        const traversal = await driver.env.readSkillFile?.(wsDir, "/skills/ws-agent-skill/../../../secret.txt");
-        expect(traversal).toBeNull();
-      } finally {
-        await driver.close();
-      }
+      const traversal = await driver.env.readSkillFile?.(wsDir, "/skills/ws-agent-skill/../../../secret.txt");
+      expect(traversal).toBeNull();
     } finally {
-      await fs.rm(sharedDir, { recursive: true, force: true });
-      await fs.rm(homeDir, { recursive: true, force: true });
+      await driver.close();
     }
   });
 
   it("#91 getStorageStats 准确统计本地与 local-process 模式下的 SQLite、工作区占用与去重文件数", async () => {
     const wsLocalProcess = await makeTempWorkspace();
     const lpDbPath = path.join(wsLocalProcess, ".tracking-harness", "harness.db");
-    const lpDriver = createLocalDriver({
+    const lpDriver = createTrackedDriver({
       workspaceRoot: wsLocalProcess,
       dbPath: lpDbPath,
       homeDir: wsLocalProcess,
@@ -421,7 +524,7 @@ describe("driver-local", () => {
     const wsExternal = await makeTempWorkspace();
     const homeExternal = await makeTempWorkspace();
     const extDbPath = path.join(homeExternal, ".tracking-harness", "custom.db");
-    const extDriver = createLocalDriver({
+    const extDriver = createTrackedDriver({
       workspaceRoot: wsExternal,
       dbPath: extDbPath,
       homeDir: homeExternal,
@@ -438,7 +541,6 @@ describe("driver-local", () => {
       expect(extStats!.dbPath).toBe("~/.tracking-harness/custom.db");
     } finally {
       await extDriver.close();
-      await fs.rm(homeExternal, { recursive: true, force: true });
     }
   });
 
@@ -447,108 +549,103 @@ describe("driver-local", () => {
     const homeDir = await makeTempWorkspace();
     const outsideDir = await makeTempWorkspace();
 
+    await fs.mkdir(path.join(wsDir, ".agents", "skills", "proj-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(wsDir, ".agents", "skills", "proj-skill", "SKILL.md"),
+      "---\nname: proj-skill\ndescription: Project scoped skill\n---\n# Project Skill\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(homeDir, ".agents", "skills", "global-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(homeDir, ".agents", "skills", "global-skill", "SKILL.md"),
+      "---\nname: global-skill\ndescription: Global scoped skill\n---\n# Global Skill\n",
+      "utf8"
+    );
+
+    // 工作区同名技能覆盖全局时应标记为 project 作用域
+    await fs.mkdir(path.join(homeDir, ".agents", "skills", "proj-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(homeDir, ".agents", "skills", "proj-skill", "SKILL.md"),
+      "---\nname: proj-skill\ndescription: Shadowed global skill\n---\n# Global Shadow\n",
+      "utf8"
+    );
+
+    await fs.writeFile(path.join(wsDir, "AGENTS.md"), "# Project Rules\nInitial rule\n", "utf8");
+    await fs.mkdir(path.join(homeDir, ".tracking-harness"), { recursive: true });
+    await fs.writeFile(
+      path.join(homeDir, ".tracking-harness", "AGENTS.md"),
+      "# Global Rules\nUser preference\n",
+      "utf8"
+    );
+    await fs.writeFile(path.join(outsideDir, "secret.txt"), "DO_NOT_TOUCH", "utf8");
+
+    const driver = createTrackedDriver({
+      workspaceRoot: wsDir,
+      dbPath: ":memory:",
+      homeDir,
+      enableBrowser: false
+    });
+
     try {
-      await fs.mkdir(path.join(wsDir, ".agents", "skills", "proj-skill"), { recursive: true });
-      await fs.writeFile(
-        path.join(wsDir, ".agents", "skills", "proj-skill", "SKILL.md"),
-        "---\nname: proj-skill\ndescription: Project scoped skill\n---\n# Project Skill\n",
-        "utf8"
+      const skills = await driver.env.listSkills(wsDir);
+      const skillMap = new Map(skills.map((s) => [s.id, s]));
+      expect(skillMap.get("proj-skill")?.scope).toBe("project");
+      expect(skillMap.get("proj-skill")?.description).toBe("Project scoped skill");
+      expect(skillMap.get("global-skill")?.scope).toBe("global");
+
+      const memories = await driver.env.listMemoryFiles(wsDir);
+      const memMap = new Map(memories.map((m) => [m.path, m]));
+      expect(memMap.get("/memories/AGENTS.md")?.scope).toBe("project");
+      expect(memMap.get("/memories/AGENTS.md")?.enabled).toBe(true);
+      expect(memMap.get("/memories/USER_AGENTS.md")?.scope).toBe("global");
+
+      // 合法读取与在线编辑写入
+      const initialBody = await driver.env.readMemoryFile?.(wsDir, "/memories/AGENTS.md");
+      expect(initialBody).toContain("Initial rule");
+
+      const updatedBody = "# Project Rules\nUpdated enterprise policy with detailed guidelines.\n";
+      const saved = await driver.env.writeMemoryFile?.(wsDir, "/memories/AGENTS.md", updatedBody);
+      expect(saved?.tokensEstimate).toBe(Math.ceil(updatedBody.length / 4));
+      expect(await fs.readFile(path.join(wsDir, "AGENTS.md"), "utf8")).toBe(updatedBody);
+
+      // 新建 .tracking-harness/MEMORY.md
+      const createdMem = await driver.env.writeMemoryFile?.(
+        wsDir,
+        "/memories/MEMORY.md",
+        "# Workspace Memory\nSaved note.\n"
       );
+      expect(createdMem?.path).toBe("/memories/MEMORY.md");
+      expect(createdMem?.scope).toBe("project");
 
-      await fs.mkdir(path.join(homeDir, ".agents", "skills", "global-skill"), { recursive: true });
-      await fs.writeFile(
-        path.join(homeDir, ".agents", "skills", "global-skill", "SKILL.md"),
-        "---\nname: global-skill\ndescription: Global scoped skill\n---\n# Global Skill\n",
-        "utf8"
+      // 路径穿越与非法虚拟路径全部拦截
+      expect(await driver.env.readMemoryFile?.(wsDir, "/memories/../outside/secret.txt")).toBeNull();
+      expect(await driver.env.readMemoryFile?.(wsDir, "/memories/unknown.md")).toBeNull();
+      expect(await driver.env.readMemoryFile?.(wsDir, "..\\secret.txt")).toBeNull();
+      await expect(
+        driver.env.writeMemoryFile!(wsDir, "/memories/../secret.txt", "pwned")
+      ).rejects.toThrow(/denied/i);
+      await expect(
+        driver.env.writeMemoryFile!(wsDir, "/memories/custom.md", "unauthorized")
+      ).rejects.toThrow(/denied/i);
+
+      // 若 .tracking-harness 目录被替换为指向外部目录的符号链接/junction，必须拒绝读写
+      const thDir = path.join(wsDir, ".tracking-harness");
+      await fs.writeFile(path.join(outsideDir, "MEMORY.md"), "OUTSIDE_MEM_SECRET", "utf8");
+      await removeDirWithRetry(thDir);
+      await fs.symlink(
+        outsideDir,
+        thDir,
+        process.platform === "win32" ? "junction" : "dir"
       );
-
-      // 工作区同名技能覆盖全局时应标记为 project 作用域
-      await fs.mkdir(path.join(homeDir, ".agents", "skills", "proj-skill"), { recursive: true });
-      await fs.writeFile(
-        path.join(homeDir, ".agents", "skills", "proj-skill", "SKILL.md"),
-        "---\nname: proj-skill\ndescription: Shadowed global skill\n---\n# Global Shadow\n",
-        "utf8"
-      );
-
-      await fs.writeFile(path.join(wsDir, "AGENTS.md"), "# Project Rules\nInitial rule\n", "utf8");
-      await fs.mkdir(path.join(homeDir, ".tracking-harness"), { recursive: true });
-      await fs.writeFile(
-        path.join(homeDir, ".tracking-harness", "AGENTS.md"),
-        "# Global Rules\nUser preference\n",
-        "utf8"
-      );
-      await fs.writeFile(path.join(outsideDir, "secret.txt"), "DO_NOT_TOUCH", "utf8");
-
-      const driver = createLocalDriver({
-        workspaceRoot: wsDir,
-        dbPath: ":memory:",
-        homeDir,
-        enableBrowser: false
-      });
-
-      try {
-        const skills = await driver.env.listSkills(wsDir);
-        const skillMap = new Map(skills.map((s) => [s.id, s]));
-        expect(skillMap.get("proj-skill")?.scope).toBe("project");
-        expect(skillMap.get("proj-skill")?.description).toBe("Project scoped skill");
-        expect(skillMap.get("global-skill")?.scope).toBe("global");
-
-        const memories = await driver.env.listMemoryFiles(wsDir);
-        const memMap = new Map(memories.map((m) => [m.path, m]));
-        expect(memMap.get("/memories/AGENTS.md")?.scope).toBe("project");
-        expect(memMap.get("/memories/AGENTS.md")?.enabled).toBe(true);
-        expect(memMap.get("/memories/USER_AGENTS.md")?.scope).toBe("global");
-
-        // 合法读取与在线编辑写入
-        const initialBody = await driver.env.readMemoryFile?.(wsDir, "/memories/AGENTS.md");
-        expect(initialBody).toContain("Initial rule");
-
-        const updatedBody = "# Project Rules\nUpdated enterprise policy with detailed guidelines.\n";
-        const saved = await driver.env.writeMemoryFile?.(wsDir, "/memories/AGENTS.md", updatedBody);
-        expect(saved?.tokensEstimate).toBe(Math.ceil(updatedBody.length / 4));
-        expect(await fs.readFile(path.join(wsDir, "AGENTS.md"), "utf8")).toBe(updatedBody);
-
-        // 新建 .tracking-harness/MEMORY.md
-        const createdMem = await driver.env.writeMemoryFile?.(
-          wsDir,
-          "/memories/MEMORY.md",
-          "# Workspace Memory\nSaved note.\n"
-        );
-        expect(createdMem?.path).toBe("/memories/MEMORY.md");
-        expect(createdMem?.scope).toBe("project");
-
-        // 路径穿越与非法虚拟路径全部拦截
-        expect(await driver.env.readMemoryFile?.(wsDir, "/memories/../outside/secret.txt")).toBeNull();
-        expect(await driver.env.readMemoryFile?.(wsDir, "/memories/unknown.md")).toBeNull();
-        expect(await driver.env.readMemoryFile?.(wsDir, "..\\secret.txt")).toBeNull();
-        await expect(
-          driver.env.writeMemoryFile!(wsDir, "/memories/../secret.txt", "pwned")
-        ).rejects.toThrow(/denied/i);
-        await expect(
-          driver.env.writeMemoryFile!(wsDir, "/memories/custom.md", "unauthorized")
-        ).rejects.toThrow(/denied/i);
-
-        // 若 .tracking-harness 目录被替换为指向外部目录的符号链接/junction，必须拒绝读写
-        const thDir = path.join(wsDir, ".tracking-harness");
-        await fs.writeFile(path.join(outsideDir, "MEMORY.md"), "OUTSIDE_MEM_SECRET", "utf8");
-        await fs.rm(thDir, { recursive: true, force: true });
-        await fs.symlink(
-          outsideDir,
-          thDir,
-          process.platform === "win32" ? "junction" : "dir"
-        );
-        expect(await driver.env.readMemoryFile?.(wsDir, "/memories/MEMORY.md")).toBeNull();
-        await expect(
-          driver.env.writeMemoryFile!(wsDir, "/memories/MEMORY.md", "overwrite-outside")
-        ).rejects.toThrow(/escapes allowed root/i);
-        expect(await fs.readFile(path.join(outsideDir, "MEMORY.md"), "utf8")).toBe("OUTSIDE_MEM_SECRET");
-        expect(await fs.readFile(path.join(outsideDir, "secret.txt"), "utf8")).toBe("DO_NOT_TOUCH");
-      } finally {
-        await driver.close();
-      }
+      expect(await driver.env.readMemoryFile?.(wsDir, "/memories/MEMORY.md")).toBeNull();
+      await expect(
+        driver.env.writeMemoryFile!(wsDir, "/memories/MEMORY.md", "overwrite-outside")
+      ).rejects.toThrow(/escapes allowed root/i);
+      expect(await fs.readFile(path.join(outsideDir, "MEMORY.md"), "utf8")).toBe("OUTSIDE_MEM_SECRET");
+      expect(await fs.readFile(path.join(outsideDir, "secret.txt"), "utf8")).toBe("DO_NOT_TOUCH");
     } finally {
-      await fs.rm(homeDir, { recursive: true, force: true });
-      await fs.rm(outsideDir, { recursive: true, force: true });
+      await driver.close();
     }
   });
 
@@ -560,7 +657,7 @@ describe("driver-local", () => {
     // 1. 先模拟无 search_docs/search_docs_fts 的旧版 SQLite 数据库，验证启动自动回填存量数据
     const Database = (await import("better-sqlite3")).default;
     await fs.mkdir(path.dirname(dbPath), { recursive: true });
-    const legacyDb = new Database(dbPath);
+    const legacyDb = trackSqliteDb(new Database(dbPath));
     legacyDb.exec(`
       CREATE TABLE sessions (
         id TEXT PRIMARY KEY,
@@ -619,7 +716,7 @@ describe("driver-local", () => {
       );
     legacyDb.close();
 
-    const driver = createLocalDriver({
+    const driver = createTrackedDriver({
       workspaceRoot: wsA,
       dbPath,
       enableBrowser: false
@@ -771,12 +868,12 @@ describe("driver-local", () => {
     } finally {
       await driver.close();
     }
-  });
+  }, 15_000);
 
   it("#101 支持 fs.delete、事件日志 truncateAfter、单调递增 seq 与 FTS5 搜索索引同步重建", async () => {
     const root = await makeTempWorkspace();
     const dbPath = path.join(root, ".tracking-harness", "rewind.db");
-    const driver = createLocalDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
+    const driver = createTrackedDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
 
     try {
       await driver.fs.write("/created-in-turn2.txt", "temporary content");
@@ -850,7 +947,7 @@ describe("driver-local", () => {
   it("persists session-level reasoningEffort overrides and supports resetting to null", async () => {
     const root = await makeTempWorkspace();
     const dbPath = path.join(root, "harness-reasoning.db");
-    const driver = createLocalDriver({
+    const driver = createTrackedDriver({
       workspaceRoot: root,
       dbPath,
       enableBrowser: false
@@ -892,12 +989,12 @@ describe("driver-local", () => {
 
   it("supports sandbox hostLabel and environmentMode overrides while defaulting to local host (#124)", async () => {
     const root = await makeTempWorkspace();
-    const localDriver = createLocalDriver({
+    const localDriver = createTrackedDriver({
       workspaceRoot: root,
       dbPath: ":memory:",
       enableBrowser: false
     });
-    const sandboxDriver = createLocalDriver({
+    const sandboxDriver = createTrackedDriver({
       workspaceRoot: root,
       dbPath: ":memory:",
       enableBrowser: false,
@@ -935,15 +1032,15 @@ describe("driver-local", () => {
     const subDir = path.join(repoRoot, "packages", "app");
     await fs.mkdir(subDir, { recursive: true });
     // 不保留 untracked 文件干扰 clean 判断
-    await fs.rm(path.join(repoRoot, "packages"), { recursive: true, force: true });
+    await removeDirWithRetry(path.join(repoRoot, "packages"));
 
-    const driver = createLocalDriver({
+    const driver = createTrackedDriver({
       workspaceRoot: repoRoot,
       dbPath: path.join(dataDir, "harness-wt.db"),
       enableBrowser: false
     });
 
-    let driverReopened: ReturnType<typeof createLocalDriver> | null = null;
+    let driverReopened: ReturnType<typeof createTrackedDriver> | null = null;
     try {
       const nonGitEnv = await driver.env.getEnvironmentInfo(nonGitRoot);
       expect(nonGitEnv.isGitRepo).toBe(false);
@@ -994,7 +1091,7 @@ describe("driver-local", () => {
       });
       await driver.close();
 
-      driverReopened = createLocalDriver({
+      driverReopened = createTrackedDriver({
         workspaceRoot: repoRoot,
         dbPath: path.join(dataDir, "harness-wt.db"),
         enableBrowser: false
@@ -1068,7 +1165,7 @@ describe("driver-local", () => {
       await driverReopened?.close().catch(() => {});
       await driver.close().catch(() => {});
     }
-  });
+  }, 20_000);
 
   it("reads SKILL.md with UTF-8 BOM and CRLF line endings normalized to LF", async () => {
     const wsDir = await makeTempWorkspace();
@@ -1100,7 +1197,7 @@ describe("driver-local", () => {
       description: "React and Next.js performance optimization guidelines."
     });
 
-    const driver = createLocalDriver({
+    const driver = createTrackedDriver({
       workspaceRoot: wsDir,
       dbPath: ":memory:",
       homeDir,
@@ -1177,5 +1274,114 @@ describe("driver-local", () => {
     } finally {
       await driver.close();
     }
+  });
+
+  it("releases tracked SQLite drivers before removing temp directories so unclosed handles never trigger EBUSY (#153)", async () => {
+    const dir = await makeTempWorkspace();
+    const localRegistry = new TestResourceRegistry();
+    localRegistry.trackDir(dir);
+
+    const closedDriver = localRegistry.trackClosable(
+      createLocalDriver({
+        workspaceRoot: dir,
+        dbPath: path.join(dir, "closed-first.db"),
+        enableBrowser: false
+      })
+    );
+    await closedDriver.close();
+
+    // 模拟用例因超时提前中止、未执行 finally close() 的磁盘 WAL SQLite 连接
+    const unclosedDriver = localRegistry.trackClosable(
+      createLocalDriver({
+        workspaceRoot: dir,
+        dbPath: path.join(dir, "unclosed-wt.db"),
+        enableBrowser: false
+      })
+    );
+    const now = new Date().toISOString();
+    await unclosedDriver.persistence.sessions.create({
+      id: "sess-unclosed-153",
+      title: "Unclosed Handle Regression",
+      status: "idle",
+      permissionMode: "code",
+      workspaceRoot: dir,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+    await unclosedDriver.persistence.events.append("sess-unclosed-153", "run-153", {
+      type: "message.user",
+      messageId: "m-153",
+      content: "verify WAL cleanup before dir removal",
+      attachments: []
+    });
+
+    await expect(localRegistry.cleanup()).resolves.toBeUndefined();
+    await expect(fs.access(dir)).rejects.toThrow();
+  }, 15_000);
+
+  it("retries transient Windows EBUSY/EPERM errors and drains remaining tempDirs without leaking across tests (#153)", async () => {
+    const attempts: Array<{ targetPath: string; maxRetries: number; retryDelay: number }> = [];
+    const transientCodes = ["EBUSY", "EPERM"];
+    await removeDirWithRetry("C:\\mock\\transient-dir", {
+      maxRetries: 4,
+      retryDelayMs: 5,
+      rmImpl: async (targetPath, options) => {
+        attempts.push({
+          targetPath,
+          maxRetries: options.maxRetries,
+          retryDelay: options.retryDelay
+        });
+        if (attempts.length <= transientCodes.length) {
+          throw Object.assign(new Error("resource busy or locked"), {
+            code: transientCodes[attempts.length - 1]
+          });
+        }
+      }
+    });
+    expect(attempts).toHaveLength(3);
+    expect(attempts[0]).toEqual({
+      targetPath: "C:\\mock\\transient-dir",
+      maxRetries: 5,
+      retryDelay: 100
+    });
+
+    const dirOk = await makeTempWorkspace();
+    const dirFail = await makeTempWorkspace();
+    await fs.writeFile(path.join(dirOk, "ok.txt"), "cleanable\n", "utf8");
+    await fs.writeFile(path.join(dirFail, "locked.db"), "stub\n", "utf8");
+
+    let closedCount = 0;
+    const failedCalls: string[] = [];
+    const localRegistry = new TestResourceRegistry();
+    localRegistry.trackClosable({
+      close: () => {
+        closedCount += 1;
+      }
+    });
+    localRegistry.trackDir(dirOk);
+    localRegistry.trackDir(dirFail);
+
+    const rmStub: FsRmFn = async (targetPath, options) => {
+      if (targetPath === dirFail) {
+        failedCalls.push(targetPath);
+        throw Object.assign(new Error("EBUSY persistent lock"), { code: "EBUSY" });
+      }
+      await fs.rm(targetPath, options);
+    };
+
+    await expect(
+      localRegistry.cleanup({ maxRetries: 1, retryDelayMs: 5, rmImpl: rmStub })
+    ).rejects.toThrow(/EBUSY persistent lock/);
+
+    expect(closedCount).toBe(1);
+    expect(failedCalls).toHaveLength(2);
+    await expect(fs.access(dirOk)).rejects.toThrow();
+
+    // 清理异常后队列必须已排空，绝不将失败目录遗留给后续用例的 afterEach
+    await expect(
+      localRegistry.cleanup({ maxRetries: 0, retryDelayMs: 1, rmImpl: rmStub })
+    ).resolves.toBeUndefined();
+    expect(failedCalls).toHaveLength(2);
   });
 });

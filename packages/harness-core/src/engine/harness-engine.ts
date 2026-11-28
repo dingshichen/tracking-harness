@@ -660,7 +660,9 @@ export class HarnessEngine {
       };
     }
 
-    const { result, assets } = await this.mcpManager.testConnectionWithAssets(target);
+    const { result, assets } = await this.mcpManager.testConnectionWithAssets(target, 15_000, {
+      resolveOAuthHeader: (srv) => this.resolveMcpOAuthHeader(srv)
+    });
     if (result.ok) {
       this.mcpAssetsCache.set(target.id, assets);
     }
@@ -2808,7 +2810,9 @@ export class HarnessEngine {
     await this.flushEmits(session.id);
     const allowedMcpServers = this.getAllowedMcpServers(settings);
     const [mcpToolset, { skills, memoryFiles }, existingEvents, groupCtx] = await Promise.all([
-      this.mcpManager.loadEnabledTools(allowedMcpServers),
+      this.mcpManager.loadEnabledTools(allowedMcpServers, {
+        resolveOAuthHeader: (srv) => this.resolveMcpOAuthHeader(srv)
+      }),
       this.loadActiveSkillsAndMemories(session.workspaceRoot, settings),
       this.driver.persistence.events.readAfter(session.id, 0),
       this.resolveSessionGroupContext(session.groupId, session.workspaceRoot)
@@ -3201,6 +3205,44 @@ export class HarnessEngine {
       settings.systemInstructions ? `\n\n[User Custom Instructions]\n${settings.systemInstructions}` : "",
       groupRefs
     ].join("");
+  }
+
+  /**
+   * 当远程 HTTP/SSE MCP 开启了 OAuth 2.0 认证且运行在受控中控上下文中时，
+   * 通过中控 `/mcp-oauth/resolve` 安全解析加密托管的访问令牌，仅在内存中返回供连接器使用。
+   * @author ding.shichen
+   */
+  private async resolveMcpOAuthHeader(server: McpServerConfig): Promise<string | null> {
+    if (server.transport === "stdio" || !server.oauth?.enabled) {
+      return null;
+    }
+    if (server.headers && Object.keys(server.headers).some((k) => k.toLowerCase() === "authorization")) {
+      return null;
+    }
+    const baseUrl = this.managedContext?.managed
+      ? this.managedContext.mcpOAuthGatewayBaseUrl?.replace(/\/+$/, "")
+      : undefined;
+    const llmToken = this.managedContext?.managed ? this.managedContext.llmToken?.trim() : undefined;
+    if (!baseUrl || !llmToken) {
+      return null;
+    }
+    const fetchImpl = this.webToolsFetchImpl ?? this.modelFactoryOptions.fetchImpl ?? fetch;
+    const res = await fetchImpl(`${baseUrl}/resolve`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${llmToken}`
+      },
+      body: JSON.stringify({ mcpServerId: server.id })
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const data = (await res.json()) as { connected?: boolean; authorizationHeader?: string | null };
+    if (data.connected && typeof data.authorizationHeader === "string" && data.authorizationHeader.trim()) {
+      return data.authorizationHeader.trim();
+    }
+    return null;
   }
 
   private async loadActiveSkillsAndMemories(
