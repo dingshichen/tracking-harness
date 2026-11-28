@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { Archive, Key, RefreshCw, StopCircle, Trash2 } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Archive, Check, Copy, Key, RefreshCw, StopCircle, Trash2, X } from "lucide-react";
 import type {
   SessionDetail,
   WorkspaceRuntimeDetail,
@@ -33,6 +33,8 @@ export const RuntimeView: React.FC<{
   const [detail, setDetail] = useState<WorkspaceRuntimeDetail | null>(null);
   const [sessionDetail, setSessionDetail] = useState<SessionDetail | null>(null);
   const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
   const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
   const [rotatingRoutineId, setRotatingRoutineId] = useState<string | null>(null);
@@ -62,6 +64,7 @@ export const RuntimeView: React.FC<{
     setError(null);
     setSessionDetail(null);
     setRotatedSecret(null);
+    setCopiedSecret(false);
     setConfirmDeleteSessionId(null);
     try {
       const res = await client.getWorkspaceRuntimeDetail(wsId);
@@ -77,6 +80,14 @@ export const RuntimeView: React.FC<{
     void loadWorkspaces();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialWorkspaceId]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleSessionAction = async (
     sessionId: string,
@@ -113,11 +124,31 @@ export const RuntimeView: React.FC<{
     try {
       const res = await client.rotateRoutineSecret(selectedWsId, routineId);
       setRotatedSecret(res.webhookSecret);
+      setCopiedSecret(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setRotatingRoutineId(null);
     }
+  };
+
+  const handleCopyRotatedSecret = async () => {
+    if (!rotatedSecret) return;
+    try {
+      await navigator.clipboard?.writeText(rotatedSecret);
+      setCopiedSecret(true);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => setCopiedSecret(false), 1500);
+    } catch {
+      setError("复制失败，请手动选择并复制密钥。");
+    }
+  };
+
+  const handleDismissRotatedSecret = () => {
+    setRotatedSecret(null);
+    setCopiedSecret(false);
   };
 
   const isLocalMode =
@@ -174,11 +205,38 @@ export const RuntimeView: React.FC<{
 
       {rotatedSecret && (
         <div
-          className="rounded-xl p-3 text-xs"
+          data-testid="runtime-rotated-secret-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl p-3 text-xs"
           style={{ backgroundColor: "var(--accent-soft)", border: "1px solid var(--accent)" }}
         >
-          已轮换 Webhook 密钥（请立即复制保存，后续不再明文展示）：{" "}
-          <code className="font-code font-semibold">{rotatedSecret}</code>
+          <div className="min-w-0 flex-1">
+            <span>已轮换 Webhook 密钥（请立即复制保存，后续不再明文展示）：</span>
+            <code className="font-code break-all font-semibold">{rotatedSecret}</code>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="runtime-copy-rotated-secret-btn"
+              onClick={() => void handleCopyRotatedSecret()}
+              className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
+              style={{ border: "1px solid var(--border-subtle)" }}
+            >
+              {copiedSecret ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+              <span>{copiedSecret ? "已复制" : "复制密钥"}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="runtime-dismiss-rotated-secret-btn"
+              aria-label="隐藏并清除已轮换的 Webhook 密钥"
+              title="隐藏密钥"
+              onClick={handleDismissRotatedSecret}
+              className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+              style={{ border: "1px solid var(--border-subtle)" }}
+            >
+              <X className="h-3 w-3" />
+              <span>隐藏</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -250,9 +308,11 @@ export const RuntimeView: React.FC<{
                     className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
                     style={{ backgroundColor: "var(--bg-sidebar)" }}
                   >
-                    <div>
-                      <div className="flex items-center gap-2 font-medium">
-                        <span>{s.title}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-2 font-medium">
+                        <span className="min-w-0 truncate" title={s.title}>
+                          {s.title}
+                        </span>
                         <StatusBadge
                           tone={s.status === "running" ? "accent" : s.status === "error" ? "danger" : "neutral"}
                           label={formatSessionStatusLabel(s.status)}
@@ -263,7 +323,7 @@ export const RuntimeView: React.FC<{
                         ID: {s.id} · 序号: {s.lastSeq} · 更新于 {formatDateTime(s.updatedAt)}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => void handleInspectSession(s.id)}
