@@ -31,7 +31,6 @@ import {
   formatCompactTokens,
   formatContextPercent
 } from "../utils/context-metrics.js";
-import { formatTokenCount, formatUsageSourceLabel } from "../utils/token-usage.js";
 import {
   formatContextCategoryLabel,
   formatPermissionModeLabel
@@ -147,7 +146,6 @@ export const RightInspector: React.FC<{
     activeSessionStatus,
     pendingInterrupt,
     messages,
-    sessionUsage,
     settings,
     sessions,
     activeEphemeralSession,
@@ -174,6 +172,8 @@ export const RightInspector: React.FC<{
   } = useHarnessStore();
 
   const ctxMenu = useOptionalContextMenu();
+  const [contextSectionExpanded, setContextSectionExpanded] = useState(false);
+  const [connectorsSectionExpanded, setConnectorsSectionExpanded] = useState(false);
   const [mcpExpanded, setMcpExpanded] = useState(false);
   const [memoryExpanded, setMemoryExpanded] = useState(false);
   const [groupRefsExpanded, setGroupRefsExpanded] = useState(true);
@@ -226,9 +226,10 @@ export const RightInspector: React.FC<{
     }
   };
 
+  const mcpServers = settings?.mcpServers ?? [];
   const enabledConnectorIds = useMemo(
-    () => new Set((settings?.mcpServers ?? []).filter((s) => s.enabled).map((s) => s.id)),
-    [settings?.mcpServers]
+    () => new Set(mcpServers.filter((s) => s.enabled).map((s) => s.id)),
+    [mcpServers]
   );
   const activeSession = resolveActiveSession({
     sessions,
@@ -972,21 +973,38 @@ export const RightInspector: React.FC<{
         </section>
 
         {/* 3. Whitebox Context Window Monitor */}
-        <section aria-label="上下文预算监控">
-          <div className="mb-1 flex items-baseline justify-between gap-2">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-              上下文
-            </h3>
-            <div className="font-code text-[11px] text-fg-secondary">
-              <span
-                data-testid="context-allocated-summary"
-                className="font-semibold text-fg"
-              >
-                已分配 {formatContextPercent(metrics.allocatedPercent, metrics.allocatedTokens)}
-              </span>{" "}
-              · {formatCompactTokens(metrics.allocatedTokens)} / {formatCompactTokens(metrics.totalTokens)}
-            </div>
-          </div>
+        <section aria-label="上下文预算监控" className="pt-3 border-t border-subtle">
+          <h3 className="m-0">
+            <button
+              type="button"
+              data-testid="inspector-context-toggle"
+              aria-expanded={contextSectionExpanded}
+              aria-controls="inspector-context-panel"
+              title={contextSectionExpanded ? "收起上下文板块" : "展开上下文板块"}
+              onClick={() => setContextSectionExpanded((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1 text-left transition hover:bg-hover"
+            >
+              <span className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
+                <ChevronRight
+                  className={`h-3 w-3 shrink-0 transition-transform ${contextSectionExpanded ? "rotate-90" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>上下文</span>
+              </span>
+              <span className="font-code text-[11px] font-normal text-fg-secondary">
+                <span
+                  data-testid="context-allocated-summary"
+                  className="font-semibold text-fg"
+                >
+                  已分配 {formatContextPercent(metrics.allocatedPercent, metrics.allocatedTokens)}
+                </span>{" "}
+                · {formatCompactTokens(metrics.allocatedTokens)} / {formatCompactTokens(metrics.totalTokens)}
+              </span>
+            </button>
+          </h3>
+
+          {contextSectionExpanded && (
+            <div id="inspector-context-panel" data-testid="inspector-context-panel" className="mt-2">
 
           <div
             data-testid="context-sub-summary"
@@ -1225,128 +1243,95 @@ export const RightInspector: React.FC<{
               }
             />
           </div>
-        </section>
-
-        {/* 3.5. Session Token Usage Summary */}
-        <section
-          aria-label="会话 Token 用量"
-          className="space-y-2 pt-3 border-t border-subtle"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-              会话用量
-            </h3>
-            <button
-              type="button"
-              aria-label="打开账户与用量设置"
-              onClick={() => openSettings("usage")}
-              className="rounded px-1.5 py-0.5 text-[10.5px] font-medium transition hover:bg-hover text-accent"
-            >
-              配额与计费
-            </button>
-          </div>
-          {!sessionUsage || (sessionUsage.totalTokens === 0 && sessionUsage.turns === 0) ? (
-            <div className="text-[11px] text-fg-muted">
-              当前会话暂无 Token 消耗记录。
-            </div>
-          ) : (
-            <div
-              data-testid="session-usage-summary"
-              className="space-y-1.5 rounded-xl p-2.5 bg-elevated border border-subtle"
-            >
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="font-code text-xs font-semibold text-fg">
-                  {formatTokenCount(sessionUsage.totalTokens)} Token
-                </span>
-                <span className="font-code text-[10.5px] text-fg-muted">
-                  {sessionUsage.turns} 轮
-                </span>
-              </div>
-              <div className="font-code text-[10.5px] text-fg-secondary">
-                输入 {formatTokenCount(sessionUsage.inputTokens)} · 输出 {formatTokenCount(sessionUsage.outputTokens)}
-                {sessionUsage.cachedInputTokens > 0
-                  ? ` · 缓存 ${formatTokenCount(sessionUsage.cachedInputTokens)}`
-                  : ""}
-              </div>
-              <div className="flex flex-wrap gap-1 pt-0.5">
-                {(["org_gateway", "local_direct", "mock", "unknown"] as const).map((src) => {
-                  const bucket = sessionUsage.bySource[src];
-                  if (!bucket || (bucket.totalTokens === 0 && bucket.turns === 0)) return null;
-                  return (
-                    <span
-                      key={src}
-                      data-usage-source={src}
-                      className={`font-code rounded px-1.5 py-0.5 text-[10px] ${src === "org_gateway" ? "bg-accent-soft" : "bg-sidebar"} ${src === "org_gateway" ? "text-accent" : "text-fg-secondary"}`}
-                    >
-                      {formatUsageSourceLabel(src)}: {formatTokenCount(bucket.totalTokens)}
-                      {src === "local_direct" ? "（不计 USD）" : ""}
-                    </span>
-                  );
-                })}
-              </div>
             </div>
           )}
         </section>
 
         {/* 4. Connectors Section */}
-        <section className="pt-3 border-t border-subtle">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-              MCP 连接器
+        <section aria-label="MCP 连接器" className="pt-3 border-t border-subtle">
+          <div className="flex items-center justify-between gap-1">
+            <h3 className="m-0 min-w-0 flex-1">
+              <button
+                type="button"
+                data-testid="inspector-mcp-toggle"
+                aria-expanded={connectorsSectionExpanded}
+                aria-controls="inspector-mcp-panel"
+                title={connectorsSectionExpanded ? "收起 MCP 连接器板块" : "展开 MCP 连接器板块"}
+                onClick={() => setConnectorsSectionExpanded((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1 text-left transition hover:bg-hover"
+              >
+                <span className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
+                  <ChevronRight
+                    className={`h-3 w-3 shrink-0 transition-transform ${connectorsSectionExpanded ? "rotate-90" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span>MCP 连接器</span>
+                </span>
+                <span
+                  data-testid="inspector-mcp-count"
+                  className="font-code rounded px-1.5 py-0.5 text-[10px] font-normal bg-hover text-fg"
+                >
+                  {mcpServers.length > 0 ? `${enabledConnectorIds.size}/${mcpServers.length}` : "0"}
+                </span>
+              </button>
             </h3>
             <button
               type="button"
               title="在设置中管理 MCP 连接器"
               aria-label="在设置中管理 MCP 连接器"
               onClick={() => openSettings("mcp")}
-              className="rounded p-1 transition hover:bg-hover text-fg-muted"
+              className="shrink-0 rounded p-1 transition hover:bg-hover text-fg-muted"
             >
               <Settings className="h-3 w-3" />
             </button>
           </div>
-          {(settings?.mcpServers ?? []).length === 0 ? (
-            <div
-              className="space-y-2 rounded-xl p-2.5 text-[11px] bg-elevated border border-dashed border-strong text-fg-muted"
-            >
-              <div>暂未配置连接器，请在设置或 + 菜单中添加 MCP 服务。</div>
-              <button
-                type="button"
-                aria-label="在设置中添加 MCP 连接器"
-                onClick={() => openSettings("mcp")}
-                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition hover:bg-hover text-accent border border-subtle bg-sidebar"
-              >
-                <Plus className="h-3 w-3" />
-                <span>添加 MCP 连接器</span>
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              {settings!.mcpServers.map((srv) => (
-                <button
-                  key={srv.id}
-                  type="button"
-                  aria-label={`切换连接器 ${srv.name}`}
-                  title={srv.description || srv.name}
-                  onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition hover:bg-hover"
+          {connectorsSectionExpanded && (
+            <div id="inspector-mcp-panel" data-testid="inspector-mcp-panel" className="mt-2">
+              {mcpServers.length === 0 ? (
+                <div
+                  className="space-y-2 rounded-xl p-2.5 text-[11px] bg-elevated border border-dashed border-strong text-fg-muted"
                 >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold ${srv.enabled ? "bg-accent-soft" : "bg-hover"} ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
-                    >
-                      {srv.name.slice(0, 1).toUpperCase()}
-                    </span>
-                    <span className="truncate text-fg">
-                      {srv.name}
-                    </span>
-                  </div>
-                  <span
-                    className={`shrink-0 text-[10px] ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
+                  <div>暂未配置连接器，请在设置或 + 菜单中添加 MCP 服务。</div>
+                  <button
+                    type="button"
+                    aria-label="在设置中添加 MCP 连接器"
+                    onClick={() => openSettings("mcp")}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition hover:bg-hover text-accent border border-subtle bg-sidebar"
                   >
-                    {srv.enabled ? "已启用" : "关闭"}
-                  </span>
-                </button>
-              ))}
+                    <Plus className="h-3 w-3" />
+                    <span>添加 MCP 连接器</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {mcpServers.map((srv) => (
+                    <button
+                      key={srv.id}
+                      type="button"
+                      aria-label={`切换连接器 ${srv.name}`}
+                      title={srv.description || srv.name}
+                      onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition hover:bg-hover"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold ${srv.enabled ? "bg-accent-soft" : "bg-hover"} ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
+                        >
+                          {srv.name.slice(0, 1).toUpperCase()}
+                        </span>
+                        <span className="truncate text-fg">
+                          {srv.name}
+                        </span>
+                      </div>
+                      <span
+                        className={`shrink-0 text-[10px] ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
+                      >
+                        {srv.enabled ? "已启用" : "关闭"}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>

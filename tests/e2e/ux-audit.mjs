@@ -670,8 +670,21 @@ async function main() {
     await runScenario(scenarios, "01-web-light-1440", async () => {
       await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 15_000 });
       await page.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 15_000 });
-      await page.locator('[data-testid="context-breakdown-table"]').waitFor({ state: "visible", timeout: 10_000 });
+      await page.locator('[data-testid="inspector-context-toggle"]').waitFor({ state: "visible", timeout: 10_000 });
       await page.waitForTimeout(800);
+
+      const rightSidebar = page.locator('aside[aria-label="右侧检查器"]');
+      if ((await rightSidebar.locator('[data-testid="session-usage-summary"], section[aria-label="会话 Token 用量"]').count()) !== 0) {
+        throw new Error("右侧检查器不应再展示「会话用量」板块");
+      }
+      if ((await rightSidebar.getByTestId("inspector-context-toggle").getAttribute("aria-expanded")) !== "false") {
+        throw new Error("右侧检查器「上下文」板块默认应为折叠收起状态");
+      }
+      if ((await rightSidebar.getByTestId("inspector-mcp-toggle").getAttribute("aria-expanded")) !== "false") {
+        throw new Error("右侧检查器「MCP 连接器」板块默认应为折叠收起状态");
+      }
+      await rightSidebar.getByTestId("inspector-context-toggle").click();
+      await page.locator('[data-testid="context-breakdown-table"]').waitFor({ state: "visible", timeout: 10_000 });
 
       const initialSessionCount = await page
         .locator('aside[aria-label="左侧导航栏"] [data-session-id]')
@@ -694,7 +707,6 @@ async function main() {
       if (initialRowCount !== 8) {
         throw new Error(`空会话首屏 Context 明细表行数应为 8，实际为 ${initialRowCount}`);
       }
-      const rightSidebar = page.locator('aside[aria-label="右侧检查器"]');
       for (const [label, expectedText] of [
         ["记忆文件", "AGENTS.md"],
         ["Skills", ".tracking-harness/skills/"]
@@ -780,7 +792,7 @@ async function main() {
       // 刷新后深色主题必须保持，且原生控件 color-scheme 同步为 dark
       await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
       await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 10_000 });
-      await page.locator('[data-testid="context-breakdown-table"]').waitFor({ state: "visible", timeout: 10_000 });
+      await page.locator('[data-testid="inspector-context-toggle"]').waitFor({ state: "visible", timeout: 10_000 });
       await page.waitForTimeout(300);
       const afterReload = await page.evaluate(() => ({
         dark: document.documentElement.classList.contains("dark"),
@@ -960,8 +972,12 @@ async function main() {
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
 
-        // 2) 右侧检查器 CONNECTORS 空态直达入口
+        // 2) 右侧检查器 CONNECTORS 空态直达入口（默认折叠，先展开）
         const rightSidebar = page.locator('aside[aria-label="右侧检查器"]');
+        const mcpToggle = rightSidebar.getByTestId("inspector-mcp-toggle");
+        if ((await mcpToggle.getAttribute("aria-expanded")) !== "true") {
+          await mcpToggle.click();
+        }
         await rightSidebar.locator('button[aria-label="在设置中添加 MCP 连接器"]').click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await nameInput.waitFor({ state: "visible", timeout: 3_000 });
@@ -1071,6 +1087,9 @@ async function main() {
         // 6) 页面重载校验 SQLite 持久化，随后验证 RightInspector 与 + 菜单联动启停
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
         await rightSidebar.waitFor({ state: "visible", timeout: 10_000 });
+        if ((await mcpToggle.getAttribute("aria-expanded")) !== "true") {
+          await mcpToggle.click();
+        }
         const c7InspectorBtn = rightSidebar.locator('button[aria-label="切换连接器 Context7 E2E"]');
         const remoteInspectorBtn = rightSidebar.locator('button[aria-label="切换连接器 Remote Docs SSE"]');
         await c7InspectorBtn.waitFor({ state: "visible", timeout: 10_000 });
@@ -1474,7 +1493,9 @@ async function main() {
       await sendPrompt(page, "Hello Tracking Harness, summarize current workspace design.");
       await page.locator('text=Deterministic Mock Agent').first().waitFor({ state: "visible", timeout: 15_000 });
       await page.locator('[data-testid="message-token-usage"]').first().waitFor({ state: "visible", timeout: 8_000 });
-      await page.locator('[data-testid="session-usage-summary"]').waitFor({ state: "visible", timeout: 8_000 });
+      if ((await page.locator('[data-testid="session-usage-summary"]').count()) !== 0) {
+        throw new Error("右侧检查器不应再展示 session-usage-summary");
+      }
 
       const composerAndMarkdown = await page.evaluate(() => {
         const textarea = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
@@ -1488,8 +1509,7 @@ async function main() {
           composerFocused: textarea === document.activeElement,
           hasBoldMockAgent: strongTexts.includes("Deterministic Mock Agent"),
           hasRawAsterisks: mainText.includes("**Deterministic Mock Agent**"),
-          msgUsageText: document.querySelector('[data-testid="message-token-usage"]')?.textContent ?? "",
-          sessUsageText: document.querySelector('[data-testid="session-usage-summary"]')?.textContent ?? ""
+          msgUsageText: document.querySelector('[data-testid="message-token-usage"]')?.textContent ?? ""
         };
       });
       if (composerAndMarkdown.composerValue !== "") {
@@ -1501,10 +1521,14 @@ async function main() {
       if (!composerAndMarkdown.hasBoldMockAgent || composerAndMarkdown.hasRawAsterisks) {
         throw new Error(`Assistant 回复未正确渲染 Markdown 粗体: ${JSON.stringify(composerAndMarkdown)}`);
       }
-      if (!composerAndMarkdown.msgUsageText.includes("Token") || !composerAndMarkdown.sessUsageText.includes("Token")) {
-        throw new Error(`会话或消息级 Token 用量未展示: ${JSON.stringify(composerAndMarkdown)}`);
+      if (!composerAndMarkdown.msgUsageText.includes("Token")) {
+        throw new Error(`消息级 Token 用量未展示: ${JSON.stringify(composerAndMarkdown)}`);
       }
 
+      const ctxToggle = page.getByTestId("inspector-context-toggle");
+      if ((await ctxToggle.getAttribute("aria-expanded")) !== "true") {
+        await ctxToggle.click();
+      }
       const contextConsistency = await page.evaluate(() => {
         const allocText =
           document.querySelector('[data-testid="context-allocated-summary"]')?.textContent?.trim() ?? "";
@@ -1902,6 +1926,10 @@ async function main() {
       let tempSessionId = "";
 
       try {
+        const ctxToggle = page.getByTestId("inspector-context-toggle");
+        if ((await ctxToggle.getAttribute("aria-expanded")) !== "true") {
+          await ctxToggle.click();
+        }
         await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
         await page.waitForFunction(
           (prevIds) => {
@@ -7528,6 +7556,10 @@ async function main() {
         // 3) 切换权限模式为 plan 并关闭 Preset Docs，再保存第二个预设 "Strict Audit"
         const permSelect = desktopPage.locator('select[aria-label="执行权限模式"]');
         await permSelect.selectOption("plan");
+        const mcpToggle = rightSidebar.getByTestId("inspector-mcp-toggle");
+        if ((await mcpToggle.getAttribute("aria-expanded")) !== "true") {
+          await mcpToggle.click();
+        }
         await rightSidebar.getByRole("button", { name: "切换连接器 Preset Docs", exact: true }).click();
         await rightSidebar.getByText("关闭", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
 
@@ -7552,6 +7584,9 @@ async function main() {
           { timeout: 15_000 }
         );
         await rightSidebar.waitFor({ state: "visible", timeout: 10_000 });
+        if ((await mcpToggle.getAttribute("aria-expanded")) !== "true") {
+          await mcpToggle.click();
+        }
         await applyFrontendBtn.waitFor({ state: "visible", timeout: 8_000 });
         await applyStrictBtn.waitFor({ state: "visible", timeout: 8_000 });
 
@@ -8047,6 +8082,10 @@ async function main() {
         }
 
         const inspector = desktopPage.locator('aside[aria-label="右侧检查器"]');
+        const ctxToggle = inspector.getByTestId("inspector-context-toggle");
+        if ((await ctxToggle.getAttribute("aria-expanded")) !== "true") {
+          await ctxToggle.click();
+        }
         await inspector.locator('[data-context-row="skills"]').waitFor({ state: "visible", timeout: 10_000 });
 
         const parseRowTokens = async (rowKey) => {

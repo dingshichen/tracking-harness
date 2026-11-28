@@ -741,6 +741,11 @@ describe("packages/ui Workbench", () => {
     const rightInspector = screen.getByLabelText("右侧检查器");
     expect(rightInspector).toBeTruthy();
     expect(screen.getByTestId("context-allocated-summary").textContent).toBe("已分配 29.7%");
+    const contextToggle = within(rightInspector).getByTestId("inspector-context-toggle");
+    expect(contextToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(rightInspector).queryByText("自动压缩预留")).toBeNull();
+    fireEvent.click(contextToggle);
+    expect(contextToggle.getAttribute("aria-expanded")).toBe("true");
     expect(within(rightInspector).getByText("自动压缩预留")).toBeTruthy();
     expect(screen.getByText("git:main")).toBeTruthy();
 
@@ -3538,8 +3543,13 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. 顶部汇总、子摘要、堆叠进度条与 Composer 环形指示器口径一致
+    // 1. 顶部汇总、子摘要、堆叠进度条与 Composer 环形指示器口径一致（上下文板块默认折叠，展开后展示明细）
     expect(screen.getByTestId("context-allocated-summary").textContent).toBe("已分配 15%");
+    const contextToggle = screen.getByTestId("inspector-context-toggle");
+    expect(contextToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("context-sub-summary")).toBeNull();
+    fireEvent.click(contextToggle);
+    expect(contextToggle.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("context-sub-summary").textContent).toContain("已用 405 (<0.1%)");
     expect(screen.getByTestId("context-sub-summary").textContent).toContain("预留 150k (15%)");
 
@@ -5337,8 +5347,11 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. 从右侧检查器 CONNECTORS 空态快捷按钮直达
+    // 1. 从右侧检查器 CONNECTORS 空态快捷按钮直达（MCP 连接器板块默认折叠，先展开）
     const inspector = screen.getByLabelText("右侧检查器");
+    const mcpToggle = within(inspector).getByTestId("inspector-mcp-toggle");
+    expect(mcpToggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(mcpToggle);
     expect(within(inspector).getByText("暂未配置连接器，请在设置或 + 菜单中添加 MCP 服务。")).toBeTruthy();
     fireEvent.click(within(inspector).getByRole("button", { name: "在设置中添加 MCP 连接器" }));
 
@@ -5364,11 +5377,12 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     expect(document.activeElement).toBe(reopenedNameInput);
     expect(screen.queryByText("暂未配置 MCP 连接器")).toBeNull();
 
-    // 3. 验证右侧栏 MCP tools 折叠清单空态同样提供跳转按钮
+    // 3. 验证右侧栏 MCP tools 折叠清单空态同样提供跳转按钮（先展开上下文板块）
     fireEvent.click(within(reopenedDialog).getByRole("button", { name: "关闭弹窗" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "设置" })).toBeNull();
     });
+    fireEvent.click(within(inspector).getByTestId("inspector-context-toggle"));
     fireEvent.click(within(inspector).getByRole("button", { name: /MCP 工具/ }));
     fireEvent.click(within(inspector).getByRole("button", { name: "前往设置配置 MCP" }));
     expect(await screen.findByRole("dialog", { name: "设置" })).toBeTruthy();
@@ -5546,6 +5560,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     });
 
     const inspector = screen.getByLabelText("右侧检查器");
+    fireEvent.click(within(inspector).getByTestId("inspector-mcp-toggle"));
     const c7InspectorBtn = within(inspector).getByRole("button", { name: "切换连接器 Context7" });
     expect(within(c7InspectorBtn).getByText("已启用")).toBeTruthy();
 
@@ -11142,7 +11157,8 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. RightInspector 显示 Auto-compact @ 82% 与 立即压缩按钮
+    // 1. 展开上下文板块后，RightInspector 显示 Auto-compact @ 82% 与 立即压缩按钮
+    fireEvent.click(screen.getByTestId("inspector-context-toggle"));
     expect(screen.getByTestId("context-threshold-link").textContent).toContain("自动压缩阈值 82%");
     const compactBtn = screen.getByTestId("compact-context-btn") as HTMLButtonElement;
     expect(compactBtn.disabled).toBe(false);
@@ -11853,9 +11869,10 @@ describe("Customize Skills & Memory (#98)", () => {
       </>
     );
 
-    // 1. 验证按作用域分组展示与初始 Context Monitor Token 数值
+    // 1. 验证按作用域分组展示与初始 Context Monitor Token 数值（上下文板块默认折叠，先展开）
     expect(screen.getByText("项目级作用域（1）")).toBeTruthy();
     expect(screen.getByText("全局作用域（1）")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("inspector-context-toggle"));
     const skillsRow = document.querySelector('[data-context-row="skills"]') as HTMLElement;
     const memRow = document.querySelector('[data-context-row="memory_files"]') as HTMLElement;
     expect(skillsRow.textContent).toContain("200");
@@ -14289,12 +14306,14 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. 主对话单条消息 Token 与右侧栏 Session Usage 区分来源展示
+    // 1. 主对话单条消息 Token 区分来源展示，右侧检查器已移除「会话用量」板块
     expect(screen.getByTestId("message-token-usage").textContent).toContain("组织网关");
     expect(screen.getByTestId("message-token-usage").textContent).toContain("1.2k Token");
-    expect(screen.getByTestId("session-usage-summary").textContent).toContain("组织网关: 1.2k");
+    expect(screen.queryByTestId("session-usage-summary")).toBeNull();
+    expect(screen.queryByLabelText("会话 Token 用量")).toBeNull();
+    expect(screen.queryByText("会话用量")).toBeNull();
 
-    // 模拟新增一轮 Local Direct usage.recorded 事件，累加到会话汇总
+    // 模拟新增一轮 Local Direct usage.recorded 事件，累加到 store 会话汇总
     act(() => {
       useHarnessStore.getState().applyEventEnvelope({
         seq: 2,
@@ -14315,8 +14334,9 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
         }
       });
     });
-    expect(screen.getByTestId("session-usage-summary").textContent).toContain("1.5k Token");
-    expect(screen.getByTestId("session-usage-summary").textContent).toContain("本地直连: 300（不计 USD）");
+    expect(useHarnessStore.getState().sessionUsage?.totalTokens).toBe(1500);
+    expect(useHarnessStore.getState().sessionUsage?.bySource.local_direct.totalTokens).toBe(300);
+    expect(screen.queryByTestId("session-usage-summary")).toBeNull();
 
     // 2. 通过左侧栏账户菜单进入「账户与安全」面板，再切至「用量与配额」校验 KPI 与明细
     fireEvent.click(screen.getByRole("button", { name: /Usage Tester/i }));
@@ -16084,10 +16104,12 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 右侧检查器展示分组参考资料清单
+    // 右侧检查器展开上下文板块后展示分组参考资料清单
     expect(screen.getByTestId("group-project-badge-grp-proj-1")).toBeTruthy();
+    const rightInspector = screen.getByRole("complementary", { name: "右侧检查器" });
+    fireEvent.click(within(rightInspector).getByTestId("inspector-context-toggle"));
     expect(screen.getByText("分组参考资料")).toBeTruthy();
-    expect(within(screen.getByRole("complementary", { name: "右侧检查器" })).getByText("README.md")).toBeTruthy();
+    expect(within(rightInspector).getByText("README.md")).toBeTruthy();
 
     // 右键分组打开「分组设置（指令与参考资料）」弹窗并修改提交
     const sidebar = screen.getByLabelText("左侧导航栏");
@@ -17365,5 +17387,141 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
       useHarnessStore.getState().setViewDensity("verbose");
     });
     expect(screen.getAllByTestId("agent-activity-drawer")).toHaveLength(2);
+  });
+});
+
+describe("RightInspector 移除会话用量与默认折叠上下文/MCP 连接器板块", () => {
+  const realInit = useHarnessStore.getState().init;
+  const realOpenSettings = useHarnessStore.getState().openSettings;
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      init: realInit,
+      openSettings: realOpenSettings,
+      rightInspectorOpen: true,
+      contextSnapshot: null,
+      sessionUsage: null,
+      settings: null,
+      environment: null
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("移除会话用量板块，且上下文与 MCP 连接器板块默认折叠收起并支持独立展开与收起", () => {
+    const openSettingsMock = vi.fn();
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      openSettings: openSettingsMock,
+      rightInspectorOpen: true,
+      environment: {
+        mode: "local",
+        hostLabel: "本机",
+        platform: "windows",
+        workspaceRoots: ["D:\\repo\\harness"],
+        activeRoot: "D:\\repo\\harness",
+        gitBranch: "main",
+        gitDirtyCount: 0,
+        vncAvailable: false
+      },
+      sessionUsage: {
+        inputTokens: 1200,
+        outputTokens: 600,
+        cachedInputTokens: 100,
+        reasoningTokens: 0,
+        totalTokens: 1800,
+        turns: 3,
+        bySource: {
+          org_gateway: { inputTokens: 1200, outputTokens: 600, cachedInputTokens: 100, reasoningTokens: 0, totalTokens: 1800, turns: 3 },
+          local_direct: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+          mock: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+          unknown: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 }
+        },
+        byModel: []
+      },
+      contextSnapshot: {
+        totalTokens: 1_000_000,
+        usedTokens: 120_000,
+        usedPercent: 12,
+        reservedTokens: 150_000,
+        reservedPercent: 15,
+        allocatedTokens: 270_000,
+        allocatedPercent: 27,
+        categories: [
+          { key: "messages", label: "Messages", tokens: 120_000, percent: 12, color: "#C96442" },
+          { key: "autocompact_buffer", label: "自动压缩预留", tokens: 150_000, percent: 15, color: "#A89F91" },
+          { key: "free_space", label: "Free space", tokens: 730_000, percent: 73, color: "#E4E1D8" }
+        ],
+        mcpToolsList: [],
+        memoryFilesList: [],
+        skillsList: []
+      },
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [
+          { id: "ctx7", name: "Context7", transport: "stdio", command: "npx", args: [], enabled: true, toolCount: 0 },
+          { id: "gh", name: "GitHub", transport: "stdio", command: "npx", args: [], enabled: false, toolCount: 0 }
+        ],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<RightInspector platformBridge={bridge} />);
+
+    // 1. 不渲染「会话用量」板块
+    expect(screen.queryByLabelText("会话 Token 用量")).toBeNull();
+    expect(screen.queryByTestId("session-usage-summary")).toBeNull();
+    expect(screen.queryByText("会话用量")).toBeNull();
+
+    // 2. 「上下文」与「MCP 连接器」默认折叠收起，摘要与计数/管理入口仍可见
+    const contextToggle = screen.getByTestId("inspector-context-toggle");
+    const mcpToggle = screen.getByTestId("inspector-mcp-toggle");
+    expect(contextToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(mcpToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByTestId("context-allocated-summary").textContent).toBe("已分配 27%");
+    expect(screen.getByTestId("inspector-mcp-count").textContent).toBe("1/2");
+    expect(screen.queryByTestId("inspector-context-panel")).toBeNull();
+    expect(screen.queryByTestId("inspector-mcp-panel")).toBeNull();
+    expect(screen.queryByTestId("context-breakdown-table")).toBeNull();
+    expect(screen.queryByRole("button", { name: "切换连接器 Context7" })).toBeNull();
+
+    // 3. 点击设置按钮直达 MCP 设置且不改变折叠态
+    fireEvent.click(screen.getByRole("button", { name: "在设置中管理 MCP 连接器" }));
+    expect(openSettingsMock).toHaveBeenCalledWith("mcp");
+    expect(mcpToggle.getAttribute("aria-expanded")).toBe("false");
+
+    // 4. 独立展开与收起「上下文」板块
+    fireEvent.click(contextToggle);
+    expect(contextToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("inspector-context-panel")).toBeTruthy();
+    expect(screen.getByTestId("context-breakdown-table")).toBeTruthy();
+    expect(mcpToggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(contextToggle);
+    expect(contextToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("inspector-context-panel")).toBeNull();
+
+    // 5. 独立展开与收起「MCP 连接器」板块
+    fireEvent.click(mcpToggle);
+    expect(mcpToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("inspector-mcp-panel")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "切换连接器 Context7" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "切换连接器 GitHub" })).toBeTruthy();
+    expect(contextToggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(mcpToggle);
+    expect(mcpToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("inspector-mcp-panel")).toBeNull();
   });
 });
