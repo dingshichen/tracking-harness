@@ -2,7 +2,6 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import {
   Download,
-  Eye,
   EyeOff,
   MessageSquareDashed,
   PanelLeftOpen,
@@ -219,6 +218,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       if (mod && e.key.toLowerCase() === "o") {
         e.preventDefault();
         cycleViewDensity();
+        showToast(
+          `对话视图密度已切换为「${formatViewDensityLabel(useHarnessStore.getState().viewDensity)}」`
+        );
       } else if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setModalOpen("search", true);
@@ -233,7 +235,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cycleViewDensity, setModalOpen, sideChatOpen, togglePanel]);
+  }, [cycleViewDensity, setModalOpen, showToast, sideChatOpen, togglePanel]);
 
   // 兜底屏蔽浏览器/WebView 原生右键菜单
   useEffect(() => {
@@ -671,16 +673,6 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 <span>分享</span>
               </button>
             )}
-            <button
-              type="button"
-              data-density={viewDensity}
-              title="切换视图密度 (Ctrl+O)"
-              onClick={cycleViewDensity}
-              className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover text-fg-secondary"
-            >
-              <Eye className="h-3.5 w-3.5" />
-              <span>{formatViewDensityLabel(viewDensity)}</span>
-            </button>
 
             <button
               type="button"
@@ -725,6 +717,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <div
                 ref={conversationColumnRef}
                 data-testid="main-conversation-column"
+                data-view-density={viewDensity}
                 className="flex min-w-[420px] flex-1 flex-col overflow-hidden"
               >
                 <div className="min-h-0 flex-1 overflow-hidden">

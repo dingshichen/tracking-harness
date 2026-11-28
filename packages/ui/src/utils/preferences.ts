@@ -1,3 +1,4 @@
+import type { ViewDensity } from "@tracking-harness/protocol";
 import type {
   IPlatformBridge,
   PlatformNotificationPayload
@@ -108,6 +109,16 @@ export const FONT_SIZE_PRESET_META: ReadonlyArray<{
   { id: "xl", label: "特大", pxLabel: "20px" }
 ];
 
+export const VIEW_DENSITY_OPTIONS: ReadonlyArray<{
+  id: ViewDensity;
+  label: string;
+  description: string;
+}> = [
+  { id: "summary", label: "摘要", description: "精简展示，隐藏常规工具调用与思考过程" },
+  { id: "normal", label: "标准", description: "按需折叠工具胶囊与思考过程（默认）" },
+  { id: "verbose", label: "详细", description: "默认展开工具参数、执行输出与思考过程" }
+];
+
 export function readStoredUiPrefs(): Partial<
   Record<(typeof UI_PREF_KEYS)[number], unknown>
 > {
@@ -135,6 +146,7 @@ export function parseInitialUiPrefs(
   themePreference: ThemePreference;
   theme: ResolvedTheme;
   fontSizePreset: FontSizePreset;
+  viewDensity: ViewDensity;
   sendShortcut: SendShortcutMode;
   notificationsEnabled: boolean;
   preventSleepEnabled: boolean;
@@ -155,6 +167,13 @@ export function parseInitialUiPrefs(
       ? stored.fontSizePreset
       : "md";
 
+  const viewDensity: ViewDensity =
+    stored.viewDensity === "summary" ||
+    stored.viewDensity === "normal" ||
+    stored.viewDensity === "verbose"
+      ? stored.viewDensity
+      : "normal";
+
   const sendShortcut: SendShortcutMode =
     stored.sendShortcut === "ctrl_enter" ? "ctrl_enter" : "enter";
 
@@ -171,6 +190,7 @@ export function parseInitialUiPrefs(
     themePreference,
     theme,
     fontSizePreset,
+    viewDensity,
     sendShortcut,
     notificationsEnabled,
     preventSleepEnabled,

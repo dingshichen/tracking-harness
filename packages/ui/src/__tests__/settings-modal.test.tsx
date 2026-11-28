@@ -116,6 +116,7 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
       settings: null,
       skills: [],
       memories: [],
+      viewDensity: "normal",
       settingsModalOpen: false,
       settingsFocusSection: null
     });
@@ -356,5 +357,42 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
         useHarnessStore.getState().setModalOpen("settings", false);
       });
     }
+  });
+
+  it("在「常规与外观」中默认选中标准对话视图密度，支持切换与设置搜索直达", async () => {
+    useHarnessStore.setState({
+      platformBridge: createBrowserPlatformBridge({ isDesktop: false, platform: "web" }),
+      authStatus: "unauthenticated",
+      currentUser: null,
+      settings: createTestSettings(),
+      settingsModalOpen: true,
+      viewDensity: "normal"
+    });
+
+    render(<SettingsModal />);
+    const dialog = screen.getByRole("dialog", { name: "设置" });
+    const appearance = within(dialog).getByTestId("settings-appearance-section");
+
+    expect(
+      within(appearance).getByTestId("view-density-option-normal").getAttribute("aria-checked")
+    ).toBe("true");
+    fireEvent.click(within(appearance).getByTestId("view-density-option-summary"));
+    expect(useHarnessStore.getState().viewDensity).toBe("summary");
+    expect(
+      within(appearance).getByTestId("view-density-option-summary").getAttribute("aria-checked")
+    ).toBe("true");
+
+    fireEvent.click(within(appearance).getByTestId("view-density-option-verbose"));
+    expect(useHarnessStore.getState().viewDensity).toBe("verbose");
+
+    // 切到其他菜单后通过搜索「视图密度」直达「常规与外观」
+    fireEvent.click(within(dialog).getByTestId("settings-nav-permissions"));
+    expect(within(dialog).queryByTestId("settings-appearance-section")).toBeNull();
+
+    const searchInput = within(dialog).getByTestId("settings-search-input") as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: "视图密度" } });
+    const hit = within(dialog).getByTestId("settings-search-hit-appearance-view-density");
+    fireEvent.click(hit);
+    expect(within(dialog).getByTestId("settings-appearance-section")).toBeTruthy();
   });
 });

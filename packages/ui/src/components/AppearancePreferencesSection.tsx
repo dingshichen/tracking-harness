@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { AlertTriangle, BatteryCharging, Bell, CornerDownLeft, Monitor, Moon, Palette, Sun, Type } from "lucide-react";
+import { AlertTriangle, BatteryCharging, Bell, CornerDownLeft, Eye, Monitor, Moon, Palette, Sun, Type } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { Badge, Button, Switch } from "../primitives/index.js";
 import {
@@ -7,6 +7,7 @@ import {
   getBrowserNotificationPermission,
   requestBrowserNotificationPermission,
   THEME_PREFERENCE_OPTIONS,
+  VIEW_DENSITY_OPTIONS,
   type SendShortcutMode,
   type ThemePreference
 } from "../utils/preferences.js";
@@ -41,9 +42,10 @@ function anchorHighlightClass(active: boolean): string {
  * Settings 弹窗内的「外观与交互偏好」分区：
  * 1) 主题切换（浅色 / 深色 / 跟随系统）；
  * 2) 正文字号缩放（14px / 16px / 18px / 20px）；
- * 3) 发送快捷键（Enter vs Ctrl+Enter，含中文 IME 保护）；
- * 4) 异步任务离屏通知开关；
- * 5) 运行中防休眠开关（仅 Desktop 端显示，Web 云端自动隐藏）。
+ * 3) 对话视图密度（摘要 / 标准 / 详细，默认标准）；
+ * 4) 发送快捷键（Enter vs Ctrl+Enter，含中文 IME 保护）；
+ * 5) 异步任务离屏通知开关；
+ * 6) 运行中防休眠开关（仅 Desktop 端显示，Web 云端自动隐藏）。
  *
  * @author ding.shichen
  */
@@ -56,6 +58,7 @@ export const AppearancePreferencesSection: React.FC<{
     themePreference,
     theme,
     fontSizePreset,
+    viewDensity,
     sendShortcut,
     notificationsEnabled,
     preventSleepEnabled,
@@ -63,6 +66,7 @@ export const AppearancePreferencesSection: React.FC<{
     platformBridge,
     setThemePreference,
     setFontSizePreset,
+    setViewDensity,
     setSendShortcut,
     setNotificationsEnabled,
     setPreventSleepEnabled
@@ -109,7 +113,7 @@ export const AppearancePreferencesSection: React.FC<{
             <span>外观与交互偏好</span>
           </h3>
           <p className="mt-0.5 text-[11px] text-fg-secondary">
-            配置主题外观、正文字号缩放、消息发送快捷键与后台任务提醒。
+            配置主题外观、正文字号缩放、对话视图密度、消息发送快捷键与后台任务提醒。
           </p>
         </div>
       )}
@@ -208,6 +212,50 @@ export const AppearancePreferencesSection: React.FC<{
                   >
                     <span>{item.label}</span>
                     <span className="font-code text-[9.5px] opacity-80">{item.pxLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Chat View Density */}
+          <div
+            data-setting-anchor="appearance-view-density"
+            className={`flex flex-wrap items-center justify-between gap-3 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-view-density")}`}
+          >
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex items-center gap-1.5">
+                <Eye className="h-3.5 w-3.5 text-fg-secondary" />
+                <span className="text-xs font-medium text-fg">对话视图密度</span>
+                <span className="font-code text-[10px] text-fg-muted">Ctrl+O</span>
+              </div>
+              <p className="text-[11px] leading-snug text-fg-muted">
+                {VIEW_DENSITY_OPTIONS.find((item) => item.id === viewDensity)?.description ??
+                  "按需折叠工具胶囊与思考过程（默认）"}
+              </p>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="对话视图密度"
+              className="inline-grid shrink-0 grid-cols-3 gap-1 rounded-lg bg-elevated p-1 border border-subtle"
+            >
+              {VIEW_DENSITY_OPTIONS.map((item) => {
+                const selected = viewDensity === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-testid={`view-density-option-${item.id}`}
+                    onClick={() => setViewDensity(item.id)}
+                    className={`flex items-center justify-center rounded-md px-2.5 py-1 text-[11px] font-medium transition hover:bg-hover border ${
+                      selected
+                        ? "bg-accent-soft text-accent border-accent"
+                        : "bg-transparent text-fg-secondary border-transparent"
+                    }`}
+                  >
+                    <span>{item.label}</span>
                   </button>
                 );
               })}

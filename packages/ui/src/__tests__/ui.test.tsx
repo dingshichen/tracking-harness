@@ -752,9 +752,13 @@ describe("packages/ui Workbench", () => {
     // isDesktop 为 true 时显示桌面端原生窗口控件
     expect(screen.getByLabelText("最小化")).toBeTruthy();
 
-    // 循环切换视图密度：normal -> verbose -> summary
-    const densityBtn = screen.getByTitle("切换视图密度 (Ctrl+O)");
-    fireEvent.click(densityBtn);
+    // 顶部栏不再渲染视图密度按钮，默认标准密度，仍可通过 Ctrl+O 快捷切换
+    expect(screen.queryByTitle("切换视图密度 (Ctrl+O)")).toBeNull();
+    expect(useHarnessStore.getState().viewDensity).toBe("normal");
+    expect(screen.getByTestId("main-conversation-column").getAttribute("data-view-density")).toBe(
+      "normal"
+    );
+    fireEvent.keyDown(window, { key: "o", ctrlKey: true });
     expect(useHarnessStore.getState().viewDensity).toBe("verbose");
 
     // 切换 Side Chat 抽屉
@@ -11260,6 +11264,7 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
       themePreference: "light",
       theme: "light",
       fontSizePreset: "md",
+      viewDensity: "normal",
       sendShortcut: "enter",
       notificationsEnabled: true,
       preventSleepEnabled: true,
@@ -11381,10 +11386,18 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     expect(document.documentElement.style.getPropertyValue("--prose-font-scale")).toBe("1.125");
     expect(document.documentElement.dataset.fontScale).toBe("lg");
 
+    // 对话视图密度默认选中「标准」，切换为「详细」并校验 store 与持久化
+    expect(
+      within(appearanceSection).getByTestId("view-density-option-normal").getAttribute("aria-checked")
+    ).toBe("true");
+    fireEvent.click(within(appearanceSection).getByTestId("view-density-option-verbose"));
+    expect(useHarnessStore.getState().viewDensity).toBe("verbose");
+
     const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Record<string, unknown>;
     expect(saved.themePreference).toBe("system");
     expect(saved.theme).toBe("dark");
     expect(saved.fontSizePreset).toBe("lg");
+    expect(saved.viewDensity).toBe("verbose");
 
     // 保留左侧栏快捷切换主题按钮并可切回浅色
     fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));

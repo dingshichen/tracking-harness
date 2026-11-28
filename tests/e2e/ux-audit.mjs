@@ -1386,6 +1386,12 @@ async function main() {
       await appearance.evaluate((el) => el.scrollIntoView({ block: "center" }));
       await appearance.waitFor({ state: "visible", timeout: 5_000 });
 
+      // 工作台顶部栏不应再显示独立的视图密度按钮
+      const headerDensityCount = await page.locator('button[title="切换视图密度 (Ctrl+O)"]').count();
+      if (headerDensityCount !== 0) {
+        throw new Error(`顶部栏不应渲染独立视图密度按钮，实际数量=${headerDensityCount}`);
+      }
+
       // Web 云端模式必须隐藏 Desktop 防休眠选项
       const sleepRowCount = await appearance.locator('[data-testid="desktop-prevent-sleep-row"]').count();
       if (sleepRowCount !== 0) {
@@ -1399,11 +1405,20 @@ async function main() {
         "font-size-option-md",
         "font-size-option-lg",
         "font-size-option-xl",
+        "view-density-option-summary",
+        "view-density-option-normal",
+        "view-density-option-verbose",
         "send-shortcut-option-enter",
         "send-shortcut-option-ctrl_enter",
         "setting-notifications-toggle"
       ]) {
         await appearance.getByTestId(id).waitFor({ state: "visible", timeout: 3_000 });
+      }
+      const normalChecked = await appearance
+        .getByTestId("view-density-option-normal")
+        .getAttribute("aria-checked");
+      if (normalChecked !== "true") {
+        throw new Error(`对话视图密度应默认选中「标准」(normal)，实际 aria-checked=${normalChecked}`);
       }
       const screenshot = await snap(page, "03e-web-settings-appearance.png");
       await closeAnyModal(page);
@@ -3992,14 +4007,14 @@ async function main() {
       }
 
       // Issue #21：Verbose 密度下 write_file 工具参数长行在 1024 宽必须保留可见横滑并可滚到行尾。
-      // 场景 08 已按 Ctrl+O 从 normal 切到 verbose；这里读取密度按钮文本确认，避免隐式依赖。
-      const densityBtn = page.locator('button[title="切换视图密度 (Ctrl+O)"]');
-      const densityText = (await densityBtn.getAttribute("data-density"))?.trim().toLowerCase() ?? "";
+      // 场景 08 已按 Ctrl+O 从 normal 切到 verbose；这里读取主对话区 data-view-density 确认，避免隐式依赖。
+      const mainCol = page.locator('[data-testid="main-conversation-column"]');
+      const densityText = (await mainCol.getAttribute("data-view-density"))?.trim().toLowerCase() ?? "";
       if (densityText !== "verbose") {
         // normal -> verbose 一次；summary -> normal -> verbose 两次
-        await densityBtn.click();
-        if (((await densityBtn.getAttribute("data-density"))?.trim().toLowerCase() ?? "") !== "verbose") {
-          await densityBtn.click();
+        await page.keyboard.press("Control+KeyO");
+        if (((await mainCol.getAttribute("data-view-density"))?.trim().toLowerCase() ?? "") !== "verbose") {
+          await page.keyboard.press("Control+KeyO");
         }
       }
       const verboseCapsule = page.locator("span.font-code", { hasText: /^write_file$/ }).first();
@@ -5525,14 +5540,19 @@ async function main() {
       let routeRegistered = false;
 
       const ensureDensity = async (target) => {
-        const densityBtn = page.locator('button[title="切换视图密度 (Ctrl+O)"]');
-        for (let i = 0; i < 3; i++) {
-          const cur = (await densityBtn.getAttribute("data-density"))?.trim().toLowerCase() ?? "";
-          if (cur === target) return;
-          await densityBtn.click();
-          await page.waitForTimeout(100);
+        const mainCol = page.locator('[data-testid="main-conversation-column"]');
+        const cur = (await mainCol.getAttribute("data-view-density"))?.trim().toLowerCase() ?? "";
+        if (cur === target) return;
+        await page.locator('button[title="设置"]').click();
+        const dialog = page.locator('div[role="dialog"][aria-label="设置"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByTestId(`view-density-option-${target}`).click();
+        await closeAnyModal(page);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+        const next = (await mainCol.getAttribute("data-view-density"))?.trim().toLowerCase() ?? "";
+        if (next !== target) {
+          throw new Error(`无法将视图密度切换到 ${target}（当前=${next}）`);
         }
-        throw new Error(`无法将视图密度切换到 ${target}`);
       };
 
       try {

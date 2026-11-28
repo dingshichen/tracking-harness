@@ -105,7 +105,7 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "preferences",
     label: "常规与外观",
     title: "常规与外观",
-    description: "配置主题外观、正文字号缩放、消息发送快捷键与后台任务提醒。",
+    description: "配置主题外观、正文字号缩放、对话视图密度、消息发送快捷键与后台任务提醒。",
     Icon: SlidersHorizontal
   },
   {
@@ -279,6 +279,14 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     title: "正文字号大小",
     description: "同步缩放助手正文、用户气泡、侧边对话与 Markdown 产物字号。",
     keywords: ["font", "size", "scale", "typography", "字号", "字体", "大小", "缩放"]
+  },
+  {
+    id: "appearance-view-density",
+    menuId: "appearance",
+    anchorId: "appearance-view-density",
+    title: "对话视图密度",
+    description: "切换摘要、标准或详细三种对话展示密度（默认标准，支持 Ctrl+O 快捷切换）。",
+    keywords: ["density", "view", "summary", "normal", "verbose", "ctrl+o", "视图密度", "密度", "摘要", "标准", "详细", "折叠", "展开"]
   },
   {
     id: "appearance-send-shortcut",

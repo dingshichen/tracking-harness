@@ -2239,10 +2239,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   leftSidebarOpen: storedPrefs.leftSidebarOpen !== false,
   rightInspectorOpen: storedPrefs.rightInspectorOpen !== false,
-  viewDensity:
-    storedPrefs.viewDensity === "summary" || storedPrefs.viewDensity === "verbose"
-      ? storedPrefs.viewDensity
-      : "normal",
+  viewDensity: initialUiPrefs.viewDensity,
   openPanels: [],
   activeArtifactId: null,
   activeDiffId: null,
