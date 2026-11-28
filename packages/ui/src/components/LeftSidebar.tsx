@@ -6,11 +6,13 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Cloud,
   ExternalLink,
   EyeOff,
   FileText,
   Folder,
   GitBranch,
+  Laptop,
   LogOut,
   Moon,
   MoreHorizontal,
@@ -30,6 +32,7 @@ import type {
   SessionSummary,
   WorkspaceTreeNode
 } from "@tracking-harness/protocol";
+import { canSwitchCloudExecutionMode } from "../bridge/platform-bridge.js";
 import { isEnvironmentGitRepo, useHarnessStore } from "../store/useHarnessStore.js";
 import {
   formatPermissionModeLabel,
@@ -38,6 +41,7 @@ import {
 } from "../utils/labels.js";
 import {
   buildEditableContextMenuItems,
+  copyTextToClipboard,
   useContextMenu,
   type ContextMenuItem
 } from "./ContextMenu.js";
@@ -189,6 +193,9 @@ export const LeftSidebar: React.FC = () => {
     selectWorkspace,
     createWorkspace,
     executionMode,
+    switchingExecutionMode,
+    switchExecutionMode,
+    platformBridge,
     openControlCenterPortal,
     logoutFromControlCenter,
     presets,
@@ -298,6 +305,8 @@ export const LeftSidebar: React.FC = () => {
     : `账户与网关菜单：${accountDisplayName} · ${environmentSubLabel}`;
 
   const canUseWorktree = isEnvironmentGitRepo(environment);
+  const canSwitchCloudMode =
+    canSwitchCloudExecutionMode(platformBridge) && Boolean(currentUser);
 
   const openGroupPrompt = (state: GroupDialogState) => {
     setGroupNameInput(state.group?.name ?? state.initialName ?? "");
@@ -436,6 +445,22 @@ export const LeftSidebar: React.FC = () => {
           }
         ]
       },
+      ...(executionMode === "cloud" && !item.isEphemeral && typeof window !== "undefined"
+        ? [
+            {
+              id: "session-copy-link",
+              label: "复制会话链接",
+              onSelect: () => {
+                const linkUrl = new URL(window.location.origin);
+                linkUrl.searchParams.set("session", item.id);
+                if (activeWorkspaceId) {
+                  linkUrl.searchParams.set("workspace", activeWorkspaceId);
+                }
+                void copyTextToClipboard(linkUrl.toString(), showToast);
+              }
+            }
+          ]
+        : []),
       { id: "session-div-2", type: "divider" },
       {
         id: "session-archive",
@@ -786,6 +811,73 @@ export const LeftSidebar: React.FC = () => {
           <span>例行任务</span>
         </button>
       </nav>
+
+      {canSwitchCloudMode && (
+        <div className="mt-2.5 px-2.5">
+          <div
+            role="tablist"
+            aria-label="会话来源"
+            data-testid="desktop-session-source-switch"
+            className="grid grid-cols-2 gap-1 rounded-xl bg-composer p-1 border border-subtle"
+          >
+            <button
+              type="button"
+              role="tab"
+              data-testid="session-source-local-btn"
+              aria-selected={executionMode === "local-daemon"}
+              disabled={switchingExecutionMode}
+              onClick={() => {
+                if (executionMode !== "local-daemon") {
+                  void switchExecutionMode("local-daemon");
+                }
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition disabled:opacity-60 ${
+                executionMode === "local-daemon"
+                  ? "bg-elevated text-fg shadow-sm"
+                  : "text-fg-secondary hover:text-fg"
+              }`}
+            >
+              <Laptop className="h-3.5 w-3.5 shrink-0" />
+              <span>本机</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="session-source-cloud-btn"
+              aria-selected={executionMode === "cloud"}
+              disabled={switchingExecutionMode}
+              onClick={() => {
+                if (executionMode !== "cloud") {
+                  void switchExecutionMode("cloud");
+                }
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition disabled:opacity-60 ${
+                executionMode === "cloud"
+                  ? "bg-elevated text-accent shadow-sm"
+                  : "text-fg-secondary hover:text-fg"
+              }`}
+            >
+              <Cloud className="h-3.5 w-3.5 shrink-0" />
+              <span>云端</span>
+            </button>
+          </div>
+          {executionMode === "cloud" && activeWorkspace && (
+            <div
+              data-testid="desktop-cloud-workspace-bar"
+              title={`${activeWorkspace.name} · ${formatSandboxStatusLabel(activeWorkspace.sandboxStatus)}`}
+              className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-elevated/70 px-2.5 py-1 text-[11px] border border-subtle"
+            >
+              <span className="flex min-w-0 items-center gap-1.5 text-fg-secondary">
+                <Cloud className="h-3 w-3 shrink-0 text-accent" />
+                <span className="truncate font-medium text-fg">{activeWorkspace.name}</span>
+              </span>
+              <span className="font-code shrink-0 text-[10px] text-fg-muted">
+                {formatSandboxStatusLabel(activeWorkspace.sandboxStatus)}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 3. Pinned, Custom Groups, Chronological History & Archived */}
       <div className="slim-scroll mt-4 flex-1 overflow-y-auto px-2.5 pb-3">

@@ -10,7 +10,29 @@ export interface PendingBrowserSsoRecord {
   clientType: SsoClientType;
   controlCenterUrl: string;
   deviceLabel: string;
+  returnSearch?: string;
   createdAt: number;
+}
+
+/**
+ * 从当前 URL 查询串提取同页 SSO 回调后需要保留的白名单深链参数（session / workspace / share）。
+ * @author ding.shichen
+ */
+export function extractSafeReturnSearch(search: string): string | undefined {
+  try {
+    const incoming = new URLSearchParams(search);
+    const kept = new URLSearchParams();
+    for (const key of ["session", "workspace", "share"]) {
+      const value = incoming.get(key)?.trim();
+      if (value) {
+        kept.set(key, value);
+      }
+    }
+    const serialized = kept.toString();
+    return serialized ? `?${serialized}` : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {

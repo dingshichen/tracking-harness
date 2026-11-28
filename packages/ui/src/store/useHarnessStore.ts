@@ -72,7 +72,11 @@ import {
   type WorkspaceSummary,
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
-import { resolveBridgeRuntimeMode, type IPlatformBridge } from "../bridge/platform-bridge.js";
+import {
+  canSwitchCloudExecutionMode,
+  resolveBridgeRuntimeMode,
+  type IPlatformBridge
+} from "../bridge/platform-bridge.js";
 import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
 import {
@@ -84,6 +88,7 @@ import {
   buildSsoAuthorizeUrl,
   computeCodeChallengeS256,
   consumePendingBrowserSso,
+  extractSafeReturnSearch,
   generateCodeVerifier,
   generateRandomBase64Url,
   isSsoCallbackLocation,
@@ -100,6 +105,7 @@ import {
   isWorkbenchWindowFocused,
   mergeRecentWorkspaceRoots,
   parseInitialUiPrefs,
+  readScopedActiveSessionId,
   readStoredUiPrefs,
   resolveEffectiveTheme,
   subscribeSystemTheme,
@@ -398,6 +404,8 @@ export interface HarnessUiState {
   workspaces: WorkspaceSummary[];
   activeWorkspaceId: string | null;
   executionMode: "cloud" | "local-daemon";
+  switchingExecutionMode: boolean;
+  deepLinkError: string | null;
   managedTokenExpiresAt: string | null;
   effectiveCatalog: EffectiveCatalogResponse | null;
   myUsageRange: "today" | "7d" | "30d";
@@ -531,8 +539,17 @@ export interface HarnessUiState {
   updateMyDisplayName: (displayName: string) => Promise<AuthUser>;
   syncLocalDaemonRuntimeContext: () => Promise<void>;
   ensureFreshLocalDaemonRuntimeContextIfNeeded: (targetModelId?: string) => Promise<void>;
+  clearDeepLinkError: () => void;
+  switchExecutionMode: (
+    mode: "cloud" | "local-daemon",
+    options?: { workspaceId?: string; sessionId?: string }
+  ) => Promise<void>;
+  openCloudSessionDeepLink: (sessionId: string, workspaceId?: string) => Promise<boolean>;
 
-  init: (serverUrl: string) => Promise<void>;
+  init: (
+    serverUrl: string,
+    options?: { preferredSessionId?: string; isDeepLink?: boolean }
+  ) => Promise<void>;
   setServerUrl: (url: string) => Promise<void>;
   setPlatformBridge: (bridge: IPlatformBridge) => void;
   setThemePreference: (pref: ThemePreference) => void;
@@ -820,6 +837,8 @@ let selectSessionSeq = 0;
 let sessionActionSeq = 0;
 let accountUsageReqSeq = 0;
 let serverEpoch = 0;
+let switchExecutionModeSeq = 0;
+let workspacePrefSeq = 0;
 let activeInitTracking: {
   seq: number;
   epoch: number;
@@ -1076,7 +1095,20 @@ async function materializeDraftSession(
             sessionDrafts: writeSessionDraft(s.sessionDrafts, created.id, {
               inlineComments: draftInlineComments,
               pendingAttachments: draftAttachments
-            })
+            }),
+            ...(s.executionMode === "cloud" && s.activeWorkspaceId
+              ? {
+                  workspaces: s.workspaces.map((w) =>
+                    w.id === s.activeWorkspaceId
+                      ? {
+                          ...w,
+                          lastActiveSessionId: created.id,
+                          lastSessionUpdatedAt: created.updatedAt
+                        }
+                      : w
+                  )
+                }
+              : {})
           })
     }));
 
@@ -1988,8 +2020,12 @@ async function resolveTakeoverVncUrlIfNeeded(
 ): Promise<void> {
   if (!interrupt || interrupt.kind !== "takeover" || !interrupt.vncUrl) return;
   if (!interrupt.vncUrl.includes("/vnc/") || interrupt.vncUrl.includes("ticket=")) return;
-  const { authStatus, activeWorkspaceId, controlCenterClient } = get();
-  if (authStatus !== "authenticated" || !activeWorkspaceId || !controlCenterClient.getAccessToken()) {
+  const { authStatus, currentUser, activeWorkspaceId, controlCenterClient } = get();
+  if (
+    (authStatus !== "authenticated" && !currentUser) ||
+    !activeWorkspaceId ||
+    !controlCenterClient.getAccessToken()
+  ) {
     return;
   }
   try {
@@ -2060,8 +2096,62 @@ const UNAUTHENTICATED_AUTH_RESET = {
 };
 
 /**
+ * 同步当前云端工作区最近活跃会话 ID 到中控持久化（跨设备登录可自动恢复）。
+ * 仅在云端模式且非临时会话时生效；网络异常静默降级不阻断对话主流程。
+ * @author ding.shichen
+ */
+function persistCloudLastActiveSession(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState> | ((s: HarnessUiState) => Partial<HarnessUiState>)) => void,
+  sessionId: string | null,
+  options?: { force?: boolean }
+): void {
+  const { executionMode, activeWorkspaceId, workspaces, controlCenterClient } = get();
+  if (
+    executionMode !== "cloud" ||
+    !activeWorkspaceId ||
+    !controlCenterClient.getAccessToken() ||
+    typeof controlCenterClient.updateWorkspacePreferences !== "function"
+  ) {
+    return;
+  }
+  const activeWs = workspaces.find((w) => w.id === activeWorkspaceId);
+  if (!options?.force && activeWs && (activeWs.lastActiveSessionId ?? null) === sessionId) {
+    return;
+  }
+  const reqPrefSeq = ++workspacePrefSeq;
+  const nowIso = sessionId ? new Date().toISOString() : null;
+  set({
+    workspaces: workspaces.map((w) =>
+      w.id === activeWorkspaceId
+        ? {
+            ...w,
+            lastActiveSessionId: sessionId,
+            lastSessionUpdatedAt: nowIso
+          }
+        : w
+    )
+  });
+  void controlCenterClient
+    .updateWorkspacePreferences(activeWorkspaceId, {
+      lastActiveSessionId: sessionId
+    })
+    .then((updated) => {
+      if (reqPrefSeq !== workspacePrefSeq) return;
+      const current = get();
+      if (current.activeWorkspaceId !== updated.id) return;
+      set({
+        workspaces: current.workspaces.map((w) =>
+          w.id === updated.id ? updated : w
+        )
+      });
+    })
+    .catch(() => {});
+}
+
+/**
  * 在中控认证拿到凭证后依次拉取组织/工作区数据、同步本地守护进程运行时上下文并完成工作区 RPC 初始化，
- * 确保 client 切换与会话列表就绪后再进入 authenticated 交互态。
+ * 确保 client 切换与会话列表就绪后再进入 authenticated 交互态；同时支持解析 `?session=` 云端会话深链。
  * @author ding.shichen
  */
 async function hydrateControlCenterSession(
@@ -2082,9 +2172,49 @@ async function hydrateControlCenterSession(
   });
   if (seq !== bootstrapSeq) return;
 
+  let deepLinkSessionId: string | undefined;
+  let deepLinkWorkspaceId: string | undefined;
+  let shareId: string | undefined;
+  let mcpCode: string | undefined;
+  let mcpState: string | undefined;
+  if (typeof window !== "undefined") {
+    try {
+      const currentUrl = new URL(window.location.href);
+      deepLinkSessionId = currentUrl.searchParams.get("session")?.trim() || undefined;
+      deepLinkWorkspaceId = currentUrl.searchParams.get("workspace")?.trim() || undefined;
+      shareId = currentUrl.searchParams.get("share")?.trim() || undefined;
+      mcpCode = currentUrl.searchParams.get("mcp_oauth_code")?.trim() || undefined;
+      mcpState = currentUrl.searchParams.get("mcp_oauth_state")?.trim() || undefined;
+      let urlChanged = false;
+      for (const paramKey of [
+        "session",
+        "workspace",
+        "share",
+        "mcp_oauth_code",
+        "mcp_oauth_state"
+      ]) {
+        if (currentUrl.searchParams.has(paramKey)) {
+          currentUrl.searchParams.delete(paramKey);
+          urlChanged = true;
+        }
+      }
+      if (urlChanged) {
+        window.history.replaceState({}, "", currentUrl.toString());
+      }
+    } catch {
+      // 忽略非法 URL 解析异常
+    }
+  }
+
+  const effectiveExecutionMode: "cloud" | "local-daemon" =
+    deepLinkSessionId && (executionMode === "cloud" || canSwitchCloudExecutionMode(platformBridge))
+      ? "cloud"
+      : executionMode;
+
   set({
     authError: null,
-    executionMode,
+    deepLinkError: null,
+    executionMode: effectiveExecutionMode,
     currentUser: tokens.user,
     activeOrg: tokens.activeOrg,
     orgRole: tokens.orgRole,
@@ -2094,16 +2224,61 @@ async function hydrateControlCenterSession(
   await get().refreshControlCenterData();
   if (seq !== bootstrapSeq) return;
 
+  let resolvedDeepLinkSessionId: string | undefined;
+  if (deepLinkSessionId && effectiveExecutionMode === "cloud") {
+    const ccClient = get().controlCenterClient;
+    if (typeof ccClient.resolveCloudSession === "function") {
+      try {
+        const resolved = await ccClient.resolveCloudSession(
+          deepLinkSessionId,
+          deepLinkWorkspaceId
+        );
+        if (seq !== bootstrapSeq) return;
+        const currentWorkspaces = get().workspaces;
+        if (!currentWorkspaces.some((w) => w.id === resolved.workspaceId)) {
+          await get().refreshControlCenterData();
+          if (seq !== bootstrapSeq) return;
+        }
+        set({
+          activeWorkspaceId: resolved.workspaceId,
+          deepLinkError: null
+        });
+        resolvedDeepLinkSessionId = resolved.sessionId;
+      } catch (err) {
+        if (seq !== bootstrapSeq) return;
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : "无法打开指定云端会话：会话不存在或当前账号无权访问。";
+        set({ deepLinkError: msg });
+        get().showToast(msg);
+      }
+    } else {
+      if (
+        deepLinkWorkspaceId &&
+        get().workspaces.some((w) => w.id === deepLinkWorkspaceId)
+      ) {
+        set({ activeWorkspaceId: deepLinkWorkspaceId });
+      }
+      resolvedDeepLinkSessionId = deepLinkSessionId;
+    }
+  }
+
   const targetUrl =
-    executionMode === "local-daemon"
+    effectiveExecutionMode === "local-daemon"
       ? (platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl || "http://127.0.0.1:14310")
       : controlCenterUrl;
-  if (executionMode === "local-daemon") {
+  if (effectiveExecutionMode === "local-daemon") {
     await get().syncLocalDaemonRuntimeContext();
     if (seq !== bootstrapSeq) return;
   }
 
-  await get().init(targetUrl);
+  await get().init(
+    targetUrl,
+    resolvedDeepLinkSessionId
+      ? { preferredSessionId: resolvedDeepLinkSessionId, isDeepLink: true }
+      : undefined
+  );
   if (seq !== bootstrapSeq) return;
 
   set({
@@ -2113,39 +2288,20 @@ async function hydrateControlCenterSession(
     ssoAuthorizeUrl: null
   });
 
-  if (typeof window !== "undefined") {
-    try {
-      const currentUrl = new URL(window.location.href);
-      const shareId = currentUrl.searchParams.get("share")?.trim();
-      const mcpCode = currentUrl.searchParams.get("mcp_oauth_code")?.trim();
-      const mcpState = currentUrl.searchParams.get("mcp_oauth_state")?.trim();
-      let urlChanged = false;
-      if (shareId) {
-        currentUrl.searchParams.delete("share");
-        urlChanged = true;
-        void get().openSharedPreview(shareId);
-      }
-      if (mcpCode && mcpState) {
-        currentUrl.searchParams.delete("mcp_oauth_code");
-        currentUrl.searchParams.delete("mcp_oauth_state");
-        urlChanged = true;
-        void get()
-          .completeMcpOAuthCallback({ code: mcpCode, state: mcpState })
-          .then(() => {
-            get().showToast("MCP OAuth 2.0 授权已完成。");
-          })
-          .catch((err) => {
-            get().showToast(
-              err instanceof Error ? err.message : "MCP OAuth 2.0 授权完成失败。"
-            );
-          });
-      }
-      if (urlChanged) {
-        window.history.replaceState({}, "", currentUrl.toString());
-      }
-    } catch {
-      // 忽略非法 URL 解析异常
-    }
+  if (shareId) {
+    void get().openSharedPreview(shareId);
+  }
+  if (mcpCode && mcpState) {
+    void get()
+      .completeMcpOAuthCallback({ code: mcpCode, state: mcpState })
+      .then(() => {
+        get().showToast("MCP OAuth 2.0 授权已完成。");
+      })
+      .catch((err) => {
+        get().showToast(
+          err instanceof Error ? err.message : "MCP OAuth 2.0 授权完成失败。"
+        );
+      });
   }
 }
 
@@ -2256,6 +2412,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   workspaces: [],
   activeWorkspaceId: null,
   executionMode: "cloud",
+  switchingExecutionMode: false,
+  deepLinkError: null,
   managedTokenExpiresAt: null,
   effectiveCatalog: null,
   myUsageRange: "30d",
@@ -2492,7 +2650,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           }
 
           const pending = cbState ? consumePendingBrowserSso(cbState) : null;
-          window.history.replaceState({}, "", "/");
+          window.history.replaceState({}, "", pending?.returnSearch ? `/${pending.returnSearch}` : "/");
 
           if (cbError) {
             set({
@@ -2699,6 +2857,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
     const clientType = bridge?.isDesktop ? "desktop" : "web";
     const redirectUri = `${window.location.origin}/auth/callback`;
+    const returnSearch = extractSafeReturnSearch(window.location.search);
     savePendingBrowserSso({
       state,
       codeVerifier,
@@ -2706,6 +2865,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       clientType,
       controlCenterUrl: ccUrl,
       deviceLabel,
+      ...(returnSearch ? { returnSearch } : {}),
       createdAt: Date.now()
     });
 
@@ -2902,6 +3062,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set({
       ...UNAUTHENTICATED_AUTH_RESET,
       connected: false,
+      switchingExecutionMode: false,
+      deepLinkError: null,
       sessions: [],
       sessionGroups: [],
       terminalTabsBySession: {},
@@ -2952,7 +3114,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           : {}),
         ...(Array.isArray(quotasRes) ? { myQuotas: quotasRes } : {}),
         ...(Array.isArray(mcpOAuthRes) ? { mcpOAuthConnections: mcpOAuthRes } : {}),
-        ...(meRes
+        ...(meRes?.user
           ? {
               currentUser: meRes.user,
               activeOrg: meRes.activeOrg,
@@ -2992,7 +3154,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         : {}),
       ...(Array.isArray(quotasRes) ? { myQuotas: quotasRes } : {}),
       ...(Array.isArray(mcpOAuthRes) ? { mcpOAuthConnections: mcpOAuthRes } : {}),
-      ...(meRes
+      ...(meRes?.user
         ? {
             currentUser: meRes.user,
             activeOrg: meRes.activeOrg,
@@ -3436,9 +3598,178 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
   },
 
-  init: async (serverUrl: string) => {
+  clearDeepLinkError: () => set({ deepLinkError: null }),
+
+  /**
+   * 在桌面端（或支持云端入口的桥接环境）于「本机守护进程」与「云端沙箱」间安全切换。
+   * 切换时立即递增 epoch、断开旧订阅并清空当前会话/草稿/列表状态，保证两套会话身份严格隔离。
+   * @author ding.shichen
+   */
+  switchExecutionMode: async (
+    mode: "cloud" | "local-daemon",
+    options?: { workspaceId?: string; sessionId?: string }
+  ) => {
+    const {
+      platformBridge,
+      controlCenterClient,
+      controlCenterUrl,
+      executionMode,
+      switchingExecutionMode
+    } = get();
+
+    if (mode === "cloud" && platformBridge?.isDesktop && !canSwitchCloudExecutionMode(platformBridge)) {
+      throw new Error("当前运行环境不支持云端会话切换。");
+    }
+    if (mode === "local-daemon" && !platformBridge?.isDesktop) {
+      throw new Error("仅桌面端支持切换到本机守护进程模式。");
+    }
+    if (mode === "cloud" && !controlCenterClient.getAccessToken()) {
+      throw new Error("请先登录中控账号后再查看云端会话。");
+    }
+
+    if (
+      executionMode === mode &&
+      !switchingExecutionMode &&
+      (!options?.workspaceId || get().activeWorkspaceId === options.workspaceId) &&
+      (!options?.sessionId || get().activeSessionId === options.sessionId)
+    ) {
+      return;
+    }
+
+    disposeActiveEphemeralSession(get, set);
+    serverEpoch += 1;
+    const currentSwitchSeq = ++switchExecutionModeSeq;
+    selectSessionSeq += 1;
+    sessionActionSeq += 1;
+    sideChatReqSeq += 1;
+    activeInitTracking = null;
+    inFlightInit = null;
+    clearActiveSubscription();
+
+    set({
+      executionMode: mode,
+      switchingExecutionMode: true,
+      connected: false,
+      connectionError: null,
+      deepLinkError: null,
+      sessions: [],
+      sessionGroups: [],
+      sessionDrafts: {},
+      terminalTabsBySession: {},
+      activeTerminalIdBySession: {},
+      desktopVncUrl: null,
+      desktopVncConnecting: false,
+      desktopVncError: null,
+      browserAutoOpenedForTakeover: false,
+      ...EMPTY_ACTIVE_SESSION_STATE
+    });
+
+    try {
+      if (mode === "cloud") {
+        await get().refreshControlCenterData();
+        if (currentSwitchSeq !== switchExecutionModeSeq) return;
+        if (
+          options?.workspaceId &&
+          get().workspaces.some((w) => w.id === options.workspaceId)
+        ) {
+          set({ activeWorkspaceId: options.workspaceId });
+        }
+        await get().init(
+          controlCenterUrl,
+          options?.sessionId ? { preferredSessionId: options.sessionId } : undefined
+        );
+      } else {
+        await get().syncLocalDaemonRuntimeContext();
+        if (currentSwitchSeq !== switchExecutionModeSeq) return;
+        const localUrl =
+          platformBridge?.localDaemonUrl ||
+          platformBridge?.defaultServerUrl ||
+          "http://127.0.0.1:14310";
+        await get().init(
+          localUrl,
+          options?.sessionId ? { preferredSessionId: options.sessionId } : undefined
+        );
+      }
+    } finally {
+      if (currentSwitchSeq === switchExecutionModeSeq) {
+        set({ switchingExecutionMode: false });
+      }
+    }
+  },
+
+  /**
+   * 登录后根据云端会话深链（sessionId / workspaceId）鉴权并跳转打开目标云端会话。
+   * 无权限或不存在时设置中文提示并保留当前可用工作台，不泄露其他工作区数据。
+   * @author ding.shichen
+   */
+  openCloudSessionDeepLink: async (sessionId: string, workspaceId?: string): Promise<boolean> => {
+    const cleanSessionId = sessionId.trim();
+    if (!cleanSessionId) {
+      const msg = "无效的云端会话深链参数。";
+      set({ deepLinkError: msg });
+      get().showToast(msg);
+      return false;
+    }
+    const { controlCenterClient, executionMode, platformBridge, activeWorkspaceId } = get();
+    if (!controlCenterClient.getAccessToken()) {
+      const msg = "请先登录后再打开云端会话链接。";
+      set({ deepLinkError: msg });
+      return false;
+    }
+    if (executionMode === "local-daemon" && !canSwitchCloudExecutionMode(platformBridge)) {
+      const msg = "当前运行环境不支持云端会话链接。";
+      set({ deepLinkError: msg });
+      return false;
+    }
+
+    try {
+      const resolved =
+        typeof controlCenterClient.resolveCloudSession === "function"
+          ? await controlCenterClient.resolveCloudSession(cleanSessionId, workspaceId)
+          : {
+              workspaceId: workspaceId || activeWorkspaceId || "",
+              workspaceName: "",
+              sessionId: cleanSessionId,
+              title: "",
+              status: "idle"
+            };
+      if (!resolved.workspaceId) {
+        throw new Error("会话不存在或当前账号无权访问。");
+      }
+      set({ deepLinkError: null });
+      if (executionMode !== "cloud") {
+        await get().switchExecutionMode("cloud", {
+          workspaceId: resolved.workspaceId,
+          sessionId: resolved.sessionId
+        });
+      } else if (get().activeWorkspaceId !== resolved.workspaceId) {
+        set({ activeWorkspaceId: resolved.workspaceId });
+        inFlightInit = null;
+        await get().init(get().controlCenterUrl, {
+          preferredSessionId: resolved.sessionId,
+          isDeepLink: true
+        });
+      } else {
+        await get().selectSession(resolved.sessionId, true);
+      }
+      return true;
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : "无法打开指定云端会话：会话不存在或当前账号无权访问。";
+      set({ deepLinkError: msg });
+      get().showToast(msg);
+      return false;
+    }
+  },
+
+  init: async (
+    serverUrl: string,
+    options?: { preferredSessionId?: string; isDeepLink?: boolean }
+  ) => {
     const normalizedUrl = serverUrl.trim().replace(/\/+$/, "");
-    if (inFlightInit && inFlightInit.serverUrl === normalizedUrl) {
+    if (inFlightInit && inFlightInit.serverUrl === normalizedUrl && !options?.preferredSessionId) {
       return inFlightInit.promise;
     }
     const currentSeq = ++initSeq;
@@ -3450,6 +3781,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const switchedServer = Boolean(prevUrl && prevUrl !== normalizedUrl);
 
     const isCloudEndpoint =
+      get().executionMode === "cloud" &&
       (get().authStatus === "authenticated" || Boolean(get().currentUser)) &&
       Boolean(get().controlCenterClient.getAccessToken()) &&
       normalizedUrl === get().controlCenterUrl;
@@ -3487,7 +3819,26 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const currentEpoch = serverEpoch;
     const startActionSeq = sessionActionSeq;
     const startSelectSeq = selectSessionSeq;
-    const lastStoredSessionId = readStoredUiPrefs().activeSessionId;
+    const stateBeforeFetch = get();
+    const activeWsSnapshot = stateBeforeFetch.workspaces.find(
+      (w) => w.id === stateBeforeFetch.activeWorkspaceId
+    );
+    const scopedStoredSessionId = readScopedActiveSessionId(
+      stateBeforeFetch.executionMode,
+      stateBeforeFetch.activeWorkspaceId
+    );
+    const legacyWebStoredSessionId =
+      stateBeforeFetch.executionMode === "cloud" &&
+      (!stateBeforeFetch.activeWorkspaceId || !stateBeforeFetch.platformBridge?.isDesktop)
+        ? (readStoredUiPrefs().activeSessionId ?? null)
+        : null;
+    const lastStoredSessionId =
+      options?.preferredSessionId ??
+      (stateBeforeFetch.executionMode === "cloud"
+        ? (activeWsSnapshot?.lastActiveSessionId ??
+            scopedStoredSessionId ??
+            (typeof legacyWebStoredSessionId === "string" ? legacyWebStoredSessionId : null))
+        : scopedStoredSessionId);
     const tracking = {
       seq: currentSeq,
       epoch: currentEpoch,
@@ -3594,8 +3945,34 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           createdList.length > 0;
 
         if (!hasConcurrentSessionActivity) {
-          if (mergedSessions.length > 0) {
-            // 优先恢复上次选中的会话，已不存在则回退到首个非归档会话
+          if (options?.isDeepLink && options?.preferredSessionId) {
+            const matched = mergedSessions.find(
+              (item) => item.id === options.preferredSessionId
+            );
+            if (matched) {
+              await get().selectSession(matched.id, true);
+            } else {
+              let deepLinkLoaded = false;
+              try {
+                await get().selectSession(options.preferredSessionId, true);
+                deepLinkLoaded = true;
+              } catch {
+                const msg = "无法打开指定云端会话：会话不存在或当前账号无权访问。";
+                set({ deepLinkError: msg });
+                get().showToast(msg);
+              }
+              if (!deepLinkLoaded) {
+                if (mergedSessions.length > 0) {
+                  const fallback =
+                    mergedSessions.find((item) => !item.isArchived) ?? mergedSessions[0]!;
+                  await get().selectSession(fallback.id, true);
+                } else {
+                  await refreshBaselineContext(get, set);
+                }
+              }
+            }
+          } else if (mergedSessions.length > 0) {
+            // 优先恢复服务端记录或本地对应作用域的上次选中会话，已不存在则回退到首个非归档会话
             const lastId = lastStoredSessionId;
             const target =
               mergedSessions.find((item) => item.id === lastId) ??
@@ -4481,14 +4858,31 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         sideChatModelWarning: false,
         navHistory: nextHistory,
         navCursor: nextCursor,
-        sessions: s.sessions.map((item) => {
-          if (item.id !== sessionId) return item;
-          const nextItem = wasUnread ? { ...item, isUnread: false } : item;
-          if (detail.session.worktree !== item.worktree) {
-            return { ...nextItem, worktree: detail.session.worktree };
+        sessions: (() => {
+          let found = false;
+          const mapped = s.sessions.map((item) => {
+            if (item.id !== sessionId) return item;
+            found = true;
+            return {
+              ...item,
+              status: detail.session.status,
+              title: detail.session.title,
+              updatedAt: detail.session.updatedAt,
+              isUnread: wasUnread ? false : item.isUnread,
+              worktree: detail.session.worktree
+            };
+          });
+          if (!found && !isEphemeralTarget) {
+            return [
+              {
+                ...detail.session,
+                ...(wasUnread ? { isUnread: false } : {})
+              },
+              ...mapped
+            ];
           }
-          return nextItem;
-        })
+          return mapped;
+        })()
       };
     });
 
@@ -4506,6 +4900,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     });
     if (built.pendingInterrupt?.kind === "takeover") {
       void resolveTakeoverVncUrlIfNeeded(get, set, built.pendingInterrupt);
+    }
+    if (!isEphemeralTarget) {
+      persistCloudLastActiveSession(get, set, sessionId, {
+        force: prevActiveSession?.id !== sessionId
+      });
     }
   },
 
@@ -4774,6 +5173,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         }
         void refreshBaselineContext(get, set);
       }
+    } else if (
+      get().executionMode === "cloud" &&
+      get().workspaces.find((w) => w.id === get().activeWorkspaceId)?.lastActiveSessionId ===
+        sessionId
+    ) {
+      const nextFallback =
+        nextSessions.find((item) => !item.isArchived) ?? nextSessions[0];
+      persistCloudLastActiveSession(get, set, nextFallback?.id ?? null);
+    }
+    if (deletingActive && nextSessions.length === 0) {
+      persistCloudLastActiveSession(get, set, null);
     }
     return true;
   },
@@ -7358,25 +7768,62 @@ useHarnessStore.subscribe((state, prev) => {
   ) {
     syncDesktopPreventSleep(state, useHarnessStore.setState);
   }
-  if (UI_PREF_KEYS.every((key) => state[key] === prev[key])) return;
+  if (
+    UI_PREF_KEYS.every((key) => state[key] === prev[key]) &&
+    state.executionMode === prev.executionMode &&
+    state.activeWorkspaceId === prev.activeWorkspaceId &&
+    state.connected === prev.connected &&
+    state.switchingExecutionMode === prev.switchingExecutionMode
+  ) {
+    return;
+  }
   if (state.theme !== prev.theme) applyThemeToDocument(state.theme);
   if (state.fontSizePreset !== prev.fontSizePreset) {
     applyFontScaleToDocument(state.fontSizePreset);
   }
   try {
+    const existingStored = readStoredUiPrefs();
     const isEphemeralActive = Boolean(
       state.activeEphemeralSession &&
         state.activeSessionId === state.activeEphemeralSession.id
     );
     const persistedActiveSessionId = isEphemeralActive
-      ? (readStoredUiPrefs().activeSessionId ?? null)
+      ? (existingStored.activeSessionId ?? null)
       : state.activeSessionId;
-    const prefs = Object.fromEntries(
+
+    const shouldPersistScopedSession =
+      state.connected && !state.switchingExecutionMode && !isEphemeralActive;
+    let nextLocalActiveSessionId = existingStored.localActiveSessionId ?? null;
+    const prevCloudMap =
+      existingStored.cloudActiveSessionByWorkspace &&
+      typeof existingStored.cloudActiveSessionByWorkspace === "object"
+        ? { ...existingStored.cloudActiveSessionByWorkspace }
+        : {};
+
+    if (shouldPersistScopedSession) {
+      if (state.executionMode === "local-daemon") {
+        if (state.activeSessionId || state.sessions.length === 0) {
+          nextLocalActiveSessionId = state.activeSessionId;
+        }
+      } else if (state.executionMode === "cloud" && state.activeWorkspaceId) {
+        if (state.activeSessionId || state.sessions.length === 0) {
+          prevCloudMap[state.activeWorkspaceId] = state.activeSessionId;
+        }
+      }
+    }
+
+    const prefs: Record<string, unknown> = Object.fromEntries(
       UI_PREF_KEYS.map((key) => [
         key,
-        key === "activeSessionId" ? persistedActiveSessionId : state[key]
+        key === "activeSessionId"
+          ? shouldPersistScopedSession && (state.activeSessionId || state.sessions.length === 0)
+            ? persistedActiveSessionId
+            : (existingStored.activeSessionId ?? null)
+          : state[key]
       ])
     );
+    prefs.localActiveSessionId = nextLocalActiveSessionId;
+    prefs.cloudActiveSessionByWorkspace = prevCloudMap;
     globalThis.localStorage?.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
   } catch {
     // 存储不可用（隐私模式/配额满）时静默降级，仅丢失持久化

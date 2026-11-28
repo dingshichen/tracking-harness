@@ -6,6 +6,7 @@ import type {
   AuthStatusResponse,
   AuthTokensResponse,
   AuthUser,
+  CloudSessionResolveResponse,
   CompleteMcpOAuthCallbackInput,
   CreateOrgShareInput,
   EffectiveCatalogResponse,
@@ -22,6 +23,7 @@ import type {
   StartMcpOAuthInput,
   StartMcpOAuthResponse,
   UpdateMyProfileInput,
+  UpdateWorkspacePreferencesInput,
   UsageDashboardStats,
   UsageLogRecord,
   WorkspaceSummary,
@@ -277,6 +279,40 @@ export class ControlCenterClient {
     return this.request<{ deleted: boolean }>(
       `/api/me/workspaces/${encodeURIComponent(workspaceId)}`,
       { method: "DELETE" }
+    );
+  }
+
+  /**
+   * 持久化指定云端工作区的最近活跃会话 ID，用于跨设备登录恢复。
+   * @author ding.shichen
+   */
+  async updateWorkspacePreferences(
+    workspaceId: string,
+    input: UpdateWorkspacePreferencesInput
+  ): Promise<WorkspaceSummary> {
+    return this.request<WorkspaceSummary>(
+      `/api/me/workspaces/${encodeURIComponent(workspaceId)}/preferences`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input)
+      }
+    );
+  }
+
+  /**
+   * 校验当前登录用户对指定云端会话深链的访问权限并定位所属工作区。
+   * @author ding.shichen
+   */
+  async resolveCloudSession(
+    sessionId: string,
+    workspaceId?: string
+  ): Promise<CloudSessionResolveResponse> {
+    const qs = new URLSearchParams({ sessionId });
+    if (workspaceId?.trim()) {
+      qs.set("workspaceId", workspaceId.trim());
+    }
+    return this.request<CloudSessionResolveResponse>(
+      `/api/me/cloud-sessions/resolve?${qs.toString()}`
     );
   }
 
