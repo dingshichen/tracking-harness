@@ -63,6 +63,12 @@ pnpm test
    - **上下文分类**：`messages` → `对话消息`，`mcp_tools` → `MCP 工具`，`system_tools` → `系统工具`，`system_prompt` → `系统提示词`，`skills` → `Skills`，`memory_files` → `记忆文件`，`autocompact_buffer` → `自动压缩预留`，`free_space` → `可用空间`。
    - **运行环境与常用模块**：`Local Daemon` → `本地守护进程`，`Cloud Sandbox` → `云端沙箱`，`This computer` → `本机`，`Default Workspace` → `默认工作区`，`Default Organization` → `默认组织`，`Control Center Portal` → `中控门户`，`New` → `新建对话`，`Search` → `搜索`，`Customize` → `自定义`，`Routines` → `例行任务`，`Settings` → `设置`，`Side Chat` → `侧边对话`，`Connectors` → `MCP 连接器`（紧凑位置用 `连接器`），`Plugins` → `插件`，`Diff Review` → `Diff 审查`。
    - **状态标签**：用户 `正常`/`已禁用`；沙箱 `运行中`/`已停止`/`启动中`/`创建中`/`异常`/`未知`；连接 `连接中`/`已连接`/`已断开`；健康 `健康`/`不可达`；审计结果 `成功`/`已拒绝`/`失败`；调用流水 `成功`/`配额超限`/`失败`；配额维度 `组织`/`成员`/`工作区`/`模型`，周期 `每日`/`每月`；计费来源 `组织模型`/`个人 BYOK`/`本地直连`/`Mock`。
+4. **文案克制**
+   - 界面以自明为先。功能能从按钮、图标或布局本身看出时，不要再加说明、旁白或教学式 tooltip。
+   - 工作台跳转中控统一认证是常见模式，用户完全能理解；登录/授权页不要堆叠机制说明、门户地址盒或页脚旁白。
+   - 纯图标按钮必须有简短语义化 `aria-label`；`title` 可选，若有只能是短名（可附快捷键），禁止把功能机制写进 tooltip。
+   - 空会话可短问候或保持干净，不要用欢迎文案教 `@`、`+` 等已可从输入区看出的操作。
+   - 中控管理页不要把 AES-256-GCM、SQLite、RPC 等实现机制写成页面说明书。
 
 ## Antigravity Automations
 
