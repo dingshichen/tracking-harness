@@ -22,6 +22,7 @@ import type { ContextAssetItem, EnvironmentPreset } from "@tracking-harness/prot
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
   isAwaitingInterruptStatus,
+  resolveActiveSession,
   resolveRightPaneVisibility,
   useHarnessStore
 } from "../store/useHarnessStore.js";
@@ -149,6 +150,7 @@ export const RightInspector: React.FC<{
     sessionUsage,
     settings,
     sessions,
+    activeEphemeralSession,
     activeSessionId,
     pendingSessionPermissionMode,
     executionMode,
@@ -174,6 +176,7 @@ export const RightInspector: React.FC<{
   const ctxMenu = useOptionalContextMenu();
   const [mcpExpanded, setMcpExpanded] = useState(false);
   const [memoryExpanded, setMemoryExpanded] = useState(false);
+  const [groupRefsExpanded, setGroupRefsExpanded] = useState(true);
   const [skillsExpanded, setSkillsExpanded] = useState(false);
   const [presetsExpanded, setPresetsExpanded] = useState(true);
   const [presetEditorOpen, setPresetEditorOpen] = useState(false);
@@ -227,7 +230,11 @@ export const RightInspector: React.FC<{
     () => new Set((settings?.mcpServers ?? []).filter((s) => s.enabled).map((s) => s.id)),
     [settings?.mcpServers]
   );
-  const activeSession = sessions.find((item) => item.id === activeSessionId);
+  const activeSession = resolveActiveSession({
+    sessions,
+    activeSessionId,
+    activeEphemeralSession
+  });
   const activePermissionMode =
     activeSession?.permissionMode ??
     pendingSessionPermissionMode ??
@@ -1183,6 +1190,16 @@ export const RightInspector: React.FC<{
                 </div>
               }
             />
+            {(contextSnapshot?.groupReferencesList?.length ?? 0) > 0 && (
+              <CollapsibleAssetList
+                id="context-assets-group-refs"
+                label="分组参考资料"
+                items={contextSnapshot?.groupReferencesList ?? []}
+                expanded={groupRefsExpanded}
+                onToggle={() => setGroupRefsExpanded((v) => !v)}
+                emptyHint={<span>当前分组未关联参考资料</span>}
+              />
+            )}
             <CollapsibleAssetList
               id="context-assets-skills"
               label="Skills"

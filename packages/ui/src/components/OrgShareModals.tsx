@@ -264,7 +264,7 @@ export const OrgShareModal: React.FC = () => {
                 value={customTitle}
                 onChange={(e) => setCustomTitle(e.target.value)}
                 placeholder="输入便于团队识别的分享标题"
-                className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none bg-elevated border border-subtle"
+                className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none bg-elevated border border-strong"
               />
             </label>
             <label className="block">
@@ -273,7 +273,7 @@ export const OrgShareModal: React.FC = () => {
                 aria-label="分享有效期"
                 value={expiryValue}
                 onChange={(e) => setExpiryValue(e.target.value)}
-                className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none bg-elevated border border-subtle"
+                className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none bg-elevated border border-strong"
               >
                 {EXPIRY_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -351,7 +351,7 @@ export const OrgShareModal: React.FC = () => {
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-medium">分享记录</div>
             <div
-              className="flex rounded-lg p-0.5 text-[11px] bg-sidebar"
+              className="flex rounded-lg p-0.5 text-[11px] bg-hover"
             >
               <button
                 type="button"
@@ -540,7 +540,7 @@ export const OrgSharePreviewModal: React.FC = () => {
               {sharedPreviewDetail.snapshot.messages.map((msg) => (
                 <div
                   key={msg.id}
-                  className={`rounded-xl p-3 text-xs border border-subtle ${msg.role === "user" ? "bg-sidebar" : "bg-canvas"}`}
+                  className={`rounded-xl p-3 text-xs border border-subtle ${msg.role === "user" ? "bg-composer" : "bg-canvas"}`}
                 >
                   <div className="mb-1.5 flex items-center justify-between text-[11px] text-fg-muted">
                     <span className="font-medium text-fg">

@@ -67,6 +67,7 @@ export const MyUsageView: React.FC<{
             <button
               key={r}
               type="button"
+              aria-pressed={range === r}
               onClick={() => {
                 setRange(r);
                 void load(r);
@@ -82,11 +83,13 @@ export const MyUsageView: React.FC<{
           ))}
           <button
             type="button"
+            title="刷新"
             aria-label="刷新个人用量"
             onClick={() => void load()}
-            className="flex items-center gap-1 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
+            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>刷新</span>
           </button>
         </div>
       </div>

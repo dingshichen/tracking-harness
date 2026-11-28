@@ -1359,7 +1359,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       value={mcpOAuthAuthUrl}
                       onChange={(e) => setMcpOAuthAuthUrl(e.target.value)}
                       placeholder="https://auth.example.com/oauth/authorize"
-                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-subtle"
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-strong"
                     />
                   </label>
                   <label className="block">
@@ -1373,7 +1373,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       value={mcpOAuthTokenUrl}
                       onChange={(e) => setMcpOAuthTokenUrl(e.target.value)}
                       placeholder="https://auth.example.com/oauth/token"
-                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-subtle"
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-strong"
                     />
                   </label>
                   <label className="block">
@@ -1387,7 +1387,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       value={mcpOAuthClientId}
                       onChange={(e) => setMcpOAuthClientId(e.target.value)}
                       placeholder="client_xxx"
-                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-subtle"
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-strong"
                     />
                   </label>
                   <label className="block">
@@ -1401,7 +1401,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       value={mcpOAuthClientSecret}
                       onChange={(e) => setMcpOAuthClientSecret(e.target.value)}
                       placeholder="留空则使用纯 PKCE"
-                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-subtle"
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-strong"
                     />
                   </label>
                   <label className="block sm:col-span-2">
@@ -1415,7 +1415,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       value={mcpOAuthScopesInput}
                       onChange={(e) => setMcpOAuthScopesInput(e.target.value)}
                       placeholder="read write offline_access"
-                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-subtle"
+                      className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none bg-canvas border border-strong"
                     />
                   </label>
                 </div>
@@ -1695,7 +1695,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                                   }))
                                 }
                                 placeholder="输入备用授权码"
-                                className="font-code w-44 rounded px-2 py-0.5 text-[11px] outline-none bg-elevated border border-subtle"
+                                className="font-code w-44 rounded px-2 py-0.5 text-[11px] outline-none bg-elevated border border-strong"
                               />
                               <button
                                 type="button"

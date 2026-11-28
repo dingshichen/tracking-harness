@@ -237,6 +237,26 @@ function createInMemoryDriver(): IHarnessDriver & { files: Map<string, string> }
       groupMap.set(id, next);
       return next;
     },
+    update: async (id, patch) => {
+      const prev = groupMap.get(id)!;
+      const next: SessionGroup = {
+        ...prev,
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.description !== undefined
+          ? { description: patch.description.trim() || undefined }
+          : {}),
+        ...(patch.systemInstructions !== undefined
+          ? { systemInstructions: patch.systemInstructions.trim() || undefined }
+          : {}),
+        ...(patch.references !== undefined
+          ? { references: patch.references.length > 0 ? patch.references : undefined }
+          : {}),
+        ...(patch.sortOrder !== undefined ? { sortOrder: patch.sortOrder } : {}),
+        updatedAt: patch.updatedAt ?? new Date().toISOString()
+      };
+      groupMap.set(id, next);
+      return next;
+    },
     delete: async (id) => {
       for (const [sid, s] of sessionMap.entries()) {
         if (s.groupId === id) {
@@ -3453,6 +3473,158 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     }
   });
 
+  it("injects group project instructions in org->group->user order, includes group references in context telemetry, and isolates across sessions (#106)", async () => {
+    const baseDriver = createInMemoryDriver();
+    const refContent = "# Architecture Reference\nAlways validate tenant boundaries.";
+    const driver: IHarnessDriver = {
+      ...baseDriver,
+      fs: {
+        ...baseDriver.fs,
+        readRaw: async (filePath) => {
+          if (filePath.replace(/^\/+/, "") === "docs/arch.md") {
+            return {
+              content: refContent.split("\n"),
+              createdAt: "2026-11-27T00:00:00.000Z",
+              modifiedAt: "2026-11-27T00:00:00.000Z"
+            };
+          }
+          throw new Error(`File not found: ${filePath}`);
+        }
+      }
+    };
+
+    const capturedPrompts: string[] = [];
+    class GroupPromptProbeModel extends DeterministicMockChatModel {
+      override bindTools(...args: Parameters<DeterministicMockChatModel["bindTools"]>) {
+        const baseBound = super.bindTools(...args);
+        const clone = new GroupPromptProbeModel({ modelName: this.modelName });
+        Object.assign(clone, baseBound);
+        return clone;
+      }
+
+      override async _generate(
+        messages: Parameters<DeterministicMockChatModel["_generate"]>[0],
+        options: Parameters<DeterministicMockChatModel["_generate"]>[1],
+        runManager?: Parameters<DeterministicMockChatModel["_generate"]>[2]
+      ) {
+        const sys = messages
+          .filter((m) => m.getType() === "system")
+          .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+          .join("\n");
+        capturedPrompts.push(sys);
+        return super._generate(messages, options, runManager);
+      }
+
+      override async *_streamResponseChunks(
+        messages: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[0],
+        options: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[1],
+        runManager?: Parameters<DeterministicMockChatModel["_streamResponseChunks"]>[2]
+      ) {
+        const sys = messages
+          .filter((m) => m.getType() === "system")
+          .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+          .join("\n");
+        capturedPrompts.push(sys);
+        yield* super._streamResponseChunks(messages, options, runManager);
+      }
+    }
+
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: {
+        mockModelFactory: (cfg) => new GroupPromptProbeModel({ modelName: cfg.model })
+      }
+    });
+    await enableMockProviderAndModel(engine);
+    await engine.updateSettings({
+      systemInstructions: "USER_GLOBAL_DIRECTIVE_777"
+    });
+    engine.setManagedContext({
+      managed: true,
+      allowLocalCustomProviders: true,
+      models: [
+        {
+          id: "mock-model-1",
+          providerId: "mock-prov-1",
+          providerName: "Mock",
+          providerType: "mock",
+          scope: "org",
+          modelKey: "mock-chat",
+          label: "Mock Chat",
+          enabled: true,
+          supportsVision: false,
+          supportsReasoning: false,
+          supportedReasoningEfforts: [],
+          reasoningEffort: "high",
+          contextWindowTokens: 128000,
+          maxOutputTokens: 4096,
+          temperature: 0.2,
+          fallbackModelIds: []
+        }
+      ],
+      defaultModelId: "mock-model-1",
+      policy: {
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["auto"],
+        systemInstructionsPrefix: "ORG_POLICY_DIRECTIVE_111"
+      }
+    });
+
+    const grpA = await engine.createSessionGroup({
+      name: "研究项目A",
+      description: "专注租户隔离研究",
+      systemInstructions: "GROUP_A_DIRECTIVE_555",
+      references: [{ id: "ref-arch", path: "docs/arch.md", label: "架构文档" }]
+    });
+    const grpB = await engine.createSessionGroup({
+      name: "其他项目B",
+      systemInstructions: "GROUP_B_SECRET_999"
+    });
+
+    const sessionA = await engine.createSession({ title: "A会话", groupId: grpA.id });
+    const sessionB = await engine.createSession({ title: "B会话", groupId: grpB.id });
+
+    // 1. 会话 A 应按 组织策略 -> 分组指令 -> 用户全局指令 顺序注入，且包含参考资料与上下文遥测
+    await engine.sendMessage({ sessionId: sessionA.id, content: "Check A" });
+    await waitForStatus(engine, sessionA.id, "idle");
+
+    const promptA = capturedPrompts[capturedPrompts.length - 1] ?? "";
+    const orgIdx = promptA.indexOf("ORG_POLICY_DIRECTIVE_111");
+    const grpIdx = promptA.indexOf("GROUP_A_DIRECTIVE_555");
+    const userIdx = promptA.indexOf("USER_GLOBAL_DIRECTIVE_777");
+    expect(orgIdx).toBeGreaterThan(-1);
+    expect(grpIdx).toBeGreaterThan(orgIdx);
+    expect(userIdx).toBeGreaterThan(grpIdx);
+    expect(promptA).toContain("Always validate tenant boundaries.");
+    expect(promptA).not.toContain("GROUP_B_SECRET_999");
+
+    const detailA = await engine.getSessionDetail(sessionA.id);
+    expect(detailA.context?.groupReferencesList).toEqual([
+      expect.objectContaining({ id: "ref-arch", name: "架构文档", source: "docs/arch.md" })
+    ]);
+    const memoryCat = detailA.context?.categories.find((c) => c.key === "memory_files");
+    expect(memoryCat?.tokens ?? 0).toBeGreaterThan(0);
+
+    // 2. 会话 B 不受分组 A 污染
+    await engine.sendMessage({ sessionId: sessionB.id, content: "Check B" });
+    await waitForStatus(engine, sessionB.id, "idle");
+    const promptB = capturedPrompts[capturedPrompts.length - 1] ?? "";
+    expect(promptB).toContain("GROUP_B_SECRET_999");
+    expect(promptB).not.toContain("GROUP_A_DIRECTIVE_555");
+    expect(promptB).not.toContain("Always validate tenant boundaries.");
+
+    // 3. 将会话 A 移出分组后，下一轮自动失效且上下文快照不再保留分组参考资料
+    await engine.updateSession({ sessionId: sessionA.id, groupId: null });
+    await engine.sendMessage({ sessionId: sessionA.id, content: "Check A ungrouped" });
+    await waitForStatus(engine, sessionA.id, "idle");
+    const promptAUngrouped = capturedPrompts[capturedPrompts.length - 1] ?? "";
+    expect(promptAUngrouped).not.toContain("GROUP_A_DIRECTIVE_555");
+    expect(promptAUngrouped).not.toContain("Always validate tenant boundaries.");
+
+    const detailAAfter = await engine.getSessionDetail(sessionA.id);
+    expect(detailAAfter.context?.groupReferencesList ?? []).toEqual([]);
+  });
+
   it("injects dynamic MCP OAuth Authorization header via HarnessMcpManager & HarnessEngine and redacts secret tokens in errors", async () => {
     const receivedAuthHeaders: string[] = [];
     const secretToken = "oauth_live_secret_token_998877";
@@ -3560,5 +3732,65 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     } finally {
       await new Promise<void>((resolve) => remoteMcpServer.close(() => resolve()));
     }
+  });
+
+  it("supports session export, auto-archive policy with unarchive bump, and ephemeral session restrictions", async () => {
+    const driver = createInMemoryDriver();
+    const deleteThreadSpy = vi.spyOn(
+      driver.persistence.checkpointer as unknown as { deleteThread: (threadId: string) => Promise<void> },
+      "deleteThread"
+    );
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    const oldIso = new Date(Date.now() - 40 * 86_400_000).toISOString();
+    const recentIso = new Date(Date.now() - 2 * 86_400_000).toISOString();
+
+    const sOld = await engine.createSession({ title: "超期普通会话" });
+    await driver.persistence.sessions.update(sOld.id, { updatedAt: oldIso });
+
+    const sPinned = await engine.createSession({ title: "超期置顶会话" });
+    await driver.persistence.sessions.update(sPinned.id, { isPinned: true, updatedAt: oldIso });
+
+    const sFresh = await engine.createSession({ title: "近期活跃会话" });
+    await driver.persistence.sessions.update(sFresh.id, { updatedAt: recentIso });
+
+    const eph = await engine.createSession({ title: "内核临时会话", isEphemeral: true });
+    expect(eph.isEphemeral).toBe(true);
+    expect((await engine.listSessions()).map((s) => s.id)).not.toContain(eph.id);
+
+    // 临时会话禁止置顶、归档与分组
+    await expect(engine.updateSession({ sessionId: eph.id, isPinned: true })).rejects.toThrow();
+    await expect(engine.updateSession({ sessionId: eph.id, isArchived: true })).rejects.toThrow();
+    await expect(engine.updateSession({ sessionId: eph.id, groupId: "grp-1" })).rejects.toThrow();
+
+    // 自动归档仅归档超期且未置顶的普通会话
+    await engine.updateSettings({
+      autoArchivePolicy: { enabled: true, inactiveDays: 30, skipPinned: true }
+    });
+    expect((await engine.getSessionDetail(sOld.id, 0)).session.isArchived).toBe(true);
+    expect((await engine.getSessionDetail(sPinned.id, 0)).session.isArchived).toBeFalsy();
+    expect((await engine.getSessionDetail(sFresh.id, 0)).session.isArchived).toBeFalsy();
+
+    // 手动取消归档后刷新 updatedAt，再次触发自动归档不会立即重新归档
+    const unarchived = await engine.updateSession({ sessionId: sOld.id, isArchived: false });
+    expect(unarchived.isArchived).toBe(false);
+    expect(Date.now() - Date.parse(unarchived.updatedAt)).toBeLessThan(60_000);
+    const secondRun = await engine.runAutoArchive();
+    expect(secondRun.archivedCount).toBe(0);
+
+    // 对话导出 Markdown / JSON 与临时会话删除清理检查点
+    await engine.sendMessage({ sessionId: sFresh.id, content: "验证导出消息" });
+    await waitForStatus(engine, sFresh.id, "idle");
+    const mdRes = await engine.exportSession({ sessionId: sFresh.id, format: "markdown" });
+    expect(mdRes.mimeType).toBe("text/markdown;charset=utf-8");
+    expect(mdRes.content).toContain("验证导出消息");
+    const jsonRes = await engine.exportSession({ sessionId: sFresh.id, format: "json" });
+    expect(JSON.parse(jsonRes.content).schemaVersion).toBe(1);
+
+    const delEph = await engine.deleteSession(eph.id);
+    expect(delEph.deleted).toBe(true);
+    expect(delEph.wasEphemeral).toBe(true);
+    expect(deleteThreadSpy).toHaveBeenCalledWith(eph.id);
   });
 });

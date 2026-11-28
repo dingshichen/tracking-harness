@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  BookOpen,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
   ExternalLink,
+  EyeOff,
+  FileText,
   Folder,
   GitBranch,
   LogOut,
@@ -18,9 +21,15 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
-  Sun
+  Sun,
+  Trash2
 } from "lucide-react";
-import type { SessionSummary } from "@tracking-harness/protocol";
+import type {
+  SessionGroup,
+  SessionGroupReference,
+  SessionSummary,
+  WorkspaceTreeNode
+} from "@tracking-harness/protocol";
 import { isEnvironmentGitRepo, useHarnessStore } from "../store/useHarnessStore.js";
 import {
   formatPermissionModeLabel,
@@ -62,10 +71,23 @@ function groupSessionsByDate(sessions: SessionSummary[]): Array<{
 }
 
 interface GroupDialogState {
-  kind: "create" | "rename";
+  kind: "create" | "rename" | "settings";
   groupId?: string;
   assignSessionId?: string;
   initialName?: string;
+  group?: SessionGroup;
+}
+
+function flattenWorkspaceFilePaths(nodes: readonly WorkspaceTreeNode[], out: string[] = []): string[] {
+  for (const node of nodes) {
+    if (node.kind === "file") {
+      const normalized = node.path.replaceAll("\\", "/").replace(/^\/+/, "");
+      if (normalized) out.push(normalized);
+    } else if (node.children && node.children.length > 0) {
+      flattenWorkspaceFilePaths(node.children, out);
+    }
+  }
+  return out;
 }
 
 const InlineRenameInput: React.FC<{
@@ -143,8 +165,10 @@ export const LeftSidebar: React.FC = () => {
     moveSessionToGroup,
     toggleSessionArchive,
     deleteSession,
+    exportSession,
     createSessionGroup,
     renameSessionGroup,
+    updateSessionGroup,
     deleteSessionGroup,
     navCursor,
     navHistory,
@@ -170,6 +194,7 @@ export const LeftSidebar: React.FC = () => {
     logoutFromControlCenter,
     presets,
     environment,
+    workspaceTree,
     showToast
   } = useHarnessStore();
 
@@ -187,6 +212,10 @@ export const LeftSidebar: React.FC = () => {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
   const [groupNameInput, setGroupNameInput] = useState("");
+  const [groupDescInput, setGroupDescInput] = useState("");
+  const [groupInstructionsInput, setGroupInstructionsInput] = useState("");
+  const [groupRefsInput, setGroupRefsInput] = useState<SessionGroupReference[]>([]);
+  const [groupRefPathDraft, setGroupRefPathDraft] = useState("");
   const gatewayRef = useRef<HTMLDivElement>(null);
   const newPresetRef = useRef<HTMLDivElement>(null);
 
@@ -219,13 +248,17 @@ export const LeftSidebar: React.FC = () => {
     () => new Set(sessionGroups.map((g) => g.id)),
     [sessionGroups]
   );
+  const workspaceFilePaths = useMemo(
+    () => flattenWorkspaceFilePaths(workspaceTree ?? []),
+    [workspaceTree]
+  );
 
   const archivedSessions = useMemo(
-    () => sessions.filter((s) => Boolean(s.isArchived)),
+    () => sessions.filter((s) => !s.isEphemeral && Boolean(s.isArchived)),
     [sessions]
   );
   const activeSessions = useMemo(
-    () => sessions.filter((s) => !s.isArchived),
+    () => sessions.filter((s) => !s.isEphemeral && !s.isArchived),
     [sessions]
   );
   const pinnedSessions = useMemo(
@@ -268,8 +301,30 @@ export const LeftSidebar: React.FC = () => {
   const canUseWorktree = isEnvironmentGitRepo(environment);
 
   const openGroupPrompt = (state: GroupDialogState) => {
-    setGroupNameInput(state.initialName ?? "");
+    setGroupNameInput(state.group?.name ?? state.initialName ?? "");
+    setGroupDescInput(state.group?.description ?? "");
+    setGroupInstructionsInput(state.group?.systemInstructions ?? "");
+    setGroupRefsInput(state.group?.references ? [...state.group.references] : []);
+    setGroupRefPathDraft("");
     setGroupDialog(state);
+  };
+
+  const addGroupReferencePath = (rawPath: string) => {
+    const cleanPath = rawPath.replaceAll("\\", "/").trim().replace(/^\/+/, "");
+    if (!cleanPath) return;
+    setGroupRefsInput((prev) => {
+      if (prev.some((r) => r.path === cleanPath)) return prev;
+      const baseName = cleanPath.split("/").pop() || cleanPath;
+      return [
+        ...prev,
+        {
+          id: `ref_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          path: cleanPath,
+          label: baseName
+        }
+      ];
+    });
+    setGroupRefPathDraft("");
   };
 
   const requestDeleteSession = (item: SessionSummary) => {
@@ -361,6 +416,26 @@ export const LeftSidebar: React.FC = () => {
         id: "session-group",
         label: "移动到分组",
         children: groupChildren
+      },
+      {
+        id: "session-export",
+        label: "导出对话",
+        children: [
+          {
+            id: "session-export-markdown",
+            label: "导出为 Markdown",
+            onSelect: () => {
+              void exportSession(item.id, "markdown");
+            }
+          },
+          {
+            id: "session-export-json",
+            label: "导出为 JSON",
+            onSelect: () => {
+              void exportSession(item.id, "json");
+            }
+          }
+        ]
       },
       { id: "session-div-2", type: "divider" },
       {
@@ -502,6 +577,13 @@ export const LeftSidebar: React.FC = () => {
           void createNewSession();
         }
       },
+      {
+        id: "sb-new-ephemeral-chat",
+        label: "新建临时会话",
+        onSelect: () => {
+          void createNewSession({ isEphemeral: true });
+        }
+      },
       ...(presets.length > 0
         ? [
             {
@@ -600,6 +682,19 @@ export const LeftSidebar: React.FC = () => {
           >
             <Plus className="h-4 w-4 shrink-0 text-accent" />
             <span className="truncate">新建对话</span>
+          </button>
+          <button
+            type="button"
+            data-testid="sidebar-new-ephemeral-session-btn"
+            aria-label="新建临时会话"
+            title="新建临时会话（关闭即彻底清理）"
+            onClick={() => {
+              setNewPresetMenuOpen(false);
+              void createNewSession({ isEphemeral: true });
+            }}
+            className="shrink-0 rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
+          >
+            <EyeOff className="h-3.5 w-3.5" />
           </button>
           {presets.length > 0 && (
             <button
@@ -735,13 +830,24 @@ export const LeftSidebar: React.FC = () => {
           const groupItems = activeSessions.filter(
             (s) => !s.isPinned && s.groupId === grp.id
           );
+          const hasInstructions = Boolean(grp.systemInstructions?.trim());
+          const refCount = grp.references?.length ?? 0;
+          const hasProjectConfig = hasInstructions || refCount > 0;
+          const projectTitleParts = [
+            grp.description?.trim(),
+            hasInstructions ? "已配置专属指令" : "",
+            refCount > 0 ? `${refCount} 份参考资料` : ""
+          ].filter(Boolean);
+          const openGroupSettings = () =>
+            openGroupPrompt({
+              kind: "settings",
+              groupId: grp.id,
+              group: grp
+            });
+
           return (
             <div key={grp.id} className="mb-3">
-              <button
-                type="button"
-                onClick={() =>
-                  setCollapsedGroups((p) => ({ ...p, [groupKey]: !isCollapsed }))
-                }
+              <div
                 onContextMenu={(e) => {
                   openContextMenu(e, [
                     {
@@ -765,6 +871,11 @@ export const LeftSidebar: React.FC = () => {
                         ]
                       : []),
                     {
+                      id: "grp-settings",
+                      label: "分组设置（指令与参考资料）",
+                      onSelect: openGroupSettings
+                    },
+                    {
                       id: "grp-rename",
                       label: "重命名分组",
                       onSelect: () => {
@@ -786,19 +897,46 @@ export const LeftSidebar: React.FC = () => {
                     }
                   ]);
                 }}
-                className="mb-1 flex w-full items-center justify-between gap-1 px-2 py-1 text-[11px] font-medium tracking-wide text-fg-muted"
+                className="group/grp mb-1 flex items-center justify-between gap-1 px-1 py-0.5"
               >
-                <span className="flex min-w-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCollapsedGroups((p) => ({ ...p, [groupKey]: !isCollapsed }))
+                  }
+                  title={projectTitleParts.length > 0 ? projectTitleParts.join(" · ") : grp.name}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] font-medium tracking-wide text-fg-muted hover:bg-hover"
+                >
                   <Folder className="h-3 w-3 shrink-0" />
                   <span className="truncate">{grp.name}</span>
+                  {hasProjectConfig && (
+                    <BookOpen
+                      data-testid={`group-project-badge-${grp.id}`}
+                      className="h-3 w-3 shrink-0 text-accent"
+                      aria-label="已配置分组指令或参考资料"
+                    />
+                  )}
                   <ChevronDown
                     className={`h-3 w-3 shrink-0 transition-transform ${
                       isCollapsed ? "-rotate-90" : ""
                     }`}
                   />
-                </span>
-                <span className="font-code text-[10px]">{groupItems.length}</span>
-              </button>
+                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={`分组设置：${grp.name}`}
+                    title="分组设置（专属指令与参考资料）"
+                    onClick={openGroupSettings}
+                    className="rounded p-0.5 text-fg-muted opacity-0 transition group-hover/grp:opacity-100 focus:opacity-100 hover:bg-hover"
+                  >
+                    <SlidersHorizontal className="h-3 w-3" />
+                  </button>
+                  <span className="font-code px-1 text-[10px] text-fg-muted">
+                    {groupItems.length}
+                  </span>
+                </div>
+              </div>
 
               {!isCollapsed && (
                 <div className="space-y-0.5">
@@ -1072,14 +1210,21 @@ export const LeftSidebar: React.FC = () => {
         )}
       </div>
 
-      {/* 新建 / 重命名分组弹窗 */}
+      {/* 新建 / 重命名 / 配置轻量 Project 分组弹窗 */}
       {groupDialog && (
         <ModalBackdrop
-          title={groupDialog.kind === "create" ? "新建分组" : "重命名分组"}
-          maxWidthClass="max-w-sm"
+          title={
+            groupDialog.kind === "create"
+              ? "新建分组"
+              : groupDialog.kind === "settings"
+                ? `分组设置 · ${groupDialog.group?.name ?? ""}`
+                : "重命名分组"
+          }
+          maxWidthClass={groupDialog.kind === "rename" ? "max-w-sm" : "max-w-lg"}
           onClose={() => setGroupDialog(null)}
         >
           <form
+            data-testid="session-group-dialog-form"
             onSubmit={(e) => {
               e.preventDefault();
               const trimmed = groupNameInput.trim();
@@ -1087,21 +1232,163 @@ export const LeftSidebar: React.FC = () => {
               const current = groupDialog;
               setGroupDialog(null);
               if (current.kind === "create") {
-                void createSessionGroup(trimmed, current.assignSessionId);
+                void createSessionGroup(
+                  {
+                    name: trimmed,
+                    description: groupDescInput.trim() || undefined,
+                    systemInstructions: groupInstructionsInput.trim() || undefined,
+                    references: groupRefsInput
+                  },
+                  current.assignSessionId
+                );
+              } else if (current.kind === "settings" && current.groupId) {
+                void updateSessionGroup({
+                  groupId: current.groupId,
+                  name: trimmed,
+                  description: groupDescInput.trim(),
+                  systemInstructions: groupInstructionsInput.trim(),
+                  references: groupRefsInput
+                });
               } else if (current.groupId) {
                 void renameSessionGroup(current.groupId, trimmed);
               }
             }}
             className="space-y-4"
           >
-            <input
-              type="text"
-              autoFocus
-              value={groupNameInput}
-              onChange={(e) => setGroupNameInput(e.target.value)}
-              placeholder="输入分组名称（如：工作、研发、待跟进）"
-              className="w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
-            />
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-medium text-fg-secondary">
+                分组名称
+              </label>
+              <input
+                type="text"
+                autoFocus
+                aria-label="分组名称"
+                value={groupNameInput}
+                onChange={(e) => setGroupNameInput(e.target.value)}
+                placeholder="输入分组名称（如：产品架构研究、专项代码重构）"
+                className="w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
+              />
+            </div>
+
+            {groupDialog.kind !== "rename" && (
+              <>
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-medium text-fg-secondary">
+                    分组简介（可选）
+                  </label>
+                  <input
+                    type="text"
+                    aria-label="分组简介"
+                    value={groupDescInput}
+                    onChange={(e) => setGroupDescInput(e.target.value)}
+                    placeholder="简述该分组的目标或研究范围"
+                    className="w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-medium text-fg-secondary">
+                    专属系统指令（可选）
+                  </label>
+                  <textarea
+                    rows={4}
+                    aria-label="分组专属指令"
+                    value={groupInstructionsInput}
+                    onChange={(e) => setGroupInstructionsInput(e.target.value)}
+                    placeholder="为此分组下的对话绑定专属约束或输出规范（仅该分组会话生效，移出分组即失效）"
+                    className="w-full resize-y rounded-xl px-3 py-2 text-xs leading-relaxed outline-none bg-composer border border-subtle"
+                  />
+                  <p className="text-[11px] text-fg-muted">
+                    系统提示词注入顺序：组织策略 → 分组专属指令 → 用户全局指令。
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block text-[11px] font-medium text-fg-secondary">
+                    关联参考资料（工作区文件路径）
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      aria-label="参考资料路径"
+                      value={groupRefPathDraft}
+                      onChange={(e) => setGroupRefPathDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          addGroupReferencePath(groupRefPathDraft);
+                        }
+                      }}
+                      placeholder="例如：docs/architecture.md"
+                      className="font-code min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs outline-none bg-composer border border-subtle"
+                    />
+                    <button
+                      type="button"
+                      disabled={!groupRefPathDraft.trim()}
+                      onClick={() => addGroupReferencePath(groupRefPathDraft)}
+                      className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium transition bg-elevated border border-subtle hover:bg-hover disabled:opacity-40"
+                    >
+                      添加路径
+                    </button>
+                  </div>
+
+                  {workspaceFilePaths.length > 0 && (
+                    <select
+                      aria-label="从工作区选择参考资料"
+                      value=""
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          addGroupReferencePath(e.target.value);
+                        }
+                      }}
+                      className="w-full rounded-xl px-3 py-1.5 text-xs outline-none bg-composer border border-subtle text-fg-secondary"
+                    >
+                      <option value="">从当前工作区文件中快速选择...</option>
+                      {workspaceFilePaths
+                        .filter((p) => !groupRefsInput.some((r) => r.path === p))
+                        .slice(0, 100)
+                        .map((filePath) => (
+                          <option key={filePath} value={filePath}>
+                            {filePath}
+                          </option>
+                        ))}
+                    </select>
+                  )}
+
+                  {groupRefsInput.length > 0 && (
+                    <div
+                      data-testid="group-dialog-references-list"
+                      className="slim-scroll max-h-32 space-y-1 overflow-y-auto rounded-xl p-2 bg-sidebar border border-subtle"
+                    >
+                      {groupRefsInput.map((ref) => (
+                        <div
+                          key={ref.id}
+                          className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs bg-elevated"
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <FileText className="h-3 w-3 shrink-0 text-accent" />
+                            <span className="font-code truncate" title={ref.path}>
+                              {ref.path}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`移除参考资料 ${ref.path}`}
+                            onClick={() =>
+                              setGroupRefsInput((prev) => prev.filter((item) => item.id !== ref.id))
+                            }
+                            className="shrink-0 rounded p-1 text-danger hover:bg-danger/10"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -1113,9 +1400,9 @@ export const LeftSidebar: React.FC = () => {
               <button
                 type="submit"
                 disabled={!groupNameInput.trim()}
-                className="rounded-lg px-3 py-1.5 text-xs font-medium text-on-solid disabled:opacity-40 bg-accent"
+                className="rounded-lg px-3.5 py-1.5 text-xs font-medium text-on-solid disabled:opacity-40 bg-accent"
               >
-                确定
+                {groupDialog.kind === "settings" ? "保存配置" : "确定"}
               </button>
             </div>
           </form>

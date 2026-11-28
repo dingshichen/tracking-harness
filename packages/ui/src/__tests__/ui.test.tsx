@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { act, cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_WORKTREE_BRANCH_PREFIX } from "@tracking-harness/protocol";
 import type {
   ArtifactRecord,
+  ContextSnapshot,
   EnvironmentPreset,
   FileDiffRecord,
   HarnessEventEnvelope,
@@ -36,6 +39,7 @@ import { FileTreePane } from "../components/FileTreePane.js";
 import { ArtifactsPane } from "../components/ArtifactsPane.js";
 import { BuiltInBrowserPane } from "../components/BuiltInBrowserPane.js";
 import { AccountUsageSection } from "../components/AccountUsageSection.js";
+import { AppearancePreferencesSection } from "../components/AppearancePreferencesSection.js";
 import { ControlCenterProvidersSection } from "../components/ControlCenterSettingsSection.js";
 import { LeftSidebar } from "../components/LeftSidebar.js";
 import { RightInspector } from "../components/RightInspector.js";
@@ -4571,11 +4575,13 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
 
       render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge()} />);
 
-      // 1440×900 且右侧检查器打开时，短标题保持完整且顶栏允许折行避让右侧按钮
+      // 1440×900 且右侧检查器打开时，顶栏通过容器查询保持单行 h-11 齐平且标题容器使用 @[350px]:min-w-0（#155）
       expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
       const artifactPane = screen.getByLabelText("产物预览");
+      expect(artifactPane.className).toContain("@container");
       const header = artifactPane.querySelector("header") as HTMLElement;
-      expect(header.className).toContain("flex-wrap");
+      expect(header.className).toContain("@[350px]:h-11");
+      expect(header.className).toContain("@[350px]:flex-nowrap");
 
       const shortTitleEl = within(artifactPane).getByRole("heading", {
         name: "Architecture Summary"
@@ -4583,7 +4589,8 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
       expect(shortTitleEl.textContent).toBe("Architecture Summary");
       expect(shortTitleEl.getAttribute("title")).toBe("Architecture Summary");
       expect(shortTitleEl.getAttribute("aria-label")).toBe("Architecture Summary");
-      expect(shortTitleEl.parentElement?.className).toContain("min-w-[min(100%,220px)]");
+      expect(shortTitleEl.parentElement?.className).toContain("@[350px]:min-w-0");
+      expect(shortTitleEl.parentElement?.className).not.toContain("min-w-[min(100%,220px)]");
       expect(shortTitleEl.scrollWidth).toBeLessThanOrEqual(shortTitleEl.clientWidth);
 
       // 切换到长标题产物：保留截断样式与完整 tooltip / aria-label
@@ -4928,9 +4935,11 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       expect(sideDrawerCompact.querySelector("input")?.className).toContain("min-w-0");
 
       const artifactPane = screen.getByLabelText("产物预览");
+      expect(artifactPane.className).toContain("@container");
       expect(artifactPane.className).toContain("min-w-0");
       expect(artifactPane.className).not.toContain("min-w-[340px]");
-      expect(artifactPane.querySelector("header")?.className).toContain("flex-wrap");
+      expect(artifactPane.querySelector("header")?.className).toContain("@[350px]:h-11");
+      expect(artifactPane.querySelector("header")?.className).toContain("@[350px]:flex-nowrap");
 
       const titleSpan = within(artifactPane).getByText("Architecture Summary");
       expect(titleSpan.getAttribute("title")).toBe("Architecture Summary");
@@ -15949,6 +15958,147 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     expect(container.querySelector('[data-draft-new-session="true"]')).toBeTruthy();
   });
 
+  it("configures SessionGroup project instructions and references via sidebar modal and displays group references in RightInspector (#106)", async () => {
+    const group: SessionGroup = {
+      id: "grp-proj-1",
+      name: "架构研究",
+      description: "核心协议调研",
+      systemInstructions: "先给结论再附依据。",
+      references: [{ id: "ref-1", path: "README.md", label: "README.md" }],
+      sortOrder: 0,
+      createdAt: "2026-11-27T00:00:00.000Z",
+      updatedAt: "2026-11-27T00:00:00.000Z"
+    };
+    const groupedSession: SessionSummary = {
+      id: "sess-grp-proj",
+      title: "协议梳理",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      groupId: group.id,
+      lastSeq: 1,
+      createdAt: "2026-11-27T00:00:00.000Z",
+      updatedAt: "2026-11-27T00:00:00.000Z"
+    };
+    const snapshotWithRefs: ContextSnapshot = {
+      usedTokens: 1200,
+      totalTokens: 128000,
+      usedPercent: 1,
+      reservedTokens: 19200,
+      reservedPercent: 15,
+      allocatedTokens: 20400,
+      allocatedPercent: 16,
+      freeTokens: 107600,
+      freePercent: 84,
+      categories: [
+        { key: "messages", label: "对话消息", tokens: 400, percent: 0.3, color: "#C96442" },
+        { key: "memory_files", label: "记忆文件", tokens: 300, percent: 0.2, color: "#7C8B99" },
+        { key: "system_prompt", label: "系统提示词", tokens: 500, percent: 0.4, color: "#8E7CC3" }
+      ],
+      mcpToolsList: [],
+      memoryFilesList: [],
+      skillsList: [],
+      groupReferencesList: [
+        { id: "ref-1", name: "README.md", source: "README.md", tokens: 120 }
+      ]
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "sessionGroup.update") {
+        const p = params as {
+          groupId: string;
+          name?: string;
+          description?: string;
+          systemInstructions?: string;
+          references?: SessionGroup["references"];
+        };
+        return {
+          ...group,
+          ...(p.name !== undefined ? { name: p.name } : {}),
+          ...(p.description !== undefined ? { description: p.description } : {}),
+          ...(p.systemInstructions !== undefined ? { systemInstructions: p.systemInstructions } : {}),
+          ...(p.references !== undefined ? { references: p.references } : {}),
+          updatedAt: "2026-11-27T01:00:00.000Z"
+        };
+      }
+      if (method === "session.get") {
+        return {
+          session: groupedSession,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: snapshotWithRefs
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      sessions: [groupedSession],
+      sessionGroups: [group],
+      activeSessionId: groupedSession.id,
+      contextSnapshot: snapshotWithRefs,
+      workspaceTree: [
+        { name: "README.md", path: "/README.md", kind: "file" },
+        {
+          name: "docs",
+          path: "/docs",
+          kind: "directory",
+          children: [{ name: "spec.md", path: "/docs/spec.md", kind: "file" }]
+        }
+      ]
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 右侧检查器展示分组参考资料清单
+    expect(screen.getByTestId("group-project-badge-grp-proj-1")).toBeTruthy();
+    expect(screen.getByText("分组参考资料")).toBeTruthy();
+    expect(within(screen.getByRole("complementary", { name: "右侧检查器" })).getByText("README.md")).toBeTruthy();
+
+    // 右键分组打开「分组设置（指令与参考资料）」弹窗并修改提交
+    const sidebar = screen.getByLabelText("左侧导航栏");
+    fireEvent.contextMenu(within(sidebar).getByText("架构研究"), { clientX: 80, clientY: 160 });
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("分组设置（指令与参考资料）")
+    );
+
+    const dialogForm = await screen.findByTestId("session-group-dialog-form");
+    fireEvent.change(within(dialogForm).getByLabelText("分组专属指令"), {
+      target: { value: "必须标注代码文件路径与行号。" }
+    });
+    fireEvent.change(within(dialogForm).getByLabelText("从工作区选择参考资料"), {
+      target: { value: "docs/spec.md" }
+    });
+    fireEvent.click(within(dialogForm).getByRole("button", { name: "保存配置" }));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "sessionGroup.update",
+        expect.objectContaining({
+          groupId: "grp-proj-1",
+          systemInstructions: "必须标注代码文件路径与行号。",
+          references: expect.arrayContaining([
+            expect.objectContaining({ path: "README.md" }),
+            expect.objectContaining({ path: "docs/spec.md" })
+          ])
+        })
+      );
+    });
+  });
+
   it("renders OrgShareModal & OrgSharePreviewModal for creating, previewing, revoking and rejecting unauthorized org shares", async () => {
     const now = new Date().toISOString();
     const shareDetail = {
@@ -16252,6 +16402,434 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       expect(JSON.stringify(savedArg)).not.toContain("linear_secret_must_not_persist_locally");
     } finally {
       openSpy.mockRestore();
+    }
+  });
+
+  it("keeps 30d Org usage badge single-line, aligns Context Compaction header actions, and shows denied notification recovery hint (#117)", () => {
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      controlCenterUrl: "http://127.0.0.1:17721",
+      myUsageDashboard: {
+        range: "30d",
+        from: "2026-10-29",
+        to: "2026-11-28",
+        totals: {
+          requests: 3,
+          inputTokens: 1200,
+          outputTokens: 300,
+          totalTokens: 1500,
+          costUsd: 0.12,
+          orgTokens: 1500,
+          orgCostUsd: 0.12,
+          personalByokTokens: 0,
+          personalByokCostUsd: 0
+        },
+        byUser: [],
+        byModel: [],
+        byWorkspace: [],
+        byDay: []
+      }
+    });
+
+    const { unmount } = render(<ControlCenterProvidersSection />);
+    const usagePill = screen.getByTestId("providers-org-usage-pill");
+    expect(usagePill.className).toContain("shrink-0");
+    expect(usagePill.className).toContain("whitespace-nowrap");
+    const headerRow = usagePill.parentElement as HTMLElement;
+    expect(headerRow.className).toContain("gap-3");
+    const leftBlock = headerRow.firstElementChild as HTMLElement;
+    expect(leftBlock.className).toContain("min-w-0");
+    expect(leftBlock.className).toContain("flex-1");
+    unmount();
+
+    useHarnessStore.setState({
+      settingsModalOpen: true,
+      settings: {
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: []
+      } as unknown as HarnessSettings
+    });
+    const settingsView = render(<SettingsModal />);
+    const compactionSection = screen.getByTestId("settings-compaction-section");
+    const compactionHeader = compactionSection.firstElementChild as HTMLElement;
+    expect(compactionHeader.firstElementChild?.className).toContain("min-w-0");
+    expect(compactionHeader.firstElementChild?.className).toContain("flex-1");
+    expect(compactionHeader.lastElementChild?.className).toContain("shrink-0");
+    settingsView.unmount();
+
+    const originalNotification = (globalThis as { Notification?: unknown }).Notification;
+    Object.defineProperty(globalThis, "Notification", {
+      configurable: true,
+      value: { permission: "denied", requestPermission: vi.fn(async () => "denied") }
+    });
+    try {
+      useHarnessStore.setState({
+        platformBridge: createBrowserPlatformBridge(),
+        notificationsEnabled: true
+      });
+      render(<AppearancePreferencesSection />);
+
+      const badge = screen.getByTestId("browser-notification-permission-badge");
+      expect(badge.getAttribute("data-permission-state")).toBe("denied");
+      expect(badge.classList).toContain("bg-status-warn-bg");
+      expect(badge.classList).toContain("text-status-warn-fg");
+      expect(badge.style.backgroundColor).toBe("");
+
+      const toggle = screen.getByTestId("setting-notifications-toggle");
+      expect(toggle.classList).toContain("bg-warn");
+      expect(toggle.style.backgroundColor).toBe("");
+
+      const hint = screen.getByTestId("browser-notification-denied-hint");
+      expect(hint.textContent).toContain("站点权限");
+      expect(hint.textContent).toContain("允许");
+
+      fireEvent.click(toggle);
+      expect(screen.queryByTestId("browser-notification-denied-hint")).toBeNull();
+    } finally {
+      window.localStorage.removeItem("tracking-harness.notifications.enabled");
+      if (originalNotification === undefined) {
+        delete (globalThis as { Notification?: unknown }).Notification;
+      } else {
+        Object.defineProperty(globalThis, "Notification", {
+          configurable: true,
+          value: originalNotification
+        });
+      }
+    }
+  });
+
+  it("defines every CSS custom property referenced across packages/ui/src/components in tokens.css (#155)", () => {
+    const tokensPath = path.resolve(__dirname, "../styles/tokens.css");
+    const componentsDir = path.resolve(__dirname, "../components");
+    const tokensCss = fs.readFileSync(tokensPath, "utf8");
+    const definedVars = new Set(
+      [...tokensCss.matchAll(/--[a-z0-9-]+(?=\s*:)/gi)].map((match) => match[0])
+    );
+
+    const collectFiles = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...collectFiles(fullPath));
+        } else if (/\.(tsx?|css)$/.test(entry.name)) {
+          files.push(fullPath);
+        }
+      }
+      return files;
+    };
+
+    const missingRefs: string[] = [];
+    for (const file of collectFiles(componentsDir)) {
+      const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        for (const match of line.matchAll(/var\((--[a-z0-9-]+)/gi)) {
+          const varName = match[1];
+          if (varName && !definedVars.has(varName)) {
+            missingRefs.push(`${path.relative(componentsDir, file)}:${idx + 1}:${varName}`);
+          }
+        }
+      });
+    }
+
+    expect(missingRefs).toEqual([]);
+  });
+
+  it("renders ArtifactsPane header as single-row h-11 without wrapping and renders high-contrast OrgShareModal controls (#155)", async () => {
+    const now = new Date().toISOString();
+    const mockCc = {
+      getAccessToken: () => "tok-155",
+      listOrgShares: vi.fn(async () => []),
+      createOrgShare: vi.fn(),
+      getOrgShare: vi.fn(),
+      revokeOrgShare: vi.fn()
+    };
+    const sampleArtifact: ArtifactRecord = {
+      artifactId: "art-155",
+      title: "Architecture Summary",
+      kind: "markdown",
+      content: "# System Overview\n\nUsing `harness-core`.",
+      version: 1,
+      createdAt: now
+    };
+
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      controlCenterClient: mockCc as never,
+      artifacts: [sampleArtifact],
+      activeArtifactId: "art-155",
+      sessions: [
+        {
+          id: "sess-155",
+          title: "架构评审",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/workspace",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-155",
+      shareModalOpen: true,
+      shareModalKind: "artifact",
+      shareTargetArtifactId: "art-155"
+    });
+
+    render(
+      <>
+        <ArtifactsPane />
+        <OrgShareModal />
+      </>
+    );
+
+    const artifactPane = screen.getByLabelText("产物预览");
+    expect(artifactPane.className).toContain("@container");
+
+    const artifactHeader = screen.getByTestId("artifact-pane-header");
+    expect(artifactHeader.className).toContain("@[350px]:h-11");
+    expect(artifactHeader.className).toContain("@[350px]:flex-nowrap");
+
+    const titleEl = screen.getByTestId("artifact-header-title");
+    expect(titleEl.parentElement?.className).toContain("@[350px]:min-w-0");
+    expect(titleEl.parentElement?.className).not.toContain("min-w-[min(100%,220px)]");
+    expect(screen.getByTestId("artifact-share-btn")).toBeTruthy();
+
+    await waitFor(() => {
+      expect(mockCc.listOrgShares).toHaveBeenCalledTimes(1);
+    });
+
+    const titleInput = screen.getByTestId("org-share-title-input") as HTMLInputElement;
+    const expirySelect = screen.getByLabelText("分享有效期") as HTMLSelectElement;
+    const createBtn = screen.getByTestId("create-org-share-btn") as HTMLButtonElement;
+
+    expect(titleInput.classList).toContain("border-strong");
+    expect(titleInput.style.borderColor).toBe("");
+    expect(expirySelect.classList).toContain("border-strong");
+    expect(expirySelect.style.borderColor).toBe("");
+    expect(createBtn.classList).toContain("bg-accent");
+    expect(createBtn.classList).toContain("text-on-solid");
+    expect(createBtn.style.color).toBe("");
+  });
+
+  it("configures auto-archive policy with validation and reset defaults (#107)", async () => {
+    let currentSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [],
+      models: [],
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      permissionMode: "auto",
+      toolPermissionRules: { allow: [], ask: [], deny: [] },
+      systemInstructions: "",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      gateways: [
+        {
+          id: "local",
+          label: "本机",
+          type: "local-daemon",
+          accountName: "forev",
+          url: "http://127.0.0.1:14310"
+        }
+      ],
+      activeGatewayId: "local",
+      autoArchivePolicy: { enabled: false, inactiveDays: 30, skipPinned: true }
+    };
+    const mockClient = {
+      call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "settings.update") {
+          currentSettings = {
+            ...currentSettings,
+            autoArchivePolicy: {
+              ...currentSettings.autoArchivePolicy!,
+              ...((params?.autoArchivePolicy as Record<string, unknown>) ?? {})
+            }
+          };
+          return currentSettings;
+        }
+        if (method === "session.list") return [];
+        if (method === "workspace.env") {
+          return { activeRoot: "/workspace", roots: ["/workspace"], platform: "linux", shell: "sh", isGitRepo: false };
+        }
+        if (method === "context.snapshot") return null;
+        return {};
+      })
+    };
+
+    useHarnessStore.setState({
+      client: mockClient as never,
+      settings: currentSettings,
+      settingsModalOpen: true,
+      settingsFocusSection: null
+    });
+
+    render(<SettingsModal />);
+
+    const daysInput = screen.getByTestId("auto-archive-days-input") as HTMLInputElement;
+    const enabledToggle = screen.getByTestId("auto-archive-enabled-toggle") as HTMLInputElement;
+    const skipPinnedCheckbox = screen.getByTestId("auto-archive-skip-pinned-checkbox") as HTMLInputElement;
+    const saveBtn = screen.getByTestId("save-auto-archive-btn") as HTMLButtonElement;
+    const resetBtn = screen.getByTestId("reset-auto-archive-btn") as HTMLButtonElement;
+
+    expect(resetBtn.textContent).toBe("恢复默认归档");
+
+    fireEvent.change(daysInput, { target: { value: "0" } });
+    expect(screen.getByTestId("auto-archive-days-error")).toBeTruthy();
+    expect(saveBtn.disabled).toBe(true);
+
+    fireEvent.change(daysInput, { target: { value: "14" } });
+    expect(screen.queryByTestId("auto-archive-days-error")).toBeNull();
+    fireEvent.click(enabledToggle);
+    fireEvent.click(skipPinnedCheckbox);
+    expect(saveBtn.disabled).toBe(false);
+
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(mockClient.call).toHaveBeenCalledWith("settings.update", {
+        autoArchivePolicy: { enabled: true, inactiveDays: 14, skipPinned: false }
+      });
+    });
+    expect(screen.getByTestId("auto-archive-feedback").textContent).toContain("14 天");
+
+    fireEvent.click(resetBtn);
+    await waitFor(() => {
+      expect(mockClient.call).toHaveBeenCalledWith("settings.update", {
+        autoArchivePolicy: { enabled: false, inactiveDays: 30, skipPinned: true }
+      });
+    });
+  });
+
+  it("exports sessions in Markdown/JSON and enforces ephemeral session compliance isolation (#107)", async () => {
+    const now = new Date().toISOString();
+    const regSession: SessionSummary = {
+      id: "sess-reg-107",
+      title: "普通持久化会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const ephSession: SessionSummary = {
+      id: "sess-eph-107",
+      title: "机密临时会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      isEphemeral: true,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const origInit = useHarnessStore.getState().init;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-export");
+    URL.revokeObjectURL = vi.fn();
+
+    const mockClient = {
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      subscribe: () => () => {},
+      sendKeepaliveRpc: vi.fn(),
+      call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "session.create") return ephSession;
+        if (method === "session.get") {
+          return {
+            session: params?.sessionId === ephSession.id ? ephSession : regSession,
+            events: [],
+            artifacts: [],
+            diffs: [],
+            todos: []
+          };
+        }
+        if (method === "session.export") {
+          const fmt = params?.format === "json" ? "json" : "markdown";
+          return {
+            format: fmt,
+            fileName: fmt === "json" ? "export.json" : "export.md",
+            mimeType: fmt === "json" ? "application/json;charset=utf-8" : "text/markdown;charset=utf-8",
+            content: fmt === "json" ? '{"schemaVersion":1}' : "# 中文导出",
+            exportedAt: now
+          };
+        }
+        if (method === "session.delete") return { deleted: true, wasEphemeral: true };
+        if (method === "session.send") return { runId: "run-eph" };
+        if (method === "session.list") return [regSession];
+        if (method === "workspace.env") {
+          return { activeRoot: "/workspace", roots: ["/workspace"], platform: "linux", shell: "sh", isGitRepo: false };
+        }
+        if (method === "context.snapshot") return null;
+        return {};
+      })
+    };
+
+    try {
+      useHarnessStore.setState({
+        client: mockClient as never,
+        init: vi.fn(async () => {}),
+        connected: true,
+        authStatus: "authenticated",
+        sessions: [regSession],
+        activeSessionId: regSession.id,
+        activeEphemeralSession: null,
+        pendingSessionIsEphemeral: false
+      });
+
+      await useHarnessStore.getState().createNewSession({ isEphemeral: true });
+      expect(useHarnessStore.getState().pendingSessionIsEphemeral).toBe(true);
+
+      useHarnessStore.getState().openShareModal("session");
+      expect(useHarnessStore.getState().shareModalOpen).toBe(false);
+      expect(useHarnessStore.getState().toastMessage?.text).toContain("临时会话禁止组织内分享");
+
+      await useHarnessStore.getState().sendMessage("机密查询内容");
+      expect(useHarnessStore.getState().activeSessionId).toBe(ephSession.id);
+      expect(useHarnessStore.getState().activeEphemeralSession?.id).toBe(ephSession.id);
+      expect(useHarnessStore.getState().sessions.some((s) => s.id === ephSession.id)).toBe(false);
+
+      const storedPrefsRaw = globalThis.localStorage?.getItem("tracking-harness:ui-prefs") ?? "{}";
+      expect(storedPrefsRaw).not.toContain(ephSession.id);
+
+      const jsonRes = await useHarnessStore.getState().exportSession(ephSession.id, "json");
+      expect(jsonRes?.format).toBe("json");
+
+      const bridge = createBrowserPlatformBridge();
+      render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={{ ...bridge, requireControlCenterAuth: false }} />
+        </ContextMenuProvider>
+      );
+
+      expect(screen.getByTestId("ephemeral-session-badge")).toBeTruthy();
+      expect(screen.queryByTestId("header-share-session-btn")).toBeNull();
+      expect(document.querySelectorAll(`[data-session-id="${ephSession.id}"]`)).toHaveLength(0);
+
+      fireEvent.click(screen.getByTestId("workbench-export-btn"));
+      expect(screen.getByTestId("workbench-export-menu")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("export-session-markdown-btn"));
+      await waitFor(() => {
+        expect(mockClient.call).toHaveBeenCalledWith("session.export", {
+          sessionId: ephSession.id,
+          format: "markdown"
+        });
+      });
+
+      fireEvent.click(screen.getByTestId("close-ephemeral-session-btn"));
+      await waitFor(() => {
+        expect(mockClient.call).toHaveBeenCalledWith("session.delete", {
+          sessionId: ephSession.id
+        });
+      });
+    } finally {
+      useHarnessStore.setState({ init: origInit });
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
     }
   });
 });

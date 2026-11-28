@@ -147,12 +147,18 @@ async function executeRpcMethod(
     case "sessionGroup.list":
       return engine.listSessionGroups();
     case "sessionGroup.create": {
-      const p = params as { name: string };
-      return engine.createSessionGroup(p.name);
+      return engine.createSessionGroup(
+        params as Parameters<HarnessEngine["createSessionGroup"]>[0]
+      );
     }
     case "sessionGroup.rename": {
       const p = params as { groupId: string; name: string };
       return engine.renameSessionGroup(p.groupId, p.name);
+    }
+    case "sessionGroup.update": {
+      return engine.updateSessionGroup(
+        params as Parameters<HarnessEngine["updateSessionGroup"]>[0]
+      );
     }
     case "sessionGroup.delete": {
       const p = params as { groupId: string };
@@ -205,13 +211,19 @@ async function executeRpcMethod(
       return engine.forkSession(params as Parameters<HarnessEngine["forkSession"]>[0]);
     case "session.rewind":
       return engine.rewindSession(params as Parameters<HarnessEngine["rewindSession"]>[0]);
+    case "session.export":
+      return engine.exportSession(params as Parameters<HarnessEngine["exportSession"]>[0]);
+    case "session.runAutoArchive":
+      return engine.runAutoArchive();
 
     case "workspace.mount": {
       const p = params as { sessionId?: string; rootPath: string };
       return engine.mountWorkspace(p.sessionId, p.rootPath);
     }
     case "workspace.contextPreview": {
-      const p = (params as { modelId?: string; workspaceRoot?: string } | undefined) ?? {};
+      const p =
+        (params as { modelId?: string; workspaceRoot?: string; groupId?: string } | undefined) ??
+        {};
       return engine.getBaselineContextPreview(p);
     }
     case "workspace.tree": {

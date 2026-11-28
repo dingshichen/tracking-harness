@@ -36,10 +36,18 @@ import {
   TurnCheckpointSchema
 } from "./events.js";
 import {
+  SessionExportFormatSchema,
+  SessionExportResultSchema
+} from "./session-export.js";
+import {
   SessionSearchParamsSchema,
   SessionSearchResponseSchema
 } from "./session-search.js";
-import { SessionGroupSchema, SessionSummarySchema } from "./state-machine.js";
+import {
+  SessionGroupReferenceSchema,
+  SessionGroupSchema,
+  SessionSummarySchema
+} from "./state-machine.js";
 
 /**
  * JSON-RPC 2.0 请求报文数据结构 Schema。
@@ -165,7 +173,8 @@ export const RpcMethodSchemas = {
       reasoningEffort: ReasoningEffortSchema.optional(),
       groupId: z.string().optional(),
       useWorktree: z.boolean().optional(),
-      worktreeBranch: z.string().trim().min(1).max(120).optional()
+      worktreeBranch: z.string().trim().min(1).max(120).optional(),
+      isEphemeral: z.boolean().optional()
     }),
     result: SessionSummarySchema
   },
@@ -189,6 +198,7 @@ export const RpcMethodSchemas = {
     }),
     result: z.object({
       deleted: z.boolean(),
+      wasEphemeral: z.boolean().optional(),
       worktreeRemoved: z.boolean().optional(),
       worktreeError: z.string().optional()
     })
@@ -217,7 +227,10 @@ export const RpcMethodSchemas = {
   },
   "sessionGroup.create": {
     params: z.object({
-      name: z.string().min(1)
+      name: z.string().min(1),
+      description: z.string().optional(),
+      systemInstructions: z.string().optional(),
+      references: z.array(SessionGroupReferenceSchema).optional()
     }),
     result: SessionGroupSchema
   },
@@ -225,6 +238,16 @@ export const RpcMethodSchemas = {
     params: z.object({
       groupId: z.string(),
       name: z.string().min(1)
+    }),
+    result: SessionGroupSchema
+  },
+  "sessionGroup.update": {
+    params: z.object({
+      groupId: z.string(),
+      name: z.string().min(1).optional(),
+      description: z.string().optional(),
+      systemInstructions: z.string().optional(),
+      references: z.array(SessionGroupReferenceSchema).optional()
     }),
     result: SessionGroupSchema
   },
@@ -412,6 +435,20 @@ export const RpcMethodSchemas = {
       detail: SessionDetailSchema
     })
   },
+  "session.export": {
+    params: z.object({
+      sessionId: z.string().min(1),
+      format: SessionExportFormatSchema
+    }),
+    result: SessionExportResultSchema
+  },
+  "session.runAutoArchive": {
+    params: z.object({}).optional(),
+    result: z.object({
+      archivedCount: z.number().int().nonnegative(),
+      archivedSessionIds: z.array(z.string())
+    })
+  },
   "workspace.mount": {
     params: z.object({
       sessionId: z.string().optional(),
@@ -423,7 +460,8 @@ export const RpcMethodSchemas = {
     params: z
       .object({
         modelId: z.string().optional(),
-        workspaceRoot: z.string().optional()
+        workspaceRoot: z.string().optional(),
+        groupId: z.string().optional()
       })
       .optional(),
     result: ContextSnapshotSchema

@@ -1,9 +1,22 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
-import { Eye, MessageSquareDashed, PanelLeftOpen, PanelRightOpen, Share2 } from "lucide-react";
+import {
+  Download,
+  Eye,
+  EyeOff,
+  MessageSquareDashed,
+  PanelLeftOpen,
+  PanelRightOpen,
+  Share2,
+  X
+} from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
-import { resolveRightPaneVisibility, useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  resolveActiveSession,
+  resolveRightPaneVisibility,
+  useHarnessStore
+} from "../store/useHarnessStore.js";
 import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/labels.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
@@ -155,6 +168,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     setModalOpen,
     activeArtifactId,
     sessions,
+    activeEphemeralSession,
+    pendingSessionIsEphemeral,
     activeSessionId,
     artifacts,
     connected,
@@ -164,6 +179,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     toggleTheme,
     setPlatformBridge,
     createNewSession,
+    closeEphemeralSession,
+    exportSession,
     insertIntoComposer,
     sendSideChat,
     toastMessage,
@@ -229,6 +246,22 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     return () => document.removeEventListener("contextmenu", suppressNativeMenu);
   }, []);
 
+  // 页面卸载前尽最大努力通过 keepalive 通知清理激活中的临时会话
+  useEffect(() => {
+    const cleanupEphemeralOnExit = () => {
+      const state = useHarnessStore.getState();
+      const ephemeral = state.activeEphemeralSession;
+      if (!ephemeral) return;
+      state.client.sendKeepaliveRpc("session.delete", { sessionId: ephemeral.id });
+    };
+    window.addEventListener("pagehide", cleanupEphemeralOnExit);
+    window.addEventListener("beforeunload", cleanupEphemeralOnExit);
+    return () => {
+      window.removeEventListener("pagehide", cleanupEphemeralOnExit);
+      window.removeEventListener("beforeunload", cleanupEphemeralOnExit);
+    };
+  }, []);
+
   const handleFallbackContextMenu = (e: React.MouseEvent) => {
     const editable = isTextEditableElement(e.target);
     if (editable) {
@@ -276,6 +309,13 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         }
       },
       {
+        id: "ws-new-ephemeral-chat",
+        label: "新建临时会话",
+        onSelect: () => {
+          void createNewSession({ isEphemeral: true });
+        }
+      },
+      {
         id: "ws-sidechat",
         label: sideChatOpen ? "收起侧边对话" : "打开侧边对话",
         shortcut: "Ctrl+;",
@@ -303,12 +343,54 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   const { showFiles, showDiff, showBrowser, showTerminal, showArtifact } =
     resolveRightPaneVisibility(openPanels, activeArtifactId);
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
-  const headerTitle = activeSession
-    ? formatSessionTitleForDisplay(activeSession.title)
-    : "新对话";
+  const activeSession = resolveActiveSession({
+    sessions,
+    activeSessionId,
+    activeEphemeralSession
+  });
+  const isEphemeralActive = Boolean(
+    activeEphemeralSession || pendingSessionIsEphemeral || activeSession?.isEphemeral
+  );
+  const headerTitle =
+    isEphemeralActive && !activeSession
+      ? "临时会话"
+      : activeSession
+        ? formatSessionTitleForDisplay(activeSession.title)
+        : "新对话";
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setExportMenuOpen(false);
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [exportMenuOpen]);
+
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const conversationColumnRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [toastAnchorStyle, setToastAnchorStyle] = useState<{
+    left: number;
+    maxWidth: number;
+  } | null>(null);
 
   useEffect(() => {
     const updateWidth = () => setViewportWidth(window.innerWidth);
@@ -373,6 +455,47 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     Boolean(worktreeCleanupModal) ||
     domModalOpen;
   const previousCompactWorkspace = useRef(compactWorkspace);
+
+  useLayoutEffect(() => {
+    if (!toastMessage || hasOpenModal) {
+      setToastAnchorStyle(null);
+      return;
+    }
+    const updateToastAnchor = () => {
+      const col = conversationColumnRef.current;
+      if (!col) {
+        setToastAnchorStyle(null);
+        return;
+      }
+      const rect = col.getBoundingClientRect();
+      if (rect.width <= 0) {
+        setToastAnchorStyle(null);
+        return;
+      }
+      const maxWidth = Math.max(180, Math.min(Math.floor(rect.width - 24), 512));
+      const rawCenter = Math.round(rect.left + rect.width / 2);
+      const halfLimit = Math.ceil(maxWidth / 2) + 8;
+      const clampedLeft =
+        window.innerWidth > halfLimit * 2
+          ? Math.max(halfLimit, Math.min(rawCenter, window.innerWidth - halfLimit))
+          : Math.round(window.innerWidth / 2);
+      setToastAnchorStyle({ left: clampedLeft, maxWidth });
+    };
+    updateToastAnchor();
+    window.addEventListener("resize", updateToastAnchor);
+    return () => window.removeEventListener("resize", updateToastAnchor);
+  }, [
+    toastMessage,
+    hasOpenModal,
+    showArtifact,
+    showDiff,
+    showBrowser,
+    renderLeftSidebarInline,
+    rightInspectorVisible,
+    sideChatOpen,
+    renderFilesPane,
+    viewportWidth
+  ]);
 
   useEffect(() => {
     if (previousCompactWorkspace.current === compactWorkspace) return;
@@ -444,6 +567,27 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
             >
               {headerTitle}
             </span>
+            {isEphemeralActive && (
+              <span
+                data-testid="ephemeral-session-badge"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium bg-accent-soft text-accent"
+              >
+                <EyeOff className="h-3 w-3" />
+                <span>临时会话</span>
+              </span>
+            )}
+            {activeEphemeralSession && (
+              <button
+                type="button"
+                data-testid="close-ephemeral-session-btn"
+                title="结束临时会话并彻底清理本地记录"
+                onClick={() => void closeEphemeralSession()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition hover:bg-hover border border-subtle text-fg-secondary"
+              >
+                <X className="h-3 w-3" />
+                <span>结束临时会话</span>
+              </button>
+            )}
             {!connected && connectionError && (
               <span className="flex items-center gap-1 rounded-full bg-danger/15 py-0.5 pl-2 pr-1 text-[11px] text-danger">
                 <span>已断开（{connectionError}）</span>
@@ -466,7 +610,56 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {authStatus === "authenticated" && activeSessionId && (
+            {activeSessionId && (
+              <div ref={exportMenuRef} className="relative">
+                <button
+                  type="button"
+                  data-testid="workbench-export-btn"
+                  aria-haspopup="menu"
+                  aria-expanded={exportMenuOpen}
+                  title="导出当前会话记录"
+                  onClick={() => setExportMenuOpen((v) => !v)}
+                  className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover text-fg-secondary ${exportMenuOpen ? "bg-hover" : "bg-transparent"}`}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>导出</span>
+                </button>
+                {exportMenuOpen && (
+                  <div
+                    role="menu"
+                    data-testid="workbench-export-menu"
+                    aria-label="选择会话导出格式"
+                    className="absolute right-0 top-full z-40 mt-1 min-w-[164px] rounded-xl p-1 bg-elevated border border-strong shadow-popover"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="export-session-markdown-btn"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        void exportSession(activeSessionId, "markdown");
+                      }}
+                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-hover text-fg"
+                    >
+                      导出为 Markdown
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="export-session-json-btn"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        void exportSession(activeSessionId, "json");
+                      }}
+                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-hover text-fg"
+                    >
+                      导出为 JSON
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {authStatus === "authenticated" && activeSessionId && !isEphemeralActive && (
               <button
                 type="button"
                 data-testid="header-share-session-btn"
@@ -530,6 +723,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <div
+                ref={conversationColumnRef}
                 data-testid="main-conversation-column"
                 className="flex min-w-[420px] flex-1 flex-col overflow-hidden"
               >
@@ -597,7 +791,18 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           aria-live="polite"
           data-testid="workbench-toast"
           data-toast-placement={hasOpenModal ? "modal-top" : "workbench"}
-          className={`pointer-events-none fixed ${hasOpenModal ? "top-2.5" : "top-14"} left-1/2 z-[100] max-w-[min(25rem,calc(100vw-2rem))] -translate-x-1/2 truncate rounded-full px-4 py-1.5 text-center text-xs font-medium xl:max-w-[min(32rem,calc(100vw-2rem))] bg-elevated border border-strong shadow-popover text-fg`}
+          data-toast-anchor={!hasOpenModal && toastAnchorStyle ? "conversation-column" : undefined}
+          className={`pointer-events-none fixed ${hasOpenModal ? "top-2.5" : "top-14"} ${
+            !hasOpenModal && toastAnchorStyle ? "" : "left-1/2"
+          } z-[100] max-w-[min(25rem,calc(100vw-2rem))] -translate-x-1/2 truncate rounded-full px-4 py-1.5 text-center text-xs font-medium xl:max-w-[min(32rem,calc(100vw-2rem))] bg-elevated border border-strong shadow-popover text-fg`}
+          style={
+            !hasOpenModal && toastAnchorStyle
+              ? {
+                  left: `${toastAnchorStyle.left}px`,
+                  maxWidth: `${toastAnchorStyle.maxWidth}px`
+                }
+              : undefined
+          }
         >
           {toastMessage.text}
         </div>

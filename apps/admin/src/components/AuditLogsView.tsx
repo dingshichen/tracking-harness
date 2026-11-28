@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronRight, RefreshCw, X } from "lucide-react";
 import type { AuditLogRecord } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, Input, Select } from "@tracking-harness/ui/primitives";
@@ -53,15 +53,40 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
             记录所有敏感认证、角色变更、密钥轮换、沙箱启停及跨租户拒绝行为，只读追加不可篡改。
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            type="text"
-            aria-label="按动作过滤审计日志"
-            placeholder="按动作过滤（如 user / provider / auth）"
-            value={actionFilter}
-            onChange={(e) => setActionFilter(e.target.value)}
-            controlSize="md"
-          />
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void load(actionFilter, resultFilter);
+          }}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <div className="relative w-72 max-w-full sm:w-80">
+            <Input
+              type="text"
+              aria-label="按动作过滤审计日志"
+              placeholder="按动作过滤（如 user / provider / auth）"
+              value={actionFilter}
+              onChange={(e) => setActionFilter(e.target.value)}
+              controlSize="md"
+              fullWidth
+              className={`pl-3 ${actionFilter ? "pr-7" : "pr-3"}`}
+            />
+            {actionFilter && (
+              <button
+                type="button"
+                data-testid="audit-action-filter-clear"
+                aria-label="清空动作过滤条件"
+                title="清空"
+                onClick={() => {
+                  setActionFilter("");
+                  void load("", resultFilter);
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
           <Select
             aria-label="按结果过滤审计日志"
             value={resultFilter}
@@ -78,11 +103,11 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
             <option value="denied">已拒绝</option>
             <option value="failed">失败</option>
           </Select>
-          <Button variant="secondary" size="md" onClick={() => void load()} className="gap-1 px-3 py-1.5 font-normal">
+          <Button type="submit" variant="secondary" size="md" className="gap-1 px-3 py-1.5 font-normal">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>查询</span>
           </Button>
-        </div>
+        </form>
       </div>
 
       {error && (

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Folder, RefreshCw, X } from "lucide-react";
 import type { WorkspaceTreeNode } from "@tracking-harness/protocol";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import { resolveActiveSession, useHarnessStore } from "../store/useHarnessStore.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 
 const TreeNodeItem: React.FC<{
@@ -118,12 +118,23 @@ const TreeNodeItem: React.FC<{
 };
 
 export const FileTreePane: React.FC = () => {
-  const { workspaceTree, activeSessionId, sessions, refreshWorkspaceTree, togglePanel, client } =
-    useHarnessStore();
+  const {
+    workspaceTree,
+    activeSessionId,
+    sessions,
+    activeEphemeralSession,
+    refreshWorkspaceTree,
+    togglePanel,
+    client
+  } = useHarnessStore();
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState<string>("");
   const ctxMenu = useOptionalContextMenu();
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
+  const activeSession = resolveActiveSession({
+    sessions,
+    activeSessionId,
+    activeEphemeralSession
+  });
   const worktreeSessionId = activeSession?.worktree ? activeSession.id : undefined;
 
   // 每次展开打开文件浏览器或切换 Worktree 会话时主动拉取最新目录树

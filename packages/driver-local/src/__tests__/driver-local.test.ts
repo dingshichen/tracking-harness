@@ -1223,6 +1223,59 @@ describe("driver-local", () => {
     }
   });
 
+  it("persists session group instructions and references and migrates legacy session_groups tables (#106)", async () => {
+    const root = await makeTempWorkspace();
+    const dbPath = path.join(root, ".tracking-harness", "legacy-groups.db");
+    const Database = (await import("better-sqlite3")).default;
+    await fs.mkdir(path.dirname(dbPath), { recursive: true });
+    const legacyDb = new Database(dbPath);
+    legacyDb.exec(`
+      CREATE TABLE session_groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO session_groups VALUES ('grp-old', '旧版分组', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    `);
+    legacyDb.close();
+
+    const driver = createLocalDriver({ workspaceRoot: root, dbPath, enableBrowser: false });
+    try {
+      const migrated = await driver.persistence.sessionGroups.get("grp-old");
+      expect(migrated?.name).toBe("旧版分组");
+      expect(migrated?.systemInstructions).toBeUndefined();
+      expect(migrated?.references).toBeUndefined();
+
+      const updatedLegacy = await driver.persistence.sessionGroups.update("grp-old", {
+        description: "研究型项目分组",
+        systemInstructions: "所有结论必须附带数据来源。",
+        references: [{ id: "ref-1", path: "docs/spec.md", label: "规格说明书" }]
+      });
+      expect(updatedLegacy.description).toBe("研究型项目分组");
+      expect(updatedLegacy.systemInstructions).toBe("所有结论必须附带数据来源。");
+      expect(updatedLegacy.references).toEqual([
+        { id: "ref-1", path: "docs/spec.md", label: "规格说明书" }
+      ]);
+
+      const created = await driver.persistence.sessionGroups.create({
+        id: "grp-new",
+        name: "架构专项",
+        description: "架构评审",
+        systemInstructions: "优先关注兼容性边界。",
+        references: [{ id: "ref-2", path: "README.md" }],
+        sortOrder: 1,
+        createdAt: "2026-11-27T00:00:00.000Z",
+        updatedAt: "2026-11-27T00:00:00.000Z"
+      });
+      expect(created.systemInstructions).toBe("优先关注兼容性边界。");
+      expect((await driver.persistence.sessionGroups.get("grp-new"))?.references).toHaveLength(1);
+    } finally {
+      await driver.close();
+    }
+  });
+
   it("releases tracked SQLite drivers before removing temp directories so unclosed handles never trigger EBUSY (#153)", async () => {
     const dir = await makeTempWorkspace();
     const localRegistry = new TestResourceRegistry();
@@ -1330,5 +1383,91 @@ describe("driver-local", () => {
       localRegistry.cleanup({ maxRetries: 0, retryDelayMs: 1, rmImpl: rmStub })
     ).resolves.toBeUndefined();
     expect(failedCalls).toHaveLength(2);
+  });
+
+  it("isolates ephemeral sessions from list/FTS5 search and purges all ephemeral records", async () => {
+    const ws = await makeTempWorkspace();
+    const dbPath = path.join(ws, "ephemeral-isolation.db");
+    const driver = resources.trackClosable(
+      createLocalDriver({
+        workspaceRoot: ws,
+        dbPath,
+        enableBrowser: false
+      })
+    );
+
+    const now = new Date().toISOString();
+    const regular = await driver.persistence.sessions.create({
+      id: "sess-reg-dl-107",
+      title: "普通持久化会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: ws,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+    const eph = await driver.persistence.sessions.create({
+      id: "sess-eph-dl-107-1",
+      title: "合规临时会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: ws,
+      isEphemeral: true,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+    const eph2 = await driver.persistence.sessions.create({
+      id: "sess-eph-dl-107-2",
+      title: "待单条删除临时会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: ws,
+      isEphemeral: true,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+
+    await driver.persistence.events.append(regular.id, "run-reg", {
+      type: "message.user",
+      messageId: "msg-reg-1",
+      content: "RegularSearchNeedle88 可检索普通内容",
+      attachments: []
+    });
+    await driver.persistence.events.append(eph.id, "run-eph", {
+      type: "message.user",
+      messageId: "msg-eph-1",
+      content: "EphemeralSecretNeedle99 绝不可写入全文索引",
+      attachments: []
+    });
+
+    const visibleList = await driver.persistence.sessions.list();
+    expect(visibleList.map((s) => s.id)).toContain(regular.id);
+    expect(visibleList.map((s) => s.id)).not.toContain(eph.id);
+
+    const secretSearch = await driver.persistence.searchSessions!({
+      query: "EphemeralSecretNeedle99",
+      scope: "all",
+      includeArchived: true
+    });
+    expect(secretSearch.items).toHaveLength(0);
+
+    const regularSearch = await driver.persistence.searchSessions!({
+      query: "RegularSearchNeedle88",
+      scope: "all",
+      includeArchived: true
+    });
+    expect(regularSearch.items.map((item) => item.sessionId)).toContain(regular.id);
+
+    expect(await driver.persistence.sessions.delete(eph2.id)).toBe(true);
+    expect(await driver.persistence.sessions.get(eph2.id)).toBeNull();
+
+    const purged = await driver.persistence.sessions.purgeEphemeral?.();
+    expect(purged).toBeGreaterThanOrEqual(1);
+    expect(await driver.persistence.sessions.get(eph.id)).toBeNull();
+    expect(await driver.persistence.events.readAfter(eph.id, 0)).toHaveLength(0);
+    expect(await driver.persistence.sessions.get(regular.id)).not.toBeNull();
   });
 });

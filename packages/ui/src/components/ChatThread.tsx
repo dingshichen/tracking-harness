@@ -16,6 +16,7 @@ import {
   Circle,
   Clock,
   Compass,
+  EyeOff,
   FileDiff,
   FileText,
   Folder,
@@ -2113,6 +2114,9 @@ const EmptySessionWelcome: React.FC = () => {
   const environment = useHarnessStore((s) => s.environment);
   const pendingSessionUseWorktree = useHarnessStore((s) => s.pendingSessionUseWorktree);
   const setPendingSessionUseWorktree = useHarnessStore((s) => s.setPendingSessionUseWorktree);
+  const pendingSessionIsEphemeral = useHarnessStore((s) => s.pendingSessionIsEphemeral);
+  const activeEphemeralSession = useHarnessStore((s) => s.activeEphemeralSession);
+  const createNewSession = useHarnessStore((s) => s.createNewSession);
   const openSettings = useHarnessStore((s) => s.openSettings);
   const pendingSessionGroupId = useHarnessStore((s) => s.pendingSessionGroupId);
   const sessionGroups = useHarnessStore((s) => s.sessionGroups);
@@ -2123,16 +2127,18 @@ const EmptySessionWelcome: React.FC = () => {
   const applyPreset = useHarnessStore((s) => s.applyPreset);
   const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
 
-  const canToggleWorktree = activeSessionId === null && isEnvironmentGitRepo(environment);
+  const isEphemeralMode = Boolean(pendingSessionIsEphemeral || activeEphemeralSession);
+  const canToggleWorktree =
+    activeSessionId === null && !isEphemeralMode && isEnvironmentGitRepo(environment);
   const worktreeBranchPrefix =
     settings?.worktreePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
 
   const pendingGroup = useMemo(
     () =>
-      activeSessionId === null && pendingSessionGroupId
+      activeSessionId === null && !isEphemeralMode && pendingSessionGroupId
         ? sessionGroups.find((g) => g.id === pendingSessionGroupId) ?? null
         : null,
-    [activeSessionId, pendingSessionGroupId, sessionGroups]
+    [activeSessionId, isEphemeralMode, pendingSessionGroupId, sessionGroups]
   );
 
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
@@ -2176,12 +2182,50 @@ const EmptySessionWelcome: React.FC = () => {
         <code className="font-code">+</code> 挂载本地仓库、连接器与插件。
       </p>
 
+      {isEphemeralMode && (
+        <div
+          data-testid="ephemeral-session-welcome-banner"
+          className="mt-4 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left bg-accent-soft border border-accent"
+        >
+          <div className="flex min-w-0 items-start gap-2.5">
+            <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-semibold text-fg">
+                临时会话模式（关闭即彻底清理）
+              </div>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-fg-secondary">
+                不会写入历史记录、全文索引或本地缓存；禁止置顶、归档、分组、Worktree 与组织分享。模型请求仍受企业中控配额与审计管控。
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            data-testid="switch-to-normal-session-btn"
+            onClick={() => void createNewSession({ isEphemeral: false })}
+            className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium transition hover:bg-hover bg-elevated border border-subtle text-fg"
+          >
+            切回普通对话
+          </button>
+        </div>
+      )}
+
       {pendingGroup && (
         <div
           data-testid="draft-session-group-hint"
-          className="mt-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] bg-accent-soft border border-subtle text-accent"
+          className="mt-3 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] bg-accent-soft border border-subtle text-accent"
         >
           <span>将在分组「{pendingGroup.name}」中创建</span>
+          {(pendingGroup.systemInstructions?.trim() || (pendingGroup.references?.length ?? 0) > 0) && (
+            <span className="opacity-85">
+              ·{" "}
+              {[
+                pendingGroup.systemInstructions?.trim() ? "含专属指令" : "",
+                pendingGroup.references?.length ? `${pendingGroup.references.length} 份参考资料` : ""
+              ]
+                .filter(Boolean)
+                .join("、")}
+            </span>
+          )}
         </div>
       )}
 

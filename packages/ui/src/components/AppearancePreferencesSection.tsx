@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Bell, BatteryCharging, CornerDownLeft, Monitor, Moon, Palette, Sun, Type } from "lucide-react";
+import { AlertTriangle, Bell, BatteryCharging, CornerDownLeft, Monitor, Moon, Palette, Sun, Type } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { Badge, Button, Card, Switch } from "../primitives/index.js";
 import {
@@ -242,7 +242,14 @@ export const AppearancePreferencesSection: React.FC<{
               {!isDesktop && (
                 <span
                   data-testid="browser-notification-permission-badge"
-                  className={`font-code rounded px-1.5 py-0.5 text-[10px] ${browserPermission === "granted" ? "bg-accent-soft" : "bg-elevated"} ${browserPermission === "granted" ? "text-accent" : "text-fg-muted"}`}
+                  data-permission-state={browserPermission}
+                  className={`font-code rounded px-1.5 py-0.5 text-[10px] ${
+                    browserPermission === "granted"
+                      ? "bg-accent-soft text-accent"
+                      : browserPermission === "denied"
+                        ? "bg-status-warn-bg text-status-warn-fg border border-warn/25"
+                        : "bg-elevated text-fg-muted"
+                  }`}
                 >
                   {browserPermission === "granted"
                     ? "浏览器已允许"
@@ -268,9 +275,22 @@ export const AppearancePreferencesSection: React.FC<{
                 允许浏览器通知
               </Button>
             )}
+            {!isDesktop && notificationsEnabled && browserPermission === "denied" && (
+              <div
+                role="status"
+                data-testid="browser-notification-denied-hint"
+                className="mt-1.5 flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[10.5px] leading-snug bg-status-warn-bg text-status-warn-fg border border-warn/25"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  当前站点通知权限已被浏览器拦截。请点击地址栏左侧的站点权限图标，将「通知」改为「允许」并刷新页面后即可恢复提醒。
+                </span>
+              </div>
+            )}
           </div>
           <Switch
             checked={notificationsEnabled}
+            tone={!isDesktop && browserPermission === "denied" ? "warn" : "accent"}
             onCheckedChange={() => void handleToggleNotifications()}
             aria-label="开启异步任务状态通知"
             data-testid="setting-notifications-toggle"

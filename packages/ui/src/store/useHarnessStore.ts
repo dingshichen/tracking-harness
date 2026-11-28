@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import {
   DEFAULT_WORKTREE_BRANCH_PREFIX,
+  formatSessionExport,
   getEnabledModels,
   type ArtifactRecord,
   type AttachmentRef,
@@ -46,7 +47,10 @@ import {
   type ReasoningEffort,
   type RoutineDefinition,
   type SessionDetail,
+  type SessionExportFormat,
+  type SessionExportResult,
   type SessionGroup,
+  type SessionGroupReference,
   type SessionSearchHitKind,
   type SessionSearchParams,
   type SessionSearchResponse,
@@ -235,6 +239,7 @@ export type SettingsSection =
   | "plugins"
   | "compaction"
   | "worktree"
+  | "autoArchive"
   | "appearance"
   | "gateway"
   | "account"
@@ -386,6 +391,7 @@ export interface HarnessUiState {
 
   // 数据
   sessions: SessionSummary[];
+  activeEphemeralSession: SessionSummary | null;
   sessionGroups: SessionGroup[];
   activeSessionId: string | null;
   activeSessionStatus: SessionStatus;
@@ -396,6 +402,7 @@ export interface HarnessUiState {
   pendingSessionPermissionMode: PermissionMode | null;
   pendingSessionWorkspaceRoot: string | null;
   pendingSessionUseWorktree: boolean;
+  pendingSessionIsEphemeral: boolean;
   messages: UiChatMessage[];
   pendingAttachments: AttachmentRef[];
   pendingComposerInsertion: { text: string; mode: "append" | "replace"; seq: number } | null;
@@ -503,8 +510,15 @@ export interface HarnessUiState {
     groupId?: string;
     presetId?: string;
     useWorktree?: boolean;
+    isEphemeral?: boolean;
   }) => Promise<void>;
   setPendingSessionUseWorktree: (enabled: boolean) => void;
+  setPendingSessionIsEphemeral: (enabled: boolean) => void;
+  closeEphemeralSession: () => Promise<void>;
+  exportSession: (
+    sessionId: string,
+    format: SessionExportFormat
+  ) => Promise<SessionExportResult | null>;
   selectSession: (
     sessionId: string,
     pushHistory?: boolean,
@@ -539,8 +553,25 @@ export interface HarnessUiState {
     force?: boolean;
     deleteBranch?: boolean;
   }) => Promise<{ removed: boolean; branchDeleted: boolean }>;
-  createSessionGroup: (name: string, assignSessionId?: string) => Promise<SessionGroup | null>;
+  createSessionGroup: (
+    nameOrInput:
+      | string
+      | {
+          name: string;
+          description?: string;
+          systemInstructions?: string;
+          references?: SessionGroupReference[];
+        },
+    assignSessionId?: string
+  ) => Promise<SessionGroup | null>;
   renameSessionGroup: (groupId: string, name: string) => Promise<void>;
+  updateSessionGroup: (input: {
+    groupId: string;
+    name?: string;
+    description?: string;
+    systemInstructions?: string;
+    references?: SessionGroupReference[];
+  }) => Promise<SessionGroup | null>;
   deleteSessionGroup: (groupId: string) => Promise<void>;
   insertIntoComposer: (text: string, mode?: "append" | "replace") => void;
   clearPendingComposerInsertion: () => void;
@@ -739,8 +770,39 @@ function scheduleWorkspaceTreeRefresh(get: () => HarnessUiState, delayMs = 120):
   }, delayMs);
 }
 
+/**
+ * 解析当前激活会话摘要：优先返回内存中的企业合规临时会话，否则在常规会话列表中匹配。
+ *
+ * @author ding.shichen
+ */
+export function resolveActiveSession(
+  state: Pick<HarnessUiState, "sessions" | "activeSessionId" | "activeEphemeralSession">
+): SessionSummary | undefined {
+  if (
+    state.activeEphemeralSession &&
+    (!state.activeSessionId || state.activeEphemeralSession.id === state.activeSessionId)
+  ) {
+    return state.activeEphemeralSession;
+  }
+  if (!Array.isArray(state.sessions) || !state.activeSessionId) return undefined;
+  return state.sessions.find((s) => s.id === state.activeSessionId);
+}
+
+function disposeActiveEphemeralSession(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState> | ((s: HarnessUiState) => Partial<HarnessUiState>)) => void
+): void {
+  const ephemeral = get().activeEphemeralSession;
+  if (!ephemeral) return;
+  set({ activeEphemeralSession: null });
+  void get()
+    .client.call("session.delete", { sessionId: ephemeral.id })
+    .catch(() => {});
+}
+
 const EMPTY_ACTIVE_SESSION_STATE = {
   activeSessionId: null as string | null,
+  activeEphemeralSession: null as SessionSummary | null,
   activeSessionStatus: "idle" as SessionStatus,
   activeEvents: [] as HarnessEventEnvelope[],
   checkpoints: [] as TurnCheckpoint[],
@@ -749,6 +811,7 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   pendingSessionPermissionMode: null as PermissionMode | null,
   pendingSessionWorkspaceRoot: null as string | null,
   pendingSessionUseWorktree: false,
+  pendingSessionIsEphemeral: false,
   messages: [] as UiChatMessage[],
   pendingAttachments: [] as AttachmentRef[],
   todos: [] as TodoItem[],
@@ -874,6 +937,7 @@ async function materializeDraftSession(
       pendingSessionPermissionMode,
       pendingSessionWorkspaceRoot,
       pendingSessionUseWorktree,
+      pendingSessionIsEphemeral,
       activePresetId,
       pendingAttachments,
       inlineComments
@@ -884,26 +948,28 @@ async function materializeDraftSession(
         ? settings.activeModelId
         : enabled[0]?.id;
     const normalizedTitle = options?.title?.trim().slice(0, 48) || undefined;
+    const isEphemeral = Boolean(pendingSessionIsEphemeral);
 
     const created = await client.call("session.create", {
       ...(normalizedTitle ? { title: normalizedTitle } : {}),
       modelId: preferred || undefined,
       reasoningEffort: pendingSessionReasoningEffort ?? undefined,
-      ...(pendingSessionGroupId ? { groupId: pendingSessionGroupId } : {}),
+      ...(!isEphemeral && pendingSessionGroupId ? { groupId: pendingSessionGroupId } : {}),
       ...(pendingSessionWorkspaceRoot ? { workspaceRoot: pendingSessionWorkspaceRoot } : {}),
       ...(pendingSessionPermissionMode ? { permissionMode: pendingSessionPermissionMode } : {}),
-      ...(pendingSessionUseWorktree && isEnvironmentGitRepo(environment)
+      ...(!isEphemeral && pendingSessionUseWorktree && isEnvironmentGitRepo(environment)
         ? { useWorktree: true }
-        : {})
+        : {}),
+      ...(isEphemeral ? { isEphemeral: true } : {})
     });
     if (startEpoch !== serverEpoch) return null;
 
-    if (activeInitTracking && activeInitTracking.epoch === startEpoch) {
+    if (!isEphemeral && activeInitTracking && activeInitTracking.epoch === startEpoch) {
       activeInitTracking.created.set(created.id, created);
       activeInitTracking.deleted.delete(created.id);
     }
 
-    const draftPresetId = activePresetId;
+    const draftPresetId = isEphemeral ? null : activePresetId;
     const draftAttachments = pendingAttachments;
     const draftInlineComments = inlineComments;
 
@@ -913,14 +979,19 @@ async function materializeDraftSession(
       pendingSessionPermissionMode: null,
       pendingSessionWorkspaceRoot: null,
       pendingSessionUseWorktree: false,
-      sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)],
-      sessionDrafts: writeSessionDraft(s.sessionDrafts, created.id, {
-        inlineComments: draftInlineComments,
-        pendingAttachments: draftAttachments
-      })
+      pendingSessionIsEphemeral: false,
+      ...(isEphemeral
+        ? { activeEphemeralSession: created }
+        : {
+            sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)],
+            sessionDrafts: writeSessionDraft(s.sessionDrafts, created.id, {
+              inlineComments: draftInlineComments,
+              pendingAttachments: draftAttachments
+            })
+          })
     }));
 
-    await get().selectSession(created.id, true);
+    await get().selectSession(created.id, !isEphemeral);
     if (startEpoch === serverEpoch && get().activeSessionId === created.id && draftPresetId) {
       set({ activePresetId: draftPresetId });
     }
@@ -1455,7 +1526,14 @@ async function refreshBaselineContext(
   get: () => HarnessUiState,
   set: (partial: Partial<HarnessUiState>) => void
 ): Promise<void> {
-  const { client, activeSessionId, settings, pendingSessionWorkspaceRoot, environment } = get();
+  const {
+    client,
+    activeSessionId,
+    settings,
+    pendingSessionWorkspaceRoot,
+    pendingSessionGroupId,
+    environment
+  } = get();
   if (!client || typeof client.call !== "function") {
     return;
   }
@@ -1469,7 +1547,8 @@ async function refreshBaselineContext(
     }
     const snapshot = await client.call("workspace.contextPreview", {
       modelId: settings?.activeModelId || undefined,
-      workspaceRoot: pendingSessionWorkspaceRoot ?? environment?.activeRoot ?? undefined
+      workspaceRoot: pendingSessionWorkspaceRoot ?? environment?.activeRoot ?? undefined,
+      groupId: pendingSessionGroupId ?? undefined
     });
     if (
       snapshot &&
@@ -1850,6 +1929,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   navCursor: -1,
 
   sessions: [],
+  activeEphemeralSession: null,
   sessionGroups: [],
   activeSessionId: null,
   activeSessionStatus: "idle",
@@ -1860,6 +1940,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   pendingSessionPermissionMode: null,
   pendingSessionWorkspaceRoot: null,
   pendingSessionUseWorktree: false,
+  pendingSessionIsEphemeral: false,
   messages: [],
   pendingAttachments: [],
   pendingComposerInsertion: null,
@@ -2403,6 +2484,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   logoutFromControlCenter: async () => {
+    const ephemeralToDispose = get().activeEphemeralSession;
+    if (ephemeralToDispose) {
+      void get()
+        .client.call("session.delete", { sessionId: ephemeralToDispose.id })
+        .catch(() => {});
+    }
     inFlightBootstrap = null;
     inFlightInit = null;
     bootstrapSeq += 1;
@@ -2522,6 +2609,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   openShareModal: (kind, artifactId = null) => {
+    const { activeEphemeralSession, pendingSessionIsEphemeral, showToast } = get();
+    if (activeEphemeralSession || pendingSessionIsEphemeral) {
+      showToast("临时会话禁止组织内分享，请改用普通会话。");
+      return;
+    }
     set({
       shareModalOpen: true,
       shareModalKind: kind,
@@ -2978,6 +3070,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         : {}
     );
     if (switchedServer) {
+      const prevEphemeral = get().activeEphemeralSession;
+      if (prevEphemeral && prevClient) {
+        void prevClient.call("session.delete", { sessionId: prevEphemeral.id }).catch(() => {});
+      }
       serverEpoch += 1;
       selectSessionSeq += 1;
       sessionActionSeq += 1;
@@ -3031,10 +3127,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         const latestInStore = new Map(get().sessions.map((item) => [item.id, item]));
         const createdList = Array.from(tracking.created.values())
           .reverse()
+          .filter((item) => !item.isEphemeral)
           .map((item) => latestInStore.get(item.id) ?? item);
         const createdIds = new Set(createdList.map((item) => item.id));
         const fetchedFiltered = sessions.filter(
-          (item) => !tracking.deleted.has(item.id) && !createdIds.has(item.id)
+          (item) =>
+            !item.isEphemeral && !tracking.deleted.has(item.id) && !createdIds.has(item.id)
         );
         const mergedSessions = [...createdList, ...fetchedFiltered];
         const validSessionIds = new Set(mergedSessions.map((item) => item.id));
@@ -3514,7 +3612,54 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   setPendingSessionUseWorktree: (enabled: boolean) => set({ pendingSessionUseWorktree: enabled }),
 
+  setPendingSessionIsEphemeral: (enabled: boolean) =>
+    set((s) => ({
+      pendingSessionIsEphemeral: enabled,
+      ...(enabled
+        ? {
+            pendingSessionGroupId: null,
+            pendingSessionUseWorktree: false,
+            activePresetId: null
+          }
+        : {
+            pendingSessionUseWorktree: isEnvironmentGitRepo(s.environment)
+              ? Boolean(s.settings?.worktreePreferences?.defaultUseWorktree)
+              : false
+          })
+    })),
+
+  closeEphemeralSession: async () => {
+    const startEpoch = serverEpoch;
+    const { activeEphemeralSession, sessions, showToast } = get();
+    selectSessionSeq += 1;
+    sessionActionSeq += 1;
+    sideChatReqSeq += 1;
+    clearActiveSubscription();
+    if (activeEphemeralSession) {
+      await get()
+        .client.call("session.delete", { sessionId: activeEphemeralSession.id })
+        .catch(() => {});
+    }
+    if (startEpoch !== serverEpoch) return;
+    set({
+      ...EMPTY_ACTIVE_SESSION_STATE,
+      pendingSessionIsEphemeral: false
+    });
+    showToast("已结束临时会话并彻底清理本地记录");
+    const fallback = sessions.find((item) => !item.isArchived && !item.isEphemeral);
+    if (fallback) {
+      try {
+        await get().selectSession(fallback.id, false);
+      } catch {
+        // 回退会话加载失败时保持空画布
+      }
+    } else {
+      void refreshBaselineContext(get, set);
+    }
+  },
+
   createNewSession: async (options) => {
+    disposeActiveEphemeralSession(get, set);
     const startEpoch = serverEpoch;
     sessionActionSeq += 1;
     selectSessionSeq += 1;
@@ -3527,34 +3672,39 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     const { client, presets, sessions, activeSessionId, environment, settings } =
       get();
+    const isEphemeral = Boolean(options?.isEphemeral);
     const prevActiveSession = activeSessionId
       ? sessions.find((item) => item.id === activeSessionId)
       : undefined;
     const prevHadWorktree = Boolean(prevActiveSession?.worktree);
-    const preset = options?.presetId
-      ? presets.find((p) => p.id === options.presetId)
-      : undefined;
-    if (options?.presetId && !preset) {
+    const preset =
+      !isEphemeral && options?.presetId
+        ? presets.find((p) => p.id === options.presetId)
+        : undefined;
+    if (!isEphemeral && options?.presetId && !preset) {
       throw new Error("未找到指定的环境预设。");
     }
     const targetRoot = preset?.workspaceRoots.find((r) => Boolean(r && r.trim())) ?? null;
     const prevRoot = environment?.activeRoot ?? "";
-    const defaultUseWorktree = isEnvironmentGitRepo(environment)
-      ? (options?.useWorktree ?? Boolean(settings?.worktreePreferences?.defaultUseWorktree))
-      : false;
+    const defaultUseWorktree =
+      !isEphemeral && isEnvironmentGitRepo(environment)
+        ? (options?.useWorktree ?? Boolean(settings?.worktreePreferences?.defaultUseWorktree))
+        : false;
 
     set((s) => ({
-      sessionDrafts: s.activeSessionId
-        ? writeSessionDraft(s.sessionDrafts, s.activeSessionId, {
-            inlineComments: s.inlineComments,
-            pendingAttachments: s.pendingAttachments
-          })
-        : s.sessionDrafts,
+      sessionDrafts:
+        s.activeSessionId && s.activeEphemeralSession?.id !== s.activeSessionId
+          ? writeSessionDraft(s.sessionDrafts, s.activeSessionId, {
+              inlineComments: s.inlineComments,
+              pendingAttachments: s.pendingAttachments
+            })
+          : s.sessionDrafts,
       ...EMPTY_ACTIVE_SESSION_STATE,
-      pendingSessionGroupId: options?.groupId ?? null,
+      pendingSessionGroupId: isEphemeral ? null : (options?.groupId ?? null),
       pendingSessionPermissionMode: preset?.permissionMode ?? null,
       pendingSessionWorkspaceRoot: targetRoot,
       pendingSessionUseWorktree: defaultUseWorktree,
+      pendingSessionIsEphemeral: isEphemeral,
       activePresetId: preset?.id ?? null
     }));
 
@@ -3628,10 +3778,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     clearActiveSubscription();
     notifiedInterruptForRun.delete(sessionId);
 
-    const prevActiveSession = get().sessions.find((s) => s.id === get().activeSessionId);
+    const prevEphemeral = get().activeEphemeralSession;
+    if (prevEphemeral && prevEphemeral.id !== sessionId) {
+      set({ activeEphemeralSession: null });
+      void client.call("session.delete", { sessionId: prevEphemeral.id }).catch(() => {});
+    }
+
+    const prevActiveSession = resolveActiveSession(get());
     const prevWorktreePath = prevActiveSession?.worktree?.path;
     const detail: SessionDetail = await client.call("session.get", { sessionId });
     if (reqSeq !== selectSessionSeq || startEpoch !== serverEpoch) return;
+    const isEphemeralTarget = Boolean(detail.session.isEphemeral);
     const nextWorktreePath = detail.session.worktree?.path;
 
     const { navHistory, navCursor } = get();
@@ -3639,14 +3796,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     let nextHistory = navHistory;
     let nextCursor = navCursor;
-    if (pushHistory && navHistory[navCursor] !== sessionId) {
+    if (!isEphemeralTarget && pushHistory && navHistory[navCursor] !== sessionId) {
       nextHistory = [...navHistory.slice(0, navCursor + 1), sessionId];
       nextCursor = nextHistory.length - 1;
     }
 
     const wasUnread =
-      detail.session.isUnread ||
-      get().sessions.find((s) => s.id === sessionId)?.isUnread === true;
+      !isEphemeralTarget &&
+      (detail.session.isUnread ||
+        get().sessions.find((s) => s.id === sessionId)?.isUnread === true);
 
     const locatedArtifactId =
       locateTarget?.artifactId &&
@@ -3672,18 +3830,21 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => {
       const isSameSession = s.activeSessionId === sessionId;
       let nextDrafts = s.sessionDrafts;
-      if (!isSameSession && s.activeSessionId) {
+      const prevWasEphemeral = prevEphemeral?.id === s.activeSessionId;
+      if (!isSameSession && s.activeSessionId && !prevWasEphemeral) {
         nextDrafts = writeSessionDraft(nextDrafts, s.activeSessionId, {
           inlineComments: s.inlineComments,
           pendingAttachments: s.pendingAttachments
         });
       }
 
-      const targetDraft = isSameSession
-        ? { inlineComments: s.inlineComments, pendingAttachments: s.pendingAttachments }
-        : (nextDrafts[sessionId] ?? { inlineComments: [], pendingAttachments: [] });
+      const targetDraft = isEphemeralTarget
+        ? { inlineComments: [], pendingAttachments: [] }
+        : isSameSession
+          ? { inlineComments: s.inlineComments, pendingAttachments: s.pendingAttachments }
+          : (nextDrafts[sessionId] ?? { inlineComments: [], pendingAttachments: [] });
 
-      if (isSameSession) {
+      if (isSameSession && !isEphemeralTarget) {
         nextDrafts = writeSessionDraft(nextDrafts, sessionId, targetDraft);
       }
 
@@ -3696,6 +3857,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
       return {
         activeSessionId: sessionId,
+        activeEphemeralSession: isEphemeralTarget ? detail.session : null,
         activeSessionStatus: detail.session.status,
         activeEvents: detail.events,
         checkpoints: detail.checkpoints ?? built.checkpoints,
@@ -3704,6 +3866,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         pendingSessionPermissionMode: null,
         pendingSessionWorkspaceRoot: null,
         pendingSessionUseWorktree: false,
+        pendingSessionIsEphemeral: false,
         messages: built.messages,
         pendingAttachments: targetDraft.pendingAttachments,
         todos: detail.todos,
@@ -3826,7 +3989,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   moveSessionToGroup: async (sessionId: string, groupId: string | null) => {
-    const { client, sessionGroups, showToast } = get();
+    const { client, sessionGroups, activeSessionId, showToast } = get();
     const updated = await client.call("session.update", {
       sessionId,
       groupId
@@ -3834,6 +3997,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({
       sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
     }));
+    if (activeSessionId === sessionId) {
+      void refreshBaselineContext(get, set);
+    }
     if (groupId) {
       const grp = sessionGroups.find((g) => g.id === groupId);
       showToast(grp ? `已移动到分组「${grp.name}」` : "已移动到分组");
@@ -4025,6 +4191,81 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     return true;
   },
 
+  exportSession: async (sessionId: string, format: SessionExportFormat) => {
+    const { client, showToast } = get();
+    try {
+      let result: SessionExportResult | undefined;
+      try {
+        result = await client.call("session.export", { sessionId, format });
+      } catch (err) {
+        const fallbackSession = resolveActiveSession(get());
+        if (!fallbackSession || fallbackSession.id !== sessionId) {
+          throw err;
+        }
+        result = formatSessionExport(
+          {
+            session: fallbackSession,
+            events: get().activeEvents,
+            todos: get().todos,
+            diffs: get().diffs,
+            artifacts: get().artifacts,
+            checkpoints: get().checkpoints,
+            usage: get().sessionUsage ?? undefined,
+            environment: get().environment ?? undefined
+          },
+          format
+        );
+      }
+      if (!result) {
+        const fallbackSession = resolveActiveSession(get());
+        if (fallbackSession && fallbackSession.id === sessionId) {
+          result = formatSessionExport(
+            {
+              session: fallbackSession,
+              events: get().activeEvents,
+              todos: get().todos,
+              diffs: get().diffs,
+              artifacts: get().artifacts,
+              checkpoints: get().checkpoints,
+              usage: get().sessionUsage ?? undefined,
+              environment: get().environment ?? undefined
+            },
+            format
+          );
+        }
+      }
+      if (!result) {
+        throw new Error("未获取到会话导出内容。");
+      }
+      if (
+        typeof document !== "undefined" &&
+        typeof Blob !== "undefined" &&
+        typeof URL !== "undefined"
+      ) {
+        const blob = new Blob([result.content], { type: result.mimeType });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = result.fileName;
+        link.style.display = "none";
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      showToast(
+        format === "markdown"
+          ? `已导出 Markdown：${result.fileName}`
+          : `已导出 JSON：${result.fileName}`
+      );
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`导出对话失败：${msg}`);
+      return null;
+    }
+  },
+
   getSessionWorktreeStatus: async (sessionId: string) => {
     return get().client.call("session.worktreeStatus", { sessionId });
   },
@@ -4056,11 +4297,22 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     return { removed: res.removed, branchDeleted: res.branchDeleted };
   },
 
-  createSessionGroup: async (name: string, assignSessionId?: string) => {
-    const trimmed = name.trim();
+  createSessionGroup: async (nameOrInput, assignSessionId) => {
+    const payload =
+      typeof nameOrInput === "string" ? { name: nameOrInput } : nameOrInput;
+    const trimmed = payload.name.trim();
     if (!trimmed) return null;
     const { client, showToast } = get();
-    const created = await client.call("sessionGroup.create", { name: trimmed });
+    const created = await client.call("sessionGroup.create", {
+      name: trimmed,
+      ...(payload.description?.trim() ? { description: payload.description.trim() } : {}),
+      ...(payload.systemInstructions?.trim()
+        ? { systemInstructions: payload.systemInstructions.trim() }
+        : {}),
+      ...(payload.references && payload.references.length > 0
+        ? { references: payload.references }
+        : {})
+    });
     set((s) => ({ sessionGroups: [...s.sessionGroups, created] }));
     if (assignSessionId) {
       await get().moveSessionToGroup(assignSessionId, created.id);
@@ -4081,8 +4333,49 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     showToast("已重命名分组");
   },
 
+  updateSessionGroup: async (input) => {
+    const { client, activeSessionId, sessions, pendingSessionGroupId, showToast } = get();
+    const payload: {
+      groupId: string;
+      name?: string;
+      description?: string;
+      systemInstructions?: string;
+      references?: SessionGroupReference[];
+    } = { groupId: input.groupId };
+    if (input.name !== undefined) {
+      const trimmed = input.name.trim();
+      if (!trimmed) return null;
+      payload.name = trimmed;
+    }
+    if (input.description !== undefined) payload.description = input.description;
+    if (input.systemInstructions !== undefined) {
+      payload.systemInstructions = input.systemInstructions;
+    }
+    if (input.references !== undefined) payload.references = input.references;
+
+    const updated = await client.call("sessionGroup.update", payload);
+    set((s) => ({
+      sessionGroups: s.sessionGroups.map((g) => (g.id === input.groupId ? updated : g))
+    }));
+    const activeSession = activeSessionId
+      ? sessions.find((item) => item.id === activeSessionId)
+      : undefined;
+    if (
+      activeSession?.groupId === input.groupId ||
+      (!activeSessionId && pendingSessionGroupId === input.groupId)
+    ) {
+      void refreshBaselineContext(get, set);
+    }
+    showToast(`已更新分组「${updated.name}」配置`);
+    return updated;
+  },
+
   deleteSessionGroup: async (groupId: string) => {
-    const { client, showToast } = get();
+    const { client, activeSessionId, sessions, pendingSessionGroupId, showToast } = get();
+    const affectedActive =
+      (activeSessionId &&
+        sessions.find((item) => item.id === activeSessionId)?.groupId === groupId) ||
+      (!activeSessionId && pendingSessionGroupId === groupId);
     await client.call("sessionGroup.delete", { groupId });
     set((s) => ({
       pendingSessionGroupId: s.pendingSessionGroupId === groupId ? null : s.pendingSessionGroupId,
@@ -4091,6 +4384,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         item.groupId === groupId ? { ...item, groupId: undefined } : item
       )
     }));
+    if (affectedActive) {
+      void refreshBaselineContext(get, set);
+    }
     showToast("已解散分组");
   },
 
@@ -4240,11 +4536,27 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         });
       }
 
-      try {
-        const updatedList = await client.call("session.list");
-        set({ sessions: updatedList });
-      } catch {
-        // 列表刷新失败不回滚已成功发送的消息
+      const currentEphemeral = get().activeEphemeralSession;
+      if (currentEphemeral && currentEphemeral.id === activeSessionId) {
+        if (
+          initialTitle &&
+          (!currentEphemeral.title || currentEphemeral.title === "新对话")
+        ) {
+          set({
+            activeEphemeralSession: {
+              ...currentEphemeral,
+              title: initialTitle,
+              updatedAt: new Date().toISOString()
+            }
+          });
+        }
+      } else {
+        try {
+          const updatedList = await client.call("session.list");
+          set({ sessions: updatedList.filter((item) => !item.isEphemeral) });
+        } catch {
+          // 列表刷新失败不回滚已成功发送的消息
+        }
       }
       return true;
     } catch (err) {
@@ -5153,6 +5465,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         // 忽略未实现 skills.list 的简化测试 mock
       }
     }
+    if (patch.autoArchivePolicy !== undefined) {
+      try {
+        const refreshedSessions = await client.call("session.list");
+        if (Array.isArray(refreshedSessions)) {
+          set({ sessions: refreshedSessions.filter((item) => !item.isEphemeral) });
+        }
+      } catch {
+        // 忽略未实现 session.list 的简化测试 mock
+      }
+    }
     await refreshBaselineContext(get, set);
   },
 
@@ -5533,9 +5855,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const ev = env.event;
     const prevStatus = state.activeSessionStatus;
     const prevInterruptId = state.pendingInterrupt?.interruptId;
-    const activeSessionTitle = state.sessions.find(
-      (item) => item.id === state.activeSessionId
-    )?.title;
+    const activeSessionTitle = resolveActiveSession(state)?.title;
 
     if (ev.type === "session.rewound") {
       set((s) => {
@@ -5946,6 +6266,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         checkpoints: nextCheckpoints,
         messages: nextMsgs,
         activeSessionStatus: nextStatus,
+        ...(s.activeEphemeralSession?.id === env.sessionId &&
+        s.activeEphemeralSession.status !== nextStatus
+          ? {
+              activeEphemeralSession: {
+                ...s.activeEphemeralSession,
+                status: nextStatus
+              }
+            }
+          : {}),
         pendingInterrupt: nextInterrupt,
         interruptSubmitting: nextInterruptSubmitting,
         interruptError: nextInterruptError,
@@ -5959,7 +6288,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
     if (ev.type === "session.status" && ev.status === "idle") {
       const curState = get();
-      const targetSession = curState.sessions.find((s) => s.id === env.sessionId);
+      const targetSession = resolveActiveSession(curState);
       if (targetSession?.worktree && curState.activeSessionId === env.sessionId) {
         void curState.client
           .call("workspace.env", { sessionId: env.sessionId })
@@ -6110,7 +6439,19 @@ useHarnessStore.subscribe((state, prev) => {
     applyFontScaleToDocument(state.fontSizePreset);
   }
   try {
-    const prefs = Object.fromEntries(UI_PREF_KEYS.map((key) => [key, state[key]]));
+    const isEphemeralActive = Boolean(
+      state.activeEphemeralSession &&
+        state.activeSessionId === state.activeEphemeralSession.id
+    );
+    const persistedActiveSessionId = isEphemeralActive
+      ? (readStoredUiPrefs().activeSessionId ?? null)
+      : state.activeSessionId;
+    const prefs = Object.fromEntries(
+      UI_PREF_KEYS.map((key) => [
+        key,
+        key === "activeSessionId" ? persistedActiveSessionId : state[key]
+      ])
+    );
     globalThis.localStorage?.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
   } catch {
     // 存储不可用（隐私模式/配额满）时静默降级，仅丢失持久化
