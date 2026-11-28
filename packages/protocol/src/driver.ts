@@ -1,6 +1,7 @@
 import type {
   EnvironmentInfo,
   EnvironmentPreset,
+  GitBranchList,
   HarnessSettings,
   MemoryFileSummary,
   ReasoningEffort,
@@ -454,6 +455,10 @@ export interface RemoveGitWorktreeResult {
 export interface IEnvMetadataDriver {
   /** 获取指定工作区根路径的运行环境元数据 */
   getEnvironmentInfo(activeRoot: string): Promise<EnvironmentInfo>;
+  /** 列出指定工作区目录所在 Git 仓库的本地分支 */
+  listGitBranches?(workspaceRoot: string): Promise<GitBranchList>;
+  /** 在指定工作区目录切换 Git 本地分支，返回切换后的最新环境元数据 */
+  checkoutGitBranch?(workspaceRoot: string, branch: string): Promise<EnvironmentInfo>;
   /** 为会话创建独立 Git Worktree */
   createGitWorktree?(options: CreateGitWorktreeOptions): Promise<SessionWorktreeInfo>;
   /** 检查会话绑定的 Git Worktree 实时状态与未提交/未合并情况 */

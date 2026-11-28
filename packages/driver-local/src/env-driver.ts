@@ -3,6 +3,7 @@ import path from "node:path";
 import type {
   CreateGitWorktreeOptions,
   EnvironmentInfo,
+  GitBranchList,
   IEnvMetadataDriver,
   MemoryFileSummary,
   RemoveGitWorktreeOptions,
@@ -14,9 +15,11 @@ import type {
 } from "@tracking-harness/protocol";
 
 import {
+  checkoutGitBranch as checkoutLocalGitBranch,
   createGitWorktree as createLocalGitWorktree,
   detectGitContext,
   inspectGitWorktree as inspectLocalGitWorktree,
+  listGitBranches as listLocalGitBranches,
   removeGitWorktree as removeLocalGitWorktree
 } from "./git-worktree.js";
 import {
@@ -94,6 +97,15 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
 
   async removeGitWorktree(options: RemoveGitWorktreeOptions): Promise<RemoveGitWorktreeResult> {
     return removeLocalGitWorktree(options);
+  }
+
+  async listGitBranches(workspaceRoot: string): Promise<GitBranchList> {
+    return listLocalGitBranches(workspaceRoot);
+  }
+
+  async checkoutGitBranch(workspaceRoot: string, branch: string): Promise<EnvironmentInfo> {
+    await checkoutLocalGitBranch(workspaceRoot, branch);
+    return this.getEnvironmentInfo(workspaceRoot);
   }
 
   private getMemoryCandidates(workspaceRoot: string): MemoryFileCandidate[] {

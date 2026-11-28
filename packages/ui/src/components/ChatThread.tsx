@@ -37,7 +37,6 @@ import {
   XCircle
 } from "lucide-react";
 import {
-  DEFAULT_WORKTREE_BRANCH_PREFIX,
   getEnabledModels,
   type AttachmentRef,
   type ClarifyingQuestion,
@@ -47,7 +46,6 @@ import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { formatPermissionModeLabel, formatTakeoverReasonLabel } from "../utils/labels.js";
 import {
   isAwaitingInterruptStatus,
-  isEnvironmentGitRepo,
   useHarnessStore,
   type PendingInterruptState,
   type UiChatMessage
@@ -2350,13 +2348,9 @@ const EmptySessionWelcome: React.FC = () => {
   const authStatus = useHarnessStore((s) => s.authStatus);
   const executionMode = useHarnessStore((s) => s.executionMode);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
-  const environment = useHarnessStore((s) => s.environment);
-  const pendingSessionUseWorktree = useHarnessStore((s) => s.pendingSessionUseWorktree);
-  const setPendingSessionUseWorktree = useHarnessStore((s) => s.setPendingSessionUseWorktree);
   const pendingSessionIsEphemeral = useHarnessStore((s) => s.pendingSessionIsEphemeral);
   const activeEphemeralSession = useHarnessStore((s) => s.activeEphemeralSession);
   const createNewSession = useHarnessStore((s) => s.createNewSession);
-  const openSettings = useHarnessStore((s) => s.openSettings);
   const pendingSessionGroupId = useHarnessStore((s) => s.pendingSessionGroupId);
   const sessionGroups = useHarnessStore((s) => s.sessionGroups);
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
@@ -2367,10 +2361,6 @@ const EmptySessionWelcome: React.FC = () => {
   const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
 
   const isEphemeralMode = Boolean(pendingSessionIsEphemeral || activeEphemeralSession);
-  const canToggleWorktree =
-    activeSessionId === null && !isEphemeralMode && isEnvironmentGitRepo(environment);
-  const worktreeBranchPrefix =
-    settings?.worktreePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
 
   const pendingGroup = useMemo(
     () =>
@@ -2482,83 +2472,6 @@ const EmptySessionWelcome: React.FC = () => {
                 .join("、")}
             </span>
           )}
-        </div>
-      )}
-
-      {canToggleWorktree && (
-        <div
-          data-testid="new-session-worktree-toggle-bar"
-          className="mt-4 flex w-full flex-wrap items-center justify-between gap-2.5 rounded-2xl px-4 py-2.5 text-left"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: pendingSessionUseWorktree
-              ? "1px solid var(--accent)"
-              : "1px solid var(--border-strong)"
-          }}
-        >
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-              style={{
-                backgroundColor: pendingSessionUseWorktree
-                  ? "var(--accent-soft)"
-                  : "var(--bg-hover)",
-                color: pendingSessionUseWorktree ? "var(--accent)" : "var(--text-secondary)"
-              }}
-            >
-              <GitBranch className="h-3.5 w-3.5" />
-            </span>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[12.5px] font-medium" style={{ color: "var(--text-primary)" }}>
-                  使用独立 Git Worktree
-                </span>
-                <span
-                  className="rounded-md px-1.5 py-0.5 font-code text-[10.5px]"
-                  style={{
-                    backgroundColor: "var(--bg-hover)",
-                    color: "var(--text-secondary)"
-                  }}
-                >
-                  分支前缀：{worktreeBranchPrefix}
-                </span>
-              </div>
-              <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                新建隔离分支与工作区目录，避免多会话并行改码互相覆盖
-              </p>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => openSettings("worktree")}
-              className="rounded-lg px-2 py-1 text-[11px] transition hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              修改前缀
-            </button>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={pendingSessionUseWorktree}
-              aria-label="使用独立 Git Worktree"
-              data-testid="new-session-worktree-toggle"
-              onClick={() => setPendingSessionUseWorktree(!pendingSessionUseWorktree)}
-              className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition"
-              style={{
-                backgroundColor: pendingSessionUseWorktree
-                  ? "var(--accent)"
-                  : "var(--border-strong)"
-              }}
-            >
-              <span
-                className="inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform"
-                style={{
-                  transform: pendingSessionUseWorktree ? "translateX(18px)" : "translateX(3px)"
-                }}
-              />
-            </button>
-          </div>
         </div>
       )}
 

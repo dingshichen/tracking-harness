@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
   ArrowUp,
+  Check,
   ChevronRight,
   Clock,
   FolderPlus,
@@ -25,6 +26,7 @@ import {
   X
 } from "lucide-react";
 import {
+  DEFAULT_WORKTREE_BRANCH_PREFIX,
   getEnabledModels,
   type ContextSnapshot,
   type ModelConfig,
@@ -35,6 +37,7 @@ import {
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
   isAwaitingInterruptStatus,
+  isEnvironmentGitRepo,
   resolveActiveSession,
   useHarnessStore
 } from "../store/useHarnessStore.js";
@@ -52,6 +55,7 @@ import {
   buildEditableContextMenuItems,
   useOptionalContextMenu
 } from "./ContextMenu.js";
+import { WorkspaceFolderPopover } from "./WorkspaceFolderPopover.js";
 
 function flattenTreePaths(nodes: WorkspaceTreeNode[]): string[] {
   const out: string[] = [];
@@ -320,6 +324,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     authStatus,
     executionMode,
     effectiveCatalog,
+    environment,
+    recentWorkspaceRoots,
     contextSnapshot,
     rightInspectorOpen,
     sideChatOpen,
@@ -329,6 +335,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     removePendingAttachment,
     workspaceTree,
     mountFolder,
+    listGitBranches,
+    checkoutGitBranch,
     toggleMcpServer,
     togglePlugin,
     setPermissionMode,
@@ -336,6 +344,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     setSessionReasoningEffort,
     pendingSessionReasoningEffort,
     pendingSessionPermissionMode,
+    pendingSessionUseWorktree,
+    setPendingSessionUseWorktree,
+    pendingSessionIsEphemeral,
     sendShortcut,
     sendMessage,
     compactSession,
@@ -389,6 +400,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeSessionId,
     activeEphemeralSession
   });
+  const isEphemeralMode = Boolean(pendingSessionIsEphemeral || activeEphemeralSession);
+  const canToggleDraftWorktree =
+    activeSessionId === null && !isEphemeralMode && isEnvironmentGitRepo(environment);
+  const hasActiveSessionWorktree = Boolean(activeSession?.worktree);
+  const showWorktreeToggle = canToggleDraftWorktree || hasActiveSessionWorktree;
+  const worktreeChecked = hasActiveSessionWorktree ? true : pendingSessionUseWorktree;
+  const worktreeBranchPrefix =
+    settings?.worktreePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
   const preferredModelId =
     activeSession?.modelId && enabledModels.some((m) => m.id === activeSession.modelId)
@@ -2010,21 +2029,82 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
       {/* Bottom Micro Status Bar */}
       <div
-        className="mt-1.5 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 px-2 text-[11px]"
+        className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 px-2 text-[11px]"
         style={{ color: "var(--text-muted)" }}
       >
-        <span
-          data-testid="composer-send-shortcut-hint"
-          title={
-            sendShortcut === "ctrl_enter"
-              ? "发送快捷键：Ctrl+Enter（Enter 换行）"
-              : "发送快捷键：Enter（Shift+Enter 换行）"
-          }
-          className="font-code mr-auto hidden min-w-0 truncate text-[10px] sm:inline"
-          style={{ color: "var(--text-muted)" }}
-        >
-          {sendShortcut === "ctrl_enter" ? "Ctrl+Enter ↵" : "Enter ↵"}
-        </span>
+        <div className="mr-auto flex min-w-0 items-center gap-2">
+          <WorkspaceFolderPopover
+            environment={environment}
+            activeSession={activeSession}
+            sessions={sessions}
+            recentWorkspaceRoots={recentWorkspaceRoots}
+            isRunning={isRunning}
+            onMountFolder={mountFolder}
+            onOpenFolder={handlePickFolder}
+            onListGitBranches={listGitBranches}
+            onCheckoutGitBranch={checkoutGitBranch}
+            onToast={showToast}
+            onCloseFocusRestore={() => focusComposerInput()}
+          />
+
+          {showWorktreeToggle && (
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={worktreeChecked}
+              aria-label="Worktree"
+              data-testid="composer-worktree-toggle"
+              disabled={hasActiveSessionWorktree}
+              title={
+                hasActiveSessionWorktree && activeSession?.worktree
+                  ? `当前会话运行于独立 Git Worktree：${activeSession.worktree.branch}（${activeSession.worktree.path}）`
+                  : `使用独立 Git Worktree（分支前缀：${worktreeBranchPrefix}）· 右键可修改前缀`
+              }
+              onClick={() => {
+                if (hasActiveSessionWorktree) return;
+                setPendingSessionUseWorktree(!pendingSessionUseWorktree);
+              }}
+              onContextMenu={(e) => {
+                if (hasActiveSessionWorktree || !ctxMenu) return;
+                ctxMenu.openContextMenu(e, [
+                  {
+                    id: "toggle-worktree",
+                    label: pendingSessionUseWorktree ? "关闭 Worktree" : "开启 Worktree",
+                    onSelect: () => setPendingSessionUseWorktree(!pendingSessionUseWorktree)
+                  },
+                  {
+                    id: "worktree-settings",
+                    label: "修改 Worktree 分支前缀...",
+                    onSelect: () => openSettings("worktree")
+                  }
+                ]);
+              }}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] transition ${
+                hasActiveSessionWorktree
+                  ? "cursor-default opacity-80"
+                  : "cursor-pointer hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+              style={{
+                color: worktreeChecked ? "var(--text-primary)" : "var(--text-secondary)"
+              }}
+            >
+              <span
+                aria-hidden="true"
+                className="flex h-3.5 w-3.5 items-center justify-center rounded-[4px] transition-colors"
+                style={{
+                  backgroundColor: worktreeChecked ? "var(--accent)" : "transparent",
+                  border: worktreeChecked
+                    ? "1.5px solid var(--accent)"
+                    : "1.5px solid var(--border-strong)",
+                  color: "#fff"
+                }}
+              >
+                {worktreeChecked && <Check className="h-2.5 w-2.5 stroke-[2.75]" />}
+              </span>
+              <span>Worktree</span>
+            </button>
+          )}
+        </div>
         {enabledModels.length === 0 ? (
           <button
             type="button"

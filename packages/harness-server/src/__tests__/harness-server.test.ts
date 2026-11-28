@@ -1633,6 +1633,32 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     const listPorcelain = await runGit(repoDir, ["worktree", "list", "--porcelain"]);
     expect(listPorcelain).not.toContain(s1.id);
     expect(listPorcelain).not.toContain(s2.id);
+
+    // 5. workspace.gitBranches 与 workspace.checkoutBranch HTTP RPC 端到端验证
+    await runGit(repoDir, ["branch", "feat/rpc-branch"]);
+    const branchesRes = await rpc("workspace.gitBranches", { sessionId: sReg.id });
+    expect(branchesRes.error).toBeUndefined();
+    const branchList = branchesRes.result as {
+      isGitRepo: boolean;
+      currentBranch?: string;
+      branches: Array<{ name: string; current: boolean }>;
+    };
+    expect(branchList.isGitRepo).toBe(true);
+    expect(branchList.currentBranch).toBe("main");
+    expect(branchList.branches.some((b) => b.name === "feat/rpc-branch" && !b.current)).toBe(true);
+
+    const checkoutRes = await rpc("workspace.checkoutBranch", {
+      sessionId: sReg.id,
+      branch: "feat/rpc-branch"
+    });
+    expect(checkoutRes.error).toBeUndefined();
+    expect((checkoutRes.result as { gitBranch?: string }).gitBranch).toBe("feat/rpc-branch");
+
+    const checkoutBackRes = await rpc("workspace.checkoutBranch", {
+      branch: "main"
+    });
+    expect(checkoutBackRes.error).toBeUndefined();
+    expect((checkoutBackRes.result as { gitBranch?: string }).gitBranch).toBe("main");
   }, 20_000);
 
   it("handles session.export, session.runAutoArchive, and ephemeral session RPC lifecycle & shutdown cleanup", async () => {

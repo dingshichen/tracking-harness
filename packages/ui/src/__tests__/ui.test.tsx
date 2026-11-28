@@ -8,6 +8,7 @@ import { DEFAULT_WORKTREE_BRANCH_PREFIX } from "@tracking-harness/protocol";
 import type {
   ArtifactRecord,
   ContextSnapshot,
+  EnvironmentInfo,
   EnvironmentPreset,
   FileDiffRecord,
   HarnessEventEnvelope,
@@ -11407,7 +11408,8 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     fireEvent.click(within(appearanceSection).getByTestId("send-shortcut-option-ctrl_enter"));
     fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
 
-    expect(screen.getByTestId("composer-send-shortcut-hint").textContent).toContain("Ctrl+Enter");
+    expect(screen.queryByTestId("composer-send-shortcut-hint")).toBeNull();
+    expect(screen.getByRole("button", { name: "发送消息" }).getAttribute("title")).toContain("Ctrl+Enter");
     expect(textarea.getAttribute("data-send-shortcut")).toBe("ctrl_enter");
 
     fireEvent.change(textarea, { target: { value: "Line 1" } });
@@ -15492,11 +15494,12 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     expect(screen.queryByRole("tablist", { name: "工作模式" })).toBeNull();
     expect(screen.getByTestId("workbench-header-title").textContent).toBe("新对话");
 
-    // 1. 非 Git 目录时隐藏独立 Git Worktree 入口
+    // 1. 非 Git 目录时隐藏独立 Git Worktree 入口（欢迎页不再渲染重复卡片）
     expect(screen.queryByTestId("new-session-worktree-toggle-bar")).toBeNull();
+    expect(screen.queryByTestId("composer-worktree-toggle")).toBeNull();
     expect(screen.queryByTestId("sidebar-new-worktree-session-btn")).toBeNull();
 
-    // 2. 挂载 Git 仓库后无需切换模式即自动展示 Worktree 入口
+    // 2. 挂载 Git 仓库后无需切换模式即自动在底栏展示 Worktree 开关
     await act(async () => {
       useHarnessStore.setState({
         environment: {
@@ -15512,11 +15515,13 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
         }
       });
     });
-    expect(screen.getByTestId("new-session-worktree-toggle-bar")).toBeTruthy();
+    expect(screen.queryByTestId("new-session-worktree-toggle-bar")).toBeNull();
+    expect(screen.getByTestId("composer-worktree-toggle")).toBeTruthy();
     expect(screen.getByTestId("sidebar-new-worktree-session-btn")).toBeTruthy();
 
-    // 3. 在空会话欢迎卡片中开启开关并发送首条消息，传递 useWorktree: true
-    fireEvent.click(screen.getByTestId("new-session-worktree-toggle"));
+    // 3. 在底栏开启 Worktree 开关并发送首条消息，传递 useWorktree: true
+    fireEvent.click(screen.getByTestId("composer-worktree-toggle"));
+    expect(screen.getByTestId("composer-worktree-toggle").getAttribute("aria-checked")).toBe("true");
     await act(async () => {
       await useHarnessStore.getState().sendMessage("Start parallel code task");
     });
@@ -15558,6 +15563,8 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     expect(screen.getByTestId("environment-worktree-card")).toBeTruthy();
     expect(screen.getByTestId("environment-worktree-branch").textContent).toBe("feat/worktree-feature");
     expect(screen.getByTestId("environment-worktree-path").textContent).toBe("/worktrees/sess-wt-ui");
+    expect(screen.getByTestId("composer-worktree-toggle").getAttribute("aria-checked")).toBe("true");
+    expect((screen.getByTestId("composer-worktree-toggle") as HTMLButtonElement).disabled).toBe(true);
 
     // 触发删除 Worktree 会话 -> 弹窗显示 dirty 告警与合并命令并强制要求勾选风险确认
     const sidebar = screen.getByLabelText("左侧导航栏");
@@ -16815,5 +16822,217 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
     }
+  });
+});
+
+describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () => {
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      activeSessionId: null,
+      activeEphemeralSession: null,
+      sessions: [],
+      messages: [],
+      pendingSessionUseWorktree: false,
+      pendingSessionIsEphemeral: false,
+      recentWorkspaceRoots: [],
+      environment: null
+    });
+  });
+
+  it("renders workspace folder popover, searches/switches recent folders, toggles git branches, and manages Worktree checkbox states", async () => {
+    const now = "2026-11-28T12:00:00.000Z";
+    const repoEnv: EnvironmentInfo = {
+      hostLabel: "This computer",
+      mode: "local",
+      platform: "win32",
+      workspaceRoots: ["D:/work/tracking_harness"],
+      activeRoot: "D:/work/tracking_harness",
+      isGitRepo: true,
+      gitRepoRoot: "D:/work/tracking_harness",
+      gitBranch: "main",
+      vncAvailable: false
+    };
+    const otherEnv: EnvironmentInfo = {
+      hostLabel: "This computer",
+      mode: "local",
+      platform: "win32",
+      workspaceRoots: ["D:/work/chatd-v13"],
+      activeRoot: "D:/work/chatd-v13",
+      isGitRepo: false,
+      vncAvailable: false
+    };
+    const regularSession: SessionSummary = {
+      id: "sess-reg-footer",
+      title: "普通已有会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "D:/work/tracking_harness",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "workspace.mount") {
+        return params?.rootPath === "D:/work/chatd-v13" ? otherEnv : repoEnv;
+      }
+      if (method === "workspace.gitBranches") {
+        return {
+          isGitRepo: true,
+          currentBranch: "main",
+          branches: [
+            { name: "main", current: true },
+            { name: "feat/footer-popover", current: false }
+          ]
+        };
+      }
+      if (method === "workspace.checkoutBranch") {
+        return {
+          ...repoEnv,
+          gitBranch: String(params?.branch ?? "main")
+        };
+      }
+      if (method === "workspace.tree") return [];
+      if (method === "skills.list") return [];
+      if (method === "memories.list") return [];
+      if (method === "workspace.contextPreview") return null;
+      if (method === "session.get") {
+        return {
+          session: regularSession,
+          events: [],
+          artifacts: [],
+          diffs: [],
+          todos: [],
+          environment: repoEnv
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      activeSessionId: null,
+      activeEphemeralSession: null,
+      pendingSessionUseWorktree: false,
+      pendingSessionIsEphemeral: false,
+      sessions: [regularSession],
+      recentWorkspaceRoots: ["D:/work/tracking_harness", "D:/work/chatd-v13"],
+      environment: repoEnv,
+      settings: {
+        activeModelId: "prov-1::gpt",
+        permissionMode: "auto",
+        systemInstructions: "",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        providers: [{ id: "prov-1", name: "Mock", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "prov-1::gpt",
+            providerId: "prov-1",
+            provider: "mock",
+            model: "mock-model",
+            label: "Mock Model",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 128000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: [],
+        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+      }
+    });
+
+    const pickFolderMock = vi.fn(async () => "D:/work/picked-repo");
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    render(<WorkbenchLayout platformBridge={{ ...bridge, pickFolder: pickFolderMock }} />);
+
+    // 1. 底栏不再展示 Enter ↵ 文案，而是展示当前工作目录按钮与 Worktree 开关
+    expect(screen.queryByTestId("composer-send-shortcut-hint")).toBeNull();
+    const wsBtn = screen.getByTestId("composer-workspace-btn");
+    expect(wsBtn.textContent).toContain("tracking_harness");
+    expect(wsBtn.getAttribute("title")).toContain("D:/work/tracking_harness");
+    expect(screen.getByTestId("composer-worktree-toggle")).toBeTruthy();
+
+    // 2. 点击工作目录按钮弹出菜单：支持搜索最近文件夹并切换目录
+    fireEvent.click(wsBtn);
+    const popover = await screen.findByTestId("composer-workspace-popover");
+    expect(within(popover).getAllByTestId("workspace-recent-folder-item").length).toBeGreaterThanOrEqual(2);
+
+    const searchInput = within(popover).getByTestId("workspace-folder-search-input");
+    fireEvent.change(searchInput, { target: { value: "chatd" } });
+    const filteredItems = within(popover).getAllByTestId("workspace-recent-folder-item");
+    expect(filteredItems).toHaveLength(1);
+    expect(filteredItems[0]!.textContent).toContain("chatd-v13");
+
+    // 3. Git 分支级联菜单：先清空搜索后打开分支子菜单并切换分支
+    fireEvent.change(searchInput, { target: { value: "" } });
+    const branchTrigger = within(popover).getByTestId("workspace-branch-trigger");
+    expect(branchTrigger.textContent).toContain("main");
+    fireEvent.click(branchTrigger);
+
+    const branchSubMenu = await screen.findByTestId("composer-branch-submenu");
+    await waitFor(() => {
+      expect(within(branchSubMenu).getAllByTestId("workspace-branch-option")).toHaveLength(2);
+    });
+    const featOption = within(branchSubMenu)
+      .getAllByTestId("workspace-branch-option")
+      .find((el) => el.getAttribute("data-branch-name") === "feat/footer-popover");
+    expect(featOption).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(featOption!);
+    });
+    expect(call).toHaveBeenCalledWith("workspace.checkoutBranch", {
+      branch: "feat/footer-popover"
+    });
+    expect(useHarnessStore.getState().environment?.gitBranch).toBe("feat/footer-popover");
+
+    // 4. 切换至非 Git 目录后，隐藏分支菜单项与 Worktree 开关，并持久化最近目录
+    fireEvent.click(screen.getByTestId("composer-workspace-btn"));
+    const popover2 = await screen.findByTestId("composer-workspace-popover");
+    const chatdItem = within(popover2)
+      .getAllByTestId("workspace-recent-folder-item")
+      .find((el) => el.getAttribute("data-folder-path") === "D:/work/chatd-v13");
+    await act(async () => {
+      fireEvent.click(chatdItem!);
+    });
+    expect(call).toHaveBeenCalledWith("workspace.mount", { rootPath: "D:/work/chatd-v13" });
+    expect(screen.getByTestId("composer-workspace-btn").textContent).toContain("chatd-v13");
+    expect(screen.queryByTestId("composer-worktree-toggle")).toBeNull();
+    const persistedPrefs = JSON.parse(localStorage.getItem("tracking-harness:ui-prefs") ?? "{}") as {
+      recentWorkspaceRoots?: string[];
+    };
+    expect(persistedPrefs.recentWorkspaceRoots?.[0]).toBe("D:/work/chatd-v13");
+
+    // 点击「打开文件夹...」调用 platformBridge.pickFolder
+    fireEvent.click(screen.getByTestId("composer-workspace-btn"));
+    const popover3 = await screen.findByTestId("composer-workspace-popover");
+    expect(within(popover3).queryByTestId("workspace-branch-trigger")).toBeNull();
+    await act(async () => {
+      fireEvent.click(within(popover3).getByTestId("workspace-open-folder-btn"));
+    });
+    expect(pickFolderMock).toHaveBeenCalledTimes(1);
+
+    // 5. 选中已有普通会话后隐藏 Worktree 开关
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(regularSession.id, true);
+    });
+    expect(screen.queryByTestId("composer-worktree-toggle")).toBeNull();
   });
 });

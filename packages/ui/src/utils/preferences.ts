@@ -27,8 +27,63 @@ export const UI_PREF_KEYS = [
   "activeSessionId",
   "viewDensity",
   "leftSidebarOpen",
-  "rightInspectorOpen"
+  "rightInspectorOpen",
+  "recentWorkspaceRoots"
 ] as const;
+
+/**
+ * 规范化工作区目录路径作为去重比较键（统一斜杠、移除尾部冗余斜杠并兼容 Windows 盘符大小写）。
+ * @author ding.shichen
+ */
+export function normalizeWorkspacePathKey(rawPath: string): string {
+  let normalized = rawPath.trim().replaceAll("\\", "/");
+  if (!normalized) return "";
+  if (normalized.length > 1 && !/^[A-Za-z]:\/$/.test(normalized)) {
+    normalized = normalized.replace(/\/+$/, "");
+  }
+  if (/^[A-Za-z]:/.test(normalized)) {
+    normalized = normalized[0]!.toLowerCase() + normalized.slice(1);
+  }
+  return normalized;
+}
+
+/**
+ * 按最新优先顺序合并去重最近使用的工作区目录列表，并限制最大条目数。
+ * @author ding.shichen
+ */
+export function mergeRecentWorkspaceRoots(
+  existing: readonly string[],
+  incoming: readonly string[],
+  max = 15
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of [...incoming, ...existing]) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    const key = normalizeWorkspacePathKey(trimmed);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+    if (result.length >= max) break;
+  }
+  return result;
+}
+
+/**
+ * 从工作区绝对路径提取用于底栏紧凑展示的末级目录名称。
+ * @author ding.shichen
+ */
+export function formatWorkspaceFolderName(rootPath?: string | null): string {
+  const raw = typeof rootPath === "string" ? rootPath.trim() : "";
+  if (!raw) return "工作目录";
+  const normalized = raw.replaceAll("\\", "/");
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.length === 0) {
+    return normalized === "/" ? "/" : "工作目录";
+  }
+  return segments[segments.length - 1]!;
+}
 
 export const FONT_SCALE_FACTORS: Record<FontSizePreset, number> = {
   sm: 0.875,
@@ -103,6 +158,7 @@ export function parseInitialUiPrefs(
   sendShortcut: SendShortcutMode;
   notificationsEnabled: boolean;
   preventSleepEnabled: boolean;
+  recentWorkspaceRoots: string[];
 } {
   const themePreference: ThemePreference =
     stored.themePreference === "light" ||
@@ -128,6 +184,12 @@ export function parseInitialUiPrefs(
 
   const notificationsEnabled = stored.notificationsEnabled !== false;
   const preventSleepEnabled = stored.preventSleepEnabled !== false;
+  const recentWorkspaceRoots = Array.isArray(stored.recentWorkspaceRoots)
+    ? mergeRecentWorkspaceRoots(
+        [],
+        stored.recentWorkspaceRoots.filter((item): item is string => typeof item === "string")
+      )
+    : [];
 
   return {
     themePreference,
@@ -135,7 +197,8 @@ export function parseInitialUiPrefs(
     fontSizePreset,
     sendShortcut,
     notificationsEnabled,
-    preventSleepEnabled
+    preventSleepEnabled,
+    recentWorkspaceRoots
   };
 }
 

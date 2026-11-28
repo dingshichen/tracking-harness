@@ -1,11 +1,13 @@
 import os from "node:os";
 import path from "node:path";
 import {
+  checkoutGitBranch as checkoutLocalGitBranch,
   collectMemoryFilesFromCandidates,
   collectSkillsFromDirectories,
   createGitWorktree as createLocalGitWorktree,
   detectGitContext,
   inspectGitWorktree as inspectLocalGitWorktree,
+  listGitBranches as listLocalGitBranches,
   measureDirStats,
   measureSqliteDbBytes,
   readMemoryFileFromCandidates,
@@ -19,6 +21,7 @@ import {
 import type {
   CreateGitWorktreeOptions,
   EnvironmentInfo,
+  GitBranchList,
   IEnvMetadataDriver,
   MemoryFileSummary,
   RemoveGitWorktreeOptions,
@@ -70,6 +73,15 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
 
   async removeGitWorktree(options: RemoveGitWorktreeOptions): Promise<RemoveGitWorktreeResult> {
     return removeLocalGitWorktree(options);
+  }
+
+  async listGitBranches(workspaceRoot: string): Promise<GitBranchList> {
+    return listLocalGitBranches(workspaceRoot);
+  }
+
+  async checkoutGitBranch(workspaceRoot: string, branch: string): Promise<EnvironmentInfo> {
+    await checkoutLocalGitBranch(workspaceRoot, branch);
+    return this.getEnvironmentInfo(workspaceRoot);
   }
 
   private getSkillDirs(workspaceRoot: string): ScopedSkillDirectory[] {
