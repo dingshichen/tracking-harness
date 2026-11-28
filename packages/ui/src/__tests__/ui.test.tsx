@@ -12463,100 +12463,167 @@ describe("Customize Skills & Memory (#98)", () => {
       activeArtifactId: null
     });
 
-    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
-    render(<WorkbenchLayout platformBridge={bridge} />);
-
-    // 1. 核对助手消息带有 data-checkpoint-id 与操作按钮
-    const assistantRows = document.querySelectorAll('[data-message-role="assistant"]');
-    expect(assistantRows).toHaveLength(2);
-    expect(assistantRows[0]?.getAttribute("data-checkpoint-id")).toBe("cp-turn-1");
-    expect(assistantRows[1]?.getAttribute("data-checkpoint-id")).toBe("cp-turn-2");
-
-    // 2. 点击第一回合「回退到此检查点」打开二次确认弹窗，校验文件变更清单、选项与非文件副作用警示
-    const firstAssistantRewind = within(assistantRows[0] as HTMLElement).getByTestId("msg-action-rewind");
-    expect(firstAssistantRewind.textContent).toContain("回退到此检查点");
-    fireEvent.click(firstAssistantRewind);
-
-    const dialog = screen.getByTestId("message-action-dialog");
-    expect(dialog.textContent).toContain("仅回退对话");
-    expect(dialog.textContent).toContain("回退对话并还原该回合文件变更");
-    expect(dialog.textContent).toContain("/created-in-turn2.ts");
-    expect(dialog.textContent).toContain("新建文件（还原将删除）");
-    expect(within(dialog).getByTestId("rewind-nonfile-warning").textContent).toContain("无法自动撤回");
-
-    fireEvent.click(within(dialog).getByTestId("rewind-mode-restore-files"));
-    fireEvent.click(within(dialog).getByTestId("message-action-confirm-btn"));
-
-    await waitFor(() => {
-      expect(call).toHaveBeenCalledWith("session.rewind", {
-        sessionId: "sess-rewind-1",
-        checkpointId: "cp-turn-1",
-        restoreFiles: true
-      });
+    const writeTextSpy = vi.fn(async () => {});
+    const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextSpy }
     });
 
-    // 3. 验证行内编辑用户消息重发触发 session.editAndResend
-    const firstUserRow = document.querySelector('[data-user-message-id="u1"]') as HTMLElement;
-    fireEvent.click(within(firstUserRow).getByTestId("msg-action-edit"));
-    const editBox = within(firstUserRow).getByTestId("user-message-edit-input");
-    fireEvent.change(editBox, { target: { value: "修改后的第一回合消息" } });
-    fireEvent.click(within(firstUserRow).getByTestId("user-message-edit-submit"));
+    try {
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
 
-    await waitFor(() => {
-      expect(call).toHaveBeenCalledWith("session.editAndResend", {
-        sessionId: "sess-rewind-1",
-        messageId: "u1",
-        content: "修改后的第一回合消息",
-        attachments: [],
-        restoreFiles: false
-      });
-    });
+      // 1. 核对助手消息带有 data-checkpoint-id；操作栏默认隐藏（仅悬停/聚焦显示），复制按钮排在第一位，移除重新生成/撤销/cp:/Token用量
+      const assistantRows = document.querySelectorAll('[data-message-role="assistant"]');
+      expect(assistantRows).toHaveLength(2);
+      expect(assistantRows[0]?.getAttribute("data-checkpoint-id")).toBe("cp-turn-1");
+      expect(assistantRows[1]?.getAttribute("data-checkpoint-id")).toBe("cp-turn-2");
 
-    // 4. 模拟通过 applyEventEnvelope 接收 session.rewound（seq=8 > lastSeenSeq）并校验后续事件不被忽略
-    act(() => {
-      useHarnessStore.getState().applyEventEnvelope({
-        seq: 8,
-        sessionId: "sess-rewind-1",
-        runId: "r-rewind",
-        timestamp: now,
-        event: {
-          type: "session.rewound",
-          toSeq: 3,
-          checkpointId: "cp-turn-1",
-          restoredFiles: ["/created-in-turn2.ts"]
-        }
-      });
-      useHarnessStore.getState().applyEventEnvelope({
-        seq: 9,
-        sessionId: "sess-rewind-1",
-        runId: "r-after-rewind",
-        timestamp: now,
-        event: {
-          type: "checkpoint.recorded",
-          checkpointId: "cp-turn-after-rewind",
-          userMessageId: "u1",
-          assistantMessageId: "a1",
-          messageCount: 2
-        }
-      });
-    });
+      const firstUserRow = document.querySelector('[data-user-message-id="u1"]') as HTMLElement;
+      const userActionsBar = within(firstUserRow).getByTestId("user-message-actions");
+      expect(userActionsBar.className).toContain("opacity-0");
+      expect(userActionsBar.className).toContain("pointer-events-none");
+      expect(userActionsBar.className).toContain("group-hover:opacity-100");
+      expect(userActionsBar.className).toContain("group-hover:pointer-events-auto");
+      expect(userActionsBar.className).toContain("focus-within:opacity-100");
+      expect(userActionsBar.className).toContain("focus-within:pointer-events-auto");
 
-    expect(useHarnessStore.getState().lastSeenSeq).toBe(9);
-    expect(useHarnessStore.getState().checkpoints.some((c) => c.checkpointId === "cp-turn-after-rewind")).toBe(true);
-    void subscribedHandler;
-
-    // 5. 验证「从此分叉」调用 session.fork 并切换会话
-    fireEvent.click(within(firstUserRow).getByTestId("msg-action-fork"));
-    await waitFor(() => {
-      expect(call).toHaveBeenCalledWith(
-        "session.fork",
-        expect.objectContaining({
-          sessionId: "sess-rewind-1",
-          messageId: "u1"
-        })
+      const userActionOrder = Array.from(userActionsBar.querySelectorAll("button")).map((b) =>
+        b.getAttribute("data-testid")
       );
-      expect(useHarnessStore.getState().activeSessionId).toBe("sess-forked-1");
-    });
+      expect(userActionOrder).toEqual([
+        "msg-action-copy",
+        "msg-action-edit",
+        "msg-action-fork",
+        "msg-action-rewind"
+      ]);
+
+      const firstAssistantRow = assistantRows[0] as HTMLElement;
+      const assistantActionsBar = within(firstAssistantRow).getByTestId("assistant-message-actions");
+      expect(assistantActionsBar.className).toContain("opacity-0");
+      expect(assistantActionsBar.className).toContain("pointer-events-none");
+      expect(assistantActionsBar.className).toContain("group-hover:opacity-100");
+      expect(assistantActionsBar.className).toContain("group-hover:pointer-events-auto");
+      expect(assistantActionsBar.className).toContain("focus-within:opacity-100");
+      expect(assistantActionsBar.className).toContain("focus-within:pointer-events-auto");
+
+      const assistantActionOrder = Array.from(assistantActionsBar.querySelectorAll("button")).map((b) =>
+        b.getAttribute("data-testid")
+      );
+      expect(assistantActionOrder).toEqual(["msg-action-copy", "msg-action-fork"]);
+      expect(within(firstAssistantRow).queryByTestId("msg-action-regenerate")).toBeNull();
+      expect(within(firstAssistantRow).queryByTestId("msg-action-rewind")).toBeNull();
+      expect(within(firstAssistantRow).queryByTestId("msg-checkpoint-badge")).toBeNull();
+      expect(within(firstAssistantRow).queryByTestId("message-token-usage")).toBeNull();
+
+      // 1b. 点击用户消息和助手消息的「复制」按钮写入剪贴板并切换为「已复制」
+      const userCopyBtn = within(userActionsBar).getByTestId("msg-action-copy");
+      fireEvent.click(userCopyBtn);
+      await waitFor(() => {
+        expect(writeTextSpy).toHaveBeenCalledWith("第一回合消息");
+        expect(userCopyBtn.textContent).toContain("已复制");
+      });
+
+      const assistantCopyBtn = within(assistantActionsBar).getByTestId("msg-action-copy");
+      fireEvent.click(assistantCopyBtn);
+      await waitFor(() => {
+        expect(writeTextSpy).toHaveBeenCalledWith("第一回合回复");
+        expect(assistantCopyBtn.textContent).toContain("已复制");
+      });
+
+      // 2. 点击第二条用户消息「回退到此处前」打开二次确认弹窗，校验文件变更清单、选项与非文件副作用警示
+      const secondUserRow = document.querySelector('[data-user-message-id="u2"]') as HTMLElement;
+      const secondUserRewind = within(secondUserRow).getByTestId("msg-action-rewind");
+      expect(secondUserRewind.textContent).toContain("回退到此处前");
+      fireEvent.click(secondUserRewind);
+
+      const dialog = screen.getByTestId("message-action-dialog");
+      expect(dialog.textContent).toContain("仅回退对话");
+      expect(dialog.textContent).toContain("回退对话并还原该回合文件变更");
+      expect(dialog.textContent).toContain("/created-in-turn2.ts");
+      expect(dialog.textContent).toContain("新建文件（还原将删除）");
+      expect(within(dialog).getByTestId("rewind-nonfile-warning").textContent).toContain("无法自动撤回");
+
+      fireEvent.click(within(dialog).getByTestId("rewind-mode-restore-files"));
+      fireEvent.click(within(dialog).getByTestId("message-action-confirm-btn"));
+
+      await waitFor(() => {
+        expect(call).toHaveBeenCalledWith("session.rewind", {
+          sessionId: "sess-rewind-1",
+          beforeMessageId: "u2",
+          restoreFiles: true
+        });
+      });
+
+      // 3. 验证行内编辑用户消息重发触发 session.editAndResend
+      fireEvent.click(within(firstUserRow).getByTestId("msg-action-edit"));
+      const editBox = within(firstUserRow).getByTestId("user-message-edit-input");
+      fireEvent.change(editBox, { target: { value: "修改后的第一回合消息" } });
+      fireEvent.click(within(firstUserRow).getByTestId("user-message-edit-submit"));
+
+      await waitFor(() => {
+        expect(call).toHaveBeenCalledWith("session.editAndResend", {
+          sessionId: "sess-rewind-1",
+          messageId: "u1",
+          content: "修改后的第一回合消息",
+          attachments: [],
+          restoreFiles: false
+        });
+      });
+
+      // 4. 模拟通过 applyEventEnvelope 接收 session.rewound（seq=8 > lastSeenSeq）并校验后续事件不被忽略
+      act(() => {
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 8,
+          sessionId: "sess-rewind-1",
+          runId: "r-rewind",
+          timestamp: now,
+          event: {
+            type: "session.rewound",
+            toSeq: 3,
+            checkpointId: "cp-turn-1",
+            restoredFiles: ["/created-in-turn2.ts"]
+          }
+        });
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 9,
+          sessionId: "sess-rewind-1",
+          runId: "r-after-rewind",
+          timestamp: now,
+          event: {
+            type: "checkpoint.recorded",
+            checkpointId: "cp-turn-after-rewind",
+            userMessageId: "u1",
+            assistantMessageId: "a1",
+            messageCount: 2
+          }
+        });
+      });
+
+      expect(useHarnessStore.getState().lastSeenSeq).toBe(9);
+      expect(useHarnessStore.getState().checkpoints.some((c) => c.checkpointId === "cp-turn-after-rewind")).toBe(true);
+      void subscribedHandler;
+
+      // 5. 验证「从此分叉」调用 session.fork 并切换会话
+      fireEvent.click(within(firstUserRow).getByTestId("msg-action-fork"));
+      await waitFor(() => {
+        expect(call).toHaveBeenCalledWith(
+          "session.fork",
+          expect.objectContaining({
+            sessionId: "sess-rewind-1",
+            messageId: "u1"
+          })
+        );
+        expect(useHarnessStore.getState().activeSessionId).toBe("sess-forked-1");
+      });
+    } finally {
+      if (originalClipboardDescriptor) {
+        Object.defineProperty(navigator, "clipboard", originalClipboardDescriptor);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
   });
 
   it("#103 ComposerDock toggles session reasoningEffort='off' per-session without mutating global settings, and carries pending effort into new session", async () => {
@@ -14306,9 +14373,8 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. 主对话单条消息 Token 区分来源展示，右侧检查器已移除「会话用量」板块
-    expect(screen.getByTestId("message-token-usage").textContent).toContain("组织网关");
-    expect(screen.getByTestId("message-token-usage").textContent).toContain("1.2k Token");
+    // 1. 主对话单条消息底部不再展示 Token 消耗行，右侧检查器已移除「会话用量」板块
+    expect(screen.queryByTestId("message-token-usage")).toBeNull();
     expect(screen.queryByTestId("session-usage-summary")).toBeNull();
     expect(screen.queryByLabelText("会话 Token 用量")).toBeNull();
     expect(screen.queryByText("会话用量")).toBeNull();
