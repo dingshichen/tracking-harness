@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { act, cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -4567,11 +4569,13 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
 
       render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge()} />);
 
-      // 1440×900 且右侧检查器打开时，短标题保持完整且顶栏允许折行避让右侧按钮
+      // 1440×900 且右侧检查器打开时，顶栏通过容器查询保持单行 h-11 齐平且标题容器使用 @[350px]:min-w-0（#155）
       expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
       const artifactPane = screen.getByLabelText("产物预览");
+      expect(artifactPane.className).toContain("@container");
       const header = artifactPane.querySelector("header") as HTMLElement;
-      expect(header.className).toContain("flex-wrap");
+      expect(header.className).toContain("@[350px]:h-11");
+      expect(header.className).toContain("@[350px]:flex-nowrap");
 
       const shortTitleEl = within(artifactPane).getByRole("heading", {
         name: "Architecture Summary"
@@ -4579,7 +4583,8 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
       expect(shortTitleEl.textContent).toBe("Architecture Summary");
       expect(shortTitleEl.getAttribute("title")).toBe("Architecture Summary");
       expect(shortTitleEl.getAttribute("aria-label")).toBe("Architecture Summary");
-      expect(shortTitleEl.parentElement?.className).toContain("min-w-[min(100%,220px)]");
+      expect(shortTitleEl.parentElement?.className).toContain("@[350px]:min-w-0");
+      expect(shortTitleEl.parentElement?.className).not.toContain("min-w-[min(100%,220px)]");
       expect(shortTitleEl.scrollWidth).toBeLessThanOrEqual(shortTitleEl.clientWidth);
 
       // 切换到长标题产物：保留截断样式与完整 tooltip / aria-label
@@ -4924,9 +4929,11 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       expect(sideDrawerCompact.querySelector("input")?.className).toContain("min-w-0");
 
       const artifactPane = screen.getByLabelText("产物预览");
+      expect(artifactPane.className).toContain("@container");
       expect(artifactPane.className).toContain("min-w-0");
       expect(artifactPane.className).not.toContain("min-w-[340px]");
-      expect(artifactPane.querySelector("header")?.className).toContain("flex-wrap");
+      expect(artifactPane.querySelector("header")?.className).toContain("@[350px]:h-11");
+      expect(artifactPane.querySelector("header")?.className).toContain("@[350px]:flex-nowrap");
 
       const titleSpan = within(artifactPane).getByText("Architecture Summary");
       expect(titleSpan.getAttribute("title")).toBe("Architecture Summary");
@@ -16477,5 +16484,116 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
         });
       }
     }
+  });
+
+  it("defines every CSS custom property referenced across packages/ui/src/components in tokens.css (#155)", () => {
+    const tokensPath = path.resolve(__dirname, "../styles/tokens.css");
+    const componentsDir = path.resolve(__dirname, "../components");
+    const tokensCss = fs.readFileSync(tokensPath, "utf8");
+    const definedVars = new Set(
+      [...tokensCss.matchAll(/--[a-z0-9-]+(?=\s*:)/gi)].map((match) => match[0])
+    );
+
+    const collectFiles = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...collectFiles(fullPath));
+        } else if (/\.(tsx?|css)$/.test(entry.name)) {
+          files.push(fullPath);
+        }
+      }
+      return files;
+    };
+
+    const missingRefs: string[] = [];
+    for (const file of collectFiles(componentsDir)) {
+      const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        for (const match of line.matchAll(/var\((--[a-z0-9-]+)/gi)) {
+          const varName = match[1];
+          if (varName && !definedVars.has(varName)) {
+            missingRefs.push(`${path.relative(componentsDir, file)}:${idx + 1}:${varName}`);
+          }
+        }
+      });
+    }
+
+    expect(missingRefs).toEqual([]);
+  });
+
+  it("renders ArtifactsPane header as single-row h-11 without wrapping and renders high-contrast OrgShareModal controls (#155)", async () => {
+    const now = new Date().toISOString();
+    const mockCc = {
+      getAccessToken: () => "tok-155",
+      listOrgShares: vi.fn(async () => []),
+      createOrgShare: vi.fn(),
+      getOrgShare: vi.fn(),
+      revokeOrgShare: vi.fn()
+    };
+    const sampleArtifact: ArtifactRecord = {
+      artifactId: "art-155",
+      title: "Architecture Summary",
+      kind: "markdown",
+      content: "# System Overview\n\nUsing `harness-core`.",
+      version: 1,
+      createdAt: now
+    };
+
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      controlCenterClient: mockCc as never,
+      artifacts: [sampleArtifact],
+      activeArtifactId: "art-155",
+      sessions: [
+        {
+          id: "sess-155",
+          title: "架构评审",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/workspace",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-155",
+      shareModalOpen: true,
+      shareModalKind: "artifact",
+      shareTargetArtifactId: "art-155"
+    });
+
+    render(
+      <>
+        <ArtifactsPane />
+        <OrgShareModal />
+      </>
+    );
+
+    const artifactPane = screen.getByLabelText("产物预览");
+    expect(artifactPane.className).toContain("@container");
+
+    const artifactHeader = screen.getByTestId("artifact-pane-header");
+    expect(artifactHeader.className).toContain("@[350px]:h-11");
+    expect(artifactHeader.className).toContain("@[350px]:flex-nowrap");
+
+    const titleEl = screen.getByTestId("artifact-header-title");
+    expect(titleEl.parentElement?.className).toContain("@[350px]:min-w-0");
+    expect(titleEl.parentElement?.className).not.toContain("min-w-[min(100%,220px)]");
+    expect(screen.getByTestId("artifact-share-btn")).toBeTruthy();
+
+    await waitFor(() => {
+      expect(mockCc.listOrgShares).toHaveBeenCalledTimes(1);
+    });
+
+    const titleInput = screen.getByTestId("org-share-title-input") as HTMLInputElement;
+    const expirySelect = screen.getByLabelText("分享有效期") as HTMLSelectElement;
+    const createBtn = screen.getByTestId("create-org-share-btn") as HTMLButtonElement;
+
+    expect(titleInput.getAttribute("style") ?? "").toContain("var(--border-strong)");
+    expect(expirySelect.getAttribute("style") ?? "").toContain("var(--border-strong)");
+    expect(createBtn.className).toContain("text-white");
+    expect(createBtn.style.color).toMatch(/#ffffff|rgb\(255,\s*255,\s*255\)/i);
   });
 });

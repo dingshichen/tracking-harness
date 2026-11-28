@@ -1468,7 +1468,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
                       style={{
                         backgroundColor: "var(--bg-canvas)",
-                        border: "1px solid var(--border-default)"
+                        border: "1px solid var(--border-strong)"
                       }}
                     />
                   </label>
@@ -1486,7 +1486,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
                       style={{
                         backgroundColor: "var(--bg-canvas)",
-                        border: "1px solid var(--border-default)"
+                        border: "1px solid var(--border-strong)"
                       }}
                     />
                   </label>
@@ -1504,7 +1504,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
                       style={{
                         backgroundColor: "var(--bg-canvas)",
-                        border: "1px solid var(--border-default)"
+                        border: "1px solid var(--border-strong)"
                       }}
                     />
                   </label>
@@ -1522,7 +1522,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
                       style={{
                         backgroundColor: "var(--bg-canvas)",
-                        border: "1px solid var(--border-default)"
+                        border: "1px solid var(--border-strong)"
                       }}
                     />
                   </label>
@@ -1540,7 +1540,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                       className="font-code w-full rounded-lg px-2 py-1 text-[11px] outline-none"
                       style={{
                         backgroundColor: "var(--bg-canvas)",
-                        border: "1px solid var(--border-default)"
+                        border: "1px solid var(--border-strong)"
                       }}
                     />
                   </label>
@@ -1895,7 +1895,7 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
                                 className="font-code w-44 rounded px-2 py-0.5 text-[11px] outline-none"
                                 style={{
                                   backgroundColor: "var(--bg-elevated)",
-                                  border: "1px solid var(--border-default)"
+                                  border: "1px solid var(--border-strong)"
                                 }}
                               />
                               <button

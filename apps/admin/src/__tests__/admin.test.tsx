@@ -28,6 +28,10 @@ import {
   savePersistedAdminSession
 } from "../api/admin-client.js";
 import { App } from "../App.js";
+import { AuditLogsView } from "../components/AuditLogsView.js";
+import { MyUsageView } from "../components/MyUsageView.js";
+import { QuotasUsageView } from "../components/QuotasUsageView.js";
+import { RuntimeView } from "../components/RuntimeView.js";
 
 const now = "2026-11-23T08:00:00.000Z";
 
@@ -2692,5 +2696,168 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
 
     expect(within(auditorView).queryByTestId("add-web-tool-provider-btn")).toBeNull();
     expect(within(auditorView).queryByTestId("save-web-tools-config-btn")).toBeNull();
+  });
+
+  it("supports Enter submit and clear button on AuditLogsView, copy/dismiss rotated secret and title truncation on RuntimeView, and aria-pressed/refresh consistency on QuotasUsageView & MyUsageView (#125)", async () => {
+    const listAuditLogsSpy = vi.fn(async () => ({ items: [], total: 0 }));
+    const auditClient = makeMockAdminClient({
+      listAuditLogs: listAuditLogsSpy
+    });
+
+    const auditView = render(<AuditLogsView client={auditClient} />);
+    await waitFor(() => {
+      expect(listAuditLogsSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const filterInput = screen.getByLabelText("按动作过滤审计日志") as HTMLInputElement;
+    expect(filterInput.parentElement?.className).toContain("w-72");
+    expect(filterInput.parentElement?.className).toContain("sm:w-80");
+    expect(screen.queryByTestId("audit-action-filter-clear")).toBeNull();
+
+    fireEvent.change(filterInput, { target: { value: "auth" } });
+    const clearBtn = screen.getByTestId("audit-action-filter-clear");
+    expect(clearBtn.getAttribute("aria-label")).toBe("清空动作过滤条件");
+
+    const filterForm = filterInput.closest("form");
+    expect(filterForm).toBeTruthy();
+    fireEvent.submit(filterForm!);
+    await waitFor(() => {
+      expect(listAuditLogsSpy).toHaveBeenLastCalledWith({
+        action: "auth",
+        result: undefined,
+        limit: 100
+      });
+    });
+
+    fireEvent.click(clearBtn);
+    expect(filterInput.value).toBe("");
+    await waitFor(() => {
+      expect(listAuditLogsSpy).toHaveBeenLastCalledWith({
+        action: undefined,
+        result: undefined,
+        limit: 100
+      });
+    });
+    auditView.unmount();
+
+    const longTitle = "Very Long Session Title That Should Truncate Safely Without Pushing Buttons";
+    const writeTextSpy = vi.fn(async () => {});
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextSpy }
+    });
+
+    try {
+      const runtimeClient = makeMockAdminClient({
+        getWorkspaceRuntimeDetail: vi.fn(async (): Promise<WorkspaceRuntimeDetail> => ({
+          workspace: {
+            id: "ws-1",
+            orgId: "org-1",
+            ownerUserId: "u-member",
+            ownerEmail: "member@acme.dev",
+            ownerDisplayName: "Carl Member",
+            name: "Default Workspace",
+            status: "active",
+            sandboxStatus: "running",
+            sandboxImage: "local-process",
+            createdAt: now,
+            updatedAt: now
+          },
+          health: { ok: true, mode: "local", vncAvailable: false },
+          sessions: [
+            {
+              id: "sess-long-125",
+              title: longTitle,
+              status: "idle",
+              permissionMode: "auto",
+              workspaceRoot: "/workspace",
+              lastSeq: 3,
+              createdAt: now,
+              updatedAt: now
+            }
+          ],
+          routines: [
+            {
+              id: "rtn-wh-125",
+              workspaceId: "ws-1",
+              name: "巡检 Webhook",
+              prompt: "Check webhook health",
+              enabled: true,
+              webhookEnabled: true,
+              lastStatus: "idle"
+            }
+          ],
+          storageStats: {
+            workspaceBytes: 1024,
+            dataBytes: 2048,
+            dbBytes: 4096,
+            browserProfileBytes: 0,
+            memoriesBytes: 0,
+            skillsBytes: 0,
+            fileCount: 2,
+            collectedAt: now
+          }
+        })),
+        rotateRoutineSecret: vi.fn(async () => ({ webhookSecret: "whsec_test_123456" }))
+      });
+
+      const runtimeView = render(<RuntimeView client={runtimeClient} canWrite={true} />);
+      const sessionTitleSpan = await screen.findByText(longTitle);
+      expect(sessionTitleSpan.className).toContain("truncate");
+      expect(sessionTitleSpan.className).toContain("min-w-0");
+      expect(sessionTitleSpan.getAttribute("title")).toBe(longTitle);
+
+      fireEvent.click(screen.getByRole("button", { name: "轮换 Webhook 密钥" }));
+      const banner = await screen.findByTestId("runtime-rotated-secret-banner");
+      expect(banner.textContent).toContain("whsec_test_123456");
+
+      fireEvent.click(screen.getByTestId("runtime-copy-rotated-secret-btn"));
+      await waitFor(() => {
+        expect(writeTextSpy).toHaveBeenCalledWith("whsec_test_123456");
+        expect(screen.getByTestId("runtime-copy-rotated-secret-btn").textContent).toContain("已复制");
+      });
+
+      fireEvent.click(screen.getByTestId("runtime-dismiss-rotated-secret-btn"));
+      expect(screen.queryByTestId("runtime-rotated-secret-banner")).toBeNull();
+      expect(screen.queryByText("whsec_test_123456")).toBeNull();
+      runtimeView.unmount();
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard
+      });
+    }
+
+    const usageClient = makeMockAdminClient();
+    const quotasView = render(
+      <QuotasUsageView client={usageClient} canWrite={true} orgId="org-1" orgName="Acme Corp" />
+    );
+    await screen.findByTestId("admin-quotas-usage-view");
+    expect(screen.getByRole("button", { name: "近 7 天" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "近 30 天" }).getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "近 30 天" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "近 30 天" }).getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByRole("button", { name: "近 7 天" }).getAttribute("aria-pressed")).toBe("false");
+    });
+    const quotasRefreshBtn = screen.getByRole("button", { name: "刷新配额与用量" });
+    expect(quotasRefreshBtn.getAttribute("title")).toBe("刷新");
+    expect(quotasRefreshBtn.textContent).toContain("刷新");
+    quotasView.unmount();
+
+    const myUsageView = render(<MyUsageView client={usageClient} />);
+    await screen.findByTestId("portal-my-usage-view");
+    expect(screen.getByRole("button", { name: "近 30 天" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "今日" }).getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "今日" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "今日" }).getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByRole("button", { name: "近 30 天" }).getAttribute("aria-pressed")).toBe("false");
+    });
+    const myRefreshBtn = screen.getByRole("button", { name: "刷新个人用量" });
+    expect(myRefreshBtn.getAttribute("title")).toBe("刷新");
+    expect(myRefreshBtn.textContent).toContain("刷新");
+    myUsageView.unmount();
   });
 });
