@@ -52,10 +52,14 @@ function getUserInitials(name?: string | null, email?: string | null): string {
 
 /**
  * 渲染中控账户资料、多组织切换、个人配额进度、模型与网关用量明细、桌面端直连本地统计以及活跃设备会话管理。
+ * 支持通过 `mode` 在新版分栏设置页中分别渲染「账户与安全」(`account`) 与「用量与配额」(`usage`)。
  *
  * @author ding.shichen
  */
-export const AccountUsageSection: React.FC = () => {
+export const AccountUsageSection: React.FC<{
+  mode?: "all" | "account" | "usage";
+  highlightedAnchor?: string | null;
+}> = ({ mode = "all", highlightedAnchor = null }) => {
   const {
     currentUser,
     activeOrg,
@@ -227,10 +231,26 @@ export const AccountUsageSection: React.FC = () => {
     );
   };
 
+  const showAccountBlocks = mode === "all" || mode === "account";
+  const showUsageBlock = mode === "all" || mode === "usage";
+  const anchorClass = (id: string) =>
+    highlightedAnchor === id ? "ring-2 ring-accent/50 transition" : "";
+
   return (
-    <div className="space-y-5" data-testid="account-usage-section">
+    <div
+      className="space-y-5"
+      data-testid="account-usage-section"
+      data-account-mode={mode}
+    >
       {/* 1. Profile & Organization Switcher */}
-      <Card as="section" variant="sidebar" padding="sm" className="space-y-3 p-3.5">
+      {showAccountBlocks && (
+      <Card
+        as="section"
+        variant="sidebar"
+        padding="sm"
+        data-setting-anchor="account-profile"
+        className={`space-y-3 p-3.5 ${anchorClass("account-profile")}`}
+      >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <div
@@ -377,9 +397,14 @@ export const AccountUsageSection: React.FC = () => {
           </div>
         )}
       </Card>
+      )}
 
       {/* 2. Usage & Quota Controls */}
-      <section className="space-y-3">
+      {showUsageBlock && (
+      <section
+        data-setting-anchor="usage-quotas"
+        className={`space-y-3 ${highlightedAnchor === "usage-quotas" ? "rounded-xl p-1 ring-2 ring-accent/50 transition" : ""}`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold">个人配额与用量</h3>
@@ -724,10 +749,13 @@ export const AccountUsageSection: React.FC = () => {
           )}
         </div>
       </section>
+      )}
 
       {/* 3. Active Auth Sessions & Devices */}
+      {showAccountBlocks && (
       <section
-        className="space-y-2.5 rounded-xl p-3 bg-sidebar border border-subtle"
+        data-setting-anchor="account-sessions"
+        className={`space-y-2.5 rounded-xl p-3 bg-sidebar border border-subtle ${anchorClass("account-sessions")}`}
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
@@ -802,6 +830,7 @@ export const AccountUsageSection: React.FC = () => {
           </div>
         )}
       </section>
+      )}
     </div>
   );
 };

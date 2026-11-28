@@ -67,7 +67,9 @@ const PROVIDER_TYPE_META: Record<
  * 2) 本地直连自定义供应商（仅 Desktop Local Daemon 模式可见，配置存本机 SQLite，直连上游不经过中控）。
  * @author ding.shichen
  */
-export const ControlCenterProvidersSection: React.FC = () => {
+export const ControlCenterProvidersSection: React.FC<{
+  highlightedAnchor?: string | null;
+}> = ({ highlightedAnchor = null }) => {
   const {
     executionMode,
     settings,
@@ -236,7 +238,10 @@ export const ControlCenterProvidersSection: React.FC = () => {
   return (
     <div className="space-y-5" data-testid="control-center-providers-section">
       {/* 1. Organization Managed Models (Read-Only, Routed via Control Center Gateway) */}
-      <section className="space-y-2.5">
+      <section
+        data-setting-anchor="providers-org-models"
+        className={`space-y-2.5 ${highlightedAnchor === "providers-org-models" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
+      >
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <h3 className="flex items-center gap-1.5 text-sm font-semibold">
@@ -331,7 +336,8 @@ export const ControlCenterProvidersSection: React.FC = () => {
       {effectiveCatalog?.webTools && (
         <section
           data-testid="org-web-tools-summary"
-          className="space-y-2 pt-3 border-t border-subtle"
+          data-setting-anchor="providers-org-web-tools"
+          className={`space-y-2 pt-3 border-t border-subtle ${highlightedAnchor === "providers-org-web-tools" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
         >
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -377,7 +383,8 @@ export const ControlCenterProvidersSection: React.FC = () => {
       {isLocalDaemon && settings && (
         <section
           data-testid="local-custom-providers-section"
-          className="space-y-3 pt-4 border-t border-subtle"
+          data-setting-anchor="providers-local-custom"
+          className={`space-y-3 pt-4 border-t border-subtle ${highlightedAnchor === "providers-local-custom" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
         >
           <div className="flex items-center justify-between gap-3">
             <div>

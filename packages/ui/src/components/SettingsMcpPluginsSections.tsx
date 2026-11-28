@@ -218,7 +218,11 @@ function formatMcpOAuthStatusLabel(status: McpOAuthStatus | undefined): string {
   }
 }
 
-export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen }) => {
+export const SettingsMcpSection: React.FC<{
+  modalOpen: boolean;
+  embedded?: boolean;
+  highlightedAnchor?: string | null;
+}> = ({ modalOpen, embedded = false, highlightedAnchor = null }) => {
   const {
     authStatus,
     controlCenterUrl,
@@ -872,14 +876,23 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
       ref={mcpSectionRef}
       tabIndex={-1}
       data-testid="settings-mcp-section"
-      className="space-y-3 pt-4 outline-none border-t border-subtle"
+      data-setting-anchor="mcp-connectors"
+      className={`${
+        embedded
+          ? "space-y-3 outline-none"
+          : "space-y-3 pt-4 outline-none border-t border-subtle"
+      } ${highlightedAnchor === "mcp-connectors" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Plug className="h-3.5 w-3.5 text-accent" />
-            <span>MCP 连接器</span>
-          </h3>
+          {!embedded ? (
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+              <Plug className="h-3.5 w-3.5 text-accent" />
+              <span>MCP 连接器</span>
+            </h3>
+          ) : (
+            <h3 className="text-xs font-semibold text-fg">已配置连接器</h3>
+          )}
           <p className="mt-0.5 text-[11px] text-fg-secondary">
             接入本地 Stdio 命令或远程 SSE / Streamable HTTP MCP 服务，支持环境变量、请求头配置与实时连通性测试。
           </p>
@@ -1762,7 +1775,11 @@ export const SettingsMcpSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen
  *
  * @author ding.shichen
  */
-export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen }) => {
+export const SettingsPluginsSection: React.FC<{
+  modalOpen: boolean;
+  embedded?: boolean;
+  highlightedAnchor?: string | null;
+}> = ({ modalOpen, embedded = false, highlightedAnchor = null }) => {
   const {
     settings,
     skills,
@@ -1913,14 +1930,23 @@ export const SettingsPluginsSection: React.FC<{ modalOpen: boolean }> = ({ modal
       ref={sectionRef}
       tabIndex={-1}
       data-testid="settings-plugins-section"
-      className="space-y-3 pt-4 outline-none border-t border-subtle"
+      data-setting-anchor="plugins-packs"
+      className={`${
+        embedded
+          ? "space-y-3 outline-none"
+          : "space-y-3 pt-4 outline-none border-t border-subtle"
+      } ${highlightedAnchor === "plugins-packs" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Blocks className="h-3.5 w-3.5 text-accent" />
-            <span>插件与能力包</span>
-          </h3>
+          {!embedded ? (
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+              <Blocks className="h-3.5 w-3.5 text-accent" />
+              <span>插件与能力包</span>
+            </h3>
+          ) : (
+            <h3 className="text-xs font-semibold text-fg">能力包列表</h3>
+          )}
           <p className="mt-0.5 text-[11px] text-fg-secondary">
             将多个 Skills 与 MCP 连接器打包为可一键启停的能力包，并与引擎和上下文监控同步生效。
           </p>

@@ -2071,7 +2071,7 @@ const EmptySessionWelcome: React.FC = () => {
   const createNewSession = useHarnessStore((s) => s.createNewSession);
   const pendingSessionGroupId = useHarnessStore((s) => s.pendingSessionGroupId);
   const sessionGroups = useHarnessStore((s) => s.sessionGroups);
-  const setModalOpen = useHarnessStore((s) => s.setModalOpen);
+  const openSettings = useHarnessStore((s) => s.openSettings);
   const presets = useHarnessStore((s) => s.presets);
   const activePresetId = useHarnessStore((s) => s.activePresetId);
   const applyPreset = useHarnessStore((s) => s.applyPreset);
@@ -2202,7 +2202,7 @@ const EmptySessionWelcome: React.FC = () => {
           <button
             type="button"
             aria-label="前往设置配置模型"
-            onClick={() => setModalOpen("settings", true)}
+            onClick={() => openSettings("providers")}
             className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium text-on-solid transition hover:opacity-90 bg-accent"
           >
             配置模型

@@ -58,6 +58,8 @@ const RULE_BUCKETS: RuleBucketMeta[] = [
 export interface PermissionSettingsSectionProps {
   sectionRef?: React.RefObject<HTMLElement | null>;
   permissionModeSelectRef?: React.RefObject<HTMLSelectElement | null>;
+  embedded?: boolean;
+  highlightedAnchor?: string | null;
 }
 
 /**
@@ -67,7 +69,9 @@ export interface PermissionSettingsSectionProps {
  */
 export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps> = ({
   sectionRef,
-  permissionModeSelectRef
+  permissionModeSelectRef,
+  embedded = false,
+  highlightedAnchor = null
 }) => {
   const { settings, effectiveCatalog, authStatus, currentUser, updateSettings } = useHarnessStore();
   const isControlCenterMode = authStatus === "authenticated" && Boolean(currentUser);
@@ -167,19 +171,25 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
       ref={sectionRef}
       tabIndex={-1}
       data-testid="settings-permissions-section"
-      className="space-y-3 pt-4 outline-none border-t border-subtle"
+      className={
+        embedded
+          ? "space-y-3 outline-none"
+          : "space-y-3 pt-4 outline-none border-t border-subtle"
+      }
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Shield className="h-3.5 w-3.5 text-accent" />
-            <span>权限与工具规则</span>
-          </h3>
-          <p className="mt-0.5 text-[11px] text-fg-secondary">
-            配置默认执行权限模式与按工具粒度的允许 / 询问 / 拒绝规则（支持 * 通配符匹配）。
-          </p>
+      {!embedded && (
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+              <Shield className="h-3.5 w-3.5 text-accent" />
+              <span>权限与工具规则</span>
+            </h3>
+            <p className="mt-0.5 text-[11px] text-fg-secondary">
+              配置默认执行权限模式与按工具粒度的允许 / 询问 / 拒绝规则（支持 * 通配符匹配）。
+            </p>
+          </div>
         </div>
-      </div>
+      )}
 
       {feedback && (
         <div
@@ -194,7 +204,12 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
       )}
 
       {/* Default Execution Permission Mode */}
-      <Card variant="sidebar" padding="sm">
+      <Card
+        variant="sidebar"
+        padding="sm"
+        data-setting-anchor="permissions-default-mode"
+        className={highlightedAnchor === "permissions-default-mode" ? "ring-2 ring-accent/50 transition" : ""}
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <label
@@ -234,9 +249,10 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
       {(isControlCenterMode || orgDeniedTools.length > 0) && (
         <Card
           data-testid="settings-org-denied-tools"
+          data-setting-anchor="permissions-org-denied"
           variant="sidebar"
           padding="sm"
-          className="space-y-2"
+          className={`space-y-2 ${highlightedAnchor === "permissions-org-denied" ? "ring-2 ring-accent/50 transition" : ""}`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-medium">
@@ -271,9 +287,10 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
       {/* Personal Per-Tool Rules (Allow / Ask / Deny) */}
       <Card
         data-testid="settings-tool-permission-rules"
+        data-setting-anchor="permissions-tool-rules"
         variant="sidebar"
         padding="sm"
-        className="space-y-2.5"
+        className={`space-y-2.5 ${highlightedAnchor === "permissions-tool-rules" ? "ring-2 ring-accent/50 transition" : ""}`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-medium">

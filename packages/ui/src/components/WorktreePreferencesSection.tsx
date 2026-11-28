@@ -15,7 +15,9 @@ import { Badge, Button, Card, Input, Switch } from "../primitives/index.js";
 export const WorktreePreferencesSection: React.FC<{
   sectionRef?: React.RefObject<HTMLElement | null>;
   prefixInputRef?: React.RefObject<HTMLInputElement | null>;
-}> = ({ sectionRef, prefixInputRef }) => {
+  embedded?: boolean;
+  highlightedAnchor?: string | null;
+}> = ({ sectionRef, prefixInputRef, embedded = false, highlightedAnchor = null }) => {
   const { settings, settingsModalOpen, updateSettings } = useHarnessStore();
   const savedPrefix =
     settings?.worktreePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
@@ -111,14 +113,23 @@ export const WorktreePreferencesSection: React.FC<{
       ref={sectionRef}
       tabIndex={-1}
       data-testid="settings-worktree-preferences-section"
-      className="space-y-3 pt-4 outline-none border-t border-subtle"
+      data-setting-anchor="worktree-preferences"
+      className={`${
+        embedded
+          ? "space-y-3 outline-none"
+          : "space-y-3 pt-4 outline-none border-t border-subtle"
+      } ${highlightedAnchor === "worktree-preferences" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <GitBranch className="h-3.5 w-3.5 text-accent" />
-            <span>Git Worktree 隔离偏好</span>
-          </h3>
+          {!embedded ? (
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+              <GitBranch className="h-3.5 w-3.5 text-accent" />
+              <span>Git Worktree 隔离偏好</span>
+            </h3>
+          ) : (
+            <h3 className="text-xs font-semibold text-fg">隔离策略与分支前缀</h3>
+          )}
           <p className="mt-0.5 text-[11px] text-fg-secondary">
             配置在 Git 仓库下新建对话时的独立 Git Worktree 分支前缀与默认隔离策略。
           </p>

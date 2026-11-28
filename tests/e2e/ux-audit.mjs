@@ -824,13 +824,13 @@ async function main() {
       }
       const noModelSideScreenshot = await snap(page, "03a-sidechat-nomodel-guide.png");
       await sideGuideDrawer.getByRole("button", { name: "打开设置", exact: true }).click();
-      await page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]').waitFor({ state: "visible" });
+      await page.locator('div[role="dialog"][aria-label="设置"]').waitFor({ state: "visible" });
       await closeAnyModal(page);
       await sideGuideDrawer.locator('button[aria-label="收起侧边对话"]').click();
       await sideGuideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
 
       await page.locator('[data-welcome-model-setup] button[aria-label="前往设置配置模型"]').click();
-      await page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]').waitFor({ state: "visible" });
+      await page.locator('div[role="dialog"][aria-label="设置"]').waitFor({ state: "visible" });
 
       // Web 云端模式严禁出现自定义供应商入口
       const customSectionCount = await page.locator('[data-testid="local-custom-providers-section"]').count();
@@ -894,7 +894,9 @@ async function main() {
       await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
       await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 10_000 });
       await page.locator('button[title="设置"]').click();
-      await page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]').waitFor({ state: "visible" });
+      const settingsDlg03 = page.locator('div[role="dialog"][aria-label="设置"]');
+      await settingsDlg03.waitFor({ state: "visible" });
+      await settingsDlg03.getByTestId("settings-nav-providers").click();
       await page.locator(`[data-testid="org-model-item-${adminModel.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
 
       await page.waitForTimeout(300);
@@ -944,7 +946,7 @@ async function main() {
         }
         await connectorsSubmenu.getByRole("menuitem", { name: "前往设置添加连接器", exact: true }).click();
 
-        const dialog = page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+        const dialog = page.locator('div[role="dialog"][aria-label="设置"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await connectorsSubmenu.waitFor({ state: "hidden", timeout: 3_000 });
         const nameInput = dialog.locator('input[aria-label="MCP 连接器名称"]');
@@ -1268,7 +1270,8 @@ async function main() {
           }
           mcpAdvancedShot = await snap(page, "03b2-settings-mcp-templates-test.png");
 
-          // Plugins 捆绑与启停同步闭环
+          // Plugins 捆绑与启停同步闭环（切换至「插件」菜单）
+          await dialog.getByTestId("settings-nav-plugins").click();
           const pluginsSection = dialog.locator('[data-testid="settings-plugins-section"]');
           await pluginsSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
           await pluginsSection.locator('button[aria-label="添加插件"]').click();
@@ -1287,6 +1290,7 @@ async function main() {
           pluginsPanelShot = await snap(page, "03b3-settings-plugins-panel.png");
 
           await pluginsSection.locator('input[aria-label="启用插件 E2E Docs Suite"]').click();
+          await dialog.getByTestId("settings-nav-mcp").click();
           await stubCard.locator('input[aria-label="启用连接器 Stub Live E2E"]').waitFor({ state: "visible", timeout: 5_000 });
           await page.waitForFunction(
             () => {
@@ -1357,7 +1361,7 @@ async function main() {
     // 3c. Web 端 Settings 外观与偏好分区（主题三态 / 字号 / 发送键 / 通知开关，且隐藏 Desktop 防休眠）
     await runScenario(scenarios, "03e-web-settings-appearance", async () => {
       await page.locator('button[title="设置"]').click();
-      const dialog = page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+      const dialog = page.locator('div[role="dialog"][aria-label="设置"]');
       await dialog.waitFor({ state: "visible", timeout: 5_000 });
       const appearance = dialog.locator('[data-testid="settings-appearance-section"]');
       await appearance.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -1388,27 +1392,29 @@ async function main() {
       return { screenshot };
     });
 
-    // 3f. Web 工作台「账户与用量」标签页（资料/组织/配额/用量/设备会话）与深浅双主题校验 (#96)
+    // 3f. Web 工作台「账户与安全」及「用量与配额」菜单与深浅双主题校验 (#96)
     await runScenario(scenarios, "03f-settings-account-usage", async () => {
       try {
         await page.locator('button[title="设置"]').click();
-        const dialog = page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+        const dialog = page.locator('div[role="dialog"][aria-label="设置"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
-        await dialog.locator('[data-testid="settings-tab-account"]').click();
+        await dialog.locator('[data-testid="settings-nav-account"]').click();
         await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
 
         await dialog.locator('[data-testid="account-display-name"]').waitFor({ state: "visible", timeout: 5_000 });
+        const sessionCardsCount = await dialog.locator('[data-testid^="auth-session-"]').count();
+        if (sessionCardsCount < 1) {
+          throw new Error("活跃设备会话列表不应为空");
+        }
+
+        await dialog.locator('[data-testid="settings-nav-usage"]').click();
         await dialog.locator('[data-testid="kpi-org-tokens"]').waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="usage-range-7d"]').click();
         await dialog.locator('[data-testid="usage-range-30d"]').click();
 
         const accountText = await dialog.innerText();
-        if (!accountText.includes(e2eCredentials.email) || accountText.includes(e2eAuth.accessToken)) {
-          throw new Error(`账户与用量看板内容异常或疑似泄露令牌: ${accountText.slice(0, 300)}`);
-        }
-        const sessionCardsCount = await dialog.locator('[data-testid^="auth-session-"]').count();
-        if (sessionCardsCount < 1) {
-          throw new Error("活跃设备会话列表不应为空");
+        if (!accountText.includes("组织网关") || accountText.includes(e2eAuth.accessToken)) {
+          throw new Error(`用量看板内容异常或疑似泄露令牌: ${accountText.slice(0, 300)}`);
         }
 
         const dialogTelemetry = await collectDomTelemetry(page);
@@ -1424,7 +1430,7 @@ async function main() {
 
         await page.locator('button[title="设置"]').click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
-        await dialog.locator('[data-testid="settings-tab-account"]').click();
+        await dialog.locator('[data-testid="settings-nav-usage"]').click();
         await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
         await page.waitForTimeout(200);
 
@@ -1667,7 +1673,7 @@ async function main() {
 
       for (const [btnSelector, dlgLabel] of [
         ['aside[aria-label="左侧导航栏"] button:has-text("自定义")', "自定义指令、Skills 与记忆"],
-        ['aside[aria-label="左侧导航栏"] button[title="设置"]', "设置 · 供应商与网关"]
+        ['aside[aria-label="左侧导航栏"] button[title="设置"]', "设置"]
       ]) {
         await page.locator(btnSelector).click();
         const modal = page.locator(`div[role="dialog"][aria-label="${dlgLabel}"]`);
@@ -1944,7 +1950,7 @@ async function main() {
         const settingsScreenshot = await snap(page, "04f-settings-compaction-policy.png");
         await closeAnyModal(page);
         await page
-          .locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]')
+          .locator('div[role="dialog"][aria-label="设置"]')
           .waitFor({ state: "hidden", timeout: 3_000 });
 
         // 验证 RightInspector 与后端预览快照阈值立即同步
@@ -5107,7 +5113,7 @@ async function main() {
           throw new Error("Connectors 子菜单按 ArrowDown 到底部 Manage Connectors in Settings 时未获得键盘高亮 (#76)");
         }
         await composerInput.press("Enter");
-        const settingsDialog = page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+        const settingsDialog = page.locator('div[role="dialog"][aria-label="设置"]');
         await settingsDialog.waitFor({ state: "visible", timeout: 5_000 });
         await closeAnyModal(page);
         await settingsDialog.waitFor({ state: "hidden", timeout: 3_000 });
@@ -5897,8 +5903,9 @@ async function main() {
 
         // 1) 自动归档策略配置（浅色 + 深色主题校验与截图）
         await page.locator('button[title="设置"]').click();
-        const settingsDialog = page.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+        const settingsDialog = page.locator('div[role="dialog"][aria-label="设置"]');
         await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
+        await settingsDialog.getByTestId("settings-nav-session").click();
         const autoArchiveSection = settingsDialog.getByTestId("settings-auto-archive-section");
         await autoArchiveSection.scrollIntoViewIfNeeded();
         await autoArchiveSection.waitFor({ state: "visible", timeout: 5_000 });
@@ -5922,6 +5929,7 @@ async function main() {
         await page.waitForTimeout(150);
         await page.locator('button[title="设置"]').click();
         await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
+        await settingsDialog.getByTestId("settings-nav-session").click();
         await autoArchiveSection.scrollIntoViewIfNeeded();
         await autoArchiveSection.waitFor({ state: "visible", timeout: 5_000 });
         const autoArchiveDarkScreenshot = await snap(
@@ -7239,8 +7247,9 @@ async function main() {
           await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 5_000 });
         }
         await desktopPage.locator('button[title="设置"]').click();
-        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByTestId("settings-nav-providers").click();
         await dialog.locator('[data-testid="local-custom-providers-section"]').waitFor({ state: "visible", timeout: 5_000 });
 
         await dialog.locator('button:has-text("添加自定义供应商")').click();
@@ -7796,7 +7805,7 @@ async function main() {
         });
 
         await desktopPage.locator('button[title="设置"]').click();
-        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         const appearance = dialog.locator('[data-testid="settings-appearance-section"]');
         await appearance.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -8499,8 +8508,9 @@ async function main() {
 
         // 3) SettingsModal Permissions 分区：配置 Allow / Deny 规则，刷新后校验持久化与深浅双主题、1024px 响应式
         await desktopPage.locator('button[title="设置"]').click();
-        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByTestId("settings-nav-permissions").click();
         const permSection = dialog.getByTestId("settings-permissions-section");
         await permSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
         await permSection.waitFor({ state: "visible", timeout: 5_000 });
@@ -8538,6 +8548,7 @@ async function main() {
         await ensureTheme("light");
         await desktopPage.locator('button[title="设置"]').click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByTestId("settings-nav-permissions").click();
         await permSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
         const persistedRulesOk = await desktopPage.evaluate(() => {
           const allowBox = document.querySelector('[data-testid="tool-rule-bucket-allow"]');
@@ -8561,6 +8572,7 @@ async function main() {
         await ensureTheme("dark");
         await desktopPage.locator('button[title="设置"]').click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByTestId("settings-nav-permissions").click();
         await permSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
         await desktopPage.waitForTimeout(150);
 
@@ -8730,9 +8742,10 @@ async function main() {
         await openAccountUsageBtn.waitFor({ state: "visible", timeout: 5_000 });
         await openAccountUsageBtn.click();
 
-        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
+        await dialog.locator('[data-testid="settings-nav-usage"]').click();
         await dialog.locator('[data-testid="local-direct-usage-card"]').waitFor({ state: "visible", timeout: 8_000 });
         const localRowCount = await dialog.locator('[data-testid="local-direct-usage-card"] tbody tr').count();
         const localCardText = await dialog.locator('[data-testid="local-direct-usage-card"]').innerText();
@@ -8756,6 +8769,7 @@ async function main() {
         }
 
         // 触发弹窗内复制 Toast（Issue #137）：验证 Toast 位于弹窗正上方独立安全区且零压盖弹窗顶边
+        await dialog.locator('[data-testid="settings-nav-account"]').click();
         await desktopPage.evaluate(() => {
           const el = document.querySelector('[data-testid="account-display-name"]');
           if (!el) return;
@@ -8773,7 +8787,7 @@ async function main() {
         await modalToast.waitFor({ state: "visible", timeout: 4_000 });
         const modalToastCheck = await desktopPage.evaluate(() => {
           const toastEl = document.querySelector('[data-testid="workbench-toast"]');
-          const dialogEl = document.querySelector('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+          const dialogEl = document.querySelector('div[role="dialog"][aria-label="设置"]');
           const tb = toastEl?.getBoundingClientRect() ?? null;
           const db = dialogEl?.getBoundingClientRect() ?? null;
           return {
@@ -8978,8 +8992,9 @@ async function main() {
 
         // 3) 打开 Settings「Git Worktree 隔离偏好」，校验非法前缀拦截与合法保存
         await desktopPage.locator('button[title="设置"]').click();
-        const settingsDialog = desktopPage.locator('div[role="dialog"][aria-label="设置 · 供应商与网关"]');
+        const settingsDialog = desktopPage.locator('div[role="dialog"][aria-label="设置"]');
         await settingsDialog.waitFor({ state: "visible", timeout: 5_000 });
+        await settingsDialog.getByTestId("settings-nav-worktree").click();
         const worktreeSection = settingsDialog.locator('[data-testid="settings-worktree-preferences-section"]');
         await worktreeSection.waitFor({ state: "visible", timeout: 5_000 });
         await worktreeSection.evaluate((el) => el.scrollIntoView({ block: "center" }));

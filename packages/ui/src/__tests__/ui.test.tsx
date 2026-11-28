@@ -971,7 +971,7 @@ describe("packages/ui Workbench", () => {
 
     // 2. 打开 Settings 弹窗，添加 provider 并点击 Save & Fetch Models
     fireEvent.click(configureBtn);
-    const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+    const dialog = await screen.findByRole("dialog", { name: "设置" });
 
     fireEvent.change(within(dialog).getByLabelText("供应商名称"), {
       target: { value: "My OpenAI" }
@@ -3758,7 +3758,7 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
     expect(screen.getByText("暂未配置可用模型")).toBeTruthy();
     fireEvent.click(within(screen.getByRole("region", { name: "模型配置引导" })).getByRole("button", { name: "前往设置配置模型" }));
     expect(useHarnessStore.getState().settingsModalOpen).toBe(true);
-    expect(screen.getByRole("dialog", { name: "设置 · 供应商与网关" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(useHarnessStore.getState().settingsModalOpen).toBe(false);
 
@@ -4170,9 +4170,9 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
       },
       {
         getTrigger: () => screen.getByTitle("设置"),
-        dialogName: "设置 · 供应商与网关",
+        dialogName: "设置",
         checkInitialFocus: (dialog) => {
-          expect(document.activeElement).toBe(within(dialog).getByLabelText("供应商协议类型"));
+          expect(document.activeElement).toBe(within(dialog).getByLabelText("搜索设置"));
         }
       }
     ];
@@ -5342,7 +5342,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     expect(within(inspector).getByText("暂未配置连接器，请在设置或 + 菜单中添加 MCP 服务。")).toBeTruthy();
     fireEvent.click(within(inspector).getByRole("button", { name: "在设置中添加 MCP 连接器" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+    const dialog = await screen.findByRole("dialog", { name: "设置" });
     const nameInput = within(dialog).getByLabelText("MCP 连接器名称");
     expect(nameInput).toBeTruthy();
     expect(document.activeElement).toBe(nameInput);
@@ -5350,7 +5350,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     // 关闭弹窗，再验证 Composer + -> Connectors > 空态快捷按钮
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭弹窗" }));
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "设置 · 供应商与网关" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "设置" })).toBeNull();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
@@ -5359,7 +5359,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     expect(within(connectorsSubmenu).getByText("暂未配置 MCP 连接器")).toBeTruthy();
     fireEvent.click(within(connectorsSubmenu).getByRole("menuitem", { name: "前往设置添加连接器" }));
 
-    const reopenedDialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+    const reopenedDialog = await screen.findByRole("dialog", { name: "设置" });
     const reopenedNameInput = within(reopenedDialog).getByLabelText("MCP 连接器名称");
     expect(document.activeElement).toBe(reopenedNameInput);
     expect(screen.queryByText("暂未配置 MCP 连接器")).toBeNull();
@@ -5367,11 +5367,11 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     // 3. 验证右侧栏 MCP tools 折叠清单空态同样提供跳转按钮
     fireEvent.click(within(reopenedDialog).getByRole("button", { name: "关闭弹窗" }));
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "设置 · 供应商与网关" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "设置" })).toBeNull();
     });
     fireEvent.click(within(inspector).getByRole("button", { name: /MCP 工具/ }));
     fireEvent.click(within(inspector).getByRole("button", { name: "前往设置配置 MCP" }));
-    expect(await screen.findByRole("dialog", { name: "设置 · 供应商与网关" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "设置" })).toBeTruthy();
   });
 
   it("Settings MCP 表单拦截空名称、stdio 缺 command 与非法 http(s) URL，不发送 settings.update", async () => {
@@ -5400,6 +5400,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     });
 
     render(<SettingsModal />);
+    fireEvent.click(screen.getByTestId("settings-nav-mcp"));
     fireEvent.click(screen.getByRole("button", { name: "添加连接器" }));
 
     // 空名称拦截
@@ -5469,9 +5470,10 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. 打开 Settings，添加 stdio MCP Server
+    // 1. 打开 Settings，切换到 MCP 连接器菜单，添加 stdio MCP Server
     fireEvent.click(screen.getByTitle("设置"));
-    const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+    const dialog = await screen.findByRole("dialog", { name: "设置" });
+    fireEvent.click(within(dialog).getByTestId("settings-nav-mcp"));
     fireEvent.click(within(dialog).getByRole("button", { name: "添加连接器" }));
 
     fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
@@ -5540,7 +5542,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     // 关闭 Settings，验证右侧检查器与 + 菜单实时同步并支持一键启停
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭弹窗" }));
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "设置 · 供应商与网关" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "设置" })).toBeNull();
     });
 
     const inspector = screen.getByLabelText("右侧检查器");
@@ -5585,7 +5587,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
         name: "前往设置管理连接器"
       })
     );
-    const reopened = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+    const reopened = await screen.findByRole("dialog", { name: "设置" });
     fireEvent.click(within(reopened).getByRole("button", { name: "删除连接器 Context7" }));
     await waitFor(() => {
       expect(getServerSettings().mcpServers).toHaveLength(1);
@@ -5659,7 +5661,8 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
 
     try {
       render(<SettingsModal />);
-      const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+      const dialog = await screen.findByRole("dialog", { name: "设置" });
+      fireEvent.click(within(dialog).getByTestId("settings-nav-mcp"));
 
       // 1. 新增 Remote Docs，此时 settings.update 先落库触发卡片渲染，而后续 session.get 仍挂起
       fireEvent.click(within(dialog).getByRole("button", { name: "添加连接器" }));
@@ -9720,9 +9723,9 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
 
       // 若模态弹窗打开时按 Esc 优先关闭弹窗而非收起检查器
       act(() => useHarnessStore.getState().setModalOpen("settings", true));
-      expect(screen.getByRole("dialog", { name: "设置 · 供应商与网关" })).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
       fireEvent.keyDown(window, { key: "Escape" });
-      expect(screen.queryByRole("dialog", { name: "设置 · 供应商与网关" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "设置" })).toBeNull();
       expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
 
       // 无弹窗时按 Esc 应关闭紧凑检查器抽屉并把窗口控件归还主顶栏
@@ -10238,7 +10241,7 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
       expect(scrollIntoViewMock).toHaveBeenCalled();
 
       fireEvent.keyDown(textarea, { key: "Enter" });
-      const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+      const dialog = await screen.findByRole("dialog", { name: "设置" });
       expect(within(dialog).getByLabelText("MCP 连接器名称")).toBe(document.activeElement);
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;
@@ -10302,7 +10305,7 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
       expect(items[2]!.getAttribute("data-highlighted")).toBe("true");
 
       fireEvent.keyDown(textarea, { key: "Enter" });
-      const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+      const dialog = await screen.findByRole("dialog", { name: "设置" });
       expect(within(dialog).getByRole("button", { name: "添加连接器" })).toBe(document.activeElement);
       expect(within(dialog).getByTestId("settings-mcp-section")).toBeTruthy();
     } finally {
@@ -10817,10 +10820,11 @@ describe("模型目录关联填充、动态推理强度与读图拦截", () => {
     });
     expect(sendBtn.disabled).toBe(false);
 
-    // 3. 打开设置验证非推理模型不显示推理强度下拉，支持推理模型仅显示支持的档位
+    // 3. 打开设置并切换到「模型与供应商」菜单，验证非推理模型不显示推理强度下拉，支持推理模型仅显示支持的档位
     act(() => {
       useHarnessStore.getState().setModalOpen("settings", true);
     });
+    fireEvent.click(screen.getByTestId("settings-nav-providers"));
     expect(screen.queryByLabelText("Reasoning effort for deepseek-chat")).toBeNull();
     const gpt4oEffortSelect = screen.getByLabelText("gpt-4o 推理深度") as HTMLSelectElement;
     const effortOptionValues = Array.from(gpt4oEffortSelect.options).map((o) => o.value);
@@ -12921,6 +12925,7 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
     });
 
     render(<SettingsModal />);
+    fireEvent.click(screen.getByTestId("settings-nav-mcp"));
     expect(screen.getByTestId("mcp-sandbox-policy-banner")).toBeTruthy();
 
     // 1. 打开模板目录并从组织推荐目录一键预填 (@author ding.shichen)
@@ -13255,7 +13260,8 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
     });
 
     render(<SettingsModal />);
-    const dialog = screen.getByRole("dialog", { name: "设置 · 供应商与网关" });
+    const dialog = screen.getByRole("dialog", { name: "设置" });
+    fireEvent.click(within(dialog).getByTestId("settings-nav-providers"));
     fireEvent.change(within(dialog).getByLabelText("供应商协议类型"), {
       target: { value: "deepseek" }
     });
@@ -14302,18 +14308,37 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     expect(screen.getByTestId("session-usage-summary").textContent).toContain("1.5k Token");
     expect(screen.getByTestId("session-usage-summary").textContent).toContain("本地直连: 300（不计 USD）");
 
-    // 2. 通过左侧栏账户菜单进入「账户与个人用量」面板
+    // 2. 通过左侧栏账户菜单进入「账户与安全」面板，再切至「用量与配额」校验 KPI 与明细
     fireEvent.click(screen.getByRole("button", { name: /Usage Tester/i }));
     fireEvent.click(screen.getByTestId("sidebar-account-usage-btn"));
 
-    const dialog = await screen.findByRole("dialog", { name: "设置 · 供应商与网关" });
+    const dialog = await screen.findByRole("dialog", { name: "设置" });
     expect(within(dialog).getByTestId("account-usage-section")).toBeTruthy();
     await waitFor(() => {
       expect(getMeSpy).toHaveBeenCalled();
-      expect(within(dialog).getByTestId("kpi-org-tokens").textContent).toBe("4.8k");
     });
 
-    // 验证配额、桌面端 Local Usage 汇总 KPI 与下方明细表一致、无明文令牌泄漏
+    // 2a. 在「账户与安全」菜单下修改显示名称、吊销非当前设备会话与切换组织
+    fireEvent.click(within(dialog).getByRole("button", { name: "编辑显示名称" }));
+    fireEvent.change(within(dialog).getByLabelText("显示名称"), { target: { value: "Renamed Tester" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存显示名称" }));
+    await waitFor(() => {
+      expect(updateProfileSpy).toHaveBeenCalledWith({ displayName: "Renamed Tester" });
+      expect(within(dialog).getByTestId("account-display-name").textContent).toBe("Renamed Tester");
+    });
+
+    expect(within(dialog).queryByRole("button", { name: "Revoke session auth-sess-current" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "吊销会话 auth-sess-remote" }));
+    await waitFor(() => {
+      expect(revokeSpy).toHaveBeenCalledWith("auth-sess-remote");
+      expect(within(dialog).queryByTestId("auth-session-auth-sess-remote")).toBeNull();
+    });
+
+    // 2b. 切换到「用量与配额」菜单，验证配额、桌面端 Local Usage 汇总 KPI 与下方明细表一致、无明文令牌泄漏
+    fireEvent.click(within(dialog).getByTestId("settings-nav-usage"));
+    await waitFor(() => {
+      expect(within(dialog).getByTestId("kpi-org-tokens").textContent).toBe("4.8k");
+    });
     expect(within(dialog).getByTestId("kpi-local-or-session").textContent).toBe("900");
     expect(within(dialog).getByTestId("kpi-local-or-session-meta").textContent).toContain("2 轮");
     expect(within(dialog).getByTestId("kpi-local-source-split").textContent).toContain("直连 900 · Mock 0");
@@ -14330,24 +14355,8 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       expect(within(dialog).getByTestId("kpi-org-tokens").textContent).toBe("1.2k");
     });
 
-    // 4. 修改显示名称
-    fireEvent.click(within(dialog).getByRole("button", { name: "编辑显示名称" }));
-    fireEvent.change(within(dialog).getByLabelText("显示名称"), { target: { value: "Renamed Tester" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "保存显示名称" }));
-    await waitFor(() => {
-      expect(updateProfileSpy).toHaveBeenCalledWith({ displayName: "Renamed Tester" });
-      expect(within(dialog).getByTestId("account-display-name").textContent).toBe("Renamed Tester");
-    });
-
-    // 5. 吊销非当前设备会话
-    expect(within(dialog).queryByRole("button", { name: "Revoke session auth-sess-current" })).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "吊销会话 auth-sess-remote" }));
-    await waitFor(() => {
-      expect(revokeSpy).toHaveBeenCalledWith("auth-sess-remote");
-      expect(within(dialog).queryByTestId("auth-session-auth-sess-remote")).toBeNull();
-    });
-
-    // 6. 切换组织调用 refreshWithToken(..., "org-2")
+    // 4. 切回「账户与安全」切换组织调用 refreshWithToken(..., "org-2")
+    fireEvent.click(within(dialog).getByTestId("settings-nav-account"));
     fireEvent.change(within(dialog).getByLabelText("当前组织"), { target: { value: "org-2" } });
     await waitFor(() => {
       expect(refreshSpy).toHaveBeenCalledWith("rt-initial-secret", "org-2");
@@ -14598,7 +14607,8 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       settings: settingsPayload
     });
     render(<SettingsModal />);
-    const modalDialog = screen.getByRole("dialog", { name: "设置 · 供应商与网关" });
+    const modalDialog = screen.getByRole("dialog", { name: "设置" });
+    fireEvent.click(within(modalDialog).getByTestId("settings-nav-providers"));
     const modalHeader = within(modalDialog).getByTestId("provider-card-header");
     const modalMeta = within(modalDialog).getByTestId("provider-card-meta");
     const modalActions = within(modalDialog).getByTestId("provider-card-actions");
@@ -14873,7 +14883,7 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
       act(() => {
         useHarnessStore.getState().setModalOpen("settings", true);
       });
-      expect(screen.getByRole("dialog", { name: "设置 · 供应商与网关" })).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
       expect(screen.queryByTestId("workbench-toast")).toBeNull();
 
       // 2. 弹窗打开期间新触发的 Toast 定位在 top-2.5（modal-top）高于弹窗顶边，关闭弹窗后恢复 top-14
@@ -16452,6 +16462,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       } as unknown as HarnessSettings
     });
     const settingsView = render(<SettingsModal />);
+    fireEvent.click(screen.getByTestId("settings-nav-session"));
     const compactionSection = screen.getByTestId("settings-compaction-section");
     const compactionHeader = compactionSection.firstElementChild as HTMLElement;
     expect(compactionHeader.firstElementChild?.className).toContain("min-w-0");
@@ -16669,6 +16680,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     });
 
     render(<SettingsModal />);
+    fireEvent.click(screen.getByTestId("settings-nav-session"));
 
     const daysInput = screen.getByTestId("auto-archive-days-input") as HTMLInputElement;
     const enabledToggle = screen.getByTestId("auto-archive-enabled-toggle") as HTMLInputElement;

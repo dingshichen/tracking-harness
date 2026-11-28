@@ -1,0 +1,360 @@
+// @vitest-environment happy-dom
+import React from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { HarnessSettings, MemoryFileSummary, SkillSummary } from "@tracking-harness/protocol";
+import { SettingsModal } from "../components/Modals.js";
+import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
+import { useHarnessStore, type SettingsSection } from "../store/useHarnessStore.js";
+
+function createTestSettings(overrides?: Partial<HarnessSettings>): HarnessSettings {
+  return {
+    activeModelId: "prov-1::gpt-4o",
+    providers: [
+      {
+        id: "prov-1",
+        name: "My OpenAI",
+        type: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        enabled: true
+      }
+    ],
+    models: [
+      {
+        id: "prov-1::gpt-4o",
+        providerId: "prov-1",
+        provider: "openai",
+        model: "gpt-4o",
+        label: "GPT-4o",
+        enabled: true,
+        supportsVision: true,
+        supportsReasoning: false,
+        supportedReasoningEfforts: [],
+        reasoningEffort: "medium",
+        contextWindowTokens: 128_000,
+        maxOutputTokens: 16_384,
+        temperature: 0.2,
+        fallbackModels: []
+      }
+    ],
+    systemInstructions: "Always answer in concise Chinese.",
+    permissionMode: "auto",
+    toolPermissionRules: { allow: [], ask: [], deny: [] },
+    autocompactThresholdRatio: 0.82,
+    autocompactBufferRatio: 0.15,
+    mcpServers: [
+      {
+        id: "context7-mcp",
+        name: "Context7 Docs",
+        description: "Documentation lookup connector",
+        transport: "stdio",
+        command: "npx",
+        enabled: true,
+        toolCount: 2
+      }
+    ],
+    plugins: [
+      {
+        id: "docs-bundle",
+        name: "Docs Bundle",
+        description: "Docs skill + MCP",
+        enabled: true,
+        skills: ["repo-audit"],
+        mcpServerIds: ["context7-mcp"]
+      }
+    ],
+    disabledSkillIds: [],
+    disabledMemoryPaths: [],
+    activeGatewayId: "local-daemon",
+    gateways: [],
+    worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false },
+    autoArchivePolicy: { enabled: false, inactiveDays: 30, skipPinned: true },
+    ...overrides
+  };
+}
+
+const SAMPLE_SKILLS: SkillSummary[] = [
+  {
+    id: "repo-audit",
+    name: "repo-audit",
+    description: "Audit repository health",
+    path: "/workspace/.agents/skills/repo-audit/SKILL.md",
+    scope: "project",
+    enabled: true,
+    tokensEstimate: 120
+  }
+];
+
+const SAMPLE_MEMORIES: MemoryFileSummary[] = [
+  {
+    path: "/memories/AGENTS.md",
+    title: "项目 AGENTS.md",
+    scope: "project",
+    enabled: true,
+    tokensEstimate: 45
+  }
+];
+
+describe("SettingsModal 分栏菜单与全局搜索", () => {
+  const realClient = useHarnessStore.getState().client;
+  const realLoadAccountUsageData = useHarnessStore.getState().loadAccountUsageData;
+  const realRefreshCustomizeAssets = useHarnessStore.getState().refreshCustomizeAssets;
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState({
+      client: realClient,
+      loadAccountUsageData: realLoadAccountUsageData,
+      refreshCustomizeAssets: realRefreshCustomizeAssets,
+      platformBridge: null,
+      authStatus: "unauthenticated",
+      currentUser: null,
+      activeOrg: null,
+      organizations: [],
+      executionMode: "cloud",
+      effectiveCatalog: null,
+      settings: null,
+      skills: [],
+      memories: [],
+      settingsModalOpen: false,
+      settingsFocusSection: null
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("非中控模式隐藏账户与用量菜单，按菜单分类独立展示内容并支持指令与 Skills 管理", async () => {
+    const updateSettingsSpy = vi.fn(async (patch: Record<string, unknown>) => {
+      const prev = useHarnessStore.getState().settings!;
+      const next = { ...prev, ...patch } as HarnessSettings;
+      useHarnessStore.setState({ settings: next });
+      return next;
+    });
+    const refreshSpy = vi.fn(async () => {});
+
+    useHarnessStore.setState({
+      platformBridge: createBrowserPlatformBridge({ isDesktop: false, platform: "web" }),
+      authStatus: "unauthenticated",
+      currentUser: null,
+      settings: createTestSettings(),
+      skills: SAMPLE_SKILLS,
+      memories: SAMPLE_MEMORIES,
+      settingsModalOpen: true,
+      settingsFocusSection: null,
+      updateSettings: updateSettingsSpy as never,
+      refreshCustomizeAssets: refreshSpy
+    });
+
+    render(<SettingsModal />);
+    const dialog = screen.getByRole("dialog", { name: "设置" });
+
+    // 1. 默认首屏为「常规与外观」，不应渲染其他分类面板，且隐藏中控专属菜单
+    expect(within(dialog).getByTestId("settings-appearance-section")).toBeTruthy();
+    expect(within(dialog).queryByTestId("settings-permissions-section")).toBeNull();
+    expect(within(dialog).queryByTestId("settings-nav-account")).toBeNull();
+    expect(within(dialog).queryByTestId("settings-nav-usage")).toBeNull();
+
+    // 2. 切换至「指令与记忆」，可保存系统指令并看到记忆文件
+    fireEvent.click(within(dialog).getByTestId("settings-nav-instructions"));
+    expect(within(dialog).getByTestId("settings-instructions-section")).toBeTruthy();
+    expect(within(dialog).getByTestId("memory-item-/memories/AGENTS.md")).toBeTruthy();
+    expect(refreshSpy).toHaveBeenCalled();
+
+    const textarea = within(dialog).getByLabelText("自定义系统指令") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("Always answer in concise Chinese.");
+    fireEvent.change(textarea, { target: { value: "Prefer strict TypeScript." } });
+    fireEvent.click(within(dialog).getByTestId("settings-instructions-save-btn"));
+    await waitFor(() => {
+      expect(updateSettingsSpy).toHaveBeenCalledWith({
+        systemInstructions: "Prefer strict TypeScript."
+      });
+      expect(within(dialog).getByTestId("settings-instructions-feedback").textContent).toBe("已保存");
+    });
+
+    // 3. 切换至「Skills」，展示已发现技能
+    fireEvent.click(within(dialog).getByTestId("settings-nav-skills"));
+    expect(within(dialog).getByTestId("settings-skills-section")).toBeTruthy();
+    expect(within(dialog).getByTestId("skill-item-repo-audit")).toBeTruthy();
+
+    // 4. 切换至「对话与上下文」，同时包含上下文压缩与自动归档
+    fireEvent.click(within(dialog).getByTestId("settings-nav-session"));
+    expect(within(dialog).getByTestId("settings-compaction-section")).toBeTruthy();
+    expect(within(dialog).getByTestId("settings-auto-archive-section")).toBeTruthy();
+  });
+
+  it("中控模式下显示并拆分「账户与安全」与「用量与配额」菜单，按需懒加载用量数据", async () => {
+    const loadUsageSpy = vi.fn(async () => {});
+    const now = new Date().toISOString();
+    useHarnessStore.setState({
+      platformBridge: createBrowserPlatformBridge({ isDesktop: false, platform: "web" }),
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u-1",
+        email: "alice@example.com",
+        displayName: "Alice",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      activeOrg: {
+        id: "org-1",
+        slug: "org-1",
+        name: "Acme Org",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["auto", "ask", "plan", "code"],
+        maxSandboxes: 5,
+        maxRunningSandboxes: 2,
+        sandboxImage: "img",
+        systemInstructionsPrefix: "",
+        createdAt: now,
+        updatedAt: now
+      },
+      organizations: [{ orgId: "org-1", orgSlug: "org-1", orgName: "Acme Org", role: "org_admin" }],
+      settings: createTestSettings(),
+      settingsModalOpen: true,
+      loadAccountUsageData: loadUsageSpy
+    });
+
+    render(<SettingsModal />);
+    const dialog = screen.getByRole("dialog", { name: "设置" });
+    expect(within(dialog).getByTestId("settings-nav-account")).toBeTruthy();
+    expect(within(dialog).getByTestId("settings-nav-usage")).toBeTruthy();
+
+    // 切到「账户与安全」：仅渲染资料与设备会话，不渲染配额 KPI
+    fireEvent.click(within(dialog).getByTestId("settings-nav-account"));
+    await waitFor(() => {
+      expect(loadUsageSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(within(dialog).getByTestId("account-display-name").textContent).toBe("Alice");
+    expect(within(dialog).queryByTestId("kpi-org-tokens")).toBeNull();
+
+    // 切到「用量与配额」：渲染配额 KPI，不渲染个人资料与设备会话
+    fireEvent.click(within(dialog).getByTestId("settings-nav-usage"));
+    await waitFor(() => {
+      expect(loadUsageSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(within(dialog).getByTestId("kpi-org-tokens")).toBeTruthy();
+    expect(within(dialog).queryByTestId("account-display-name")).toBeNull();
+  });
+
+  it("支持设置搜索：中文/英文/动态实体检索、环境感知过滤、键盘直达与 Esc 分级退出", async () => {
+    useHarnessStore.setState({
+      platformBridge: createBrowserPlatformBridge({ isDesktop: false, platform: "web" }),
+      authStatus: "unauthenticated",
+      currentUser: null,
+      settings: createTestSettings(),
+      skills: SAMPLE_SKILLS,
+      memories: SAMPLE_MEMORIES,
+      settingsModalOpen: true,
+      refreshCustomizeAssets: vi.fn(async () => {})
+    });
+
+    const { rerender } = render(<SettingsModal />);
+    const dialog = screen.getByRole("dialog", { name: "设置" });
+    const searchInput = within(dialog).getByTestId("settings-search-input") as HTMLInputElement;
+
+    // 1. Web 端且非中控态：搜“休眠”或“配额”不应出现 Desktop/中控专属设置项
+    fireEvent.change(searchInput, { target: { value: "休眠" } });
+    expect(within(dialog).getByTestId("settings-search-empty")).toBeTruthy();
+    expect(within(dialog).getByTestId("settings-sidebar-empty")).toBeTruthy();
+
+    // 2. 切为 Desktop 端后搜“休眠”可正常命中
+    act(() => {
+      useHarnessStore.setState({
+        platformBridge: createBrowserPlatformBridge({ isDesktop: true, platform: "windows" })
+      });
+    });
+    rerender(<SettingsModal />);
+    expect(within(dialog).getByTestId("settings-search-hit-appearance-prevent-sleep")).toBeTruthy();
+
+    // 3. 搜索框非空时按 Esc 优先清空搜索而非关闭弹窗
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(searchInput.value).toBe("");
+    expect(useHarnessStore.getState().settingsModalOpen).toBe(true);
+
+    // 4. 英文别名搜索 “worktree” 并按 Enter 跳转至对应菜单
+    fireEvent.change(searchInput, { target: { value: "worktree" } });
+    expect(within(dialog).getByTestId("settings-nav-count-worktree").textContent).toBe("1");
+    expect(within(dialog).getByTestId("settings-search-hit-worktree-preferences")).toBeTruthy();
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+    expect(searchInput.value).toBe("");
+    expect(within(dialog).getByTestId("settings-worktree-preferences-section")).toBeTruthy();
+
+    // 5. 动态实体名搜索：输入已配置的连接器名称 “Context7” 并点击结果直达 MCP 菜单
+    fireEvent.change(searchInput, { target: { value: "Context7" } });
+    const dynHit = within(dialog).getByTestId("settings-search-hit-dyn-mcp-context7-mcp");
+    fireEvent.click(dynHit);
+    expect(within(dialog).getByTestId("settings-mcp-section")).toBeTruthy();
+    expect(searchInput.value).toBe("");
+
+    // 6. 搜索框为空时按 Esc 正常关闭弹窗
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useHarnessStore.getState().settingsModalOpen).toBe(false);
+  });
+
+  it("openSettings(section) 覆盖全部 13 种 SettingsSection 并定位到对应菜单", async () => {
+    const now = new Date().toISOString();
+    useHarnessStore.setState({
+      platformBridge: createBrowserPlatformBridge({ isDesktop: false, platform: "web" }),
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u-sec",
+        email: "sec@example.com",
+        displayName: "Sec User",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      activeOrg: {
+        id: "org-1",
+        slug: "org-1",
+        name: "Acme Org",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["auto", "ask", "plan", "code"],
+        maxSandboxes: 5,
+        maxRunningSandboxes: 2,
+        sandboxImage: "img",
+        systemInstructionsPrefix: "",
+        createdAt: now,
+        updatedAt: now
+      },
+      organizations: [{ orgId: "org-1", orgSlug: "org-1", orgName: "Acme Org", role: "member" }],
+      settings: createTestSettings(),
+      skills: SAMPLE_SKILLS,
+      memories: SAMPLE_MEMORIES,
+      loadAccountUsageData: vi.fn(async () => {}),
+      refreshCustomizeAssets: vi.fn(async () => {})
+    });
+
+    const cases: Array<{ section: SettingsSection; expectedTestId: string }> = [
+      { section: "appearance", expectedTestId: "settings-appearance-section" },
+      { section: "account", expectedTestId: "account-display-name" },
+      { section: "usage", expectedTestId: "kpi-org-tokens" },
+      { section: "providers", expectedTestId: "control-center-providers-section" },
+      { section: "permissions", expectedTestId: "settings-permissions-section" },
+      { section: "compaction", expectedTestId: "settings-compaction-section" },
+      { section: "autoArchive", expectedTestId: "settings-auto-archive-section" },
+      { section: "worktree", expectedTestId: "settings-worktree-preferences-section" },
+      { section: "gateway", expectedTestId: "settings-gateway-section" },
+      { section: "instructions", expectedTestId: "settings-instructions-section" },
+      { section: "skills", expectedTestId: "settings-skills-section" },
+      { section: "mcp", expectedTestId: "settings-mcp-section" },
+      { section: "plugins", expectedTestId: "settings-plugins-section" }
+    ];
+
+    render(<SettingsModal />);
+
+    for (const item of cases) {
+      act(() => {
+        useHarnessStore.getState().openSettings(item.section);
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId(item.expectedTestId)).toBeTruthy();
+      });
+      act(() => {
+        useHarnessStore.getState().setModalOpen("settings", false);
+      });
+    }
+  });
+});

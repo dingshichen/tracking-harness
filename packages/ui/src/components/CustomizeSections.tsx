@@ -69,7 +69,10 @@ const MEMORY_QUICK_TEMPLATES: Array<{
  * Customize 弹窗内的 Skills 分组启停与 SKILL.md 只读预览面板。
  * @author ding.shichen
  */
-export const CustomizeSkillsSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen }) => {
+export const CustomizeSkillsSection: React.FC<{
+  modalOpen: boolean;
+  highlightedAnchor?: string | null;
+}> = ({ modalOpen, highlightedAnchor = null }) => {
   const { skills, toggleSkill, readSkillContent } = useHarnessStore();
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
   const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
@@ -226,7 +229,10 @@ export const CustomizeSkillsSection: React.FC<{ modalOpen: boolean }> = ({ modal
   };
 
   return (
-    <section className="space-y-2">
+    <section
+      data-setting-anchor="customize-skills"
+      className={`space-y-2 ${highlightedAnchor === "customize-skills" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="font-semibold">已发现 Skills（{skills.length}）</div>
         {skills.length > 0 && (
@@ -273,7 +279,10 @@ export const CustomizeSkillsSection: React.FC<{ modalOpen: boolean }> = ({ modal
  * Customize 弹窗内的 Memory 文件在线查看、编辑保存与按文件启停面板。
  * @author ding.shichen
  */
-export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modalOpen }) => {
+export const CustomizeMemorySection: React.FC<{
+  modalOpen: boolean;
+  highlightedAnchor?: string | null;
+}> = ({ modalOpen, highlightedAnchor = null }) => {
   const { memories, toggleMemoryFile, readMemoryFile, writeMemoryFile } = useHarnessStore();
   const [busyPaths, setBusyPaths] = useState<Record<string, boolean>>({});
   const [activePath, setActivePath] = useState<string | null>(null);
@@ -478,7 +487,10 @@ export const CustomizeMemorySection: React.FC<{ modalOpen: boolean }> = ({ modal
       : undefined;
 
   return (
-    <section className="space-y-2">
+    <section
+      data-setting-anchor="customize-memory"
+      className={`space-y-2 ${highlightedAnchor === "customize-memory" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="font-semibold">记忆文件（{memories.length}）</div>
         <div className="flex flex-wrap items-center gap-2">

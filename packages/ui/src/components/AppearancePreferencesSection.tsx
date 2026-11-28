@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { AlertTriangle, Bell, BatteryCharging, CornerDownLeft, Monitor, Moon, Palette, Sun, Type } from "lucide-react";
+import { AlertTriangle, BatteryCharging, Bell, CornerDownLeft, Monitor, Moon, Palette, Sun, Type } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
-import { Badge, Button, Card, Switch } from "../primitives/index.js";
+import { Badge, Button, Switch } from "../primitives/index.js";
 import {
   FONT_SIZE_PRESET_META,
   getBrowserNotificationPermission,
@@ -31,6 +31,12 @@ const SEND_SHORTCUT_OPTIONS: ReadonlyArray<{
   { id: "ctrl_enter", label: "Ctrl+Enter", hint: "Ctrl/Cmd+Enter 发送 · Enter 换行" }
 ];
 
+function anchorHighlightClass(active: boolean): string {
+  return active
+    ? "rounded-xl px-2.5 -mx-2.5 ring-2 ring-accent/50 bg-accent-soft/30 transition"
+    : "transition";
+}
+
 /**
  * Settings 弹窗内的「外观与交互偏好」分区：
  * 1) 主题切换（浅色 / 深色 / 跟随系统）；
@@ -43,7 +49,9 @@ const SEND_SHORTCUT_OPTIONS: ReadonlyArray<{
  */
 export const AppearancePreferencesSection: React.FC<{
   sectionRef?: React.RefObject<HTMLElement | null>;
-}> = ({ sectionRef }) => {
+  embedded?: boolean;
+  highlightedAnchor?: string | null;
+}> = ({ sectionRef, embedded = false, highlightedAnchor = null }) => {
   const {
     themePreference,
     theme,
@@ -88,246 +96,274 @@ export const AppearancePreferencesSection: React.FC<{
       ref={sectionRef}
       tabIndex={-1}
       data-testid="settings-appearance-section"
-      className="space-y-3 pt-4 outline-none border-t border-subtle"
+      className={
+        embedded
+          ? "space-y-4 outline-none"
+          : "space-y-3 pt-4 outline-none border-t border-subtle"
+      }
     >
-      <div>
-        <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-          <Palette className="h-3.5 w-3.5 text-accent" />
-          <span>外观与交互偏好</span>
-        </h3>
-        <p className="mt-0.5 text-[11px] text-fg-secondary">
-          配置主题外观、正文字号缩放、消息发送快捷键与后台任务提醒。
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {/* Theme Mode */}
-        <Card variant="sidebar" padding="sm" className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-fg">
-              主题模式
-            </span>
-            {themePreference === "system" && (
-              <span
-                data-testid="theme-system-resolved"
-                className="font-code text-[10px] text-fg-muted"
-              >
-                当前：{theme === "dark" ? "深色" : "浅色"}
-              </span>
-            )}
-          </div>
-          <div
-            role="radiogroup"
-            aria-label="主题模式"
-            className="grid grid-cols-3 gap-1 rounded-lg p-1 bg-elevated"
-          >
-            {THEME_OPTIONS.map(({ id, label, Icon }) => {
-              const selected = themePreference === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  data-testid={`theme-option-${id}`}
-                  onClick={() => setThemePreference(id)}
-                  className={`flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium transition hover:bg-hover border ${selected ? "bg-accent-soft" : "bg-transparent"} ${selected ? "text-accent" : "text-fg-secondary"} ${selected ? "border-accent" : "border-transparent"}`}
-                >
-                  <Icon className="h-3 w-3 shrink-0" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="text-[10.5px] leading-snug text-fg-muted">
-            跟随系统会在操作系统切换浅色/深色模式时自动同步界面主题。
+      {!embedded && (
+        <div>
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+            <Palette className="h-3.5 w-3.5 text-accent" />
+            <span>外观与交互偏好</span>
+          </h3>
+          <p className="mt-0.5 text-[11px] text-fg-secondary">
+            配置主题外观、正文字号缩放、消息发送快捷键与后台任务提醒。
           </p>
-        </Card>
+        </div>
+      )}
 
-        {/* Prose Font Scale */}
-        <Card variant="sidebar" padding="sm" className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 text-xs font-medium text-fg">
-              <Type className="h-3.5 w-3.5 text-fg-secondary" />
-              <span>正文字号大小</span>
-            </span>
-            <span className="font-code text-[10px] text-fg-muted">
-              {FONT_SIZE_PRESET_META.find((item) => item.id === fontSizePreset)?.pxLabel ?? "16px"}
-            </span>
-          </div>
+      {/* 外观设置分组 */}
+      <div className="space-y-1">
+        <div className="pb-1 text-[11px] font-semibold text-fg-secondary">外观</div>
+        <div className="divide-y divide-subtle rounded-xl border border-subtle bg-sidebar/50 px-3.5">
+          {/* Theme Mode */}
           <div
-            role="radiogroup"
-            aria-label="正文字号大小"
-            className="grid grid-cols-4 gap-1 rounded-lg p-1 bg-elevated"
+            data-setting-anchor="appearance-theme"
+            className={`flex flex-wrap items-center justify-between gap-3 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-theme")}`}
           >
-            {FONT_SIZE_PRESET_META.map((item) => {
-              const selected = fontSizePreset === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  data-testid={`font-size-option-${item.id}`}
-                  onClick={() => setFontSizePreset(item.id)}
-                  className={`flex flex-col items-center justify-center rounded-md px-1.5 py-1 text-[11px] font-medium transition hover:bg-hover border ${selected ? "bg-accent-soft" : "bg-transparent"} ${selected ? "text-accent" : "text-fg-secondary"} ${selected ? "border-accent" : "border-transparent"}`}
-                >
-                  <span>{item.label}</span>
-                  <span className="font-code text-[9.5px] opacity-80">{item.pxLabel}</span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="text-[10.5px] leading-snug text-fg-muted">
-            同步缩放助手正文、用户气泡、侧边对话与 Markdown 产物字号。
-          </p>
-        </Card>
-      </div>
-
-      {/* Send Shortcut */}
-      <div
-        className="space-y-2 rounded-xl p-3 bg-sidebar border border-subtle"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 text-xs font-medium text-fg">
-            <CornerDownLeft className="h-3.5 w-3.5 text-fg-secondary" />
-            <span>消息发送快捷键</span>
-          </span>
-          <span className="text-[10.5px] text-fg-muted">
-            已启用中文 IME 输入法候选回车保护
-          </span>
-        </div>
-        <div
-          role="radiogroup"
-          aria-label="消息发送快捷键"
-          className="grid grid-cols-1 gap-2 sm:grid-cols-2"
-        >
-          {SEND_SHORTCUT_OPTIONS.map((opt) => {
-            const selected = sendShortcut === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                data-testid={`send-shortcut-option-${opt.id}`}
-                onClick={() => setSendShortcut(opt.id)}
-                className={`flex flex-col items-start gap-0.5 rounded-lg px-3 py-2 text-left transition hover:bg-hover text-fg border ${selected ? "bg-accent-soft" : "bg-elevated"} ${selected ? "border-accent" : "border-subtle"}`}
-              >
-                <span
-                  className={`font-code text-xs font-semibold ${selected ? "text-accent" : "text-fg"}`}
-                >
-                  {opt.label}
-                </span>
-                <span className="text-[10.5px] text-fg-secondary">
-                  {opt.hint}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Notifications & Desktop Prevent Sleep */}
-      <div className="space-y-2">
-        <div
-          className="flex items-start justify-between gap-3 rounded-xl p-3 bg-sidebar border border-subtle"
-        >
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <Bell className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
-              <span className="text-xs font-medium text-fg">
-                任务状态通知
-              </span>
-              {!isDesktop && (
-                <span
-                  data-testid="browser-notification-permission-badge"
-                  data-permission-state={browserPermission}
-                  className={`font-code rounded px-1.5 py-0.5 text-[10px] ${
-                    browserPermission === "granted"
-                      ? "bg-accent-soft text-accent"
-                      : browserPermission === "denied"
-                        ? "bg-status-warn-bg text-status-warn-fg border border-warn/25"
-                        : "bg-elevated text-fg-muted"
-                  }`}
-                >
-                  {browserPermission === "granted"
-                    ? "浏览器已允许"
-                    : browserPermission === "denied"
-                      ? "浏览器已拦截"
-                      : browserPermission === "default"
-                        ? "需要授权"
-                        : "浏览器不支持通知 API"}
-                </span>
-              )}
-            </div>
-            <p className="text-[10.5px] leading-snug text-fg-muted">
-              当窗口失焦且助手需要审批、澄清、浏览器接管、执行完成或失败时发送提醒。
-            </p>
-            {!isDesktop && notificationsEnabled && browserPermission === "default" && (
-              <Button
-                variant="primary"
-                size="xs"
-                data-testid="request-notification-permission-btn"
-                onClick={() => void handleRequestBrowserPermission()}
-                className="mt-1 rounded-md text-[10.5px] hover:bg-accent hover:opacity-90"
-              >
-                允许浏览器通知
-              </Button>
-            )}
-            {!isDesktop && notificationsEnabled && browserPermission === "denied" && (
-              <div
-                role="status"
-                data-testid="browser-notification-denied-hint"
-                className="mt-1.5 flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[10.5px] leading-snug bg-status-warn-bg text-status-warn-fg border border-warn/25"
-              >
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>
-                  当前站点通知权限已被浏览器拦截。请点击地址栏左侧的站点权限图标，将「通知」改为「允许」并刷新页面后即可恢复提醒。
-                </span>
-              </div>
-            )}
-          </div>
-          <Switch
-            checked={notificationsEnabled}
-            tone={!isDesktop && browserPermission === "denied" ? "warn" : "accent"}
-            onCheckedChange={() => void handleToggleNotifications()}
-            aria-label="开启异步任务状态通知"
-            data-testid="setting-notifications-toggle"
-          />
-        </div>
-
-        {isDesktop && (
-          <div
-            data-testid="desktop-prevent-sleep-row"
-            className="flex items-start justify-between gap-3 rounded-xl p-3 bg-sidebar border border-subtle"
-          >
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <BatteryCharging
-                  className={`h-3.5 w-3.5 shrink-0 ${preventSleepActive ? "text-accent" : "text-fg-secondary"}`}
-                />
-                <span className="text-xs font-medium text-fg">
-                  运行时防止系统休眠
-                </span>
-                {preventSleepActive && (
-                  <Badge data-testid="prevent-sleep-active-badge" tone="soft" size="xs" mono>
-                    已激活
-                  </Badge>
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-fg">主题模式</span>
+                {themePreference === "system" && (
+                  <span
+                    data-testid="theme-system-resolved"
+                    className="font-code text-[10px] text-fg-muted"
+                  >
+                    当前：{theme === "dark" ? "深色" : "浅色"}
+                  </span>
                 )}
               </div>
-              <p className="text-[10.5px] leading-snug text-fg-muted">
-                本地助手执行任务期间保持电脑唤醒；任务空闲、暂停或中止后自动释放。
+              <p className="text-[11px] leading-snug text-fg-muted">
+                跟随系统会在操作系统切换浅色/深色模式时自动同步界面主题。
               </p>
             </div>
+            <div
+              role="radiogroup"
+              aria-label="主题模式"
+              className="inline-grid shrink-0 grid-cols-3 gap-1 rounded-lg bg-elevated p-1 border border-subtle"
+            >
+              {THEME_OPTIONS.map(({ id, label, Icon }) => {
+                const selected = themePreference === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-testid={`theme-option-${id}`}
+                    onClick={() => setThemePreference(id)}
+                    className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition hover:bg-hover border ${
+                      selected
+                        ? "bg-accent-soft text-accent border-accent"
+                        : "bg-transparent text-fg-secondary border-transparent"
+                    }`}
+                  >
+                    <Icon className="h-3 w-3 shrink-0" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Prose Font Scale */}
+          <div
+            data-setting-anchor="appearance-font-size"
+            className={`flex flex-wrap items-center justify-between gap-3 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-font-size")}`}
+          >
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex items-center gap-1.5">
+                <Type className="h-3.5 w-3.5 text-fg-secondary" />
+                <span className="text-xs font-medium text-fg">正文字号大小</span>
+                <span className="font-code text-[10px] text-fg-muted">
+                  {FONT_SIZE_PRESET_META.find((item) => item.id === fontSizePreset)?.pxLabel ?? "16px"}
+                </span>
+              </div>
+              <p className="text-[11px] leading-snug text-fg-muted">
+                同步缩放助手正文、用户气泡、侧边对话与 Markdown 产物字号。
+              </p>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="正文字号大小"
+              className="inline-grid shrink-0 grid-cols-4 gap-1 rounded-lg bg-elevated p-1 border border-subtle"
+            >
+              {FONT_SIZE_PRESET_META.map((item) => {
+                const selected = fontSizePreset === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-testid={`font-size-option-${item.id}`}
+                    onClick={() => setFontSizePreset(item.id)}
+                    className={`flex flex-col items-center justify-center rounded-md px-2 py-1 text-[11px] font-medium transition hover:bg-hover border ${
+                      selected
+                        ? "bg-accent-soft text-accent border-accent"
+                        : "bg-transparent text-fg-secondary border-transparent"
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    <span className="font-code text-[9.5px] opacity-80">{item.pxLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 交互与通知分组 */}
+      <div className="space-y-1">
+        <div className="pb-1 text-[11px] font-semibold text-fg-secondary">交互与通知</div>
+        <div className="divide-y divide-subtle rounded-xl border border-subtle bg-sidebar/50 px-3.5">
+          {/* Send Shortcut */}
+          <div
+            data-setting-anchor="appearance-send-shortcut"
+            className={`space-y-2 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-send-shortcut")}`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-fg">
+                <CornerDownLeft className="h-3.5 w-3.5 text-fg-secondary" />
+                <span>消息发送快捷键</span>
+              </span>
+              <span className="text-[10.5px] text-fg-muted">
+                已启用中文 IME 输入法候选回车保护
+              </span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="消息发送快捷键"
+              className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+            >
+              {SEND_SHORTCUT_OPTIONS.map((opt) => {
+                const selected = sendShortcut === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-testid={`send-shortcut-option-${opt.id}`}
+                    onClick={() => setSendShortcut(opt.id)}
+                    className={`flex flex-col items-start gap-0.5 rounded-lg px-3 py-2 text-left transition hover:bg-hover text-fg border ${
+                      selected ? "bg-accent-soft border-accent" : "bg-elevated border-subtle"
+                    }`}
+                  >
+                    <span
+                      className={`font-code text-xs font-semibold ${selected ? "text-accent" : "text-fg"}`}
+                    >
+                      {opt.label}
+                    </span>
+                    <span className="text-[10.5px] text-fg-secondary">{opt.hint}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Notifications */}
+          <div
+            data-setting-anchor="appearance-notifications"
+            className={`flex items-start justify-between gap-3 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-notifications")}`}
+          >
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Bell className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
+                <span className="text-xs font-medium text-fg">任务状态通知</span>
+                {!isDesktop && (
+                  <span
+                    data-testid="browser-notification-permission-badge"
+                    data-permission-state={browserPermission}
+                    className={`font-code rounded px-1.5 py-0.5 text-[10px] ${
+                      browserPermission === "granted"
+                        ? "bg-accent-soft text-accent"
+                        : browserPermission === "denied"
+                          ? "bg-status-warn-bg text-status-warn-fg border border-warn/25"
+                          : "bg-elevated text-fg-muted"
+                    }`}
+                  >
+                    {browserPermission === "granted"
+                      ? "浏览器已允许"
+                      : browserPermission === "denied"
+                        ? "浏览器已拦截"
+                        : browserPermission === "default"
+                          ? "需要授权"
+                          : "浏览器不支持通知 API"}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] leading-snug text-fg-muted">
+                当窗口失焦且助手需要审批、澄清、浏览器接管、执行完成或失败时发送提醒。
+              </p>
+              {!isDesktop && notificationsEnabled && browserPermission === "default" && (
+                <Button
+                  variant="primary"
+                  size="xs"
+                  data-testid="request-notification-permission-btn"
+                  onClick={() => void handleRequestBrowserPermission()}
+                  className="mt-1 rounded-md text-[10.5px] hover:bg-accent hover:opacity-90"
+                >
+                  允许浏览器通知
+                </Button>
+              )}
+              {!isDesktop && notificationsEnabled && browserPermission === "denied" && (
+                <div
+                  role="status"
+                  data-testid="browser-notification-denied-hint"
+                  className="mt-1.5 flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[10.5px] leading-snug bg-status-warn-bg text-status-warn-fg border border-warn/25"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    当前站点通知权限已被浏览器拦截。请点击地址栏左侧的站点权限图标，将「通知」改为「允许」并刷新页面后即可恢复提醒。
+                  </span>
+                </div>
+              )}
+            </div>
             <Switch
-              checked={preventSleepEnabled}
-              onCheckedChange={(next) => setPreventSleepEnabled(next)}
-              aria-label="运行任务期间防止系统休眠"
-              data-testid="setting-prevent-sleep-toggle"
+              checked={notificationsEnabled}
+              tone={!isDesktop && browserPermission === "denied" ? "warn" : "accent"}
+              onCheckedChange={() => void handleToggleNotifications()}
+              aria-label="开启异步任务状态通知"
+              data-testid="setting-notifications-toggle"
             />
           </div>
-        )}
+
+          {/* Desktop Prevent Sleep */}
+          {isDesktop && (
+            <div
+              data-testid="desktop-prevent-sleep-row"
+              data-setting-anchor="appearance-prevent-sleep"
+              className={`flex items-start justify-between gap-3 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-prevent-sleep")}`}
+            >
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <BatteryCharging
+                    className={`h-3.5 w-3.5 shrink-0 ${preventSleepActive ? "text-accent" : "text-fg-secondary"}`}
+                  />
+                  <span className="text-xs font-medium text-fg">运行时防止系统休眠</span>
+                  {preventSleepActive && (
+                    <Badge data-testid="prevent-sleep-active-badge" tone="soft" size="xs" mono>
+                      已激活
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-[11px] leading-snug text-fg-muted">
+                  本地助手执行任务期间保持电脑唤醒；任务空闲、暂停或中止后自动释放。
+                </p>
+              </div>
+              <Switch
+                checked={preventSleepEnabled}
+                onCheckedChange={(next) => setPreventSleepEnabled(next)}
+                aria-label="运行任务期间防止系统休眠"
+                data-testid="setting-prevent-sleep-toggle"
+              />
+            </div>
+          )}
+        </div>
       </div>
     </section>
   );

@@ -18,7 +18,9 @@ import { Button, Card, Input } from "../primitives/index.js";
 export const AutoArchiveSettingsSection: React.FC<{
   sectionRef?: React.RefObject<HTMLElement | null>;
   daysInputRef?: React.RefObject<HTMLInputElement | null>;
-}> = ({ sectionRef, daysInputRef }) => {
+  embedded?: boolean;
+  highlightedAnchor?: string | null;
+}> = ({ sectionRef, daysInputRef, embedded = false, highlightedAnchor = null }) => {
   const { settings, settingsModalOpen, updateSettings } = useHarnessStore();
   const savedEnabled = Boolean(settings?.autoArchivePolicy?.enabled);
   const savedDays = normalizeAutoArchiveDays(settings?.autoArchivePolicy?.inactiveDays);
@@ -133,7 +135,12 @@ export const AutoArchiveSettingsSection: React.FC<{
       ref={sectionRef}
       tabIndex={-1}
       data-testid="settings-auto-archive-section"
-      className="space-y-3 pt-4 outline-none border-t border-subtle"
+      data-setting-anchor="session-auto-archive"
+      className={`${
+        embedded
+          ? "space-y-3 pt-5 outline-none border-t border-subtle"
+          : "space-y-3 pt-4 outline-none border-t border-subtle"
+      } ${highlightedAnchor === "session-auto-archive" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>

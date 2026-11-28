@@ -245,7 +245,9 @@ export type SettingsSection =
   | "appearance"
   | "gateway"
   | "account"
-  | "usage";
+  | "usage"
+  | "instructions"
+  | "skills";
 
 export interface UiCompactionRecord {
   id: string;

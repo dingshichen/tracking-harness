@@ -1992,7 +1992,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <button
             type="button"
             aria-label="前往设置配置模型"
-            onClick={() => setModalOpen("settings", true)}
+            onClick={() => openSettings("providers")}
             className="rounded-md px-1.5 py-0.5 transition hover:bg-hover text-accent"
           >
             前往设置配置模型
