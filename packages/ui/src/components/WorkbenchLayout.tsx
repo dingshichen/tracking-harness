@@ -308,7 +308,12 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     ? formatSessionTitleForDisplay(activeSession.title)
     : "新对话";
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const conversationColumnRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [toastAnchorStyle, setToastAnchorStyle] = useState<{
+    left: number;
+    maxWidth: number;
+  } | null>(null);
 
   useEffect(() => {
     const updateWidth = () => setViewportWidth(window.innerWidth);
@@ -373,6 +378,47 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     Boolean(worktreeCleanupModal) ||
     domModalOpen;
   const previousCompactWorkspace = useRef(compactWorkspace);
+
+  useLayoutEffect(() => {
+    if (!toastMessage || hasOpenModal) {
+      setToastAnchorStyle(null);
+      return;
+    }
+    const updateToastAnchor = () => {
+      const col = conversationColumnRef.current;
+      if (!col) {
+        setToastAnchorStyle(null);
+        return;
+      }
+      const rect = col.getBoundingClientRect();
+      if (rect.width <= 0) {
+        setToastAnchorStyle(null);
+        return;
+      }
+      const maxWidth = Math.max(180, Math.min(Math.floor(rect.width - 24), 512));
+      const rawCenter = Math.round(rect.left + rect.width / 2);
+      const halfLimit = Math.ceil(maxWidth / 2) + 8;
+      const clampedLeft =
+        window.innerWidth > halfLimit * 2
+          ? Math.max(halfLimit, Math.min(rawCenter, window.innerWidth - halfLimit))
+          : Math.round(window.innerWidth / 2);
+      setToastAnchorStyle({ left: clampedLeft, maxWidth });
+    };
+    updateToastAnchor();
+    window.addEventListener("resize", updateToastAnchor);
+    return () => window.removeEventListener("resize", updateToastAnchor);
+  }, [
+    toastMessage,
+    hasOpenModal,
+    showArtifact,
+    showDiff,
+    showBrowser,
+    renderLeftSidebarInline,
+    rightInspectorVisible,
+    sideChatOpen,
+    renderFilesPane,
+    viewportWidth
+  ]);
 
   useEffect(() => {
     if (previousCompactWorkspace.current === compactWorkspace) return;
@@ -540,6 +586,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <div
+                ref={conversationColumnRef}
                 data-testid="main-conversation-column"
                 className="flex min-w-[420px] flex-1 flex-col overflow-hidden"
               >
@@ -607,12 +654,21 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           aria-live="polite"
           data-testid="workbench-toast"
           data-toast-placement={hasOpenModal ? "modal-top" : "workbench"}
-          className={`pointer-events-none fixed ${hasOpenModal ? "top-2.5" : "top-14"} left-1/2 z-[100] max-w-[min(25rem,calc(100vw-2rem))] -translate-x-1/2 truncate rounded-full px-4 py-1.5 text-center text-xs font-medium xl:max-w-[min(32rem,calc(100vw-2rem))]`}
+          data-toast-anchor={!hasOpenModal && toastAnchorStyle ? "conversation-column" : undefined}
+          className={`pointer-events-none fixed ${hasOpenModal ? "top-2.5" : "top-14"} ${
+            !hasOpenModal && toastAnchorStyle ? "" : "left-1/2"
+          } z-[100] max-w-[min(25rem,calc(100vw-2rem))] -translate-x-1/2 truncate rounded-full px-4 py-1.5 text-center text-xs font-medium xl:max-w-[min(32rem,calc(100vw-2rem))]`}
           style={{
             backgroundColor: "var(--bg-elevated)",
             border: "1px solid var(--border-strong)",
             boxShadow: "var(--shadow-popover)",
-            color: "var(--text-primary)"
+            color: "var(--text-primary)",
+            ...(!hasOpenModal && toastAnchorStyle
+              ? {
+                  left: `${toastAnchorStyle.left}px`,
+                  maxWidth: `${toastAnchorStyle.maxWidth}px`
+                }
+              : {})
           }}
         >
           {toastMessage.text}

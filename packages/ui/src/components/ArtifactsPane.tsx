@@ -152,24 +152,25 @@ export const ArtifactsPane: React.FC = () => {
           }
         ]);
       }}
-      className="flex h-full w-[44%] min-w-0 max-w-full flex-col"
+      className="@container flex h-full w-[44%] min-w-0 max-w-full flex-col"
       style={{
         backgroundColor: "var(--bg-elevated)",
         borderLeft: "1px solid var(--border-subtle)"
       }}
     >
       <header
-        className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5"
+        data-testid="artifact-pane-header"
+        className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1 px-2.5 py-1 @[350px]:h-11 @[350px]:flex-nowrap @[350px]:py-0"
         style={{ borderBottom: "1px solid var(--border-subtle)" }}
       >
-        <div className="flex min-w-[min(100%,220px)] max-w-full flex-1 items-center gap-2">
+        <div className="flex min-w-[min(100%,150px)] flex-1 items-center gap-1.5 @[350px]:min-w-0">
           <span
             role="heading"
             aria-level={2}
             aria-label={active.title}
             title={active.title}
             data-testid="artifact-header-title"
-            className="min-w-0 truncate text-sm font-medium"
+            className="min-w-0 truncate text-[13px] font-medium"
           >
             {active.title}
           </span>
@@ -190,31 +191,33 @@ export const ArtifactsPane: React.FC = () => {
           )}
         </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
           <div
-            className="flex rounded-lg p-0.5 text-xs"
+            className="mr-0.5 flex shrink-0 rounded-lg p-0.5 text-[11px]"
             style={{ backgroundColor: "var(--bg-hover)" }}
           >
             <button
               type="button"
+              aria-pressed={tab === "preview"}
               onClick={() => setTab("preview")}
-              className="flex items-center gap-1 rounded-md px-2 py-1"
+              className="flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5"
               style={{
                 backgroundColor: tab === "preview" ? "var(--bg-elevated)" : "transparent"
               }}
             >
-              <Eye className="h-3 w-3" />
+              <Eye className="hidden h-3 w-3 2xl:inline" />
               <span>预览</span>
             </button>
             <button
               type="button"
+              aria-pressed={tab === "code"}
               onClick={() => setTab("code")}
-              className="flex items-center gap-1 rounded-md px-2 py-1"
+              className="flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5"
               style={{
                 backgroundColor: tab === "code" ? "var(--bg-elevated)" : "transparent"
               }}
             >
-              <Code className="h-3 w-3" />
+              <Code className="hidden h-3 w-3 2xl:inline" />
               <span>代码</span>
             </button>
           </div>
@@ -223,7 +226,7 @@ export const ArtifactsPane: React.FC = () => {
             title="复制产物"
             aria-label="复制产物"
             onClick={() => void handleCopy()}
-            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+            className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
           >
             {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
           </button>
@@ -233,7 +236,7 @@ export const ArtifactsPane: React.FC = () => {
             aria-label="保存到工作区"
             disabled={savingWorkspace}
             onClick={() => void handleSaveToWorkspace()}
-            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            className="rounded-lg p-1 hover:bg-[var(--bg-hover)] disabled:opacity-50"
           >
             {savingWorkspace ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -250,7 +253,7 @@ export const ArtifactsPane: React.FC = () => {
               title="在组织内只读分享此产物"
               aria-label="在组织内只读分享此产物"
               onClick={() => openShareModal("artifact", active.artifactId)}
-              className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+              className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
             >
               <Share2 className="h-3.5 w-3.5" />
             </button>
@@ -260,7 +263,7 @@ export const ArtifactsPane: React.FC = () => {
             title="导出产物"
             aria-label="导出产物"
             onClick={handleDownload}
-            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+            className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
           >
             <Download className="h-3.5 w-3.5" />
           </button>
@@ -269,7 +272,7 @@ export const ArtifactsPane: React.FC = () => {
             title="关闭产物面板"
             aria-label="关闭产物面板"
             onClick={() => openArtifact(null)}
-            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+            className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
