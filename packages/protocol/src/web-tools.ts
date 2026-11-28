@@ -84,7 +84,7 @@ export const WEB_TOOLS_PROVIDER_CATALOG: readonly WebToolsProviderCatalogEntry[]
     supportsFetch: true,
     implemented: true,
     supportsLinkedLlmProvider: true,
-    description: "对接 DeepSeek 独立 Search & Fetch API，返回高相关性网页摘要与 Markdown 正文。"
+    description: "对接 DeepSeek 独立网页搜索与抓取 API，返回高相关性网页摘要与 Markdown 正文。"
   },
   {
     type: "tavily",

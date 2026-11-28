@@ -2908,4 +2908,268 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(myRefreshBtn.textContent).toContain("刷新");
     myUsageView.unmount();
   });
+
+  it("handles WebToolsView disabled sub-toggles, policy status bar, credential labels, collapse button guard, action notices and auditor empty state (#161)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-161-web-tools"
+    });
+
+    const deepseekLlmProvider: ControlProviderSummary = {
+      id: "prov-ds-llm-1",
+      orgId: "org-1",
+      ownerUserId: null,
+      scope: "org",
+      name: "组织 DeepSeek 主线路",
+      type: "deepseek",
+      baseUrl: "https://api.deepseek.com",
+      apiKeyMasked: "sk-ds****8899",
+      hasApiKey: true,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const webToolStore: WebToolProviderSummary[] = [];
+    let currentConfig = {
+      enabled: false,
+      searchEnabled: true,
+      fetchEnabled: true,
+      defaultSearchProviderId: null as string | null,
+      defaultFetchProviderId: null as string | null,
+      fallbackSearchProviderIds: [] as string[],
+      fallbackFetchProviderIds: [] as string[],
+      defaultSearchCount: 10,
+      defaultLocalization: "",
+      maxFetchContentChars: 40000,
+      timeoutMs: 20000,
+      allowDomainPatterns: [] as string[],
+      denyDomainPatterns: [] as string[]
+    };
+
+    const updateCfgSpy = vi.fn(async (patch) => {
+      currentConfig = { ...currentConfig, ...patch };
+      return { ...currentConfig };
+    });
+
+    const createWebToolSpy = vi.fn(async (input) => {
+      const created: WebToolProviderSummary = {
+        id: "wtp-161",
+        orgId: "org-1",
+        name: input.name,
+        type: input.type,
+        baseUrl: input.baseUrl ?? "https://api.deepseek.com",
+        credentialSource: input.credentialSource ?? "direct",
+        linkedLlmProviderId: input.linkedLlmProviderId ?? null,
+        linkedLlmProviderName:
+          input.credentialSource === "linked_llm_provider" ? "组织 DeepSeek 主线路" : null,
+        apiKeyMasked: input.credentialSource === "direct" ? "sk-wt****1610" : null,
+        apiKeyEnv: input.apiKeyEnv ?? null,
+        hasApiKey: true,
+        extraConfig: {},
+        enabled: input.enabled ?? true,
+        remark: input.remark ?? null,
+        lastCheckedAt: null,
+        lastCheckStatus: null,
+        lastCheckLatencyMs: null,
+        createdAt: now,
+        updatedAt: now
+      };
+      webToolStore.push(created);
+      return created;
+    });
+
+    const updateWebToolSpy = vi.fn(async (id, patch) => {
+      const idx = webToolStore.findIndex((item) => item.id === id);
+      const updated: WebToolProviderSummary = {
+        ...webToolStore[idx]!,
+        ...patch,
+        name: patch.name ?? webToolStore[idx]!.name,
+        enabled: patch.enabled ?? webToolStore[idx]!.enabled,
+        updatedAt: now
+      };
+      webToolStore[idx] = updated;
+      return updated;
+    });
+
+    const deleteWebToolSpy = vi.fn(async (id) => {
+      const idx = webToolStore.findIndex((item) => item.id === id);
+      if (idx >= 0) webToolStore.splice(idx, 1);
+      return { deleted: true };
+    });
+
+    const adminClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listProviders: vi.fn(async () => [deepseekLlmProvider]),
+      getWebToolsConfig: vi.fn(async () => ({ ...currentConfig })),
+      updateWebToolsConfig: updateCfgSpy,
+      listWebToolProviders: vi.fn(async () => [...webToolStore]),
+      createWebToolProvider: createWebToolSpy,
+      updateWebToolProvider: updateWebToolSpy,
+      deleteWebToolProvider: deleteWebToolSpy
+    });
+
+    render(<App initialClient={adminClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("联网工具"));
+    const view = await screen.findByTestId("web-tools-view");
+
+    // 1. 总开关关闭时：两个子开关具备禁用视觉降阶（opacity-60 + cursor-not-allowed）与提示
+    const searchToggleCard = await within(view).findByTestId("web-tools-search-toggle");
+    const fetchToggleCard = within(view).getByTestId("web-tools-fetch-toggle");
+    const searchCheckbox = within(searchToggleCard).getByRole("checkbox") as HTMLInputElement;
+    const fetchCheckbox = within(fetchToggleCard).getByRole("checkbox") as HTMLInputElement;
+    expect(searchCheckbox.disabled).toBe(true);
+    expect(fetchCheckbox.disabled).toBe(true);
+    expect(searchToggleCard.className).toContain("opacity-60");
+    expect(searchToggleCard.className).toContain("cursor-not-allowed");
+    expect(fetchToggleCard.className).toContain("opacity-60");
+    expect(fetchToggleCard.className).toContain("cursor-not-allowed");
+    expect(searchToggleCard.textContent).toContain("需先启用组织联网工具");
+    expect(fetchToggleCard.textContent).toContain("需先启用组织联网工具");
+
+    // 策略状态栏初始显示「已同步」，勾选总开关后切为「存在未保存变更」，支持放弃更改与保存反馈
+    const statusBar = within(view).getByTestId("web-tools-policy-status-bar");
+    expect(within(statusBar).getByText("已同步")).toBeTruthy();
+    const saveCfgBtn = within(statusBar).getByTestId("save-web-tools-config-btn") as HTMLButtonElement;
+    expect(saveCfgBtn.disabled).toBe(true);
+
+    const enableCheckbox = within(view).getByLabelText(/启用组织联网工具/) as HTMLInputElement;
+    fireEvent.click(enableCheckbox);
+    expect(searchCheckbox.disabled).toBe(false);
+    expect(fetchCheckbox.disabled).toBe(false);
+    expect(searchToggleCard.className).toContain("cursor-pointer");
+    expect(searchToggleCard.className).not.toContain("opacity-60");
+    expect(searchToggleCard.textContent).not.toContain("需先启用组织联网工具");
+    expect(within(statusBar).getByTestId("web-tools-config-unsaved-notice")).toBeTruthy();
+    expect(saveCfgBtn.disabled).toBe(false);
+
+    fireEvent.click(within(statusBar).getByTestId("discard-web-tools-config-btn"));
+    expect(within(statusBar).queryByTestId("web-tools-config-unsaved-notice")).toBeNull();
+    expect(within(statusBar).getByText("已同步")).toBeTruthy();
+    expect(searchCheckbox.disabled).toBe(true);
+
+    fireEvent.click(enableCheckbox);
+    fireEvent.click(saveCfgBtn);
+    await waitFor(() => {
+      const savedNotice = within(statusBar).getByTestId("web-tools-config-saved-notice");
+      expect(savedNotice.getAttribute("role")).toBe("status");
+      expect(savedNotice.textContent).toContain("已保存并同步");
+      expect(within(statusBar).getByText("已同步")).toBeTruthy();
+    });
+
+    // 2. 管理员空态中文化且不含 Search & Fetch；展开表单后右上角切换为「收起表单」
+    const emptyBox = within(view).getByTestId("web-tool-providers-empty");
+    expect(emptyBox.textContent).toContain("新增联网供应商");
+    expect(emptyBox.textContent).not.toContain("Search & Fetch");
+
+    const toggleFormBtn = within(view).getByTestId("add-web-tool-provider-btn");
+    expect(toggleFormBtn.textContent).toContain("新增联网供应商");
+    fireEvent.click(toggleFormBtn);
+
+    const form = within(view).getByTestId("web-tool-provider-form");
+    expect(toggleFormBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(toggleFormBtn.textContent).toContain("收起表单");
+    expect(form.textContent).not.toContain("Search & Fetch");
+
+    // 3. 三种凭据来源均具可见 <label> 与 aria-label，独立密钥含 AES-256-GCM 说明且保持 password
+    const linkedSelect = within(form).getByLabelText("关联组织模型供应商") as HTMLSelectElement;
+    expect(linkedSelect.tagName).toBe("SELECT");
+
+    fireEvent.click(within(form).getByRole("button", { name: "服务端环境变量" }));
+    const envInput = within(form).getByLabelText("服务端环境变量名") as HTMLInputElement;
+    expect(envInput.type).toBe("text");
+
+    fireEvent.click(within(form).getByRole("button", { name: "独立托管密钥" }));
+    const apiKeyInput = within(form).getByLabelText(/独立 API Key/) as HTMLInputElement;
+    expect(apiKeyInput.type).toBe("password");
+    expect(form.textContent).toContain("AES-256-GCM");
+
+    fireEvent.change(apiKeyInput, { target: { value: "sk-secret-web-161" } });
+    fireEvent.click(within(form).getByRole("button", { name: "确认添加" }));
+
+    await waitFor(() => {
+      const notice = within(view).getByTestId("web-tools-action-notice");
+      expect(notice.getAttribute("role")).toBe("status");
+      expect(notice.textContent).toContain("已添加联网供应商「DeepSeek 官方联网搜索」");
+    });
+
+    // 关闭操作成功提示条
+    fireEvent.click(within(view).getByRole("button", { name: "关闭操作提示" }));
+    expect(within(view).queryByTestId("web-tools-action-notice")).toBeNull();
+
+    // 4. 编辑态下右上角切换为「收起表单」，防止误触覆盖；编辑/启停/删除均有成功提示条
+    fireEvent.click(within(view).getByRole("button", { name: "编辑 DeepSeek 官方联网搜索" }));
+    const editForm = within(view).getByTestId("web-tool-provider-form");
+    expect(within(editForm).getByText("编辑联网供应商")).toBeTruthy();
+    expect(toggleFormBtn.textContent).toContain("收起表单");
+
+    const nameInput = within(editForm).getByLabelText("展示名称") as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "DeepSeek 主线路" } });
+    fireEvent.click(within(editForm).getByRole("button", { name: "保存修改" }));
+
+    await waitFor(() => {
+      expect(updateWebToolSpy).toHaveBeenCalled();
+      const notice = within(view).getByTestId("web-tools-action-notice");
+      expect(notice.getAttribute("role")).toBe("status");
+      expect(notice.textContent).toContain("已更新联网供应商「DeepSeek 主线路」");
+    });
+
+    const row = await within(view).findByTestId("web-tool-provider-row-wtp-161");
+    fireEvent.click(within(row).getByRole("button", { name: "停用" }));
+    await waitFor(() => {
+      expect(within(view).getByTestId("web-tools-action-notice").textContent).toContain(
+        "已停用联网供应商「DeepSeek 主线路」"
+      );
+    });
+
+    fireEvent.click(within(row).getByRole("button", { name: "删除 DeepSeek 主线路" }));
+    fireEvent.click(within(row).getByRole("button", { name: "确认删除 DeepSeek 主线路" }));
+    await waitFor(() => {
+      expect(deleteWebToolSpy).toHaveBeenCalledWith("wtp-161");
+      expect(within(view).getByTestId("web-tools-action-notice").textContent).toContain(
+        "已删除联网供应商「DeepSeek 主线路」"
+      );
+    });
+
+    // 5. auditor 只读角色在列表为空时仅见只读引导文案，不含操作按钮与 Search & Fetch
+    cleanup();
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-auditor-161-web-tools"
+    });
+    const auditorClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
+      getWebToolsConfig: vi.fn(async () => ({
+        ...currentConfig,
+        enabled: false
+      })),
+      listWebToolProviders: vi.fn(async () => [])
+    });
+
+    render(<App initialClient={auditorClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("联网工具"));
+    const auditorView = await screen.findByTestId("web-tools-view");
+
+    const auditorEmpty = await within(auditorView).findByTestId("web-tool-providers-empty");
+    expect(auditorEmpty.textContent).toContain("当前组织暂未配置联网工具供应商，请联系组织管理员添加");
+    expect(auditorEmpty.textContent).not.toContain("新增联网供应商");
+    expect(auditorEmpty.textContent).not.toContain("Search & Fetch");
+    expect(within(auditorView).queryByTestId("add-web-tool-provider-btn")).toBeNull();
+    expect(within(auditorView).queryByTestId("save-web-tools-config-btn")).toBeNull();
+    expect(within(within(auditorView).getByTestId("web-tools-policy-status-bar")).getByText("已同步")).toBeTruthy();
+
+    for (const labelRe of [/启用组织联网工具/, /开放网页搜索/, /开放网页抓取/]) {
+      const checkbox = within(auditorView).getByLabelText(labelRe) as HTMLInputElement;
+      const labelEl = checkbox.closest("label");
+      expect(checkbox.disabled).toBe(true);
+      expect(labelEl?.className).toContain("cursor-default");
+    }
+  });
 });
