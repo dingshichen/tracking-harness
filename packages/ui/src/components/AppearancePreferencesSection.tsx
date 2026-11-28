@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Bell, BatteryCharging, CornerDownLeft, Monitor, Moon, Palette, Sun, Type } from "lucide-react";
+import { AlertTriangle, Bell, BatteryCharging, CornerDownLeft, Monitor, Moon, Palette, Sun, Type } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import {
   FONT_SIZE_PRESET_META,
@@ -285,16 +285,26 @@ export const AppearancePreferencesSection: React.FC<{
               {!isDesktop && (
                 <span
                   data-testid="browser-notification-permission-badge"
+                  data-permission-state={browserPermission}
                   className="font-code rounded px-1.5 py-0.5 text-[10px]"
                   style={{
                     backgroundColor:
                       browserPermission === "granted"
                         ? "var(--accent-soft)"
-                        : "var(--bg-elevated)",
+                        : browserPermission === "denied"
+                          ? "var(--status-warn-bg)"
+                          : "var(--bg-elevated)",
                     color:
                       browserPermission === "granted"
                         ? "var(--accent)"
-                        : "var(--text-muted)"
+                        : browserPermission === "denied"
+                          ? "var(--status-warn-fg)"
+                          : "var(--text-muted)",
+                    ...(browserPermission === "denied"
+                      ? {
+                          border: "1px solid color-mix(in srgb, var(--status-warn-fg) 24%, transparent)"
+                        }
+                      : {})
                   }}
                 >
                   {browserPermission === "granted"
@@ -321,6 +331,23 @@ export const AppearancePreferencesSection: React.FC<{
                 允许浏览器通知
               </button>
             )}
+            {!isDesktop && notificationsEnabled && browserPermission === "denied" && (
+              <div
+                role="status"
+                data-testid="browser-notification-denied-hint"
+                className="mt-1.5 flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[10.5px] leading-snug"
+                style={{
+                  backgroundColor: "var(--status-warn-bg)",
+                  color: "var(--status-warn-fg)",
+                  border: "1px solid color-mix(in srgb, var(--status-warn-fg) 24%, transparent)"
+                }}
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  当前站点通知权限已被浏览器拦截。请点击地址栏左侧的站点权限图标，将「通知」改为「允许」并刷新页面后即可恢复提醒。
+                </span>
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -331,7 +358,11 @@ export const AppearancePreferencesSection: React.FC<{
             onClick={() => void handleToggleNotifications()}
             className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition"
             style={{
-              backgroundColor: notificationsEnabled ? "var(--accent)" : "var(--border-strong)"
+              backgroundColor: notificationsEnabled
+                ? !isDesktop && browserPermission === "denied"
+                  ? "var(--status-warn-fg)"
+                  : "var(--accent)"
+                : "var(--border-strong)"
             }}
           >
             <span
