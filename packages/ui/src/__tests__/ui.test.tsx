@@ -37,6 +37,7 @@ import { FileTreePane } from "../components/FileTreePane.js";
 import { ArtifactsPane } from "../components/ArtifactsPane.js";
 import { BuiltInBrowserPane } from "../components/BuiltInBrowserPane.js";
 import { AccountUsageSection } from "../components/AccountUsageSection.js";
+import { AppearancePreferencesSection } from "../components/AppearancePreferencesSection.js";
 import { ControlCenterProvidersSection } from "../components/ControlCenterSettingsSection.js";
 import { LeftSidebar } from "../components/LeftSidebar.js";
 import { RightInspector } from "../components/RightInspector.js";
@@ -16383,6 +16384,98 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       expect(JSON.stringify(savedArg)).not.toContain("linear_secret_must_not_persist_locally");
     } finally {
       openSpy.mockRestore();
+    }
+  });
+
+  it("keeps 30d Org usage badge single-line, aligns Context Compaction header actions, and shows denied notification recovery hint (#117)", () => {
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      controlCenterUrl: "http://127.0.0.1:17721",
+      myUsageDashboard: {
+        range: "30d",
+        from: "2026-10-29",
+        to: "2026-11-28",
+        totals: {
+          requests: 3,
+          inputTokens: 1200,
+          outputTokens: 300,
+          totalTokens: 1500,
+          costUsd: 0.12,
+          orgTokens: 1500,
+          orgCostUsd: 0.12,
+          personalByokTokens: 0,
+          personalByokCostUsd: 0
+        },
+        byUser: [],
+        byModel: [],
+        byWorkspace: [],
+        byDay: []
+      }
+    });
+
+    const { unmount } = render(<ControlCenterProvidersSection />);
+    const usagePill = screen.getByTestId("providers-org-usage-pill");
+    expect(usagePill.className).toContain("shrink-0");
+    expect(usagePill.className).toContain("whitespace-nowrap");
+    const headerRow = usagePill.parentElement as HTMLElement;
+    expect(headerRow.className).toContain("gap-3");
+    const leftBlock = headerRow.firstElementChild as HTMLElement;
+    expect(leftBlock.className).toContain("min-w-0");
+    expect(leftBlock.className).toContain("flex-1");
+    unmount();
+
+    useHarnessStore.setState({
+      settingsModalOpen: true,
+      settings: {
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: []
+      } as unknown as HarnessSettings
+    });
+    const settingsView = render(<SettingsModal />);
+    const compactionSection = screen.getByTestId("settings-compaction-section");
+    const compactionHeader = compactionSection.firstElementChild as HTMLElement;
+    expect(compactionHeader.firstElementChild?.className).toContain("min-w-0");
+    expect(compactionHeader.firstElementChild?.className).toContain("flex-1");
+    expect(compactionHeader.lastElementChild?.className).toContain("shrink-0");
+    settingsView.unmount();
+
+    const originalNotification = (globalThis as { Notification?: unknown }).Notification;
+    Object.defineProperty(globalThis, "Notification", {
+      configurable: true,
+      value: { permission: "denied", requestPermission: vi.fn(async () => "denied") }
+    });
+    try {
+      useHarnessStore.setState({
+        platformBridge: createBrowserPlatformBridge(),
+        notificationsEnabled: true
+      });
+      render(<AppearancePreferencesSection />);
+
+      const badge = screen.getByTestId("browser-notification-permission-badge");
+      expect(badge.getAttribute("data-permission-state")).toBe("denied");
+      expect(badge.getAttribute("style") ?? "").toContain("var(--status-warn-bg)");
+      expect(badge.getAttribute("style") ?? "").toContain("var(--status-warn-fg)");
+
+      const toggle = screen.getByTestId("setting-notifications-toggle");
+      expect(toggle.getAttribute("style") ?? "").toContain("var(--status-warn-fg)");
+
+      const hint = screen.getByTestId("browser-notification-denied-hint");
+      expect(hint.textContent).toContain("站点权限");
+      expect(hint.textContent).toContain("允许");
+
+      fireEvent.click(toggle);
+      expect(screen.queryByTestId("browser-notification-denied-hint")).toBeNull();
+    } finally {
+      window.localStorage.removeItem("tracking-harness.notifications.enabled");
+      if (originalNotification === undefined) {
+        delete (globalThis as { Notification?: unknown }).Notification;
+      } else {
+        Object.defineProperty(globalThis, "Notification", {
+          configurable: true,
+          value: originalNotification
+        });
+      }
     }
   });
 });

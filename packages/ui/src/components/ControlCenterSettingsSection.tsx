@@ -237,8 +237,8 @@ export const ControlCenterProvidersSection: React.FC = () => {
     <div className="space-y-5" data-testid="control-center-providers-section">
       {/* 1. Organization Managed Models (Read-Only, Routed via Control Center Gateway) */}
       <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <h3 className="flex items-center gap-1.5 text-sm font-semibold">
               <Shield className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
               <span>组织托管模型</span>

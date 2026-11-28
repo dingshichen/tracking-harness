@@ -2619,7 +2619,7 @@ export const SettingsModal: React.FC = () => {
               style={{ borderTop: "1px solid var(--border-subtle)" }}
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
+                <div className="min-w-0 flex-1">
                   <h3 className="flex items-center gap-1.5 text-sm font-semibold">
                     <SlidersHorizontal className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
                     <span>上下文压缩</span>
@@ -2628,12 +2628,12 @@ export const SettingsModal: React.FC = () => {
                     配置上下文窗口的自动摘要触发阈值与预留缓冲比例。
                   </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="ml-auto flex shrink-0 items-center gap-2">
                   <button
                     type="button"
                     disabled={compactionBusy || isDefaultCompaction}
                     onClick={() => void handleResetCompactionDefaults()}
-                    className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                    className="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                     style={{
                       backgroundColor: "var(--bg-elevated)",
                       border: "1px solid var(--border-subtle)",
@@ -2647,7 +2647,7 @@ export const SettingsModal: React.FC = () => {
                     data-testid="save-compaction-settings-btn"
                     disabled={compactionBusy || !hasCompactionChanges}
                     onClick={() => void handleSaveCompactionSettings()}
-                    className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-45"
                     style={{ backgroundColor: "var(--accent)" }}
                   >
                     {compactionBusy && <Loader2 className="h-3 w-3 animate-spin" />}
