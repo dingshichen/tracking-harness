@@ -30,10 +30,15 @@ import type {
   SessionSummary,
   WorkspaceTreeNode
 } from "@tracking-harness/protocol";
-import { isEnvironmentGitRepo, useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  isEnvironmentGitRepo,
+  isSessionActiveOrAwaiting,
+  useHarnessStore
+} from "../store/useHarnessStore.js";
 import {
   formatPermissionModeLabel,
   formatSandboxStatusLabel,
+  formatSessionStatusLabel,
   formatSessionTitleForDisplay
 } from "../utils/labels.js";
 import {
@@ -188,7 +193,12 @@ export const LeftSidebar: React.FC = () => {
     activeWorkspaceId,
     selectWorkspace,
     createWorkspace,
+    switchToCloudWorkspace,
+    switchToLocalDaemon,
+    activeCloudSessions,
+    clientId,
     executionMode,
+    platformBridge,
     openControlCenterPortal,
     logoutFromControlCenter,
     presets,
@@ -533,6 +543,23 @@ export const LeftSidebar: React.FC = () => {
                 </span>
               )}
               <span className="truncate">{displayTitle}</span>
+              {isSessionActiveOrAwaiting(item.status) && (() => {
+                const isRemoteControlled = Boolean(
+                  item.control?.controllerClientId && item.control.controllerClientId !== clientId
+                );
+                const statusLabel = isRemoteControlled
+                  ? `${formatSessionStatusLabel(item.status)} · 可接管`
+                  : formatSessionStatusLabel(item.status);
+                return (
+                  <span
+                    data-testid={`session-status-badge-${item.id}`}
+                    title={statusLabel}
+                    className="ml-auto max-w-[96px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg"
+                  >
+                    {statusLabel}
+                  </span>
+                );
+              })()}
             </button>
 
             <button
@@ -789,7 +816,86 @@ export const LeftSidebar: React.FC = () => {
 
       {/* 3. Pinned, Custom Groups, Chronological History & Archived */}
       <div className="slim-scroll mt-4 flex-1 overflow-y-auto px-2.5 pb-3">
-        {sessions.length === 0 && (
+        {(() => {
+          const localRunning = activeSessions.filter((s) => isSessionActiveOrAwaiting(s.status));
+          const sessionsById = new Set(sessions.map((s) => s.id));
+          const cloudRunning =
+            executionMode === "local-daemon"
+              ? activeCloudSessions
+              : activeCloudSessions.filter(
+                  (entry) =>
+                    entry.workspaceId !== activeWorkspaceId || !sessionsById.has(entry.session.id)
+                );
+          if (localRunning.length === 0 && cloudRunning.length === 0) {
+            return null;
+          }
+          return (
+            <div data-testid="sidebar-running-sessions" className="mb-3">
+              <div className="mb-1 flex items-center justify-between px-2 py-1 text-[11px] font-medium tracking-wide text-fg-muted">
+                <span>运行中</span>
+                <span className="font-code text-[10px]">
+                  {localRunning.length + cloudRunning.length}
+                </span>
+              </div>
+              <div className="space-y-0.5">
+                {localRunning.map((item) => {
+                  const titleText = formatSessionTitleForDisplay(item.title);
+                  const isRemote = Boolean(
+                    item.control?.controllerClientId && item.control.controllerClientId !== clientId
+                  );
+                  const tagText = isRemote
+                    ? `${formatSessionStatusLabel(item.status)} · 可接管`
+                    : formatSessionStatusLabel(item.status);
+                  return (
+                    <button
+                      key={`run-${item.id}`}
+                      type="button"
+                      data-testid={`sidebar-running-item-${item.id}`}
+                      title={`${titleText} · ${tagText}`}
+                      onClick={() => void selectSession(item.id, true)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-hover ${
+                        item.id === activeSessionId ? "bg-active text-fg" : "text-fg-secondary"
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{titleText}</span>
+                      <span className="max-w-[92px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg">
+                        {tagText}
+                      </span>
+                    </button>
+                  );
+                })}
+                {cloudRunning.map((entry) => {
+                  const titleText = formatSessionTitleForDisplay(entry.session.title);
+                  const isSameCloudWorkspace =
+                    executionMode === "cloud" && entry.workspaceId === activeWorkspaceId;
+                  const tagText = `${entry.workspaceName} · ${formatSessionStatusLabel(entry.session.status)}`;
+                  return (
+                    <button
+                      key={`cloud-run-${entry.workspaceId}-${entry.session.id}`}
+                      type="button"
+                      data-testid={`sidebar-running-cloud-${entry.session.id}`}
+                      title={`${titleText} · ${tagText}`}
+                      onClick={() =>
+                        isSameCloudWorkspace
+                          ? void selectSession(entry.session.id, true)
+                          : void switchToCloudWorkspace(entry.workspaceId, entry.session.id)
+                      }
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-fg-secondary transition hover:bg-hover"
+                    >
+                      <span className="min-w-0 flex-1 truncate">{titleText}</span>
+                      <span className="max-w-[104px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg">
+                        {tagText}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
+        {sessions.length === 0 &&
+          (executionMode !== "local-daemon" || activeCloudSessions.length === 0) && (
           <div
             className="px-2.5 py-6 text-center text-xs text-fg-muted"
           >
@@ -1124,7 +1230,48 @@ export const LeftSidebar: React.FC = () => {
                   </div>
                 )}
 
-                <div className={executionMode === "cloud" ? "space-y-0.5 pt-1 border-t border-subtle" : "space-y-0.5"}>
+                {executionMode === "local-daemon" && workspaces.length > 0 && (
+                  <div data-testid="sidebar-desktop-cloud-workspaces">
+                    <div className="px-2 py-0.5 text-[10px] font-medium text-fg-muted">
+                      云端工作区
+                    </div>
+                    <div className="slim-scroll max-h-36 space-y-0.5 overflow-y-auto">
+                      {workspaces.map((ws) => (
+                        <button
+                          key={ws.id}
+                          type="button"
+                          data-testid={`sidebar-cloud-workspace-${ws.id}`}
+                          onClick={() => {
+                            setGatewayOpen(false);
+                            void switchToCloudWorkspace(ws.id);
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg bg-transparent px-2 py-1.5 text-left transition hover:bg-hover"
+                        >
+                          <span className="truncate text-fg">{ws.name}</span>
+                          <span className="font-code text-[10px] text-fg-muted">
+                            {formatSandboxStatusLabel(ws.sandboxStatus)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className={executionMode === "cloud" || (executionMode === "local-daemon" && workspaces.length > 0) ? "space-y-0.5 pt-1 border-t border-subtle" : "space-y-0.5"}>
+                  {executionMode === "cloud" && platformBridge?.localDaemonUrl && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-switch-local-daemon-btn"
+                      onClick={() => {
+                        setGatewayOpen(false);
+                        void switchToLocalDaemon();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover text-fg"
+                    >
+                      <Folder className="h-3.5 w-3.5 text-accent" />
+                      <span>切回本地守护进程</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     data-testid="sidebar-account-usage-btn"

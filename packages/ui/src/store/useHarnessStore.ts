@@ -3,6 +3,7 @@ import {
   DEFAULT_WORKTREE_BRANCH_PREFIX,
   formatSessionExport,
   getEnabledModels,
+  type ActiveCloudSessionItem,
   type ArtifactRecord,
   type AttachmentRef,
   type AuthBootstrapRequest,
@@ -47,6 +48,7 @@ import {
   type ProviderConfig,
   type ReasoningEffort,
   type RoutineDefinition,
+  type SessionControlState,
   type SessionDetail,
   type SessionExportFormat,
   type SessionExportResult,
@@ -380,10 +382,84 @@ export interface WorktreeCleanupModalState {
   mode: "delete" | "archive" | "cleanup";
 }
 
+export type SessionControlRole = "controller" | "observer" | "taken_over";
+
+export interface TakenOverByInfo {
+  clientId: string;
+  deviceLabel?: string;
+  takenOverAt: string;
+}
+
+const CLIENT_ID_STORAGE_KEY = "tracking-harness:client-id";
+
+function resolveOrCreateWindowClientId(): string {
+  const createIdFallback = () => {
+    const rand =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID().replace(/-/g, "").slice(0, 16)
+        : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    return `cli_${rand}`;
+  };
+  try {
+    const existing = globalThis.sessionStorage?.getItem(CLIENT_ID_STORAGE_KEY)?.trim();
+    if (existing) return existing;
+    const created = createIdFallback();
+    globalThis.sessionStorage?.setItem(CLIENT_ID_STORAGE_KEY, created);
+    return created;
+  } catch {
+    return createIdFallback();
+  }
+}
+
+function resolveWindowDeviceLabel(bridge?: IPlatformBridge | null): string {
+  return bridge?.deviceLabel?.trim() || (bridge?.isDesktop ? "桌面端" : "Web 工作台");
+}
+
+/**
+ * 判断会话状态是否属于正在执行或等待人工确认的活跃态。
+ * @author ding.shichen
+ */
+export function isSessionActiveOrAwaiting(status: SessionStatus): boolean {
+  return (
+    status === "running" ||
+    status === "awaiting_approval" ||
+    status === "awaiting_clarification" ||
+    status === "awaiting_takeover"
+  );
+}
+
+/**
+ * 计算当前窗口在激活会话中的操控角色（当前控制端 / 只读跟随端 / 已被其他设备接管）。
+ * @author ding.shichen
+ */
+export function resolveSessionControlRole(params: {
+  clientId: string;
+  activeSessionStatus: SessionStatus;
+  activeSessionControl: SessionControlState | null;
+  sessionControlTakenOverBy: TakenOverByInfo | null;
+}): SessionControlRole {
+  if (
+    params.sessionControlTakenOverBy &&
+    params.activeSessionControl?.controllerClientId !== params.clientId
+  ) {
+    return "taken_over";
+  }
+  if (
+    isSessionActiveOrAwaiting(params.activeSessionStatus) &&
+    params.activeSessionControl?.controllerClientId &&
+    params.activeSessionControl.controllerClientId !== params.clientId
+  ) {
+    return "observer";
+  }
+  return "controller";
+}
+
 export interface HarnessUiState {
   client: HarnessRpcClient;
   controlCenterClient: ControlCenterClient;
   platformBridge: IPlatformBridge | null;
+  clientId: string;
+  deviceLabel: string;
   authStatus: "checking" | "unauthenticated" | "authenticated";
   authError: string | null;
   controlCenterUrl: string;
@@ -502,6 +578,10 @@ export interface HarnessUiState {
   interruptSubmitting: boolean;
   interruptError: string | null;
   sessionError: SessionErrorState | null;
+  activeSessionControl: SessionControlState | null;
+  sessionControlTakenOverBy: TakenOverByInfo | null;
+  takingOverControl: boolean;
+  activeCloudSessions: ActiveCloudSessionItem[];
   inlineComments: PendingInlineComment[];
   sessionDrafts: Record<string, SessionDraftState>;
   terminalTabsBySession: Record<string, TerminalTabItem[]>;
@@ -524,6 +604,11 @@ export interface HarnessUiState {
   logoutFromControlCenter: () => Promise<void>;
   selectWorkspace: (workspaceId: string) => Promise<void>;
   createWorkspace: (name: string) => Promise<WorkspaceSummary | null>;
+  switchToCloudWorkspace: (workspaceId: string, sessionId?: string) => Promise<void>;
+  switchToLocalDaemon: () => Promise<void>;
+  refreshSessions: () => Promise<void>;
+  refreshActiveCloudSessions: () => Promise<void>;
+  takeoverSessionControl: (sessionId?: string) => Promise<boolean>;
   refreshControlCenterData: () => Promise<void>;
   loadAccountUsageData: (range?: "today" | "7d" | "30d") => Promise<void>;
   switchOrganization: (orgId: string) => Promise<void>;
@@ -913,6 +998,9 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   interruptSubmitting: false,
   interruptError: null as string | null,
   sessionError: null as SessionErrorState | null,
+  activeSessionControl: null as SessionControlState | null,
+  sessionControlTakenOverBy: null as TakenOverByInfo | null,
+  takingOverControl: false,
   sideChatMessages: [] as SideChatMessage[],
   sideChatLoading: false,
   sideChatModelWarning: false,
@@ -1451,6 +1539,7 @@ function buildMessagesFromEvents(
   pendingInterrupt: PendingInterruptState | null;
   sessionError: SessionErrorState | null;
   sessionUsage: SessionUsageSummary;
+  latestControl: SessionControlState | null;
   lastSeq: number;
 } {
   let rawLastSeq = 0;
@@ -1464,6 +1553,7 @@ function buildMessagesFromEvents(
   let pendingInterrupt: PendingInterruptState | null = null;
   let sessionError: SessionErrorState | null = null;
   let sessionUsage = createEmptySessionUsage();
+  let latestControl: SessionControlState | null = null;
   let lastSeq = rawLastSeq;
 
   const ensureAssistantMsg = (messageId: string, ts: string, seq: number): UiChatMessage => {
@@ -1741,6 +1831,14 @@ function buildMessagesFromEvents(
       case "takeover.resolved":
         pendingInterrupt = null;
         break;
+      case "control.transferred":
+        latestControl = {
+          controllerClientId: ev.controllerClientId,
+          ...(ev.controllerDeviceLabel ? { controllerDeviceLabel: ev.controllerDeviceLabel } : {}),
+          controlledAt: env.timestamp,
+          controlEpoch: ev.controlEpoch
+        };
+        break;
       case "error":
         messages = settleMessagesOnTerminate(messages, true);
         sessionError = {
@@ -1785,7 +1883,16 @@ function buildMessagesFromEvents(
     messages = settleMessagesOnTerminate(messages, false);
   }
 
-  return { messages, checkpoints, compactions, pendingInterrupt, sessionError, sessionUsage, lastSeq };
+  return {
+    messages,
+    checkpoints,
+    compactions,
+    pendingInterrupt,
+    sessionError,
+    sessionUsage,
+    latestControl,
+    lastSeq
+  };
 }
 
 function pickNextActiveModelId(
@@ -2037,6 +2144,7 @@ const UNAUTHENTICATED_AUTH_RESET = {
   currentSessionId: null as string | null,
   workspaces: [] as WorkspaceSummary[],
   activeWorkspaceId: null as string | null,
+  activeCloudSessions: [] as ActiveCloudSessionItem[],
   managedTokenExpiresAt: null as string | null,
   effectiveCatalog: null as EffectiveCatalogResponse | null,
   myUsageRange: "30d" as const,
@@ -2242,6 +2350,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   client: new HarnessRpcClient("http://127.0.0.1:14310"),
   controlCenterClient: new ControlCenterClient("http://127.0.0.1:17721"),
   platformBridge: null,
+  clientId: resolveOrCreateWindowClientId(),
+  deviceLabel: "Web 工作台",
   authStatus: "checking",
   authError: null,
   controlCenterUrl: "http://127.0.0.1:17721",
@@ -2356,6 +2466,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   interruptSubmitting: false,
   interruptError: null,
   sessionError: null,
+  activeSessionControl: null,
+  sessionControlTakenOverBy: null,
+  takingOverControl: false,
+  activeCloudSessions: [],
   inlineComments: [],
   sessionDrafts: {},
   terminalTabsBySession: {},
@@ -2447,6 +2561,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const run = (async () => {
       set({
         platformBridge: bridge,
+        deviceLabel: resolveWindowDeviceLabel(bridge),
         controlCenterUrl: defaultCcUrl,
         controlCenterPortalUrl: defaultPortalUrl,
         executionMode: resolvedExecutionMode,
@@ -2934,18 +3049,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       typeof controlCenterClient.listMcpOAuthConnections === "function"
         ? controlCenterClient.listMcpOAuthConnections().catch(() => null)
         : Promise.resolve(null);
+    const activeSessionsPromise =
+      typeof controlCenterClient.listActiveSessions === "function"
+        ? controlCenterClient.listActiveSessions().catch(() => null)
+        : Promise.resolve(null);
 
     if (executionMode === "local-daemon") {
-      const [catalog, usageRes, quotasRes, meRes, mcpOAuthRes] = await Promise.all([
-        controlCenterClient.getEffectiveCatalog(),
-        usagePromise,
-        quotasPromise,
-        mePromise,
-        mcpOAuthPromise
-      ]);
+      const listWorkspacesPromise =
+        typeof controlCenterClient.listWorkspaces === "function"
+          ? controlCenterClient.listWorkspaces().catch(() => [] as WorkspaceSummary[])
+          : Promise.resolve([] as WorkspaceSummary[]);
+      const [catalog, workspacesRes, activeSessionsRes, usageRes, quotasRes, meRes, mcpOAuthRes] =
+        await Promise.all([
+          controlCenterClient.getEffectiveCatalog(),
+          listWorkspacesPromise,
+          activeSessionsPromise,
+          usagePromise,
+          quotasPromise,
+          mePromise,
+          mcpOAuthPromise
+        ]);
       set({
-        workspaces: [],
+        workspaces: Array.isArray(workspacesRes) ? workspacesRes : [],
         activeWorkspaceId: null,
+        ...(Array.isArray(activeSessionsRes) ? { activeCloudSessions: activeSessionsRes } : {}),
         effectiveCatalog: catalog,
         ...(usageRes
           ? { myUsageDashboard: usageRes.dashboard, myUsageLogs: usageRes.logs }
@@ -2965,14 +3092,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return;
     }
 
-    const [workspacesRaw, catalog, usageRes, quotasRes, meRes, mcpOAuthRes] = await Promise.all([
-      controlCenterClient.listWorkspaces(),
-      controlCenterClient.getEffectiveCatalog(),
-      usagePromise,
-      quotasPromise,
-      mePromise,
-      mcpOAuthPromise
-    ]);
+    const [workspacesRaw, catalog, activeSessionsRes, usageRes, quotasRes, meRes, mcpOAuthRes] =
+      await Promise.all([
+        controlCenterClient.listWorkspaces(),
+        controlCenterClient.getEffectiveCatalog(),
+        activeSessionsPromise,
+        usagePromise,
+        quotasPromise,
+        mePromise,
+        mcpOAuthPromise
+      ]);
     let workspaces = workspacesRaw;
     if (workspaces.length === 0) {
       const created = await controlCenterClient.createWorkspace("默认工作区");
@@ -2986,6 +3115,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set({
       workspaces,
       activeWorkspaceId: nextWsId,
+      ...(Array.isArray(activeSessionsRes) ? { activeCloudSessions: activeSessionsRes } : {}),
       effectiveCatalog: catalog,
       ...(usageRes
         ? { myUsageDashboard: usageRes.dashboard, myUsageLogs: usageRes.logs }
@@ -3410,6 +3540,160 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     return created;
   },
 
+  switchToCloudWorkspace: async (workspaceId: string, sessionId?: string) => {
+    const { controlCenterUrl, workspaces, activeWorkspaceId, executionMode } = get();
+    if (!workspaces.some((w) => w.id === workspaceId)) return;
+    if (executionMode === "cloud" && activeWorkspaceId === workspaceId) {
+      if (sessionId) {
+        await get().selectSession(sessionId, true);
+      }
+      return;
+    }
+    selectSessionSeq += 1;
+    sessionActionSeq += 1;
+    serverEpoch += 1;
+    activeInitTracking = null;
+    sideChatReqSeq += 1;
+    clearActiveSubscription();
+    set({
+      executionMode: "cloud",
+      activeWorkspaceId: workspaceId,
+      sessions: [],
+      sessionGroups: [],
+      sessionDrafts: {},
+      terminalTabsBySession: {},
+      activeTerminalIdBySession: {},
+      desktopVncUrl: null,
+      desktopVncConnecting: false,
+      desktopVncError: null,
+      browserAutoOpenedForTakeover: false,
+      ...EMPTY_ACTIVE_SESSION_STATE
+    });
+    inFlightInit = null;
+    await get().init(controlCenterUrl);
+    if (sessionId) {
+      await get().selectSession(sessionId, true);
+    }
+  },
+
+  switchToLocalDaemon: async () => {
+    const { platformBridge, executionMode } = get();
+    const daemonUrl = (platformBridge?.localDaemonUrl || "").trim();
+    if (!daemonUrl || executionMode === "local-daemon") return;
+    selectSessionSeq += 1;
+    sessionActionSeq += 1;
+    serverEpoch += 1;
+    activeInitTracking = null;
+    sideChatReqSeq += 1;
+    clearActiveSubscription();
+    set({
+      executionMode: "local-daemon",
+      activeWorkspaceId: null,
+      sessions: [],
+      sessionGroups: [],
+      sessionDrafts: {},
+      terminalTabsBySession: {},
+      activeTerminalIdBySession: {},
+      desktopVncUrl: null,
+      desktopVncConnecting: false,
+      desktopVncError: null,
+      browserAutoOpenedForTakeover: false,
+      ...EMPTY_ACTIVE_SESSION_STATE
+    });
+    inFlightInit = null;
+    await get().syncLocalDaemonRuntimeContext();
+    await get().init(daemonUrl);
+    await get().refreshActiveCloudSessions();
+  },
+
+  refreshSessions: async () => {
+    const { client, connected } = get();
+    if (!connected || typeof client.call !== "function") return;
+    try {
+      const sessions = await client.call("session.list");
+      if (!Array.isArray(sessions)) return;
+      set((s) => {
+        const filtered = sessions.filter((item) => !item.isEphemeral);
+        const filteredMap = new Map(filtered.map((item) => [item.id, item]));
+        const nextActive = s.activeSessionId
+          ? filteredMap.get(s.activeSessionId)
+          : undefined;
+        const nextActiveCloudSessions =
+          s.executionMode === "cloud" && s.activeWorkspaceId
+            ? s.activeCloudSessions.filter((entry) => {
+                if (entry.workspaceId !== s.activeWorkspaceId) return true;
+                const live = filteredMap.get(entry.session.id);
+                return live ? isSessionActiveOrAwaiting(live.status) : false;
+              })
+            : s.activeCloudSessions;
+        return {
+          sessions: filtered,
+          activeCloudSessions: nextActiveCloudSessions,
+          ...(nextActive
+            ? {
+                activeSessionStatus: nextActive.status,
+                activeSessionControl: nextActive.control ?? null
+              }
+            : {})
+        };
+      });
+    } catch {
+      // 忽略后台列表同步异常
+    }
+  },
+
+  refreshActiveCloudSessions: async () => {
+    const { controlCenterClient } = get();
+    if (
+      !controlCenterClient.getAccessToken() ||
+      typeof controlCenterClient.listActiveSessions !== "function"
+    ) {
+      return;
+    }
+    try {
+      const activeCloudSessions = await controlCenterClient.listActiveSessions();
+      set({ activeCloudSessions });
+    } catch {
+      // 忽略拉取异常，保留现有列表
+    }
+  },
+
+  takeoverSessionControl: async (sessionId?: string) => {
+    const { client, activeSessionId, clientId, deviceLabel, takingOverControl, showToast } = get();
+    const targetSessionId = sessionId ?? activeSessionId;
+    if (!targetSessionId || takingOverControl) return false;
+    set({ takingOverControl: true });
+    try {
+      const res = await client.call("session.takeoverControl", {
+        sessionId: targetSessionId,
+        clientId,
+        deviceLabel
+      });
+      set((s) => ({
+        takingOverControl: false,
+        ...(s.activeSessionId === targetSessionId
+          ? {
+              activeSessionControl: res.control,
+              sessionControlTakenOverBy: null,
+              activeSessionStatus: res.session.status
+            }
+          : {}),
+        sessions: s.sessions.map((item) =>
+          item.id === targetSessionId
+            ? { ...item, status: res.session.status, control: res.control }
+            : item
+        )
+      }));
+      showToast("已接管当前会话控制权");
+      return true;
+    } catch (err) {
+      set({ takingOverControl: false });
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`接管会话失败：${msg}`);
+      return false;
+    }
+  },
+
   syncLocalDaemonRuntimeContext: async () => {
     const { platformBridge, controlCenterClient, executionMode } = get();
     if (executionMode !== "local-daemon") return;
@@ -3460,6 +3744,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? {
             getAccessToken: () => get().controlCenterClient.getAccessToken(),
             getWorkspaceId: () => get().activeWorkspaceId,
+            getClientId: () => get().clientId,
+            getDeviceLabel: () => get().deviceLabel,
             requestWsTicket: async (purpose, workspaceId, ticketOpts) => {
               const res = await get().controlCenterClient.createWsTicket(
                 purpose,
@@ -3471,7 +3757,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             },
             onUnauthorized: () => get().controlCenterClient.tryRefresh()
           }
-        : {}
+        : {
+            getClientId: () => get().clientId,
+            getDeviceLabel: () => get().deviceLabel
+          }
     );
     if (switchedServer) {
       const prevEphemeral = get().activeEphemeralSession;
@@ -3634,7 +3923,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   setPlatformBridge: (bridge: IPlatformBridge) => {
     if (get().platformBridge !== bridge) {
-      set({ platformBridge: bridge });
+      set({
+        platformBridge: bridge,
+        deviceLabel: resolveWindowDeviceLabel(bridge)
+      });
     }
   },
 
@@ -4457,6 +4749,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         interruptSubmitting: false,
         interruptError: null,
         sessionError: built.sessionError,
+        activeSessionControl: detail.session.control ?? built.latestControl ?? null,
+        sessionControlTakenOverBy: null,
+        takingOverControl: false,
         inlineComments: targetDraft.inlineComments,
         sessionDrafts: nextDrafts,
         lastSeenSeq: built.lastSeq,
@@ -4481,14 +4776,26 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         sideChatModelWarning: false,
         navHistory: nextHistory,
         navCursor: nextCursor,
-        sessions: s.sessions.map((item) => {
-          if (item.id !== sessionId) return item;
-          const nextItem = wasUnread ? { ...item, isUnread: false } : item;
-          if (detail.session.worktree !== item.worktree) {
-            return { ...nextItem, worktree: detail.session.worktree };
+        sessions: (() => {
+          const exists = s.sessions.some((item) => item.id === sessionId);
+          const mergedSession: SessionSummary = {
+            ...detail.session,
+            isUnread: wasUnread ? false : detail.session.isUnread
+          };
+          if (!exists) {
+            return isEphemeralTarget ? s.sessions : [mergedSession, ...s.sessions];
           }
-          return nextItem;
-        })
+          return s.sessions.map((item) => {
+            if (item.id !== sessionId) return item;
+            return {
+              ...item,
+              status: detail.session.status,
+              ...(detail.session.control ? { control: detail.session.control } : {}),
+              isUnread: wasUnread ? false : item.isUnread,
+              worktree: detail.session.worktree
+            };
+          });
+        })()
       };
     });
 
@@ -5590,30 +5897,55 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   clearSessionError: () => set({ sessionError: null }),
 
   steerRun: async (content: string) => {
-    const { client, activeSessionId } = get();
+    const state = get();
+    const { client, activeSessionId } = state;
     if (!activeSessionId || !content.trim()) return;
+    if (resolveSessionControlRole(state) !== "controller") {
+      state.showToast("当前会话正由其他设备控制，请先接管此会话。");
+      return;
+    }
     await client.call("session.steer", { sessionId: activeSessionId, content });
   },
 
   abortRun: async () => {
-    const { client, activeSessionId } = get();
+    const state = get();
+    const { client, activeSessionId } = state;
     if (!activeSessionId) return;
+    if (resolveSessionControlRole(state) !== "controller") {
+      state.showToast("当前会话正由其他设备控制，请先接管此会话。");
+      return;
+    }
     await client.call("session.abort", { sessionId: activeSessionId });
   },
 
   submitClarification: async (answers) => {
+    const state = get();
+    if (resolveSessionControlRole(state) !== "controller") {
+      state.showToast("当前会话正由其他设备控制，请先接管此会话。");
+      return;
+    }
     await submitInterruptAction(get, set, "clarification", (client, sessionId, interruptId) =>
       client.call("session.resumeClarification", { sessionId, interruptId, answers })
     );
   },
 
   submitApproval: async (decision) => {
+    const state = get();
+    if (resolveSessionControlRole(state) !== "controller") {
+      state.showToast("当前会话正由其他设备控制，请先接管此会话。");
+      return;
+    }
     await submitInterruptAction(get, set, "approval", (client, sessionId, interruptId) =>
       client.call("session.resumeApproval", { sessionId, interruptId, decision })
     );
   },
 
   submitTakeover: async (resolution) => {
+    const state = get();
+    if (resolveSessionControlRole(state) !== "controller") {
+      state.showToast("当前会话正由其他设备控制，请先接管此会话。");
+      return;
+    }
     await submitInterruptAction(get, set, "takeover", (client, sessionId, interruptId) =>
       client.call("session.resumeTakeover", { sessionId, interruptId, resolution })
     );
@@ -6758,6 +7090,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       let nextActiveArtifactId = s.activeArtifactId;
       let nextTakeoverSurface = s.takeoverSurface;
       let nextAutoOpened = s.browserAutoOpenedForTakeover;
+      let nextSessionControl = s.activeSessionControl;
+      let nextTakenOverBy = s.sessionControlTakenOverBy;
 
       const ensureAst = (msgId: string): number => {
         const idx = nextMsgs.findIndex((m) => m.id === msgId);
@@ -7170,6 +7504,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             nextAutoOpened = false;
           }
           break;
+        case "control.transferred": {
+          const transferredControl: SessionControlState = {
+            controllerClientId: ev.controllerClientId,
+            ...(ev.controllerDeviceLabel ? { controllerDeviceLabel: ev.controllerDeviceLabel } : {}),
+            controlledAt: env.timestamp,
+            controlEpoch: ev.controlEpoch
+          };
+          nextSessionControl = transferredControl;
+          if (ev.controllerClientId === s.clientId) {
+            nextTakenOverBy = null;
+          } else if (
+            !env.replay &&
+            ev.reason !== "session_started" &&
+            (ev.previousControllerClientId === s.clientId ||
+              s.activeSessionControl?.controllerClientId === s.clientId)
+          ) {
+            nextTakenOverBy = {
+              clientId: ev.controllerClientId,
+              ...(ev.controllerDeviceLabel ? { deviceLabel: ev.controllerDeviceLabel } : {}),
+              takenOverAt: env.timestamp
+            };
+          }
+          break;
+        }
         case "error":
           nextMsgs = settleMessagesOnTerminate(nextMsgs, true);
           nextSessionError = {
@@ -7204,9 +7562,42 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         openPanels: nextOpenPanels,
         activeArtifactId: nextActiveArtifactId,
         takeoverSurface: nextTakeoverSurface,
-        browserAutoOpenedForTakeover: nextAutoOpened
+        browserAutoOpenedForTakeover: nextAutoOpened,
+        activeSessionControl: nextSessionControl,
+        sessionControlTakenOverBy: nextTakenOverBy,
+        ...(ev.type === "session.status" || ev.type === "control.transferred"
+          ? {
+              sessions: s.sessions.map((item) => {
+                if (item.id !== env.sessionId) return item;
+                return {
+                  ...item,
+                  ...(ev.type === "session.status" ? { status: nextStatus } : {}),
+                  ...(nextSessionControl ? { control: nextSessionControl } : {})
+                };
+              }),
+              activeCloudSessions:
+                ev.type === "session.status" && !isSessionActiveOrAwaiting(nextStatus)
+                  ? s.activeCloudSessions.filter((entry) => entry.session.id !== env.sessionId)
+                  : s.activeCloudSessions.map((entry) =>
+                      entry.session.id !== env.sessionId
+                        ? entry
+                        : {
+                            ...entry,
+                            session: {
+                              ...entry.session,
+                              ...(ev.type === "session.status" ? { status: nextStatus } : {}),
+                              ...(nextSessionControl ? { control: nextSessionControl } : {})
+                            }
+                          }
+                    )
+            }
+          : {})
       };
     });
+
+    if (ev.type === "steer.accepted" && !env.replay) {
+      get().showToast("补充指令已送达助手");
+    }
 
     if (ev.type === "tool.completed" && !ev.isError && FILE_MUTATING_TOOLS.has(ev.toolName)) {
       scheduleWorkspaceTreeRefresh(get);

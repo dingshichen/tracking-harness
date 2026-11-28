@@ -26,6 +26,27 @@ export interface DeterministicMockChatModelOptions extends BaseChatModelParams {
   }>;
 }
 
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function clampSlowDelayMs(raw: string | undefined, fallbackMs = 1200): number {
+  const parsed = raw ? Number.parseInt(raw, 10) : fallbackMs;
+  if (!Number.isFinite(parsed)) return fallbackMs;
+  return Math.min(5000, Math.max(50, parsed));
+}
+
 /**
  * 确定性 mock ChatModel，支持 LangChain 工具绑定、流式数据块、
  * 推理轨迹，以及通过脚本或提示词驱动的行为（澄清卡片、todos、
@@ -130,10 +151,18 @@ export class DeterministicMockChatModel extends BaseChatModel {
 
   override async *_streamResponseChunks(
     messages: BaseMessage[],
-    _options: this["ParsedCallOptions"],
+    options: this["ParsedCallOptions"],
     runManager?: CallbackManagerForLLMRun
   ): AsyncGenerator<ChatGenerationChunk> {
     const next = this.resolveNextResponse(messages);
+    const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+    const preDelayMs = next.preDelayMs ?? 0;
+    const chunkDelayMs = next.chunkDelayMs ?? 0;
+    if (preDelayMs > 0) {
+      await abortableDelay(preDelayMs, signal);
+      if (signal?.aborted) return;
+    }
+
     const toolCalls = (next.toolCalls ?? []).map((tc, idx) => ({
       id: tc.id ?? `mock_tc_${idx}_${Math.random().toString(36).slice(2, 7)}`,
       name: tc.name,
@@ -166,7 +195,10 @@ export class DeterministicMockChatModel extends BaseChatModel {
     }
 
     const words = next.content ? next.content.split(/(\s+)/) : [""];
+    const delayStepCount = Math.max(1, words.length - 1);
+    const perChunkDelay = chunkDelayMs > 0 ? Math.max(25, Math.ceil(chunkDelayMs / delayStepCount)) : 0;
     for (let i = 0; i < words.length; i++) {
+      if (signal?.aborted) return;
       const piece = words[i] ?? "";
       const isLast = i === words.length - 1;
       const chunk = new AIMessageChunk({
@@ -195,6 +227,10 @@ export class DeterministicMockChatModel extends BaseChatModel {
         });
       }
       yield genChunk;
+      if (!isLast && perChunkDelay > 0) {
+        await abortableDelay(perChunkDelay, signal);
+        if (signal?.aborted) return;
+      }
     }
   }
 
@@ -202,6 +238,8 @@ export class DeterministicMockChatModel extends BaseChatModel {
     content: string;
     reasoning?: string;
     toolCalls?: Array<{ id?: string; name: string; args: Record<string, unknown> }>;
+    preDelayMs?: number;
+    chunkDelayMs?: number;
   } {
     const raw = this.resolveRawResponse(messages);
     if (this.disableReasoning && raw.reasoning) {
@@ -214,6 +252,8 @@ export class DeterministicMockChatModel extends BaseChatModel {
     content: string;
     reasoning?: string;
     toolCalls?: Array<{ id?: string; name: string; args: Record<string, unknown> }>;
+    preDelayMs?: number;
+    chunkDelayMs?: number;
   } {
     if (this.scriptedResponses.length > 0) {
       const scripted =
@@ -222,19 +262,48 @@ export class DeterministicMockChatModel extends BaseChatModel {
       return scripted;
     }
 
+    let lastOriginalHumanIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!;
+      if (m.getType() === "human") {
+        const txt = extractTextContent(m.content);
+        if (!txt.startsWith("[User Steering Directive]:")) {
+          lastOriginalHumanIdx = i;
+          break;
+        }
+      }
+    }
+
+    const tailMessages = lastOriginalHumanIdx >= 0 ? messages.slice(lastOriginalHumanIdx + 1) : messages;
+    const tailToolMessage = [...tailMessages]
+      .reverse()
+      .find((m) => m instanceof ToolMessage || m?.getType() === "tool") as ToolMessage | undefined;
+    const turnSteerDirectives = tailMessages
+      .filter((m) => m.getType() === "human")
+      .map((m) => extractTextContent(m.content))
+      .filter((txt) => txt.startsWith("[User Steering Directive]:"))
+      .map((txt) => txt.replace(/^\[User Steering Directive\]:\s*/i, "").trim())
+      .filter(Boolean);
+
     const lastMsg = messages[messages.length - 1];
-    // 如果上一条消息已经是工具结果，则简洁地总结完成状态
-    if (lastMsg instanceof ToolMessage || lastMsg?.getType() === "tool") {
-      const toolOutput = extractTextContent(lastMsg.content).slice(0, 280);
+    // 如果上一条消息已是工具结果，或当前回合已执行过工具且收到了 steering 指令，则汇总完成状态
+    if (lastMsg instanceof ToolMessage || lastMsg?.getType() === "tool" || (tailToolMessage && turnSteerDirectives.length > 0)) {
+      const toolOutput = extractTextContent((lastMsg instanceof ToolMessage || lastMsg?.getType() === "tool" ? lastMsg : tailToolMessage!).content).slice(0, 280);
+      const toolName = (lastMsg instanceof ToolMessage || lastMsg?.getType() === "tool" ? lastMsg : tailToolMessage!).name ?? "tool";
+      const steerNote =
+        turnSteerDirectives.length > 0
+          ? ` (incorporating your live steering update: ${turnSteerDirectives.join("; ")})`
+          : "";
       return {
         reasoning: "Tool execution completed; synthesizing concise summary for the user.",
-        content: `Completed step using tool \`${lastMsg.name ?? "tool"}\`.\n\nResult summary:\n\`\`\`\n${toolOutput}\n\`\`\``
+        content: `Completed step using tool \`${toolName}\`.${steerNote}\n\nResult summary:\n\`\`\`\n${toolOutput}\n\`\`\``
       };
     }
 
-    const lastUserText = [...messages]
-      .reverse()
-      .find((m) => m.getType() === "human");
+    const lastUserText =
+      lastOriginalHumanIdx >= 0
+        ? messages[lastOriginalHumanIdx]
+        : [...messages].reverse().find((m) => m.getType() === "human");
     const prompt = lastUserText ? extractTextContent(lastUserText.content) : "";
     const lower = prompt.toLowerCase();
 
@@ -434,6 +503,57 @@ export class DeterministicMockChatModel extends BaseChatModel {
             }
           }
         ]
+      };
+    }
+
+    if (lower.includes("[slow-tool:") || lower.includes("[slow-tool]")) {
+      const match = prompt.match(/\[slow-tool(?::(\d+))?\]/i);
+      const delayMs = clampSlowDelayMs(match?.[1], 1400);
+      if (this.boundToolNames.includes("write_todos")) {
+        return {
+          preDelayMs: delayMs,
+          reasoning: "Running a multi-step operation that accepts live steering directives.",
+          content: "",
+          toolCalls: [
+            {
+              name: "write_todos",
+              args: {
+                todos: [
+                  { content: "Initializing remote cloud step", status: "completed" },
+                  { content: "Waiting for potential mid-flight steering", status: "in_progress" }
+                ]
+              }
+            }
+          ]
+        };
+      }
+      if (this.boundToolNames.includes("ls")) {
+        return {
+          preDelayMs: delayMs,
+          reasoning: "Inspecting workspace while remaining open to mid-flight steering.",
+          content: "",
+          toolCalls: [
+            {
+              name: "ls",
+              args: { path: "/" }
+            }
+          ]
+        };
+      }
+      return {
+        chunkDelayMs: delayMs,
+        reasoning: "Processing long-running mock task.",
+        content: `Step one in progress for "${prompt}". Step two continuing steadily. Step three completing cleanly.`
+      };
+    }
+
+    if (lower.includes("[slow:") || lower.includes("[slow]")) {
+      const match = prompt.match(/\[slow(?::(\d+))?\]/i);
+      const delayMs = clampSlowDelayMs(match?.[1], 1400);
+      return {
+        chunkDelayMs: delayMs,
+        reasoning: "Streaming long-running response across multiple chunks.",
+        content: `Streaming slow response chunk 1, chunk 2, chunk 3, chunk 4, chunk 5, chunk 6 for: "${prompt}".`
       };
     }
 

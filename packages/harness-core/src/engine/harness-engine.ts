@@ -70,6 +70,7 @@ import {
   type ReasoningEffort,
   type RoutineDefinition,
   type SearchableSessionDoc,
+  type SessionControlState,
   type SessionDetail,
   type SessionExportFormat,
   type SessionExportResult,
@@ -215,6 +216,8 @@ export class HarnessEngine {
   private readonly activeAbortControllers = new Map<string, AbortController>();
   private readonly activeAgents = new Map<string, DeepAgent>();
   private readonly pendingInterrupts = new Map<string, PendingInterruptInfo>();
+  private readonly sessionControllers = new Map<string, SessionControlState>();
+  private readonly resolvedControlLookups = new Set<string>();
   private readonly startingRuns = new Set<string>();
   private readonly fallbackCheckpointer = new MemorySaver();
   private readonly defaultSettings: HarnessSettings;
@@ -1149,6 +1152,8 @@ export class HarnessEngine {
       this.deletedSessionIds.add(sid);
       this.activeAgents.delete(sid);
       this.pendingInterrupts.delete(sid);
+      this.sessionControllers.delete(sid);
+      this.resolvedControlLookups.delete(sid);
       await this.deleteCheckpointerThread(sid);
       await this.driver.persistence.sessions.delete(sid).catch(() => false);
     }
@@ -1166,10 +1171,303 @@ export class HarnessEngine {
     }
   }
 
+  private async resolveSessionControl(
+    sessionId: string,
+    prefetchedEvents?: readonly HarnessEventEnvelope[]
+  ): Promise<SessionControlState | undefined> {
+    const cached = this.sessionControllers.get(sessionId);
+    if (cached) return cached;
+    if (!prefetchedEvents && this.resolvedControlLookups.has(sessionId)) {
+      return undefined;
+    }
+    const events = prefetchedEvents ?? (await this.driver.persistence.events.readAfter(sessionId, 0));
+    this.resolvedControlLookups.add(sessionId);
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i]!.event;
+      if (ev.type === "control.transferred") {
+        const recovered: SessionControlState = {
+          controllerClientId: ev.controllerClientId,
+          ...(ev.controllerDeviceLabel ? { controllerDeviceLabel: ev.controllerDeviceLabel } : {}),
+          controlledAt: events[i]!.timestamp,
+          controlEpoch: ev.controlEpoch
+        };
+        this.sessionControllers.set(sessionId, recovered);
+        return recovered;
+      }
+    }
+    return undefined;
+  }
+
+  private async enrichSessionSummary(
+    session: SessionSummary,
+    prefetchedEvents?: readonly HarnessEventEnvelope[]
+  ): Promise<SessionSummary> {
+    let status = session.status;
+    if (this.startingRuns.has(session.id) || this.activeAbortControllers.has(session.id)) {
+      if (status === "idle") {
+        status = "running";
+      }
+    } else {
+      const pending = this.pendingInterrupts.get(session.id);
+      if (pending) {
+        status =
+          pending.kind === "approval"
+            ? "awaiting_approval"
+            : pending.kind === "clarification"
+              ? "awaiting_clarification"
+              : "awaiting_takeover";
+      }
+    }
+    const control =
+      this.sessionControllers.get(session.id) ??
+      (session.lastSeq > 0 || (prefetchedEvents && prefetchedEvents.length > 0)
+        ? await this.resolveSessionControl(session.id, prefetchedEvents)
+        : undefined);
+    return {
+      ...session,
+      status,
+      ...(control ? { control } : {})
+    };
+  }
+
+  private async assertAndMaybeClaimControl(
+    session: SessionSummary,
+    clientId?: string,
+    deviceLabel?: string,
+    options: { allowAutoClaimWhenIdle?: boolean } = {}
+  ): Promise<SessionControlState | undefined> {
+    const trimmedClientId = clientId?.trim();
+    if (!trimmedClientId) return undefined;
+    const trimmedLabel = deviceLabel?.trim() || undefined;
+    const currentControl = await this.resolveSessionControl(session.id);
+
+    if (!currentControl) {
+      const nextControl: SessionControlState = {
+        controllerClientId: trimmedClientId,
+        ...(trimmedLabel ? { controllerDeviceLabel: trimmedLabel } : {}),
+        controlledAt: nowIso(),
+        controlEpoch: 1
+      };
+      this.sessionControllers.set(session.id, nextControl);
+      this.resolvedControlLookups.add(session.id);
+      await this.emitEvent(session.id, createId("ctrl"), {
+        type: "control.transferred",
+        controllerClientId: nextControl.controllerClientId,
+        ...(nextControl.controllerDeviceLabel
+          ? { controllerDeviceLabel: nextControl.controllerDeviceLabel }
+          : {}),
+        controlEpoch: nextControl.controlEpoch,
+        reason: "session_started"
+      });
+      return nextControl;
+    }
+
+    if (currentControl.controllerClientId === trimmedClientId) {
+      if (trimmedLabel && currentControl.controllerDeviceLabel !== trimmedLabel) {
+        const refreshed: SessionControlState = {
+          ...currentControl,
+          controllerDeviceLabel: trimmedLabel
+        };
+        this.sessionControllers.set(session.id, refreshed);
+        return refreshed;
+      }
+      return currentControl;
+    }
+
+    if (options.allowAutoClaimWhenIdle && session.status === "idle") {
+      const nextControl: SessionControlState = {
+        controllerClientId: trimmedClientId,
+        ...(trimmedLabel ? { controllerDeviceLabel: trimmedLabel } : {}),
+        controlledAt: nowIso(),
+        controlEpoch: currentControl.controlEpoch + 1
+      };
+      this.sessionControllers.set(session.id, nextControl);
+      await this.emitEvent(session.id, createId("ctrl"), {
+        type: "control.transferred",
+        controllerClientId: nextControl.controllerClientId,
+        ...(nextControl.controllerDeviceLabel
+          ? { controllerDeviceLabel: nextControl.controllerDeviceLabel }
+          : {}),
+        previousControllerClientId: currentControl.controllerClientId,
+        ...(currentControl.controllerDeviceLabel
+          ? { previousControllerDeviceLabel: currentControl.controllerDeviceLabel }
+          : {}),
+        controlEpoch: nextControl.controlEpoch,
+        reason: "remote_takeover"
+      });
+      return nextControl;
+    }
+
+    throw new Error("当前会话正由其他设备控制，请先接管此会话后再操作。");
+  }
+
+  private async ensurePendingInterrupt(
+    sessionId: string,
+    expectedKind: PendingInterruptInfo["kind"],
+    interruptId: string
+  ): Promise<PendingInterruptInfo> {
+    const existing = this.pendingInterrupts.get(sessionId);
+    if (existing && existing.interruptId === interruptId && existing.kind === expectedKind) {
+      return existing;
+    }
+
+    const events = await this.driver.persistence.events.readAfter(sessionId, 0);
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i]!.event;
+      if (
+        ev.type === "takeover.resolved" ||
+        (ev.type === "session.status" &&
+          (ev.status === "idle" || ev.status === "paused" || ev.status === "error"))
+      ) {
+        break;
+      }
+      if (
+        expectedKind === "approval" &&
+        ev.type === "approval.requested" &&
+        ev.interruptId === interruptId
+      ) {
+        const restored: PendingInterruptInfo = {
+          interruptId: ev.interruptId,
+          kind: "approval",
+          hitlToolCount: 1
+        };
+        this.pendingInterrupts.set(sessionId, restored);
+        return restored;
+      }
+      if (
+        expectedKind === "clarification" &&
+        ev.type === "clarification.requested" &&
+        ev.interruptId === interruptId
+      ) {
+        const restored: PendingInterruptInfo = {
+          interruptId: ev.interruptId,
+          kind: "clarification"
+        };
+        this.pendingInterrupts.set(sessionId, restored);
+        return restored;
+      }
+      if (
+        expectedKind === "takeover" &&
+        ev.type === "takeover.requested" &&
+        ev.interruptId === interruptId
+      ) {
+        const restored: PendingInterruptInfo = {
+          interruptId: ev.interruptId,
+          kind: "takeover"
+        };
+        this.pendingInterrupts.set(sessionId, restored);
+        return restored;
+      }
+    }
+
+    if (expectedKind === "approval") {
+      throw new Error(`No matching approval interrupt ${interruptId} for session ${sessionId}`);
+    }
+    if (expectedKind === "clarification") {
+      throw new Error(`No matching clarification interrupt ${interruptId}`);
+    }
+    throw new Error(`No matching takeover interrupt ${interruptId}`);
+  }
+
+  /**
+   * 远程接管指定会话控制权，使新设备成为唯一操控者并广播控制权变更事件。
+   * @author ding.shichen
+   */
+  async takeoverSessionControl(input: {
+    sessionId: string;
+    clientId: string;
+    deviceLabel?: string;
+  }): Promise<{
+    sessionId: string;
+    takenOver: boolean;
+    control: SessionControlState;
+    previousController: SessionControlState | null;
+    session: SessionSummary;
+  }> {
+    const rawSession = await this.driver.persistence.sessions.get(input.sessionId);
+    if (!rawSession) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+    const trimmedClientId = input.clientId.trim();
+    if (!trimmedClientId) {
+      throw new Error("接管控制权失败：缺少客户端标识。");
+    }
+    const trimmedLabel = input.deviceLabel?.trim() || undefined;
+    const prev = (await this.resolveSessionControl(input.sessionId)) ?? null;
+
+    if (prev && prev.controllerClientId === trimmedClientId) {
+      const updatedControl: SessionControlState =
+        trimmedLabel && prev.controllerDeviceLabel !== trimmedLabel
+          ? { ...prev, controllerDeviceLabel: trimmedLabel }
+          : prev;
+      this.sessionControllers.set(input.sessionId, updatedControl);
+      const session = await this.enrichSessionSummary(rawSession);
+      return {
+        sessionId: input.sessionId,
+        takenOver: false,
+        control: updatedControl,
+        previousController: prev,
+        session
+      };
+    }
+
+    const nextControl: SessionControlState = {
+      controllerClientId: trimmedClientId,
+      ...(trimmedLabel ? { controllerDeviceLabel: trimmedLabel } : {}),
+      controlledAt: nowIso(),
+      controlEpoch: (prev?.controlEpoch ?? 0) + 1
+    };
+    this.sessionControllers.set(input.sessionId, nextControl);
+    this.resolvedControlLookups.add(input.sessionId);
+
+    const runId = createId("ctrl");
+    await this.emitEvent(input.sessionId, runId, {
+      type: "control.transferred",
+      controllerClientId: nextControl.controllerClientId,
+      ...(nextControl.controllerDeviceLabel
+        ? { controllerDeviceLabel: nextControl.controllerDeviceLabel }
+        : {}),
+      ...(prev ? { previousControllerClientId: prev.controllerClientId } : {}),
+      ...(prev?.controllerDeviceLabel
+        ? { previousControllerDeviceLabel: prev.controllerDeviceLabel }
+        : {}),
+      controlEpoch: nextControl.controlEpoch,
+      reason: prev ? "remote_takeover" : "manual_reclaim"
+    });
+    await this.flushEmits(input.sessionId);
+
+    const latest = (await this.driver.persistence.sessions.get(input.sessionId)) ?? rawSession;
+    const session = await this.enrichSessionSummary(latest);
+    return {
+      sessionId: input.sessionId,
+      takenOver: true,
+      control: nextControl,
+      previousController: prev,
+      session
+    };
+  }
+
+  /**
+   * 释放当前客户端持有的会话控制权。
+   * @author ding.shichen
+   */
+  async releaseSessionControl(input: {
+    sessionId: string;
+    clientId: string;
+  }): Promise<{ released: boolean }> {
+    const current = await this.resolveSessionControl(input.sessionId);
+    if (!current || current.controllerClientId !== input.clientId.trim()) {
+      return { released: false };
+    }
+    this.sessionControllers.delete(input.sessionId);
+    return { released: true };
+  }
+
   async listSessions(): Promise<SessionSummary[]> {
     await this.applyAutoArchivePolicy().catch(() => []);
     const list = await this.driver.persistence.sessions.list();
-    return list.filter((s) => !s.isEphemeral);
+    const visible = list.filter((s) => !s.isEphemeral);
+    return Promise.all(visible.map((s) => this.enrichSessionSummary(s)));
   }
 
   /**
@@ -1385,6 +1683,8 @@ export class HarnessEngine {
     this.steeringMailbox.clear(sessionId);
     this.activeAgents.delete(sessionId);
     this.pendingInterrupts.delete(sessionId);
+    this.sessionControllers.delete(sessionId);
+    this.resolvedControlLookups.delete(sessionId);
     await this.flushEmits(sessionId);
     this.emitQueues.delete(sessionId);
 
@@ -1530,11 +1830,14 @@ export class HarnessEngine {
   }
 
   async getSessionDetail(sessionId: string, afterSeq = 0): Promise<SessionDetail> {
-    const session = await this.driver.persistence.sessions.get(sessionId);
-    if (!session) {
+    const rawSession = await this.driver.persistence.sessions.get(sessionId);
+    if (!rawSession) {
       throw new Error(`Session not found: ${sessionId}`);
     }
     const events = await this.driver.persistence.events.readAfter(sessionId, afterSeq);
+    const allEvents =
+      afterSeq > 0 ? await this.driver.persistence.events.readAfter(sessionId, 0) : events;
+    const session = await this.enrichSessionSummary(rawSession, allEvents);
     const environment = await this.driver.env.getEnvironmentInfo(session.workspaceRoot);
     const detail = reconstructSessionDetail(session, events, environment);
     if (afterSeq === 0) {
@@ -1749,6 +2052,8 @@ export class HarnessEngine {
     modelId?: string;
     permissionMode?: PermissionMode;
     reasoningEffort?: ReasoningEffort | null;
+    clientId?: string;
+    deviceLabel?: string;
   }): Promise<{ runId: string; accepted: boolean }> {
     const session = await this.assertSessionAvailableForMutation(input.sessionId);
 
@@ -1770,6 +2075,10 @@ export class HarnessEngine {
         attachments,
         session.workspaceRoot
       );
+
+      await this.assertAndMaybeClaimControl(session, input.clientId, input.deviceLabel, {
+        allowAutoClaimWhenIdle: true
+      });
 
       if (input.modelId || input.permissionMode || input.reasoningEffort !== undefined) {
         await this.updateSessionMode({
@@ -1821,13 +2130,38 @@ export class HarnessEngine {
     }
   }
 
-  async steerTurn(sessionId: string, content: string): Promise<{ steerId: string; queued: boolean }> {
+  async steerTurn(
+    sessionId: string,
+    content: string,
+    options?: { clientId?: string; deviceLabel?: string }
+  ): Promise<{ steerId: string; queued: boolean }> {
+    if (options?.clientId) {
+      const session = await this.driver.persistence.sessions.get(sessionId);
+      if (!session) {
+        throw new Error(`Session not found: ${sessionId}`);
+      }
+      await this.assertAndMaybeClaimControl(session, options.clientId, options.deviceLabel, {
+        allowAutoClaimWhenIdle: false
+      });
+    }
     const steerId = createId("steer");
     this.steeringMailbox.enqueue(sessionId, { steerId, content });
     return { steerId, queued: true };
   }
 
-  async abortRun(sessionId: string): Promise<{ aborted: boolean }> {
+  async abortRun(
+    sessionId: string,
+    options?: { clientId?: string; deviceLabel?: string }
+  ): Promise<{ aborted: boolean }> {
+    if (options?.clientId) {
+      const session = await this.driver.persistence.sessions.get(sessionId);
+      if (!session) {
+        return { aborted: false };
+      }
+      await this.assertAndMaybeClaimControl(session, options.clientId, options.deviceLabel, {
+        allowAutoClaimWhenIdle: false
+      });
+    }
     const controller = this.activeAbortControllers.get(sessionId);
     if (!controller) return { aborted: false };
     controller.abort();
@@ -1842,10 +2176,19 @@ export class HarnessEngine {
     decision: "approve" | "edit" | "reject";
     editedArgs?: Record<string, unknown>;
     note?: string;
+    clientId?: string;
+    deviceLabel?: string;
   }): Promise<{ resumed: boolean }> {
-    const pending = this.pendingInterrupts.get(input.sessionId);
-    if (!pending || pending.interruptId !== input.interruptId) {
-      throw new Error(`No matching approval interrupt ${input.interruptId} for session ${input.sessionId}`);
+    const pending = await this.ensurePendingInterrupt(
+      input.sessionId,
+      "approval",
+      input.interruptId
+    );
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (session) {
+      await this.assertAndMaybeClaimControl(session, input.clientId, input.deviceLabel, {
+        allowAutoClaimWhenIdle: false
+      });
     }
     this.pendingInterrupts.delete(input.sessionId);
     const runId = createId("run");
@@ -1873,10 +2216,15 @@ export class HarnessEngine {
     sessionId: string;
     interruptId: string;
     answers: Record<string, string | string[]>;
+    clientId?: string;
+    deviceLabel?: string;
   }): Promise<{ resumed: boolean }> {
-    const pending = this.pendingInterrupts.get(input.sessionId);
-    if (!pending || pending.interruptId !== input.interruptId) {
-      throw new Error(`No matching clarification interrupt ${input.interruptId}`);
+    await this.ensurePendingInterrupt(input.sessionId, "clarification", input.interruptId);
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (session) {
+      await this.assertAndMaybeClaimControl(session, input.clientId, input.deviceLabel, {
+        allowAutoClaimWhenIdle: false
+      });
     }
     this.pendingInterrupts.delete(input.sessionId);
     const runId = createId("run");
@@ -1894,10 +2242,15 @@ export class HarnessEngine {
     interruptId: string;
     resolution: "resumed" | "aborted";
     note?: string;
+    clientId?: string;
+    deviceLabel?: string;
   }): Promise<{ resumed: boolean }> {
-    const pending = this.pendingInterrupts.get(input.sessionId);
-    if (!pending || pending.interruptId !== input.interruptId) {
-      throw new Error(`No matching takeover interrupt ${input.interruptId}`);
+    await this.ensurePendingInterrupt(input.sessionId, "takeover", input.interruptId);
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (session) {
+      await this.assertAndMaybeClaimControl(session, input.clientId, input.deviceLabel, {
+        allowAutoClaimWhenIdle: false
+      });
     }
     this.pendingInterrupts.delete(input.sessionId);
     const runId = createId("run");
@@ -3993,6 +4346,8 @@ export class HarnessEngine {
     this.activeAgents.delete(sessionId);
     this.pendingInterrupts.delete(sessionId);
     this.steeringMailbox.clear(sessionId);
+    this.sessionControllers.delete(sessionId);
+    this.resolvedControlLookups.delete(sessionId);
     if (this.driver.persistence.events.truncateAfter) {
       await this.driver.persistence.events.truncateAfter(sessionId, cutoffSeq);
     }

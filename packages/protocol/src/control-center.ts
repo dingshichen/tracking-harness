@@ -1204,3 +1204,18 @@ export const CompleteMcpOAuthCallbackInputSchema = z.object({
   code: z.string().trim().min(1)
 });
 export type CompleteMcpOAuthCallbackInput = z.infer<typeof CompleteMcpOAuthCallbackInputSchema>;
+
+/**
+ * 跨工作区运行中/待处理云端会话摘要条目数据结构 Schema。
+ * @author ding.shichen
+ */
+export const ActiveCloudSessionItemSchema = z.object({
+  workspaceId: z.string(),
+  workspaceName: z.string(),
+  session: SessionSummarySchema
+});
+/**
+ * 跨工作区运行中/待处理云端会话摘要条目类型。
+ * @author ding.shichen
+ */
+export type ActiveCloudSessionItem = z.infer<typeof ActiveCloudSessionItemSchema>;

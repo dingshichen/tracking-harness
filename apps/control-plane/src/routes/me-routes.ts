@@ -1,10 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import {
+  type ActiveCloudSessionItem,
   ChangeMyPasswordInputSchema,
   CreateWorkspaceInputSchema,
+  type JsonRpcResponse,
   LlmProviderIdSchema,
   ModelCatalogListQuerySchema,
   type ManagedRuntimeContext,
+  type SessionSummary,
   UpdateMyProfileInputSchema
 } from "@tracking-harness/protocol";
 import { requireAuth } from "../auth/auth-middleware.js";
@@ -112,6 +115,74 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
       sourceIp: ctx.sourceIp
     });
     return { stopped };
+  });
+
+  app.get("/api/me/active-sessions", async (req): Promise<ActiveCloudSessionItem[]> => {
+    const ctx = await requireAuth(req, deps.authService);
+    const query = (req.query ?? {}) as { workspaceId?: string };
+    const requestedWorkspaceId = query.workspaceId?.trim();
+    const targetWorkspaces = requestedWorkspaceId
+      ? [
+          await deps.workspaceService.assertWorkspaceAccess(requestedWorkspaceId, {
+            userId: ctx.user.id,
+            orgId: ctx.activeOrg.id
+          })
+        ]
+      : await deps.workspaceService.listUserWorkspaces(ctx.activeOrg.id, ctx.user.id);
+
+    const activeStatuses = new Set([
+      "running",
+      "awaiting_approval",
+      "awaiting_clarification",
+      "awaiting_takeover"
+    ]);
+    const collected: ActiveCloudSessionItem[] = [];
+
+    await Promise.all(
+      targetWorkspaces.map(async (ws) => {
+        if (ws.sandboxStatus !== "running") return;
+        try {
+          const endpoint = await deps.workspaceService.getRunningSandboxEndpoint(ws.id);
+          if (!endpoint) return;
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (endpoint.internalToken) {
+            headers["x-harness-internal-token"] = endpoint.internalToken;
+          }
+          const res = await fetch(`${endpoint.serverUrl}/rpc`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: `active_${ws.id}_${Date.now()}`,
+              method: "session.list",
+              params: {}
+            }),
+            signal: AbortSignal.timeout(3000)
+          });
+          if (!res.ok) return;
+          const rpc = (await res.json()) as JsonRpcResponse;
+          if (rpc.error || !Array.isArray(rpc.result)) return;
+          for (const item of rpc.result as SessionSummary[]) {
+            if (!item.isEphemeral && activeStatuses.has(item.status)) {
+              collected.push({
+                workspaceId: ws.id,
+                workspaceName: ws.name,
+                session: item
+              });
+            }
+          }
+        } catch {
+          // 单个沙箱不可达时不阻塞其余工作区活跃会话发现
+        }
+      })
+    );
+
+    collected.sort((a, b) => {
+      const ta = Date.parse(b.session.updatedAt || b.session.createdAt || "") || 0;
+      const tb = Date.parse(a.session.updatedAt || a.session.createdAt || "") || 0;
+      return ta - tb;
+    });
+    return collected;
   });
 
   app.get("/api/me/catalog", async (req) => {

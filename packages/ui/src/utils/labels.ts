@@ -2,6 +2,7 @@ import type {
   OrgRole,
   PermissionMode,
   ReasoningEffort,
+  SessionStatus,
   ViewDensity
 } from "@tracking-harness/protocol";
 
@@ -95,6 +96,31 @@ export function formatConnectionStatusLabel(status: string): string {
       return "已连接";
     case "disconnected":
       return "已断开";
+    default:
+      return status;
+  }
+}
+
+/**
+ * 格式化会话运行状态为简体中文展示标签。
+ * @author ding.shichen
+ */
+export function formatSessionStatusLabel(status: SessionStatus | string): string {
+  switch (status) {
+    case "running":
+      return "运行中";
+    case "awaiting_approval":
+      return "待审批";
+    case "awaiting_clarification":
+      return "待澄清";
+    case "awaiting_takeover":
+      return "待接管";
+    case "paused":
+      return "已暂停";
+    case "error":
+      return "异常";
+    case "idle":
+      return "空闲";
     default:
       return status;
   }

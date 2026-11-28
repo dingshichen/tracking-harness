@@ -145,6 +145,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     init,
     bootstrapControlCenter,
     authStatus,
+    executionMode,
+    refreshSessions,
+    refreshActiveCloudSessions,
     leftSidebarOpen,
     toggleLeftSidebar,
     rightInspectorOpen,
@@ -213,6 +216,27 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       void init(platformBridge.defaultServerUrl);
     }
   }, [bootstrapControlCenter, init, platformBridge, requiresCcAuth]);
+
+  useEffect(() => {
+    if (authStatus !== "authenticated") return;
+    const syncRemoteState = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      void refreshActiveCloudSessions();
+      if (executionMode === "cloud" && connected) {
+        void refreshSessions();
+      }
+    };
+    const timer = window.setInterval(syncRemoteState, 3500);
+    window.addEventListener("focus", syncRemoteState);
+    document.addEventListener("visibilitychange", syncRemoteState);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", syncRemoteState);
+      document.removeEventListener("visibilitychange", syncRemoteState);
+    };
+  }, [authStatus, connected, executionMode, refreshActiveCloudSessions, refreshSessions]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

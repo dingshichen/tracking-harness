@@ -268,10 +268,7 @@ export const RightInspector: React.FC<{
     .join(" · ");
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
-  const isDesktopRuntime =
-    executionMode === "local-daemon" ||
-    platformBridge.runtimeMode === "local-daemon" ||
-    (platformBridge.isDesktop && platformBridge.runtimeMode !== "cloud");
+  const isDesktopRuntime = executionMode === "local-daemon";
   const isCloudSandbox =
     environment?.mode === "sandbox" ||
     (!isDesktopRuntime && executionMode === "cloud");

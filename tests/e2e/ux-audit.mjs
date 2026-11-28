@@ -6398,6 +6398,162 @@ async function main() {
       }
     });
 
+    // 10d. 远程接管正在运行的云端 Agent：第二设备实时跟随、互斥控制权转移与实时纠偏 (#170)
+    await runScenario(scenarios, "10d-remote-takeover-running-agent", async () => {
+      const rpcCall = async (method, params, id, extraHeaders = {}) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId,
+            ...extraHeaders
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const origSettings = await rpcCall("settings.get", {}, "10d-orig-settings");
+      const mockModel = (origSettings?.models ?? []).find(
+        (m) => m.enabled && (m.provider === "mock" || String(m.model).includes("mock"))
+      );
+      let switchedModel = false;
+      const contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await contextB.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+      const pageB = await contextB.newPage();
+      attachListeners(pageB, "web-device-b");
+
+      try {
+        if (mockModel && origSettings?.activeModelId !== mockModel.id) {
+          await rpcCall("settings.update", { activeModelId: mockModel.id }, "10d-set-mock-model");
+          switchedModel = true;
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        }
+
+        // 1. 第二台浏览器（设备 B）使用同一账号完成独立登录，准备实时发现运行中会话
+        await pageB.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await pageB.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popupB] = await Promise.all([
+          contextB.waitForEvent("page", { timeout: 15_000 }),
+          pageB.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popupB.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popupB.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popupB.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popupB.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popupB.locator('button[type="submit"]').click();
+        await pageB
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 });
+        if (!(await pageB.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await pageB.locator('button[aria-label="展开左侧导航栏"]').click();
+          await pageB.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+
+        // 2. 设备 A 发起慢速运行中任务（等待第二设备接入与控制权转移）
+        if (!(await page.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await page.locator('button[aria-label="展开左侧导航栏"]').click();
+          await page.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+        await page
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        await sendPrompt(page, "[slow-tool:4800] 远程跨设备接管与纠偏测试");
+
+        // 等待运行中会话出现在活跃列表中，获取其 sessionId
+        let runningSessionId = "";
+        const discoverDeadline = Date.now() + 8_000;
+        while (Date.now() < discoverDeadline) {
+          const activeRes = await fetch(
+            `${controlPlaneUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
+            { headers: { Authorization: `Bearer ${e2eAuth.accessToken}` } }
+          );
+          const activeList = await activeRes.json();
+          const hit = Array.isArray(activeList)
+            ? activeList.find((item) => item?.session?.status === "running")
+            : null;
+          if (hit?.session?.id) {
+            runningSessionId = hit.session.id;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        if (!runningSessionId) {
+          throw new Error("10d 设备 A 发起后未在 /api/me/active-sessions 发现运行中会话");
+        }
+
+        // 3. 设备 B 主动触发同步聚焦后在「运行中」置顶区发现该会话，点击进入实时只读跟随态
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const runningItemB = pageB.getByTestId(`sidebar-running-item-${runningSessionId}`);
+        await runningItemB.waitFor({ state: "visible", timeout: 8_000 });
+        await runningItemB.click();
+
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 8_000 });
+        const observerTelemetry = await collectDomTelemetry(pageB);
+        if (observerTelemetry.horizontalOverflowPx > 0 || observerTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`10d 观察者模式布局/无障碍遥测异常: ${JSON.stringify(observerTelemetry)}`);
+        }
+        const observerShot = await snap(pageB, "10d-remote-takeover-observer.png");
+
+        // 4. 设备 B 确认接管控制权 -> 设备 A 立即进入「已在其他设备被接管」只读态
+        await pageB.getByTestId("remote-control-takeover-btn").click();
+        await pageB.getByTestId("remote-control-confirm-bar").waitFor({ state: "visible", timeout: 5_000 });
+        await pageB.getByTestId("remote-control-confirm-btn").click();
+
+        await page.getByTestId("remote-control-taken-over-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "hidden", timeout: 8_000 });
+
+        const deviceAReadonlyTelemetry = await collectDomTelemetry(page);
+        const deviceAReadonlyShot = await snap(page, "10d-remote-takeover-device-a-readonly.png");
+
+        // 5. 设备 B 在运行中直接发送补充纠偏指令，验证两端实时同步完成结果
+        const steerInputB = pageB.locator('input[aria-label="向运行中的助手发送补充指令"]');
+        await steerInputB.waitFor({ state: "visible", timeout: 8_000 });
+        await steerInputB.fill("仅汇总跨端接管结论");
+        await pageB.locator('button[aria-label="发送补充指令"]').click();
+
+        await pageB
+          .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
+          .last()
+          .waitFor({ state: "attached", timeout: 15_000 });
+        await pageB.locator('button[aria-label="发送消息"]').waitFor({ state: "visible", timeout: 10_000 });
+        await pageB
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "仅汇总跨端接管结论" })
+          .waitFor({ state: "visible", timeout: 10_000 });
+
+        await page
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "仅汇总跨端接管结论" })
+          .waitFor({ state: "visible", timeout: 10_000 });
+
+        const completedShot = await snap(pageB, "10d-remote-takeover-completed.png");
+        return {
+          observerShot,
+          deviceAReadonlyShot,
+          completedShot,
+          observerTelemetry,
+          deviceAReadonlyTelemetry,
+          runningSessionId
+        };
+      } finally {
+        await contextB.close().catch(() => {});
+        if (switchedModel && origSettings?.activeModelId) {
+          await rpcCall("settings.update", { activeModelId: origSettings.activeModelId }, "10d-restore-model").catch(() => {});
+        }
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）
@@ -6467,15 +6623,17 @@ async function main() {
       await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.waitForTimeout(600);
 
-      // 验证 Desktop 永久使用 Local Daemon：左侧栏无 Workspaces、Cloud Sandbox 与「本地运行时」栏
+      // 验证 Desktop 默认使用 Local Daemon：左侧栏无「云端沙箱」模式切换器、新建工作区表单与「本地运行时」栏，但保留可选「云端工作区」切换列表 (#170)
       const accountBtn = desktopPage.locator('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
       await accountBtn.waitFor({ state: "visible", timeout: 5_000 });
       await accountBtn.click();
       const cloudSwitchCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("云端沙箱")').count();
-      const wsHeaderCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] >> text=工作区').count();
+      const wsHeaderCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] >> text="工作区"').count();
+      const createWsInputCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] input[placeholder="新工作区名称..."]').count();
       const localRuntimeCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] >> text=本地运行时').count();
-      if (cloudSwitchCount !== 0 || wsHeaderCount !== 0 || localRuntimeCount !== 0) {
-        throw new Error(`Desktop 端不应包含 Cloud Sandbox、云端 Workspaces 或本地运行时栏: ${JSON.stringify({ cloudSwitchCount, wsHeaderCount, localRuntimeCount })}`);
+      const desktopCloudWsCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] [data-testid="sidebar-desktop-cloud-workspaces"]').count();
+      if (cloudSwitchCount !== 0 || wsHeaderCount !== 0 || createWsInputCount !== 0 || localRuntimeCount !== 0 || desktopCloudWsCount === 0) {
+        throw new Error(`Desktop 端账户菜单校验失败 (#124/#170): ${JSON.stringify({ cloudSwitchCount, wsHeaderCount, createWsInputCount, localRuntimeCount, desktopCloudWsCount })}`);
       }
       await accountBtn.click();
 
@@ -9733,6 +9891,142 @@ async function main() {
         }
         fs.rmSync(tempGitRepo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
+    // 15n. Desktop 端发现运行中云端工作区会话、切换介入接管与一键切回 Local Daemon (#170)
+    await runScenario(scenarios, "15n-desktop-cloud-remote-takeover", async () => {
+      const cloudRpc = async (method, params, id, extraHeaders = {}) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId,
+            ...extraHeaders
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const remoteOriginHeaders = {
+        "X-Harness-Client-Id": "e2e-cloud-origin-web",
+        "X-Harness-Device-Label": encodeURIComponent("远端浏览器 A")
+      };
+      let cloudSessionId = "";
+      try {
+        await desktopPage
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 15_000 });
+        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await desktopPage.locator('button[aria-label="展开左侧导航栏"]').click();
+          await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+        if (!(await desktopPage.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+          await desktopPage.locator('button[title="展开右侧检查器"]').click();
+          await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+
+        const created = await cloudRpc(
+          "session.create",
+          { title: "桌面可发现的云端运行会话" },
+          "15n-create",
+          remoteOriginHeaders
+        );
+        cloudSessionId = created.id;
+        await cloudRpc(
+          "session.send",
+          { sessionId: cloudSessionId, content: "[slow-tool:5000] 云端发起任务等待 Desktop 接入" },
+          "15n-send",
+          remoteOriginHeaders
+        );
+
+        const waitDeadline = Date.now() + 8_000;
+        let seenActive = false;
+        while (Date.now() < waitDeadline) {
+          const activeRes = await fetch(`${controlPlaneUrl}/api/me/active-sessions`, {
+            headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+          });
+          const rows = await activeRes.json();
+          if (Array.isArray(rows) && rows.some((r) => r?.session?.id === cloudSessionId)) {
+            seenActive = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        if (!seenActive) {
+          throw new Error("15n 未在 /api/me/active-sessions 检测到新建云端运行会话");
+        }
+
+        // Desktop 处于 Local Daemon 模式时无需重启即可自动发现云端运行会话
+        await desktopPage.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const cloudRow = desktopPage.getByTestId(`sidebar-running-cloud-${cloudSessionId}`);
+        await cloudRow.waitFor({ state: "visible", timeout: 10_000 });
+
+        const discoveredTelemetry = await collectDomTelemetry(desktopPage);
+        const discoveredShot = await snap(desktopPage, "15n-desktop-cloud-discovered.png");
+
+        // 点击云端运行会话切换进入云端工作区 -> 显示观察者接管条 -> 确认接管
+        await cloudRow.click();
+        await desktopPage.waitForFunction(
+          () => {
+            const label = document.querySelector('[data-testid="environment-host-label"]')?.textContent ?? "";
+            return label.includes("云端沙箱");
+          },
+          undefined,
+          { timeout: 10_000 }
+        );
+        await desktopPage.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await desktopPage.getByTestId("remote-control-takeover-btn").click();
+        await desktopPage.getByTestId("remote-control-confirm-btn").click();
+        await desktopPage.getByTestId("remote-control-observer-banner").waitFor({ state: "hidden", timeout: 8_000 });
+
+        await desktopPage
+          .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
+          .last()
+          .waitFor({ state: "attached", timeout: 15_000 });
+        const takenOverShot = await snap(desktopPage, "15n-desktop-cloud-taken-over.png");
+
+        // 一键切回 Local Daemon
+        await desktopPage.getByTestId("sidebar-account-trigger").click();
+        await desktopPage.getByTestId("sidebar-switch-local-daemon-btn").waitFor({ state: "visible", timeout: 5_000 });
+        await desktopPage.getByTestId("sidebar-switch-local-daemon-btn").click();
+        await desktopPage.waitForFunction(
+          () => {
+            const label = document.querySelector('[data-testid="environment-host-label"]')?.textContent?.trim();
+            return label === "本机";
+          },
+          undefined,
+          { timeout: 10_000 }
+        );
+        const backLocalTelemetry = await collectDomTelemetry(desktopPage);
+
+        return {
+          discoveredShot,
+          takenOverShot,
+          discoveredTelemetry,
+          backLocalTelemetry,
+          cloudSessionId
+        };
+      } finally {
+        const hostText = await desktopPage
+          .locator('[data-testid="environment-host-label"]')
+          .textContent()
+          .catch(() => "");
+        if (hostText && hostText.trim() !== "本机") {
+          await desktopPage.getByTestId("sidebar-account-trigger").click().catch(() => {});
+          if (await desktopPage.getByTestId("sidebar-switch-local-daemon-btn").isVisible().catch(() => false)) {
+            await desktopPage.getByTestId("sidebar-switch-local-daemon-btn").click().catch(() => {});
+          }
+        }
+        if (cloudSessionId) {
+          await cloudRpc("session.abort", { sessionId: cloudSessionId }, "15n-abort").catch(() => {});
+          await cloudRpc("session.delete", { sessionId: cloudSessionId }, "15n-delete").catch(() => {});
+        }
       }
     });
 

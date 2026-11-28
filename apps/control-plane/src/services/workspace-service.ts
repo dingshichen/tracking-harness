@@ -226,6 +226,19 @@ export class WorkspaceService {
     return mapWorkspaceRow(await this.getWorkspaceOrThrow(workspaceId));
   }
 
+  async getRunningSandboxEndpoint(workspaceId: string): Promise<SandboxEndpointInfo | null> {
+    const row = await this.getWorkspaceOrThrow(workspaceId);
+    const existing = await this.sandboxManager.getSandbox(workspaceId);
+    if (!existing || existing.status !== "running") {
+      return null;
+    }
+    const internalToken = decryptSecret(row.internal_token_encrypted, this.encryptionKey);
+    return {
+      ...existing,
+      internalToken: existing.internalToken || internalToken
+    };
+  }
+
   async ensureWorkspaceSandboxRunning(workspaceId: string): Promise<SandboxEndpointInfo> {
     const row = await this.getWorkspaceOrThrow(workspaceId);
     const existing = await this.sandboxManager.getSandbox(workspaceId);
