@@ -230,6 +230,7 @@ export type PendingInterruptState =
       kind: "takeover";
       interruptId: string;
       reason: "captcha" | "login" | "mfa" | "manual";
+      target?: "browser" | "desktop";
       url: string;
       vncUrl?: string;
       message: string;
@@ -425,6 +426,12 @@ export interface HarnessUiState {
   openPanels: AuxPanelKind[];
   activeArtifactId: string | null;
   activeDiffId: string | null;
+  browserPaneMode: "preview" | "desktop";
+  takeoverSurface: "browser" | "desktop";
+  browserAutoOpenedForTakeover: boolean;
+  desktopVncUrl: string | null;
+  desktopVncConnecting: boolean;
+  desktopVncError: string | null;
 
   // 弹窗与抽屉
   sideChatOpen: boolean;
@@ -543,6 +550,14 @@ export interface HarnessUiState {
   cycleViewDensity: () => void;
   setViewDensity: (density: ViewDensity) => void;
   togglePanel: (panel: AuxPanelKind) => void;
+  openBrowserPanel: (
+    mode?: "browser" | "preview" | "desktop",
+    options?: { autoForTakeover?: boolean }
+  ) => void;
+  setBrowserPaneMode: (mode: "preview" | "desktop") => void;
+  setTakeoverSurface: (surface: "browser" | "desktop") => void;
+  connectSandboxDesktopVnc: () => Promise<string | null>;
+  disconnectSandboxDesktopVnc: () => void;
   openArtifact: (artifactId: string | null) => void;
   openDiff: (diffId: string | null) => void;
 
@@ -1716,6 +1731,7 @@ function buildMessagesFromEvents(
           kind: "takeover",
           interruptId: ev.interruptId,
           reason: ev.reason,
+          target: ev.target,
           url: ev.url,
           vncUrl: ev.vncUrl,
           message: ev.message,
@@ -1836,10 +1852,21 @@ async function submitInterruptAction<K extends PendingInterruptState["kind"]>(
       current.activeSessionId === targetSessionId &&
       current.pendingInterrupt?.interruptId === interruptId
     ) {
+      const shouldAutoCloseBrowser =
+        expectedKind === "takeover" && current.browserAutoOpenedForTakeover;
       set({
         pendingInterrupt: null,
         interruptSubmitting: false,
-        interruptError: null
+        interruptError: null,
+        ...(expectedKind === "takeover" && current.activeSessionStatus === "awaiting_takeover"
+          ? { activeSessionStatus: "running" as SessionStatus }
+          : {}),
+        ...(shouldAutoCloseBrowser
+          ? {
+              openPanels: current.openPanels.filter((p) => p !== "browser"),
+              browserAutoOpenedForTakeover: false
+            }
+          : {})
       });
     } else if (current.activeSessionId === targetSessionId) {
       set({ interruptSubmitting: false });
@@ -1980,8 +2007,21 @@ async function resolveTakeoverVncUrlIfNeeded(
       }
       return {};
     });
-  } catch {
-    // 忽略票据申请失败，保持原状态以便用户重试
+  } catch (err) {
+    const errMsg =
+      err instanceof Error ? err.message : "获取远程接管连接票据失败，已切换为引导视图。";
+    set((s) => {
+      if (
+        s.pendingInterrupt?.kind === "takeover" &&
+        s.pendingInterrupt.interruptId === interrupt.interruptId
+      ) {
+        return {
+          pendingInterrupt: { ...s.pendingInterrupt, vncUrl: undefined },
+          desktopVncError: errMsg
+        };
+      }
+      return { desktopVncError: errMsg };
+    });
   }
 }
 
@@ -2243,6 +2283,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   openPanels: [],
   activeArtifactId: null,
   activeDiffId: null,
+  browserPaneMode: "preview",
+  takeoverSurface: "browser",
+  browserAutoOpenedForTakeover: false,
+  desktopVncUrl: null,
+  desktopVncConnecting: false,
+  desktopVncError: null,
 
   sideChatOpen: false,
   sideChatMessages: [],
@@ -2387,6 +2433,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           connected: false,
           terminalTabsBySession: {},
           activeTerminalIdBySession: {},
+          desktopVncUrl: null,
+          desktopVncConnecting: false,
+          desktopVncError: null,
+          browserAutoOpenedForTakeover: false,
           ...EMPTY_ACTIVE_SESSION_STATE,
           sessions: [],
           sessionGroups: []
@@ -2856,6 +2906,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       sessionGroups: [],
       terminalTabsBySession: {},
       activeTerminalIdBySession: {},
+      desktopVncUrl: null,
+      desktopVncConnecting: false,
+      desktopVncError: null,
+      browserAutoOpenedForTakeover: false,
       ...EMPTY_ACTIVE_SESSION_STATE
     });
   },
@@ -3269,6 +3323,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             sessions: [],
             sessionGroups: [],
             sessionDrafts: {},
+            desktopVncUrl: null,
+            desktopVncConnecting: false,
+            desktopVncError: null,
+            browserAutoOpenedForTakeover: false,
             ...EMPTY_ACTIVE_SESSION_STATE
           }
         : {})
@@ -3334,6 +3392,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       sessionDrafts: {},
       terminalTabsBySession: {},
       activeTerminalIdBySession: {},
+      desktopVncUrl: null,
+      desktopVncConnecting: false,
+      desktopVncError: null,
+      browserAutoOpenedForTakeover: false,
       ...EMPTY_ACTIVE_SESSION_STATE
     });
     inFlightInit = null;
@@ -3444,6 +3506,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             sessionDrafts: {},
             terminalTabsBySession: {},
             activeTerminalIdBySession: {},
+            desktopVncUrl: null,
+            desktopVncConnecting: false,
+            desktopVncError: null,
+            browserAutoOpenedForTakeover: false,
             ...EMPTY_ACTIVE_SESSION_STATE
           }
         : { client, connectionError: null }
@@ -3674,11 +3740,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         // 防御逻辑：即使因外部状态注入导致 activeArtifactId 与 openPanels 并存，单击也应立即清掉 Artifact 并展示目标面板
         const isCurrentlyVisible =
           s.activeArtifactId === null && s.openPanels.includes(panel);
+        const isTakeoverState =
+          s.pendingInterrupt?.kind === "takeover" ||
+          s.activeSessionStatus === "awaiting_takeover";
         return {
           openPanels: isCurrentlyVisible
             ? s.openPanels.filter((p) => p !== panel)
             : [...stripRightSplitPanels(s.openPanels), panel],
-          activeArtifactId: null
+          activeArtifactId: null,
+          ...(panel === "browser" && !isTakeoverState
+            ? { browserAutoOpenedForTakeover: false }
+            : {})
         };
       }
       const exists = s.openPanels.includes(panel);
@@ -3689,6 +3761,101 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         openPanels: s.activeArtifactId ? stripRightSplitPanels(nextPanels) : nextPanels,
         activeArtifactId: s.activeArtifactId
       };
+    }),
+
+  /**
+   * 打开内置浏览器 / 人工接管面板，并同步切换浏览器或沙箱桌面视图。
+   * @author ding.shichen
+   */
+  openBrowserPanel: (mode = "preview", options) =>
+    set((s) => {
+      const wasVisible = s.activeArtifactId === null && s.openPanels.includes("browser");
+      const isTakeover =
+        s.pendingInterrupt?.kind === "takeover" ||
+        s.activeSessionStatus === "awaiting_takeover" ||
+        Boolean(options?.autoForTakeover);
+      const nextSurface: "browser" | "desktop" = mode === "desktop" ? "desktop" : "browser";
+      const nextPaneMode: "preview" | "desktop" = mode === "desktop" ? "desktop" : "preview";
+      return {
+        openPanels: [...stripRightSplitPanels(s.openPanels), "browser"],
+        activeArtifactId: null,
+        browserAutoOpenedForTakeover: isTakeover
+          ? s.browserAutoOpenedForTakeover || !wasVisible
+          : false,
+        ...(isTakeover
+          ? { takeoverSurface: nextSurface }
+          : { browserPaneMode: nextPaneMode })
+      };
+    }),
+
+  setBrowserPaneMode: (mode: "preview" | "desktop") => set({ browserPaneMode: mode }),
+
+  setTakeoverSurface: (surface: "browser" | "desktop") => set({ takeoverSurface: surface }),
+
+  /**
+   * 主动向中控申请一次性 VNC 票据或读取本地守护进程健康端点以连接沙箱桌面。
+   * @author ding.shichen
+   */
+  connectSandboxDesktopVnc: async () => {
+    const {
+      authStatus,
+      activeWorkspaceId,
+      controlCenterClient,
+      controlCenterUrl,
+      client,
+      environment,
+      desktopVncConnecting
+    } = get();
+    if (desktopVncConnecting) {
+      return get().desktopVncUrl;
+    }
+    set({ desktopVncConnecting: true, desktopVncError: null });
+    try {
+      if (
+        authStatus === "authenticated" &&
+        activeWorkspaceId &&
+        controlCenterClient.getAccessToken()
+      ) {
+        const { ticket } = await controlCenterClient.createWsTicket("vnc", activeWorkspaceId);
+        const httpBase = (controlCenterUrl || client.getBaseUrl() || "http://127.0.0.1:17721")
+          .trim()
+          .replace(/\/+$/, "");
+        const wsBase = httpBase.replace(/^https:/i, "wss:").replace(/^http:/i, "ws:");
+        const url = `${wsBase}/vnc/${encodeURIComponent(activeWorkspaceId)}?ticket=${encodeURIComponent(ticket)}`;
+        set({ desktopVncUrl: url, desktopVncConnecting: false, desktopVncError: null });
+        return url;
+      }
+
+      const baseUrl = client.getBaseUrl().trim().replace(/\/+$/, "");
+      if (baseUrl && typeof fetch === "function") {
+        const res = await fetch(`${baseUrl}/health`);
+        if (res.ok) {
+          const health = (await res.json()) as { vncEndpoint?: string };
+          if (typeof health.vncEndpoint === "string" && health.vncEndpoint.trim()) {
+            const url = health.vncEndpoint.trim();
+            set({ desktopVncUrl: url, desktopVncConnecting: false, desktopVncError: null });
+            return url;
+          }
+        }
+      }
+
+      const msg = environment?.vncAvailable
+        ? "当前未能获取到沙箱桌面 VNC 地址，请稍后重试。"
+        : "当前运行环境未启用远程沙箱桌面（noVNC）。";
+      set({ desktopVncConnecting: false, desktopVncError: msg });
+      return null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "连接沙箱桌面失败，请重试。";
+      set({ desktopVncConnecting: false, desktopVncError: msg });
+      return null;
+    }
+  },
+
+  disconnectSandboxDesktopVnc: () =>
+    set({
+      desktopVncUrl: null,
+      desktopVncConnecting: false,
+      desktopVncError: null
     }),
 
   openArtifact: (artifactId: string | null) =>
@@ -4055,6 +4222,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             })
           : s.sessionDrafts,
       ...EMPTY_ACTIVE_SESSION_STATE,
+      openPanels: s.browserAutoOpenedForTakeover
+        ? s.openPanels.filter((p) => p !== "browser")
+        : s.openPanels,
+      browserAutoOpenedForTakeover: false,
       pendingSessionGroupId: isEphemeral ? null : (options?.groupId ?? null),
       pendingSessionPermissionMode: preset?.permissionMode ?? null,
       pendingSessionWorkspaceRoot: targetRoot,
@@ -4231,6 +4402,23 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         inFlightOptimisticTurn = null;
       }
 
+      const isTakeoverSession =
+        built.pendingInterrupt?.kind === "takeover" ||
+        detail.session.status === "awaiting_takeover";
+      const wasBrowserVisible =
+        s.activeArtifactId === null && s.openPanels.includes("browser");
+      const resolvedNextArtifactId = isTakeoverSession ? null : nextActiveArtifactId;
+      const nextOpenPanels = isTakeoverSession
+        ? [...stripRightSplitPanels(s.openPanels), "browser" as AuxPanelKind]
+        : resolvedNextArtifactId
+          ? stripRightSplitPanels(s.openPanels)
+          : s.browserAutoOpenedForTakeover
+            ? s.openPanels.filter((p) => p !== "browser")
+            : s.openPanels;
+      const nextAutoOpenedForTakeover = isTakeoverSession
+        ? (isSameSession ? s.browserAutoOpenedForTakeover : false) || !wasBrowserVisible
+        : false;
+
       return {
         activeSessionId: sessionId,
         activeEphemeralSession: isEphemeralTarget ? detail.session : null,
@@ -4272,12 +4460,22 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         inlineComments: targetDraft.inlineComments,
         sessionDrafts: nextDrafts,
         lastSeenSeq: built.lastSeq,
-        activeArtifactId: nextActiveArtifactId,
+        activeArtifactId: resolvedNextArtifactId,
         activeDiffId: nextActiveDiffId,
         activePresetId: isSameSession ? s.activePresetId : null,
         pendingSearchTarget: nextPendingSearchTarget,
         highlightedMessageId: null,
-        openPanels: nextActiveArtifactId ? stripRightSplitPanels(s.openPanels) : s.openPanels,
+        openPanels: nextOpenPanels,
+        browserAutoOpenedForTakeover: nextAutoOpenedForTakeover,
+        ...(isTakeoverSession
+          ? {
+              takeoverSurface:
+                built.pendingInterrupt?.kind === "takeover" &&
+                built.pendingInterrupt.target === "desktop"
+                  ? ("desktop" as const)
+                  : ("browser" as const)
+            }
+          : {}),
         sideChatMessages: [],
         sideChatLoading: false,
         sideChatModelWarning: false,
@@ -6556,6 +6754,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       let nextInterruptError = s.interruptError;
       let nextSessionError = s.sessionError;
       let nextSessionUsage = s.sessionUsage;
+      let nextOpenPanels = s.openPanels;
+      let nextActiveArtifactId = s.activeArtifactId;
+      let nextTakeoverSurface = s.takeoverSurface;
+      let nextAutoOpened = s.browserAutoOpenedForTakeover;
 
       const ensureAst = (msgId: string): number => {
         const idx = nextMsgs.findIndex((m) => m.id === msgId);
@@ -6600,28 +6802,52 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       switch (ev.type) {
         case "session.status":
           nextStatus = ev.status;
-          if (ev.status === "idle") {
+          if (ev.status === "awaiting_takeover") {
+            if (s.activeSessionStatus !== "awaiting_takeover") {
+              const wasBrowserVisible =
+                nextActiveArtifactId === null && nextOpenPanels.includes("browser");
+              nextAutoOpened = nextAutoOpened || !wasBrowserVisible;
+              nextActiveArtifactId = null;
+              nextOpenPanels = [...stripRightSplitPanels(nextOpenPanels), "browser"];
+            }
+          } else if (ev.status === "idle") {
             nextInterrupt = null;
             nextInterruptSubmitting = false;
             nextInterruptError = null;
             nextSessionError = null;
             nextMsgs = settleMessagesOnTerminate(nextMsgs, false, env.timestamp);
+            if (nextAutoOpened) {
+              nextOpenPanels = nextOpenPanels.filter((p) => p !== "browser");
+              nextAutoOpened = false;
+            }
           } else if (ev.status === "running") {
             nextInterrupt = null;
             nextInterruptSubmitting = false;
             nextInterruptError = null;
             nextSessionError = null;
+            if (nextAutoOpened) {
+              nextOpenPanels = nextOpenPanels.filter((p) => p !== "browser");
+              nextAutoOpened = false;
+            }
           } else if (ev.status === "paused") {
             nextInterrupt = null;
             nextInterruptSubmitting = false;
             nextInterruptError = null;
             nextMsgs = settleMessagesOnTerminate(nextMsgs, false, env.timestamp);
+            if (nextAutoOpened) {
+              nextOpenPanels = nextOpenPanels.filter((p) => p !== "browser");
+              nextAutoOpened = false;
+            }
           } else if (ev.status === "error") {
             nextInterrupt = null;
             nextInterruptSubmitting = false;
             nextInterruptError = null;
             nextMsgs = settleMessagesOnTerminate(nextMsgs, true, env.timestamp);
             nextSessionError = resolveSessionStatusError(nextSessionError, ev.reason, env.timestamp);
+            if (nextAutoOpened) {
+              nextOpenPanels = nextOpenPanels.filter((p) => p !== "browser");
+              nextAutoOpened = false;
+            }
           }
           break;
         case "message.user": {
@@ -6917,11 +7143,18 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           if (ev.interruptId !== s.pendingInterrupt?.interruptId) {
             nextInterruptSubmitting = false;
             nextInterruptError = null;
+            const wasBrowserVisible =
+              nextActiveArtifactId === null && nextOpenPanels.includes("browser");
+            nextAutoOpened = nextAutoOpened || !wasBrowserVisible;
+            nextActiveArtifactId = null;
+            nextOpenPanels = [...stripRightSplitPanels(nextOpenPanels), "browser"];
+            nextTakeoverSurface = ev.target === "desktop" ? "desktop" : "browser";
           }
           nextInterrupt = {
             kind: "takeover",
             interruptId: ev.interruptId,
             reason: ev.reason,
+            target: ev.target,
             url: ev.url,
             vncUrl: ev.vncUrl,
             message: ev.message,
@@ -6932,6 +7165,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           nextInterrupt = null;
           nextInterruptSubmitting = false;
           nextInterruptError = null;
+          if (nextAutoOpened) {
+            nextOpenPanels = nextOpenPanels.filter((p) => p !== "browser");
+            nextAutoOpened = false;
+          }
           break;
         case "error":
           nextMsgs = settleMessagesOnTerminate(nextMsgs, true);
@@ -6963,7 +7200,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         interruptSubmitting: nextInterruptSubmitting,
         interruptError: nextInterruptError,
         sessionError: nextSessionError,
-        sessionUsage: nextSessionUsage
+        sessionUsage: nextSessionUsage,
+        openPanels: nextOpenPanels,
+        activeArtifactId: nextActiveArtifactId,
+        takeoverSurface: nextTakeoverSurface,
+        browserAutoOpenedForTakeover: nextAutoOpened
       };
     });
 

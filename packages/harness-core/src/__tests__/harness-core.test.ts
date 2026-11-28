@@ -643,6 +643,48 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     expect(finalDetail.events.some((e) => e.event.type === "takeover.resolved")).toBe(true);
   });
 
+  it("handles Browser/Desktop Takeover abort resolution and target forwarding (#166)", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+    const session = await engine.createSession();
+
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[takeover:desktop] handle desktop confirmation"
+    });
+    await waitForStatus(engine, session.id, "awaiting_takeover");
+
+    const detail = await engine.getSessionDetail(session.id);
+    const takeoverReq = detail.events.find((e) => e.event.type === "takeover.requested");
+    expect(takeoverReq).toBeDefined();
+    if (takeoverReq?.event.type === "takeover.requested") {
+      expect(takeoverReq.event.reason).toBe("manual");
+      expect(takeoverReq.event.target).toBe("desktop");
+      expect(takeoverReq.event.url).toBe("desktop://sandbox");
+      await engine.resumeTakeover({
+        sessionId: session.id,
+        interruptId: takeoverReq.event.interruptId,
+        resolution: "aborted",
+        note: "User cancelled takeover"
+      });
+    }
+    await waitForStatus(engine, session.id, "idle");
+
+    const finalDetail = await engine.getSessionDetail(session.id);
+    const resolved = finalDetail.events.find((e) => e.event.type === "takeover.resolved");
+    expect(resolved).toBeDefined();
+    if (resolved?.event.type === "takeover.resolved") {
+      expect(resolved.event.resolution).toBe("aborted");
+    }
+    const toolDone = finalDetail.events.find(
+      (e) => e.event.type === "tool.completed" && e.event.toolName === "browser_request_takeover"
+    );
+    expect(toolDone?.event.type === "tool.completed" ? toolDone.event.result : "").toContain(
+      "takeover_aborted"
+    );
+  });
+
   it("enforces HITL approval in ask mode and accepts mid-flight steering", async () => {
     const driver = createInMemoryDriver();
     const engine = new HarnessEngine({ driver });

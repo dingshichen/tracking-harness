@@ -1439,6 +1439,7 @@ async function main() {
         await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
 
         await dialog.locator('[data-testid="account-display-name"]').waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid^="auth-session-"]').first().waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
         const sessionCardsCount = await dialog.locator('[data-testid^="auth-session-"]').count();
         if (sessionCardsCount < 1) {
           throw new Error("活跃设备会话列表不应为空");
@@ -4871,6 +4872,210 @@ async function main() {
         page.off("request", onExampleRequest);
         await page.unroute(exampleMatcher, exampleHandler).catch(() => {});
         await page.unroute(probeUrl, probeHandler).catch(() => {});
+      }
+    });
+
+    // 10d. 沙箱遇验证码/登录时人工接管自动展示、无 VNC 退路、桌面切换与完成交还/取消流程（Issue #166）
+    await runScenario(scenarios, "10d-human-takeover-flow", async () => {
+      const rpc10d = async (method, params, id) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+      const beforeSessions = await rpc10d("session.list", {}, "10d-before-list");
+      const beforeSessionIds = new Set((beforeSessions || []).map((s) => s.id));
+      const prevSessionId = await page.evaluate(() => {
+        try {
+          const raw = window.localStorage.getItem("tracking-harness:ui-prefs");
+          return raw ? JSON.parse(raw).activeSessionId || null : null;
+        } catch {
+          return null;
+        }
+      });
+
+      const resumePayloads = [];
+      const onTakeoverRequest = (req) => {
+        if (req.url().endsWith("/rpc") && req.postData()?.includes("session.resumeTakeover")) {
+          try {
+            const parsed = JSON.parse(req.postData() || "{}");
+            resumePayloads.push(parsed.params ?? null);
+          } catch {
+            // 忽略非 JSON
+          }
+        }
+      };
+      page.on("request", onTakeoverRequest);
+
+      try {
+        if (!(await page.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await page.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
+        }
+        if (!(await page.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+          await page.locator('button[title="展开右侧检查器"]').click();
+          await page.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+
+        const browserPane = page.locator('[data-testid="browser-takeover-pane"]');
+        if (await browserPane.isVisible().catch(() => false)) {
+          await page.locator('button[title="打开/关闭内置浏览器 / noVNC"]').click();
+          await browserPane.waitFor({ state: "hidden", timeout: 3_000 });
+        }
+
+        const sidebar10d = page.locator('aside[aria-label="左侧导航栏"]');
+        await sidebar10d.getByRole("button", { name: "新建对话", exact: true }).click();
+        await page.waitForTimeout(200);
+
+        // 1. 触发验证码接管：面板在原本关闭状态下必须自动弹出
+        await sendPrompt(page, "[takeover] Verify captcha takeover handoff");
+        await page
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+
+        const reasonText = (await page.locator('[data-testid="takeover-reason-badge"]').textContent())?.trim();
+        const urlText = (await page.locator('[data-testid="takeover-target-url"]').textContent())?.trim();
+        if (reasonText !== "验证码" || urlText !== "https://example.com/login") {
+          throw new Error(`人工接管上下文展示异常: reason=${reasonText}, url=${urlText}`);
+        }
+        if ((await page.locator('[data-testid="browser-empty-state"]').count()) > 0) {
+          throw new Error("人工接管态下不得回退为内置浏览器普通空态");
+        }
+        if ((await page.locator('form[aria-label="浏览器导航栏"]').count()) > 0) {
+          throw new Error("人工接管态下不得展示普通地址导航栏");
+        }
+        await page.locator('[data-testid="takeover-fallback-view"]').waitFor({ state: "visible", timeout: 5_000 });
+        const guidanceText = (await page.locator('[data-testid="takeover-fallback-guidance"]').textContent())?.trim() || "";
+        if (!guidanceText.includes("验证码")) {
+          throw new Error(`无 VNC 退路缺少中文验证码操作引导: ${guidanceText}`);
+        }
+
+        // 2. 验证「浏览器画面」与「沙箱桌面」选项卡切换对等
+        await page.locator('[data-testid="takeover-surface-desktop"]').click();
+        const surfaceDesktop = await page
+          .locator('[data-testid="browser-viewport-container"]')
+          .getAttribute("data-takeover-surface");
+        if (surfaceDesktop !== "desktop") {
+          throw new Error(`切换沙箱桌面选项卡失败: data-takeover-surface=${surfaceDesktop}`);
+        }
+        await page.locator('[data-testid="takeover-surface-browser"]').click();
+        const surfaceBrowser = await page
+          .locator('[data-testid="browser-viewport-container"]')
+          .getAttribute("data-takeover-surface");
+        if (surfaceBrowser !== "browser") {
+          throw new Error(`切回浏览器画面选项卡失败: data-takeover-surface=${surfaceBrowser}`);
+        }
+
+        // 3. 采集浅色与深色 After 截图并验证 DOM 遥测
+        const telemetry = await collectDomTelemetry(page);
+        if (telemetry.unlabeledVisibleButtonsCount > 0 || telemetry.horizontalOverflowPx > 0 || !telemetry.composerVisible) {
+          throw new Error(`人工接管浅色态遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+        const screenshot = await snap(page, "10d-human-takeover-pane.png");
+
+        await page.locator('button[title="切换到深色主题"]').click();
+        await page.waitForTimeout(200);
+        const darkTelemetry = await collectDomTelemetry(page);
+        if (!darkTelemetry.darkTheme || darkTelemetry.unlabeledVisibleButtonsCount > 0 || darkTelemetry.horizontalOverflowPx > 0) {
+          throw new Error(`人工接管深色态遥测异常: ${JSON.stringify(darkTelemetry)}`);
+        }
+        const darkScreenshot = await snap(page, "10d-human-takeover-dark.png");
+        await page.locator('button[title="切换到浅色主题"]').click();
+        await page.waitForTimeout(150);
+
+        // 4. 点击右上角收起面板不得结束接管，并可通过输入框提示重开
+        const closeTakeoverPaneBtn = page.locator('[data-testid="takeover-close-pane-btn"]');
+        await closeTakeoverPaneBtn.click();
+        await browserPane.waitFor({ state: "hidden", timeout: 3_000 });
+        if (resumePayloads.length !== 0) {
+          throw new Error(`仅收起接管面板不应发送 session.resumeTakeover: ${JSON.stringify(resumePayloads)}`);
+        }
+        await page.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page.locator('[data-testid="composer-reopen-takeover-btn"]').click();
+        await page
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 5_000 });
+
+        // 5. 点击「我已完成，交还 Agent」完成接管，自动收起面板并恢复空闲
+        await page.locator('[data-testid="takeover-complete-btn"]').click();
+        await page.waitForFunction(
+          () => !document.querySelector('[data-testid="composer-interrupt-guard"]'),
+          undefined,
+          { timeout: 15_000 }
+        );
+        await browserPane.waitFor({ state: "hidden", timeout: 5_000 });
+        if (resumePayloads.length !== 1 || resumePayloads[0]?.resolution !== "resumed") {
+          throw new Error(`交还 Agent 参数异常: ${JSON.stringify(resumePayloads)}`);
+        }
+
+        // 6. 触发登录接管并测试「取消接管」
+        await sendPrompt(page, "[takeover:login] Verify login takeover cancel");
+        await page
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const loginReason = (await page.locator('[data-testid="takeover-reason-badge"]').textContent())?.trim();
+        const loginUrl = (await page.locator('[data-testid="takeover-target-url"]').textContent())?.trim();
+        if (loginReason !== "登录" || loginUrl !== "https://example.com/signin") {
+          throw new Error(`登录接管上下文异常: reason=${loginReason}, url=${loginUrl}`);
+        }
+        await page.locator('[data-testid="takeover-cancel-btn"]').click();
+        await page.waitForFunction(
+          () => !document.querySelector('[data-testid="composer-interrupt-guard"]'),
+          undefined,
+          { timeout: 15_000 }
+        );
+        await browserPane.waitFor({ state: "hidden", timeout: 5_000 });
+        if (resumePayloads.length !== 2 || resumePayloads[1]?.resolution !== "aborted") {
+          throw new Error(`取消接管参数异常: ${JSON.stringify(resumePayloads)}`);
+        }
+
+        return {
+          screenshot,
+          darkScreenshot,
+          telemetry,
+          darkTelemetry,
+          reasonText,
+          urlText,
+          loginReason,
+          loginUrl,
+          resumePayloads
+        };
+      } finally {
+        page.off("request", onTakeoverRequest);
+        try {
+          const lightBtn = page.locator('button[title="切换到浅色主题"]');
+          if (await lightBtn.isVisible().catch(() => false)) {
+            await lightBtn.click();
+          }
+          await page.setViewportSize({ width: 1440, height: 900 });
+          const browserPane = page.locator('[data-testid="browser-takeover-pane"]');
+          if (await browserPane.isVisible().catch(() => false)) {
+            await page.locator('button[title="打开/关闭内置浏览器 / noVNC"]').click().catch(() => {});
+            await browserPane.waitFor({ state: "hidden", timeout: 3_000 }).catch(() => {});
+          }
+          if (prevSessionId) {
+            const prevItem = page.locator(`aside[aria-label="左侧导航栏"] [data-session-id="${prevSessionId}"]`);
+            if (await prevItem.isVisible().catch(() => false)) {
+              await prevItem.click();
+              await page.waitForTimeout(300);
+            }
+          }
+          const afterSessions = await rpc10d("session.list", {}, "10d-after-list").catch(() => []);
+          for (const item of afterSessions || []) {
+            if (!beforeSessionIds.has(item.id) && item.id !== prevSessionId) {
+              await rpc10d("session.delete", { sessionId: item.id }, `10d-del-${item.id}`).catch(() => {});
+            }
+          }
+        } catch {
+          // 忽略场景收尾还原中的非致命异常
+        }
       }
     });
 

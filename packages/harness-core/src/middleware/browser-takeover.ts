@@ -7,10 +7,19 @@ import type { BrowserActionResult, IBrowserDriver } from "@tracking-harness/prot
 export interface TakeoverInterruptPayload {
   kind: "takeover";
   reason: "captcha" | "login" | "mfa" | "manual";
+  target?: "browser" | "desktop";
   url: string;
   vncUrl?: string;
   message: string;
   screenshotBase64?: string;
+}
+
+function isTakeoverAborted(resolution: unknown): boolean {
+  return (
+    typeof resolution === "object" &&
+    resolution !== null &&
+    (resolution as { resolution?: unknown }).resolution === "aborted"
+  );
 }
 
 function handlePossibleBlocker(
@@ -21,6 +30,7 @@ function handlePossibleBlocker(
     const payload: TakeoverInterruptPayload = {
       kind: "takeover",
       reason: res.blocker.reason ?? "captcha",
+      target: "browser",
       url: res.blocker.url,
       vncUrl: driver.getVncEndpoint(),
       message:
@@ -29,6 +39,12 @@ function handlePossibleBlocker(
       screenshotBase64: res.screenshotBase64
     };
     const resolution = interrupt(payload);
+    if (isTakeoverAborted(resolution)) {
+      return {
+        ...res,
+        textSummary: `Human takeover aborted by user (${JSON.stringify(resolution)}). Stop retrying the blocked action on ${res.url} unless the user instructs otherwise.`
+      };
+    }
     return {
       ...res,
       textSummary: `Human takeover completed (${JSON.stringify(resolution)}). You may continue interacting with ${res.url}.`
@@ -109,7 +125,7 @@ export function createBrowserTakeoverMiddleware(browserDriver?: IBrowserDriver) 
   );
 
   const browserRequestTakeover = tool(
-    async ({ reason, url, message }) => {
+    async ({ reason, target, url, message }) => {
       let screenshotBase64: string | undefined;
       if (browserDriver) {
         const shot = await browserDriver.screenshot().catch(() => undefined);
@@ -118,6 +134,7 @@ export function createBrowserTakeoverMiddleware(browserDriver?: IBrowserDriver) 
       const payload: TakeoverInterruptPayload = {
         kind: "takeover",
         reason,
+        ...(target ? { target } : {}),
         url,
         vncUrl: browserDriver?.getVncEndpoint(),
         message,
@@ -125,16 +142,17 @@ export function createBrowserTakeoverMiddleware(browserDriver?: IBrowserDriver) 
       };
       const resolution = interrupt(payload);
       return JSON.stringify({
-        status: "takeover_completed",
+        status: isTakeoverAborted(resolution) ? "takeover_aborted" : "takeover_completed",
         resolution
       });
     },
     {
       name: "browser_request_takeover",
       description:
-        "Pause agent execution and open remote desktop Human Takeover (noVNC) when encountering CAPTCHA, MFA, or login barriers.",
+        "Pause agent execution and open remote browser or sandbox desktop Human Takeover (noVNC) when encountering CAPTCHA, MFA, or login barriers.",
       schema: z.object({
         reason: z.enum(["captcha", "login", "mfa", "manual"]).default("captcha"),
+        target: z.enum(["browser", "desktop"]).optional(),
         url: z.string(),
         message: z.string()
       })

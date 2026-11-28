@@ -23,6 +23,7 @@ import {
   Globe,
   Image as ImageIcon,
   Loader2,
+  Monitor,
   MonitorPlay,
   Pencil,
   Plug,
@@ -39,10 +40,15 @@ import {
   type FileDiffRecord
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
-import { formatPermissionModeLabel, formatTakeoverReasonLabel } from "../utils/labels.js";
+import {
+  formatPermissionModeLabel,
+  formatTakeoverReasonLabel,
+  formatTakeoverTargetLabel
+} from "../utils/labels.js";
 import {
   isAwaitingInterruptStatus,
   resolveMessageTimelineSegments,
+  resolveRightPaneVisibility,
   useHarnessStore,
   type PendingInterruptState,
   type UiChatMessage,
@@ -1973,60 +1979,108 @@ const TakeoverCard: React.FC<{
   storeError: string | null;
   onSubmit: (resolution: "resumed" | "aborted") => Promise<void>;
 }> = ({ interrupt, platformBridge, storeSubmitting, storeError, onSubmit }) => {
+  const openPanels = useHarnessStore((s) => s.openPanels);
+  const activeArtifactId = useHarnessStore((s) => s.activeArtifactId);
+  const openBrowserPanel = useHarnessStore((s) => s.openBrowserPanel);
+  const { showBrowser } = resolveRightPaneVisibility(openPanels, activeArtifactId);
   const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
     interrupt.interruptId,
     storeSubmitting,
     storeError
   );
+  const screenshotSrc = interrupt.screenshotBase64
+    ? /^data:image\//i.test(interrupt.screenshotBase64)
+      ? interrupt.screenshotBase64
+      : `data:image/png;base64,${interrupt.screenshotBase64}`
+    : null;
+  const canOpenExternal =
+    Boolean(platformBridge.openExternalUrl) && /^https?:\/\//i.test(interrupt.url.trim());
 
   return (
     <div
+      data-testid="chat-takeover-card"
       className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-accent"
     >
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-sm font-semibold">
-          <MonitorPlay className="h-4 w-4 text-accent" />
+          {interrupt.target === "desktop" ? (
+            <Monitor className="h-4 w-4 text-accent" aria-hidden="true" />
+          ) : (
+            <MonitorPlay className="h-4 w-4 text-accent" aria-hidden="true" />
+          )}
           <span>需要人工接管（{formatTakeoverReasonLabel(interrupt.reason)}）</span>
+          <Badge tone="neutral" size="xs">
+            {formatTakeoverTargetLabel(interrupt.target)}
+          </Badge>
         </div>
-        <span className="font-code text-xs text-fg-muted">
+        <span
+          title={interrupt.url}
+          className="font-code max-w-[260px] truncate text-xs text-fg-muted"
+        >
           {interrupt.url}
         </span>
       </div>
-      <p className="mt-1 text-xs text-fg-secondary">
+      <p className="mt-1.5 text-xs leading-relaxed text-fg-secondary">
         {interrupt.message}
       </p>
 
-      {interrupt.vncUrl && platformBridge.renderTakeoverViewport ? (
-        <div className="mt-3 h-72 w-full overflow-hidden rounded-xl border border-subtle">
-          {platformBridge.renderTakeoverViewport({ vncUrl: interrupt.vncUrl })}
-        </div>
-      ) : interrupt.screenshotBase64 ? (
+      {!showBrowser && screenshotSrc && (
         <img
           alt="接管页面截图"
-          src={`data:image/png;base64,${interrupt.screenshotBase64}`}
-          className="mt-3 max-h-60 rounded-xl border border-subtle"
+          src={screenshotSrc}
+          className="mt-3 max-h-52 rounded-xl border border-subtle object-contain bg-sidebar"
         />
-      ) : null}
+      )}
 
       <InterruptErrorAlert message={displayError} />
 
-      <div className="mt-3 flex justify-end gap-2">
-        <InterruptActionButton
-          variant="secondary"
-          disabled={isSubmitting}
-          loading={submittingAction === "aborted"}
-          onClick={() => void runAction("aborted", () => onSubmit("aborted"))}
-        >
-          中止任务
-        </InterruptActionButton>
-        <InterruptActionButton
-          variant="primary"
-          disabled={isSubmitting}
-          loading={submittingAction === "resumed"}
-          onClick={() => void runAction("resumed", () => onSubmit("resumed"))}
-        >
-          已完成处理，继续执行
-        </InterruptActionButton>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            variant="soft"
+            size="sm"
+            data-testid="takeover-card-open-pane-btn"
+            onClick={() => openBrowserPanel("browser")}
+          >
+            {showBrowser ? "查看接管画面" : "打开接管画面"}
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="takeover-card-open-desktop-btn"
+            onClick={() => openBrowserPanel("desktop")}
+          >
+            接手沙箱桌面
+          </Button>
+          {canOpenExternal && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void platformBridge.openExternalUrl?.(interrupt.url)}
+            >
+              外部浏览器打开
+            </Button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <InterruptActionButton
+            variant="secondary"
+            disabled={isSubmitting}
+            loading={submittingAction === "aborted"}
+            onClick={() => void runAction("aborted", () => onSubmit("aborted"))}
+          >
+            取消接管
+          </InterruptActionButton>
+          <InterruptActionButton
+            variant="primary"
+            disabled={isSubmitting}
+            loading={submittingAction === "resumed"}
+            onClick={() => void runAction("resumed", () => onSubmit("resumed"))}
+          >
+            我已完成，交还 Agent
+          </InterruptActionButton>
+        </div>
       </div>
     </div>
   );

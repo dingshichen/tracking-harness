@@ -3146,6 +3146,7 @@ export class HarnessEngine {
         type: "takeover.requested",
         interruptId,
         reason: payload.reason,
+        ...(payload.target ? { target: payload.target } : {}),
         url: payload.url,
         vncUrl: payload.vncUrl,
         message: payload.message,

@@ -1,9 +1,11 @@
+import React from "react";
 import {
   createBrowserPlatformBridge,
   type IPlatformBridge,
   type PersistedAuthSession,
   type PlatformKind
 } from "@tracking-harness/ui";
+import { VncTakeoverViewport } from "./components/VncTakeoverViewport.js";
 
 function detectPlatformKind(): PlatformKind {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
@@ -110,7 +112,14 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
           results.push({ name, path: p, contentBase64: b64 });
         }
         return results;
-      }
+      },
+      renderTakeoverViewport: ({ vncUrl, onConnected, onDisconnected }) => (
+        <VncTakeoverViewport
+          vncUrl={vncUrl}
+          onConnected={onConnected}
+          onDisconnected={onDisconnected}
+        />
+      )
     };
   }
 
@@ -143,7 +152,14 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       setPreventSleep: api.setPreventSleep,
       startSsoLoopback: api.startSsoLoopback,
       awaitSsoLoopback: api.awaitSsoLoopback,
-      cancelSsoLoopback: api.cancelSsoLoopback
+      cancelSsoLoopback: api.cancelSsoLoopback,
+      renderTakeoverViewport: ({ vncUrl, onConnected, onDisconnected }) => (
+        <VncTakeoverViewport
+          vncUrl={vncUrl}
+          onConnected={onConnected}
+          onDisconnected={onDisconnected}
+        />
+      )
     };
   }
 
@@ -156,6 +172,13 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
     localDaemonUrl: localUrl,
     defaultControlCenterUrl,
     defaultControlCenterPortalUrl,
-    requireControlCenterAuth: true
+    requireControlCenterAuth: true,
+    renderTakeoverViewport: ({ vncUrl, onConnected, onDisconnected }) => (
+      <VncTakeoverViewport
+        vncUrl={vncUrl}
+        onConnected={onConnected}
+        onDisconnected={onDisconnected}
+      />
+    )
   });
 }
