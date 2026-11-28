@@ -1507,7 +1507,9 @@ async function main() {
     await runScenario(scenarios, "04-chat-streaming-composer", async () => {
       await sendPrompt(page, "Hello Tracking Harness, summarize current workspace design.");
       await page.locator('text=Deterministic Mock Agent').first().waitFor({ state: "visible", timeout: 15_000 });
-      await page.locator('[data-testid="message-token-usage"]').first().waitFor({ state: "visible", timeout: 8_000 });
+      if ((await page.locator('[data-testid="message-token-usage"]').count()) !== 0) {
+        throw new Error("对话消息下方不应再展示 message-token-usage");
+      }
       if ((await page.locator('[data-testid="session-usage-summary"]').count()) !== 0) {
         throw new Error("右侧检查器不应再展示 session-usage-summary");
       }
@@ -1523,8 +1525,7 @@ async function main() {
           composerValue: textarea instanceof HTMLTextAreaElement ? textarea.value : null,
           composerFocused: textarea === document.activeElement,
           hasBoldMockAgent: strongTexts.includes("Deterministic Mock Agent"),
-          hasRawAsterisks: mainText.includes("**Deterministic Mock Agent**"),
-          msgUsageText: document.querySelector('[data-testid="message-token-usage"]')?.textContent ?? ""
+          hasRawAsterisks: mainText.includes("**Deterministic Mock Agent**")
         };
       });
       if (composerAndMarkdown.composerValue !== "") {
@@ -1535,9 +1536,6 @@ async function main() {
       }
       if (!composerAndMarkdown.hasBoldMockAgent || composerAndMarkdown.hasRawAsterisks) {
         throw new Error(`Assistant 回复未正确渲染 Markdown 粗体: ${JSON.stringify(composerAndMarkdown)}`);
-      }
-      if (!composerAndMarkdown.msgUsageText.includes("Token")) {
-        throw new Error(`消息级 Token 用量未展示: ${JSON.stringify(composerAndMarkdown)}`);
       }
 
       const ctxToggle = page.getByTestId("inspector-context-toggle");
@@ -2475,7 +2473,41 @@ async function main() {
         }
         const actionsLightScreenshot = await snap(page, "04k-message-actions-light.png");
 
-        // 1. 编辑第 1 条用户消息重发并勾选「回退对话并还原该回合文件变更」
+        // 0. 验证消息操作栏默认隐藏、悬停展示、复制按钮居首且助手消息移除重新生成/撤销/cp:/Token用量
+        const actionVisibilityCheck = await page.evaluate(() => {
+          const userActions = document.querySelector('[data-testid="user-message-actions"]');
+          const assistantActions = document.querySelector('[data-testid="assistant-message-actions"]');
+          const userOrder = Array.from(userActions?.querySelectorAll("button") ?? []).map((b) =>
+            b.getAttribute("data-testid")
+          );
+          const assistantOrder = Array.from(assistantActions?.querySelectorAll("button") ?? []).map((b) =>
+            b.getAttribute("data-testid")
+          );
+          return {
+            userOpacity: userActions ? getComputedStyle(userActions).opacity : null,
+            assistantOpacity: assistantActions ? getComputedStyle(assistantActions).opacity : null,
+            userOrder,
+            assistantOrder,
+            regenerateCount: document.querySelectorAll('[data-message-role="assistant"] [data-testid="msg-action-regenerate"]').length,
+            assistantRewindCount: document.querySelectorAll('[data-message-role="assistant"] [data-testid="msg-action-rewind"]').length,
+            checkpointBadgeCount: document.querySelectorAll('[data-testid="msg-checkpoint-badge"]').length,
+            tokenUsageCount: document.querySelectorAll('[data-testid="message-token-usage"]').length
+          };
+        });
+        if (
+          actionVisibilityCheck.userOpacity !== "0" ||
+          actionVisibilityCheck.assistantOpacity !== "0" ||
+          actionVisibilityCheck.userOrder[0] !== "msg-action-copy" ||
+          actionVisibilityCheck.assistantOrder[0] !== "msg-action-copy" ||
+          actionVisibilityCheck.regenerateCount !== 0 ||
+          actionVisibilityCheck.assistantRewindCount !== 0 ||
+          actionVisibilityCheck.checkpointBadgeCount !== 0 ||
+          actionVisibilityCheck.tokenUsageCount !== 0
+        ) {
+          throw new Error(`消息操作栏默认状态或按钮精简校验异常: ${JSON.stringify(actionVisibilityCheck)}`);
+        }
+
+        // 1. 悬停第 1 条用户消息显示操作栏，点击编辑重发并勾选「回退对话并还原该回合文件变更」
         const firstUserRowInitial = page
           .locator('[data-message-role="user"]', { hasText: "Turn one checkpoint probe alpha" })
           .first();
@@ -2484,6 +2516,15 @@ async function main() {
           throw new Error("未找到第一条用户消息的 data-user-message-id");
         }
         const firstUserRow = page.locator(`[data-user-message-id="${firstUserMsgId}"]`).first();
+        await firstUserRow.hover();
+        await page.waitForFunction(
+          (uid) => {
+            const bar = document.querySelector(`[data-user-message-id="${uid}"] [data-testid="user-message-actions"]`);
+            return Boolean(bar && getComputedStyle(bar).opacity === "1");
+          },
+          firstUserMsgId,
+          { timeout: 3_000 }
+        );
         await firstUserRow.locator('[data-testid="msg-action-edit"]').click();
         const editInput = firstUserRow.locator('[data-testid="user-message-edit-input"]');
         await editInput.waitFor({ state: "visible", timeout: 5_000 });
@@ -2533,23 +2574,14 @@ async function main() {
           throw new Error("勾选还原文件后新建文件 /rewind-probe-101.txt 仍存在");
         }
 
-        // 2. 重新生成助手回复并校验生成新 checkpointId
-        await page
+        // 2. 通过右键菜单重新生成助手回复并校验生成新 checkpointId
+        const lastAssistantBeforeRegen = page
           .locator('[data-message-role="assistant"][data-checkpoint-id]')
-          .last()
-          .waitFor({ state: "visible", timeout: 8_000 });
-        await page
-          .locator('[data-message-role="assistant"] [data-testid="msg-action-regenerate"]:not([disabled])')
-          .last()
-          .waitFor({ state: "visible", timeout: 8_000 });
-        const cpBeforeRegen = await page
-          .locator('[data-message-role="assistant"][data-checkpoint-id]')
-          .last()
-          .getAttribute("data-checkpoint-id");
-        await page
-          .locator('[data-message-role="assistant"] [data-testid="msg-action-regenerate"]:not([disabled])')
-          .last()
-          .click();
+          .last();
+        await lastAssistantBeforeRegen.waitFor({ state: "visible", timeout: 8_000 });
+        const cpBeforeRegen = await lastAssistantBeforeRegen.getAttribute("data-checkpoint-id");
+        await lastAssistantBeforeRegen.click({ button: "right" });
+        await page.locator('[role="menuitem"]', { hasText: "重新生成回复" }).click();
         await waitIdle(primarySessionId);
         await page.waitForFunction(
           (prevId) => {
@@ -2563,19 +2595,20 @@ async function main() {
           cpBeforeRegen,
           { timeout: 8_000 }
         );
-        await page
-          .locator('[data-message-role="assistant"] [data-testid="msg-action-fork"]:not([disabled])')
-          .last()
+        const lastAssistantAfterRegen = page.locator('[data-message-role="assistant"]').last();
+        await lastAssistantAfterRegen.hover();
+        await lastAssistantAfterRegen
+          .locator('[data-testid="msg-action-fork"]:not([disabled])')
           .waitFor({ state: "visible", timeout: 8_000 });
 
-        // 3. 从当前助手回合分叉新会话再切换回主会话
+        // 3. 悬停当前助手回合，点击「从此分叉」新会话再切换回主会话
         const beforeForkList = await rpcCall("session.list", {}, "cp-e2e-list-before-fork");
         const existingIds = new Set(
           (Array.isArray(beforeForkList?.result) ? beforeForkList.result : []).map((s) => s.id)
         );
-        await page
-          .locator('[data-message-role="assistant"] [data-testid="msg-action-fork"]:not([disabled])')
-          .last()
+        await lastAssistantAfterRegen.hover();
+        await lastAssistantAfterRegen
+          .locator('[data-testid="msg-action-fork"]:not([disabled])')
           .click();
         await page.waitForFunction(
           () =>
@@ -2600,17 +2633,17 @@ async function main() {
           .first()
           .waitFor({ state: "visible", timeout: 8_000 });
 
-        // 4. 再次执行第 2 回合写入 /rewind-probe-2.txt，并通过第 1 回合「回退到此检查点」+ 还原文件撤回并验证刷新不乱
+        // 4. 再次执行第 2 回合写入 /rewind-probe-2.txt，并悬停第 2 条用户消息点击「回退到此处前」+ 还原文件撤回并验证刷新不乱
         await rpcCall(
           "session.send",
           { sessionId: primarySessionId, content: "[write:/rewind-probe-2.txt] turn two second run" },
           "cp-e2e-send-2b"
         );
         await waitIdle(primarySessionId);
-        await page
+        const secondUserTurnRow = page
           .locator('[data-message-role="user"]', { hasText: "turn two second run" })
-          .first()
-          .waitFor({ state: "visible", timeout: 8_000 });
+          .first();
+        await secondUserTurnRow.waitFor({ state: "visible", timeout: 8_000 });
         await page
           .locator('[data-pill-kind="diff"]', { hasText: "rewind-probe-2.txt" })
           .first()
@@ -2620,12 +2653,10 @@ async function main() {
           .nth(1)
           .waitFor({ state: "visible", timeout: 8_000 });
 
-        const firstAssistantRewindBtn = page
-          .locator('[data-message-role="assistant"]')
-          .first()
-          .locator('[data-testid="msg-action-rewind"]:not([disabled])');
-        await firstAssistantRewindBtn.waitFor({ state: "visible", timeout: 5_000 });
-        await firstAssistantRewindBtn.click();
+        await secondUserTurnRow.hover();
+        const secondUserRewindBtn = secondUserTurnRow.locator('[data-testid="msg-action-rewind"]:not([disabled])');
+        await secondUserRewindBtn.waitFor({ state: "visible", timeout: 5_000 });
+        await secondUserRewindBtn.click();
 
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="rewind-mode-restore-files"]').click();

@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Circle,
   Clock,
+  Copy,
   EyeOff,
   FileDiff,
   FileText,
@@ -25,7 +26,6 @@ import {
   MonitorPlay,
   Pencil,
   Plug,
-  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
@@ -54,7 +54,6 @@ import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
 import { Badge, Button } from "../primitives/index.js";
 import { formatCompactTokens } from "../utils/context-metrics.js";
-import { formatTokenCount, formatUsageSourceLabel } from "../utils/token-usage.js";
 
 const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
   if (!text.trim()) return null;
@@ -785,6 +784,56 @@ const MessageActionConfirmDialog: React.FC<{
   );
 };
 
+/**
+ * 消息底部复用复制按钮，支持点击反馈与无障碍标签。
+ *
+ * @author ding.shichen
+ */
+const MessageCopyActionButton: React.FC<{
+  text: string;
+  title: string;
+  toastMessage: string;
+  onToast: (msg: string) => void;
+}> = ({ text, title, toastMessage, onToast }) => {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    if (!text) return;
+    const ok = await copyTextToClipboard(text, onToast, toastMessage);
+    if (ok) {
+      setCopied(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1500);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      data-testid="msg-action-copy"
+      aria-label={copied ? "已复制" : "复制"}
+      title={text ? title : "无可复制的文本内容"}
+      disabled={!text}
+      onClick={() => void handleCopy()}
+      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
+    >
+      {copied ? (
+        <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+      ) : (
+        <Copy className="h-3 w-3 shrink-0" aria-hidden="true" />
+      )}
+      <span>{copied ? "已复制" : "复制"}</span>
+    </button>
+  );
+};
+
 const UserMessageRow: React.FC = () => {
   const message = useAuiState((s) => s.message);
   const storeMessage = useHarnessStore(
@@ -825,6 +874,8 @@ const UserMessageRow: React.FC = () => {
     setDraftText(raw);
     setIsEditing(true);
   };
+
+  const userCopyText = extractAuiMessageText(message) || storeMessage?.text || "";
 
   const submitEdit = () => {
     const trimmed = draftText.trim();
@@ -1014,9 +1065,15 @@ const UserMessageRow: React.FC = () => {
 
       {!isEditing && (
         <div
-          className="mt-1 flex flex-wrap items-center justify-end gap-1 opacity-75 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+          className="mt-1 flex flex-wrap items-center justify-end gap-1 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
           data-testid="user-message-actions"
         >
+          <MessageCopyActionButton
+            text={userCopyText}
+            title="复制消息内容"
+            toastMessage="已复制消息"
+            onToast={showToast}
+          />
           <button
             type="button"
             data-testid="msg-action-edit"
@@ -1024,7 +1081,7 @@ const UserMessageRow: React.FC = () => {
             title={isMutationBlocked ? "当前回合运行中，暂不可编辑重发" : "编辑并重发此消息"}
             disabled={isMutationBlocked}
             onClick={startEditing}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
           >
             <Pencil className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>编辑重发</span>
@@ -1038,7 +1095,7 @@ const UserMessageRow: React.FC = () => {
             onClick={() =>
               actions?.forkFromMessage({ messageId: message.id, userMessageId: message.id })
             }
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
           >
             <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>从此分叉</span>
@@ -1055,7 +1112,7 @@ const UserMessageRow: React.FC = () => {
                 title: "确认回退到该消息之前"
               })
             }
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
           >
             <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>回退到此处前</span>
@@ -1079,9 +1136,6 @@ const AssistantMessageRow: React.FC = () => {
   const diffs = storeMsg?.diffs ?? [];
   const artifacts = storeMsg?.artifacts ?? [];
   const highlighted = useHarnessStore((s) => s.highlightedMessageId === message.id);
-  const usage = useHarnessStore(
-    useShallow((s) => s.messages.find((m) => m.id === message.id)?.usage)
-  );
   const openDiff = useHarnessStore((s) => s.openDiff);
   const openArtifact = useHarnessStore((s) => s.openArtifact);
   const viewDensity = useHarnessStore((s) => s.viewDensity);
@@ -1118,8 +1172,13 @@ const AssistantMessageRow: React.FC = () => {
   const anyStreaming = messages.some((m) => m.isStreaming);
   const isActionBusy = !activeSessionId || isRunning || anyStreaming;
   const isRegenerateBlocked = isActionBusy || isAwaitingInterruptStatus(activeSessionStatus);
+  const assistantCopyText = extractAuiMessageText(message) || storeMsg?.text || "";
   const showTurnActions =
     isTurnTail && !storeMsg?.isStreaming && Boolean(turnUserMsgId || resolvedCheckpointId);
+  const showAssistantActions =
+    isTurnTail &&
+    !storeMsg?.isStreaming &&
+    (Boolean(assistantCopyText) || Boolean(turnUserMsgId || resolvedCheckpointId));
 
   const isAwaitingSession =
     Boolean(pendingInterrupt) || isAwaitingInterruptStatus(activeSessionStatus);
@@ -1401,95 +1460,37 @@ const AssistantMessageRow: React.FC = () => {
         </div>
       )}
 
-      {showTurnActions && (
+      {showAssistantActions && (
         <div
-          className="mt-2 flex flex-wrap items-center gap-1 opacity-75 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+          className="mt-2 flex flex-wrap items-center gap-1 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
           data-testid="assistant-message-actions"
         >
-          {turnUserMsgId && (
+          <MessageCopyActionButton
+            text={assistantCopyText}
+            title="复制回复内容"
+            toastMessage="已复制回复内容"
+            onToast={showToast}
+          />
+          {Boolean(turnUserMsgId || resolvedCheckpointId) && (
             <button
               type="button"
-              data-testid="msg-action-regenerate"
-              aria-label="重新生成"
-              title={isRegenerateBlocked ? "当前回合运行中，暂不可重新生成" : "基于原用户指令重新生成本回合回复"}
-              disabled={isRegenerateBlocked}
+              data-testid="msg-action-fork"
+              aria-label="从此分叉"
+              title={isActionBusy ? "当前回合运行中，暂不可分叉" : "从此检查点分叉新会话"}
+              disabled={isActionBusy}
               onClick={() =>
-                actions?.openRegenerateConfirm({
+                actions?.forkFromMessage({
                   messageId: message.id,
-                  userMessageId: turnUserMsgId
+                  userMessageId: turnUserMsgId,
+                  checkpointId: resolvedCheckpointId
                 })
               }
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
             >
-              <RefreshCw className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>重新生成</span>
+              <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>从此分叉</span>
             </button>
           )}
-          <button
-            type="button"
-            data-testid="msg-action-fork"
-            aria-label="从此分叉"
-            title={isActionBusy ? "当前回合运行中，暂不可分叉" : "从此检查点分叉新会话"}
-            disabled={isActionBusy}
-            onClick={() =>
-              actions?.forkFromMessage({
-                messageId: message.id,
-                userMessageId: turnUserMsgId,
-                checkpointId: resolvedCheckpointId
-              })
-            }
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
-          >
-            <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>从此分叉</span>
-          </button>
-          {(hasSubsequentTurns && resolvedCheckpointId) || turnUserMsgId ? (
-            <button
-              type="button"
-              data-testid="msg-action-rewind"
-              aria-label={hasSubsequentTurns && resolvedCheckpointId ? "回退到此检查点" : "撤销本回合"}
-              title={
-                isActionBusy
-                  ? "当前回合运行中，暂不可回退"
-                  : hasSubsequentTurns && resolvedCheckpointId
-                    ? "保留至此检查点为止的对话并回退后续回合"
-                    : "回退到本回合开始前"
-              }
-              disabled={isActionBusy}
-              onClick={triggerRewind}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
-            >
-              <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>
-                {hasSubsequentTurns && resolvedCheckpointId ? "回退到此检查点" : "撤销本回合"}
-              </span>
-            </button>
-          ) : null}
-          {resolvedCheckpointId && (
-            <span
-              className="font-code ml-1 text-[10px] select-none text-fg-muted"
-              title={`LangGraph 检查点：${resolvedCheckpointId}`}
-              data-testid="msg-checkpoint-badge"
-            >
-              cp:{resolvedCheckpointId.slice(-6)}
-            </span>
-          )}
-        </div>
-      )}
-
-      {usage && (usage.totalTokens > 0 || usage.inputTokens > 0 || usage.outputTokens > 0) && (
-        <div
-          data-testid="message-token-usage"
-          className="font-code mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-fg-muted"
-        >
-          <span>{formatUsageSourceLabel(usage.source)}</span>
-          {usage.modelLabel && <span>· {usage.modelLabel}</span>}
-          <span>
-            · {formatTokenCount(usage.totalTokens)} Token（输入 {formatTokenCount(usage.inputTokens)} / 输出{" "}
-            {formatTokenCount(usage.outputTokens)}
-            {usage.cachedInputTokens > 0 ? ` / 缓存 ${formatTokenCount(usage.cachedInputTokens)}` : ""}
-            ）
-          </span>
         </div>
       )}
     </div>
