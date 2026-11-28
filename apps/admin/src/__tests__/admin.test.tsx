@@ -2490,4 +2490,207 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(screen.queryByTestId("admin-providers-empty-add-btn")).toBeNull();
     expect(screen.queryByRole("button", { name: /新增组织供应商/ })).toBeNull();
   });
+
+  it("uses defined surface tokens, supports Escape/IME form closing with title, and sets default cursor on WebToolsView for auditor (#154)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-154-web-tools"
+    });
+
+    const primaryProvider: WebToolProviderSummary = {
+      id: "wtp-ds-1",
+      orgId: "org-1",
+      name: "DeepSeek 官方联网搜索",
+      type: "deepseek",
+      baseUrl: "https://api.deepseek.com",
+      credentialSource: "direct",
+      linkedLlmProviderId: null,
+      linkedLlmProviderName: null,
+      apiKeyMasked: "sk-d...1111",
+      apiKeyEnv: null,
+      hasApiKey: true,
+      extraConfig: {},
+      enabled: true,
+      remark: null,
+      lastCheckedAt: now,
+      lastCheckStatus: "ok",
+      lastCheckLatencyMs: 90,
+      createdAt: now,
+      updatedAt: now
+    };
+    const backupProvider: WebToolProviderSummary = {
+      ...primaryProvider,
+      id: "wtp-ds-2",
+      name: "DeepSeek 备用节点",
+      apiKeyMasked: "sk-d...2222"
+    };
+
+    const adminClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      getWebToolsConfig: vi.fn(async () => ({
+        enabled: true,
+        searchEnabled: true,
+        fetchEnabled: true,
+        defaultSearchProviderId: "wtp-ds-1",
+        defaultFetchProviderId: "wtp-ds-1",
+        fallbackSearchProviderIds: [],
+        fallbackFetchProviderIds: [],
+        defaultSearchCount: 10,
+        defaultLocalization: "",
+        maxFetchContentChars: 40000,
+        timeoutMs: 20000,
+        allowDomainPatterns: [],
+        denyDomainPatterns: []
+      })),
+      listWebToolProviders: vi.fn(async () => [primaryProvider, backupProvider])
+    });
+
+    render(<App initialClient={adminClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("联网工具"));
+    const view = await screen.findByTestId("web-tools-view");
+    await screen.findByTestId("web-tool-provider-row-wtp-ds-1");
+
+    // 1. 全视图不得残留未定义的 --bg-surface，且各控件绑定正确表面令牌
+    expect(view.innerHTML).not.toContain("--bg-surface");
+
+    const defaultSearchSelect = within(view).getByLabelText("默认搜索供应商") as HTMLSelectElement;
+    const defaultFetchSelect = within(view).getByLabelText("默认抓取供应商") as HTMLSelectElement;
+    expect(defaultSearchSelect.style.backgroundColor).toBe("var(--bg-composer)");
+    expect(defaultFetchSelect.style.backgroundColor).toBe("var(--bg-composer)");
+
+    const fallbackChips = within(view)
+      .getAllByText("DeepSeek 备用节点")
+      .map((el) => el.closest("label"))
+      .filter((el): el is HTMLLabelElement => Boolean(el));
+    expect(fallbackChips).toHaveLength(2);
+    for (const chip of fallbackChips) {
+      expect(chip.style.backgroundColor).toBe("var(--bg-composer)");
+      expect(chip.className).toContain("cursor-pointer");
+    }
+
+    for (const labelRe of [
+      /默认返回条数/,
+      /默认本地化地区\/IP/,
+      /单页最大返回字符数/,
+      /请求超时（毫秒）/,
+      /允许抓取域名白名单/,
+      /禁止抓取域名黑名单/
+    ]) {
+      const inputEl = within(view).getByLabelText(labelRe) as HTMLInputElement;
+      expect(inputEl.style.backgroundColor).toBe("var(--bg-composer)");
+    }
+
+    expect(within(view).getByTestId("web-tool-provider-row-wtp-ds-1").style.backgroundColor).toBe(
+      "var(--bg-sidebar)"
+    );
+    expect(within(view).getByRole("button", { name: "今日" }).style.backgroundColor).toBe(
+      "var(--bg-composer)"
+    );
+    expect(within(view).getByRole("button", { name: "近 7 天" }).style.backgroundColor).toBe(
+      "var(--bg-composer)"
+    );
+
+    // 2. 新增与编辑表单表面令牌、关闭按钮 title、IME 保护与 Escape 收起
+    const addBtn = within(view).getByTestId("add-web-tool-provider-btn");
+    expect(addBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(addBtn);
+
+    const providerForm = within(view).getByTestId("web-tool-provider-form");
+    expect(addBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(providerForm.style.backgroundColor).toBe("var(--bg-sidebar)");
+    const closeBtn = within(providerForm).getByRole("button", { name: "关闭表单" });
+    expect(closeBtn.getAttribute("title")).toBe("关闭表单");
+
+    // IME 组字期间按 Escape 不得关闭表单
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(within(view).queryByTestId("web-tool-provider-form")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(within(view).queryByTestId("web-tool-provider-form")).toBeNull();
+      expect(addBtn.getAttribute("aria-expanded")).toBe("false");
+    });
+
+    // 进入编辑态后按 Escape 收起并重置编辑上下文
+    const editBtn = within(view).getByRole("button", { name: "编辑 DeepSeek 官方联网搜索" });
+    expect(editBtn.getAttribute("title")).toBe("编辑 DeepSeek 官方联网搜索");
+    fireEvent.click(editBtn);
+    expect(within(view).getByText("编辑联网供应商")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(within(view).queryByTestId("web-tool-provider-form")).toBeNull();
+    });
+    fireEvent.click(addBtn);
+    expect(within(view).getByText("添加联网供应商")).toBeTruthy();
+
+    // 管理员态 3 个策略开关保持 cursor-pointer
+    for (const labelRe of [/启用组织联网工具/, /开放网页搜索/, /开放网页抓取/]) {
+      const checkbox = within(view).getByLabelText(labelRe) as HTMLInputElement;
+      const labelEl = checkbox.closest("label");
+      expect(labelEl?.className).toContain("cursor-pointer");
+      expect(labelEl?.className).not.toContain("cursor-default");
+      expect(labelEl?.className).not.toContain("opacity-75");
+    }
+
+    // 3. auditor 只读模式下 3 个开关与回退芯片切换为 cursor-default opacity-75 且写操作不可见
+    cleanup();
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-auditor-154-web-tools"
+    });
+    const auditorClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
+      getWebToolsConfig: vi.fn(async () => ({
+        enabled: true,
+        searchEnabled: true,
+        fetchEnabled: true,
+        defaultSearchProviderId: "wtp-ds-1",
+        defaultFetchProviderId: "wtp-ds-1",
+        fallbackSearchProviderIds: [],
+        fallbackFetchProviderIds: [],
+        defaultSearchCount: 10,
+        defaultLocalization: "",
+        maxFetchContentChars: 40000,
+        timeoutMs: 20000,
+        allowDomainPatterns: [],
+        denyDomainPatterns: []
+      })),
+      listWebToolProviders: vi.fn(async () => [primaryProvider, backupProvider])
+    });
+
+    render(<App initialClient={auditorClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("联网工具"));
+    const auditorView = await screen.findByTestId("web-tools-view");
+    await screen.findByTestId("web-tool-provider-row-wtp-ds-1");
+    expect(auditorView.innerHTML).not.toContain("--bg-surface");
+
+    for (const labelRe of [/启用组织联网工具/, /开放网页搜索/, /开放网页抓取/]) {
+      const checkbox = within(auditorView).getByLabelText(labelRe) as HTMLInputElement;
+      const labelEl = checkbox.closest("label");
+      expect(checkbox.disabled).toBe(true);
+      expect(labelEl?.className).toContain("cursor-default");
+      expect(labelEl?.className).toContain("opacity-75");
+      expect(labelEl?.className).not.toContain("cursor-pointer");
+    }
+
+    const auditorFallbackChips = within(auditorView)
+      .getAllByText("DeepSeek 备用节点")
+      .map((el) => el.closest("label"))
+      .filter((el): el is HTMLLabelElement => Boolean(el));
+    expect(auditorFallbackChips).toHaveLength(2);
+    for (const chip of auditorFallbackChips) {
+      expect(chip.className).toContain("cursor-default");
+      expect(chip.className).toContain("opacity-75");
+      expect(chip.className).not.toContain("cursor-pointer");
+    }
+
+    expect(within(auditorView).queryByTestId("add-web-tool-provider-btn")).toBeNull();
+    expect(within(auditorView).queryByTestId("save-web-tools-config-btn")).toBeNull();
+  });
 });

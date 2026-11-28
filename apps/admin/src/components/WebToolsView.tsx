@@ -151,6 +151,19 @@ export const WebToolsView: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (!formOpen || !canWrite || submittingProvider) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        resetProviderForm();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [formOpen, canWrite, submittingProvider]);
+
   const handleRangeChange = async (nextRange: "today" | "7d" | "30d") => {
     setUsageRange(nextRange);
     try {
@@ -401,7 +414,9 @@ export const WebToolsView: React.FC<{
         <form onSubmit={(e) => void handleSaveConfig(e)} className="space-y-4">
           <div className="grid gap-3 md:grid-cols-3">
             <label
-              className="flex cursor-pointer items-center justify-between rounded-xl px-3 py-2.5 text-xs"
+              className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-xs ${
+                canWrite ? "cursor-pointer" : "cursor-default opacity-75"
+              }`}
               style={{ border: "1px solid var(--border-subtle)" }}
             >
               <div>
@@ -422,7 +437,9 @@ export const WebToolsView: React.FC<{
             </label>
 
             <label
-              className="flex cursor-pointer items-center justify-between rounded-xl px-3 py-2.5 text-xs"
+              className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-xs ${
+                canWrite ? "cursor-pointer" : "cursor-default opacity-75"
+              }`}
               style={{ border: "1px solid var(--border-subtle)" }}
             >
               <div>
@@ -443,7 +460,9 @@ export const WebToolsView: React.FC<{
             </label>
 
             <label
-              className="flex cursor-pointer items-center justify-between rounded-xl px-3 py-2.5 text-xs"
+              className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-xs ${
+                canWrite ? "cursor-pointer" : "cursor-default opacity-75"
+              }`}
               style={{ border: "1px solid var(--border-subtle)" }}
             >
               <div>
@@ -479,7 +498,7 @@ export const WebToolsView: React.FC<{
                 }}
                 className="w-full rounded-xl px-3 py-2 text-xs"
                 style={{
-                  backgroundColor: "var(--bg-surface)",
+                  backgroundColor: "var(--bg-composer)",
                   border: "1px solid var(--border-subtle)"
                 }}
               >
@@ -506,7 +525,7 @@ export const WebToolsView: React.FC<{
                 }}
                 className="w-full rounded-xl px-3 py-2 text-xs"
                 style={{
-                  backgroundColor: "var(--bg-surface)",
+                  backgroundColor: "var(--bg-composer)",
                   border: "1px solid var(--border-subtle)"
                 }}
               >
@@ -532,9 +551,11 @@ export const WebToolsView: React.FC<{
                       return (
                         <label
                           key={p.id}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px]"
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] ${
+                            canWrite ? "cursor-pointer" : "cursor-default opacity-75"
+                          }`}
                           style={{
-                            backgroundColor: checked ? "var(--accent-soft)" : "var(--bg-surface)",
+                            backgroundColor: checked ? "var(--accent-soft)" : "var(--bg-composer)",
                             border: checked ? "1px solid var(--accent)" : "1px solid var(--border-subtle)"
                           }}
                         >
@@ -569,9 +590,11 @@ export const WebToolsView: React.FC<{
                       return (
                         <label
                           key={p.id}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px]"
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] ${
+                            canWrite ? "cursor-pointer" : "cursor-default opacity-75"
+                          }`}
                           style={{
-                            backgroundColor: checked ? "var(--accent-soft)" : "var(--bg-surface)",
+                            backgroundColor: checked ? "var(--accent-soft)" : "var(--bg-composer)",
                             border: checked ? "1px solid var(--accent)" : "1px solid var(--border-subtle)"
                           }}
                         >
@@ -616,7 +639,7 @@ export const WebToolsView: React.FC<{
                 }}
                 className="w-full rounded-xl px-3 py-2 text-xs"
                 style={{
-                  backgroundColor: "var(--bg-surface)",
+                  backgroundColor: "var(--bg-composer)",
                   border: "1px solid var(--border-subtle)"
                 }}
               />
@@ -635,7 +658,7 @@ export const WebToolsView: React.FC<{
                 }}
                 className="w-full rounded-xl px-3 py-2 text-xs"
                 style={{
-                  backgroundColor: "var(--bg-surface)",
+                  backgroundColor: "var(--bg-composer)",
                   border: "1px solid var(--border-subtle)"
                 }}
               />
@@ -662,7 +685,7 @@ export const WebToolsView: React.FC<{
                 }}
                 className="w-full rounded-xl px-3 py-2 text-xs"
                 style={{
-                  backgroundColor: "var(--bg-surface)",
+                  backgroundColor: "var(--bg-composer)",
                   border: "1px solid var(--border-subtle)"
                 }}
               />
@@ -686,7 +709,7 @@ export const WebToolsView: React.FC<{
                 }}
                 className="w-full rounded-xl px-3 py-2 text-xs"
                 style={{
-                  backgroundColor: "var(--bg-surface)",
+                  backgroundColor: "var(--bg-composer)",
                   border: "1px solid var(--border-subtle)"
                 }}
               />
@@ -707,7 +730,7 @@ export const WebToolsView: React.FC<{
                 }}
                 className="font-code w-full rounded-xl px-3 py-2 text-xs"
                 style={{
-                  backgroundColor: "var(--bg-surface)",
+                  backgroundColor: "var(--bg-composer)",
                   border: "1px solid var(--border-subtle)"
                 }}
               />
@@ -726,7 +749,7 @@ export const WebToolsView: React.FC<{
                 }}
                 className="font-code w-full rounded-xl px-3 py-2 text-xs"
                 style={{
-                  backgroundColor: "var(--bg-surface)",
+                  backgroundColor: "var(--bg-composer)",
                   border: "1px solid var(--border-subtle)"
                 }}
               />
@@ -777,6 +800,7 @@ export const WebToolsView: React.FC<{
             <button
               type="button"
               onClick={openCreateForm}
+              aria-expanded={formOpen && !editingId}
               data-testid="add-web-tool-provider-btn"
               className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium text-white"
               style={{ backgroundColor: "var(--accent)" }}
@@ -789,10 +813,11 @@ export const WebToolsView: React.FC<{
       >
         {formOpen && canWrite && (
           <form
+            data-testid="web-tool-provider-form"
             onSubmit={(e) => void handleSubmitProvider(e)}
             className="mb-4 space-y-3 rounded-xl p-3.5"
             style={{
-              backgroundColor: "var(--bg-surface)",
+              backgroundColor: "var(--bg-sidebar)",
               border: "1px solid var(--border-subtle)"
             }}
           >
@@ -804,6 +829,7 @@ export const WebToolsView: React.FC<{
                 type="button"
                 onClick={resetProviderForm}
                 aria-label="关闭表单"
+                title="关闭表单"
                 className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
               >
                 <X className="h-3.5 w-3.5" />
@@ -1029,7 +1055,7 @@ export const WebToolsView: React.FC<{
                   data-testid={`web-tool-provider-row-${item.id}`}
                   className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-3"
                   style={{
-                    backgroundColor: "var(--bg-surface)",
+                    backgroundColor: "var(--bg-sidebar)",
                     border: "1px solid var(--border-subtle)"
                   }}
                 >
@@ -1118,6 +1144,7 @@ export const WebToolsView: React.FC<{
                         type="button"
                         onClick={() => openEditForm(item)}
                         aria-label={`编辑 ${item.name}`}
+                        title={`编辑 ${item.name}`}
                         className="rounded-xl p-1.5 hover:bg-[var(--bg-hover)]"
                         style={{ border: "1px solid var(--border-subtle)" }}
                       >
@@ -1164,7 +1191,7 @@ export const WebToolsView: React.FC<{
                 className="rounded-xl px-2.5 py-1 text-xs"
                 style={{
                   backgroundColor:
-                    usageRange === opt.id ? "var(--accent-soft)" : "var(--bg-surface)",
+                    usageRange === opt.id ? "var(--accent-soft)" : "var(--bg-composer)",
                   color: usageRange === opt.id ? "var(--accent)" : "var(--text-secondary)",
                   border: "1px solid var(--border-subtle)"
                 }}
@@ -1202,7 +1229,7 @@ export const WebToolsView: React.FC<{
             所选时间范围内暂无联网调用记录。
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="slim-scroll overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>

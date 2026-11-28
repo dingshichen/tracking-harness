@@ -9452,6 +9452,118 @@ async function main() {
           await cancelBtn.waitFor({ state: "hidden", timeout: 3_000 });
         }
 
+        // #154 校验「联网工具」浅色主题控件表面令牌、内嵌表单层级、关闭按钮 title 与 Esc 收起
+        const assertWebToolsSurfaces = async (themeLabel, expectFormOpen) => {
+          const res = await adminPage.evaluate((needForm) => {
+            const root = document.querySelector('[data-testid="web-tools-view"]');
+            if (!root) return { ok: false, reason: "missing web-tools-view" };
+            const isTransparent = (bg) => !bg || bg === "rgba(0, 0, 0, 0)" || bg === "transparent";
+            const isVisible = (el) => {
+              const rect = el.getBoundingClientRect();
+              const cs = getComputedStyle(el);
+              return rect.width > 0 && rect.height > 0 && cs.visibility !== "hidden" && cs.display !== "none";
+            };
+
+            const selects = Array.from(root.querySelectorAll("select")).filter(isVisible);
+            const inputs = Array.from(root.querySelectorAll("input")).filter(
+              (el) => el.type !== "checkbox" && isVisible(el)
+            );
+            const mainControls = [...selects, ...inputs].filter(
+              (el) => !el.closest('[data-testid="web-tool-provider-form"]')
+            );
+            const transparentMain = mainControls
+              .filter((el) => isTransparent(getComputedStyle(el).backgroundColor))
+              .map((el) => `${el.tagName}:${el.getAttribute("placeholder") || ""}`);
+            const sameAsCardMain = mainControls
+              .filter((el) => {
+                const card = el.closest("section");
+                return Boolean(card && getComputedStyle(el).backgroundColor === getComputedStyle(card).backgroundColor);
+              })
+              .map((el) => `${el.tagName}:${el.getAttribute("placeholder") || ""}`);
+
+            const rangeBtns = Array.from(root.querySelectorAll("button")).filter(
+              (btn) => ["今日", "近 7 天"].includes(btn.textContent?.trim() ?? "") && isVisible(btn)
+            );
+            const transparentRangeBtns = rangeBtns
+              .filter((btn) => isTransparent(getComputedStyle(btn).backgroundColor))
+              .map((btn) => btn.textContent?.trim() ?? "");
+
+            const form = root.querySelector('[data-testid="web-tool-provider-form"]');
+            let formInfo = { present: Boolean(form) };
+            if (needForm) {
+              if (!form || !isVisible(form)) {
+                return { ok: false, reason: "expected web-tool-provider-form visible" };
+              }
+              const formBg = getComputedStyle(form).backgroundColor;
+              const formCard = form.closest("section");
+              const cardBg = formCard ? getComputedStyle(formCard).backgroundColor : "";
+              const closeBtn = form.querySelector('button[aria-label="关闭表单"]');
+              const formControls = [...selects, ...inputs].filter((el) =>
+                Boolean(el.closest('[data-testid="web-tool-provider-form"]'))
+              );
+              const transparentFormControls = formControls
+                .filter((el) => isTransparent(getComputedStyle(el).backgroundColor))
+                .map((el) => el.tagName);
+              const sameAsFormControls = formControls
+                .filter((el) => getComputedStyle(el).backgroundColor === formBg)
+                .map((el) => el.tagName);
+              formInfo = {
+                present: true,
+                formBg,
+                cardBg,
+                transparent: isTransparent(formBg),
+                sameAsCard: formBg === cardBg,
+                closeBtnTitle: closeBtn?.getAttribute("title") ?? "",
+                formControlsCount: formControls.length,
+                transparentFormControls,
+                sameAsFormControls
+              };
+              if (
+                formInfo.transparent ||
+                formInfo.sameAsCard ||
+                formInfo.closeBtnTitle !== "关闭表单" ||
+                formInfo.formControlsCount === 0 ||
+                formInfo.transparentFormControls.length > 0 ||
+                formInfo.sameAsFormControls.length > 0
+              ) {
+                return { ok: false, reason: "provider form surface/title check failed", formInfo };
+              }
+            }
+
+            return {
+              ok:
+                mainControls.length >= 8 &&
+                transparentMain.length === 0 &&
+                sameAsCardMain.length === 0 &&
+                rangeBtns.length === 2 &&
+                transparentRangeBtns.length === 0,
+              mainControlsCount: mainControls.length,
+              transparentMain,
+              sameAsCardMain,
+              rangeBtnsCount: rangeBtns.length,
+              transparentRangeBtns,
+              formInfo
+            };
+          }, expectFormOpen);
+          if (!res.ok) {
+            throw new Error(`联网工具页 (${themeLabel}) 表单表面令牌或容器层级校验失败 (#154): ${JSON.stringify(res)}`);
+          }
+          return res;
+        };
+
+        await nav.getByText("联网工具").click();
+        await adminPage.locator('[data-testid="web-tools-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="web-tools-view"] button:has-text("刷新") svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
+        await assertSingleActiveNav("联网工具");
+        await assertAdminViewTelemetry("WebTools Light");
+        await adminPage.locator('[data-testid="add-web-tool-provider-btn"]').click();
+        await adminPage.locator('[data-testid="web-tool-provider-form"]').waitFor({ state: "visible", timeout: 5_000 });
+        await assertWebToolsSurfaces("Light", true);
+        await assertAdminViewTelemetry("WebTools Light Form");
+        const webToolsLightShot = await snap(adminPage, "16j-admin-web-tools-light.png");
+        await adminPage.keyboard.press("Escape");
+        await adminPage.locator('[data-testid="web-tool-provider-form"]').waitFor({ state: "hidden", timeout: 5_000 });
+
         await nav.getByText("审计日志").click();
         await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('button:has-text("深色")').click();
@@ -9559,6 +9671,26 @@ async function main() {
         }
         const auditDarkShot = await snap(adminPage, "16e-admin-audit-dark.png");
 
+        // #154 校验「联网工具」深色主题表单表面令牌、Esc 收起并切回审计日志
+        await nav.getByText("联网工具").click();
+        await adminPage.locator('[data-testid="web-tools-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="web-tools-view"] button:has-text("刷新") svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
+        await assertSingleActiveNav("联网工具");
+        await adminPage.locator('[data-testid="add-web-tool-provider-btn"]').click();
+        await adminPage.locator('[data-testid="web-tool-provider-form"]').waitFor({ state: "visible", timeout: 5_000 });
+        const darkWebToolsTelemetry = await assertAdminViewTelemetry("WebTools Dark Form");
+        if (!darkWebToolsTelemetry.darkTheme) {
+          throw new Error(`Admin WebTools 深色主题未生效 (#154): ${JSON.stringify(darkWebToolsTelemetry)}`);
+        }
+        await assertWebToolsSurfaces("Dark", true);
+        const webToolsDarkShot = await snap(adminPage, "16k-admin-web-tools-dark.png");
+        await adminPage.keyboard.press("Escape");
+        await adminPage.locator('[data-testid="web-tool-provider-form"]').waitFor({ state: "hidden", timeout: 5_000 });
+
+        await nav.getByText("审计日志").click();
+        await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="audit-logs-table-container"]').waitFor({ state: "visible", timeout: 10_000 });
+
         await adminPage.setViewportSize({ width: 1024, height: 768 });
         await adminPage.waitForTimeout(200);
         const compactTelemetry = await assertAdminViewTelemetry("Compact 1024");
@@ -9607,6 +9739,14 @@ async function main() {
           await expandedDetail.waitFor({ state: "hidden", timeout: 5_000 });
         }
 
+        // #154 校验「联网工具」1024x768 紧凑视口无溢出及表单控件背景令牌
+        await nav.getByText("联网工具").click();
+        await adminPage.locator('[data-testid="web-tools-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="web-tools-view"] button:has-text("刷新") svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
+        await assertAdminViewTelemetry("WebTools Compact 1024");
+        await assertWebToolsSurfaces("Compact 1024", false);
+        const webToolsCompactShot = await snap(adminPage, "16l-admin-web-tools-compact-1024.png");
+
         return {
           isPortalView: true,
           telemetry: overviewTelemetry,
@@ -9617,8 +9757,11 @@ async function main() {
           mcpCatalogShot,
           policyMcpShot,
           runtimeShot,
+          webToolsLightShot,
           auditDarkShot,
+          webToolsDarkShot,
           compactShot,
+          webToolsCompactShot,
           loginTelemetry,
           overviewTelemetry,
           runtimeTelemetry,
@@ -9854,6 +9997,34 @@ async function main() {
         (await rbacPage.locator('button[aria-label^="删除 MCP "], [data-testid^="mcp-delete-confirm-"]').count()) !== 0
       ) {
         throw new Error("auditor 角色在 MCP 目录页不应看到删除或确认控件 (#135)");
+      }
+      await nav.getByText("联网工具").click();
+      await rbacPage.locator('[data-testid="web-tools-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      await rbacPage.locator('[data-testid="web-tools-view"] button:has-text("刷新") svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
+      if (
+        (await rbacPage.locator('[data-testid="add-web-tool-provider-btn"], [data-testid="save-web-tools-config-btn"]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在联网工具页不应看到「新增联网供应商」或「保存配置」写按钮 (#154)");
+      }
+      const auditorWebToolsSwitchCheck = await rbacPage.evaluate(() => {
+        const labels = ["启用组织联网工具", "开放网页搜索", "开放网页抓取"];
+        return labels.map((text) => {
+          const el = Array.from(document.querySelectorAll('[data-testid="web-tools-view"] label')).find((lbl) =>
+            lbl.textContent?.includes(text)
+          );
+          const input = el?.querySelector('input[type="checkbox"]');
+          return {
+            text,
+            found: Boolean(el),
+            cursor: el ? getComputedStyle(el).cursor : "",
+            disabled: input instanceof HTMLInputElement ? input.disabled : false
+          };
+        });
+      });
+      if (
+        auditorWebToolsSwitchCheck.some((item) => !item.found || item.cursor !== "default" || !item.disabled)
+      ) {
+        throw new Error(`auditor 角色在联网工具页开关只读态与光标异常 (#154): ${JSON.stringify(auditorWebToolsSwitchCheck)}`);
       }
       const auditorTelemetry = await collectDomTelemetry(rbacPage);
       if (auditorTelemetry.horizontalOverflowPx > 0 || auditorTelemetry.unlabeledVisibleButtonsCount > 0) {
