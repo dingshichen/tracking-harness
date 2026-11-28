@@ -5,6 +5,7 @@ import {
   validateWorktreeBranchPrefix
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { Badge, Button, Card, Input, Switch } from "../primitives/index.js";
 
 /**
  * Settings 弹窗内的「Git Worktree 隔离偏好」分区：
@@ -110,74 +111,56 @@ export const WorktreePreferencesSection: React.FC<{
       ref={sectionRef}
       tabIndex={-1}
       data-testid="settings-worktree-preferences-section"
-      className="space-y-3 pt-4 outline-none"
-      style={{ borderTop: "1px solid var(--border-subtle)" }}
+      className="space-y-3 pt-4 outline-none border-t border-subtle"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <GitBranch className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <GitBranch className="h-3.5 w-3.5 text-accent" />
             <span>Git Worktree 隔离偏好</span>
           </h3>
-          <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <p className="mt-0.5 text-[11px] text-fg-secondary">
             配置在 Git 仓库下新建对话时的独立 Git Worktree 分支前缀与默认隔离策略。
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="xs"
             disabled={busy || isDefault}
             onClick={() => void handleResetDefaults()}
-            className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-secondary)"
-            }}
+            className="px-2.5 py-1.5 text-fg-secondary disabled:opacity-45"
           >
             恢复默认策略
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="primary"
+            size="xs"
             data-testid="save-worktree-preferences-btn"
             disabled={busy || !validation.valid || !hasChanges}
             onClick={() => void handleSave()}
-            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-45"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="px-3 py-1.5 disabled:opacity-45"
           >
             {busy && <Loader2 className="h-3 w-3 animate-spin" />}
             <span>保存偏好</span>
-          </button>
+          </Button>
         </div>
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div
-          className="space-y-2 rounded-xl p-3"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-subtle)"
-          }}
-        >
+        <Card variant="sidebar" padding="sm" className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="worktree-prefix-input"
-              className="text-xs font-medium"
-              style={{ color: "var(--text-primary)" }}
+              className="text-xs font-medium text-fg"
             >
               Git Worktree 默认分支前缀
             </label>
-            <span
-              className="font-code rounded px-1.5 py-0.5 text-[10px]"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                color: "var(--text-muted)"
-              }}
-            >
+            <Badge tone="elevated" size="xs" mono className="border-0 text-fg-muted">
               默认 {DEFAULT_WORKTREE_BRANCH_PREFIX}
-            </span>
+            </Badge>
           </div>
-          <input
+          <Input
             ref={prefixInputRef}
             id="worktree-prefix-input"
             data-testid="worktree-prefix-input"
@@ -192,73 +175,52 @@ export const WorktreePreferencesSection: React.FC<{
               setPrefixDraft(e.target.value);
               if (feedback) setFeedback(null);
             }}
-            className="font-code w-full rounded-lg px-2.5 py-1.5 text-xs outline-none disabled:opacity-60"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: validation.valid
-                ? "1px solid var(--border-subtle)"
-                : "1px solid var(--diff-del-fg)",
-              color: "var(--text-primary)"
-            }}
+            fullWidth
+            className={`font-code ${validation.valid ? "border-subtle" : "border-diff-del-fg"}`}
           />
           {!validation.valid && validation.error ? (
             <p
               id="worktree-prefix-error"
               role="alert"
               data-testid="worktree-prefix-error"
-              className="text-[10.5px] leading-snug"
-              style={{ color: "var(--diff-del-fg)" }}
+              className="text-[10.5px] leading-snug text-diff-del-fg"
             >
               {validation.error}
             </p>
           ) : (
-            <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
+            <p className="text-[10.5px] leading-snug text-fg-muted">
               示例分支：
-              <code className="font-code ml-1" style={{ color: "var(--text-secondary)" }}>
+              <code className="font-code ml-1 text-fg-secondary">
                 {validation.normalized}session-a1b2c3d4
               </code>
             </p>
           )}
-        </div>
+        </Card>
 
-        <div
-          className="flex items-start justify-between gap-3 rounded-xl p-3"
-          style={{
-            backgroundColor: "var(--bg-sidebar)",
-            border: "1px solid var(--border-subtle)"
-          }}
+        <Card
+          variant="sidebar"
+          padding="sm"
+          className="flex items-start justify-between gap-3"
         >
           <div className="min-w-0 space-y-1">
-            <div className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
+            <div className="text-xs font-medium text-fg">
               新建会话默认启用独立 Worktree
             </div>
-            <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
+            <p className="text-[10.5px] leading-snug text-fg-muted">
               当挂载了 Git 仓库时，新建对话默认开启独立目录与隔离分支，避免多会话并发修改互相覆盖。
             </p>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={defaultUseDraft}
+          <Switch
+            checked={defaultUseDraft}
+            disabled={busy}
             aria-label="新建会话默认启用独立 Git Worktree"
             data-testid="default-worktree-toggle"
-            disabled={busy}
-            onClick={() => {
-              setDefaultUseDraft((v) => !v);
+            onCheckedChange={(next) => {
+              setDefaultUseDraft(next);
               if (feedback) setFeedback(null);
             }}
-            className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition disabled:opacity-60"
-            style={{
-              backgroundColor: defaultUseDraft ? "var(--accent)" : "var(--border-strong)"
-            }}
-          >
-            <span
-              className={`h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                defaultUseDraft ? "translate-x-4" : "translate-x-0"
-              }`}
-            />
-          </button>
-        </div>
+          />
+        </Card>
       </div>
 
       {feedback && (
@@ -266,13 +228,8 @@ export const WorktreePreferencesSection: React.FC<{
           role="status"
           data-testid="worktree-preferences-feedback"
           className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
-            feedback.ok ? "" : "bg-red-500/10"
+            feedback.ok ? "bg-accent-soft text-fg" : "bg-danger/10 text-diff-del-fg"
           }`}
-          style={
-            feedback.ok
-              ? { backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }
-              : { color: "var(--diff-del-fg)" }
-          }
         >
           {feedback.text}
         </div>

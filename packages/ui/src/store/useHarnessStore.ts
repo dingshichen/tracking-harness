@@ -96,7 +96,7 @@ import {
   parseInitialUiPrefs,
   readStoredUiPrefs,
   resolveEffectiveTheme,
-  resolveSystemTheme,
+  subscribeSystemTheme,
   UI_PREF_KEYS,
   UI_PREFS_KEY,
   type FontSizePreset,
@@ -6087,26 +6087,13 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 }
 
 // 监听系统浅色/深色偏好变化，仅在 themePreference === "system" 时跟随切换
-if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-  try {
-    const colorSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    const onColorSchemeChange = () => {
-      const current = useHarnessStore.getState();
-      if (current.themePreference !== "system") return;
-      const nextTheme = resolveSystemTheme();
-      if (current.theme !== nextTheme) {
-        useHarnessStore.setState({ theme: nextTheme });
-      }
-    };
-    if (typeof colorSchemeQuery.addEventListener === "function") {
-      colorSchemeQuery.addEventListener("change", onColorSchemeChange);
-    } else if (typeof colorSchemeQuery.addListener === "function") {
-      colorSchemeQuery.addListener(onColorSchemeChange);
-    }
-  } catch {
-    // 忽略测试环境或受限环境 matchMedia 监听异常
+subscribeSystemTheme((nextTheme) => {
+  const current = useHarnessStore.getState();
+  if (current.themePreference !== "system") return;
+  if (current.theme !== nextTheme) {
+    useHarnessStore.setState({ theme: nextTheme });
   }
-}
+});
 
 // 偏好变化时同步落盘、应用主题与正文字号，并在任务运行态变化时同步 Desktop 防休眠
 useHarnessStore.subscribe((state, prev) => {

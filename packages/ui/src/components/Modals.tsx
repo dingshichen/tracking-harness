@@ -359,24 +359,17 @@ export const ModalBackdrop: React.FC<{
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={`flex max-h-[85vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl outline-none`}
-        style={{
-          backgroundColor: "var(--bg-elevated)",
-          color: "var(--text-primary)",
-          border: "1px solid var(--border-strong)",
-          boxShadow: "var(--shadow-popover)"
-        }}
+        className={`flex max-h-[85vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl outline-none bg-elevated text-fg border border-strong shadow-popover`}
       >
         <header
-          className="flex items-center justify-between px-5 py-3.5"
-          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+          className="flex items-center justify-between px-5 py-3.5 border-b border-subtle"
         >
           <h2 className="text-sm font-semibold">{title}</h2>
           <button
             type="button"
             aria-label="关闭弹窗"
             onClick={onClose}
-            className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
+            className="rounded-lg p-1 hover:bg-hover"
           >
             <X className="h-4 w-4" />
           </button>
@@ -429,11 +422,7 @@ function renderHighlightedSegments(
       nodes.push(
         <mark
           key={`m-${idx}`}
-          className="rounded-sm px-0.5 font-medium"
-          style={{
-            backgroundColor: "var(--accent-soft)",
-            color: "var(--accent)"
-          }}
+          className="rounded-sm px-0.5 font-medium bg-accent-soft text-accent"
         >
           {text.slice(safeStart, safeEnd)}
         </mark>
@@ -661,15 +650,10 @@ export const SearchModal: React.FC = () => {
             query: searchedQuery || trimmedQuery
           })
         }
-        className="inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-[var(--bg-hover)]"
-        style={{
-          backgroundColor: "var(--bg-sidebar)",
-          border: "1px solid var(--border-subtle)",
-          color: "var(--text-secondary)"
-        }}
+        className="inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover bg-sidebar border border-subtle text-fg-secondary"
         title={`跳转到 ${meta.label}：${sub.snippet}`}
       >
-        <SubIcon className="h-3 w-3 shrink-0" style={{ color: "var(--accent)" }} />
+        <SubIcon className="h-3 w-3 shrink-0 text-accent" />
         <span className="truncate">{label}</span>
       </button>
     );
@@ -679,8 +663,7 @@ export const SearchModal: React.FC = () => {
     <ModalBackdrop title="搜索对话" onClose={() => setModalOpen("search", false)}>
       <div className="relative mb-2.5">
         <Search
-          className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
-          style={{ color: "var(--text-muted)" }}
+          className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
           aria-hidden="true"
         />
         <input
@@ -693,12 +676,7 @@ export const SearchModal: React.FC = () => {
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleInputKeyDown}
           placeholder="搜索对话标题、消息内容、工具输出或产物..."
-          className="w-full rounded-xl py-2 pl-9 pr-8 text-xs outline-none"
-          style={{
-            backgroundColor: "var(--bg-composer)",
-            border: "1px solid var(--border-subtle)",
-            color: "var(--text-primary)"
-          }}
+          className="w-full rounded-xl py-2 pl-9 pr-8 text-xs outline-none bg-composer border border-subtle text-fg"
         />
         {query.length > 0 && (
           <button
@@ -709,8 +687,7 @@ export const SearchModal: React.FC = () => {
               setQuery("");
               inputRef.current?.focus();
             }}
-            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 transition hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--text-muted)" }}
+            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 transition hover:bg-hover text-fg-muted"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -728,14 +705,7 @@ export const SearchModal: React.FC = () => {
                 aria-pressed={active}
                 data-search-scope={opt.id}
                 onClick={() => setScope(opt.id)}
-                className="rounded-full px-2.5 py-1 text-[11px] font-medium transition"
-                style={{
-                  backgroundColor: active ? "var(--accent-soft)" : "var(--bg-sidebar)",
-                  color: active ? "var(--accent)" : "var(--text-secondary)",
-                  border: active
-                    ? "1px solid var(--accent)"
-                    : "1px solid var(--border-subtle)"
-                }}
+                className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition border ${active ? "bg-accent-soft" : "bg-sidebar"} ${active ? "text-accent" : "text-fg-secondary"} ${active ? "border-accent" : "border-subtle"}`}
               >
                 {opt.label}
               </button>
@@ -748,12 +718,7 @@ export const SearchModal: React.FC = () => {
           aria-pressed={includeArchived}
           title="搜索时包含已归档对话"
           onClick={() => setIncludeArchived((v) => !v)}
-          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition"
-          style={{
-            backgroundColor: includeArchived ? "var(--bg-hover)" : "transparent",
-            color: includeArchived ? "var(--text-primary)" : "var(--text-muted)",
-            border: "1px solid var(--border-subtle)"
-          }}
+          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition border border-subtle ${includeArchived ? "bg-hover" : "bg-transparent"} ${includeArchived ? "text-fg" : "text-fg-muted"}`}
         >
           <Archive className="h-3 w-3" aria-hidden="true" />
           <span>已归档</span>
@@ -762,8 +727,7 @@ export const SearchModal: React.FC = () => {
 
       {trimmedQuery && (
         <div
-          className="mb-2 flex items-center justify-between text-[11px]"
-          style={{ color: "var(--text-muted)" }}
+          className="mb-2 flex items-center justify-between text-[11px] text-fg-muted"
         >
           <span role="status" aria-live="polite">
             {loading
@@ -779,19 +743,13 @@ export const SearchModal: React.FC = () => {
       {error && (
         <div
           role="alert"
-          className="mb-3 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-          style={{
-            backgroundColor: "var(--diff-del-bg)",
-            border: "1px solid var(--diff-del-fg)",
-            color: "var(--diff-del-fg)"
-          }}
+          className="mb-3 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-diff-del-bg border border-diff-del-fg text-diff-del-fg"
         >
           <span className="min-w-0 break-words">{error}</span>
           <button
             type="button"
             onClick={() => void executeSearch(trimmedQuery, scope, includeArchived, 0, false)}
-            className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium hover:opacity-85"
-            style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-primary)" }}
+            className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium hover:opacity-85 bg-elevated text-fg"
           >
             重试
           </button>
@@ -801,16 +759,14 @@ export const SearchModal: React.FC = () => {
       {!trimmedQuery ? (
         <div className="space-y-1">
           <div
-            className="mb-1.5 flex items-center justify-between px-1 text-[11px]"
-            style={{ color: "var(--text-muted)" }}
+            className="mb-1.5 flex items-center justify-between px-1 text-[11px] text-fg-muted"
           >
             <span>最近对话</span>
             <span>支持检索标题、消息、工具与产物</span>
           </div>
           {recentSessions.length === 0 ? (
             <div
-              className="rounded-xl px-3 py-6 text-center text-xs"
-              style={{ color: "var(--text-muted)" }}
+              className="rounded-xl px-3 py-6 text-center text-xs text-fg-muted"
             >
               暂无对话。
             </div>
@@ -820,27 +776,19 @@ export const SearchModal: React.FC = () => {
                 key={s.id}
                 type="button"
                 onClick={() => navigateToResult(s.id)}
-                className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition hover:bg-[var(--bg-hover)]"
-                style={{
-                  backgroundColor: idx === activeIndex ? "var(--bg-hover)" : "transparent"
-                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition hover:bg-hover ${idx === activeIndex ? "bg-hover" : "bg-transparent"}`}
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <MessageSquare
-                    className="h-3.5 w-3.5 shrink-0"
-                    style={{ color: "var(--text-muted)" }}
+                    className="h-3.5 w-3.5 shrink-0 text-fg-muted"
                     aria-hidden="true"
                   />
-                  <span className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
+                  <span className="truncate font-medium text-fg">
                     {s.title}
                   </span>
                   {s.isArchived && (
                     <span
-                      className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px]"
-                      style={{
-                        backgroundColor: "var(--bg-sidebar)",
-                        color: "var(--text-muted)"
-                      }}
+                      className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] bg-sidebar text-fg-muted"
                     >
                       已归档
                     </span>
@@ -855,12 +803,7 @@ export const SearchModal: React.FC = () => {
           {!loading && !error && results.length === 0 && (
             <div
               data-testid="search-empty-state"
-              className="rounded-xl px-3 py-6 text-center text-xs"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-muted)"
-              }}
+              className="rounded-xl px-3 py-6 text-center text-xs bg-sidebar border border-subtle text-fg-muted"
             >
               未找到与“{trimmedQuery}”匹配的对话、消息、工具或产物。
             </div>
@@ -880,13 +823,7 @@ export const SearchModal: React.FC = () => {
               <div
                 key={item.sessionId}
                 data-testid={`search-result-${item.sessionId}`}
-                className="rounded-xl transition"
-                style={{
-                  backgroundColor: isSelected ? "var(--bg-hover)" : "var(--bg-composer)",
-                  border: isSelected
-                    ? "1px solid var(--accent)"
-                    : "1px solid var(--border-subtle)"
-                }}
+                className={`rounded-xl transition border ${isSelected ? "bg-hover" : "bg-composer"} ${isSelected ? "border-accent" : "border-subtle"}`}
               >
                 <button
                   type="button"
@@ -904,13 +841,11 @@ export const SearchModal: React.FC = () => {
                   <div className="flex w-full items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
                       <HitIcon
-                        className="h-3.5 w-3.5 shrink-0"
-                        style={{ color: "var(--accent)" }}
+                        className="h-3.5 w-3.5 shrink-0 text-accent"
                         aria-hidden="true"
                       />
                       <span
-                        className="truncate text-xs font-semibold"
-                        style={{ color: "var(--text-primary)" }}
+                        className="truncate text-xs font-semibold text-fg"
                       >
                         {renderHighlightedSegments(item.sessionTitle, titleRanges)}
                       </span>
@@ -918,37 +853,25 @@ export const SearchModal: React.FC = () => {
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       <span
-                        className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-                        style={{
-                          backgroundColor: "var(--accent-soft)",
-                          color: "var(--accent)"
-                        }}
+                        className="rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-accent-soft text-accent"
                       >
                         {meta.label}
                       </span>
                       {item.matchCount > 1 && (
                         <span
-                          className="rounded-full px-1.5 py-0.5 text-[10px]"
-                          style={{
-                            backgroundColor: "var(--bg-sidebar)",
-                            color: "var(--text-secondary)"
-                          }}
+                          className="rounded-full px-1.5 py-0.5 text-[10px] bg-sidebar text-fg-secondary"
                         >
                           {item.matchCount} 处命中
                         </span>
                       )}
                       {item.isArchived && (
                         <span
-                          className="rounded-full px-1.5 py-0.5 text-[10px]"
-                          style={{
-                            backgroundColor: "var(--bg-sidebar)",
-                            color: "var(--text-muted)"
-                          }}
+                          className="rounded-full px-1.5 py-0.5 text-[10px] bg-sidebar text-fg-muted"
                         >
                           已归档
                         </span>
                       )}
-                      <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                      <span className="text-[10px] text-fg-muted">
                         {formatSearchTimestamp(item.matchedAt || item.updatedAt)}
                       </span>
                     </div>
@@ -956,29 +879,18 @@ export const SearchModal: React.FC = () => {
 
                   {item.snippet && (
                     <div
-                      className="pl-5 text-[11.5px] leading-relaxed"
-                      style={{ color: "var(--text-secondary)" }}
+                      className="pl-5 text-[11.5px] leading-relaxed text-fg-secondary"
                     >
                       {item.hitKind === "artifact" && item.artifactTitle && (
                         <span
-                          className="mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium"
-                          style={{
-                            backgroundColor: "var(--bg-sidebar)",
-                            border: "1px solid var(--border-subtle)",
-                            color: "var(--text-primary)"
-                          }}
+                          className="mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium bg-sidebar border border-subtle text-fg"
                         >
                           {item.artifactTitle}
                         </span>
                       )}
                       {item.hitKind === "tool_output" && item.toolName && (
                         <span
-                          className="font-code mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px]"
-                          style={{
-                            backgroundColor: "var(--bg-sidebar)",
-                            border: "1px solid var(--border-subtle)",
-                            color: "var(--text-primary)"
-                          }}
+                          className="font-code mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] bg-sidebar border border-subtle text-fg"
                         >
                           {item.toolName}
                         </span>
@@ -1017,12 +929,7 @@ export const SearchModal: React.FC = () => {
                     true
                   )
                 }
-                className="rounded-xl px-3 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-hover)] disabled:opacity-60"
-                style={{
-                  backgroundColor: "var(--bg-sidebar)",
-                  border: "1px solid var(--border-subtle)",
-                  color: "var(--text-primary)"
-                }}
+                className="rounded-xl px-3 py-1.5 text-xs font-medium transition hover:bg-hover disabled:opacity-60 bg-sidebar border border-subtle text-fg"
               >
                 {loadingMore ? "加载中..." : `加载更多（剩余 ${total - results.length} 条）`}
               </button>
@@ -1086,15 +993,13 @@ export const CustomizeModal: React.FC = () => {
               setSaveFeedback(null);
             }}
             placeholder="定义编码规范、回复风格或领域约束..."
-            className="w-full rounded-xl p-3 outline-none"
-            style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+            className="w-full rounded-xl p-3 outline-none bg-composer border border-subtle"
           />
           <div className="mt-2 flex items-center justify-end gap-2">
             {saveFeedback && (
               <span
                 role="status"
-                className="text-[12px]"
-                style={{ color: saveFeedback.ok ? "var(--text-secondary)" : "rgb(239 68 68)" }}
+                className={`text-[12px] ${saveFeedback.ok ? "text-fg-secondary" : "text-danger"}`}
               >
                 {saveFeedback.text}
               </span>
@@ -1103,8 +1008,7 @@ export const CustomizeModal: React.FC = () => {
               type="button"
               disabled={saving}
               onClick={() => void handleSave()}
-              className="rounded-xl px-3 py-1.5 font-medium text-white disabled:opacity-60"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="rounded-xl px-3 py-1.5 font-medium text-on-solid disabled:opacity-60 bg-accent"
             >
               {saving ? "正在保存..." : "保存指令"}
             </button>
@@ -1336,13 +1240,12 @@ export const RoutinesModal: React.FC = () => {
     <ModalBackdrop title="后台例行任务与自动化" onClose={handleClose}>
       <div className="space-y-4">
         <div
-          className="space-y-2 rounded-xl p-3"
-          style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+          className="space-y-2 rounded-xl p-3 bg-sidebar border border-subtle"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="font-semibold">{editingRoutine ? "编辑例行任务" : "创建例行任务"}</div>
             {editingRoutine && (
-              <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <span className="font-code text-[11px] text-fg-muted">
                 ID：{editingRoutine.id}
               </span>
             )}
@@ -1360,11 +1263,7 @@ export const RoutinesModal: React.FC = () => {
                   setName(e.target.value);
                   if (feedback) setFeedback(null);
                 }}
-                className="w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className="w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60 bg-elevated border border-subtle"
               />
               <input
                 type="text"
@@ -1383,11 +1282,7 @@ export const RoutinesModal: React.FC = () => {
                   if (feedback?.ok) setFeedback(null);
                 }}
                 onBlur={() => setCronError(validateRoutineCronField(cron))}
-                className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: cronError ? "1px solid var(--diff-del-fg)" : "1px solid var(--border-subtle)"
-                }}
+                className={`font-code w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60 bg-elevated border ${cronError ? "border-diff-del-fg" : "border-subtle"}`}
               />
             </div>
             {cronError && (
@@ -1395,8 +1290,7 @@ export const RoutinesModal: React.FC = () => {
                 id="routine-cron-error"
                 role="alert"
                 data-testid="routine-cron-error"
-                className="w-full break-words text-[11px] leading-snug"
-                style={{ color: "var(--diff-del-fg)" }}
+                className="w-full break-words text-[11px] leading-snug text-diff-del-fg"
               >
                 {cronError}
               </p>
@@ -1412,11 +1306,7 @@ export const RoutinesModal: React.FC = () => {
               setPrompt(e.target.value);
               if (feedback) setFeedback(null);
             }}
-            className="w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)"
-            }}
+            className="w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60 bg-elevated border border-subtle"
           />
           <div className="flex items-center justify-between gap-2">
             <label className="flex cursor-pointer items-center gap-1.5">
@@ -1432,8 +1322,7 @@ export const RoutinesModal: React.FC = () => {
               {feedback && (
                 <span
                   role={feedback.ok ? "status" : "alert"}
-                  className="text-[12px]"
-                  style={{ color: feedback.ok ? "var(--text-secondary)" : "var(--diff-del-fg)" }}
+                  className={`text-[12px] ${feedback.ok ? "text-fg-secondary" : "text-diff-del-fg"}`}
                 >
                   {feedback.text}
                 </span>
@@ -1447,8 +1336,7 @@ export const RoutinesModal: React.FC = () => {
                     resetFormState();
                     setFeedback(null);
                   }}
-                  className="rounded-lg px-2.5 py-1.5 text-xs transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                  style={{ color: "var(--text-secondary)" }}
+                  className="rounded-lg px-2.5 py-1.5 text-xs transition hover:bg-hover disabled:opacity-50 text-fg-secondary"
                 >
                   取消
                 </button>
@@ -1458,8 +1346,7 @@ export const RoutinesModal: React.FC = () => {
                 disabled={savingForm}
                 aria-busy={savingForm || undefined}
                 onClick={() => void handleSubmit()}
-                className="flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white disabled:cursor-not-allowed disabled:opacity-60"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-on-solid disabled:cursor-not-allowed disabled:opacity-60 bg-accent"
               >
                 {savingForm ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1478,19 +1365,14 @@ export const RoutinesModal: React.FC = () => {
           <div
             role="alert"
             data-testid="routine-action-error"
-            className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-            style={{
-              backgroundColor: "var(--diff-del-bg)",
-              border: "1px solid var(--diff-del-fg)",
-              color: "var(--diff-del-fg)"
-            }}
+            className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-diff-del-bg border border-diff-del-fg text-diff-del-fg"
           >
             <span className="min-w-0 break-words">{actionError}</span>
             <button
               type="button"
               aria-label="关闭例行任务错误提示"
               onClick={() => setActionError(null)}
-              className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)]"
+              className="shrink-0 rounded p-0.5 hover:bg-hover"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -1514,15 +1396,8 @@ export const RoutinesModal: React.FC = () => {
                 key={r.id}
                 data-testid={`routine-item-${r.id}`}
                 data-enabled={r.enabled ? "true" : "false"}
-                className="space-y-2 rounded-xl px-3 py-2.5 transition"
-                style={{
-                  backgroundColor: "var(--bg-sidebar)",
-                  border:
-                    editingRoutine?.id === r.id
-                      ? "1px solid var(--accent)"
-                      : "1px solid var(--border-subtle)",
-                  opacity: isPaused ? 0.72 : 1
-                }}
+                className={`space-y-2 rounded-xl px-3 py-2.5 transition bg-sidebar border ${editingRoutine?.id === r.id ? "border-accent" : "border-subtle"}`}
+                style={{ opacity: isPaused ? 0.72 : 1 }}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
@@ -1531,12 +1406,7 @@ export const RoutinesModal: React.FC = () => {
                       {isPaused && (
                         <span
                           data-testid="routine-paused-badge"
-                          className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
-                          style={{
-                            backgroundColor: "var(--bg-elevated)",
-                            color: "var(--text-muted)",
-                            border: "1px solid var(--border-subtle)"
-                          }}
+                          className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium bg-elevated text-fg-muted border border-subtle"
                         >
                           已暂停
                         </span>
@@ -1544,11 +1414,7 @@ export const RoutinesModal: React.FC = () => {
                       {r.webhookEnabled && (
                         <span
                           data-testid="routine-webhook-badge"
-                          className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
-                          style={{
-                            backgroundColor: "var(--accent-soft)",
-                            color: "var(--accent)"
-                          }}
+                          className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium bg-accent-soft text-accent"
                         >
                           Webhook 已启用
                         </span>
@@ -1558,15 +1424,13 @@ export const RoutinesModal: React.FC = () => {
                       <div
                         data-testid="routine-prompt-summary"
                         title={promptSummary}
-                        className="mt-0.5 truncate text-[11px]"
-                        style={{ color: "var(--text-secondary)" }}
+                        className="mt-0.5 truncate text-[11px] text-fg-secondary"
                       >
                         {promptSummary}
                       </div>
                     )}
                     <div
-                      className="font-code mt-0.5 truncate text-[11px]"
-                      style={{ color: r.lastStatus === "error" ? "var(--diff-del-fg)" : "var(--text-muted)" }}
+                      className={`font-code mt-0.5 truncate text-[11px] ${r.lastStatus === "error" ? "text-diff-del-fg" : "text-fg-muted"}`}
                     >
                       Cron：{r.scheduleCron ?? "手动触发"} · 状态：
                       {r.lastStatus === "success"
@@ -1586,11 +1450,7 @@ export const RoutinesModal: React.FC = () => {
                       aria-label={r.enabled ? `暂停例行任务 ${r.name}` : `启用例行任务 ${r.name}`}
                       title={r.enabled ? "暂停例行任务" : "启用例行任务"}
                       onClick={() => void handleToggleEnabled(r)}
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-                      style={{
-                        color: r.enabled ? "var(--text-secondary)" : "var(--accent)",
-                        backgroundColor: "var(--bg-elevated)"
-                      }}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50 bg-elevated ${r.enabled ? "text-fg-secondary" : "text-accent"}`}
                     >
                       {isToggling ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
@@ -1607,8 +1467,7 @@ export const RoutinesModal: React.FC = () => {
                       aria-label={`编辑例行任务 ${r.name}`}
                       title="编辑例行任务"
                       onClick={() => handleStartEdit(r)}
-                      className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-                      style={{ color: "var(--text-secondary)" }}
+                      className="rounded-lg p-1.5 transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50 text-fg-secondary"
                     >
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
@@ -1619,8 +1478,7 @@ export const RoutinesModal: React.FC = () => {
                       aria-label={`运行例行任务 ${r.name}`}
                       title="立即运行"
                       onClick={() => void handleTrigger(r)}
-                      className="rounded-lg p-1.5 text-white transition disabled:cursor-not-allowed disabled:opacity-50"
-                      style={{ backgroundColor: "var(--accent)" }}
+                      className="rounded-lg p-1.5 text-on-solid transition disabled:cursor-not-allowed disabled:opacity-50 bg-accent"
                     >
                       {isRunning ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
                     </button>
@@ -1631,7 +1489,7 @@ export const RoutinesModal: React.FC = () => {
                       aria-label={`删除例行任务 ${r.name}`}
                       title="删除"
                       onClick={() => void handleDelete(r)}
-                      className="rounded-lg p-1.5 transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="rounded-lg p-1.5 transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {isDeleting ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1644,17 +1502,12 @@ export const RoutinesModal: React.FC = () => {
 
                 {r.webhookEnabled && (
                   <div
-                    className="flex items-center gap-1.5 rounded-lg px-2 py-1"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      border: "1px solid var(--border-subtle)"
-                    }}
+                    className="flex items-center gap-1.5 rounded-lg px-2 py-1 bg-elevated border border-subtle"
                   >
                     <code
                       data-testid="routine-webhook-url"
                       title={webhookUrl}
-                      className="font-code min-w-0 flex-1 truncate text-[11px]"
-                      style={{ color: "var(--text-secondary)" }}
+                      className="font-code min-w-0 flex-1 truncate text-[11px] text-fg-secondary"
                     >
                       {webhookUrl}
                     </code>
@@ -1663,8 +1516,7 @@ export const RoutinesModal: React.FC = () => {
                       aria-label={`复制 ${r.name} 的 Webhook URL`}
                       title="复制 Webhook URL"
                       onClick={() => void handleCopyWebhookUrl(r, webhookUrl)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition hover:bg-[var(--bg-hover)]"
-                      style={{ color: isCopied ? "var(--accent)" : "var(--text-secondary)" }}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition hover:bg-hover ${isCopied ? "text-accent" : "text-fg-secondary"}`}
                     >
                       {isCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                       <span>{isCopied ? "已复制" : "复制"}</span>
@@ -2003,11 +1855,7 @@ export const SettingsModal: React.FC = () => {
           <div
             role="tablist"
             aria-label="设置分组"
-            className="inline-flex rounded-xl p-1"
-            style={{
-              backgroundColor: "var(--bg-sidebar)",
-              border: "1px solid var(--border-subtle)"
-            }}
+            className="inline-flex rounded-xl p-1 bg-sidebar border border-subtle"
           >
             <button
               type="button"
@@ -2015,12 +1863,9 @@ export const SettingsModal: React.FC = () => {
               data-testid="settings-tab-providers"
               aria-selected={activeTab === "providers"}
               onClick={() => setActiveTab("providers")}
-              className="rounded-lg px-3 py-1.5 text-xs font-medium transition"
-              style={
-                activeTab === "providers"
-                  ? { backgroundColor: "var(--bg-elevated)", color: "var(--text-primary)" }
-                  : { color: "var(--text-secondary)" }
-              }
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                activeTab === "providers" ? "bg-elevated text-fg" : "text-fg-secondary"
+              }`}
             >
               供应商与连接器
             </button>
@@ -2033,12 +1878,9 @@ export const SettingsModal: React.FC = () => {
                 setActiveTab("account");
                 void loadAccountUsageData();
               }}
-              className="rounded-lg px-3 py-1.5 text-xs font-medium transition"
-              style={
-                activeTab === "account"
-                  ? { backgroundColor: "var(--bg-elevated)", color: "var(--text-primary)" }
-                  : { color: "var(--text-secondary)" }
-              }
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                activeTab === "account" ? "bg-elevated text-fg" : "text-fg-secondary"
+              }`}
             >
               账户与用量
             </button>
@@ -2057,7 +1899,7 @@ export const SettingsModal: React.FC = () => {
           <div className="flex items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold">模型供应商</h3>
-              <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <p className="mt-0.5 text-[11px] text-fg-secondary">
                 添加大模型供应商并一键拉取模型列表，按需启用要在对话选择器中展示的模型。
               </p>
             </div>
@@ -2065,8 +1907,7 @@ export const SettingsModal: React.FC = () => {
               <button
                 type="button"
                 onClick={openAddForm}
-                className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-on-solid bg-accent"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>添加供应商</span>
@@ -2076,11 +1917,7 @@ export const SettingsModal: React.FC = () => {
 
           {shouldShowForm && (
             <div
-              className="space-y-2.5 rounded-xl p-3.5"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-strong)"
-              }}
+              className="space-y-2.5 rounded-xl p-3.5 bg-sidebar border border-strong"
             >
               <div className="flex items-center justify-between">
                 <div className="font-semibold">
@@ -2090,8 +1927,7 @@ export const SettingsModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={resetForm}
-                    className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="rounded px-2 py-0.5 text-[11px] hover:bg-hover text-fg-secondary"
                   >
                     取消
                   </button>
@@ -2101,8 +1937,7 @@ export const SettingsModal: React.FC = () => {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label
-                    className="mb-1 block text-[11px]"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="mb-1 block text-[11px] text-fg-secondary"
                   >
                     协议类型
                   </label>
@@ -2110,8 +1945,7 @@ export const SettingsModal: React.FC = () => {
                     aria-label="供应商协议类型"
                     value={providerType}
                     onChange={(e) => setProviderType(e.target.value as LlmProviderId)}
-                    className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-                    style={{ backgroundColor: "var(--bg-elevated)" }}
+                    className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
                   >
                     {(Object.keys(PROVIDER_TYPE_META) as LlmProviderId[]).map((key) => (
                       <option key={key} value={key}>
@@ -2123,8 +1957,7 @@ export const SettingsModal: React.FC = () => {
 
                 <div>
                   <label
-                    className="mb-1 block text-[11px]"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="mb-1 block text-[11px] text-fg-secondary"
                   >
                     供应商名称
                   </label>
@@ -2134,8 +1967,7 @@ export const SettingsModal: React.FC = () => {
                     placeholder={PROVIDER_TYPE_META[providerType].defaultName}
                     value={providerName}
                     onChange={(e) => setProviderName(e.target.value)}
-                    className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-                    style={{ backgroundColor: "var(--bg-elevated)" }}
+                    className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
                   />
                 </div>
               </div>
@@ -2144,8 +1976,7 @@ export const SettingsModal: React.FC = () => {
                 <>
                   <div>
                     <label
-                      className="mb-1 block text-[11px]"
-                      style={{ color: "var(--text-secondary)" }}
+                      className="mb-1 block text-[11px] text-fg-secondary"
                     >
                       Base URL（官方端点可留空）
                     </label>
@@ -2155,8 +1986,7 @@ export const SettingsModal: React.FC = () => {
                       placeholder={PROVIDER_TYPE_META[providerType].baseUrlPlaceholder}
                       value={baseUrl}
                       onChange={(e) => setBaseUrl(e.target.value)}
-                      className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
-                      style={{ backgroundColor: "var(--bg-elevated)" }}
+                      className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
                     />
                   </div>
 
@@ -2189,7 +2019,7 @@ export const SettingsModal: React.FC = () => {
               )}
 
               {formError && (
-                <div className="rounded-lg bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-500">
+                <div className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
                   {formError}
                 </div>
               )}
@@ -2199,11 +2029,7 @@ export const SettingsModal: React.FC = () => {
                   type="button"
                   disabled={formBusy}
                   onClick={() => void handleSaveProvider(false)}
-                  className="rounded-lg px-3 py-1.5 font-medium hover:bg-[var(--bg-hover)]"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="rounded-lg px-3 py-1.5 font-medium hover:bg-hover bg-elevated border border-subtle"
                 >
                   保存供应商
                 </button>
@@ -2211,8 +2037,7 @@ export const SettingsModal: React.FC = () => {
                   type="button"
                   disabled={formBusy}
                   onClick={() => void handleSaveProvider(true)}
-                  className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-white disabled:opacity-50"
-                  style={{ backgroundColor: "var(--accent)" }}
+                  className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-on-solid disabled:opacity-50 bg-accent"
                 >
                   {formBusy ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2257,11 +2082,7 @@ export const SettingsModal: React.FC = () => {
               return (
                 <div
                   key={prov.id}
-                  className="rounded-xl p-3"
-                  style={{
-                    backgroundColor: "var(--bg-sidebar)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="rounded-xl p-3 bg-sidebar border border-subtle"
                 >
                   {/* Provider Header */}
                   <ProviderCardHeader
@@ -2289,8 +2110,7 @@ export const SettingsModal: React.FC = () => {
 
                   {prov.baseUrl && (
                     <div
-                      className="font-code mt-1.5 truncate pl-6 text-[11px]"
-                      style={{ color: "var(--text-muted)" }}
+                      className="font-code mt-1.5 truncate pl-6 text-[11px] text-fg-muted"
                     >
                       {prov.baseUrl}
                     </div>
@@ -2299,23 +2119,15 @@ export const SettingsModal: React.FC = () => {
                   {feedback && (
                     <div
                       className={`mt-2 rounded-lg px-2.5 py-1.5 text-[11px] ${
-                        feedback.ok ? "" : "bg-red-500/10 text-red-500"
+                        feedback.ok ? "bg-accent-soft text-fg" : "bg-danger/10 text-danger"
                       }`}
-                      style={
-                        feedback.ok
-                          ? {
-                              backgroundColor: "var(--accent-soft)",
-                              color: "var(--text-primary)"
-                            }
-                          : undefined
-                      }
                     >
                       {feedback.text}
                     </div>
                   )}
 
                   {isExpanded && (
-                    <div className="mt-3 space-y-2 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                    <div className="mt-3 space-y-2 pt-2 border-t border-subtle">
                       {/* Filter & Manual Model Add Bar */}
                       <div className="flex flex-wrap items-center gap-2">
                         {provModels.length > 0 && (
@@ -2330,12 +2142,10 @@ export const SettingsModal: React.FC = () => {
                                   [prov.id]: e.target.value
                                 }))
                               }
-                              className="flex-1 rounded-lg px-2.5 py-1 text-[11px] outline-none"
-                              style={{ backgroundColor: "var(--bg-elevated)" }}
+                              className="flex-1 rounded-lg px-2.5 py-1 text-[11px] outline-none bg-elevated"
                             />
                             <label
-                              className="flex items-center gap-1 text-[11px]"
-                              style={{ color: "var(--text-secondary)" }}
+                              className="flex items-center gap-1 text-[11px] text-fg-secondary"
                             >
                               <input
                                 type="checkbox"
@@ -2366,7 +2176,7 @@ export const SettingsModal: React.FC = () => {
 
                       {/* Models List */}
                       {filteredModels.length === 0 ? (
-                        <div className="py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        <div className="py-2 text-[11px] text-fg-muted">
                           {provModels.length === 0
                             ? "暂无模型，请点击「获取模型列表」或在下方手动输入模型 ID。"
                             : "没有匹配当前筛选条件的模型。"}
@@ -2384,8 +2194,7 @@ export const SettingsModal: React.FC = () => {
                             return (
                               <div
                                 key={m.id}
-                                className="space-y-1.5 rounded-lg px-2.5 py-1.5"
-                                style={{ backgroundColor: "var(--bg-elevated)" }}
+                                className="space-y-1.5 rounded-lg px-2.5 py-1.5 bg-elevated"
                               >
                                 <div className="flex items-center justify-between gap-2">
                                   <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
@@ -2401,8 +2210,7 @@ export const SettingsModal: React.FC = () => {
                                       <div className="truncate font-medium">{m.label}</div>
                                       {m.label !== m.model && (
                                         <div
-                                          className="font-code truncate text-[10px]"
-                                          style={{ color: "var(--text-muted)" }}
+                                          className="font-code truncate text-[10px] text-fg-muted"
                                         >
                                           {m.model}
                                         </div>
@@ -2434,8 +2242,7 @@ export const SettingsModal: React.FC = () => {
                                                 reasoningEffort: e.target.value as ReasoningEffort
                                               })
                                             }
-                                            className="rounded px-1.5 py-0.5 text-[11px] outline-none"
-                                            style={{ backgroundColor: "var(--bg-sidebar)" }}
+                                            className="rounded px-1.5 py-0.5 text-[11px] outline-none bg-sidebar"
                                           >
                                             {effortOptions.map((eff) => (
                                               <option key={eff} value={eff}>
@@ -2447,11 +2254,7 @@ export const SettingsModal: React.FC = () => {
 
                                         {isActive ? (
                                           <span
-                                            className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium"
-                                            style={{
-                                              backgroundColor: "var(--accent-soft)",
-                                              color: "var(--accent)"
-                                            }}
+                                            className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium bg-accent-soft text-accent"
                                           >
                                             <Check className="h-2.5 w-2.5" />
                                             <span>使用中</span>
@@ -2460,8 +2263,7 @@ export const SettingsModal: React.FC = () => {
                                           <button
                                             type="button"
                                             onClick={() => void setActiveModel(m.id)}
-                                            className="rounded px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
-                                            style={{ color: "var(--text-secondary)" }}
+                                            className="rounded px-1.5 py-0.5 text-[10px] hover:bg-hover text-fg-secondary"
                                           >
                                             使用
                                           </button>
@@ -2474,8 +2276,7 @@ export const SettingsModal: React.FC = () => {
                                       title="编辑模型元数据"
                                       aria-label={`编辑模型 ${m.model}`}
                                       onClick={() => setEditingModelId(isEditingModel ? null : m.id)}
-                                      className="rounded p-1 hover:bg-[var(--bg-hover)]"
-                                      style={{ color: "var(--text-muted)" }}
+                                      className="rounded p-1 hover:bg-hover text-fg-muted"
                                     >
                                       <Pencil className="h-3 w-3" />
                                     </button>
@@ -2485,8 +2286,7 @@ export const SettingsModal: React.FC = () => {
                                       title="移除模型"
                                       aria-label={`删除模型 ${m.model}`}
                                       onClick={() => void deleteModel(m.id)}
-                                      className="rounded p-1 hover:bg-[var(--bg-hover)]"
-                                      style={{ color: "var(--text-muted)" }}
+                                      className="rounded p-1 hover:bg-hover text-fg-muted"
                                     >
                                       <Trash2 className="h-3 w-3" />
                                     </button>
@@ -2615,16 +2415,15 @@ export const SettingsModal: React.FC = () => {
               ref={compactionSectionRef}
               tabIndex={-1}
               data-testid="settings-compaction-section"
-              className="space-y-3 pt-4 outline-none"
-              style={{ borderTop: "1px solid var(--border-subtle)" }}
+              className="space-y-3 pt-4 outline-none border-t border-subtle"
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-                    <SlidersHorizontal className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-accent" />
                     <span>上下文压缩</span>
                   </h3>
-                  <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                  <p className="mt-0.5 text-[11px] text-fg-secondary">
                     配置上下文窗口的自动摘要触发阈值与预留缓冲比例。
                   </p>
                 </div>
@@ -2633,12 +2432,7 @@ export const SettingsModal: React.FC = () => {
                     type="button"
                     disabled={compactionBusy || isDefaultCompaction}
                     onClick={() => void handleResetCompactionDefaults()}
-                    className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      border: "1px solid var(--border-subtle)",
-                      color: "var(--text-secondary)"
-                    }}
+                    className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-hover disabled:cursor-not-allowed disabled:opacity-45 bg-elevated border border-subtle text-fg-secondary"
                   >
                     恢复默认
                   </button>
@@ -2647,8 +2441,7 @@ export const SettingsModal: React.FC = () => {
                     data-testid="save-compaction-settings-btn"
                     disabled={compactionBusy || !hasCompactionChanges}
                     onClick={() => void handleSaveCompactionSettings()}
-                    className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-45"
-                    style={{ backgroundColor: "var(--accent)" }}
+                    className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium text-on-solid disabled:cursor-not-allowed disabled:opacity-45 bg-accent"
                   >
                     {compactionBusy && <Loader2 className="h-3 w-3 animate-spin" />}
                     <span>保存压缩设置</span>
@@ -2658,17 +2451,12 @@ export const SettingsModal: React.FC = () => {
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div
-                  className="space-y-2 rounded-xl p-3"
-                  style={{
-                    backgroundColor: "var(--bg-sidebar)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="space-y-2 rounded-xl p-3 bg-sidebar border border-subtle"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="compaction-threshold-input"
-                      className="text-xs font-medium"
-                      style={{ color: "var(--text-primary)" }}
+                      className="text-xs font-medium text-fg"
                     >
                       自动压缩阈值
                     </label>
@@ -2686,14 +2474,9 @@ export const SettingsModal: React.FC = () => {
                           if (compactionFeedback) setCompactionFeedback(null);
                         }}
                         onBlur={() => setThresholdPctDraft(clampedThresholdPct)}
-                        className="font-code w-14 rounded-md px-1.5 py-0.5 text-right text-xs outline-none"
-                        style={{
-                          backgroundColor: "var(--bg-elevated)",
-                          border: "1px solid var(--border-subtle)",
-                          color: "var(--text-primary)"
-                        }}
+                        className="font-code w-14 rounded-md px-1.5 py-0.5 text-right text-xs outline-none bg-elevated border border-subtle text-fg"
                       />
-                      <span className="font-code text-xs" style={{ color: "var(--text-muted)" }}>
+                      <span className="font-code text-xs text-fg-muted">
                         %
                       </span>
                     </div>
@@ -2710,25 +2493,20 @@ export const SettingsModal: React.FC = () => {
                       setThresholdPctDraft(Number(e.target.value));
                       if (compactionFeedback) setCompactionFeedback(null);
                     }}
-                    className="w-full accent-[var(--accent)]"
+                    className="w-full accent-accent"
                   />
-                  <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
+                  <p className="text-[10.5px] leading-snug text-fg-muted">
                     当活跃上下文占用达到 {clampedThresholdPct}% 时自动触发摘要压缩（范围 40%–95%）。
                   </p>
                 </div>
 
                 <div
-                  className="space-y-2 rounded-xl p-3"
-                  style={{
-                    backgroundColor: "var(--bg-sidebar)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="space-y-2 rounded-xl p-3 bg-sidebar border border-subtle"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="compaction-buffer-input"
-                      className="text-xs font-medium"
-                      style={{ color: "var(--text-primary)" }}
+                      className="text-xs font-medium text-fg"
                     >
                       自动压缩预留缓冲
                     </label>
@@ -2746,14 +2524,9 @@ export const SettingsModal: React.FC = () => {
                           if (compactionFeedback) setCompactionFeedback(null);
                         }}
                         onBlur={() => setBufferPctDraft(clampedBufferPct)}
-                        className="font-code w-14 rounded-md px-1.5 py-0.5 text-right text-xs outline-none"
-                        style={{
-                          backgroundColor: "var(--bg-elevated)",
-                          border: "1px solid var(--border-subtle)",
-                          color: "var(--text-primary)"
-                        }}
+                        className="font-code w-14 rounded-md px-1.5 py-0.5 text-right text-xs outline-none bg-elevated border border-subtle text-fg"
                       />
-                      <span className="font-code text-xs" style={{ color: "var(--text-muted)" }}>
+                      <span className="font-code text-xs text-fg-muted">
                         %
                       </span>
                     </div>
@@ -2769,9 +2542,9 @@ export const SettingsModal: React.FC = () => {
                       setBufferPctDraft(Number(e.target.value));
                       if (compactionFeedback) setCompactionFeedback(null);
                     }}
-                    className="w-full accent-[var(--accent)]"
+                    className="w-full accent-accent"
                   />
-                  <p className="text-[10.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
+                  <p className="text-[10.5px] leading-snug text-fg-muted">
                     在上下文监控中预留 {clampedBufferPct}% 空间用于摘要生成与回复输出（范围 5%–30%）。
                   </p>
                 </div>
@@ -2779,12 +2552,7 @@ export const SettingsModal: React.FC = () => {
 
               {clampedThresholdPct + clampedBufferPct > 100 && (
                 <div
-                  className="rounded-lg px-2.5 py-1.5 text-[11px]"
-                  style={{
-                    backgroundColor: "var(--bg-sidebar)",
-                    border: "1px solid var(--border-strong)",
-                    color: "var(--text-secondary)"
-                  }}
+                  className="rounded-lg px-2.5 py-1.5 text-[11px] bg-sidebar border border-strong text-fg-secondary"
                 >
                   提示：阈值（{clampedThresholdPct}%）+ 预留缓冲（{clampedBufferPct}%）已超过 100%，建议将阈值调低至 {100 - clampedBufferPct}% 以下，以便在进入预留区前触发自动压缩。
                 </div>
@@ -2795,13 +2563,10 @@ export const SettingsModal: React.FC = () => {
                   role="status"
                   data-testid="compaction-settings-feedback"
                   className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
-                    compactionFeedback.ok ? "" : "bg-red-500/10"
-                  }`}
-                  style={
                     compactionFeedback.ok
-                      ? { backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }
-                      : { color: "var(--diff-del-fg)" }
-                  }
+                      ? "bg-accent-soft text-fg"
+                      : "bg-danger/10 text-diff-del-fg"
+                  }`}
                 >
                   {compactionFeedback.text}
                 </div>
@@ -2822,28 +2587,27 @@ export const SettingsModal: React.FC = () => {
         {/* 3. Remote Gateway / Control Center Connection Section */}
         {isControlCenterMode ? (
           <section
-            className="space-y-2 rounded-xl p-3 text-xs"
-            style={{ backgroundColor: "var(--bg-sidebar)" }}
+            className="space-y-2 rounded-xl p-3 text-xs bg-sidebar"
           >
             <div className="font-semibold">
               {executionMode === "local-daemon"
                 ? "本地守护进程与中控认证"
                 : "中控连接（云端沙箱）"}
             </div>
-            <div className="grid grid-cols-2 gap-2 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+            <div className="grid grid-cols-2 gap-2 text-[11px] text-fg-secondary">
               <div>
-                所属组织：<strong style={{ color: "var(--text-primary)" }}>{activeOrg?.name}</strong>
+                所属组织：<strong className="text-fg">{activeOrg?.name}</strong>
               </div>
               {executionMode === "cloud" ? (
                 <div>
                   工作区：
-                  <strong style={{ color: "var(--text-primary)" }}>
+                  <strong className="text-fg">
                     {workspaces.find((w) => w.id === activeWorkspaceId)?.name ?? activeWorkspaceId}
                   </strong>
                 </div>
               ) : (
                 <div>
-                  运行环境：<strong style={{ color: "var(--text-primary)" }}>本地守护进程</strong>
+                  运行环境：<strong className="text-fg">本地守护进程</strong>
                 </div>
               )}
               <div className="col-span-2 truncate font-code">
@@ -2858,8 +2622,7 @@ export const SettingsModal: React.FC = () => {
           </section>
         ) : (
         <section
-          className="space-y-2 rounded-xl p-3"
-          style={{ backgroundColor: "var(--bg-sidebar)" }}
+          className="space-y-2 rounded-xl p-3 bg-sidebar"
         >
           <div className="font-semibold">连接远程网关 / 本地守护进程</div>
           <div className="flex gap-2">
@@ -2871,15 +2634,13 @@ export const SettingsModal: React.FC = () => {
                 setGatewayFeedback(null);
               }}
               placeholder="http://127.0.0.1:14310 或 https://..."
-              className="font-code flex-1 rounded-lg px-2.5 py-1.5 outline-none"
-              style={{ backgroundColor: "var(--bg-elevated)" }}
+              className="font-code flex-1 rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
             />
             <button
               type="button"
               disabled={gatewayBusy}
               onClick={() => void handleConnectGateway()}
-              className="rounded-lg px-3 py-1.5 font-medium text-white disabled:opacity-60"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="rounded-lg px-3 py-1.5 font-medium text-on-solid disabled:opacity-60 bg-accent"
             >
               {gatewayBusy ? "正在连接..." : "连接"}
             </button>
@@ -2887,8 +2648,7 @@ export const SettingsModal: React.FC = () => {
           {gatewayFeedback && (
             <div
               role="status"
-              className="text-[12px]"
-              style={{ color: gatewayFeedback.ok ? "var(--text-secondary)" : "rgb(239 68 68)" }}
+              className={`text-[12px] ${gatewayFeedback.ok ? "text-fg-secondary" : "text-danger"}`}
             >
               {gatewayFeedback.text}
             </div>

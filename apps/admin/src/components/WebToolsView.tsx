@@ -28,6 +28,7 @@ import {
   type WebToolsProviderType
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { Button, Card, Input, Select } from "@tracking-harness/ui/primitives";
 import {
   formatWebToolCredentialSourceLabel,
   formatWebToolLogStatusLabel,
@@ -360,10 +361,10 @@ export const WebToolsView: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="flex items-center gap-2 text-lg font-semibold">
-            <Globe className="h-5 w-5" style={{ color: "var(--accent)" }} />
+            <Globe className="h-5 w-5 text-accent" />
             <span>联网工具配置</span>
           </h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             由中控统一托管 API Key、路由供应商与安全策略，Web 与桌面端共用中控代理通道执行网页搜索与抓取。
           </p>
         </div>
@@ -371,8 +372,7 @@ export const WebToolsView: React.FC<{
           type="button"
           onClick={() => void loadAll()}
           disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-          style={{ border: "1px solid var(--border-subtle)" }}
+          className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>
@@ -382,12 +382,7 @@ export const WebToolsView: React.FC<{
       {error && (
         <div
           role="alert"
-          className="rounded-xl px-3 py-2 text-xs"
-          style={{
-            backgroundColor: "var(--status-danger-bg)",
-            color: "var(--status-danger-fg)",
-            border: "1px solid var(--status-danger-fg)"
-          }}
+          className="rounded-xl px-3 py-2 text-xs bg-status-danger-bg text-danger border border-danger"
         >
           {error}
         </div>
@@ -395,11 +390,7 @@ export const WebToolsView: React.FC<{
 
       {configNotice && (
         <div
-          className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs"
-          style={{
-            backgroundColor: "var(--status-success-bg)",
-            color: "var(--status-success-fg)"
-          }}
+          className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs bg-status-success-bg text-status-success-fg"
         >
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
           <span>{configNotice}</span>
@@ -416,12 +407,11 @@ export const WebToolsView: React.FC<{
             <label
               className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-xs ${
                 canWrite ? "cursor-pointer" : "cursor-default opacity-75"
-              }`}
-              style={{ border: "1px solid var(--border-subtle)" }}
+              } border border-subtle`}
             >
               <div>
                 <div className="font-medium">启用组织联网工具</div>
-                <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <div className="text-[11px] text-fg-muted">
                   关闭后所有工作区均不挂载联网工具
                 </div>
               </div>
@@ -439,12 +429,11 @@ export const WebToolsView: React.FC<{
             <label
               className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-xs ${
                 canWrite ? "cursor-pointer" : "cursor-default opacity-75"
-              }`}
-              style={{ border: "1px solid var(--border-subtle)" }}
+              } border border-subtle`}
             >
               <div>
                 <div className="font-medium">开放网页搜索</div>
-                <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <div className="font-code text-[11px] text-fg-muted">
                   web_search
                 </div>
               </div>
@@ -462,12 +451,11 @@ export const WebToolsView: React.FC<{
             <label
               className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-xs ${
                 canWrite ? "cursor-pointer" : "cursor-default opacity-75"
-              }`}
-              style={{ border: "1px solid var(--border-subtle)" }}
+              } border border-subtle`}
             >
               <div>
                 <div className="font-medium">开放网页抓取</div>
-                <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <div className="font-code text-[11px] text-fg-muted">
                   web_fetch
                 </div>
               </div>
@@ -486,7 +474,7 @@ export const WebToolsView: React.FC<{
           <div className="grid gap-3 md:grid-cols-2">
             <label className="space-y-1 text-xs">
               <span className="font-medium">默认搜索供应商</span>
-              <select
+              <Select
                 value={config.defaultSearchProviderId ?? ""}
                 disabled={!canWrite}
                 onChange={(e) => {
@@ -496,11 +484,9 @@ export const WebToolsView: React.FC<{
                     defaultSearchProviderId: e.target.value || null
                   }));
                 }}
-                className="w-full rounded-xl px-3 py-2 text-xs"
-                style={{
-                  backgroundColor: "var(--bg-composer)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                surface="composer"
+                controlSize="md"
+                fullWidth
               >
                 <option value="">未绑定（请先添加并启用供应商）</option>
                 {enabledSearchProviders.map((p) => (
@@ -508,12 +494,12 @@ export const WebToolsView: React.FC<{
                     {p.name}（{formatWebToolProviderTypeLabel(p.type)}）
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
 
             <label className="space-y-1 text-xs">
               <span className="font-medium">默认抓取供应商</span>
-              <select
+              <Select
                 value={config.defaultFetchProviderId ?? ""}
                 disabled={!canWrite}
                 onChange={(e) => {
@@ -523,11 +509,9 @@ export const WebToolsView: React.FC<{
                     defaultFetchProviderId: e.target.value || null
                   }));
                 }}
-                className="w-full rounded-xl px-3 py-2 text-xs"
-                style={{
-                  backgroundColor: "var(--bg-composer)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                surface="composer"
+                controlSize="md"
+                fullWidth
               >
                 <option value="">未绑定（请先添加并启用供应商）</option>
                 {enabledFetchProviders.map((p) => (
@@ -535,7 +519,7 @@ export const WebToolsView: React.FC<{
                     {p.name}（{formatWebToolProviderTypeLabel(p.type)}）
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
           </div>
 
@@ -553,11 +537,7 @@ export const WebToolsView: React.FC<{
                           key={p.id}
                           className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] ${
                             canWrite ? "cursor-pointer" : "cursor-default opacity-75"
-                          }`}
-                          style={{
-                            backgroundColor: checked ? "var(--accent-soft)" : "var(--bg-composer)",
-                            border: checked ? "1px solid var(--accent)" : "1px solid var(--border-subtle)"
-                          }}
+                          } border ${checked ? "bg-accent-soft" : "bg-composer"} ${checked ? "border-accent" : "border-subtle"}`}
                         >
                           <input
                             type="checkbox"
@@ -592,11 +572,7 @@ export const WebToolsView: React.FC<{
                           key={p.id}
                           className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] ${
                             canWrite ? "cursor-pointer" : "cursor-default opacity-75"
-                          }`}
-                          style={{
-                            backgroundColor: checked ? "var(--accent-soft)" : "var(--bg-composer)",
-                            border: checked ? "1px solid var(--accent)" : "1px solid var(--border-subtle)"
-                          }}
+                          } border ${checked ? "bg-accent-soft" : "bg-composer"} ${checked ? "border-accent" : "border-subtle"}`}
                         >
                           <input
                             type="checkbox"
@@ -624,7 +600,7 @@ export const WebToolsView: React.FC<{
           <div className="grid gap-3 md:grid-cols-4">
             <label className="space-y-1 text-xs">
               <span className="font-medium">默认返回条数</span>
-              <input
+              <Input
                 type="number"
                 min={1}
                 max={50}
@@ -637,17 +613,15 @@ export const WebToolsView: React.FC<{
                     defaultSearchCount: Math.min(50, Math.max(1, Number(e.target.value) || 10))
                   }));
                 }}
-                className="w-full rounded-xl px-3 py-2 text-xs"
-                style={{
-                  backgroundColor: "var(--bg-composer)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                surface="composer"
+                controlSize="md"
+                fullWidth
               />
             </label>
 
             <label className="space-y-1 text-xs">
               <span className="font-medium">默认本地化地区/IP</span>
-              <input
+              <Input
                 type="text"
                 value={config.defaultLocalization}
                 disabled={!canWrite}
@@ -656,17 +630,15 @@ export const WebToolsView: React.FC<{
                   setConfigNotice(null);
                   setConfig((p) => ({ ...p, defaultLocalization: e.target.value }));
                 }}
-                className="w-full rounded-xl px-3 py-2 text-xs"
-                style={{
-                  backgroundColor: "var(--bg-composer)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                surface="composer"
+                controlSize="md"
+                fullWidth
               />
             </label>
 
             <label className="space-y-1 text-xs">
               <span className="font-medium">单页最大返回字符数</span>
-              <input
+              <Input
                 type="number"
                 min={1000}
                 max={200000}
@@ -683,17 +655,15 @@ export const WebToolsView: React.FC<{
                     )
                   }));
                 }}
-                className="w-full rounded-xl px-3 py-2 text-xs"
-                style={{
-                  backgroundColor: "var(--bg-composer)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                surface="composer"
+                controlSize="md"
+                fullWidth
               />
             </label>
 
             <label className="space-y-1 text-xs">
               <span className="font-medium">请求超时（毫秒）</span>
-              <input
+              <Input
                 type="number"
                 min={2000}
                 max={120000}
@@ -707,11 +677,9 @@ export const WebToolsView: React.FC<{
                     timeoutMs: Math.min(120000, Math.max(2000, Number(e.target.value) || 20000))
                   }));
                 }}
-                className="w-full rounded-xl px-3 py-2 text-xs"
-                style={{
-                  backgroundColor: "var(--bg-composer)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                surface="composer"
+                controlSize="md"
+                fullWidth
               />
             </label>
           </div>
@@ -719,7 +687,7 @@ export const WebToolsView: React.FC<{
           <div className="grid gap-3 md:grid-cols-2">
             <label className="space-y-1 text-xs">
               <span className="font-medium">允许抓取域名白名单（可选，逗号或换行分隔）</span>
-              <input
+              <Input
                 type="text"
                 value={allowDomainsInput}
                 disabled={!canWrite}
@@ -728,17 +696,16 @@ export const WebToolsView: React.FC<{
                   setConfigNotice(null);
                   setAllowDomainsInput(e.target.value);
                 }}
-                className="font-code w-full rounded-xl px-3 py-2 text-xs"
-                style={{
-                  backgroundColor: "var(--bg-composer)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                className="font-code"
               />
             </label>
 
             <label className="space-y-1 text-xs">
               <span className="font-medium">禁止抓取域名黑名单（黑名单优先，内置自动拦截内网与元数据地址）</span>
-              <input
+              <Input
                 type="text"
                 value={denyDomainsInput}
                 disabled={!canWrite}
@@ -747,11 +714,10 @@ export const WebToolsView: React.FC<{
                   setConfigNotice(null);
                   setDenyDomainsInput(e.target.value);
                 }}
-                className="font-code w-full rounded-xl px-3 py-2 text-xs"
-                style={{
-                  backgroundColor: "var(--bg-composer)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                className="font-code"
               />
             </label>
           </div>
@@ -759,25 +725,26 @@ export const WebToolsView: React.FC<{
           {canWrite && (
             <div className="flex items-center justify-end gap-2 pt-1">
               {isConfigDirty && (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="md"
                   onClick={() => {
                     applyConfigToForm(savedConfig);
                     setConfigNotice(null);
                   }}
-                  className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-                  style={{ border: "1px solid var(--border-subtle)" }}
+                  className="bg-transparent px-3 py-1.5 font-normal"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>放弃更改</span>
-                </button>
+                </Button>
               )}
-              <button
+              <Button
                 type="submit"
+                variant="primary"
+                size="md"
                 disabled={savingConfig || !isConfigDirty}
                 data-testid="save-web-tools-config-btn"
-                className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="py-1.5"
               >
                 {savingConfig ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -785,7 +752,7 @@ export const WebToolsView: React.FC<{
                   <Save className="h-3.5 w-3.5" />
                 )}
                 <span>保存配置</span>
-              </button>
+              </Button>
             </div>
           )}
         </form>
@@ -797,17 +764,17 @@ export const WebToolsView: React.FC<{
         subtitle="支持独立加密存储 Key、服务端环境变量或一键复用组织 DeepSeek 模型供应商密钥"
         actions={
           canWrite ? (
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="md"
               onClick={openCreateForm}
               aria-expanded={formOpen && !editingId}
               data-testid="add-web-tool-provider-btn"
-              className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium text-white"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="gap-1 px-3 py-1.5"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新增联网供应商</span>
-            </button>
+            </Button>
           ) : undefined
         }
       >
@@ -815,11 +782,7 @@ export const WebToolsView: React.FC<{
           <form
             data-testid="web-tool-provider-form"
             onSubmit={(e) => void handleSubmitProvider(e)}
-            className="mb-4 space-y-3 rounded-xl p-3.5"
-            style={{
-              backgroundColor: "var(--bg-sidebar)",
-              border: "1px solid var(--border-subtle)"
-            }}
+            className="mb-4 space-y-3 rounded-xl p-3.5 bg-sidebar border border-subtle"
           >
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold">
@@ -830,7 +793,7 @@ export const WebToolsView: React.FC<{
                 onClick={resetProviderForm}
                 aria-label="关闭表单"
                 title="关闭表单"
-                className="rounded-lg p-1 hover:bg-[var(--bg-hover)]"
+                className="rounded-lg p-1 hover:bg-hover"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -849,11 +812,7 @@ export const WebToolsView: React.FC<{
                       setPBaseUrl(meta.defaultBaseUrl);
                     }
                   }}
-                  className="w-full rounded-xl px-3 py-2 text-xs"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
                 >
                   {WEB_TOOLS_PROVIDER_CATALOG.map((item) => (
                     <option key={item.type} value={item.type} disabled={!item.implemented}>
@@ -872,11 +831,7 @@ export const WebToolsView: React.FC<{
                   value={pName}
                   onChange={(e) => setPName(e.target.value)}
                   placeholder="例如：DeepSeek 官方联网搜索"
-                  className="w-full rounded-xl px-3 py-2 text-xs"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
                 />
               </label>
 
@@ -887,17 +842,13 @@ export const WebToolsView: React.FC<{
                   value={pBaseUrl}
                   onChange={(e) => setPBaseUrl(e.target.value)}
                   placeholder={selectedCatalogMeta?.defaultBaseUrl || "https://api.deepseek.com"}
-                  className="font-code w-full rounded-xl px-3 py-2 text-xs"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="font-code w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
                 />
               </label>
             </div>
 
             {selectedCatalogMeta && (
-              <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <p className="text-[11px] text-fg-muted">
                 {selectedCatalogMeta.description}
               </p>
             )}
@@ -914,16 +865,7 @@ export const WebToolsView: React.FC<{
                       type="button"
                       disabled={disabled}
                       onClick={() => setPCredSource(src)}
-                      className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs disabled:opacity-40"
-                      style={{
-                        backgroundColor:
-                          pCredSource === src ? "var(--accent-soft)" : "var(--bg-elevated)",
-                        color: pCredSource === src ? "var(--accent)" : "var(--text-secondary)",
-                        border:
-                          pCredSource === src
-                            ? "1px solid var(--accent)"
-                            : "1px solid var(--border-subtle)"
-                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs disabled:opacity-40 border ${pCredSource === src ? "bg-accent-soft" : "bg-elevated"} ${pCredSource === src ? "text-accent" : "text-fg-secondary"} ${pCredSource === src ? "border-accent" : "border-subtle"}`}
                     >
                       {src === "linked_llm_provider" ? (
                         <Link2 className="h-3.5 w-3.5" />
@@ -941,11 +883,7 @@ export const WebToolsView: React.FC<{
                   <select
                     value={pLinkedId}
                     onChange={(e) => setPLinkedId(e.target.value)}
-                    className="w-full rounded-xl px-3 py-2 text-xs"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      border: "1px solid var(--border-subtle)"
-                    }}
+                    className="w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
                   >
                     <option value="">请选择已配置的组织 {formatWebToolProviderTypeLabel(pType)} 供应商</option>
                     {linkableLlmProviders.map((lp) => (
@@ -955,7 +893,7 @@ export const WebToolsView: React.FC<{
                     ))}
                   </select>
                   {linkableLlmProviders.length === 0 && (
-                    <p className="text-[11px]" style={{ color: "var(--status-warn-fg)" }}>
+                    <p className="text-[11px] text-status-warn-fg">
                       当前组织尚未添加已启用的 {formatWebToolProviderTypeLabel(pType)} 模型供应商，可切换为「独立托管密钥」直接填写 API Key。
                     </p>
                   )}
@@ -968,11 +906,7 @@ export const WebToolsView: React.FC<{
                   value={pApiKey}
                   onChange={(e) => setPApiKey(e.target.value)}
                   placeholder={editingId ? "留空保留现有加密密钥，填写则覆盖更新" : "输入 sk-... API Key"}
-                  className="font-code w-full rounded-xl px-3 py-2 text-xs"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="font-code w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
                 />
               )}
 
@@ -982,11 +916,7 @@ export const WebToolsView: React.FC<{
                   value={pApiKeyEnv}
                   onChange={(e) => setPApiKeyEnv(e.target.value)}
                   placeholder="例如：DEEPSEEK_API_KEY"
-                  className="font-code w-full rounded-xl px-3 py-2 text-xs"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="font-code w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
                 />
               )}
             </div>
@@ -999,11 +929,7 @@ export const WebToolsView: React.FC<{
                   value={pRemark}
                   onChange={(e) => setPRemark(e.target.value)}
                   placeholder="说明用途、限额或环境"
-                  className="w-full rounded-xl px-3 py-2 text-xs"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
                 />
               </label>
               <label className="flex items-end gap-2 pb-2 text-xs">
@@ -1020,16 +946,14 @@ export const WebToolsView: React.FC<{
               <button
                 type="button"
                 onClick={resetProviderForm}
-                className="rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-                style={{ border: "1px solid var(--border-subtle)" }}
+                className="rounded-xl px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={submittingProvider}
-                className="inline-flex items-center gap-1 rounded-xl px-3.5 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="inline-flex items-center gap-1 rounded-xl px-3.5 py-1.5 text-xs font-medium text-on-solid disabled:opacity-50 bg-accent"
               >
                 {submittingProvider && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 <span>{editingId ? "保存修改" : "确认添加"}</span>
@@ -1039,7 +963,7 @@ export const WebToolsView: React.FC<{
         )}
 
         {providers.length === 0 ? (
-          <div className="rounded-xl py-8 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="rounded-xl py-8 text-center text-xs text-fg-muted">
             暂未配置联网工具供应商。点击右上角「新增联网供应商」接入 DeepSeek Search & Fetch API。
           </div>
         ) : (
@@ -1053,11 +977,7 @@ export const WebToolsView: React.FC<{
                 <div
                   key={item.id}
                   data-testid={`web-tool-provider-row-${item.id}`}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-3"
-                  style={{
-                    backgroundColor: "var(--bg-sidebar)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-3 bg-sidebar border border-subtle"
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1077,8 +997,7 @@ export const WebToolsView: React.FC<{
                     </div>
 
                     <div
-                      className="flex flex-wrap items-center gap-3 text-[11px]"
-                      style={{ color: "var(--text-secondary)" }}
+                      className="flex flex-wrap items-center gap-3 text-[11px] text-fg-secondary"
                     >
                       <span>{formatWebToolCredentialSourceLabel(item.credentialSource)}</span>
                       {item.credentialSource === "linked_llm_provider" && item.linkedLlmProviderName && (
@@ -1101,10 +1020,7 @@ export const WebToolsView: React.FC<{
 
                     {checkRes && (
                       <div
-                        className="text-[11px]"
-                        style={{
-                          color: checkRes.ok ? "var(--status-success-fg)" : "var(--status-danger-fg)"
-                        }}
+                        className={`text-[11px] ${checkRes.ok ? "text-status-success-fg" : "text-danger"}`}
                       >
                         {checkRes.ok
                           ? `连通性检测通过（耗时 ${checkRes.latencyMs}ms）`
@@ -1119,8 +1035,7 @@ export const WebToolsView: React.FC<{
                         type="button"
                         onClick={() => void handleCheckProvider(item.id)}
                         disabled={isBusy(`check:${item.id}`)}
-                        className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                        style={{ border: "1px solid var(--border-subtle)" }}
+                        className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50 border border-subtle"
                       >
                         {isBusy(`check:${item.id}`) ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1134,8 +1049,7 @@ export const WebToolsView: React.FC<{
                         type="button"
                         onClick={() => void handleToggleProvider(item)}
                         disabled={isBusy(`toggle:${item.id}`)}
-                        className="rounded-xl px-2.5 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                        style={{ border: "1px solid var(--border-subtle)" }}
+                        className="rounded-xl px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50 border border-subtle"
                       >
                         {item.enabled ? "停用" : "启用"}
                       </button>
@@ -1145,8 +1059,7 @@ export const WebToolsView: React.FC<{
                         onClick={() => openEditForm(item)}
                         aria-label={`编辑 ${item.name}`}
                         title={`编辑 ${item.name}`}
-                        className="rounded-xl p-1.5 hover:bg-[var(--bg-hover)]"
-                        style={{ border: "1px solid var(--border-subtle)" }}
+                        className="rounded-xl p-1.5 hover:bg-hover border border-subtle"
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
@@ -1188,13 +1101,7 @@ export const WebToolsView: React.FC<{
                 key={opt.id}
                 type="button"
                 onClick={() => void handleRangeChange(opt.id)}
-                className="rounded-xl px-2.5 py-1 text-xs"
-                style={{
-                  backgroundColor:
-                    usageRange === opt.id ? "var(--accent-soft)" : "var(--bg-composer)",
-                  color: usageRange === opt.id ? "var(--accent)" : "var(--text-secondary)",
-                  border: "1px solid var(--border-subtle)"
-                }}
+                className={`rounded-xl px-2.5 py-1 text-xs border border-subtle ${usageRange === opt.id ? "bg-accent-soft" : "bg-composer"} ${usageRange === opt.id ? "text-accent" : "text-fg-secondary"}`}
               >
                 {opt.label}
               </button>
@@ -1225,14 +1132,14 @@ export const WebToolsView: React.FC<{
         )}
 
         {usageLogs.length === 0 ? (
-          <div className="rounded-xl py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="rounded-xl py-6 text-center text-xs text-fg-muted">
             所选时间范围内暂无联网调用记录。
           </div>
         ) : (
           <div className="slim-scroll overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
+                <tr className="text-fg-muted border-b border-subtle">
                   <th className="py-2 pr-3 font-medium">时间</th>
                   <th className="py-2 pr-3 font-medium">成员</th>
                   <th className="py-2 pr-3 font-medium">工具</th>
@@ -1245,8 +1152,8 @@ export const WebToolsView: React.FC<{
               </thead>
               <tbody>
                 {usageLogs.map((log) => (
-                  <tr key={log.id} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                    <td className="py-2 pr-3 whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
+                  <tr key={log.id} className="border-b border-subtle">
+                    <td className="py-2 pr-3 whitespace-nowrap text-fg-secondary">
                       {formatDateTime(log.createdAt)}
                     </td>
                     <td className="py-2 pr-3">{log.userEmail ?? log.userId}</td>

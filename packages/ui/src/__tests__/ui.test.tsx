@@ -878,7 +878,7 @@ describe("packages/ui Workbench", () => {
     // + 菜单：方向键移动高亮（默认首项，ArrowDown 后为第二项 Add folder）
     fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
-    expect(screen.getByText("添加文件夹").closest("button")!.className.endsWith("bg-[var(--bg-hover)]")).toBe(true);
+    expect(screen.getByText("添加文件夹").closest("button")!.className.endsWith("bg-hover")).toBe(true);
 
     // + 菜单：外部点击收起
     fireEvent.mouseDown(document.body);
@@ -3260,14 +3260,16 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(hunkText).toBeTruthy();
     expect(hunkText.classList).toContain("sticky");
     expect(hunkText.classList).toContain("left-0");
-    expect(hunkText.style.backgroundColor).toBe("var(--bg-sidebar)");
+    expect(hunkText.classList).toContain("bg-sidebar");
+    expect(hunkText.style.backgroundColor).toBe("");
 
     expect(gutters).toHaveLength(2);
     for (const gutter of gutters) {
       expect(gutter.classList).toContain("sticky");
       expect(gutter.classList).toContain("left-0");
       expect(gutter.classList).toContain("z-10");
-      expect(gutter.style.backgroundColor).toBe("var(--bg-elevated)");
+      expect(gutter.classList).toContain("bg-elevated");
+      expect(gutter.style.backgroundColor).toBe("");
       expect(gutter.querySelector('[data-col="old-line"]')).toBeTruthy();
       expect(gutter.querySelector('[data-col="new-line"]')).toBeTruthy();
     }
@@ -4415,10 +4417,11 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     const { container } = render(<BuiltInBrowserPane platformBridge={bridge} />);
 
-    // 1. 面板内任何元素都不应硬编码 bg-white，视口容器跟随 --bg-canvas 与 dark colorScheme
+    // 1. 面板内任何元素都不应硬编码 bg-white，视口容器跟随 bg-canvas 与 dark colorScheme
     expect(container.querySelector(".bg-white")).toBeNull();
     const viewport = screen.getByTestId("browser-viewport-container");
-    expect(viewport.style.backgroundColor).toBe("var(--bg-canvas)");
+    expect(viewport.classList).toContain("bg-canvas");
+    expect(viewport.style.backgroundColor).toBe("");
     expect(viewport.style.colorScheme).toBe("dark");
 
     // 2. 空态默认不向 example.com 发起请求，且刷新/返回空态按钮带可访问标签并处于禁用态
@@ -4448,7 +4451,8 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     const firstIframe = screen.getByTitle("内置浏览器") as HTMLIFrameElement;
     expect(firstIframe.getAttribute("src")).toBe("http://127.0.0.1:3000");
     expect(firstIframe.className).not.toContain("bg-white");
-    expect(firstIframe.style.backgroundColor).toBe("var(--bg-canvas)");
+    expect(firstIframe.classList).toContain("bg-canvas");
+    expect(firstIframe.style.backgroundColor).toBe("");
     expect(firstIframe.style.colorScheme).toBe("dark");
 
     // 4. 点击刷新按钮安全重载 iframe（通过 key 变更重新挂载，保持无 allow-same-origin 隔离）
@@ -4506,7 +4510,8 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     const previewBody = screen.getByTestId("artifacts-preview-body");
     const htmlIframe = within(previewBody).getByTitle("Theme Card") as HTMLIFrameElement;
     expect(htmlIframe.className).not.toContain("bg-white");
-    expect(htmlIframe.style.backgroundColor).toBe("var(--bg-canvas)");
+    expect(htmlIframe.classList).toContain("bg-canvas");
+    expect(htmlIframe.style.backgroundColor).toBe("");
     expect(htmlIframe.style.colorScheme).toBe("dark");
     expect(htmlIframe.getAttribute("sandbox")).toBe("allow-scripts");
 
@@ -4515,7 +4520,8 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     });
     const svgIframe = within(previewBody).getByTitle("Vector Diagram") as HTMLIFrameElement;
     expect(svgIframe.className).not.toContain("bg-white");
-    expect(svgIframe.style.backgroundColor).toBe("var(--bg-canvas)");
+    expect(svgIframe.classList).toContain("bg-canvas");
+    expect(svgIframe.style.backgroundColor).toBe("");
     expect(svgIframe.style.colorScheme).toBe("light");
     expect(svgIframe.getAttribute("sandbox")).toBe("allow-scripts");
   });
@@ -5129,7 +5135,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     // 4. 按 ArrowLeft 返回主菜单，主菜单保留高亮在 Connectors，再 ArrowDown 到 Plugins 并按 Enter 进入
     fireEvent.keyDown(textarea, { key: "ArrowLeft" });
     expect(screen.queryByTestId("composer-plus-submenu-connectors")).toBeNull();
-    expect(within(plusMenu).getByText("连接器").closest("button")!.className).toContain("bg-[var(--bg-hover)]");
+    expect(within(plusMenu).getByText("连接器").closest("button")!.className).toContain("bg-hover");
 
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     fireEvent.keyDown(textarea, { key: "Enter" });
@@ -5814,7 +5820,8 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
     expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
     expect(browserBtn.getAttribute("aria-pressed")).toBe("false");
     expect(filesBtn.getAttribute("aria-pressed")).toBe("true");
-    expect((diffBtn as HTMLButtonElement).style.backgroundColor).toBe("transparent");
+    expect((diffBtn as HTMLButtonElement).classList).toContain("bg-transparent");
+    expect((diffBtn as HTMLButtonElement).style.backgroundColor).toBe("");
 
     // 单击 ± 一次即可直接关闭 Artifact 并切回 Diff Reviewer
     fireEvent.click(diffBtn);
@@ -5845,7 +5852,8 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
     expect(useHarnessStore.getState().openPanels).toEqual(["files"]);
     expect(browserBtn.getAttribute("aria-pressed")).toBe("false");
     expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
-    expect((browserBtn as HTMLButtonElement).style.backgroundColor).toBe("transparent");
+    expect((browserBtn as HTMLButtonElement).classList).toContain("bg-transparent");
+    expect((browserBtn as HTMLButtonElement).style.backgroundColor).toBe("");
 
     fireEvent.click(browserBtn);
     expect(screen.queryByLabelText("产物预览")).toBeNull();
@@ -5957,7 +5965,8 @@ describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => 
     });
     expect(screen.getByLabelText("产物预览")).toBeTruthy();
     expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
-    expect((diffBtn as HTMLButtonElement).style.backgroundColor).toBe("transparent");
+    expect((diffBtn as HTMLButtonElement).classList).toContain("bg-transparent");
+    expect((diffBtn as HTMLButtonElement).style.backgroundColor).toBe("");
 
     fireEvent.click(diffBtn);
     expect(screen.queryByLabelText("产物预览")).toBeNull();
@@ -7386,20 +7395,21 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
 
     expect(okCapsule.getAttribute("data-tool-status")).toBe("complete");
     expect(within(okCapsule).queryByTestId("tool-call-failed-badge")).toBeNull();
-    expect((okCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-add-fg)");
+    expect((okCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
 
     expect(errCapsule.getAttribute("data-tool-status")).toBe("error");
-    expect(errCapsule.style.borderColor).toBe("var(--diff-del-fg)");
+    expect(errCapsule.classList).toContain("border-diff-del-fg");
     expect(within(errCapsule).getByTestId("tool-call-failed-badge").textContent).toBe("失败");
-    expect((errCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-del-fg)");
+    expect((errCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-del-fg");
 
     // 展开失败胶囊，断言输出区带错误态底色、边框与 .slim-scroll
     fireEvent.click(within(errCapsule).getByRole("button"));
     const errorOutput = within(errCapsule).getByTestId("tool-call-error-output");
     expect(errorOutput.textContent).toContain("EACCES permission denied");
     expect(errorOutput.className).toContain("slim-scroll");
-    expect(errorOutput.style.backgroundColor).toBe("var(--diff-del-bg)");
-    expect(errorOutput.style.borderColor).toBe("var(--diff-del-fg)");
+    expect(errorOutput.classList).toContain("bg-diff-del-bg");
+    expect(errorOutput.classList).toContain("border-diff-del-fg");
+    expect(errorOutput.style.backgroundColor).toBe("");
 
     // 切换到 Summary 视图密度：成功胶囊折叠隐藏，失败胶囊仍保持可见
     act(() => {
@@ -7988,13 +7998,13 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     const lsCapsule = container.querySelector('[data-tool-name="ls"]') as HTMLElement;
     const clarifyCapsule = container.querySelector('[data-tool-name="request_clarification"]') as HTMLElement;
     expect(lsCapsule.getAttribute("data-tool-status")).toBe("complete");
-    expect((lsCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-add-fg)");
+    expect((lsCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
 
     expect(clarifyCapsule.getAttribute("data-tool-status")).toBe("awaiting-input");
     expect(within(clarifyCapsule).getByTestId("tool-call-awaiting-badge").textContent).toBe(
       "等待输入"
     );
-    expect((clarifyCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--accent)");
+    expect((clarifyCapsule.querySelector("svg") as SVGElement).classList).toContain("text-accent");
     expect(screen.getByText("Clarify task scope")).toBeTruthy();
 
     // Summary 密度下仍保留 awaiting-input 胶囊，已完成胶囊则折叠
@@ -8076,7 +8086,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     ) as HTMLElement;
     expect(settledCapsule.getAttribute("data-tool-status")).toBe("complete");
     expect(within(settledCapsule).queryByTestId("tool-call-awaiting-badge")).toBeNull();
-    expect((settledCapsule.querySelector("svg") as SVGElement).style.color).toBe("var(--diff-add-fg)");
+    expect((settledCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
 
     // 5. 验证 awaiting_approval 与 awaiting_takeover 工具胶囊同样显示等待输入态
     act(() => {
@@ -13760,9 +13770,10 @@ describe("Issue #115: 全局 Toast 安全区定位与非遮挡回归", () => {
       expect(toast.className).toContain("truncate");
       expect(toast.className).toContain("max-w-[min(25rem,calc(100vw-2rem))]");
       expect(toast.className).not.toContain("bottom-5");
-      expect(toast.style.backgroundColor).toBe("var(--bg-elevated)");
-      expect(toast.style.borderColor).toBe("var(--border-strong)");
-      expect(toast.style.color).toBe("var(--text-primary)");
+      expect(toast.classList).toContain("bg-elevated");
+      expect(toast.classList).toContain("border-strong");
+      expect(toast.classList).toContain("text-fg");
+      expect(toast.style.backgroundColor).toBe("");
 
       const header = document.querySelector("main > header") as HTMLElement;
       const composerDock = screen.getByTestId("composer-dock");

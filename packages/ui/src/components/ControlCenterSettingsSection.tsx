@@ -240,10 +240,10 @@ export const ControlCenterProvidersSection: React.FC = () => {
         <div className="flex items-center justify-between">
           <div>
             <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-              <Shield className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+              <Shield className="h-3.5 w-3.5 text-accent" />
               <span>组织托管模型</span>
             </h3>
-            <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+            <p className="mt-0.5 text-[11px] text-fg-secondary">
               由所属组织统一提供并计量。API Key 加密托管于中控系统，所有请求均通过中控网关路由。
             </p>
           </div>
@@ -254,12 +254,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
               aria-label="查看近 30 天组织用量与配额"
               title="打开账户与用量面板"
               onClick={() => openSettings("usage")}
-              className="font-code inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[10.5px] transition hover:bg-[var(--bg-hover)]"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                color: "var(--text-secondary)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className="font-code inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[10.5px] transition hover:bg-hover bg-sidebar text-fg-secondary border border-subtle"
             >
               <span>近 30 天组织：{myUsageDashboard.totals.orgTokens.toLocaleString("zh-CN")} Token</span>
               <ChevronRight className="h-3 w-3" />
@@ -269,12 +264,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
 
         {orgModels.length === 0 ? (
           <div
-            className="rounded-xl px-3.5 py-3 text-[11px]"
-            style={{
-              backgroundColor: "var(--bg-sidebar)",
-              border: "1px dashed var(--border-strong)",
-              color: "var(--text-muted)"
-            }}
+            className="rounded-xl px-3.5 py-3 text-[11px] bg-sidebar border border-dashed border-strong text-fg-muted"
           >
             {isLocalDaemon
               ? "暂未向你分配组织模型，请联系组织管理员发布模型，或在下方添加本地直连自定义供应商。"
@@ -288,23 +278,18 @@ export const ControlCenterProvidersSection: React.FC = () => {
                 <div
                   key={m.id}
                   data-testid={`org-model-item-${m.id}`}
-                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2"
-                  style={{
-                    backgroundColor: "var(--bg-sidebar)",
-                    border: "1px solid var(--border-subtle)"
-                  }}
+                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 bg-sidebar border border-subtle"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="truncate font-medium">{m.label}</span>
                       <span
-                        className="font-code rounded px-1.5 py-0.5 text-[10px]"
-                        style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
                       >
                         {m.providerName} · 组织网关
                       </span>
                     </div>
-                    <div className="font-code truncate text-[10px]" style={{ color: "var(--text-muted)" }}>
+                    <div className="font-code truncate text-[10px] text-fg-muted">
                       {m.modelKey}
                       {m.supportsReasoning ? ` · ${formatReasoningEffortLabel(m.reasoningEffort)}` : ""}
                     </div>
@@ -321,8 +306,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                   </div>
                   {isActive ? (
                     <span
-                      className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium"
-                      style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                      className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium bg-accent-soft text-accent"
                     >
                       <Check className="h-3 w-3" />
                       <span>使用中</span>
@@ -331,8 +315,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void setActiveModel(m.id)}
-                      className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                      style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+                      className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] hover:bg-hover bg-elevated text-fg-secondary"
                     >
                       使用
                     </button>
@@ -348,51 +331,39 @@ export const ControlCenterProvidersSection: React.FC = () => {
       {effectiveCatalog?.webTools && (
         <section
           data-testid="org-web-tools-summary"
-          className="space-y-2 pt-3"
-          style={{ borderTop: "1px solid var(--border-subtle)" }}
+          className="space-y-2 pt-3 border-t border-subtle"
         >
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-                <Globe className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                <Globe className="h-3.5 w-3.5 text-accent" />
                 <span>组织联网工具</span>
               </h3>
-              <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <p className="mt-0.5 text-[11px] text-fg-secondary">
                 由组织中控统一配置并代理执行网页搜索与抓取，无需本地配置任何密钥。
               </p>
             </div>
             <span
-              className="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
-              style={{
-                backgroundColor: effectiveCatalog.webTools.enabled
-                  ? "var(--accent-soft)"
-                  : "var(--bg-sidebar)",
-                color: effectiveCatalog.webTools.enabled ? "var(--accent)" : "var(--text-muted)",
-                border: "1px solid var(--border-subtle)"
-              }}
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium border border-subtle ${effectiveCatalog.webTools.enabled ? "bg-accent-soft" : "bg-sidebar"} ${effectiveCatalog.webTools.enabled ? "text-accent" : "text-fg-muted"}`}
             >
               {effectiveCatalog.webTools.enabled ? "已启用" : "未开启"}
             </span>
           </div>
 
           <div
-            className="grid gap-2 rounded-xl px-3.5 py-2.5 text-[11px] sm:grid-cols-2"
-            style={{
-              backgroundColor: "var(--bg-sidebar)",
-              border: "1px solid var(--border-subtle)"
-            }}
+            className="grid gap-2 rounded-xl px-3.5 py-2.5 text-[11px] sm:grid-cols-2 bg-sidebar border border-subtle"
           >
             <div className="flex items-center justify-between gap-2">
-              <span style={{ color: "var(--text-secondary)" }}>网页搜索</span>
-              <span className="font-medium" style={{ color: "var(--text-primary)" }}>
+              <span className="text-fg-secondary">网页搜索</span>
+              <span className="font-medium text-fg">
                 {effectiveCatalog.webTools.searchEnabled
                   ? effectiveCatalog.webTools.searchProviderName || "已开放"
                   : "未开放"}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span style={{ color: "var(--text-secondary)" }}>网页抓取</span>
-              <span className="font-medium" style={{ color: "var(--text-primary)" }}>
+              <span className="text-fg-secondary">网页抓取</span>
+              <span className="font-medium text-fg">
                 {effectiveCatalog.webTools.fetchEnabled
                   ? effectiveCatalog.webTools.fetchProviderName || "已开放"
                   : "未开放"}
@@ -406,16 +377,15 @@ export const ControlCenterProvidersSection: React.FC = () => {
       {isLocalDaemon && settings && (
         <section
           data-testid="local-custom-providers-section"
-          className="space-y-3 pt-4"
-          style={{ borderTop: "1px solid var(--border-subtle)" }}
+          className="space-y-3 pt-4 border-t border-subtle"
         >
           <div className="flex items-center justify-between gap-3">
             <div>
               <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-                <Laptop className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                <Laptop className="h-3.5 w-3.5 text-accent" />
                 <span>本地自定义供应商（直连）</span>
               </h3>
-              <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <p className="mt-0.5 text-[11px] text-fg-secondary">
                 配置仅保存在本机。模型拉取与对话调用将直接从本地守护进程发往上游端点，不经过中控系统。
               </p>
             </div>
@@ -423,8 +393,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
               <button
                 type="button"
                 onClick={openAddForm}
-                className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-on-solid bg-accent"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>添加自定义供应商</span>
@@ -445,8 +414,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
 
           {formOpen && (
             <div
-              className="space-y-2.5 rounded-xl p-3.5"
-              style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-strong)" }}
+              className="space-y-2.5 rounded-xl p-3.5 bg-sidebar border border-strong"
             >
               <div className="flex items-center justify-between">
                 <div className="font-semibold">
@@ -455,8 +423,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                 <button
                   type="button"
                   onClick={resetForm}
-                  className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
-                  style={{ color: "var(--text-secondary)" }}
+                  className="rounded px-2 py-0.5 text-[11px] hover:bg-hover text-fg-secondary"
                 >
                   取消
                 </button>
@@ -464,15 +431,14 @@ export const ControlCenterProvidersSection: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                  <label className="mb-1 block text-[11px] text-fg-secondary">
                     协议类型
                   </label>
                   <select
                     aria-label="自定义供应商协议类型"
                     value={providerType}
                     onChange={(e) => setProviderType(e.target.value as LlmProviderId)}
-                    className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-                    style={{ backgroundColor: "var(--bg-elevated)" }}
+                    className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
                   >
                     {(Object.keys(PROVIDER_TYPE_META) as LlmProviderId[]).map((key) => (
                       <option key={key} value={key}>
@@ -482,7 +448,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                  <label className="mb-1 block text-[11px] text-fg-secondary">
                     供应商名称
                   </label>
                   <input
@@ -491,8 +457,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                     placeholder={PROVIDER_TYPE_META[providerType].defaultName}
                     value={providerName}
                     onChange={(e) => setProviderName(e.target.value)}
-                    className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-                    style={{ backgroundColor: "var(--bg-elevated)" }}
+                    className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
                   />
                 </div>
               </div>
@@ -500,7 +465,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
               {providerType !== "mock" && (
                 <>
                   <div>
-                    <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    <label className="mb-1 block text-[11px] text-fg-secondary">
                       Base URL（使用官方端点可留空，例如 http://127.0.0.1:11434/v1）
                     </label>
                     <input
@@ -509,8 +474,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                       placeholder={PROVIDER_TYPE_META[providerType].baseUrlPlaceholder}
                       value={baseUrl}
                       onChange={(e) => setBaseUrl(e.target.value)}
-                      className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none"
-                      style={{ backgroundColor: "var(--bg-elevated)" }}
+                      className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
                     />
                   </div>
                   <ProviderKeySourceField
@@ -542,7 +506,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
               )}
 
               {formError && (
-                <div className="rounded-lg bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-500">
+                <div className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
                   {formError}
                 </div>
               )}
@@ -552,8 +516,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                   type="button"
                   disabled={formBusy}
                   onClick={() => void handleSaveProvider(false)}
-                  className="rounded-lg px-3 py-1.5 font-medium hover:bg-[var(--bg-hover)]"
-                  style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+                  className="rounded-lg px-3 py-1.5 font-medium hover:bg-hover bg-elevated border border-subtle"
                 >
                   保存供应商
                 </button>
@@ -561,8 +524,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                   type="button"
                   disabled={formBusy}
                   onClick={() => void handleSaveProvider(true)}
-                  className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-white disabled:opacity-50"
-                  style={{ backgroundColor: "var(--accent)" }}
+                  className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-on-solid disabled:opacity-50 bg-accent"
                 >
                   {formBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                   <span>保存并获取模型</span>
@@ -593,8 +555,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                 <div
                   key={prov.id}
                   data-testid={`local-provider-${prov.id}`}
-                  className="rounded-xl p-3"
-                  style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+                  className="rounded-xl p-3 bg-sidebar border border-subtle"
                 >
                   <ProviderCardHeader
                     provider={prov}
@@ -618,8 +579,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
 
                   {prov.baseUrl && (
                     <div
-                      className="font-code mt-1.5 truncate pl-6 text-[11px]"
-                      style={{ color: "var(--text-muted)" }}
+                      className="font-code mt-1.5 truncate pl-6 text-[11px] text-fg-muted"
                     >
                       {prov.baseUrl}
                     </div>
@@ -628,20 +588,15 @@ export const ControlCenterProvidersSection: React.FC = () => {
                   {feedback && (
                     <div
                       className={`mt-2 rounded-lg px-2.5 py-1.5 text-[11px] ${
-                        feedback.ok ? "" : "bg-red-500/10 text-red-500"
+                        feedback.ok ? "bg-accent-soft text-fg" : "bg-danger/10 text-danger"
                       }`}
-                      style={
-                        feedback.ok
-                          ? { backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }
-                          : undefined
-                      }
                     >
                       {feedback.text}
                     </div>
                   )}
 
                   {isExpanded && (
-                    <div className="mt-3 space-y-2 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                    <div className="mt-3 space-y-2 pt-2 border-t border-subtle">
                       {provModels.length > 0 && (
                         <div className="flex flex-wrap items-center gap-2">
                           <input
@@ -651,12 +606,10 @@ export const ControlCenterProvidersSection: React.FC = () => {
                             onChange={(e) =>
                               setModelFilterByProvider((p) => ({ ...p, [prov.id]: e.target.value }))
                             }
-                            className="flex-1 rounded-lg px-2.5 py-1 text-[11px] outline-none"
-                            style={{ backgroundColor: "var(--bg-elevated)" }}
+                            className="flex-1 rounded-lg px-2.5 py-1 text-[11px] outline-none bg-elevated"
                           />
                           <label
-                            className="flex items-center gap-1 text-[11px]"
-                            style={{ color: "var(--text-secondary)" }}
+                            className="flex items-center gap-1 text-[11px] text-fg-secondary"
                           >
                             <input
                               type="checkbox"
@@ -681,7 +634,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                       />
 
                       {filteredModels.length === 0 ? (
-                        <div className="py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        <div className="py-2 text-[11px] text-fg-muted">
                           {provModels.length === 0
                             ? "暂无模型，请点击「获取模型列表」或在下方手动输入模型 ID。"
                             : "没有匹配当前筛选条件的模型。"}
@@ -699,8 +652,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                             return (
                               <div
                                 key={m.id}
-                                className="space-y-1.5 rounded-lg px-2.5 py-1.5"
-                                style={{ backgroundColor: "var(--bg-elevated)" }}
+                                className="space-y-1.5 rounded-lg px-2.5 py-1.5 bg-elevated"
                               >
                                 <div className="flex items-center justify-between gap-2">
                                   <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
@@ -714,8 +666,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                       <div className="truncate font-medium">{m.label}</div>
                                       {m.label !== m.model && (
                                         <div
-                                          className="font-code truncate text-[10px]"
-                                          style={{ color: "var(--text-muted)" }}
+                                          className="font-code truncate text-[10px] text-fg-muted"
                                         >
                                           {m.model}
                                         </div>
@@ -746,8 +697,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                                 reasoningEffort: e.target.value as ReasoningEffort
                                               })
                                             }
-                                            className="rounded px-1.5 py-0.5 text-[11px] outline-none"
-                                            style={{ backgroundColor: "var(--bg-sidebar)" }}
+                                            className="rounded px-1.5 py-0.5 text-[11px] outline-none bg-sidebar"
                                           >
                                             {effortOptions.map((eff) => (
                                               <option key={eff} value={eff}>
@@ -758,8 +708,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                         )}
                                         {isActive ? (
                                           <span
-                                            className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                                            style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                                            className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-accent-soft text-accent"
                                           >
                                             使用中
                                           </span>
@@ -767,7 +716,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                           <button
                                             type="button"
                                             onClick={() => void setActiveModel(m.id)}
-                                            className="rounded px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
+                                            className="rounded px-1.5 py-0.5 text-[10px] hover:bg-hover"
                                           >
                                             使用
                                           </button>
@@ -778,7 +727,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                       type="button"
                                       aria-label={`编辑自定义模型 ${m.model}`}
                                       onClick={() => setEditingModelId(isEditingModel ? null : m.id)}
-                                      className="rounded p-1 hover:bg-[var(--bg-hover)]"
+                                      className="rounded p-1 hover:bg-hover"
                                     >
                                       <Pencil className="h-3 w-3" />
                                     </button>
@@ -786,7 +735,7 @@ export const ControlCenterProvidersSection: React.FC = () => {
                                       type="button"
                                       aria-label={`删除自定义模型 ${m.model}`}
                                       onClick={() => void deleteModel(m.id)}
-                                      className="rounded p-1 hover:bg-[var(--bg-hover)]"
+                                      className="rounded p-1 hover:bg-hover"
                                     >
                                       <Trash2 className="h-3 w-3" />
                                     </button>

@@ -53,10 +53,10 @@ const TreeNodeItem: React.FC<{
             ]);
           }}
           style={{ paddingLeft: `${8 + depth * 12}px` }}
-          className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-[var(--bg-hover)]"
+          className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-hover"
         >
           {open ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
-          <Folder className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-secondary)" }} />
+          <Folder className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
           <span className="truncate">{node.name}</span>
         </button>
         {open &&
@@ -109,9 +109,9 @@ const TreeNodeItem: React.FC<{
         ]);
       }}
       style={{ paddingLeft: `${22 + depth * 12}px` }}
-      className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-[var(--bg-hover)]"
+      className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-hover"
     >
-      <FileText className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+      <FileText className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
       <span className="truncate">{node.name}</span>
     </button>
   );
@@ -167,15 +167,10 @@ export const FileTreePane: React.FC = () => {
           }
         ]);
       }}
-      className="flex h-full w-72 shrink-0 flex-col"
-      style={{
-        backgroundColor: "var(--bg-sidebar)",
-        borderRight: "1px solid var(--border-subtle)"
-      }}
+      className="flex h-full w-72 shrink-0 flex-col bg-sidebar border-r border-subtle"
     >
       <header
-        className="flex h-10 items-center justify-between px-3 text-xs"
-        style={{ borderBottom: "1px solid var(--border-subtle)" }}
+        className="flex h-10 items-center justify-between px-3 text-xs border-b border-subtle"
       >
         <span className="font-semibold">文件</span>
         <div className="flex items-center gap-1">
@@ -184,7 +179,7 @@ export const FileTreePane: React.FC = () => {
             title="刷新文件树"
             aria-label="刷新文件树"
             onClick={() => void refreshWorkspaceTree()}
-            className="rounded p-1 hover:bg-[var(--bg-hover)]"
+            className="rounded p-1 hover:bg-hover"
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
@@ -193,7 +188,7 @@ export const FileTreePane: React.FC = () => {
             title="关闭文件浏览"
             aria-label="关闭文件浏览"
             onClick={() => togglePanel("files")}
-            className="rounded p-1 hover:bg-[var(--bg-hover)]"
+            className="rounded p-1 hover:bg-hover"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -202,7 +197,7 @@ export const FileTreePane: React.FC = () => {
 
       <div className="slim-scroll flex-1 overflow-y-auto p-1.5">
         {workspaceTree.length === 0 ? (
-          <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="py-6 text-center text-xs text-fg-muted">
             工作区暂无文件。
           </div>
         ) : (
@@ -222,10 +217,9 @@ export const FileTreePane: React.FC = () => {
 
       {previewPath && (
         <div
-          className="flex h-52 flex-col"
-          style={{ borderTop: "1px solid var(--border-subtle)", backgroundColor: "var(--bg-elevated)" }}
+          className="flex h-52 flex-col border-t border-subtle bg-elevated"
         >
-          <div className="flex items-center justify-between px-2.5 py-1 text-[11px]" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+          <div className="flex items-center justify-between px-2.5 py-1 text-[11px] border-b border-subtle">
             <span className="font-code truncate">{previewPath}</span>
             <button
               type="button"

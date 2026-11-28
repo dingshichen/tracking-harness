@@ -292,13 +292,13 @@ export const PolicyView: React.FC<{
     <div className="space-y-4" data-testid="admin-policy-view">
       <div>
         <h1 className="font-editorial text-xl font-semibold">安全策略</h1>
-        <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+        <p className="text-xs text-fg-secondary">
           安全策略同步下发至工作区沙箱和客户端工作台，禁止使用组织未放行的权限模式，限制云沙箱 MCP 边界并自动注入全局规范前缀。
         </p>
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
@@ -307,41 +307,33 @@ export const PolicyView: React.FC<{
         <form onSubmit={(e) => void handleSave(e)} className="space-y-4 text-xs">
           {canWrite && (
             <div
-              className="sticky top-0 z-20 -mx-1 px-1 py-1"
-              style={{ backgroundColor: "var(--bg-canvas)" }}
+              className="sticky top-0 z-20 -mx-1 px-1 py-1 bg-canvas"
             >
               <div
                 data-testid="policy-save-bar"
-                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5 transition-colors"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: isDirty
-                    ? "1px solid var(--accent)"
-                    : "1px solid var(--border-subtle)",
-                  boxShadow: isDirty
-                    ? "var(--shadow-popover)"
-                    : "0 2px 10px rgba(0, 0, 0, 0.04)"
-                }}
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5 transition-colors bg-elevated border ${
+                  isDirty ? "border-accent shadow-popover" : "border-subtle shadow-xs"
+                }`}
               >
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   {isDirty ? (
                     <>
                       <StatusBadge tone="warn" label="存在未保存变更" />
-                      <span data-testid="policy-unsaved-notice" style={{ color: "var(--text-secondary)" }}>
+                      <span data-testid="policy-unsaved-notice" className="text-fg-secondary">
                         策略草稿尚未保存，点击右侧「保存组织策略」后同步生效
                       </span>
                     </>
                   ) : savedNotice ? (
                     <>
                       <StatusBadge tone="success" label="已同步" />
-                      <span data-testid="policy-saved-notice" style={{ color: "var(--status-success-fg)" }}>
+                      <span data-testid="policy-saved-notice" className="text-status-success-fg">
                         已保存策略并同步生效
                       </span>
                     </>
                   ) : (
                     <>
                       <StatusBadge tone="neutral" label="已同步" />
-                      <span style={{ color: "var(--text-secondary)" }}>
+                      <span className="text-fg-secondary">
                         当前安全基线与云沙箱 MCP 策略已与组织配置同步
                       </span>
                     </>
@@ -355,12 +347,7 @@ export const PolicyView: React.FC<{
                       disabled={saving}
                       data-testid="policy-discard-btn"
                       onClick={handleDiscard}
-                      className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                      style={{
-                        backgroundColor: "var(--bg-sidebar)",
-                        color: "var(--text-primary)",
-                        border: "1px solid var(--border-subtle)"
-                      }}
+                      className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 font-medium hover:bg-hover disabled:opacity-50 bg-sidebar text-fg border border-subtle"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       <span>放弃修改</span>
@@ -369,8 +356,7 @@ export const PolicyView: React.FC<{
                   <button
                     type="submit"
                     disabled={saving || !isDirty}
-                    className="flex items-center gap-1.5 rounded-xl px-4 py-1.5 font-medium text-white transition-opacity disabled:opacity-45"
-                    style={{ backgroundColor: "var(--accent)" }}
+                    className="flex items-center gap-1.5 rounded-xl px-4 py-1.5 font-medium text-on-solid transition-opacity disabled:opacity-45 bg-accent"
                   >
                     <Save className="h-3.5 w-3.5" />
                     <span>{saving ? "保存中..." : "保存组织策略"}</span>
@@ -386,8 +372,7 @@ export const PolicyView: React.FC<{
                 <div>
                   <label
                     htmlFor="org-policy-name"
-                    className="mb-1 block font-medium"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="mb-1 block font-medium text-fg-secondary"
                   >
                     组织名称
                   </label>
@@ -400,15 +385,13 @@ export const PolicyView: React.FC<{
                       setSavedNotice(false);
                       setName(e.target.value);
                     }}
-                    className="w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60"
-                    style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                    className="w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="org-policy-default-mode"
-                    className="mb-1 block font-medium"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="mb-1 block font-medium text-fg-secondary"
                   >
                     默认权限模式
                   </label>
@@ -421,8 +404,7 @@ export const PolicyView: React.FC<{
                       setSavedNotice(false);
                       setDefaultMode(e.target.value as PermissionMode);
                     }}
-                    className="w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60"
-                    style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                    className="w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   >
                     {visibleAllowedModes.map((m) => (
                       <option key={m} value={m}>
@@ -434,7 +416,7 @@ export const PolicyView: React.FC<{
               </div>
 
               <div>
-                <div className="mb-1.5 font-medium" style={{ color: "var(--text-secondary)" }}>
+                <div className="mb-1.5 font-medium text-fg-secondary">
                   允许使用的权限模式
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -449,10 +431,9 @@ export const PolicyView: React.FC<{
                         onClick={() => toggleAllowedMode(m)}
                         className={`rounded-xl px-3 py-1.5 font-medium disabled:opacity-60 ${
                           checked
-                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                        }`}
-                        style={{ border: "1px solid var(--border-subtle)" }}
+                            ? "bg-accent-soft text-accent"
+                            : "bg-sidebar text-fg-secondary hover:bg-hover"
+                        } border border-subtle`}
                       >
                         {checked ? `✓ ${label}` : label}
                       </button>
@@ -465,13 +446,12 @@ export const PolicyView: React.FC<{
                 <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor="org-denied-tools-input"
-                    className="flex items-center gap-1.5 font-medium"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="flex items-center gap-1.5 font-medium text-fg-secondary"
                   >
-                    <ShieldAlert className="h-3.5 w-3.5 text-red-500" />
+                    <ShieldAlert className="h-3.5 w-3.5 text-danger" />
                     <span>组织级强制禁用工具黑名单</span>
                   </label>
-                  <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  <span className="text-[11px] text-fg-muted">
                     优先级最高，支持 * 通配符（如 mcp__*），不可被个人放行
                   </span>
                 </div>
@@ -481,12 +461,7 @@ export const PolicyView: React.FC<{
                     {deniedTools.map((pattern) => (
                       <span
                         key={pattern}
-                        className="font-code inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px]"
-                        style={{
-                          backgroundColor: "var(--status-danger-bg)",
-                          color: "var(--status-danger-fg)",
-                          border: "1px solid var(--border-subtle)"
-                        }}
+                        className="font-code inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] bg-status-danger-bg text-danger border border-subtle"
                       >
                         <span>{pattern}</span>
                         {canWrite && (
@@ -504,8 +479,7 @@ export const PolicyView: React.FC<{
                   </div>
                 ) : (
                   <div
-                    className="rounded-xl px-3 py-2 text-[11px]"
-                    style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-muted)" }}
+                    className="rounded-xl px-3 py-2 text-[11px] bg-sidebar text-fg-muted"
                   >
                     当前未配置组织级禁用工具规则
                   </div>
@@ -530,22 +504,20 @@ export const PolicyView: React.FC<{
                           }
                         }}
                         placeholder="输入工具名或通配符，例如 execute、delete、mcp__danger_*"
-                        className="font-code min-w-0 flex-1 rounded-xl px-3 py-1.5 outline-none"
-                        style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                        className="font-code min-w-0 flex-1 rounded-xl px-3 py-1.5 outline-none bg-composer border border-subtle"
                       />
                       <button
                         type="button"
                         data-testid="policy-denied-tools-add-btn"
                         onClick={() => addDeniedToolPattern(toolPatternDraft)}
-                        className="flex shrink-0 items-center gap-1 rounded-xl bg-[var(--bg-sidebar)] px-3 py-1.5 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                        style={{ border: "1px solid var(--border-subtle)" }}
+                        className="flex shrink-0 items-center gap-1 rounded-xl bg-sidebar px-3 py-1.5 font-medium text-fg hover:bg-hover border border-subtle"
                       >
                         <Plus className="h-3.5 w-3.5" />
                         <span>添加规则</span>
                       </button>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span style={{ color: "var(--text-muted)" }}>快捷添加：</span>
+                      <span className="text-fg-muted">快捷添加：</span>
                       {SUGGESTED_SENSITIVE_TOOLS.map((preset) => {
                         const exists = deniedTools.includes(preset);
                         return (
@@ -554,8 +526,7 @@ export const PolicyView: React.FC<{
                             type="button"
                             disabled={exists}
                             onClick={() => addDeniedToolPattern(preset)}
-                            className="font-code rounded-lg bg-[var(--bg-sidebar)] px-2 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                            style={{ border: "1px solid var(--border-subtle)" }}
+                            className="font-code rounded-lg bg-sidebar px-2 py-0.5 text-fg-secondary hover:bg-hover disabled:opacity-45 border border-subtle"
                           >
                             + {preset}
                           </button>
@@ -570,8 +541,7 @@ export const PolicyView: React.FC<{
                 <div>
                   <label
                     htmlFor="org-policy-max-sandboxes"
-                    className="mb-1 block font-medium"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="mb-1 block font-medium text-fg-secondary"
                   >
                     最大工作区总数
                   </label>
@@ -585,15 +555,13 @@ export const PolicyView: React.FC<{
                       setSavedNotice(false);
                       setMaxSandboxes(Number(e.target.value));
                     }}
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60"
-                    style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="org-policy-max-running"
-                    className="mb-1 block font-medium"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="mb-1 block font-medium text-fg-secondary"
                   >
                     最大同时运行沙箱数
                   </label>
@@ -607,15 +575,13 @@ export const PolicyView: React.FC<{
                       setSavedNotice(false);
                       setMaxRunning(Number(e.target.value));
                     }}
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60"
-                    style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="org-policy-sandbox-image"
-                    className="mb-1 block font-medium"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="mb-1 block font-medium text-fg-secondary"
                   >
                     默认沙箱容器镜像
                   </label>
@@ -628,8 +594,7 @@ export const PolicyView: React.FC<{
                       setSavedNotice(false);
                       setSandboxImage(e.target.value);
                     }}
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60"
-                    style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
                 </div>
               </div>
@@ -637,8 +602,7 @@ export const PolicyView: React.FC<{
               <div>
                 <label
                   htmlFor="org-policy-system-prefix"
-                  className="mb-1 block font-medium"
-                  style={{ color: "var(--text-secondary)" }}
+                  className="mb-1 block font-medium text-fg-secondary"
                 >
                   组织强制前置系统提示词约束
                 </label>
@@ -652,8 +616,7 @@ export const PolicyView: React.FC<{
                     setPrefix(e.target.value);
                   }}
                   placeholder="例如：始终遵守公司安全红线，禁止外发未授权源码..."
-                  className="w-full rounded-xl p-3 outline-none disabled:opacity-60"
-                  style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                  className="w-full rounded-xl p-3 outline-none disabled:opacity-60 bg-composer border border-subtle"
                 />
               </div>
             </div>
@@ -661,12 +624,12 @@ export const PolicyView: React.FC<{
 
           <PanelCard title="云沙箱 MCP 安全策略">
             <div className="space-y-4" data-testid="admin-mcp-policy-card">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5" style={{ backgroundColor: "var(--bg-sidebar)" }}>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 bg-sidebar">
                 <div className="flex items-center gap-2">
-                  <ShieldCheck className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-accent" />
                   <div>
                     <div className="font-medium">允许成员在云端沙箱使用目录外自定义 MCP</div>
-                    <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    <div className="text-[11px] text-fg-muted">
                       关闭后，云端沙箱仅放行在「MCP 目录」中发布的组织推荐连接器（完全一致的命令或 URL）。
                     </div>
                   </div>
@@ -687,7 +650,7 @@ export const PolicyView: React.FC<{
               </div>
 
               <div>
-                <div className="mb-1.5 font-medium" style={{ color: "var(--text-secondary)" }}>
+                <div className="mb-1.5 font-medium text-fg-secondary">
                   云沙箱允许的 MCP 传输协议
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -701,10 +664,9 @@ export const PolicyView: React.FC<{
                         onClick={() => toggleAllowedTransport(tr.id)}
                         className={`rounded-xl px-3 py-1.5 font-medium disabled:opacity-60 ${
                           checked
-                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                        }`}
-                        style={{ border: "1px solid var(--border-subtle)" }}
+                            ? "bg-accent-soft text-accent"
+                            : "bg-sidebar text-fg-secondary hover:bg-hover"
+                        } border border-subtle`}
                       >
                         {checked ? `✓ ${tr.label}` : tr.label}
                       </button>
@@ -717,8 +679,7 @@ export const PolicyView: React.FC<{
                 <div>
                   <label
                     htmlFor="org-mcp-allowed-commands"
-                    className="mb-1 block font-medium"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="mb-1 block font-medium text-fg-secondary"
                   >
                     Stdio 允许命令白名单（留空不限）
                   </label>
@@ -733,15 +694,13 @@ export const PolicyView: React.FC<{
                       setAllowedCommandsInput(e.target.value);
                     }}
                     placeholder="npx, uvx, node"
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60"
-                    style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="org-mcp-blocked-commands"
-                    className="mb-1 block font-medium"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="mb-1 block font-medium text-fg-secondary"
                   >
                     Stdio 禁止命令黑名单
                   </label>
@@ -756,15 +715,13 @@ export const PolicyView: React.FC<{
                       setBlockedCommandsInput(e.target.value);
                     }}
                     placeholder="bash, sh, powershell, cmd"
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60"
-                    style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="org-mcp-allowed-hosts"
-                    className="mb-1 block font-medium"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="mb-1 block font-medium text-fg-secondary"
                   >
                     远程主机白名单（留空不限）
                   </label>
@@ -779,8 +736,7 @@ export const PolicyView: React.FC<{
                       setAllowedHostsInput(e.target.value);
                     }}
                     placeholder="mcp.example.com, *.internal.corp"
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60"
-                    style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
                 </div>
               </div>

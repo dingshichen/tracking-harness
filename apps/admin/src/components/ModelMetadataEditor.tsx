@@ -237,12 +237,11 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
     <form
       onSubmit={(e) => void handleSubmit(e)}
       data-testid={mode === "create" ? `admin-add-model-form-${providerId}` : `admin-edit-model-form-${initialValue?.id ?? ""}`}
-      className="space-y-2.5 rounded-xl p-3 text-xs"
-      style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+      className="space-y-2.5 rounded-xl p-3 text-xs bg-elevated border border-subtle"
     >
       <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
         <div>
-          <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <label className="mb-1 block text-[11px] text-fg-secondary">
             模型 ID
           </label>
           <input
@@ -253,12 +252,11 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             disabled={mode === "edit"}
             onChange={(e) => setModelKey(e.target.value)}
             required
-            className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60"
-            style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+            className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60 bg-composer border border-subtle"
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <label className="mb-1 block text-[11px] text-fg-secondary">
             显示名称
           </label>
           <input
@@ -267,20 +265,18 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             placeholder="留空默认与模型 ID 一致"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
-            className="w-full rounded-lg px-2.5 py-1.5 outline-none"
-            style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+            className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-composer border border-subtle"
           />
         </div>
       </div>
 
       {/* 关联知名大模型 */}
       <div
-        className="space-y-2 rounded-lg p-2.5"
-        style={{ backgroundColor: "var(--bg-sidebar)", border: "1px solid var(--border-subtle)" }}
+        className="space-y-2 rounded-lg p-2.5 bg-sidebar border border-subtle"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[11px] font-medium">
-            <Link2 className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <Link2 className="h-3.5 w-3.5 text-accent" />
             <span>关联已知大模型（自动填充读图 / 上下文 / 推理强度）</span>
           </div>
           {linkedCatalogEntry && (
@@ -288,7 +284,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
               <button
                 type="button"
                 onClick={() => applyCatalogPreset(linkedCatalogEntry)}
-                className="flex items-center gap-1 rounded bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
+                className="flex items-center gap-1 rounded bg-elevated px-2 py-0.5 text-[11px] hover:bg-hover"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>按关联模型重置</span>
@@ -296,7 +292,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
               <button
                 type="button"
                 onClick={() => setCatalogModelId(null)}
-                className="flex items-center gap-1 rounded bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
+                className="flex items-center gap-1 rounded bg-elevated px-2 py-0.5 text-[11px] hover:bg-hover"
               >
                 <Unlink className="h-3 w-3" />
                 <span>解除关联</span>
@@ -307,8 +303,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
 
         {recommendedMatch && (
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px]"
-            style={{ backgroundColor: "var(--accent-soft)" }}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px] bg-accent-soft"
           >
             <span>
               检测到匹配模型：<strong>{recommendedMatch.name}</strong> ({recommendedMatch.vendorName} ·{" "}
@@ -317,7 +312,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             <button
               type="button"
               onClick={() => applyCatalogPreset(recommendedMatch)}
-              className="rounded bg-[var(--accent)] px-2 py-0.5 font-medium text-white hover:bg-[var(--accent-hover)]"
+              className="rounded bg-accent px-2 py-0.5 font-medium text-on-solid hover:bg-accent-hover"
             >
               一键关联填充
             </button>
@@ -329,8 +324,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             aria-label="筛选知名模型厂商"
             value={vendorFilter}
             onChange={(e) => setVendorFilter(e.target.value)}
-            className="rounded-lg px-2 py-1.5 text-[11px] outline-none"
-            style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+            className="rounded-lg px-2 py-1.5 text-[11px] outline-none bg-composer border border-subtle"
           >
             <option value="">全部厂商 ({catalog.length})</option>
             {vendors.map((v) => (
@@ -345,8 +339,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             placeholder="搜索知名模型名或 ID..."
             value={catalogSearch}
             onChange={(e) => setCatalogSearch(e.target.value)}
-            className="rounded-lg px-2.5 py-1.5 text-[11px] outline-none"
-            style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+            className="rounded-lg px-2.5 py-1.5 text-[11px] outline-none bg-composer border border-subtle"
           />
           <select
             aria-label="选择关联知名模型"
@@ -360,8 +353,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
               const found = catalog.find((c) => c.id === id);
               if (found) applyCatalogPreset(found);
             }}
-            className="rounded-lg px-2 py-1.5 text-[11px] outline-none"
-            style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+            className="rounded-lg px-2 py-1.5 text-[11px] outline-none bg-composer border border-subtle"
           >
             <option value="">不关联（完全自定义）</option>
             {filteredCatalog.map((item) => (
@@ -378,7 +370,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
       {/* 能力与参数自定义覆写区 */}
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
         <div>
-          <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <label className="mb-1 block text-[11px] text-fg-secondary">
             最大上下文 Token
           </label>
           <input
@@ -388,12 +380,11 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             aria-label="最大上下文长度"
             value={contextWindowTokens}
             onChange={(e) => setContextWindowTokens(Number(e.target.value))}
-            className="font-code w-full rounded-lg px-2 py-1.5 outline-none"
-            style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+            className="font-code w-full rounded-lg px-2 py-1.5 outline-none bg-composer border border-subtle"
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <label className="mb-1 block text-[11px] text-fg-secondary">
             最大输出 Token
           </label>
           <input
@@ -403,12 +394,11 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             aria-label="最大输出长度"
             value={maxOutputTokens}
             onChange={(e) => setMaxOutputTokens(Number(e.target.value))}
-            className="font-code w-full rounded-lg px-2 py-1.5 outline-none"
-            style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+            className="font-code w-full rounded-lg px-2 py-1.5 outline-none bg-composer border border-subtle"
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <label className="mb-1 block text-[11px] text-fg-secondary">
             输入定价 ($/Mtok)
           </label>
           <input
@@ -418,12 +408,11 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             aria-label="输入$/Mtok"
             value={inputPrice}
             onChange={(e) => setInputPrice(e.target.value)}
-            className="font-code w-full rounded-lg px-2 py-1.5 outline-none"
-            style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+            className="font-code w-full rounded-lg px-2 py-1.5 outline-none bg-composer border border-subtle"
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <label className="mb-1 block text-[11px] text-fg-secondary">
             输出定价 ($/Mtok)
           </label>
           <input
@@ -433,8 +422,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             aria-label="输出$/Mtok"
             value={outputPrice}
             onChange={(e) => setOutputPrice(e.target.value)}
-            className="font-code w-full rounded-lg px-2 py-1.5 outline-none"
-            style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+            className="font-code w-full rounded-lg px-2 py-1.5 outline-none bg-composer border border-subtle"
           />
         </div>
       </div>
@@ -472,11 +460,10 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
 
       {supportsReasoning && (
         <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-lg px-2.5 py-2"
-          style={{ backgroundColor: "var(--bg-sidebar)" }}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg px-2.5 py-2 bg-sidebar"
         >
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+            <span className="text-[11px] text-fg-secondary">
               支持的推理强度：
             </span>
             {ALL_EFFORTS.map((eff) => {
@@ -489,8 +476,8 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
                   onClick={() => toggleEffort(eff)}
                   className={`rounded px-2 py-0.5 text-[11px] font-medium ${
                     active
-                      ? "bg-[var(--accent)] text-white"
-                      : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      ? "bg-accent text-on-solid"
+                      : "bg-elevated text-fg-secondary hover:bg-hover"
                   }`}
                 >
                   {formatReasoningEffortLabel(eff)}
@@ -499,15 +486,14 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             })}
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+            <span className="text-[11px] text-fg-secondary">
               默认档位：
             </span>
             <select
               aria-label="默认推理强度"
               value={reasoningEffort}
               onChange={(e) => setReasoningEffort(e.target.value as ReasoningEffort)}
-              className="rounded px-2 py-0.5 text-[11px] outline-none"
-              style={{ backgroundColor: "var(--bg-elevated)" }}
+              className="rounded px-2 py-0.5 text-[11px] outline-none bg-elevated"
             >
               <option value="off">关闭（快速）</option>
               {(supportedEfforts.length > 0 ? supportedEfforts : ALL_EFFORTS).map((eff) => (
@@ -525,7 +511,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-lg px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+            className="rounded-lg px-3 py-1.5 text-xs hover:bg-hover"
           >
             取消
           </button>
@@ -534,7 +520,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
           type="button"
           onClick={() => void submitMetadata()}
           disabled={saving || !modelKey.trim()}
-          className="rounded-lg bg-[var(--accent)] px-3 py-1.5 font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+          className="rounded-lg bg-accent px-3 py-1.5 font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
         >
           {saving ? "保存中..." : submitLabel ?? (mode === "edit" ? "保存参数" : "添加模型")}
         </button>

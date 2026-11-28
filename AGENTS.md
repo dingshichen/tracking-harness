@@ -34,6 +34,13 @@ pnpm test
 - **客户端与中控共享前端。** Web 和桌面都渲染 `packages/ui` 的 `WorkbenchLayout` 与强制登录 `LoginView`，通过 `IPlatformBridge` 注入原生能力与 `runtimeMode`。`apps/admin` 为独立中控管理控制台（按 `org_admin` / `auditor` / `member` 实施 RBAC 拦截与只读裁剪）。`HarnessRpcClient` 发送 RPC 并按序号重连；Zustand `useHarnessStore` 从会话历史重建状态并归约实时事件，`useHarnessRuntime` 将聊天状态接入 assistant-ui。工作台交互规格见 `desktop-design.md`。
 - **统一中控治理与独立沙箱持久化。** `apps/control-plane` 独占 PostgreSQL/PGlite（组织/用户/RBAC、AES-256-GCM 密钥托管、多协议 `/llm` 透明代理与配额拦截、审计日志与静态 DDL `migrations/`），并通过 `X-Harness-Internal-Token` 代理转发工作区 RPC、事件、终端和 noVNC，调度 Cron/Webhook Routines。本地守护进程（`driver-local`）与沙箱容器（`driver-sandbox`）均独立使用各自的 SQLite `/data/harness.db` 持久化会话与产物，中心数据库凭据不进入沙箱。只有 `SANDBOX_RUNTIME=docker` 才启用 Docker 编排。完整运行拓扑见 `README.md`。
 
+## 样式与主题规范
+
+- **语义变量单一来源。** 界面颜色统一来自 `packages/ui/src/styles/tokens.css` 的语义 CSS 变量（`:root` 与 `.dark`），主题工具函数集中在 `@tracking-harness/ui/theme`。
+- **优先使用语义工具类与基础原语。** 通过 `@theme inline` 映射直接编写 Tailwind 语义类名，如 `bg-elevated`、`hover:bg-hover`、`text-fg-secondary`、`border-subtle`、`text-danger`、`bg-danger/10`、`text-on-solid`、`shadow-popover`。常用按钮、输入框、选择器、标签、卡片与开关统一优先复用 `@tracking-harness/ui/primitives`（`Button`、`Input`、`Textarea`、`Select`、`Badge`、`Card`、`Switch`）。
+- **禁止硬编码与静态主题内联样式。** 禁止在 `packages/ui/src` 与 `apps/admin/src` 使用 Tailwind 调色板颜色类（如灰阶或色系后缀）、十六进制色值工具类、已注册变量的方括号任意值写法，以及静态语义色/边框/阴影内联 `style={{ color / backgroundColor / border* / boxShadow }}`；上述约束由 `packages/ui/src/__tests__/theme-tokens.test.ts` 自动守卫（仅动态尺寸、坐标、`colorScheme` 与 `RightInspector` 斜线纹理等运行时样式保留内联 `style`）。
+- **扩展主题与基础组件。** 新增主题只需在 `tokens.css` 增加一组主题变量块即可生效；开关控件统一复用 `packages/ui/src/primitives/Switch.tsx`。
+
 ## 界面文案与中文化规范
 
 全产品（`packages/ui`、`apps/web`、`apps/desktop`、`apps/admin` 及直接呈现给用户的默认标题、状态、错误提示与系统通知）**界面文字统一以简体中文为主**，仅保留行业通用专业术语、品牌/协议缩写、命令与快捷键为英文。

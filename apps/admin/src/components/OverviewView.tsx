@@ -41,7 +41,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
       <div className="flex items-center justify-between">
         <div>
           <h1 className="font-editorial text-xl font-semibold">平台总览</h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             实时汇总组织成员、沙箱容器状态、模型网关健康度与额度消耗预警。
           </p>
         </div>
@@ -49,8 +49,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
           type="button"
           onClick={() => void load()}
           disabled={loading}
-          className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
-          style={{ border: "1px solid var(--border-subtle)" }}
+          className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs font-medium hover:bg-hover disabled:opacity-50 border border-subtle"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>
@@ -58,7 +57,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
@@ -96,14 +95,14 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
               subtitle="近 7 天按组织模型统计请求成功率与平均耗时"
             >
               {data.modelHealth.length === 0 ? (
-                <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+                <div className="py-6 text-center text-xs text-fg-muted">
                   暂无模型调用记录
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
-                      <tr style={{ color: "var(--text-muted)", borderBottom: "1px solid var(--border-subtle)" }}>
+                      <tr className="text-fg-muted border-b border-subtle">
                         <th className="py-2 pr-3 font-medium">模型</th>
                         <th className="py-2 pr-3 font-medium">协议</th>
                         <th className="py-2 pr-3 font-medium">请求/错误</th>
@@ -115,7 +114,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
                       {data.modelHealth.map((m) => (
                         <tr
                           key={m.modelId}
-                          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                          className="border-b border-subtle"
                         >
                           <td className="py-2 pr-3 font-medium">{m.label}</td>
                           <td className="py-2 pr-3">
@@ -144,7 +143,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
               subtitle="达到或接近上限（>= 80%）的组织/成员/工作区/模型配额规则"
             >
               {data.quotaWarnings.length === 0 ? (
-                <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+                <div className="py-6 text-center text-xs text-fg-muted">
                   当前无高水位配额预警
                 </div>
               ) : (
@@ -154,16 +153,12 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
                     return (
                       <div
                         key={w.quotaId}
-                        className="rounded-xl p-3"
-                        style={{
-                          backgroundColor: "var(--bg-sidebar)",
-                          border: "1px solid var(--border-subtle)"
-                        }}
+                        className="rounded-xl p-3 bg-sidebar border border-subtle"
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <div className="font-medium">
                             {w.targetLabel}{" "}
-                            <span style={{ color: "var(--text-muted)" }}>
+                            <span className="text-fg-muted">
                               （{formatQuotaTargetTypeLabel(w.targetType)} · {formatQuotaPeriodLabel(w.period)}）
                             </span>
                           </div>
@@ -172,7 +167,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
                             label={`${pct}%`}
                           />
                         </div>
-                        <div className="font-code mt-1 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                        <div className="font-code mt-1 text-[11px] text-fg-secondary">
                           已用费用 {formatUsd(w.usedCostUsd)}
                           {w.maxCostUsd !== null && w.maxCostUsd !== undefined ? ` / 上限 ${formatUsd(w.maxCostUsd)}` : ""}
                           {" · "}

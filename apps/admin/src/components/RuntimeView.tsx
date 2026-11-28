@@ -130,7 +130,7 @@ export const RuntimeView: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="font-editorial text-xl font-semibold">运行数据巡检</h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             {detail
               ? `工作区独立持久化于${isLocalMode ? "本地专属 SQLite" : "沙箱持久卷"} ${dbPathLabel}，中控通过安全内网令牌代理 RPC 按需查阅、审计与强停。`
               : "工作区数据独立持久化于专属 SQLite（沙箱 /data/harness.db 或本地 .tracking-harness/harness.db），中控通过安全内网令牌代理 RPC 按需查阅、审计与强停。"}
@@ -144,8 +144,7 @@ export const RuntimeView: React.FC<{
               setSelectedWsId(e.target.value);
               void inspectWorkspace(e.target.value);
             }}
-            className="rounded-xl px-3 py-1.5 text-xs outline-none"
-            style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+            className="rounded-xl px-3 py-1.5 text-xs outline-none bg-elevated border border-subtle"
           >
             {workspaces.map((ws) => (
               <option key={ws.id} value={ws.id}>
@@ -157,8 +156,7 @@ export const RuntimeView: React.FC<{
             type="button"
             disabled={loading || !selectedWsId}
             onClick={() => void inspectWorkspace(selectedWsId)}
-            className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-50"
-            style={{ border: "1px solid var(--border-subtle)" }}
+            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover disabled:opacity-50 border border-subtle"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>实时拉取</span>
@@ -167,15 +165,14 @@ export const RuntimeView: React.FC<{
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
 
       {rotatedSecret && (
         <div
-          className="rounded-xl p-3 text-xs"
-          style={{ backgroundColor: "var(--accent-soft)", border: "1px solid var(--accent)" }}
+          className="rounded-xl p-3 text-xs bg-accent-soft border border-accent"
         >
           已轮换 Webhook 密钥（请立即复制保存，后续不再明文展示）：{" "}
           <code className="font-code font-semibold">{rotatedSecret}</code>
@@ -189,7 +186,7 @@ export const RuntimeView: React.FC<{
           >
             <div className="grid grid-cols-2 gap-3 text-xs md:grid-cols-5">
               <div>
-                <div style={{ color: "var(--text-muted)" }}>
+                <div className="text-fg-muted">
                   {isLocalMode ? "本地进程健康" : "容器健康状态"}
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -203,13 +200,13 @@ export const RuntimeView: React.FC<{
                 </div>
               </div>
               <div>
-                <div style={{ color: "var(--text-muted)" }}>SQLite 存储大小</div>
+                <div className="text-fg-muted">SQLite 存储大小</div>
                 <div className="font-code mt-1 font-semibold" data-testid="runtime-db-bytes">
                   {detail.storageStats ? formatBytes(detail.storageStats.dbBytes) : "—"}
                 </div>
               </div>
               <div>
-                <div style={{ color: "var(--text-muted)" }}>工作区 / 数据卷占用</div>
+                <div className="text-fg-muted">工作区 / 数据卷占用</div>
                 <div className="font-code mt-1 font-semibold" data-testid="runtime-workspace-data-bytes">
                   {detail.storageStats
                     ? `${formatBytes(detail.storageStats.workspaceBytes)} / ${formatBytes(detail.storageStats.dataBytes)}`
@@ -217,13 +214,13 @@ export const RuntimeView: React.FC<{
                 </div>
               </div>
               <div>
-                <div style={{ color: "var(--text-muted)" }}>会话数 / 例行任务 / 文件数</div>
+                <div className="text-fg-muted">会话数 / 例行任务 / 文件数</div>
                 <div className="font-code mt-1 font-semibold" data-testid="runtime-counts">
                   {`${detail.sessions.length} / ${detail.routines.length} / ${detail.storageStats?.fileCount ?? 0}`}
                 </div>
               </div>
               <div>
-                <div style={{ color: "var(--text-muted)" }}>
+                <div className="text-fg-muted">
                   {isLocalMode ? "本地数据库路径" : "持久卷路径"}
                 </div>
                 <div
@@ -239,7 +236,7 @@ export const RuntimeView: React.FC<{
 
           <PanelCard title={`会话列表 (${detail.sessions.length})`}>
             {detail.sessions.length === 0 ? (
-              <div className="py-4 text-xs" style={{ color: "var(--text-muted)" }}>
+              <div className="py-4 text-xs text-fg-muted">
                 该工作区暂无会话
               </div>
             ) : (
@@ -247,8 +244,7 @@ export const RuntimeView: React.FC<{
                 {detail.sessions.map((s) => (
                   <div
                     key={s.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                    style={{ backgroundColor: "var(--bg-sidebar)" }}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
                   >
                     <div>
                       <div className="flex items-center gap-2 font-medium">
@@ -259,7 +255,7 @@ export const RuntimeView: React.FC<{
                         />
                         {s.isArchived && <StatusBadge tone="neutral" label="已归档" />}
                       </div>
-                      <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      <div className="font-code text-[11px] text-fg-muted">
                         ID: {s.id} · 序号: {s.lastSeq} · 更新于 {formatDateTime(s.updatedAt)}
                       </div>
                     </div>
@@ -267,7 +263,7 @@ export const RuntimeView: React.FC<{
                       <button
                         type="button"
                         onClick={() => void handleInspectSession(s.id)}
-                        className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                        className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] hover:bg-hover"
                       >
                         查看消息 ({s.lastSeq})
                       </button>
@@ -278,7 +274,7 @@ export const RuntimeView: React.FC<{
                               type="button"
                               disabled={busySessionId === s.id}
                               onClick={() => void handleSessionAction(s.id, "abort")}
-                              className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-amber-600 hover:bg-amber-500/10 disabled:opacity-50"
+                              className="flex items-center gap-1 rounded-lg bg-elevated px-2 py-1 text-[11px] text-warn hover:bg-warn/10 disabled:opacity-50"
                             >
                               <StopCircle className="h-3 w-3" />
                               <span>中止</span>
@@ -289,7 +285,7 @@ export const RuntimeView: React.FC<{
                               type="button"
                               disabled={busySessionId === s.id}
                               onClick={() => void handleSessionAction(s.id, "archive")}
-                              className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                              className="flex items-center gap-1 rounded-lg bg-elevated px-2 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
                             >
                               <Archive className="h-3 w-3" />
                               <span>归档</span>
@@ -325,7 +321,7 @@ export const RuntimeView: React.FC<{
                 <button
                   type="button"
                   onClick={() => setSessionDetail(null)}
-                  className="rounded-lg px-2.5 py-1 text-xs hover:bg-[var(--bg-hover)]"
+                  className="rounded-lg px-2.5 py-1 text-xs hover:bg-hover"
                 >
                   关闭
                 </button>
@@ -335,13 +331,12 @@ export const RuntimeView: React.FC<{
                 {sessionDetail.events.map((ev) => (
                   <div
                     key={ev.seq}
-                    className="rounded-lg px-2.5 py-1.5"
-                    style={{ backgroundColor: "var(--bg-sidebar)" }}
+                    className="rounded-lg px-2.5 py-1.5 bg-sidebar"
                   >
-                    <span className="font-code mr-2 text-[11px]" style={{ color: "var(--accent)" }}>
+                    <span className="font-code mr-2 text-[11px] text-accent">
                       #{ev.seq} [{ev.event.type}]
                     </span>
-                    <span className="font-code text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    <span className="font-code text-[11px] text-fg-secondary">
                       {JSON.stringify(ev.event).slice(0, 220)}
                     </span>
                   </div>
@@ -352,7 +347,7 @@ export const RuntimeView: React.FC<{
 
           <PanelCard title={`自动化例行任务 (${detail.routines.length})`}>
             {detail.routines.length === 0 ? (
-              <div className="py-4 text-xs" style={{ color: "var(--text-muted)" }}>
+              <div className="py-4 text-xs text-fg-muted">
                 该工作区暂无例行任务
               </div>
             ) : (
@@ -361,8 +356,7 @@ export const RuntimeView: React.FC<{
                   <div
                     key={r.id}
                     data-testid={`admin-routine-item-${r.id}`}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                    style={{ backgroundColor: "var(--bg-sidebar)" }}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
                   >
                     <div>
                       <div className="flex flex-wrap items-center gap-2 font-medium">
@@ -374,7 +368,7 @@ export const RuntimeView: React.FC<{
                         />
                         {r.scheduleCron && <StatusBadge tone="accent" label={r.scheduleCron} />}
                       </div>
-                      <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      <div className="mt-0.5 text-[11px] text-fg-secondary">
                         {r.prompt.slice(0, 120)}
                       </div>
                     </div>
@@ -384,15 +378,14 @@ export const RuntimeView: React.FC<{
                           type="button"
                           disabled={rotatingRoutineId === r.id}
                           onClick={() => void handleRotateSecret(r.id)}
-                          className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                          className="flex items-center gap-1 rounded-lg bg-elevated px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
                         >
                           <Key className="h-3 w-3" />
                           <span>轮换 Webhook 密钥</span>
                         </button>
                       ) : (
                         <span
-                          className="rounded-lg px-2.5 py-1 text-[11px]"
-                          style={{ color: "var(--text-muted)", backgroundColor: "var(--bg-elevated)" }}
+                          className="rounded-lg px-2.5 py-1 text-[11px] text-fg-muted bg-elevated"
                         >
                           未启用 Webhook（不可轮换密钥）
                         </span>

@@ -152,15 +152,10 @@ export const ArtifactsPane: React.FC = () => {
           }
         ]);
       }}
-      className="flex h-full w-[44%] min-w-0 max-w-full flex-col"
-      style={{
-        backgroundColor: "var(--bg-elevated)",
-        borderLeft: "1px solid var(--border-subtle)"
-      }}
+      className="flex h-full w-[44%] min-w-0 max-w-full flex-col bg-elevated border-l border-subtle"
     >
       <header
-        className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5"
-        style={{ borderBottom: "1px solid var(--border-subtle)" }}
+        className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5 border-b border-subtle"
       >
         <div className="flex min-w-[min(100%,220px)] max-w-full flex-1 items-center gap-2">
           <span
@@ -178,8 +173,7 @@ export const ArtifactsPane: React.FC = () => {
               aria-label="产物版本"
               value={active.artifactId}
               onChange={(e) => openArtifact(e.target.value)}
-              className="shrink-0 rounded px-1.5 py-0.5 text-xs"
-              style={{ backgroundColor: "var(--bg-hover)" }}
+              className="shrink-0 rounded px-1.5 py-0.5 text-xs bg-hover"
             >
               {versions.map((v) => (
                 <option key={v.artifactId} value={v.artifactId}>
@@ -192,16 +186,12 @@ export const ArtifactsPane: React.FC = () => {
 
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <div
-            className="flex rounded-lg p-0.5 text-xs"
-            style={{ backgroundColor: "var(--bg-hover)" }}
+            className="flex rounded-lg p-0.5 text-xs bg-hover"
           >
             <button
               type="button"
               onClick={() => setTab("preview")}
-              className="flex items-center gap-1 rounded-md px-2 py-1"
-              style={{
-                backgroundColor: tab === "preview" ? "var(--bg-elevated)" : "transparent"
-              }}
+              className={`flex items-center gap-1 rounded-md px-2 py-1 ${tab === "preview" ? "bg-elevated" : "bg-transparent"}`}
             >
               <Eye className="h-3 w-3" />
               <span>预览</span>
@@ -209,10 +199,7 @@ export const ArtifactsPane: React.FC = () => {
             <button
               type="button"
               onClick={() => setTab("code")}
-              className="flex items-center gap-1 rounded-md px-2 py-1"
-              style={{
-                backgroundColor: tab === "code" ? "var(--bg-elevated)" : "transparent"
-              }}
+              className={`flex items-center gap-1 rounded-md px-2 py-1 ${tab === "code" ? "bg-elevated" : "bg-transparent"}`}
             >
               <Code className="h-3 w-3" />
               <span>代码</span>
@@ -223,7 +210,7 @@ export const ArtifactsPane: React.FC = () => {
             title="复制产物"
             aria-label="复制产物"
             onClick={() => void handleCopy()}
-            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+            className="rounded-lg p-1.5 hover:bg-hover"
           >
             {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
           </button>
@@ -233,7 +220,7 @@ export const ArtifactsPane: React.FC = () => {
             aria-label="保存到工作区"
             disabled={savingWorkspace}
             onClick={() => void handleSaveToWorkspace()}
-            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            className="rounded-lg p-1.5 hover:bg-hover disabled:opacity-50"
           >
             {savingWorkspace ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -250,7 +237,7 @@ export const ArtifactsPane: React.FC = () => {
               title="在组织内只读分享此产物"
               aria-label="在组织内只读分享此产物"
               onClick={() => openShareModal("artifact", active.artifactId)}
-              className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+              className="rounded-lg p-1.5 hover:bg-hover"
             >
               <Share2 className="h-3.5 w-3.5" />
             </button>
@@ -260,7 +247,7 @@ export const ArtifactsPane: React.FC = () => {
             title="导出产物"
             aria-label="导出产物"
             onClick={handleDownload}
-            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+            className="rounded-lg p-1.5 hover:bg-hover"
           >
             <Download className="h-3.5 w-3.5" />
           </button>
@@ -269,7 +256,7 @@ export const ArtifactsPane: React.FC = () => {
             title="关闭产物面板"
             aria-label="关闭产物面板"
             onClick={() => openArtifact(null)}
-            className="rounded-lg p-1.5 hover:bg-[var(--bg-hover)]"
+            className="rounded-lg p-1.5 hover:bg-hover"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -289,21 +276,14 @@ export const ArtifactsPane: React.FC = () => {
             title={active.title}
             sandbox="allow-scripts"
             srcDoc={active.content}
-            className="h-full w-full rounded-lg border-0"
-            style={{
-              backgroundColor: "var(--bg-canvas)",
-              colorScheme: theme
-            }}
+            className="h-full w-full rounded-lg border-0 bg-canvas"
+            style={{ colorScheme: theme }}
           />
         ) : active.kind === "code" || active.kind === "json" ? (
           <CodeBlock code={active.content} language={active.language || active.kind} />
         ) : (
           <article
-            className="font-editorial min-w-0 break-words leading-7"
-            style={{
-              color: "var(--text-primary)",
-              fontSize: "var(--artifact-prose-font-size, 15px)"
-            }}
+            className="font-editorial min-w-0 break-words leading-7 text-fg text-artifact-prose"
           >
             <MarkdownContent content={active.content} />
           </article>

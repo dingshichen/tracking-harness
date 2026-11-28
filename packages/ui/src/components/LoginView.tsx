@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Check, Copy, ExternalLink, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { Button } from "../primitives/index.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 
 /**
@@ -70,8 +71,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
   const renderShell = (content: React.ReactNode) => (
     <div
       data-testid="control-center-login-view"
-      className="flex h-screen w-screen flex-col overflow-hidden"
-      style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+      className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-fg"
     >
       {isDesktop && (
         <header
@@ -80,10 +80,9 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
           className="flex h-11 shrink-0 items-center justify-between px-3 text-xs select-none"
         >
           <div
-            className="pointer-events-none flex items-center gap-2 font-medium"
-            style={{ color: "var(--text-secondary)" }}
+            className="pointer-events-none flex items-center gap-2 font-medium text-fg-secondary"
           >
-            <Sparkles className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <Sparkles className="h-3.5 w-3.5 text-accent" />
             <span>Tracking Harness</span>
           </div>
           <DesktopWindowControls platformBridge={platformBridge} />
@@ -107,12 +106,12 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
         }`.trim()}
       >
         <div
-          className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-600/15 text-emerald-600"
+          className="flex h-10 w-10 items-center justify-center rounded-full bg-success/15 text-success"
         >
           <Check className="h-5 w-5" />
         </div>
         <div className="text-sm font-semibold">授权已完成</div>
-        <div style={{ color: "var(--text-secondary)" }}>
+        <div className="text-fg-secondary">
           正在返回 Tracking Harness 工作台，您可安全关闭此弹窗。
         </div>
       </div>
@@ -122,12 +121,11 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
   if (authStatus === "checking" || ssoFlowState === "exchanging") {
     return renderShell(
       <div
-        className={`flex flex-col items-center justify-center gap-3 text-xs ${
+        className={`${`flex flex-col items-center justify-center gap-3 text-xs ${
           isDesktop ? "pointer-events-none select-none" : ""
-        }`.trim()}
-        style={{ color: "var(--text-secondary)" }}
+        }`.trim()} text-fg-secondary`}
       >
-        <Loader2 className="h-5 w-5 animate-spin" style={{ color: "var(--accent)" }} />
+        <Loader2 className="h-5 w-5 animate-spin text-accent" />
         <span>
           {ssoFlowState === "exchanging"
             ? "正在完成 SSO 登录并加载工作区..."
@@ -177,22 +175,17 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
     <div
       data-no-drag={isDesktop ? "" : undefined}
       data-tauri-drag-region={isDesktop ? "false" : undefined}
-      className="w-full max-w-md rounded-2xl p-6 shadow-xl"
-      style={{
-        backgroundColor: "var(--bg-elevated)",
-        border: "1px solid var(--border-strong)"
-      }}
+      className="w-full max-w-md rounded-2xl p-6 shadow-xl bg-elevated border border-strong"
     >
         <div className="mb-5 flex items-center gap-3">
           <div
-            className="flex h-10 w-10 items-center justify-center rounded-xl"
-            style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+            className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent"
           >
             <Sparkles className="h-5 w-5" />
           </div>
           <div>
             <h1 className="font-editorial text-lg font-semibold">登录 Tracking Harness</h1>
-            <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+            <p className="text-xs text-fg-secondary">
               {initialized === false
                 ? "首次部署将在浏览器中控门户完成组织与管理员初始化。"
                 : "通过浏览器中控门户统一单点登录，一次登录畅享全端工作区。"}
@@ -203,20 +196,15 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
         {ssoFlowState === "waiting_browser" ? (
           <div
             data-testid="sso-waiting-browser-panel"
-            className="space-y-4 rounded-xl p-4"
-            style={{
-              backgroundColor: "var(--bg-sidebar)",
-              border: "1px solid var(--border-subtle)"
-            }}
+            className="space-y-4 rounded-xl p-4 bg-sidebar border border-subtle"
           >
             <div className="flex items-start gap-3">
               <Loader2
-                className="mt-0.5 h-4 w-4 shrink-0 animate-spin"
-                style={{ color: "var(--accent)" }}
+                className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-accent"
               />
               <div className="space-y-1 text-xs">
                 <div className="font-semibold">等待浏览器完成登录授权</div>
-                <p className="leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                <p className="leading-relaxed text-fg-secondary">
                   已为您打开中控门户网页（<span className="font-code">{portalHint}</span>
                   ）。请在浏览器中登录并点击确认授权，完成后将自动返回本应用。
                 </p>
@@ -229,11 +217,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
                   <button
                     type="button"
                     onClick={() => void handleReopenBrowser()}
-                    className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-hover)]"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      border: "1px solid var(--border-subtle)"
-                    }}
+                    className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-hover bg-elevated border border-subtle"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     <span>重新打开浏览器</span>
@@ -241,14 +225,10 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
                   <button
                     type="button"
                     onClick={() => void handleCopyLink()}
-                    className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-hover)]"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      border: "1px solid var(--border-subtle)"
-                    }}
+                    className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-hover bg-elevated border border-subtle"
                   >
                     {copiedLink ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      <Check className="h-3.5 w-3.5 text-success" />
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
@@ -259,7 +239,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
               <button
                 type="button"
                 onClick={() => void cancelBrowserSsoLogin()}
-                className="ml-auto flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-red-500 hover:bg-red-500/10"
+                className="ml-auto flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger/10"
               >
                 <X className="h-3.5 w-3.5" />
                 <span>取消</span>
@@ -269,15 +249,10 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
         ) : (
           <div className="space-y-4">
             <div
-              className="rounded-xl p-3.5 text-xs leading-relaxed"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-secondary)"
-              }}
+              className="rounded-xl p-3.5 text-xs leading-relaxed bg-sidebar border border-subtle text-fg-secondary"
             >
               点击下方按钮后，将在浏览器打开中控门户完成身份认证；若浏览器已登录，只需一键确认即可自动回跳。
-              <div className="font-code mt-1.5 truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <div className="font-code mt-1.5 truncate text-[11px] text-fg-muted">
                 中控门户地址：{portalHint}
               </div>
             </div>
@@ -286,29 +261,30 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
               <div
                 role="alert"
                 data-testid="login-error-alert"
-                className="flex items-center justify-between gap-2 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500"
+                className="flex items-center justify-between gap-2 rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger"
               >
                 <span>{displayError}</span>
                 {statusError && !localError && !authError && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="xs"
                     disabled={checkingServer}
                     onClick={() => void probeServer(configuredControlCenterUrl)}
-                    className="shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-medium underline disabled:opacity-50"
+                    className="shrink-0 py-0.5 text-danger underline hover:bg-transparent hover:text-danger"
                   >
                     {checkingServer ? "重试中..." : "重试"}
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
 
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="md"
               data-testid="sso-browser-login-btn"
               disabled={startingSso || checkingServer}
               onClick={() => void handleStartSso()}
-              className="flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition disabled:opacity-50"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="w-full gap-2 px-4 py-2.5 font-semibold"
             >
               {startingSso || checkingServer ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -322,14 +298,13 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
                     ? "前往浏览器初始化并登录"
                     : "前往浏览器登录"}
               </span>
-            </button>
+            </Button>
           </div>
         )}
 
         {platformBridge.isDesktop && (
           <div
-            className="mt-4 pt-3 text-[11px]"
-            style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
+            className="mt-4 pt-3 text-[11px] border-t border-subtle text-fg-muted"
           >
             桌面端通过本地守护进程在本地运行。登录中控中心可同步组织模型，也可在设置中配置本地直连供应商。
           </div>

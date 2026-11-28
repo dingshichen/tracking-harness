@@ -2,9 +2,14 @@ import type {
   IPlatformBridge,
   PlatformNotificationPayload
 } from "../bridge/platform-bridge.js";
+import {
+  parseThemePreference,
+  resolveEffectiveTheme,
+  type ResolvedTheme,
+  type ThemePreference
+} from "./theme.js";
 
-export type ThemePreference = "light" | "dark" | "system";
-export type ResolvedTheme = "light" | "dark";
+export * from "./theme.js";
 export type FontSizePreset = "sm" | "md" | "lg" | "xl";
 export type SendShortcutMode = "enter" | "ctrl_enter";
 
@@ -59,31 +64,6 @@ export function readStoredUiPrefs(): Partial<
 }
 
 /**
- * 解析当前系统主题偏好（prefers-color-scheme: dark）。
- * @author ding.shichen
- */
-export function resolveSystemTheme(): ResolvedTheme {
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    try {
-      return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-    } catch {
-      return "light";
-    }
-  }
-  return "light";
-}
-
-export function resolveEffectiveTheme(pref: ThemePreference): ResolvedTheme {
-  return pref === "system" ? resolveSystemTheme() : pref;
-}
-
-export function applyThemeToDocument(theme: ResolvedTheme): void {
-  if (typeof document !== "undefined") {
-    document.documentElement.classList.toggle("dark", theme === "dark");
-  }
-}
-
-/**
  * 将正文字号缩放系数同步至根节点 CSS 变量，统一驱动对话正文、侧边对话与产物预览字体。
  * @author ding.shichen
  */
@@ -104,14 +84,10 @@ export function parseInitialUiPrefs(
   notificationsEnabled: boolean;
   preventSleepEnabled: boolean;
 } {
-  const themePreference: ThemePreference =
-    stored.themePreference === "light" ||
-    stored.themePreference === "dark" ||
-    stored.themePreference === "system"
-      ? stored.themePreference
-      : stored.theme === "dark"
-        ? "dark"
-        : "light";
+  const themePreference = parseThemePreference(
+    stored.themePreference,
+    stored.theme === "dark" ? "dark" : "light"
+  );
 
   const theme = resolveEffectiveTheme(themePreference);
 

@@ -323,18 +323,8 @@ const MenuSurface: React.FC<MenuSurfaceProps> = ({
         e.preventDefault();
         e.stopPropagation();
       }}
-      style={{
-        position: "fixed",
-        left: coords.left,
-        top: coords.top,
-        zIndex: isSubmenu ? 91 : 90,
-        minWidth: isSubmenu ? 176 : 196,
-        maxWidth: 280,
-        backgroundColor: "var(--bg-elevated)",
-        border: "1px solid var(--border-strong)",
-        boxShadow: "var(--shadow-popover)"
-      }}
-      className="rounded-[14px] p-1.5 text-[13px] select-none"
+      style={{ position: "fixed", left: coords.left, top: coords.top, zIndex: isSubmenu ? 91 : 90, minWidth: isSubmenu ? 176 : 196, maxWidth: 280 }}
+      className="rounded-[14px] p-1.5 text-[13px] select-none bg-elevated border border-strong shadow-popover"
     >
       {items.map((item, idx) => {
         const kind = item.type ?? "item";
@@ -343,8 +333,7 @@ const MenuSurface: React.FC<MenuSurfaceProps> = ({
             <div
               key={item.id}
               role="separator"
-              className="my-1 border-t"
-              style={{ borderColor: "var(--border-subtle)" }}
+              className="my-1 border-t border-subtle"
             />
           );
         }
@@ -352,8 +341,7 @@ const MenuSurface: React.FC<MenuSurfaceProps> = ({
           return (
             <div
               key={item.id}
-              className="px-2.5 py-1 text-[11px] font-medium"
-              style={{ color: "var(--text-muted)" }}
+              className="px-2.5 py-1 text-[11px] font-medium text-fg-muted"
             >
               {item.label}
             </div>
@@ -362,11 +350,11 @@ const MenuSurface: React.FC<MenuSurfaceProps> = ({
 
         const hasSubmenu = Boolean(item.children && item.children.length > 0);
         const isHighlighted = highlightedIdx === idx || openSubmenuIdx === idx;
-        const textColor = item.disabled
-          ? "var(--text-muted)"
+        const textColorClass = item.disabled
+          ? "text-fg-muted"
           : item.danger
-            ? "var(--diff-del-fg)"
-            : "var(--text-primary)";
+            ? "text-diff-del-fg"
+            : "text-fg";
 
         return (
           <button
@@ -394,17 +382,13 @@ const MenuSurface: React.FC<MenuSurfaceProps> = ({
               if (item.disabled) return;
               onActivate(item, idx, e.currentTarget.getBoundingClientRect());
             }}
-            className="flex w-full items-center justify-between gap-4 rounded-lg px-2.5 py-1.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-            style={{
-              backgroundColor: isHighlighted && !item.disabled ? "var(--bg-hover)" : "transparent",
-              color: textColor
-            }}
+            className={`flex w-full items-center justify-between gap-4 rounded-lg px-2.5 py-1.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${textColorClass} ${isHighlighted && !item.disabled ? "bg-hover" : "bg-transparent"}`}
           >
             <span className="flex min-w-0 items-center gap-2">
               {item.checked !== undefined && (
                 <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                   {item.checked && (
-                    <Check className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                    <Check className="h-3.5 w-3.5 text-accent" />
                   )}
                 </span>
               )}
@@ -412,11 +396,10 @@ const MenuSurface: React.FC<MenuSurfaceProps> = ({
             </span>
 
             {hasSubmenu ? (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
             ) : item.shortcut ? (
               <span
-                className="font-ui shrink-0 text-[11px]"
-                style={{ color: item.danger ? "var(--diff-del-fg)" : "var(--text-muted)" }}
+                className={`font-ui shrink-0 text-[11px] ${item.danger ? "text-diff-del-fg" : "text-fg-muted"}`}
               >
                 {item.shortcut}
               </span>

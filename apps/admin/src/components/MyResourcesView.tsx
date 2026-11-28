@@ -83,15 +83,14 @@ export const MyResourcesView: React.FC<{
       <div className="flex items-center justify-between">
         <div>
           <h1 className="font-editorial text-xl font-semibold">我的工作区与模型</h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             管理您名下的云端沙箱工作区，并查看当前组织为您授权的托管模型与安全策略。
           </p>
         </div>
         <button
           type="button"
           onClick={() => void load()}
-          className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-          style={{ border: "1px solid var(--border-subtle)" }}
+          className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>
@@ -99,7 +98,7 @@ export const MyResourcesView: React.FC<{
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
@@ -112,16 +111,12 @@ export const MyResourcesView: React.FC<{
             placeholder="输入新工作区名称..."
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            className="flex-1 rounded-xl px-3 py-2 text-xs outline-none"
-            style={{
-              backgroundColor: "var(--bg-composer)",
-              border: "1px solid var(--border-subtle)"
-            }}
+            className="flex-1 rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
           />
           <button
             type="submit"
             disabled={creating || !newName.trim()}
-            className="flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            className="flex items-center gap-1 rounded-xl bg-accent px-3.5 py-2 text-xs font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>新建工作区</span>
@@ -129,7 +124,7 @@ export const MyResourcesView: React.FC<{
         </form>
 
         {workspaces.length === 0 ? (
-          <div className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="py-6 text-center text-xs text-fg-muted">
             暂无云端工作区
           </div>
         ) : (
@@ -147,15 +142,14 @@ export const MyResourcesView: React.FC<{
               return (
                 <div
                   key={ws.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs"
-                  style={{ backgroundColor: "var(--bg-sidebar)" }}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs bg-sidebar"
                 >
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-medium">{ws.name}</span>
                       <StatusBadge tone={tone} label={formatSandboxStatusLabel(ws.sandboxStatus)} />
                     </div>
-                    <div className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    <div className="font-code text-[11px] text-fg-muted">
                       {ws.id} · 最近活跃: {formatDateTime(ws.lastActiveAt)}
                     </div>
                   </div>
@@ -165,7 +159,7 @@ export const MyResourcesView: React.FC<{
                         type="button"
                         disabled={busy}
                         onClick={() => void act(ws.id, () => client.wakeMyWorkspace(ws.id))}
-                        className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] text-green-600 hover:bg-green-500/10"
+                        className="flex items-center gap-1 rounded-lg bg-elevated px-2.5 py-1 text-[11px] text-success hover:bg-success/10"
                       >
                         <Play className="h-3 w-3" />
                         <span>唤醒</span>
@@ -175,7 +169,7 @@ export const MyResourcesView: React.FC<{
                         type="button"
                         disabled={busy}
                         onClick={() => void act(ws.id, () => client.stopMyWorkspace(ws.id))}
-                        className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] text-amber-600 hover:bg-amber-500/10"
+                        className="flex items-center gap-1 rounded-lg bg-elevated px-2.5 py-1 text-[11px] text-warn hover:bg-warn/10"
                       >
                         <Square className="h-3 w-3" />
                         <span>停止</span>
@@ -206,7 +200,7 @@ export const MyResourcesView: React.FC<{
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <PanelCard title={`已授权的组织模型 (${catalog?.models.length ?? 0})`}>
           {!catalog || catalog.models.length === 0 ? (
-            <div className="py-4 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+            <div className="py-4 text-center text-xs text-fg-muted">
               暂未分配可用组织模型，请联系组织管理员
             </div>
           ) : (
@@ -214,19 +208,18 @@ export const MyResourcesView: React.FC<{
               {catalog.models.map((m) => (
                 <div
                   key={m.id}
-                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                  style={{ backgroundColor: "var(--bg-sidebar)" }}
+                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
                 >
                   <div className="flex min-w-0 items-center gap-2">
-                    <Cpu className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+                    <Cpu className="h-3.5 w-3.5 shrink-0 text-accent" />
                     <div className="min-w-0">
                       <div className="truncate font-medium">{m.label}</div>
-                      <div className="font-code truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      <div className="font-code truncate text-[11px] text-fg-muted">
                         {m.providerName} · {m.modelKey}
                       </div>
                     </div>
                   </div>
-                  <div className="font-code shrink-0 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                  <div className="font-code shrink-0 text-[11px] text-fg-secondary">
                     {Math.round(m.contextWindowTokens / 1000)}K · 推理：{formatReasoningEffortLabel(m.reasoningEffort)}
                   </div>
                 </div>
@@ -238,23 +231,23 @@ export const MyResourcesView: React.FC<{
         <PanelCard title="组织安全策略摘要">
           {catalog ? (
             <div className="space-y-2.5 text-xs">
-              <div className="flex items-center justify-between rounded-xl px-3 py-2" style={{ backgroundColor: "var(--bg-sidebar)" }}>
-                <span className="flex items-center gap-1.5" style={{ color: "var(--text-secondary)" }}>
-                  <Shield className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+              <div className="flex items-center justify-between rounded-xl px-3 py-2 bg-sidebar">
+                <span className="flex items-center gap-1.5 text-fg-secondary">
+                  <Shield className="h-3.5 w-3.5 text-accent" />
                   <span>默认权限模式</span>
                 </span>
                 <StatusBadge tone="accent" label={formatPermissionModeLabel(catalog.policy.defaultPermissionMode)} />
               </div>
-              <div className="flex items-center justify-between rounded-xl px-3 py-2" style={{ backgroundColor: "var(--bg-sidebar)" }}>
-                <span style={{ color: "var(--text-secondary)" }}>允许权限模式</span>
+              <div className="flex items-center justify-between rounded-xl px-3 py-2 bg-sidebar">
+                <span className="text-fg-secondary">允许权限模式</span>
                 <div className="flex flex-wrap gap-1">
                   {catalog.policy.allowedPermissionModes.map((mode) => (
                     <StatusBadge key={mode} tone="neutral" label={formatPermissionModeLabel(mode)} />
                   ))}
                 </div>
               </div>
-              <div className="rounded-xl px-3 py-2" style={{ backgroundColor: "var(--bg-sidebar)" }}>
-                <div className="mb-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <div className="rounded-xl px-3 py-2 bg-sidebar">
+                <div className="mb-1 text-[11px] text-fg-muted">
                   组织强制禁用工具（不可被个人放行）
                 </div>
                 {(catalog.policy.deniedTools?.length ?? 0) > 0 ? (
@@ -264,12 +257,12 @@ export const MyResourcesView: React.FC<{
                     ))}
                   </div>
                 ) : (
-                  <span style={{ color: "var(--text-muted)" }}>未配置强制禁用工具</span>
+                  <span className="text-fg-muted">未配置强制禁用工具</span>
                 )}
               </div>
               {catalog.policy.systemInstructionsPrefix && (
-                <div className="rounded-xl px-3 py-2" style={{ backgroundColor: "var(--bg-sidebar)" }}>
-                  <div className="mb-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <div className="rounded-xl px-3 py-2 bg-sidebar">
+                  <div className="mb-1 text-[11px] text-fg-muted">
                     组织统一系统指令前缀
                   </div>
                   <div className="font-code text-[11px] whitespace-pre-wrap">
@@ -279,7 +272,7 @@ export const MyResourcesView: React.FC<{
               )}
             </div>
           ) : (
-            <div className="py-4 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+            <div className="py-4 text-center text-xs text-fg-muted">
               暂无策略信息
             </div>
           )}

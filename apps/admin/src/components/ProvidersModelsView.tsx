@@ -354,16 +354,15 @@ export const ProvidersModelsView: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="font-editorial text-xl font-semibold">供应商与模型目录</h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+          <p className="text-xs text-fg-secondary">
             组织 API 密钥采用 AES-256-GCM 加密托管在中控 PostgreSQL，永不回传明文，亦不进入任何沙箱容器环境变量。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div
-            className="flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px]"
-            style={{ backgroundColor: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
+            className="flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] bg-sidebar text-fg-secondary"
           >
-            <Database className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            <Database className="h-3.5 w-3.5 text-accent" />
             <span>
               知名模型库: {catalogSyncStatus?.totalModels ?? catalogEntries.length} 个
               {catalogSyncStatus?.lastSyncedAt
@@ -376,8 +375,7 @@ export const ProvidersModelsView: React.FC<{
               type="button"
               disabled={syncingCatalog}
               onClick={() => void handleSyncCatalog()}
-              className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              style={{ border: "1px solid var(--border-subtle)" }}
+              className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover disabled:opacity-50 border border-subtle"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncingCatalog ? "animate-spin" : ""}`} />
               <span>{syncingCatalog ? "同步中..." : "同步模型库"}</span>
@@ -386,8 +384,7 @@ export const ProvidersModelsView: React.FC<{
           <button
             type="button"
             onClick={() => void load()}
-            className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
-            style={{ border: "1px solid var(--border-subtle)" }}
+            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
@@ -399,7 +396,7 @@ export const ProvidersModelsView: React.FC<{
               aria-expanded={formOpen}
               aria-controls="admin-create-provider-form"
               onClick={() => setFormOpen((v) => !v)}
-              className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
+              className="flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-on-solid hover:bg-accent-hover"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新增组织供应商</span>
@@ -410,8 +407,7 @@ export const ProvidersModelsView: React.FC<{
 
       {catalogNotice && (
         <div
-          className="rounded-xl px-3 py-2 text-xs"
-          style={{ backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }}
+          className="rounded-xl px-3 py-2 text-xs bg-accent-soft text-fg"
         >
           {catalogNotice}
         </div>
@@ -421,11 +417,7 @@ export const ProvidersModelsView: React.FC<{
         <div
           role="status"
           data-testid="admin-providers-action-notice"
-          className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-          style={{
-            backgroundColor: "var(--status-success-bg)",
-            color: "var(--status-success-fg)"
-          }}
+          className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-status-success-bg text-status-success-fg"
         >
           <span className="flex items-center gap-1.5">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
@@ -435,7 +427,7 @@ export const ProvidersModelsView: React.FC<{
             type="button"
             aria-label="关闭操作提示"
             onClick={() => setActionNotice(null)}
-            className="rounded p-0.5 hover:bg-black/10"
+            className="rounded p-0.5 hover:bg-hover"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -443,7 +435,7 @@ export const ProvidersModelsView: React.FC<{
       )}
 
       {error && (
-        <div role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
@@ -453,15 +445,14 @@ export const ProvidersModelsView: React.FC<{
           <PanelCard title="添加组织级模型供应商">
           <form onSubmit={(e) => void handleCreateProvider(e)} className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div>
-              <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <label className="mb-1 block text-[11px] text-fg-secondary">
                 协议类型
               </label>
               <select
                 aria-label="组织供应商协议类型"
                 value={pType}
                 onChange={(e) => setPType(e.target.value as LlmProviderId)}
-                className="w-full rounded-xl px-3 py-2 text-xs outline-none"
-                style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                className="w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
               >
                 {PROVIDER_TYPES.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -471,7 +462,7 @@ export const ProvidersModelsView: React.FC<{
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <label className="mb-1 block text-[11px] text-fg-secondary">
                 供应商显示名
               </label>
               <input
@@ -481,12 +472,11 @@ export const ProvidersModelsView: React.FC<{
                 value={pName}
                 onChange={(e) => setPName(e.target.value)}
                 required
-                className="w-full rounded-xl px-3 py-2 text-xs outline-none"
-                style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                className="w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <label className="mb-1 block text-[11px] text-fg-secondary">
                 Base URL（可选）
               </label>
               <input
@@ -495,13 +485,12 @@ export const ProvidersModelsView: React.FC<{
                 placeholder={PROVIDER_TYPES.find((t) => t.id === pType)?.placeholderUrl}
                 value={pBaseUrl}
                 onChange={(e) => setPBaseUrl(e.target.value)}
-                className="font-code w-full rounded-xl px-3 py-2 text-xs outline-none"
-                style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                className="font-code w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
               />
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                <label className="mb-1 block text-[11px] text-fg-secondary">
                   API Key（加密入库）
                 </label>
                 <input
@@ -510,12 +499,11 @@ export const ProvidersModelsView: React.FC<{
                   placeholder="sk-..."
                   value={pApiKey}
                   onChange={(e) => setPApiKey(e.target.value)}
-                  className="font-code w-full rounded-xl px-3 py-2 text-xs outline-none"
-                  style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                  className="font-code w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                <label className="mb-1 block text-[11px] text-fg-secondary">
                   或中控环境变量名
                 </label>
                 <input
@@ -524,8 +512,7 @@ export const ProvidersModelsView: React.FC<{
                   placeholder="OPENAI_API_KEY"
                   value={pEnv}
                   onChange={(e) => setPEnv(e.target.value)}
-                  className="font-code w-full rounded-xl px-3 py-2 text-xs outline-none"
-                  style={{ backgroundColor: "var(--bg-composer)", border: "1px solid var(--border-subtle)" }}
+                  className="font-code w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
                 />
               </div>
             </div>
@@ -533,14 +520,14 @@ export const ProvidersModelsView: React.FC<{
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
-                className="rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--bg-hover)]"
+                className="rounded-xl px-3 py-1.5 text-xs hover:bg-hover"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={savingProvider}
-                className="rounded-xl bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                className="rounded-xl bg-accent px-4 py-1.5 text-xs font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
               >
                 {savingProvider ? "保存中..." : "保存供应商"}
               </button>
@@ -552,7 +539,7 @@ export const ProvidersModelsView: React.FC<{
 
       {loading && providers.length === 0 ? (
         <PanelCard data-testid="admin-providers-loading">
-          <div className="flex items-center justify-center gap-2 py-8 text-xs" style={{ color: "var(--text-muted)" }}>
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-fg-muted">
             <RefreshCw className="h-3.5 w-3.5 animate-spin" />
             <span>正在加载组织供应商与模型目录...</span>
           </div>
@@ -561,14 +548,13 @@ export const ProvidersModelsView: React.FC<{
         <PanelCard data-testid="admin-providers-empty">
           <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
             <div
-              className="flex h-10 w-10 items-center justify-center rounded-2xl"
-              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+              className="flex h-10 w-10 items-center justify-center rounded-2xl bg-accent-soft text-accent"
             >
               <KeyRound className="h-5 w-5" />
             </div>
             <div className="max-w-md space-y-1">
               <div className="text-sm font-semibold">尚未配置任何组织供应商</div>
-              <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+              <p className="text-xs leading-relaxed text-fg-secondary">
                 {canWrite
                   ? "配置组织级模型供应商后，可检测上游连通性、拉取模型列表并按全员或指定成员范围发布到工作台使用。"
                   : "当前组织尚未配置任何模型供应商，请联系组织管理员添加并发布可用模型。"}
@@ -579,7 +565,7 @@ export const ProvidersModelsView: React.FC<{
                 type="button"
                 data-testid="admin-providers-empty-add-btn"
                 onClick={() => setFormOpen(true)}
-                className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
+                className="flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-xs font-medium text-on-solid hover:bg-accent-hover"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>新增组织供应商</span>
@@ -607,7 +593,7 @@ export const ProvidersModelsView: React.FC<{
                       type="button"
                       disabled={provBusy}
                       onClick={() => void handleCheck(prov.id)}
-                      className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                      className="flex items-center gap-1 rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
                     >
                       <Zap className="h-3 w-3" />
                       <span>测速</span>
@@ -616,7 +602,7 @@ export const ProvidersModelsView: React.FC<{
                       type="button"
                       disabled={provBusy}
                       onClick={() => void handleFetchModels(prov.id)}
-                      className="rounded-lg bg-[var(--bg-sidebar)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                      className="rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
                     >
                       拉取模型
                     </button>
@@ -625,7 +611,7 @@ export const ProvidersModelsView: React.FC<{
                       busy={provBusy}
                       triggerAriaLabel={`删除供应商 ${prov.name}`}
                       triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
-                      triggerClassName="rounded-lg bg-red-500/10 p-1.5 text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+                      triggerClassName="rounded-lg bg-danger/10 p-1.5 text-danger hover:bg-danger/20 disabled:opacity-50"
                       confirmLabel="确认删除"
                       confirmAriaLabel={`确认删除供应商 ${prov.name}`}
                       confirmIcon={<Trash2 className="h-3 w-3" />}
@@ -643,17 +629,17 @@ export const ProvidersModelsView: React.FC<{
                   type="button"
                   aria-label={`${isExp ? "折叠" : "展开"}供应商 ${prov.name}`}
                   onClick={() => setExpanded((p) => ({ ...p, [prov.id]: !isExp }))}
-                  className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
+                  className="rounded p-0.5 hover:bg-hover"
                 >
                   {isExp ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                 </button>
-                <KeyRound className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                <KeyRound className="h-3.5 w-3.5 text-accent" />
                 <span className="font-semibold">{prov.name}</span>
                 <StatusBadge tone="neutral" label={formatProviderTypeLabel(prov.type)} />
                 {prov.apiKeyMasked && <StatusBadge tone="accent" label={prov.apiKeyMasked} />}
                 {prov.apiKeyEnv && <StatusBadge tone="neutral" label={`环境变量:${prov.apiKeyEnv}`} />}
                 {prov.baseUrl && (
-                  <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  <span className="font-code text-[11px] text-fg-muted">
                     {prov.baseUrl}
                   </span>
                 )}
@@ -666,10 +652,10 @@ export const ProvidersModelsView: React.FC<{
               </div>
 
               {isExp && (
-                <div className="space-y-3 pt-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                <div className="space-y-3 pt-2 border-t border-subtle">
                   {discovered.length > 0 && canWrite && (
-                    <div className="rounded-xl p-2.5 text-xs" style={{ backgroundColor: "var(--bg-sidebar)" }}>
-                      <div className="mb-1.5 text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                    <div className="rounded-xl p-2.5 text-xs bg-sidebar">
+                      <div className="mb-1.5 text-[11px] font-medium text-fg-secondary">
                         从上游发现 {discovered.length} 个模型（点击发布到组织目录）：
                       </div>
                       <div className="flex flex-wrap gap-1.5">
@@ -681,10 +667,9 @@ export const ProvidersModelsView: React.FC<{
                               type="button"
                               disabled={exists}
                               onClick={() => void handlePublishDiscoveredModel(prov.id, dm)}
-                              className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                              style={{ border: "1px solid var(--border-subtle)" }}
+                              className="flex items-center gap-1 rounded-lg bg-elevated px-2 py-1 text-[11px] hover:bg-hover disabled:opacity-50 border border-subtle"
                             >
-                              {exists ? <Check className="h-3 w-3 text-green-600" /> : <Plus className="h-3 w-3" />}
+                              {exists ? <Check className="h-3 w-3 text-success" /> : <Plus className="h-3 w-3" />}
                               <span>{dm.label || dm.model}</span>
                               {dm.contextWindowTokens && (
                                 <span className="font-code opacity-70">
@@ -709,14 +694,13 @@ export const ProvidersModelsView: React.FC<{
                           <div
                             key={m.id}
                             data-testid={`admin-model-row-${m.id}`}
-                            className="space-y-2 rounded-xl px-3 py-2 text-xs"
-                            style={{ backgroundColor: "var(--bg-sidebar)" }}
+                            className="space-y-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="min-w-0 space-y-1">
                                 <div className="flex flex-wrap items-center gap-2 font-medium">
                                   <span>{m.label}</span>
-                                  <span className="font-code text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                  <span className="font-code text-[11px] text-fg-muted">
                                     {m.modelKey}
                                   </span>
                                   <StatusBadge
@@ -744,7 +728,7 @@ export const ProvidersModelsView: React.FC<{
                                     />
                                   )}
                                 </div>
-                                <div className="font-code text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                                <div className="font-code text-[11px] text-fg-secondary">
                                   定价 ${m.inputPricePerMtok}/Mtok（输入）· ${m.outputPricePerMtok}/Mtok（输出）· 输出上限{" "}
                                   {Math.round(m.maxOutputTokens / 1000)}K · 可见性：{formatModelVisibilityLabel(m.visibility)}
                                   {m.catalogModelId ? ` · 关联：${m.catalogModelId}` : ""}
@@ -758,7 +742,7 @@ export const ProvidersModelsView: React.FC<{
                                       type="button"
                                       disabled={modBusy}
                                       onClick={() => setEditingModelId(isEditing ? null : m.id)}
-                                      className="flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                                      className="flex items-center gap-1 rounded-lg bg-elevated px-2 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
                                     >
                                       <Pencil className="h-3 w-3" />
                                       <span>{isEditing ? "收起编辑" : "编辑参数"}</span>
@@ -770,8 +754,7 @@ export const ProvidersModelsView: React.FC<{
                                       onChange={(e) =>
                                         void handleUpdateModelVisibility(m, e.target.value as ModelVisibility)
                                       }
-                                      className="rounded-lg px-2 py-1 text-[11px] outline-none disabled:opacity-50"
-                                      style={{ backgroundColor: "var(--bg-elevated)" }}
+                                      className="rounded-lg px-2 py-1 text-[11px] outline-none disabled:opacity-50 bg-elevated"
                                     >
                                       <option value="org_all">全员可见</option>
                                       <option value="selected_users">指定成员可见</option>
@@ -789,8 +772,7 @@ export const ProvidersModelsView: React.FC<{
                                           );
                                           void handleUpdateModelVisibility(m, "selected_users", selected);
                                         }}
-                                        className="h-14 rounded-lg px-2 py-1 text-[11px] outline-none disabled:opacity-50"
-                                        style={{ backgroundColor: "var(--bg-elevated)" }}
+                                        className="h-14 rounded-lg px-2 py-1 text-[11px] outline-none disabled:opacity-50 bg-elevated"
                                       >
                                         {members.map((mem) => (
                                           <option key={mem.userId} value={mem.userId}>
@@ -804,7 +786,7 @@ export const ProvidersModelsView: React.FC<{
                                       type="button"
                                       disabled={modBusy}
                                       onClick={() => void handleToggleModelEnabled(m)}
-                                      className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                                      className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
                                     >
                                       {m.enabled ? "停用" : "启用"}
                                     </button>
@@ -813,7 +795,7 @@ export const ProvidersModelsView: React.FC<{
                                       busy={modBusy}
                                       triggerLabel="移除"
                                       triggerAriaLabel={`移除模型 ${m.label}`}
-                                      triggerClassName="whitespace-nowrap rounded-lg bg-red-500/10 px-2 py-1 text-[11px] text-red-500 hover:bg-red-500/20 disabled:opacity-50"
+                                      triggerClassName="whitespace-nowrap rounded-lg bg-danger/10 px-2 py-1 text-[11px] text-danger hover:bg-danger/20 disabled:opacity-50"
                                       confirmLabel="确认删除"
                                       confirmAriaLabel={`确认删除模型 ${m.label}`}
                                       confirmIcon={<Trash2 className="h-3 w-3" />}
