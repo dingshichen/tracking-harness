@@ -303,6 +303,8 @@ export interface ISessionRepository {
   update(sessionId: string, patch: SessionUpdatePatch): Promise<SessionSummary>;
   /** 根据会话 ID 删除会话 */
   delete(sessionId: string): Promise<boolean>;
+  /** 批量清理全部企业合规临时会话及其关联事件/搜索索引记录 */
+  purgeEphemeral?(): Promise<number>;
   /** 更新会话运行状态 */
   setStatus(sessionId: string, status: SessionStatus): Promise<SessionSummary>;
 }

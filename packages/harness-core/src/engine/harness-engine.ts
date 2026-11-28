@@ -28,13 +28,16 @@ import {
   assertValidSessionTransition,
   evaluateMcpSandboxPolicy,
   extractSearchDocsFromSessionEvents,
+  formatSessionExport,
   getEnabledModels,
+  normalizeAutoArchiveDays,
   normalizeHarnessSettings,
   normalizeToolPermissionRules,
   redactMcpServerConfig,
   resolveEffectiveModelConfig,
   resolveToolPermissionDecision,
   restoreMaskedMcpSecrets,
+  shouldAutoArchiveSession,
   type AttachmentRef,
   type ContextAssetItem,
   type ContextSnapshot,
@@ -67,6 +70,8 @@ import {
   type RoutineDefinition,
   type SearchableSessionDoc,
   type SessionDetail,
+  type SessionExportFormat,
+  type SessionExportResult,
   type SessionGroup,
   type SessionGroupReference,
   type SessionGroupUpdatePatch,
@@ -553,6 +558,23 @@ export class HarnessEngine {
       ...current.worktreePreferences,
       ...sanitizedPatch.worktreePreferences
     };
+    const mergedAutoArchivePolicy =
+      sanitizedPatch.autoArchivePolicy !== undefined || current.autoArchivePolicy !== undefined
+        ? {
+            enabled:
+              sanitizedPatch.autoArchivePolicy?.enabled ??
+              current.autoArchivePolicy?.enabled ??
+              false,
+            inactiveDays: normalizeAutoArchiveDays(
+              sanitizedPatch.autoArchivePolicy?.inactiveDays ??
+                current.autoArchivePolicy?.inactiveDays
+            ),
+            skipPinned:
+              sanitizedPatch.autoArchivePolicy?.skipPinned ??
+              current.autoArchivePolicy?.skipPinned ??
+              true
+          }
+        : undefined;
 
     const merged = normalizeHarnessSettings(
       {
@@ -567,7 +589,8 @@ export class HarnessEngine {
         plugins: nextPlugins,
         disabledSkillIds: nextDisabledSkillIds,
         gateways: sanitizedPatch.gateways ?? current.gateways,
-        worktreePreferences: mergedWorktreePreferences
+        worktreePreferences: mergedWorktreePreferences,
+        autoArchivePolicy: mergedAutoArchivePolicy
       },
       this.defaultSettings
     );
@@ -599,6 +622,9 @@ export class HarnessEngine {
       this.activeAgents.clear();
     }
     const persisted = await this.driver.persistence.settings.save(merged);
+    if (persisted.autoArchivePolicy?.enabled) {
+      await this.applyAutoArchivePolicy(persisted).catch(() => []);
+    }
     const effective = this.buildManagedCatalogSettings(persisted);
     if (contextAffectingChanged) {
       await this.refreshSessionContextSnapshots(effective);
@@ -987,12 +1013,14 @@ export class HarnessEngine {
     groupId?: string;
     useWorktree?: boolean;
     worktreeBranch?: string;
+    isEphemeral?: boolean;
   } = {}): Promise<SessionSummary> {
     const settings = await this.getRawSettings();
     const now = nowIso();
+    const isEphemeral = Boolean(input.isEphemeral);
     const baseWorkspaceRoot = input.workspaceRoot ?? this.driver.fs.getRootPath();
 
-    if (input.groupId) {
+    if (!isEphemeral && input.groupId) {
       const group = await this.driver.persistence.sessionGroups.get(input.groupId);
       if (!group) {
         throw new Error(`Session group not found: ${input.groupId}`);
@@ -1007,7 +1035,7 @@ export class HarnessEngine {
     let worktreeInfo: SessionWorktreeInfo | undefined;
     let resolvedWorkspaceRoot = baseWorkspaceRoot;
 
-    if (input.useWorktree) {
+    if (!isEphemeral && input.useWorktree) {
       if (!this.driver.env.createGitWorktree) {
         throw new Error("当前运行驱动不支持创建独立 Git Worktree。");
       }
@@ -1026,7 +1054,7 @@ export class HarnessEngine {
 
     const summary: SessionSummary = {
       id: sessionId,
-      title: input.title?.trim() || "新对话",
+      title: input.title?.trim() || (isEphemeral ? "临时对话" : "新对话"),
       status: "idle",
       permissionMode: input.permissionMode ?? settings.permissionMode,
       workspaceRoot: resolvedWorkspaceRoot,
@@ -1036,7 +1064,8 @@ export class HarnessEngine {
       isUnread: false,
       isPinned: false,
       isArchived: false,
-      groupId: input.groupId,
+      ...(isEphemeral ? { isEphemeral: true } : {}),
+      ...(!isEphemeral && input.groupId ? { groupId: input.groupId } : {}),
       ...(worktreeInfo ? { worktree: worktreeInfo } : {}),
       createdAt: now,
       updatedAt: now
@@ -1053,8 +1082,88 @@ export class HarnessEngine {
     }
   }
 
+  /**
+   * 对超过无活动天数的普通历史会话自动应用归档策略，返回本次归档的会话 ID 列表。
+   * @author ding.shichen
+   */
+  async applyAutoArchivePolicy(
+    explicitSettings?: HarnessSettings,
+    nowMs: number = Date.now()
+  ): Promise<string[]> {
+    const settings = explicitSettings ?? (await this.getRawSettings());
+    const policy = settings.autoArchivePolicy;
+    if (!policy?.enabled) return [];
+
+    const allSessions = await this.driver.persistence.sessions.list();
+    const archivedIds: string[] = [];
+    for (const s of allSessions) {
+      if (!shouldAutoArchiveSession(s, policy, nowMs)) continue;
+      try {
+        await this.driver.persistence.sessions.update(s.id, { isArchived: true });
+        archivedIds.push(s.id);
+      } catch {
+        // 忽略并发删除导致的单条归档异常
+      }
+    }
+    return archivedIds;
+  }
+
+  /**
+   * 立即执行一次历史会话自动归档评估并返回归档数量与受影响会话 ID。
+   * @author ding.shichen
+   */
+  async runAutoArchive(): Promise<{ archivedCount: number; archivedSessionIds: string[] }> {
+    const archivedSessionIds = await this.applyAutoArchivePolicy();
+    return {
+      archivedCount: archivedSessionIds.length,
+      archivedSessionIds
+    };
+  }
+
+  /**
+   * 将指定会话完整对话记录、工具调用摘要与 Artifact 索引导出为 UTF-8 Markdown 或结构化 JSON。
+   * @author ding.shichen
+   */
+  async exportSession(input: {
+    sessionId: string;
+    format: SessionExportFormat;
+  }): Promise<SessionExportResult> {
+    const detail = await this.getSessionDetail(input.sessionId, 0);
+    return formatSessionExport(detail, input.format);
+  }
+
+  /**
+   * 清理当前持久化实例中遗留的全部企业合规临时会话及其事件、搜索索引与检查点历史。
+   * @author ding.shichen
+   */
+  async purgeEphemeralSessions(): Promise<number> {
+    const all = await this.driver.persistence.sessions.list();
+    const ephemeralIds = all.filter((s) => s.isEphemeral).map((s) => s.id);
+    for (const sid of ephemeralIds) {
+      this.deletedSessionIds.add(sid);
+      this.activeAgents.delete(sid);
+      this.pendingInterrupts.delete(sid);
+      await this.deleteCheckpointerThread(sid);
+      await this.driver.persistence.sessions.delete(sid).catch(() => false);
+    }
+    const repoPurged = (await this.driver.persistence.sessions.purgeEphemeral?.()) ?? 0;
+    return Math.max(ephemeralIds.length, repoPurged);
+  }
+
+  private async deleteCheckpointerThread(sessionId: string): Promise<void> {
+    const checkpointer =
+      (this.driver.persistence.checkpointer as
+        | (BaseCheckpointSaver & { deleteThread?: (threadId: string) => Promise<void> })
+        | undefined) ?? this.fallbackCheckpointer;
+    if (checkpointer && typeof checkpointer.deleteThread === "function") {
+      await checkpointer.deleteThread(sessionId).catch(() => {});
+    }
+  }
+
   async listSessions(): Promise<SessionSummary[]> {
-    return this.driver.persistence.sessions.list();
+    await this.applyAutoArchivePolicy().catch(() => []);
+    const list = await this.driver.persistence.sessions.list();
+    return list.filter((s) => !s.isEphemeral);
   }
 
   /**
@@ -1067,7 +1176,9 @@ export class HarnessEngine {
       return this.driver.persistence.searchSessions(params);
     }
 
-    const sessions = await this.driver.persistence.sessions.list();
+    const sessions = (await this.driver.persistence.sessions.list()).filter(
+      (s) => !s.isEphemeral
+    );
     const docs: SearchableSessionDoc[] = [];
     for (const session of sessions) {
       if (params.includeArchived === false && session.isArchived) continue;
@@ -1097,6 +1208,14 @@ export class HarnessEngine {
     if (!session) {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
+    if (
+      session.isEphemeral &&
+      (input.isPinned === true ||
+        input.isArchived === true ||
+        (typeof input.groupId === "string" && input.groupId.length > 0))
+    ) {
+      throw new Error("临时会话不支持置顶、归档或移动到分组。");
+    }
     let nextTitle: string | undefined;
     if (input.title !== undefined) {
       const trimmed = input.title.trim();
@@ -1111,14 +1230,18 @@ export class HarnessEngine {
         throw new Error(`Session group not found: ${input.groupId}`);
       }
     }
+    const unarchiving = Boolean(session.isArchived) && input.isArchived === false;
     const groupChanged =
-      input.groupId !== undefined && (input.groupId || undefined) !== session.groupId;
+      !session.isEphemeral &&
+      input.groupId !== undefined &&
+      (input.groupId || undefined) !== session.groupId;
     const updated = await this.driver.persistence.sessions.update(input.sessionId, {
       ...(nextTitle !== undefined ? { title: nextTitle } : {}),
       ...(input.isUnread !== undefined ? { isUnread: input.isUnread } : {}),
       ...(input.isPinned !== undefined ? { isPinned: input.isPinned } : {}),
       ...(input.isArchived !== undefined ? { isArchived: input.isArchived } : {}),
-      ...(input.groupId !== undefined ? { groupId: input.groupId } : {})
+      ...(!session.isEphemeral && input.groupId !== undefined ? { groupId: input.groupId } : {}),
+      ...(unarchiving ? { updatedAt: nowIso() } : {})
     });
     if (groupChanged) {
       this.activeAgents.delete(input.sessionId);
@@ -1221,8 +1344,14 @@ export class HarnessEngine {
       forceRemoveWorktree?: boolean;
       deleteWorktreeBranch?: boolean;
     } = {}
-  ): Promise<{ deleted: boolean; worktreeRemoved?: boolean; worktreeError?: string }> {
+  ): Promise<{
+    deleted: boolean;
+    wasEphemeral?: boolean;
+    worktreeRemoved?: boolean;
+    worktreeError?: string;
+  }> {
     const existing = await this.driver.persistence.sessions.get(sessionId);
+    const wasEphemeral = Boolean(existing?.isEphemeral);
     const shouldRemoveWorktree = Boolean(
       options.removeWorktree && existing?.worktree && this.driver.env.removeGitWorktree
     );
@@ -1268,9 +1397,11 @@ export class HarnessEngine {
       }
     }
 
+    await this.deleteCheckpointerThread(sessionId);
     const deleted = await this.driver.persistence.sessions.delete(sessionId);
     return {
       deleted,
+      ...(wasEphemeral ? { wasEphemeral: true } : {}),
       ...(worktreeRemoved !== undefined ? { worktreeRemoved } : {})
     };
   }
@@ -1587,7 +1718,11 @@ export class HarnessEngine {
         });
       }
 
-      if (session.title === "新对话" || session.title === "New conversation") {
+      if (
+        session.title === "新对话" ||
+        session.title === "New conversation" ||
+        session.title === "临时对话"
+      ) {
         const compactTitle = (
           input.content.trim() ||
           attachments.map((a) => a.name).join(", ")
@@ -1743,7 +1878,12 @@ export class HarnessEngine {
     const target = this.resolveModelExecutionTarget(settings, session.modelId);
     const model = createChatModel(
       this.resolveSessionModelConfig(target.config, session),
-      this.createModelFactoryOptionsForTarget(target, input.sessionId, "interactive")
+      this.createModelFactoryOptionsForTarget(
+        target,
+        input.sessionId,
+        "interactive",
+        Boolean(session.isEphemeral)
+      )
     );
 
     // 从主线程事件/状态生成的只读上下文快照
@@ -2691,6 +2831,9 @@ export class HarnessEngine {
       await this.transitionStatus(sessionId, runId, "error", message);
     } finally {
       this.activeAbortControllers.delete(sessionId);
+      if (this.deletedSessionIds.has(sessionId)) {
+        await this.deleteCheckpointerThread(sessionId).catch(() => {});
+      }
     }
   }
 
@@ -2764,7 +2907,8 @@ export class HarnessEngine {
   private createModelFactoryOptionsForTarget(
     target: ResolvedModelExecutionTarget,
     sessionId: string,
-    callSource: "interactive" | "routine"
+    callSource: "interactive" | "routine",
+    isEphemeral = false
   ): ModelFactoryOptions {
     if (!target.viaControlPlaneGateway) {
       return this.modelFactoryOptions;
@@ -2774,7 +2918,8 @@ export class HarnessEngine {
       extraHeaders: {
         ...this.modelFactoryOptions.extraHeaders,
         "x-harness-session-id": sessionId,
-        "x-harness-call-source": callSource
+        "x-harness-call-source": callSource,
+        ...(isEphemeral ? { "x-harness-session-ephemeral": "true" } : {})
       }
     };
   }
@@ -2802,10 +2947,11 @@ export class HarnessEngine {
     cleanupMcp: () => Promise<void>;
   }> {
     const callSource = this.routineRunIds.has(session.id) ? "routine" : "interactive";
+    const isEphemeral = Boolean(session.isEphemeral);
     const modelConfig = this.resolveSessionModelConfig(primaryTarget.config, session);
     const model = createChatModel(
       modelConfig,
-      this.createModelFactoryOptionsForTarget(primaryTarget, session.id, callSource)
+      this.createModelFactoryOptionsForTarget(primaryTarget, session.id, callSource, isEphemeral)
     );
     await this.flushEmits(session.id);
     const allowedMcpServers = this.getAllowedMcpServers(settings);
@@ -2899,7 +3045,7 @@ export class HarnessEngine {
       .map((target) =>
         createChatModel(
           this.resolveSessionModelConfig(target.config, session),
-          this.createModelFactoryOptionsForTarget(target, session.id, callSource)
+          this.createModelFactoryOptionsForTarget(target, session.id, callSource, isEphemeral)
         )
       );
 

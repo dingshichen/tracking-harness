@@ -36,6 +36,10 @@ import {
   TurnCheckpointSchema
 } from "./events.js";
 import {
+  SessionExportFormatSchema,
+  SessionExportResultSchema
+} from "./session-export.js";
+import {
   SessionSearchParamsSchema,
   SessionSearchResponseSchema
 } from "./session-search.js";
@@ -169,7 +173,8 @@ export const RpcMethodSchemas = {
       reasoningEffort: ReasoningEffortSchema.optional(),
       groupId: z.string().optional(),
       useWorktree: z.boolean().optional(),
-      worktreeBranch: z.string().trim().min(1).max(120).optional()
+      worktreeBranch: z.string().trim().min(1).max(120).optional(),
+      isEphemeral: z.boolean().optional()
     }),
     result: SessionSummarySchema
   },
@@ -193,6 +198,7 @@ export const RpcMethodSchemas = {
     }),
     result: z.object({
       deleted: z.boolean(),
+      wasEphemeral: z.boolean().optional(),
       worktreeRemoved: z.boolean().optional(),
       worktreeError: z.string().optional()
     })
@@ -427,6 +433,20 @@ export const RpcMethodSchemas = {
       restoredFiles: z.array(z.string()),
       failedFiles: z.array(z.object({ filePath: z.string(), error: z.string() })).default([]),
       detail: SessionDetailSchema
+    })
+  },
+  "session.export": {
+    params: z.object({
+      sessionId: z.string().min(1),
+      format: SessionExportFormatSchema
+    }),
+    result: SessionExportResultSchema
+  },
+  "session.runAutoArchive": {
+    params: z.object({}).optional(),
+    result: z.object({
+      archivedCount: z.number().int().nonnegative(),
+      archivedSessionIds: z.array(z.string())
     })
   },
   "workspace.mount": {

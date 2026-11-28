@@ -16503,4 +16503,224 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     expect(createBtn.className).toContain("text-white");
     expect(createBtn.style.color).toMatch(/#ffffff|rgb\(255,\s*255,\s*255\)/i);
   });
+
+  it("configures auto-archive policy with validation and reset defaults (#107)", async () => {
+    let currentSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [],
+      models: [],
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      permissionMode: "auto",
+      toolPermissionRules: { allow: [], ask: [], deny: [] },
+      systemInstructions: "",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      gateways: [
+        {
+          id: "local",
+          label: "本机",
+          type: "local-daemon",
+          accountName: "forev",
+          url: "http://127.0.0.1:14310"
+        }
+      ],
+      activeGatewayId: "local",
+      autoArchivePolicy: { enabled: false, inactiveDays: 30, skipPinned: true }
+    };
+    const mockClient = {
+      call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "settings.update") {
+          currentSettings = {
+            ...currentSettings,
+            autoArchivePolicy: {
+              ...currentSettings.autoArchivePolicy!,
+              ...((params?.autoArchivePolicy as Record<string, unknown>) ?? {})
+            }
+          };
+          return currentSettings;
+        }
+        if (method === "session.list") return [];
+        if (method === "workspace.env") {
+          return { activeRoot: "/workspace", roots: ["/workspace"], platform: "linux", shell: "sh", isGitRepo: false };
+        }
+        if (method === "context.snapshot") return null;
+        return {};
+      })
+    };
+
+    useHarnessStore.setState({
+      client: mockClient as never,
+      settings: currentSettings,
+      settingsModalOpen: true,
+      settingsFocusSection: null
+    });
+
+    render(<SettingsModal />);
+
+    const daysInput = screen.getByTestId("auto-archive-days-input") as HTMLInputElement;
+    const enabledToggle = screen.getByTestId("auto-archive-enabled-toggle") as HTMLInputElement;
+    const skipPinnedCheckbox = screen.getByTestId("auto-archive-skip-pinned-checkbox") as HTMLInputElement;
+    const saveBtn = screen.getByTestId("save-auto-archive-btn") as HTMLButtonElement;
+    const resetBtn = screen.getByTestId("reset-auto-archive-btn") as HTMLButtonElement;
+
+    expect(resetBtn.textContent).toBe("恢复默认归档");
+
+    fireEvent.change(daysInput, { target: { value: "0" } });
+    expect(screen.getByTestId("auto-archive-days-error")).toBeTruthy();
+    expect(saveBtn.disabled).toBe(true);
+
+    fireEvent.change(daysInput, { target: { value: "14" } });
+    expect(screen.queryByTestId("auto-archive-days-error")).toBeNull();
+    fireEvent.click(enabledToggle);
+    fireEvent.click(skipPinnedCheckbox);
+    expect(saveBtn.disabled).toBe(false);
+
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(mockClient.call).toHaveBeenCalledWith("settings.update", {
+        autoArchivePolicy: { enabled: true, inactiveDays: 14, skipPinned: false }
+      });
+    });
+    expect(screen.getByTestId("auto-archive-feedback").textContent).toContain("14 天");
+
+    fireEvent.click(resetBtn);
+    await waitFor(() => {
+      expect(mockClient.call).toHaveBeenCalledWith("settings.update", {
+        autoArchivePolicy: { enabled: false, inactiveDays: 30, skipPinned: true }
+      });
+    });
+  });
+
+  it("exports sessions in Markdown/JSON and enforces ephemeral session compliance isolation (#107)", async () => {
+    const now = new Date().toISOString();
+    const regSession: SessionSummary = {
+      id: "sess-reg-107",
+      title: "普通持久化会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const ephSession: SessionSummary = {
+      id: "sess-eph-107",
+      title: "机密临时会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      isEphemeral: true,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const origInit = useHarnessStore.getState().init;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-export");
+    URL.revokeObjectURL = vi.fn();
+
+    const mockClient = {
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      subscribe: () => () => {},
+      sendKeepaliveRpc: vi.fn(),
+      call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "session.create") return ephSession;
+        if (method === "session.get") {
+          return {
+            session: params?.sessionId === ephSession.id ? ephSession : regSession,
+            events: [],
+            artifacts: [],
+            diffs: [],
+            todos: []
+          };
+        }
+        if (method === "session.export") {
+          const fmt = params?.format === "json" ? "json" : "markdown";
+          return {
+            format: fmt,
+            fileName: fmt === "json" ? "export.json" : "export.md",
+            mimeType: fmt === "json" ? "application/json;charset=utf-8" : "text/markdown;charset=utf-8",
+            content: fmt === "json" ? '{"schemaVersion":1}' : "# 中文导出",
+            exportedAt: now
+          };
+        }
+        if (method === "session.delete") return { deleted: true, wasEphemeral: true };
+        if (method === "session.send") return { runId: "run-eph" };
+        if (method === "session.list") return [regSession];
+        if (method === "workspace.env") {
+          return { activeRoot: "/workspace", roots: ["/workspace"], platform: "linux", shell: "sh", isGitRepo: false };
+        }
+        if (method === "context.snapshot") return null;
+        return {};
+      })
+    };
+
+    try {
+      useHarnessStore.setState({
+        client: mockClient as never,
+        init: vi.fn(async () => {}),
+        connected: true,
+        authStatus: "authenticated",
+        sessions: [regSession],
+        activeSessionId: regSession.id,
+        activeEphemeralSession: null,
+        pendingSessionIsEphemeral: false
+      });
+
+      await useHarnessStore.getState().createNewSession({ isEphemeral: true });
+      expect(useHarnessStore.getState().pendingSessionIsEphemeral).toBe(true);
+
+      useHarnessStore.getState().openShareModal("session");
+      expect(useHarnessStore.getState().shareModalOpen).toBe(false);
+      expect(useHarnessStore.getState().toastMessage?.text).toContain("临时会话禁止组织内分享");
+
+      await useHarnessStore.getState().sendMessage("机密查询内容");
+      expect(useHarnessStore.getState().activeSessionId).toBe(ephSession.id);
+      expect(useHarnessStore.getState().activeEphemeralSession?.id).toBe(ephSession.id);
+      expect(useHarnessStore.getState().sessions.some((s) => s.id === ephSession.id)).toBe(false);
+
+      const storedPrefsRaw = globalThis.localStorage?.getItem("tracking-harness:ui-prefs") ?? "{}";
+      expect(storedPrefsRaw).not.toContain(ephSession.id);
+
+      const jsonRes = await useHarnessStore.getState().exportSession(ephSession.id, "json");
+      expect(jsonRes?.format).toBe("json");
+
+      const bridge = createBrowserPlatformBridge();
+      render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={{ ...bridge, requireControlCenterAuth: false }} />
+        </ContextMenuProvider>
+      );
+
+      expect(screen.getByTestId("ephemeral-session-badge")).toBeTruthy();
+      expect(screen.queryByTestId("header-share-session-btn")).toBeNull();
+      expect(document.querySelectorAll(`[data-session-id="${ephSession.id}"]`)).toHaveLength(0);
+
+      fireEvent.click(screen.getByTestId("workbench-export-btn"));
+      expect(screen.getByTestId("workbench-export-menu")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("export-session-markdown-btn"));
+      await waitFor(() => {
+        expect(mockClient.call).toHaveBeenCalledWith("session.export", {
+          sessionId: ephSession.id,
+          format: "markdown"
+        });
+      });
+
+      fireEvent.click(screen.getByTestId("close-ephemeral-session-btn"));
+      await waitFor(() => {
+        expect(mockClient.call).toHaveBeenCalledWith("session.delete", {
+          sessionId: ephSession.id
+        });
+      });
+    } finally {
+      useHarnessStore.setState({ init: origInit });
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
+  });
 });

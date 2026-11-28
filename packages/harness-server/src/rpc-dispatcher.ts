@@ -211,6 +211,10 @@ async function executeRpcMethod(
       return engine.forkSession(params as Parameters<HarnessEngine["forkSession"]>[0]);
     case "session.rewind":
       return engine.rewindSession(params as Parameters<HarnessEngine["rewindSession"]>[0]);
+    case "session.export":
+      return engine.exportSession(params as Parameters<HarnessEngine["exportSession"]>[0]);
+    case "session.runAutoArchive":
+      return engine.runAutoArchive();
 
     case "workspace.mount": {
       const p = params as { sessionId?: string; rootPath: string };

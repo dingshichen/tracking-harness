@@ -47,11 +47,19 @@ import {
   TerminalSessionSummarySchema,
   UpdateMyProfileInputSchema,
   aggregateSessionSearchHits,
+  AutoArchivePolicySchema,
   buildFtsMatchExpression,
   buildSearchSnippet,
+  buildSessionExportFileName,
+  DEFAULT_AUTO_ARCHIVE_DAYS,
   findHighlightRanges,
+  formatSessionExport,
+  MAX_AUTO_ARCHIVE_DAYS,
+  MIN_AUTO_ARCHIVE_DAYS,
+  normalizeAutoArchiveDays,
   normalizeWorktreeBranchPrefix,
   prepareFtsIndexText,
+  shouldAutoArchiveSession,
   validateCronExpression,
   validateWorktreeBranchPrefix,
   WorktreePreferencesPatchSchema,
@@ -1182,5 +1190,192 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
         content: "x"
       }).sessionId
     ).toBe("sess_wt_1");
+  });
+
+  it("formats UTF-8 session exports in Markdown and JSON with nested fence safety", () => {
+    const exported = formatSessionExport(
+      {
+        session: {
+          id: "sess_exp_1",
+          title: "中文导出测试 / 设计评审",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/workspace",
+          lastSeq: 5,
+          createdAt: "2026-11-27T08:00:00.000Z",
+          updatedAt: "2026-11-27T08:05:00.000Z"
+        },
+        events: [
+          {
+            seq: 1,
+            sessionId: "sess_exp_1",
+            runId: "run_1",
+            timestamp: "2026-11-27T08:01:00.000Z",
+            event: {
+              type: "message.user",
+              messageId: "msg_u1",
+              content: "请总结代码片段",
+              attachments: []
+            }
+          },
+          {
+            seq: 2,
+            sessionId: "sess_exp_1",
+            runId: "run_1",
+            timestamp: "2026-11-27T08:01:05.000Z",
+            event: {
+              type: "tool.started",
+              toolCallId: "tc_1",
+              toolName: "read_file",
+              category: "filesystem",
+              args: { path: "README.md" }
+            }
+          },
+          {
+            seq: 3,
+            sessionId: "sess_exp_1",
+            runId: "run_1",
+            timestamp: "2026-11-27T08:01:06.000Z",
+            event: {
+              type: "tool.completed",
+              toolCallId: "tc_1",
+              toolName: "read_file",
+              result: "README loaded",
+              isError: false,
+              durationMs: 12
+            }
+          },
+          {
+            seq: 4,
+            sessionId: "sess_exp_1",
+            runId: "run_1",
+            timestamp: "2026-11-27T08:01:10.000Z",
+            event: {
+              type: "message.completed",
+              messageId: "msg_a1",
+              content: "包含嵌套围栏：\n```ts\nconsole.log('中文');\n```"
+            }
+          },
+          {
+            seq: 5,
+            sessionId: "sess_exp_1",
+            runId: "run_1",
+            timestamp: "2026-11-27T08:01:12.000Z",
+            event: {
+              type: "artifact.emitted",
+              artifact: {
+                artifactId: "art_1",
+                title: "设计稿",
+                kind: "markdown",
+                content: "内容",
+                version: 1,
+                createdAt: "2026-11-27T08:01:12.000Z"
+              }
+            }
+          }
+        ],
+        todos: [],
+        diffs: [],
+        artifacts: [
+          {
+            artifactId: "art_1",
+            title: "设计稿",
+            kind: "markdown",
+            content: "内容",
+            version: 1,
+            createdAt: "2026-11-27T08:01:12.000Z"
+          }
+        ]
+      },
+      "markdown"
+    );
+
+    expect(exported.mimeType).toBe("text/markdown;charset=utf-8");
+    expect(exported.fileName).toContain(".md");
+    expect(exported.content).toContain("# 中文导出测试 / 设计评审");
+    expect(exported.content).toContain("请总结代码片段");
+    expect(exported.content).toContain("read_file");
+    expect(exported.content).toContain("设计稿");
+    expect(exported.content).not.toContain("### 3. 助手");
+
+    const jsonRes = formatSessionExport(
+      {
+        session: {
+          id: "sess_exp_1",
+          title: "中文导出测试",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/workspace",
+          lastSeq: 0,
+          createdAt: "2026-11-27T08:00:00.000Z",
+          updatedAt: "2026-11-27T08:05:00.000Z"
+        },
+        events: [],
+        todos: [],
+        diffs: [],
+        artifacts: []
+      },
+      "json"
+    );
+    expect(jsonRes.mimeType).toBe("application/json;charset=utf-8");
+    const parsedJson = JSON.parse(jsonRes.content) as {
+      schemaVersion: number;
+      session: { id: string };
+    };
+    expect(parsedJson.schemaVersion).toBe(1);
+    expect(parsedJson.session.id).toBe("sess_exp_1");
+    expect(buildSessionExportFileName("a<b>c", "markdown", "s1")).toMatch(/\.md$/);
+  });
+
+  it("evaluates auto archive days bounds and session eligibility", () => {
+    expect(DEFAULT_AUTO_ARCHIVE_DAYS).toBe(30);
+    expect(normalizeAutoArchiveDays(0)).toBe(MIN_AUTO_ARCHIVE_DAYS);
+    expect(normalizeAutoArchiveDays(999)).toBe(MAX_AUTO_ARCHIVE_DAYS);
+    expect(normalizeAutoArchiveDays(undefined)).toBe(DEFAULT_AUTO_ARCHIVE_DAYS);
+
+    const policy = AutoArchivePolicySchema.parse({
+      enabled: true,
+      inactiveDays: 7,
+      skipPinned: true
+    });
+    const nowMs = Date.parse("2026-11-28T00:00:00.000Z");
+
+    expect(
+      shouldAutoArchiveSession(
+        {
+          status: "idle",
+          createdAt: "2026-11-01T00:00:00.000Z",
+          updatedAt: "2026-11-10T00:00:00.000Z"
+        },
+        policy,
+        nowMs
+      )
+    ).toBe(true);
+
+    expect(
+      shouldAutoArchiveSession(
+        {
+          status: "idle",
+          isPinned: true,
+          createdAt: "2026-11-01T00:00:00.000Z",
+          updatedAt: "2026-11-10T00:00:00.000Z"
+        },
+        policy,
+        nowMs
+      )
+    ).toBe(false);
+
+    expect(
+      shouldAutoArchiveSession(
+        {
+          status: "idle",
+          isEphemeral: true,
+          createdAt: "2026-11-01T00:00:00.000Z",
+          updatedAt: "2026-11-10T00:00:00.000Z"
+        },
+        policy,
+        nowMs
+      )
+    ).toBe(false);
   });
 });

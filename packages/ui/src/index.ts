@@ -22,6 +22,7 @@ export * from "./components/Modals.js";
 export * from "./components/ProviderCardHeader.js";
 export * from "./components/ProviderKeySourceField.js";
 export * from "./components/AccountUsageSection.js";
+export * from "./components/AutoArchiveSettingsSection.js";
 export * from "./components/WorktreePreferencesSection.js";
 export * from "./components/WorktreeCleanupDialog.js";
 export * from "./utils/artifact-export.js";

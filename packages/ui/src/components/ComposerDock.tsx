@@ -35,6 +35,7 @@ import {
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
   isAwaitingInterruptStatus,
+  resolveActiveSession,
   useHarnessStore
 } from "../store/useHarnessStore.js";
 import {
@@ -314,6 +315,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeSessionId,
     pendingInterrupt,
     sessions,
+    activeEphemeralSession,
     settings,
     authStatus,
     executionMode,
@@ -382,7 +384,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const hasPendingAttachments = pendingAttachments.length > 0;
   const hasImageAttachment = pendingAttachments.some((a) => a.kind === "image");
   const canRunSlashWhileAwaiting = isAwaitingInterrupt && isLocalSlashCommand(inputValue);
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
+  const activeSession = resolveActiveSession({
+    sessions,
+    activeSessionId,
+    activeEphemeralSession
+  });
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
   const preferredModelId =
     activeSession?.modelId && enabledModels.some((m) => m.id === activeSession.modelId)
