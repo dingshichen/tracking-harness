@@ -136,6 +136,11 @@ import {
 } from "../models/model-catalog-sync.js";
 import { createId, nowIso } from "../utils/id.js";
 import {
+  extractReasoningAndTextFromMessage,
+  ThinkTagStreamParser,
+  ToolCallStreamAssembler
+} from "../utils/stream-extractors.js";
+import {
   aggregateTokenUsageFromEvents,
   applyTokenUsageToSessionSummary,
   createEmptySessionUsageSummary,
@@ -2692,6 +2697,7 @@ export class HarnessEngine {
       const stream = await agent.stream(input as never, {
         configurable: { thread_id: sessionId },
         streamMode: ["messages", "updates"],
+        subgraphs: true,
         signal: controller.signal
       });
 
@@ -2699,116 +2705,330 @@ export class HarnessEngine {
       let accumulatedText = "";
       let accumulatedReasoning = "";
       const toolStartTimes = new Map<string, number>();
+      const completedToolCallIds = new Set<string>();
+      const activeTaskToolCallIds: string[] = [];
+      const toolAssembler = new ToolCallStreamAssembler();
+      const thinkParser = new ThinkTagStreamParser();
+      const streamedMessageIds = new Set<string>();
+      let activeAiStepKey = "";
+      let currentStepHadStream = false;
+      let currentSegmentIndex = 0;
+      let currentSegmentKind: "none" | "activity" | "text" = "none";
       const usageTracker = new TurnUsageTracker();
       let sawInterrupt = false;
       let emittedAssistantMessage = false;
+
+      const resolveSegmentFor = (kind: "activity" | "text"): number => {
+        if (currentSegmentKind === "none") {
+          currentSegmentKind = kind;
+          return currentSegmentIndex;
+        }
+        if (currentSegmentKind !== kind) {
+          currentSegmentIndex += 1;
+          currentSegmentKind = kind;
+        }
+        return currentSegmentIndex;
+      };
+
+      const emitRootReasoningDelta = async (delta: string): Promise<void> => {
+        if (!delta) return;
+        const segIdx = resolveSegmentFor("activity");
+        accumulatedReasoning += delta;
+        await this.emitEvent(sessionId, runId, {
+          type: "reasoning.delta",
+          messageId: assistantMessageId,
+          delta,
+          segmentIndex: segIdx
+        });
+      };
+
+      const emitRootTextDelta = async (delta: string): Promise<void> => {
+        if (!delta) return;
+        const prevKind = currentSegmentKind;
+        const segIdx = resolveSegmentFor("text");
+        const needsParagraphBreak =
+          prevKind === "activity" &&
+          accumulatedText.length > 0 &&
+          !accumulatedText.endsWith("\n") &&
+          !delta.startsWith("\n");
+        const effectiveDelta = needsParagraphBreak ? `\n\n${delta}` : delta;
+        accumulatedText += effectiveDelta;
+        await this.emitEvent(sessionId, runId, {
+          type: "token.delta",
+          messageId: assistantMessageId,
+          delta: effectiveDelta,
+          segmentIndex: segIdx
+        });
+      };
+
+      const flushRootThinkParser = async (): Promise<void> => {
+        const flushed = thinkParser.flush();
+        if (flushed.reasoningDelta) {
+          await emitRootReasoningDelta(flushed.reasoningDelta);
+        }
+        if (flushed.textDelta) {
+          await emitRootTextDelta(flushed.textDelta);
+        }
+      };
+
+      const emitToolStreamActions = async (
+        actions: ReturnType<ToolCallStreamAssembler["ingestStreamChunk"]>,
+        parentToolCallId?: string
+      ): Promise<void> => {
+        for (const action of actions) {
+          if (action.kind === "started") {
+            const segIdx = resolveSegmentFor("activity");
+            if (!toolStartTimes.has(action.toolCallId)) {
+              toolStartTimes.set(action.toolCallId, Date.now());
+            }
+            if (!parentToolCallId && action.toolName === "task") {
+              activeTaskToolCallIds.push(action.toolCallId);
+            }
+            await this.emitEvent(sessionId, runId, {
+              type: "tool.started",
+              toolCallId: action.toolCallId,
+              toolName: action.toolName,
+              args: action.args,
+              category: classifyToolCategory(action.toolName),
+              messageId: assistantMessageId,
+              ...(parentToolCallId ? { parentToolCallId } : {}),
+              segmentIndex: segIdx
+            });
+          } else if (action.kind === "updated") {
+            await this.emitEvent(sessionId, runId, {
+              type: "tool.updated",
+              toolCallId: action.toolCallId,
+              toolName: action.toolName,
+              args: action.args,
+              messageId: assistantMessageId,
+              ...(parentToolCallId ? { parentToolCallId } : {}),
+              ...(currentSegmentKind !== "none" ? { segmentIndex: currentSegmentIndex } : {})
+            });
+          }
+        }
+      };
+
+      const emitToolCompletedOnce = async (
+        toolMsg: ToolMessage,
+        parentToolCallId?: string
+      ): Promise<void> => {
+        const callId = toolMsg.tool_call_id ?? createId("tc");
+        if (completedToolCallIds.has(callId)) return;
+        completedToolCallIds.add(callId);
+        const taskIdx = activeTaskToolCallIds.lastIndexOf(callId);
+        if (taskIdx >= 0) {
+          activeTaskToolCallIds.splice(taskIdx, 1);
+        }
+        const started = toolStartTimes.get(callId) ?? Date.now();
+        const resolvedArgs = toolAssembler.getResolvedArgs(callId);
+        await this.emitEvent(sessionId, runId, {
+          type: "tool.completed",
+          toolCallId: callId,
+          toolName: toolMsg.name ?? "tool",
+          ...(resolvedArgs ? { args: resolvedArgs } : {}),
+          result: extractTextContent(toolMsg.content),
+          durationMs: Math.max(1, Date.now() - started),
+          isError: toolMsg.status === "error",
+          messageId: assistantMessageId,
+          ...(parentToolCallId ? { parentToolCallId } : {})
+        });
+      };
 
       try {
         for await (const rawChunk of stream as AsyncIterable<unknown>) {
           if (controller.signal.aborted) break;
 
-          // 多模式 LangGraph 流会产生 [mode, payload]
-          if (Array.isArray(rawChunk) && rawChunk.length === 2) {
-            const [mode, payload] = rawChunk as [string, unknown];
+          // 开启 subgraphs: true 时产出 [ns, mode, payload]，同时兼容二元组 [mode, payload]
+          let ns: string[] = [];
+          let mode = "";
+          let payload: unknown;
+          if (
+            Array.isArray(rawChunk) &&
+            rawChunk.length === 3 &&
+            Array.isArray(rawChunk[0]) &&
+            typeof rawChunk[1] === "string"
+          ) {
+            ns = rawChunk[0] as string[];
+            mode = rawChunk[1];
+            payload = rawChunk[2];
+          } else if (
+            Array.isArray(rawChunk) &&
+            rawChunk.length === 2 &&
+            typeof rawChunk[0] === "string"
+          ) {
+            mode = rawChunk[0];
+            payload = rawChunk[1];
+          } else {
+            continue;
+          }
 
-            if (mode === "messages" && Array.isArray(payload)) {
-              const [msgChunk, msgMeta] = payload as [BaseMessage | undefined, unknown];
-              if (!msgChunk) continue;
+          const isSubgraph = ns.length > 0;
+          const activeParentToolCallId = isSubgraph
+            ? activeTaskToolCallIds[activeTaskToolCallIds.length - 1]
+            : undefined;
 
-              const msgType = msgChunk.getType?.() ?? "";
-              if (msgType === "ai" || msgType === "AIMessageChunk") {
-                usageTracker.recordStreamChunk(msgChunk, msgMeta);
-                const reasoningPiece =
-                  typeof msgChunk.additional_kwargs?.reasoning_content === "string"
-                    ? msgChunk.additional_kwargs.reasoning_content
-                    : "";
-                if (reasoningPiece) {
-                  accumulatedReasoning += reasoningPiece;
-                  await this.emitEvent(sessionId, runId, {
-                    type: "reasoning.delta",
-                    messageId: assistantMessageId,
-                    delta: reasoningPiece
-                  });
-                }
+          if (mode === "messages" && Array.isArray(payload)) {
+            const [msgChunk, msgMeta] = payload as [BaseMessage | undefined, unknown];
+            if (!msgChunk) continue;
 
-                const textPiece = extractTextContent(msgChunk.content);
-                if (textPiece) {
-                  accumulatedText += textPiece;
-                  await this.emitEvent(sessionId, runId, {
-                    type: "token.delta",
-                    messageId: assistantMessageId,
-                    delta: textPiece
-                  });
-                }
+            const metaRec = (
+              msgMeta && typeof msgMeta === "object" ? msgMeta : {}
+            ) as Record<string, unknown>;
+            const msgType = msgChunk.getType?.() ?? "";
 
-                const toolCalls = (msgChunk as AIMessage).tool_calls;
-                if (Array.isArray(toolCalls)) {
-                  for (const tc of toolCalls) {
-                    if (tc.id && tc.name && !toolStartTimes.has(tc.id)) {
-                      toolStartTimes.set(tc.id, Date.now());
-                      await this.emitEvent(sessionId, runId, {
-                        type: "tool.started",
-                        toolCallId: tc.id,
-                        toolName: tc.name,
-                        args: (tc.args ?? {}) as Record<string, unknown>,
-                        category: classifyToolCategory(tc.name)
-                      });
-                    }
-                  }
-                }
-              } else if (msgType === "tool" || msgType === "ToolMessageChunk") {
-                const toolMsg = msgChunk as ToolMessage;
-                const callId = toolMsg.tool_call_id ?? createId("tc");
-                const started = toolStartTimes.get(callId) ?? Date.now();
-                await this.emitEvent(sessionId, runId, {
-                  type: "tool.completed",
-                  toolCallId: callId,
-                  toolName: toolMsg.name ?? "tool",
-                  result: extractTextContent(toolMsg.content),
-                  durationMs: Math.max(1, Date.now() - started),
-                  isError: toolMsg.status === "error"
-                });
+            if (msgType === "ai" || msgType === "AIMessageChunk") {
+              usageTracker.recordStreamChunk(msgChunk, msgMeta);
+
+              if (isSubgraph) {
+                const subStepKey = `${ns.join("|")}:${String(
+                  metaRec.run_id ?? metaRec.langgraph_step ?? msgChunk.id ?? "sub"
+                )}`;
+                const subActions = toolAssembler.ingestStreamChunk(msgChunk, subStepKey);
+                await emitToolStreamActions(subActions, activeParentToolCallId);
+                continue;
               }
-            } else if (mode === "updates" && payload && typeof payload === "object") {
-              const updatesObj = payload as Record<string, unknown>;
 
-              // 检查节点更新中是否包含 todos 或 __interrupt__ 或最后新增的 AI 消息用量兜底
+              const stepKey = String(
+                metaRec.run_id ?? metaRec.langgraph_step ?? msgChunk.id ?? "root"
+              );
+              if (activeAiStepKey && activeAiStepKey !== stepKey) {
+                await flushRootThinkParser();
+                thinkParser.reset();
+              }
+              activeAiStepKey = stepKey;
+              currentStepHadStream = true;
+              if (msgChunk.id) {
+                streamedMessageIds.add(msgChunk.id);
+              }
+
+              const { reasoningDelta, textDelta } = extractReasoningAndTextFromMessage(
+                msgChunk,
+                thinkParser
+              );
+              if (reasoningDelta) {
+                await emitRootReasoningDelta(reasoningDelta);
+              }
+              if (textDelta) {
+                await emitRootTextDelta(textDelta);
+              }
+
+              const toolActions = toolAssembler.ingestStreamChunk(msgChunk, stepKey);
+              await emitToolStreamActions(toolActions);
+            } else if (msgType === "tool" || msgType === "ToolMessageChunk") {
+              await emitToolCompletedOnce(msgChunk as ToolMessage, activeParentToolCallId);
+            }
+          } else if (mode === "updates" && payload && typeof payload === "object") {
+            const updatesObj = payload as Record<string, unknown>;
+
+            if (isSubgraph) {
               for (const nodeVal of Object.values(updatesObj)) {
-                if (nodeVal && typeof nodeVal === "object") {
-                  if ("messages" in nodeVal && Array.isArray((nodeVal as { messages?: unknown[] }).messages)) {
-                    const nodeMsgs = (nodeVal as { messages: BaseMessage[] }).messages;
-                    const lastMsg = nodeMsgs[nodeMsgs.length - 1];
-                    if (lastMsg && (lastMsg.getType?.() === "ai" || lastMsg.getType?.() === "AIMessage")) {
-                      usageTracker.recordUpdateMessage(lastMsg);
-                    }
-                  }
-                  if ("todos" in nodeVal) {
-                    const rawTodos = (nodeVal as { todos?: Array<{ content: string; status: string }> }).todos;
-                    if (Array.isArray(rawTodos)) {
-                      const mapped: TodoItem[] = rawTodos.map((t, i) => ({
-                        id: `todo_${i}`,
-                        content: t.content,
-                        status:
-                          t.status === "completed" || t.status === "in_progress" || t.status === "cancelled"
-                            ? t.status
-                            : "pending"
-                      }));
-                      await this.emitEvent(sessionId, runId, {
-                        type: "todo.updated",
-                        items: mapped
-                      });
+                if (
+                  nodeVal &&
+                  typeof nodeVal === "object" &&
+                  "messages" in nodeVal &&
+                  Array.isArray((nodeVal as { messages?: unknown[] }).messages)
+                ) {
+                  const subMsgs = (nodeVal as { messages: BaseMessage[] }).messages;
+                  for (const subMsg of subMsgs) {
+                    const subType = subMsg?.getType?.() ?? "";
+                    if (subType === "ai" || subType === "AIMessage") {
+                      usageTracker.recordUpdateMessage(subMsg);
+                      const subActions = toolAssembler.ingestStreamChunk(
+                        subMsg,
+                        `${ns.join("|")}:update:${subMsg.id ?? "ai"}`
+                      );
+                      await emitToolStreamActions(subActions, activeParentToolCallId);
+                    } else if (subType === "tool") {
+                      await emitToolCompletedOnce(subMsg as ToolMessage, activeParentToolCallId);
                     }
                   }
                 }
               }
+              continue;
+            }
 
-              if (isInterrupted(updatesObj)) {
-                sawInterrupt = true;
-                await this.handleLangGraphInterrupt(sessionId, runId, updatesObj.__interrupt__);
+            // 检查节点更新中是否包含 todos、完整 AIMessage 工具参数对账、非流式回退或 __interrupt__
+            for (const nodeVal of Object.values(updatesObj)) {
+              if (nodeVal && typeof nodeVal === "object") {
+                if (
+                  "messages" in nodeVal &&
+                  Array.isArray((nodeVal as { messages?: unknown[] }).messages)
+                ) {
+                  const nodeMsgs = (nodeVal as { messages: BaseMessage[] }).messages;
+                  const lastMsg = nodeMsgs[nodeMsgs.length - 1];
+                  if (
+                    lastMsg &&
+                    (lastMsg.getType?.() === "ai" || lastMsg.getType?.() === "AIMessage")
+                  ) {
+                    await flushRootThinkParser();
+                    thinkParser.reset();
+                    activeAiStepKey = "";
+
+                    usageTracker.recordUpdateMessage(lastMsg);
+
+                    const wasStreamed =
+                      Boolean(lastMsg.id && streamedMessageIds.has(lastMsg.id)) ||
+                      currentStepHadStream;
+                    currentStepHadStream = false;
+
+                    if (!wasStreamed) {
+                      const fallbackParser = new ThinkTagStreamParser();
+                      const extracted = extractReasoningAndTextFromMessage(lastMsg, fallbackParser);
+                      const tail = fallbackParser.flush();
+                      const fullReasoning = extracted.reasoningDelta + tail.reasoningDelta;
+                      const fullText = extracted.textDelta + tail.textDelta;
+                      if (fullReasoning) {
+                        await emitRootReasoningDelta(fullReasoning);
+                      }
+                      if (fullText) {
+                        await emitRootTextDelta(fullText);
+                      }
+                    }
+
+                    const reconcileActions = toolAssembler.ingestStreamChunk(
+                      lastMsg,
+                      `update:${lastMsg.id ?? "ai"}`
+                    );
+                    await emitToolStreamActions(reconcileActions);
+                  } else {
+                    for (const nodeMsg of nodeMsgs) {
+                      if (nodeMsg?.getType?.() === "tool") {
+                        await emitToolCompletedOnce(nodeMsg as ToolMessage);
+                      }
+                    }
+                  }
+                }
+                if ("todos" in nodeVal) {
+                  const rawTodos = (
+                    nodeVal as { todos?: Array<{ content: string; status: string }> }
+                  ).todos;
+                  if (Array.isArray(rawTodos)) {
+                    const mapped: TodoItem[] = rawTodos.map((t, i) => ({
+                      id: `todo_${i}`,
+                      content: t.content,
+                      status:
+                        t.status === "completed" ||
+                        t.status === "in_progress" ||
+                        t.status === "cancelled"
+                          ? t.status
+                          : "pending"
+                    }));
+                    await this.emitEvent(sessionId, runId, {
+                      type: "todo.updated",
+                      items: mapped
+                    });
+                  }
+                }
               }
+            }
+
+            if (isInterrupted(updatesObj)) {
+              sawInterrupt = true;
+              await this.handleLangGraphInterrupt(sessionId, runId, updatesObj.__interrupt__);
             }
           }
         }
+        await flushRootThinkParser();
       } finally {
         await cleanupMcp();
       }
@@ -4282,7 +4502,10 @@ function findTurnUserEventIndex(
       (ev.type === "message.user" ||
         ev.type === "message.completed" ||
         ev.type === "token.delta" ||
-        ev.type === "reasoning.delta") &&
+        ev.type === "reasoning.delta" ||
+        ev.type === "tool.started" ||
+        ev.type === "tool.updated" ||
+        ev.type === "tool.completed") &&
       ev.messageId === messageId
     ) {
       matchIdx = i;

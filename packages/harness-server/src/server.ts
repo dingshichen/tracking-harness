@@ -145,12 +145,15 @@ export async function createHarnessServer(
       query.afterSeq ?? (typeof lastEventIdHeader === "string" ? lastEventIdHeader : "0")
     ) || 0;
 
+    request.raw.socket?.setNoDelay?.(true);
     reply.raw.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
+      "X-Accel-Buffering": "no",
       Connection: "keep-alive",
       "Access-Control-Allow-Origin": "*"
     });
+    reply.raw.flushHeaders?.();
 
     const writeEnvelope = (env: { seq: number; replay?: boolean }, isReplay = false) => {
       const payload = isReplay ? { ...env, replay: true } : env;

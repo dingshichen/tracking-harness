@@ -509,6 +509,24 @@ export function extractSearchDocsFromSessionEvents(
         });
         break;
       }
+      case "tool.updated": {
+        const cur = toolMap.get(ev.toolCallId) ?? {
+          toolName: ev.toolName ?? "tool",
+          argsText: "",
+          outputChunks: [],
+          resultText: "",
+          seq: env.seq,
+          matchedAt: env.timestamp
+        };
+        if (ev.toolName) cur.toolName = ev.toolName;
+        if (ev.args && Object.keys(ev.args).length > 0) {
+          cur.argsText = JSON.stringify(ev.args);
+        }
+        cur.seq = env.seq;
+        cur.matchedAt = env.timestamp;
+        toolMap.set(ev.toolCallId, cur);
+        break;
+      }
       case "tool.output": {
         const cur = toolMap.get(ev.toolCallId) ?? {
           toolName: "tool",
@@ -536,6 +554,9 @@ export function extractSearchDocsFromSessionEvents(
           matchedAt: env.timestamp
         };
         cur.toolName = ev.toolName || cur.toolName;
+        if (ev.args && Object.keys(ev.args).length > 0) {
+          cur.argsText = JSON.stringify(ev.args);
+        }
         cur.resultText = ev.result ?? "";
         cur.seq = env.seq;
         cur.matchedAt = env.timestamp;

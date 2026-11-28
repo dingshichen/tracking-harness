@@ -7394,14 +7394,10 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       });
     });
 
-    const okCapsule = container.querySelector('[data-tool-name="ls"]') as HTMLElement;
+    // 标准密度下常规成功工具折叠在单行动态过程栏内，失败胶囊自动外露并可直接展开查看错误输出
+    expect(container.querySelector('[data-tool-name="ls"]')).toBeNull();
     const errCapsule = container.querySelector('[data-tool-name="write_file"]') as HTMLElement;
-    expect(okCapsule).toBeTruthy();
     expect(errCapsule).toBeTruthy();
-
-    expect(okCapsule.getAttribute("data-tool-status")).toBe("complete");
-    expect(within(okCapsule).queryByTestId("tool-call-failed-badge")).toBeNull();
-    expect((okCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
 
     expect(errCapsule.getAttribute("data-tool-status")).toBe("error");
     expect(errCapsule.classList).toContain("border-diff-del-fg");
@@ -7416,6 +7412,14 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(errorOutput.classList).toContain("bg-diff-del-bg");
     expect(errorOutput.classList).toContain("border-diff-del-fg");
     expect(errorOutput.style.backgroundColor).toBe("");
+
+    // 点击单行过程栏后可展开查看内部已完成的常规工具胶囊
+    fireEvent.click(screen.getByTestId("agent-activity-toggle"));
+    const okCapsule = container.querySelector('[data-tool-name="ls"]') as HTMLElement;
+    expect(okCapsule).toBeTruthy();
+    expect(okCapsule.getAttribute("data-tool-status")).toBe("complete");
+    expect(within(okCapsule).queryByTestId("tool-call-failed-badge")).toBeNull();
+    expect((okCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
 
     // 切换到 Summary 视图密度：成功胶囊折叠隐藏，失败胶囊仍保持可见
     act(() => {
@@ -8001,8 +8005,12 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       }
     });
 
-    const lsCapsule = container.querySelector('[data-tool-name="ls"]') as HTMLElement;
+    // 标准密度下等待输入的工具胶囊自动外露，已完成常规工具折叠在单行过程栏中，展开后可见绿色 complete
+    expect(container.querySelector('[data-tool-name="ls"]')).toBeNull();
     const clarifyCapsule = container.querySelector('[data-tool-name="request_clarification"]') as HTMLElement;
+    expect(clarifyCapsule).toBeTruthy();
+    fireEvent.click(screen.getByTestId("agent-activity-toggle"));
+    const lsCapsule = container.querySelector('[data-tool-name="ls"]') as HTMLElement;
     expect(lsCapsule.getAttribute("data-tool-status")).toBe("complete");
     expect((lsCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
 
@@ -8040,12 +8048,14 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       expect(screen.getByText("Clarify task scope")).toBeTruthy();
     }
 
-    // 3. 恢复后进入 running 状态，刷新回放不再残存幽灵澄清卡片
+    // 3. 恢复后进入 running 状态，刷新回放不再残存幽灵澄清卡片，单行过程栏实时展示正在请求澄清
     await act(async () => {
       await useHarnessStore.getState().selectSession(sessResumed.id, false);
     });
     expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
     expect(screen.queryByText("Clarify task scope")).toBeNull();
+    expect(screen.getByTestId("agent-activity-label").textContent).toContain("正在请求需求澄清");
+    fireEvent.click(screen.getByTestId("agent-activity-toggle"));
     expect(
       container.querySelector('[data-tool-name="request_clarification"]')?.getAttribute("data-tool-status")
     ).toBe("running");
@@ -17044,5 +17054,304 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
       await useHarnessStore.getState().selectSession(regularSession.id, true);
     });
     expect(screen.queryByTestId("composer-worktree-toggle")).toBeNull();
+  });
+
+  it("发送消息后 0ms 乐观渲染单行动态过程栏，随思考与工具调用实时跳变且交错渲染不刷屏", async () => {
+    const now = "2026-11-28T06:09:59.000Z";
+    const sess: SessionSummary = {
+      id: "sess-stream-ux",
+      title: "Streaming Activity UX",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "D:/work/tracking_harness",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    let resolveSendRpc!: (val: { runId: string; accepted: boolean }) => void;
+    const sendRpcPromise = new Promise<{ runId: string; accepted: boolean }>((resolve) => {
+      resolveSendRpc = resolve;
+    });
+
+    const call = vi.fn(async (method: string) => {
+      if (method === "session.send") return sendRpcPromise;
+      if (method === "session.list") return [sess];
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      viewDensity: "normal",
+      messages: [],
+      settings: {
+        activeModelId: "prov-1::gpt",
+        permissionMode: "auto",
+        systemInstructions: "",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        providers: [{ id: "prov-1", name: "Mock", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "prov-1::gpt",
+            providerId: "prov-1",
+            provider: "mock",
+            model: "mock-model",
+            label: "Mock Model",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 128000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: [],
+        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+      },
+      lastSeenSeq: 0
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 发起发送但服务端尚未返回首包：0ms 立即展示用户气泡与单行「正在思考…」状态栏
+    let sendDonePromise!: Promise<boolean>;
+    act(() => {
+      sendDonePromise = useHarnessStore.getState().sendMessage("重构流式过程展示");
+    });
+
+    expect(screen.getByText("重构流式过程展示")).toBeTruthy();
+    const activityBar = screen.getByTestId("agent-activity-bar");
+    expect(activityBar.getAttribute("data-activity-state")).toBe("running");
+    expect(screen.getByTestId("agent-activity-label").textContent).toBe("正在思考…");
+    expect(screen.queryByTestId("agent-activity-drawer")).toBeNull();
+
+    // 2. 服务端推送 message.user 与思考分片：乐观气泡平滑对账不重复，单行文案实时跟随最新思考行
+    act(() => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 1,
+        sessionId: sess.id,
+        runId: "run-s1",
+        timestamp: "2026-11-28T06:10:00.000Z",
+        event: {
+          type: "message.user",
+          messageId: "usr-real-1",
+          content: "重构流式过程展示",
+          attachments: []
+        }
+      });
+      apply({
+        seq: 2,
+        sessionId: sess.id,
+        runId: "run-s1",
+        timestamp: "2026-11-28T06:10:00.200Z",
+        event: {
+          type: "reasoning.delta",
+          messageId: "ast-real-1",
+          delta: "第一步：检查协议层事件定义\n第二步：定位 ChatThread 渲染入口",
+          segmentIndex: 0
+        }
+      });
+    });
+
+    expect(container.querySelectorAll('[data-message-role="user"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(1);
+    expect(screen.getByTestId("agent-activity-label").textContent).toBe(
+      "正在思考 · 第二步：定位 ChatThread 渲染入口"
+    );
+
+    // 3. 工具启动首帧空参数 -> tool.updated 增量补全文件路径：仍在同一行动态刷新目标文件名
+    act(() => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 3,
+        sessionId: sess.id,
+        runId: "run-s1",
+        timestamp: "2026-11-28T06:10:00.500Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-edit-1",
+          toolName: "edit_file",
+          args: {},
+          category: "filesystem",
+          messageId: "ast-real-1",
+          segmentIndex: 0
+        }
+      });
+    });
+    expect(screen.getByTestId("agent-activity-label").textContent).toBe("正在编辑 文件");
+    expect(screen.getByTestId("agent-activity-step-count").textContent).toBe("0/1 步");
+
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 4,
+        sessionId: sess.id,
+        runId: "run-s1",
+        timestamp: "2026-11-28T06:10:00.700Z",
+        event: {
+          type: "tool.updated",
+          toolCallId: "tc-edit-1",
+          toolName: "edit_file",
+          args: { file_path: "/packages/ui/src/components/ChatThread.tsx" },
+          messageId: "ast-real-1",
+          segmentIndex: 0
+        }
+      });
+    });
+    expect(screen.getByTestId("agent-activity-label").textContent).toBe(
+      "正在编辑 components/ChatThread.tsx"
+    );
+
+    // 4. 工具完成 + 过渡正文 + 第二段工具执行 + 最终正文：呈现交错时间线且每段过程仅占单行
+    act(() => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 5,
+        sessionId: sess.id,
+        runId: "run-s1",
+        timestamp: "2026-11-28T06:10:02.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-edit-1",
+          toolName: "edit_file",
+          result: "Edited ChatThread.tsx",
+          durationMs: 120,
+          isError: false,
+          messageId: "ast-real-1"
+        }
+      });
+      apply({
+        seq: 6,
+        sessionId: sess.id,
+        runId: "run-s1",
+        timestamp: "2026-11-28T06:10:02.200Z",
+        event: {
+          type: "token.delta",
+          messageId: "ast-real-1",
+          delta: "已完成组件改造，接下来运行单元测试验证：",
+          segmentIndex: 1
+        }
+      });
+      apply({
+        seq: 7,
+        sessionId: sess.id,
+        runId: "run-s1",
+        timestamp: "2026-11-28T06:10:02.500Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-exec-2",
+          toolName: "execute",
+          args: { command: "pnpm test" },
+          category: "shell",
+          messageId: "ast-real-1",
+          segmentIndex: 2
+        }
+      });
+    });
+
+    const barsDuringStep2 = screen.getAllByTestId("agent-activity-bar");
+    expect(barsDuringStep2).toHaveLength(2);
+    expect(within(barsDuringStep2[0]!).getByTestId("agent-activity-label").textContent).toContain(
+      "已思考 2.0s · 调用了 1 个工具"
+    );
+    expect(within(barsDuringStep2[1]!).getByTestId("agent-activity-label").textContent).toBe(
+      "正在执行命令 pnpm test"
+    );
+    expect(screen.getByText("已完成组件改造，接下来运行单元测试验证：")).toBeTruthy();
+
+    await act(async () => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 8,
+        sessionId: sess.id,
+        runId: "run-s1",
+        timestamp: "2026-11-28T06:10:03.500Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-exec-2",
+          toolName: "execute",
+          result: "All tests passed",
+          durationMs: 950,
+          isError: false,
+          messageId: "ast-real-1"
+        }
+      });
+      apply({
+        seq: 9,
+        sessionId: sess.id,
+        runId: "run-s1",
+        timestamp: "2026-11-28T06:10:03.700Z",
+        event: {
+          type: "token.delta",
+          messageId: "ast-real-1",
+          delta: "\n\n所有测试均已通过。",
+          segmentIndex: 3
+        }
+      });
+      apply({
+        seq: 10,
+        sessionId: sess.id,
+        runId: "run-s1",
+        timestamp: "2026-11-28T06:10:03.900Z",
+        event: {
+          type: "message.completed",
+          messageId: "ast-real-1",
+          content: "已完成组件改造，接下来运行单元测试验证：\n\n所有测试均已通过。",
+          reasoning: "第一步：检查协议层事件定义\n第二步：定位 ChatThread 渲染入口"
+        }
+      });
+      apply({
+        seq: 11,
+        sessionId: sess.id,
+        runId: "run-s1",
+        timestamp: "2026-11-28T06:10:04.000Z",
+        event: { type: "session.status", status: "idle" }
+      });
+      resolveSendRpc({ runId: "run-s1", accepted: true });
+      await sendDonePromise;
+    });
+
+    // 整轮对话仍然只有 1 条助手消息气泡，内部包含 2 条单行过程栏 + 2 段正文
+    expect(container.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(1);
+    expect(screen.getByText("所有测试均已通过。")).toBeTruthy();
+
+    // 5. 点击第一条单行过程栏展开有界滚动抽屉（max-h-72 + slim-scroll），查看完整思考与工具胶囊
+    const firstToggle = screen.getAllByTestId("agent-activity-toggle")[0]!;
+    fireEvent.click(firstToggle);
+    const drawer = screen.getByTestId("agent-activity-drawer");
+    expect(drawer.className).toContain("max-h-72");
+    expect(drawer.className).toContain("slim-scroll");
+    expect(screen.getByTestId("agent-reasoning-content").textContent).toContain(
+      "第一步：检查协议层事件定义"
+    );
+    expect(container.querySelector('[data-tool-call-id="tc-edit-1"]')).toBeTruthy();
+
+    // 6. 切换至摘要（summary）密度隐藏常规过程栏但保留正文；切换至详细（verbose）密度自动展开全部抽屉
+    act(() => {
+      useHarnessStore.getState().setViewDensity("summary");
+    });
+    expect(screen.queryByTestId("agent-activity-bar")).toBeNull();
+    expect(screen.getByText("所有测试均已通过。")).toBeTruthy();
+
+    act(() => {
+      useHarnessStore.getState().setViewDensity("verbose");
+    });
+    expect(screen.getAllByTestId("agent-activity-drawer")).toHaveLength(2);
   });
 });

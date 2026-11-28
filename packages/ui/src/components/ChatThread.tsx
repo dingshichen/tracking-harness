@@ -42,10 +42,13 @@ import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { formatPermissionModeLabel, formatTakeoverReasonLabel } from "../utils/labels.js";
 import {
   isAwaitingInterruptStatus,
+  resolveMessageTimelineSegments,
   useHarnessStore,
   type PendingInterruptState,
-  type UiChatMessage
+  type UiChatMessage,
+  type UiToolCallRecord
 } from "../store/useHarnessStore.js";
+import { AgentActivityBar } from "./AgentActivityBar.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
@@ -94,7 +97,18 @@ const ReasoningPart: React.FC<{ text: string }> = ({ text }) => {
   );
 };
 
-export const ToolCallCapsule: React.FC<ToolCallMessagePartProps> = ({
+export type ToolCallCapsuleProps = Pick<
+  ToolCallMessagePartProps,
+  "toolCallId" | "toolName" | "args" | "result" | "isError" | "status" | "interrupt"
+> &
+  Partial<
+    Omit<
+      ToolCallMessagePartProps,
+      "toolCallId" | "toolName" | "args" | "result" | "isError" | "status" | "interrupt"
+    >
+  >;
+
+export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
   toolCallId,
   toolName,
   args,
@@ -1061,6 +1075,7 @@ const AssistantMessageRow: React.FC = () => {
   const checkpoints = useHarnessStore((s) => s.checkpoints);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
   const activeSessionStatus = useHarnessStore((s) => s.activeSessionStatus);
+  const pendingInterrupt = useHarnessStore((s) => s.pendingInterrupt);
   const diffs = storeMsg?.diffs ?? [];
   const artifacts = storeMsg?.artifacts ?? [];
   const highlighted = useHarnessStore((s) => s.highlightedMessageId === message.id);
@@ -1105,6 +1120,64 @@ const AssistantMessageRow: React.FC = () => {
   const isRegenerateBlocked = isActionBusy || isAwaitingInterruptStatus(activeSessionStatus);
   const showTurnActions =
     isTurnTail && !storeMsg?.isStreaming && Boolean(turnUserMsgId || resolvedCheckpointId);
+
+  const isAwaitingSession =
+    Boolean(pendingInterrupt) || isAwaitingInterruptStatus(activeSessionStatus);
+
+  const isAwaitingMessage = useMemo(() => {
+    if (!isAwaitingSession) return false;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!;
+      if (
+        m.role === "assistant" &&
+        (m.toolCalls.some((tc) => tc.status === "running") || m.isStreaming)
+      ) {
+        return m.id === message.id;
+      }
+    }
+    return false;
+  }, [isAwaitingSession, message.id, messages]);
+
+  const timelineSegments = useMemo(
+    () => (storeMsg ? resolveMessageTimelineSegments(storeMsg) : []),
+    [storeMsg]
+  );
+
+  const toolCallById = useMemo(
+    () => new Map((storeMsg?.toolCalls ?? []).map((tc) => [tc.toolCallId, tc])),
+    [storeMsg?.toolCalls]
+  );
+
+  const renderCapsuleForTool = useCallback(
+    (tc: UiToolCallRecord) => {
+      const isPendingTool = tc.status === "running";
+      const hasInterrupt = isAwaitingMessage && isPendingTool;
+      const toolStatus = hasInterrupt
+        ? ({ type: "requires-action" as const, reason: "interrupt" as const })
+        : isPendingTool
+          ? ({ type: "running" as const })
+          : ({ type: "complete" as const });
+      const interruptProp = hasInterrupt
+        ? ({
+            type: "human" as const,
+            payload: pendingInterrupt ?? { kind: activeSessionStatus }
+          })
+        : undefined;
+      return (
+        <ToolCallCapsule
+          key={tc.toolCallId}
+          toolCallId={tc.toolCallId}
+          toolName={tc.toolName}
+          args={tc.args as never}
+          result={tc.result}
+          isError={tc.isError}
+          status={toolStatus}
+          interrupt={interruptProp}
+        />
+      );
+    },
+    [activeSessionStatus, isAwaitingMessage, pendingInterrupt]
+  );
 
   const triggerRewind = () => {
     if (!actions || isActionBusy) return;
@@ -1248,15 +1321,47 @@ const AssistantMessageRow: React.FC = () => {
         ctxMenu.openContextMenu(e, menuItems);
       }}
     >
-      <MessagePrimitive.Parts
-        components={{
-          Text: EditorialTextPart,
-          Reasoning: ReasoningPart,
-          tools: {
-            Fallback: ToolCallCapsule
-          }
-        }}
-      />
+      {storeMsg ? (
+        <div className="space-y-2" data-testid="assistant-timeline-segments">
+          {timelineSegments.map((seg, segIdx) => {
+            if (seg.kind === "activity") {
+              const segTools = seg.toolCallIds
+                .map((id) => toolCallById.get(id))
+                .filter((item): item is UiToolCallRecord => Boolean(item));
+              const isLastSegment = segIdx === timelineSegments.length - 1;
+              const isSegmentActive = Boolean(
+                storeMsg.isStreaming && isLastSegment && !seg.completedAt
+              );
+              return (
+                <AgentActivityBar
+                  key={`${activeSessionId ?? "draft"}:${message.id}:${seg.id}`}
+                  segmentId={seg.id}
+                  reasoning={seg.reasoning}
+                  toolCalls={segTools}
+                  startedAt={seg.startedAt}
+                  completedAt={seg.completedAt}
+                  isSegmentActive={isSegmentActive}
+                  isAwaitingMessage={isAwaitingMessage}
+                  pendingInterrupt={pendingInterrupt}
+                  sessionStatus={activeSessionStatus}
+                  renderToolCapsule={renderCapsuleForTool}
+                />
+              );
+            }
+            return <EditorialTextPart key={seg.id} text={seg.text} />;
+          })}
+        </div>
+      ) : (
+        <MessagePrimitive.Parts
+          components={{
+            Text: EditorialTextPart,
+            Reasoning: ReasoningPart,
+            tools: {
+              Fallback: ToolCallCapsule
+            }
+          }}
+        />
+      )}
 
       {/* Inline Diff & Artifact Pills */}
       {(diffs.length > 0 || artifacts.length > 0) && (

@@ -923,6 +923,27 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         });
         break;
       }
+      case "tool.updated": {
+        if (!event.args || Object.keys(event.args).length === 0) break;
+        const docKey = `tool:${event.toolCallId}`;
+        const prev = this.db
+          .prepare("SELECT tool_name, body_text FROM search_docs WHERE session_id = ? AND doc_key = ?")
+          .get(sessionId, docKey) as { tool_name: string | null; body_text: string } | undefined;
+        const toolName = event.toolName || prev?.tool_name || "tool";
+        const argsText = JSON.stringify(event.args);
+        this.upsertSearchDoc({
+          sessionId,
+          docKey,
+          hitKind: "tool_output",
+          seq,
+          toolCallId: event.toolCallId,
+          toolName,
+          titleText: toolName,
+          bodyText: capIndexedBodyText(argsText),
+          matchedAt: timestamp
+        });
+        break;
+      }
       case "tool.output": {
         if (!event.chunk) break;
         const docKey = `tool:${event.toolCallId}`;

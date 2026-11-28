@@ -2,7 +2,10 @@ import { ChatAnthropic } from "@langchain/anthropic";
 import { ChatDeepSeek } from "@langchain/deepseek";
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { ChatOpenAI } from "@langchain/openai";
+import type { CallbackManagerForLLMRun } from "@langchain/core/callbacks/manager";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import type { BaseMessage } from "@langchain/core/messages";
+import type { ChatGenerationChunk } from "@langchain/core/outputs";
 import type {
   DiscoveredModel,
   LlmProviderId,
@@ -118,6 +121,34 @@ function formatMissingApiKeyMessage(
     : `Missing API key for ${target}`;
 }
 
+/**
+ * 修补 `@langchain/google-genai` `_streamResponseChunks` 未向 `handleLLMNewToken` 传递第 6 参数 `{ chunk }` 的问题，
+ * 确保 LangGraph `messages` 流能实时捕获 Gemini 的思考分片与流式工具调用。
+ *
+ * @author ding.shichen
+ */
+function patchGoogleGenAiStreamChunks(model: ChatGoogleGenerativeAI): ChatGoogleGenerativeAI {
+  const origStream = model._streamResponseChunks.bind(model);
+  model._streamResponseChunks = async function* (
+    messages: BaseMessage[],
+    options: ChatGoogleGenerativeAI["ParsedCallOptions"],
+    runManager?: CallbackManagerForLLMRun
+  ): AsyncGenerator<ChatGenerationChunk> {
+    for await (const chunk of origStream(messages, options, undefined)) {
+      await runManager?.handleLLMNewToken(
+        chunk.text ?? "",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { chunk }
+      );
+      yield chunk;
+    }
+  };
+  return model;
+}
+
 export function createChatModel(
   config: ModelConfig,
   options: ModelFactoryOptions = {}
@@ -178,6 +209,8 @@ export function createChatModel(
         throw new Error(formatMissingApiKeyMessage(`OpenAI model ${config.model}`, envName));
       }
       const reasoningEnabled = effectiveEffort !== null;
+      const isOfficialOpenAiEndpoint =
+        !baseUrl || /^https?:\/\/api\.openai\.com(?:\/|$)/i.test(baseUrl);
       const offReasoning = explicitThinkingOff
         ? /gpt-5\.[1-9]/i.test(config.model)
           ? ({ effort: "none" } as const)
@@ -201,9 +234,13 @@ export function createChatModel(
             ? undefined
             : config.temperature,
         maxTokens: config.maxOutputTokens,
+        streaming: true,
         reasoning:
           reasoningEnabled && effectiveEffort
-            ? { effort: mapReasoningToOpenAI(effectiveEffort) }
+            ? {
+                effort: mapReasoningToOpenAI(effectiveEffort),
+                ...(isOfficialOpenAiEndpoint ? { summary: "auto" as const } : {})
+              }
             : offReasoning,
         configuration
       }) as unknown as BaseChatModel;
@@ -213,16 +250,18 @@ export function createChatModel(
       if (!apiKey) {
         throw new Error(formatMissingApiKeyMessage(`Google Gemini model ${config.model}`, envName));
       }
-      return new ChatGoogleGenerativeAI({
+      const geminiModel = new ChatGoogleGenerativeAI({
         model: config.model,
         apiKey,
         maxOutputTokens: config.maxOutputTokens,
         temperature: config.temperature,
         baseUrl,
+        streaming: true,
         ...(effectiveEffort !== null
           ? {
               thinkingConfig: {
-                thinkingBudget: mapReasoningBudgetGemini(effectiveEffort)
+                thinkingBudget: mapReasoningBudgetGemini(effectiveEffort),
+                includeThoughts: true
               }
             }
           : explicitThinkingOff
@@ -233,7 +272,8 @@ export function createChatModel(
               }
             : {}),
         ...(extraHeaders ? { customHeaders: extraHeaders } : {})
-      }) as unknown as BaseChatModel;
+      });
+      return patchGoogleGenAiStreamChunks(geminiModel) as unknown as BaseChatModel;
     }
 
     case "deepseek": {

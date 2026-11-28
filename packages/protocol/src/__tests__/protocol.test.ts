@@ -1409,4 +1409,108 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
       })
     ).toThrow();
   });
+
+  it("validates streaming segmentIndex, tool.updated envelopes, export merging, and FTS indexing", async () => {
+    const { extractSearchDocsFromSessionEvents } = await import("../index.js");
+
+    const startedEnv = HarnessEventEnvelopeSchema.parse({
+      seq: 1,
+      sessionId: "sess_stream_1",
+      runId: "run_1",
+      timestamp: "2026-11-28T06:00:00.000Z",
+      event: {
+        type: "tool.started",
+        toolCallId: "tc_stream_1",
+        toolName: "write_file",
+        args: {},
+        category: "filesystem",
+        messageId: "msg_ast_1",
+        segmentIndex: 0
+      }
+    });
+    const updatedEnv = HarnessEventEnvelopeSchema.parse({
+      seq: 2,
+      sessionId: "sess_stream_1",
+      runId: "run_1",
+      timestamp: "2026-11-28T06:00:01.000Z",
+      event: {
+        type: "tool.updated",
+        toolCallId: "tc_stream_1",
+        toolName: "write_file",
+        args: { file_path: "/src/feature.ts" },
+        messageId: "msg_ast_1",
+        segmentIndex: 0
+      }
+    });
+    const completedToolEnv = HarnessEventEnvelopeSchema.parse({
+      seq: 3,
+      sessionId: "sess_stream_1",
+      runId: "run_1",
+      timestamp: "2026-11-28T06:00:02.000Z",
+      event: {
+        type: "tool.completed",
+        toolCallId: "tc_stream_1",
+        toolName: "write_file",
+        args: { file_path: "/src/feature.ts", content: "export const ok = true;" },
+        result: "Wrote /src/feature.ts",
+        durationMs: 42,
+        isError: false,
+        messageId: "msg_ast_1"
+      }
+    });
+    const tokenEnv = HarnessEventEnvelopeSchema.parse({
+      seq: 4,
+      sessionId: "sess_stream_1",
+      runId: "run_1",
+      timestamp: "2026-11-28T06:00:03.000Z",
+      event: {
+        type: "token.delta",
+        messageId: "msg_ast_1",
+        delta: "已完成写入。",
+        segmentIndex: 1
+      }
+    });
+    const msgDoneEnv = HarnessEventEnvelopeSchema.parse({
+      seq: 5,
+      sessionId: "sess_stream_1",
+      runId: "run_1",
+      timestamp: "2026-11-28T06:00:04.000Z",
+      event: {
+        type: "message.completed",
+        messageId: "msg_ast_1",
+        content: "已完成写入。"
+      }
+    });
+
+    const sessionSummary = {
+      id: "sess_stream_1",
+      title: "流式工具参数对账",
+      status: "idle" as const,
+      workspaceRoot: "/workspace",
+      permissionMode: "auto" as const,
+      createdAt: "2026-11-28T06:00:00.000Z",
+      updatedAt: "2026-11-28T06:00:04.000Z",
+      lastSeq: 5
+    };
+
+    const exported = formatSessionExport(
+      {
+        session: sessionSummary,
+        events: [startedEnv, updatedEnv, completedToolEnv, tokenEnv, msgDoneEnv],
+        todos: [],
+        diffs: [],
+        artifacts: []
+      },
+      "markdown"
+    );
+    expect(exported.content).toContain("/src/feature.ts");
+    expect(exported.content).toContain("export const ok = true;");
+
+    const searchDocs = extractSearchDocsFromSessionEvents(sessionSummary, [
+      startedEnv,
+      updatedEnv,
+      completedToolEnv
+    ]);
+    expect(searchDocs.some((d) => d.bodyText.includes("/src/feature.ts"))).toBe(true);
+  });
 });

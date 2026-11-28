@@ -121,7 +121,23 @@ export interface UiToolCallRecord {
   durationMs?: number;
   isError?: boolean;
   status: "running" | "complete";
+  parentToolCallId?: string;
 }
+
+export type UiTimelineSegment =
+  | {
+      id: string;
+      kind: "activity";
+      reasoning: string;
+      toolCallIds: string[];
+      startedAt: string;
+      completedAt?: string;
+    }
+  | {
+      id: string;
+      kind: "text";
+      text: string;
+    };
 
 export interface UiChatMessage {
   id: string;
@@ -132,12 +148,56 @@ export interface UiChatMessage {
   toolCalls: UiToolCallRecord[];
   diffs: FileDiffRecord[];
   artifacts: ArtifactRecord[];
+  segments?: UiTimelineSegment[];
   usage?: TokenUsageSummary;
   createdAt: string;
   isStreaming?: boolean;
+  optimistic?: boolean;
   seq?: number;
   turnUserMessageId?: string;
   checkpointId?: string;
+}
+
+/**
+ * 解析助手消息的时序渲染分段：
+ * 优先复用流式/回放归约出的交错分段（`[思考+工具过程 -> 过渡正文 -> 工具过程 -> 最终总结]`）；
+ * 若测试或旧快照未携带 `segments`，则按 `reasoning + toolCalls -> text` 自动派生，
+ * 并在刚发送尚未收到首帧 Token 的流式空态下生成初始思考占位段。
+ *
+ * @author ding.shichen
+ */
+export function resolveMessageTimelineSegments(msg: UiChatMessage): UiTimelineSegment[] {
+  if (msg.segments && msg.segments.length > 0) {
+    return msg.segments;
+  }
+  const derived: UiTimelineSegment[] = [];
+  if ((msg.reasoning && msg.reasoning.length > 0) || msg.toolCalls.length > 0) {
+    derived.push({
+      id: `${msg.id}_act_0`,
+      kind: "activity",
+      reasoning: msg.reasoning ?? "",
+      toolCallIds: msg.toolCalls.map((tc) => tc.toolCallId),
+      startedAt: msg.createdAt,
+      ...(msg.isStreaming ? {} : { completedAt: msg.createdAt })
+    });
+  }
+  if (msg.text && msg.text.trim().length > 0) {
+    derived.push({
+      id: `${msg.id}_txt_0`,
+      kind: "text",
+      text: msg.text
+    });
+  }
+  if (derived.length === 0 && msg.isStreaming) {
+    derived.push({
+      id: `${msg.id}_act_init`,
+      kind: "activity",
+      reasoning: "",
+      toolCallIds: [],
+      startedAt: msg.createdAt
+    });
+  }
+  return derived;
 }
 
 /**
@@ -750,6 +810,13 @@ let activeInitTracking: {
   deleted: Set<string>;
 } | null = null;
 let inFlightMaterialize: { epoch: number; promise: Promise<string | null> } | null = null;
+let optimisticMsgSeq = 0;
+let inFlightOptimisticTurn: {
+  epoch: number;
+  targetSessionId: string | null;
+  userMsg: UiChatMessage;
+  astMsg: UiChatMessage;
+} | null = null;
 let sideChatReqSeq = 0;
 let searchLocateSeq = 0;
 let highlightMessageTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1028,20 +1095,200 @@ async function ensureActiveSessionId(
  *
  * @author ding.shichen
  */
+function canAdoptAssistantPlaceholder(msg: UiChatMessage | undefined): boolean {
+  if (!msg || msg.role !== "assistant" || msg.isStreaming === false) {
+    return false;
+  }
+  if (msg.optimistic) {
+    return true;
+  }
+  if (msg.id.startsWith("ast_implicit_") || msg.id.startsWith("ast_")) {
+    return !msg.text && !msg.reasoning;
+  }
+  return false;
+}
+
+function appendReasoningToSegments(
+  segments: UiTimelineSegment[] | undefined,
+  delta: string,
+  timestamp: string,
+  segmentIndex?: number
+): UiTimelineSegment[] {
+  if (!delta) return segments ?? [];
+  const next = [...(segments ?? [])];
+  const last = next[next.length - 1];
+  if (last && last.kind === "activity") {
+    next[next.length - 1] = {
+      ...last,
+      reasoning: last.reasoning + delta
+    };
+    return next;
+  }
+  next.push({
+    id: `seg_act_${segmentIndex ?? next.length}`,
+    kind: "activity",
+    reasoning: delta,
+    toolCallIds: [],
+    startedAt: timestamp
+  });
+  return next;
+}
+
+function appendToolToSegments(
+  segments: UiTimelineSegment[] | undefined,
+  toolCallId: string,
+  timestamp: string,
+  segmentIndex?: number
+): UiTimelineSegment[] {
+  const next = [...(segments ?? [])];
+  if (next.some((seg) => seg.kind === "activity" && seg.toolCallIds.includes(toolCallId))) {
+    return next;
+  }
+  const last = next[next.length - 1];
+  if (last && last.kind === "activity") {
+    next[next.length - 1] = {
+      ...last,
+      toolCallIds: [...last.toolCallIds, toolCallId]
+    };
+    return next;
+  }
+  next.push({
+    id: `seg_act_${segmentIndex ?? next.length}`,
+    kind: "activity",
+    reasoning: "",
+    toolCallIds: [toolCallId],
+    startedAt: timestamp
+  });
+  return next;
+}
+
+function appendTextToSegments(
+  segments: UiTimelineSegment[] | undefined,
+  delta: string,
+  timestamp: string,
+  segmentIndex?: number
+): UiTimelineSegment[] {
+  if (!delta) return segments ?? [];
+  const next = [...(segments ?? [])];
+  const last = next[next.length - 1];
+  if (last && last.kind === "text") {
+    next[next.length - 1] = {
+      ...last,
+      text: last.text + delta
+    };
+    return next;
+  }
+  if (last && last.kind === "activity" && !last.completedAt) {
+    next[next.length - 1] = {
+      ...last,
+      completedAt: timestamp
+    };
+  }
+  const cleanedInitial = next.length > 0 ? delta.replace(/^\n+/, "") : delta;
+  if (!cleanedInitial) {
+    return next;
+  }
+  next.push({
+    id: `seg_txt_${segmentIndex ?? next.length}`,
+    kind: "text",
+    text: cleanedInitial
+  });
+  return next;
+}
+
+function finalizeSegmentsOnComplete(
+  segments: UiTimelineSegment[] | undefined,
+  content: string,
+  reasoning: string | undefined,
+  startedAt: string,
+  completedAt: string
+): UiTimelineSegment[] {
+  let next: UiTimelineSegment[] = (segments ?? []).map((seg) =>
+    seg.kind === "activity" && !seg.completedAt ? { ...seg, completedAt } : seg
+  );
+
+  if (reasoning && reasoning.trim().length > 0) {
+    const existingReasoning = next
+      .filter((seg): seg is Extract<UiTimelineSegment, { kind: "activity" }> => seg.kind === "activity")
+      .map((seg) => seg.reasoning)
+      .join("");
+    if (!existingReasoning.trim()) {
+      const firstActIdx = next.findIndex((seg) => seg.kind === "activity");
+      if (firstActIdx >= 0) {
+        const target = next[firstActIdx] as Extract<UiTimelineSegment, { kind: "activity" }>;
+        next = [...next];
+        next[firstActIdx] = { ...target, reasoning };
+      } else {
+        next = [
+          {
+            id: "seg_act_0",
+            kind: "activity",
+            reasoning,
+            toolCallIds: [],
+            startedAt,
+            completedAt
+          },
+          ...next
+        ];
+      }
+    }
+  }
+
+  if (content && content.trim().length > 0) {
+    const textIndices: number[] = [];
+    next.forEach((seg, idx) => {
+      if (seg.kind === "text") textIndices.push(idx);
+    });
+    if (textIndices.length === 0) {
+      next = [
+        ...next,
+        {
+          id: `seg_txt_${next.length}`,
+          kind: "text",
+          text: content
+        }
+      ];
+    } else if (textIndices.length === 1) {
+      const idx = textIndices[0]!;
+      const target = next[idx] as Extract<UiTimelineSegment, { kind: "text" }>;
+      if (target.text !== content) {
+        next = [...next];
+        next[idx] = { ...target, text: content };
+      }
+    }
+  }
+
+  return next;
+}
+
 function settleMessagesOnTerminate(
   msgs: UiChatMessage[],
-  markRunningToolsAsError: boolean
+  markRunningToolsAsError: boolean,
+  settledAt = new Date().toISOString()
 ): UiChatMessage[] {
   let changed = false;
   const next = msgs.map((m) => {
-    const hasStreaming = Boolean(m.isStreaming);
+    const hasStreaming = Boolean(m.isStreaming || m.optimistic);
     const hasRunningTool =
       markRunningToolsAsError && m.toolCalls.some((tc) => tc.status === "running");
-    if (!hasStreaming && !hasRunningTool) return m;
+    const hasOpenActivity = Boolean(
+      m.segments?.some((seg) => seg.kind === "activity" && !seg.completedAt)
+    );
+    if (!hasStreaming && !hasRunningTool && !hasOpenActivity) return m;
     changed = true;
     return {
       ...m,
       isStreaming: false,
+      optimistic: false,
+      ...(m.segments
+        ? {
+            segments: m.segments.map((seg) =>
+              seg.kind === "activity" && !seg.completedAt
+                ? { ...seg, completedAt: settledAt }
+                : seg
+            )
+          }
+        : {}),
       toolCalls: hasRunningTool
         ? m.toolCalls.map((tc) =>
             tc.status === "running"
@@ -1204,34 +1451,44 @@ function buildMessagesFromEvents(
 
   const ensureAssistantMsg = (messageId: string, ts: string, seq: number): UiChatMessage => {
     let found = messages.find((m) => m.id === messageId);
-    if (!found) {
-      found = {
-        id: messageId,
-        role: "assistant",
-        text: "",
-        toolCalls: [],
-        diffs: [],
-        artifacts: [],
-        createdAt: ts,
-        isStreaming: true,
-        seq,
-        turnUserMessageId: findLatestUserIdInMessages(messages)
-      };
-      messages.push(found);
-    }
-    return found;
-  };
-
-  const ensureLatestAssistant = (ts: string, seq: number): UiChatMessage => {
+    if (found) return found;
     const last = messages[messages.length - 1];
-    if (last && last.role === "assistant") return last;
-    const msg: UiChatMessage = {
-      id: `ast_implicit_${ts}`,
+    if (canAdoptAssistantPlaceholder(last)) {
+      last!.id = messageId;
+      last!.optimistic = false;
+      return last!;
+    }
+    found = {
+      id: messageId,
       role: "assistant",
       text: "",
       toolCalls: [],
       diffs: [],
       artifacts: [],
+      segments: [],
+      createdAt: ts,
+      isStreaming: true,
+      seq,
+      turnUserMessageId: findLatestUserIdInMessages(messages)
+    };
+    messages.push(found);
+    return found;
+  };
+
+  const ensureLatestAssistant = (ts: string, seq: number, preferredId?: string): UiChatMessage => {
+    if (preferredId) {
+      return ensureAssistantMsg(preferredId, ts, seq);
+    }
+    const last = messages[messages.length - 1];
+    if (last && last.role === "assistant") return last;
+    const msg: UiChatMessage = {
+      id: `ast_implicit_${ts}_${seq}`,
+      role: "assistant",
+      text: "",
+      toolCalls: [],
+      diffs: [],
+      artifacts: [],
+      segments: [],
       createdAt: ts,
       isStreaming: true,
       seq,
@@ -1264,22 +1521,42 @@ function buildMessagesFromEvents(
       case "reasoning.delta": {
         const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq);
         msg.reasoning = (msg.reasoning ?? "") + ev.delta;
+        msg.segments = appendReasoningToSegments(
+          msg.segments,
+          ev.delta,
+          env.timestamp,
+          ev.segmentIndex
+        );
         break;
       }
       case "token.delta": {
         const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq);
         msg.text += ev.delta;
+        msg.segments = appendTextToSegments(
+          msg.segments,
+          ev.delta,
+          env.timestamp,
+          ev.segmentIndex
+        );
         break;
       }
       case "message.completed": {
         const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq);
         msg.text = ev.content;
         if (ev.reasoning) msg.reasoning = ev.reasoning;
+        msg.segments = finalizeSegmentsOnComplete(
+          msg.segments,
+          ev.content,
+          ev.reasoning ?? msg.reasoning,
+          msg.createdAt,
+          env.timestamp
+        );
         if (ev.usage) {
           msg.usage = mergeMessageUsage(msg.usage, ev.usage);
           sessionUsage = mergeUsageIntoSessionSummary(sessionUsage, ev.usage, 1);
         }
         msg.isStreaming = false;
+        msg.optimistic = false;
         break;
       }
       case "checkpoint.recorded": {
@@ -1307,28 +1584,88 @@ function buildMessagesFromEvents(
         break;
       }
       case "tool.started": {
-        const msg = ensureLatestAssistant(env.timestamp, env.seq);
-        if (!msg.toolCalls.some((t) => t.toolCallId === ev.toolCallId)) {
+        const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId);
+        const existingTc = msg.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
+        if (!existingTc) {
           msg.toolCalls.push({
             toolCallId: ev.toolCallId,
             toolName: ev.toolName,
             args: ev.args,
             category: ev.category,
-            status: "running"
+            status: "running",
+            ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
           });
+        } else {
+          existingTc.args = { ...existingTc.args, ...ev.args };
+        }
+        msg.segments = appendToolToSegments(
+          msg.segments,
+          ev.toolCallId,
+          env.timestamp,
+          ev.segmentIndex
+        );
+        break;
+      }
+      case "tool.updated": {
+        let matched = false;
+        for (let i = messages.length - 1; i >= 0; i--) {
+          const tc = messages[i]!.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
+          if (tc) {
+            if (ev.toolName) tc.toolName = ev.toolName;
+            tc.args = { ...tc.args, ...ev.args };
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) {
+          const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId);
+          msg.toolCalls.push({
+            toolCallId: ev.toolCallId,
+            toolName: ev.toolName ?? "tool",
+            args: ev.args,
+            category: "system",
+            status: "running",
+            ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
+          });
+          msg.segments = appendToolToSegments(
+            msg.segments,
+            ev.toolCallId,
+            env.timestamp,
+            ev.segmentIndex
+          );
         }
         break;
       }
       case "tool.completed": {
+        let matched = false;
         for (let i = messages.length - 1; i >= 0; i--) {
           const tc = messages[i]!.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
           if (tc) {
+            if (ev.args) {
+              tc.args = { ...tc.args, ...ev.args };
+            }
             tc.result = ev.result;
             tc.durationMs = ev.durationMs;
             tc.isError = ev.isError;
             tc.status = "complete";
+            matched = true;
             break;
           }
+        }
+        if (!matched) {
+          const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId);
+          msg.toolCalls.push({
+            toolCallId: ev.toolCallId,
+            toolName: ev.toolName,
+            args: ev.args ?? {},
+            category: "system",
+            result: ev.result,
+            durationMs: ev.durationMs,
+            isError: ev.isError,
+            status: "complete",
+            ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
+          });
+          msg.segments = appendToolToSegments(msg.segments, ev.toolCallId, env.timestamp);
         }
         break;
       }
@@ -3879,6 +4216,22 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           ? s.activeDiffId
           : null;
 
+      const preserveOptimisticTurn =
+        inFlightOptimisticTurn !== null &&
+        inFlightOptimisticTurn.epoch === startEpoch &&
+        (inFlightOptimisticTurn.targetSessionId === null ||
+          inFlightOptimisticTurn.targetSessionId === sessionId) &&
+        built.messages.length === 0;
+      if (preserveOptimisticTurn && inFlightOptimisticTurn) {
+        inFlightOptimisticTurn.targetSessionId = sessionId;
+      } else if (
+        inFlightOptimisticTurn &&
+        inFlightOptimisticTurn.targetSessionId !== null &&
+        inFlightOptimisticTurn.targetSessionId !== sessionId
+      ) {
+        inFlightOptimisticTurn = null;
+      }
+
       return {
         activeSessionId: sessionId,
         activeEphemeralSession: isEphemeralTarget ? detail.session : null,
@@ -3891,7 +4244,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         pendingSessionWorkspaceRoot: null,
         pendingSessionUseWorktree: false,
         pendingSessionIsEphemeral: false,
-        messages: built.messages,
+        messages:
+          preserveOptimisticTurn && inFlightOptimisticTurn
+            ? [inFlightOptimisticTurn.userMsg, inFlightOptimisticTurn.astMsg]
+            : built.messages,
         pendingAttachments: targetDraft.pendingAttachments,
         todos: detail.todos,
         diffs: detail.diffs,
@@ -4522,14 +4878,90 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       (content.trim() || preSessionAttachments.map((a) => a.name).join(", ")).slice(0, 48) ||
       undefined;
     let targetSessionId: string | null = get().activeSessionId;
+
+    // 0ms 乐观渲染：点击发送后立即呈现用户消息气泡与单行动态思考栏，消除服务端首包前的空白等待
+    const now = new Date().toISOString();
+    const optSeq = ++optimisticMsgSeq;
+    const optUserId = `opt_usr_${Date.now()}_${optSeq}`;
+    const optAstId = `opt_ast_${Date.now()}_${optSeq}`;
+    const initialOptimisticAttachments = get().pendingAttachments;
+    const optUserMsg: UiChatMessage = {
+      id: optUserId,
+      role: "user",
+      text: content,
+      ...(initialOptimisticAttachments.length > 0
+        ? { attachments: initialOptimisticAttachments }
+        : {}),
+      toolCalls: [],
+      diffs: [],
+      artifacts: [],
+      createdAt: now,
+      turnUserMessageId: optUserId,
+      optimistic: true
+    };
+    const optAstMsg: UiChatMessage = {
+      id: optAstId,
+      role: "assistant",
+      text: "",
+      toolCalls: [],
+      diffs: [],
+      artifacts: [],
+      segments: [],
+      createdAt: now,
+      isStreaming: true,
+      turnUserMessageId: optUserId,
+      optimistic: true
+    };
+    const optimisticHandle = {
+      epoch: serverEpoch,
+      targetSessionId,
+      userMsg: optUserMsg,
+      astMsg: optAstMsg
+    };
+    inFlightOptimisticTurn = optimisticHandle;
+    set((s) => ({
+      messages: [
+        ...s.messages.filter(
+          (m) =>
+            !(
+              m.role === "assistant" &&
+              m.optimistic &&
+              !m.text &&
+              !m.reasoning &&
+              m.toolCalls.length === 0
+            )
+        ),
+        optUserMsg,
+        optAstMsg
+      ],
+      sessionError: null
+    }));
+
+    const clearOptimisticPlaceholders = () => {
+      if (inFlightOptimisticTurn === optimisticHandle) {
+        inFlightOptimisticTurn = null;
+      }
+      set((s) => {
+        const hasOpt = s.messages.some((m) => m.id === optUserId || m.id === optAstId);
+        if (!hasOpt) return {};
+        return {
+          messages: s.messages.filter((m) => m.id !== optUserId && m.id !== optAstId)
+        };
+      });
+    };
+
     try {
       if (needsLocalDaemonRuntimeContextRefresh(get())) {
         await get().syncLocalDaemonRuntimeContext();
       }
 
       const activeSessionId = await ensureActiveSessionId(get, set, { title: initialTitle });
-      if (!activeSessionId) return false;
+      if (!activeSessionId) {
+        clearOptimisticPlaceholders();
+        return false;
+      }
       targetSessionId = activeSessionId;
+      optimisticHandle.targetSessionId = activeSessionId;
       const { client, pendingAttachments } = get();
       const attachmentsToSend =
         pendingAttachments.length > 0 ? pendingAttachments : preSessionAttachments;
@@ -4543,6 +4975,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         content,
         attachments: attachmentsToSend
       });
+      if (inFlightOptimisticTurn === optimisticHandle) {
+        inFlightOptimisticTurn = null;
+      }
 
       // 仅在 session.send RPC 成功后精确清除本次发送的附件，避免失败时永久丢失待发附件
       if (attachmentsToSend.length > 0) {
@@ -4594,6 +5029,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }
       return true;
     } catch (err) {
+      clearOptimisticPlaceholders();
       const reason = err instanceof Error ? err.message : String(err);
       const message = reason.trim() || "发送消息时发生未知错误。";
       const fallbackSessionId = targetSessionId ?? get().activeSessionId;
@@ -6125,6 +6561,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       const ensureAst = (msgId: string): number => {
         const idx = nextMsgs.findIndex((m) => m.id === msgId);
         if (idx >= 0) return idx;
+        const lastIdx = nextMsgs.length - 1;
+        if (lastIdx >= 0 && canAdoptAssistantPlaceholder(nextMsgs[lastIdx])) {
+          nextMsgs[lastIdx] = {
+            ...nextMsgs[lastIdx]!,
+            id: msgId,
+            optimistic: false,
+            seq: nextMsgs[lastIdx]!.seq ?? env.seq
+          };
+          return lastIdx;
+        }
         nextMsgs.push({
           id: msgId,
           role: "assistant",
@@ -6132,12 +6578,24 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           toolCalls: [],
           diffs: [],
           artifacts: [],
+          segments: [],
           createdAt: env.timestamp,
           isStreaming: true,
           seq: env.seq,
           turnUserMessageId: findLatestUserIdInMessages(nextMsgs)
         });
         return nextMsgs.length - 1;
+      };
+
+      const ensureTrailingAst = (preferredId?: string): number => {
+        if (preferredId) {
+          return ensureAst(preferredId);
+        }
+        const lastIdx = nextMsgs.length - 1;
+        if (lastIdx >= 0 && nextMsgs[lastIdx]!.role === "assistant") {
+          return lastIdx;
+        }
+        return ensureAst(`ast_${env.runId}`);
       };
 
       switch (ev.type) {
@@ -6148,7 +6606,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             nextInterruptSubmitting = false;
             nextInterruptError = null;
             nextSessionError = null;
-            nextMsgs = settleMessagesOnTerminate(nextMsgs, false);
+            nextMsgs = settleMessagesOnTerminate(nextMsgs, false, env.timestamp);
           } else if (ev.status === "running") {
             nextInterrupt = null;
             nextInterruptSubmitting = false;
@@ -6158,57 +6616,107 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             nextInterrupt = null;
             nextInterruptSubmitting = false;
             nextInterruptError = null;
-            nextMsgs = settleMessagesOnTerminate(nextMsgs, false);
+            nextMsgs = settleMessagesOnTerminate(nextMsgs, false, env.timestamp);
           } else if (ev.status === "error") {
             nextInterrupt = null;
             nextInterruptSubmitting = false;
             nextInterruptError = null;
-            nextMsgs = settleMessagesOnTerminate(nextMsgs, true);
+            nextMsgs = settleMessagesOnTerminate(nextMsgs, true, env.timestamp);
             nextSessionError = resolveSessionStatusError(nextSessionError, ev.reason, env.timestamp);
           }
           break;
-        case "message.user":
+        case "message.user": {
           nextSessionError = null;
-          nextMsgs.push({
-            id: ev.messageId,
-            role: "user",
-            text: ev.content,
-            attachments: ev.attachments,
-            toolCalls: [],
-            diffs: [],
-            artifacts: [],
-            createdAt: env.timestamp,
-            seq: env.seq,
-            turnUserMessageId: ev.messageId
-          });
+          if (inFlightOptimisticTurn?.targetSessionId === env.sessionId) {
+            inFlightOptimisticTurn = null;
+          }
+          const existingIdx = nextMsgs.findIndex((m) => m.id === ev.messageId);
+          if (existingIdx >= 0) {
+            break;
+          }
+          const optIdx = nextMsgs.findIndex((m) => m.role === "user" && m.optimistic);
+          if (optIdx >= 0) {
+            const prevOptId = nextMsgs[optIdx]!.id;
+            nextMsgs[optIdx] = {
+              ...nextMsgs[optIdx]!,
+              id: ev.messageId,
+              text: ev.content,
+              attachments: ev.attachments ?? nextMsgs[optIdx]!.attachments,
+              createdAt: env.timestamp,
+              seq: env.seq,
+              turnUserMessageId: ev.messageId,
+              optimistic: false
+            };
+            for (let j = optIdx + 1; j < nextMsgs.length; j += 1) {
+              if (nextMsgs[j]!.turnUserMessageId === prevOptId) {
+                nextMsgs[j] = {
+                  ...nextMsgs[j]!,
+                  turnUserMessageId: ev.messageId
+                };
+              }
+            }
+          } else {
+            nextMsgs.push({
+              id: ev.messageId,
+              role: "user",
+              text: ev.content,
+              attachments: ev.attachments,
+              toolCalls: [],
+              diffs: [],
+              artifacts: [],
+              createdAt: env.timestamp,
+              seq: env.seq,
+              turnUserMessageId: ev.messageId
+            });
+          }
           break;
+        }
         case "reasoning.delta": {
           const i = ensureAst(ev.messageId);
+          const cur = nextMsgs[i]!;
           nextMsgs[i] = {
-            ...nextMsgs[i]!,
-            reasoning: (nextMsgs[i]!.reasoning ?? "") + ev.delta
+            ...cur,
+            reasoning: (cur.reasoning ?? "") + ev.delta,
+            segments: appendReasoningToSegments(
+              cur.segments,
+              ev.delta,
+              env.timestamp,
+              ev.segmentIndex
+            )
           };
           break;
         }
         case "token.delta": {
           const i = ensureAst(ev.messageId);
+          const cur = nextMsgs[i]!;
           nextMsgs[i] = {
-            ...nextMsgs[i]!,
-            text: nextMsgs[i]!.text + ev.delta
+            ...cur,
+            text: cur.text + ev.delta,
+            segments: appendTextToSegments(cur.segments, ev.delta, env.timestamp, ev.segmentIndex)
           };
           break;
         }
         case "message.completed": {
           const i = ensureAst(ev.messageId);
+          const cur = nextMsgs[i]!;
           const mergedUsage = ev.usage
-            ? mergeMessageUsage(nextMsgs[i]!.usage, ev.usage)
-            : nextMsgs[i]!.usage;
+            ? mergeMessageUsage(cur.usage, ev.usage)
+            : cur.usage;
+          const nextReasoning = ev.reasoning ?? cur.reasoning;
           nextMsgs[i] = {
-            ...nextMsgs[i]!,
+            ...cur,
             text: ev.content,
-            reasoning: ev.reasoning ?? nextMsgs[i]!.reasoning,
+            reasoning: nextReasoning,
+            segments: finalizeSegmentsOnComplete(
+              cur.segments,
+              ev.content,
+              nextReasoning,
+              cur.createdAt,
+              env.timestamp
+            ),
             ...(mergedUsage ? { usage: mergedUsage } : {}),
-            isStreaming: false
+            isStreaming: false,
+            optimistic: false
           };
           if (ev.usage) {
             nextSessionUsage = mergeUsageIntoSessionSummary(nextSessionUsage, ev.usage, 1);
@@ -6254,42 +6762,129 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           break;
         }
         case "tool.started": {
-          let i = nextMsgs.length - 1;
-          if (i < 0 || nextMsgs[i]!.role !== "assistant") {
-            i = ensureAst(`ast_${env.runId}`);
-          }
+          const i = ensureTrailingAst(ev.messageId);
           const existing = nextMsgs[i]!;
-          nextMsgs[i] = {
-            ...existing,
-            toolCalls: [
+          const existingTcIdx = existing.toolCalls.findIndex(
+            (t) => t.toolCallId === ev.toolCallId
+          );
+          let nextToolCalls: UiToolCallRecord[];
+          if (existingTcIdx >= 0) {
+            nextToolCalls = [...existing.toolCalls];
+            nextToolCalls[existingTcIdx] = {
+              ...nextToolCalls[existingTcIdx]!,
+              args: { ...nextToolCalls[existingTcIdx]!.args, ...ev.args }
+            };
+          } else {
+            nextToolCalls = [
               ...existing.toolCalls,
               {
                 toolCallId: ev.toolCallId,
                 toolName: ev.toolName,
                 args: ev.args,
                 category: ev.category,
-                status: "running"
+                status: "running",
+                ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
               }
-            ]
+            ];
+          }
+          nextMsgs[i] = {
+            ...existing,
+            toolCalls: nextToolCalls,
+            segments: appendToolToSegments(
+              existing.segments,
+              ev.toolCallId,
+              env.timestamp,
+              ev.segmentIndex
+            )
           };
           break;
         }
-        case "tool.completed": {
+        case "tool.updated": {
+          let matched = false;
           for (let i = nextMsgs.length - 1; i >= 0; i--) {
             const m = nextMsgs[i]!;
             const tcIdx = m.toolCalls.findIndex((t) => t.toolCallId === ev.toolCallId);
             if (tcIdx >= 0) {
               const updatedCalls = [...m.toolCalls];
+              const prevTc = updatedCalls[tcIdx]!;
               updatedCalls[tcIdx] = {
-                ...updatedCalls[tcIdx]!,
+                ...prevTc,
+                ...(ev.toolName ? { toolName: ev.toolName } : {}),
+                args: { ...prevTc.args, ...ev.args }
+              };
+              nextMsgs[i] = { ...m, toolCalls: updatedCalls };
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) {
+            const i = ensureTrailingAst(ev.messageId);
+            const existing = nextMsgs[i]!;
+            nextMsgs[i] = {
+              ...existing,
+              toolCalls: [
+                ...existing.toolCalls,
+                {
+                  toolCallId: ev.toolCallId,
+                  toolName: ev.toolName ?? "tool",
+                  args: ev.args,
+                  category: "system",
+                  status: "running",
+                  ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
+                }
+              ],
+              segments: appendToolToSegments(
+                existing.segments,
+                ev.toolCallId,
+                env.timestamp,
+                ev.segmentIndex
+              )
+            };
+          }
+          break;
+        }
+        case "tool.completed": {
+          let matched = false;
+          for (let i = nextMsgs.length - 1; i >= 0; i--) {
+            const m = nextMsgs[i]!;
+            const tcIdx = m.toolCalls.findIndex((t) => t.toolCallId === ev.toolCallId);
+            if (tcIdx >= 0) {
+              const updatedCalls = [...m.toolCalls];
+              const prevTc = updatedCalls[tcIdx]!;
+              updatedCalls[tcIdx] = {
+                ...prevTc,
+                ...(ev.args ? { args: { ...prevTc.args, ...ev.args } } : {}),
                 result: ev.result,
                 durationMs: ev.durationMs,
                 isError: ev.isError,
                 status: "complete"
               };
               nextMsgs[i] = { ...m, toolCalls: updatedCalls };
+              matched = true;
               break;
             }
+          }
+          if (!matched) {
+            const i = ensureTrailingAst(ev.messageId);
+            const existing = nextMsgs[i]!;
+            nextMsgs[i] = {
+              ...existing,
+              toolCalls: [
+                ...existing.toolCalls,
+                {
+                  toolCallId: ev.toolCallId,
+                  toolName: ev.toolName,
+                  args: ev.args ?? {},
+                  category: "system",
+                  result: ev.result,
+                  durationMs: ev.durationMs,
+                  isError: ev.isError,
+                  status: "complete",
+                  ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
+                }
+              ],
+              segments: appendToolToSegments(existing.segments, ev.toolCallId, env.timestamp)
+            };
           }
           break;
         }

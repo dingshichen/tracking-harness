@@ -366,12 +366,15 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       { signal: controller.signal, headers }
     );
 
+    req.raw.socket?.setNoDelay?.(true);
     reply.raw.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
+      "X-Accel-Buffering": "no",
       Connection: "keep-alive",
       "Access-Control-Allow-Origin": "*"
     });
+    reply.raw.flushHeaders?.();
 
     const reader = upstream.body?.getReader();
     if (!reader) {
@@ -419,28 +422,66 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         return;
       }
 
-      const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(consumed.workspaceId);
+      // 必须在任何异步 await（如沙箱唤醒/健康检查）前同步挂载客户端消息与断开监听，
+      // 防止浏览器在 socket.onopen 首帧发出的 subscribe 指令在 await 期间被丢弃。
+      const pendingMsgs: string[] = [];
+      let upstreamWs: WebSocket | null = null;
+      let clientClosed = false;
+      let untrack: () => void = () => {};
+
+      const cleanup = () => {
+        untrack();
+        if (
+          upstreamWs &&
+          (upstreamWs.readyState === WebSocket.OPEN ||
+            upstreamWs.readyState === WebSocket.CONNECTING)
+        ) {
+          upstreamWs.close();
+        }
+        if (clientSocket.readyState === 1) clientSocket.close();
+      };
+      untrack = deps.connections.track(consumed.userId, cleanup);
+
+      clientSocket.on("message", (buf) => {
+        const msg = buf.toString();
+        if (upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
+          upstreamWs.send(msg);
+        } else {
+          pendingMsgs.push(msg);
+        }
+      });
+      clientSocket.on("close", () => {
+        clientClosed = true;
+        cleanup();
+      });
+      clientSocket.on("error", () => {
+        clientClosed = true;
+        cleanup();
+      });
+
+      let endpoint: Awaited<ReturnType<WorkspaceService["ensureWorkspaceSandboxRunning"]>>;
+      try {
+        endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(consumed.workspaceId);
+      } catch {
+        cleanup();
+        return;
+      }
+      if (clientClosed || clientSocket.readyState !== 1) {
+        cleanup();
+        return;
+      }
+
       const wsHeaders: Record<string, string> = {};
       if (endpoint.internalToken) {
         wsHeaders["x-harness-internal-token"] = endpoint.internalToken;
       }
 
-      const upstreamWs = new WebSocket(`${endpoint.serverUrl.replace(/^http/, "ws")}/ws`, {
+      upstreamWs = new WebSocket(`${endpoint.serverUrl.replace(/^http/, "ws")}/ws`, {
         headers: wsHeaders
       });
-      const pendingMsgs: string[] = [];
-
-      const cleanup = () => {
-        untrack();
-        if (upstreamWs.readyState === WebSocket.OPEN || upstreamWs.readyState === WebSocket.CONNECTING) {
-          upstreamWs.close();
-        }
-        if (clientSocket.readyState === 1) clientSocket.close();
-      };
-      const untrack = deps.connections.track(consumed.userId, cleanup);
 
       upstreamWs.on("open", () => {
-        while (pendingMsgs.length > 0) {
+        while (pendingMsgs.length > 0 && upstreamWs?.readyState === WebSocket.OPEN) {
           upstreamWs.send(pendingMsgs.shift()!);
         }
       });
@@ -451,16 +492,6 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         }
       });
 
-      clientSocket.on("message", (buf) => {
-        const msg = buf.toString();
-        if (upstreamWs.readyState === WebSocket.OPEN) {
-          upstreamWs.send(msg);
-        } else {
-          pendingMsgs.push(msg);
-        }
-      });
-
-      clientSocket.on("close", cleanup);
       upstreamWs.on("close", cleanup);
       upstreamWs.on("error", cleanup);
     }
