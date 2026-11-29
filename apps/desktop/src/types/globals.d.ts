@@ -1,21 +1,3 @@
-declare module "@novnc/novnc" {
-  export default class RFB {
-    scaleViewport: boolean;
-    resizeSession: boolean;
-    constructor(
-      target: HTMLElement,
-      url: string,
-      options?: {
-        shared?: boolean;
-        credentials?: { username?: string; password?: string; target?: string };
-      }
-    );
-    addEventListener(type: "connect" | "disconnect", listener: () => void): void;
-    removeEventListener(type: "connect" | "disconnect", listener: () => void): void;
-    disconnect(): void;
-  }
-}
-
 declare const __STARTUP_CONTROL_CENTER_URL__: string | undefined;
 declare const __STARTUP_CONTROL_CENTER_PORTAL_URL__: string | undefined;
 

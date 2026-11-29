@@ -10,8 +10,14 @@ declare module "@novnc/novnc" {
         credentials?: { username?: string; password?: string; target?: string };
       }
     );
-    addEventListener(type: "connect" | "disconnect" | "credentialsrequired", listener: () => void): void;
-    removeEventListener(type: "connect" | "disconnect" | "credentialsrequired", listener: () => void): void;
+    addEventListener(
+      type: "connect" | "disconnect" | "credentialsrequired",
+      listener: () => void
+    ): void;
+    removeEventListener(
+      type: "connect" | "disconnect" | "credentialsrequired",
+      listener: () => void
+    ): void;
     disconnect(): void;
   }
 }

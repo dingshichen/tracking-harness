@@ -82,13 +82,70 @@ export interface GatewayProxyDeps {
   resolveMcpOAuthGatewayUrl?: (reqHost?: string, proto?: string) => string;
 }
 
-function rewriteVncUrls(payload: string, req: FastifyRequest, workspaceId: string): string {
+const KNOWN_SANDBOX_VNC_BASES = [
+  "ws://127.0.0.1:6080",
+  "ws://localhost:6080",
+  "ws://0.0.0.0:6080",
+  "ws://[::1]:6080",
+  "wss://127.0.0.1:6080",
+  "wss://localhost:6080"
+] as const;
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function normalizeVncOriginBase(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") return null;
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 将沙箱内网或容器侧 VNC WebSocket 地址统一重写为受中控一次性 ticket 保护的外部代理端点，
+ * 并清理可能附带的 /websockify 子路径或旧查询参数，避免泄露内网地址或可复用票据。
+ * @author ding.shichen
+ */
+export function rewriteVncUrls(
+  payload: string,
+  req: Pick<FastifyRequest, "headers">,
+  workspaceId: string,
+  internalVncWsUrl?: string
+): string {
   const host = req.headers.host ?? "127.0.0.1:17721";
-  const proto = req.headers["x-forwarded-proto"] === "https" ? "wss" : "ws";
+  const rawForwardedProto = req.headers["x-forwarded-proto"];
+  const firstProto =
+    (Array.isArray(rawForwardedProto) ? rawForwardedProto[0] : rawForwardedProto)
+      ?.split(",")[0]
+      ?.trim()
+      .toLowerCase() ?? "";
+  const proto = firstProto === "https" ? "wss" : "ws";
   const proxiedVnc = `${proto}://${host}/vnc/${encodeURIComponent(workspaceId)}`;
-  return payload
-    .replaceAll("ws://127.0.0.1:6080", proxiedVnc)
-    .replaceAll("ws://localhost:6080", proxiedVnc);
+
+  const internalBases = new Set<string>(KNOWN_SANDBOX_VNC_BASES);
+  if (internalVncWsUrl) {
+    const trimmed = internalVncWsUrl.trim().replace(/\/+$/, "");
+    if (trimmed) internalBases.add(trimmed);
+    const originBase = normalizeVncOriginBase(trimmed);
+    if (originBase) internalBases.add(originBase);
+  }
+
+  let rewritten = payload;
+  for (const base of internalBases) {
+    const pattern = new RegExp(`${escapeRegExp(base)}(?:/[^\\s"'\\\\]*)?`, "gi");
+    rewritten = rewritten.replace(pattern, proxiedVnc);
+  }
+
+  // 兜底重写 JSON 载荷中任意 vncUrl / vncEndpoint 的 ws(s):// 值（含带旧 ticket 或容器 IP 的地址）
+  rewritten = rewritten.replace(
+    /("(?:vncUrl|vncEndpoint)"\s*:\s*")wss?:\/\/[^"]+(")/gi,
+    `$1${proxiedVnc}$2`
+  );
+  return rewritten;
 }
 
 async function resolveTargetWorkspaceId(
@@ -321,6 +378,33 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       } catch {
         // 忽略审计解析异常，不阻塞沙箱主流程
       }
+    } else if (upstream.ok && body?.method === "session.resumeTakeover") {
+      try {
+        const parsed = JSON.parse(text) as { result?: { resumed?: boolean }; error?: unknown };
+        const targetSessionId =
+          typeof body.params?.sessionId === "string" ? body.params.sessionId : undefined;
+        if (!parsed.error && parsed.result?.resumed && targetSessionId) {
+          await deps.auditService.record({
+            orgId: ctx.activeOrg.id,
+            actorUserId: ctx.user.id,
+            actorEmail: ctx.user.email,
+            action: "session.takeover.resolve",
+            targetType: "session",
+            targetId: targetSessionId,
+            sourceIp: ctx.sourceIp,
+            result: "success",
+            detail: {
+              workspaceId,
+              interruptId:
+                typeof body.params?.interruptId === "string" ? body.params.interruptId : null,
+              resolution:
+                typeof body.params?.resolution === "string" ? body.params.resolution : null
+            }
+          });
+        }
+      } catch {
+        // 忽略审计解析异常，不阻塞沙箱主流程
+      }
     }
 
     if (body?.method === "routine.upsert" || body?.method === "routine.delete") {
@@ -347,7 +431,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       }
     }
 
-    const rewritten = rewriteVncUrls(text, req, workspaceId);
+    const rewritten = rewriteVncUrls(text, req, workspaceId, endpoint.vncWsUrl);
     return reply.status(upstream.status).type("application/json").send(rewritten);
   });
 
@@ -433,12 +517,25 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       return reply;
     }
     const decoder = new TextDecoder();
+    let sseBuffer = "";
     try {
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
-        const text = decoder.decode(value, { stream: true });
-        reply.raw.write(rewriteVncUrls(text, req, workspaceId));
+        sseBuffer += decoder.decode(value, { stream: true });
+        const lastNewline = sseBuffer.lastIndexOf("\n");
+        if (lastNewline >= 0) {
+          const completeChunk = sseBuffer.slice(0, lastNewline + 1);
+          sseBuffer = sseBuffer.slice(lastNewline + 1);
+          reply.raw.write(rewriteVncUrls(completeChunk, req, workspaceId, endpoint.vncWsUrl));
+        }
+      }
+      const tail = decoder.decode();
+      if (tail) {
+        sseBuffer += tail;
+      }
+      if (sseBuffer) {
+        reply.raw.write(rewriteVncUrls(sseBuffer, req, workspaceId, endpoint.vncWsUrl));
       }
     } catch {
       // 流已关闭或被主动吊销断开
@@ -539,7 +636,9 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
       upstreamWs.on("message", (buf) => {
         if (clientSocket.readyState === 1) {
-          clientSocket.send(rewriteVncUrls(buf.toString(), req, consumed.workspaceId));
+          clientSocket.send(
+            rewriteVncUrls(buf.toString(), req, consumed.workspaceId, endpoint.vncWsUrl)
+          );
         }
       });
 
@@ -682,41 +781,102 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         return;
       }
 
-      await deps.auditService.record({
-        orgId: consumed.orgId,
-        actorUserId: consumed.userId,
-        action: "vnc.takeover.connect",
-        targetType: "workspace",
-        targetId: workspaceId,
-        sourceIp: extractClientIp(req),
-        result: "success"
-      });
-
-      const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(workspaceId);
-      const upstreamVnc = new WebSocket(endpoint.vncWsUrl);
+      // 在任何异步 await（审计写入 / 沙箱唤醒）前同步挂载客户端帧缓冲与断开监听，
+      // 防止 noVNC RFB 握手首帧在等待上游连接期间丢失。
+      const pendingClientFrames: Array<{ data: WebSocket.RawData; isBinary: boolean }> = [];
+      let upstreamVnc: WebSocket | null = null;
+      let clientClosed = false;
+      let cleanedUp = false;
+      let untrack: () => void = () => {};
 
       const cleanup = () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
         untrack();
-        if (upstreamVnc.readyState === WebSocket.OPEN || upstreamVnc.readyState === WebSocket.CONNECTING) {
-          upstreamVnc.close();
+        if (upstreamVnc) {
+          if (upstreamVnc.readyState === WebSocket.OPEN) {
+            upstreamVnc.close();
+          } else if (upstreamVnc.readyState === WebSocket.CONNECTING) {
+            upstreamVnc.terminate();
+          }
         }
         if (clientSocket.readyState === 1) clientSocket.close();
       };
-      const untrack = deps.connections.track(consumed.userId, cleanup);
+      untrack = deps.connections.track(consumed.userId, cleanup);
 
+      clientSocket.on("message", (data, isBinary) => {
+        if (upstreamVnc && upstreamVnc.readyState === WebSocket.OPEN) {
+          upstreamVnc.send(data, { binary: isBinary });
+        } else if (!clientClosed) {
+          pendingClientFrames.push({ data, isBinary });
+        }
+      });
+      clientSocket.on("close", () => {
+        clientClosed = true;
+        cleanup();
+      });
+      clientSocket.on("error", () => {
+        clientClosed = true;
+        cleanup();
+      });
+
+      try {
+        await deps.auditService.record({
+          orgId: consumed.orgId,
+          actorUserId: consumed.userId,
+          action: "vnc.takeover.connect",
+          targetType: "workspace",
+          targetId: workspaceId,
+          sourceIp: extractClientIp(req),
+          result: "success"
+        });
+      } catch {
+        // 审计写入异常不阻断后续资源清理判定，继续走沙箱连接
+      }
+
+      let endpoint: Awaited<ReturnType<WorkspaceService["ensureWorkspaceSandboxRunning"]>>;
+      try {
+        endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(workspaceId);
+      } catch {
+        cleanup();
+        return;
+      }
+      if (clientClosed || clientSocket.readyState !== 1) {
+        cleanup();
+        return;
+      }
+
+      try {
+        const subprotocols = clientSocket.protocol ? [clientSocket.protocol] : undefined;
+        upstreamVnc = subprotocols
+          ? new WebSocket(endpoint.vncWsUrl, subprotocols)
+          : new WebSocket(endpoint.vncWsUrl);
+      } catch {
+        cleanup();
+        return;
+      }
+
+      upstreamVnc.on("open", () => {
+        while (
+          pendingClientFrames.length > 0 &&
+          upstreamVnc?.readyState === WebSocket.OPEN
+        ) {
+          const frame = pendingClientFrames.shift()!;
+          upstreamVnc.send(frame.data, { binary: frame.isBinary });
+        }
+      });
       upstreamVnc.on("message", (data, isBinary) => {
         if (clientSocket.readyState === 1) {
           clientSocket.send(data, { binary: isBinary });
         }
       });
-      clientSocket.on("message", (data, isBinary) => {
-        if (upstreamVnc.readyState === WebSocket.OPEN) {
-          upstreamVnc.send(data, { binary: isBinary });
-        }
-      });
-      clientSocket.on("close", cleanup);
       upstreamVnc.on("close", cleanup);
       upstreamVnc.on("error", cleanup);
+
+      // 防止 upstreamVnc 仍处于 CONNECTING 时因等待服务端事件错过 close 状态
+      if (clientClosed) {
+        cleanup();
+      }
     }
   );
 }

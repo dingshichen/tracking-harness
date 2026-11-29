@@ -1550,8 +1550,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         onChange={(e) => void handleBrowserFileChange(e)}
       />
 
-      {/* 远端控制权状态条（只读跟随或已被其他设备接管） */}
-      {isRemoteReadOnly && (
+      {/* 远端控制权状态条（只读跟随或已被其他设备接管；Human Takeover 挂起时允许跨设备直接接手，不弹控制权拦截） */}
+      {isRemoteReadOnly && awaitingKind !== "takeover" && (
         <div
           role="status"
           data-testid={
@@ -1691,7 +1691,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       )}
 
       {/* Pending Interrupt Guidance Strip */}
-      {isAwaitingInterrupt && !isRunning && !isRemoteReadOnly && (
+      {isAwaitingInterrupt && !isRunning && (!isRemoteReadOnly || awaitingKind === "takeover") && (
         <div
           role="status"
           data-testid="composer-interrupt-guard"

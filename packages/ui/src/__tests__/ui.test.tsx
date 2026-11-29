@@ -17862,7 +17862,7 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
   });
 
   it("收到 takeover.requested 时即使浏览器面板关闭且正在预览产物，也会自动弹出接管画面并收起重开交还后自动收起", async () => {
-    const call = vi.fn(async (method: string) => {
+    const call = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
       if (method === "session.resumeTakeover") {
         return { resumed: true };
       }
@@ -17985,7 +17985,7 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
       <div data-testid="mock-desktop-vnc">{vncUrl}</div>
     ));
     const createWsTicket = vi.fn(async () => ({ ticket: "vnc-ticket-166" }));
-    const call = vi.fn(async (method: string) => {
+    const call = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
       if (method === "session.resumeTakeover") {
         return { resumed: true };
       }
@@ -19466,5 +19466,507 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
     fireEvent.click(screen.getByTestId("sidebar-switch-local-daemon-btn"));
     expect(switchToLocalDaemon).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Desktop 复用视窗", () => {
+  const initialStoreSnapshot = useHarnessStore.getState();
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState(initialStoreSnapshot, true);
+  });
+
+  it("设备 B 打开设备 A 控制的 awaiting_takeover 云端会话时自动申请 VNC 票据；收起重开自动重签；断连清除旧票据并支持重连；交还/取消直接生效", async () => {
+    const issuedTickets: string[] = [];
+    let ticketCounter = 0;
+    const createWsTicket = vi.fn(async () => {
+      ticketCounter += 1;
+      const ticket = `vnc-ticket-171-${ticketCounter}`;
+      issuedTickets.push(ticket);
+      return { ticket, expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    });
+    const call = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
+      if (method === "session.resumeTakeover") {
+        return { resumed: true };
+      }
+      return {};
+    });
+
+    const viewportPropsLog: Array<{
+      vncUrl: string;
+      hasReconnect: boolean;
+      onDisconnected?: () => void;
+    }> = [];
+    const renderTakeoverViewport = vi.fn(
+      (props: {
+        vncUrl: string;
+        onConnected?: () => void;
+        onDisconnected?: () => void;
+        onRequestReconnect?: () => void;
+        reconnecting?: boolean;
+      }) => {
+        viewportPropsLog.push({
+          vncUrl: props.vncUrl,
+          hasReconnect: typeof props.onRequestReconnect === "function",
+          onDisconnected: props.onDisconnected
+        });
+        return (
+          <div data-testid="shared-vnc-viewport">
+            <span data-testid="shared-vnc-url">{props.vncUrl}</span>
+            {props.onDisconnected && (
+              <button
+                type="button"
+                data-testid="simulate-vnc-disconnect-btn"
+                onClick={() => props.onDisconnected?.()}
+              >
+                模拟断开
+              </button>
+            )}
+          </div>
+        );
+      }
+    );
+
+    const now = "2026-11-29T10:00:00.000Z";
+    const remoteTakeoverSession: SessionSummary = {
+      id: "sess-171-cross",
+      title: "Cross-Device Takeover",
+      status: "awaiting_takeover",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 3,
+      createdAt: now,
+      updatedAt: now,
+      control: {
+        controllerClientId: "client-device-a",
+        controllerDeviceLabel: "设备 A",
+        controlledAt: now,
+        controlEpoch: 1
+      }
+    };
+
+    const takeoverDetail = {
+      session: remoteTakeoverSession,
+      events: [
+        {
+          sessionId: remoteTakeoverSession.id,
+          runId: "run-171",
+          seq: 1,
+          timestamp: now,
+          event: { type: "session.status", status: "awaiting_takeover", reason: "CAPTCHA" }
+        },
+        {
+          sessionId: remoteTakeoverSession.id,
+          runId: "run-171",
+          seq: 2,
+          timestamp: now,
+          event: {
+            type: "takeover.requested",
+            interruptId: "int-171-cross",
+            reason: "captcha",
+            target: "browser",
+            url: "https://portal.example.com/captcha",
+            vncUrl: "ws://127.0.0.1:17721/vnc/ws-cloud-171",
+            message: "请完成人机验证后交还 Agent。"
+          }
+        }
+      ],
+      todos: [],
+      diffs: [],
+      artifacts: [],
+      environment: {
+        hostLabel: "Cloud Sandbox",
+        mode: "sandbox" as const,
+        platform: "linux-container",
+        workspaceRoots: ["/workspace"],
+        activeRoot: "/workspace",
+        vncAvailable: true
+      }
+    };
+
+    const fullCall = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get") return takeoverDetail;
+      return call(method, params as never);
+    });
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      authStatus: "authenticated",
+      executionMode: "cloud",
+      activeWorkspaceId: "ws-cloud-171",
+      controlCenterUrl: "http://127.0.0.1:17721",
+      clientId: "client-device-b",
+      deviceLabel: "设备 B",
+      connected: true,
+      sessions: [remoteTakeoverSession],
+      client: {
+        call: fullCall,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as never,
+      controlCenterClient: {
+        getAccessToken: () => "cc-access-token-b",
+        createWsTicket,
+        patchWorkspacePreferences: vi.fn(async () => ({}))
+      } as never
+    });
+
+    const bridge = createBrowserPlatformBridge({
+      isDesktop: false,
+      platform: "web",
+      renderTakeoverViewport
+    });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(remoteTakeoverSession.id, true);
+    });
+
+    await waitFor(() => {
+      expect(createWsTicket).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("shared-vnc-url").textContent).toBe(
+        "ws://127.0.0.1:17721/vnc/ws-cloud-171?ticket=vnc-ticket-171-1"
+      );
+    });
+    expect(viewportPropsLog[0]?.hasReconnect).toBe(true);
+
+    // 仅收起面板：不发送 session.resumeTakeover，且立即清理已消费的一次性 ticket（不留可复用链接）
+    fireEvent.click(screen.getByTestId("takeover-close-pane-btn"));
+    expect(call).not.toHaveBeenCalledWith("session.resumeTakeover", expect.anything());
+    const afterCollapse = useHarnessStore.getState();
+    expect(afterCollapse.pendingInterrupt?.kind).toBe("takeover");
+    if (afterCollapse.pendingInterrupt?.kind === "takeover") {
+      expect(afterCollapse.pendingInterrupt.vncUrl).toBeUndefined();
+    }
+    expect(afterCollapse.takeoverVncBaseUrl).toBe("ws://127.0.0.1:17721/vnc/ws-cloud-171");
+
+    // 重新展开面板：自动向中控申请全新一次性票据
+    fireEvent.click(screen.getByTestId("composer-reopen-takeover-btn"));
+    await waitFor(() => {
+      expect(createWsTicket).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("shared-vnc-url").textContent).toBe(
+        "ws://127.0.0.1:17721/vnc/ws-cloud-171?ticket=vnc-ticket-171-2"
+      );
+    });
+
+    // 模拟 VNC 断连/票据失效：立刻清理旧票据 URL，渲染重连引导；点击「重新申请票据并连接」拿到第 3 张票据
+    fireEvent.click(screen.getByTestId("simulate-vnc-disconnect-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("takeover-vnc-disconnected")).toBeTruthy();
+    });
+    const afterDisconnect = useHarnessStore.getState();
+    if (afterDisconnect.pendingInterrupt?.kind === "takeover") {
+      expect(afterDisconnect.pendingInterrupt.vncUrl).toBeUndefined();
+    }
+
+    fireEvent.click(screen.getByTestId("takeover-reconnect-vnc-btn"));
+    await waitFor(() => {
+      expect(createWsTicket).toHaveBeenCalledTimes(3);
+      expect(screen.getByTestId("shared-vnc-url").textContent).toBe(
+        "ws://127.0.0.1:17721/vnc/ws-cloud-171?ticket=vnc-ticket-171-3"
+      );
+    });
+
+    // 设备 B（虽非初始 controllerClientId）可直接点击「我已完成，交还 Agent」完成接管
+    const completeBtn = screen.getByTestId("takeover-complete-btn") as HTMLButtonElement;
+    expect(completeBtn.disabled).toBe(false);
+    fireEvent.click(completeBtn);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.resumeTakeover", {
+        sessionId: remoteTakeoverSession.id,
+        interruptId: "int-171-cross",
+        resolution: "resumed"
+      });
+    });
+
+    // 状态清理：退出接管后面板收起、takeoverVncBaseUrl 清零
+    await waitFor(() => {
+      expect(screen.queryByTestId("browser-takeover-pane")).toBeNull();
+    });
+    expect(useHarnessStore.getState().takeoverVncBaseUrl).toBeNull();
+  });
+
+  it("设备 A 收到另一设备发来的 takeover.resolved 广播后自动收起接管界面与票据状态", async () => {
+    const now = "2026-11-29T10:05:00.000Z";
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      authStatus: "authenticated",
+      executionMode: "cloud",
+      activeWorkspaceId: "ws-cloud-171",
+      clientId: "client-device-a",
+      activeSessionId: "sess-171-sync-a",
+      activeSessionStatus: "awaiting_takeover",
+      openPanels: ["browser"],
+      browserAutoOpenedForTakeover: true,
+      takeoverVncBaseUrl: "ws://127.0.0.1:17721/vnc/ws-cloud-171",
+      pendingInterrupt: {
+        kind: "takeover",
+        interruptId: "int-171-sync",
+        reason: "login",
+        url: "https://example.com/signin",
+        vncUrl: "ws://127.0.0.1:17721/vnc/ws-cloud-171?ticket=old-ticket",
+        message: "请完成登录"
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({
+      isDesktop: false,
+      platform: "web",
+      renderTakeoverViewport: ({ vncUrl }) => <div data-testid="device-a-vnc">{vncUrl}</div>
+    });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    expect(screen.getByTestId("device-a-vnc")).toBeTruthy();
+
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: "sess-171-sync-a",
+        runId: "run-171-sync",
+        seq: 10,
+        timestamp: now,
+        event: {
+          type: "control.transferred",
+          controllerClientId: "client-device-b",
+          controllerDeviceLabel: "设备 B",
+          previousControllerClientId: "client-device-a",
+          controlEpoch: 2,
+          reason: "remote_takeover"
+        }
+      });
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: "sess-171-sync-a",
+        runId: "run-171-sync",
+        seq: 11,
+        timestamp: now,
+        event: {
+          type: "takeover.resolved",
+          interruptId: "int-171-sync",
+          resolution: "resumed"
+        }
+      });
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: "sess-171-sync-a",
+        runId: "run-171-sync",
+        seq: 12,
+        timestamp: now,
+        event: {
+          type: "session.status",
+          status: "running",
+          reason: "Takeover resolved"
+        }
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("browser-takeover-pane")).toBeNull();
+    });
+    expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
+    expect(useHarnessStore.getState().takeoverVncBaseUrl).toBeNull();
+  });
+
+  it("Desktop 经云端会话入口切入 awaiting_takeover 会话时能注入 renderTakeoverViewport 并完成取消接管", async () => {
+    const createWsTicket = vi.fn(async () => ({
+      ticket: "desktop-cloud-takeover-ticket",
+      expiresAt: new Date(Date.now() + 60_000).toISOString()
+    }));
+    const call = vi.fn(async (method: string) => {
+      if (method === "session.resumeTakeover") return { resumed: true };
+      return {};
+    });
+
+    const renderTakeoverViewport = vi.fn(({ vncUrl }: { vncUrl: string }) => (
+      <div data-testid="desktop-cloud-vnc-viewport">{vncUrl}</div>
+    ));
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      authStatus: "authenticated",
+      executionMode: "cloud",
+      activeWorkspaceId: "ws-desktop-cloud-171",
+      controlCenterUrl: "http://127.0.0.1:17721",
+      clientId: "desktop-client-b",
+      activeSessionId: "sess-desktop-cloud-takeover",
+      activeSessionStatus: "awaiting_takeover",
+      openPanels: ["browser"],
+      browserAutoOpenedForTakeover: true,
+      environment: {
+        hostLabel: "云端沙箱",
+        mode: "sandbox",
+        platform: "linux-container",
+        workspaceRoots: ["/workspace"],
+        activeRoot: "/workspace",
+        vncAvailable: true
+      },
+      pendingInterrupt: {
+        kind: "takeover",
+        interruptId: "int-desktop-cloud-171",
+        reason: "login",
+        url: "https://sso.example.com/login",
+        vncUrl: "ws://127.0.0.1:17721/vnc/ws-desktop-cloud-171?ticket=desktop-cloud-takeover-ticket",
+        message: "请在桌面端窗口内完成登录"
+      },
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as never,
+      controlCenterClient: {
+        getAccessToken: () => "desktop-cc-token",
+        createWsTicket
+      } as never
+    });
+
+    const desktopBridge = createBrowserPlatformBridge({
+      isDesktop: true,
+      runtimeMode: "local-daemon",
+      supportsCloudWorkspaces: true,
+      supportsCloudSessions: true,
+      platform: "windows",
+      localDaemonUrl: "http://127.0.0.1:14310",
+      renderTakeoverViewport
+    });
+
+    render(<WorkbenchLayout platformBridge={desktopBridge} />);
+
+    expect(await screen.findByTestId("desktop-cloud-vnc-viewport")).toBeTruthy();
+    expect(screen.getByTestId("desktop-cloud-vnc-viewport").textContent).toContain(
+      "ticket=desktop-cloud-takeover-ticket"
+    );
+
+    // 取消接管 -> 走 resolution: "aborted"
+    fireEvent.click(screen.getByTestId("takeover-cancel-btn"));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.resumeTakeover", {
+        sessionId: "sess-desktop-cloud-takeover",
+        interruptId: "int-desktop-cloud-171",
+        resolution: "aborted"
+      });
+    });
+  });
+
+  it("云端模式下 connectSandboxDesktopVnc 缺少中控凭证时严禁回退 /health 裸端点", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ vncEndpoint: "ws://127.0.0.1:6080" })));
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = fetchSpy as typeof fetch;
+    try {
+      useHarnessStore.setState({
+        authStatus: "unauthenticated",
+        executionMode: "cloud",
+        activeWorkspaceId: "ws-cloud-171",
+        client: {
+          call: vi.fn(),
+          subscribe: vi.fn(() => () => {}),
+          uploadFile: vi.fn(),
+          getBaseUrl: () => "http://127.0.0.1:17721"
+        } as never,
+        controlCenterClient: {
+          getAccessToken: () => null,
+          createWsTicket: vi.fn()
+        } as never
+      });
+
+      const res = await useHarnessStore.getState().connectSandboxDesktopVnc();
+      expect(res).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(useHarnessStore.getState().desktopVncError).toContain("票据");
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it("同会话同中断重刷新在途中收起接管面板后，selectSession 完成时不得强行重新展开", async () => {
+    const sess = {
+      id: "sess-171-race",
+      title: "Takeover Race",
+      status: "awaiting_takeover" as const,
+      createdAt: "2026-11-29T10:00:00.000Z",
+      updatedAt: "2026-11-29T10:00:00.000Z"
+    };
+    const takeoverEvents = [
+      {
+        sessionId: sess.id,
+        seq: 1,
+        timestamp: "2026-11-29T10:00:00.000Z",
+        event: {
+          type: "takeover.requested" as const,
+          interruptId: "int-171-race",
+          reason: "captcha" as const,
+          target: "browser" as const,
+          url: "https://example.com/verify",
+          vncUrl: "ws://127.0.0.1:17721/vnc/ws-171",
+          message: "完成验证码"
+        }
+      }
+    ];
+    let resolveDetail!: (value: unknown) => void;
+    const call = vi.fn(async (method: string) => {
+      if (method === "session.get") {
+        return new Promise((resolve) => {
+          resolveDetail = resolve;
+        });
+      }
+      if (method === "session.events") {
+        return { events: takeoverEvents };
+      }
+      if (method === "workspace.tree") return [];
+      return {};
+    });
+
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      executionMode: "cloud",
+      activeWorkspaceId: "ws-171",
+      activeSessionId: sess.id,
+      activeSessionStatus: "awaiting_takeover",
+      openPanels: ["browser"],
+      browserAutoOpenedForTakeover: true,
+      takeoverVncBaseUrl: "ws://127.0.0.1:17721/vnc/ws-171",
+      pendingInterrupt: {
+        kind: "takeover",
+        interruptId: "int-171-race",
+        reason: "captcha",
+        target: "browser",
+        url: "https://example.com/verify",
+        message: "完成验证码"
+      },
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as never,
+      controlCenterClient: {
+        getAccessToken: () => "cc-tok",
+        createWsTicket: vi.fn(async () => ({ ticket: "t-race", expiresAt: "2026-11-29T12:00:00.000Z" }))
+      } as never
+    });
+
+    const pendingSelect = useHarnessStore.getState().selectSession(sess.id, false);
+    // 模拟 selectSession 异步请求在途时用户点击收起接管面板
+    useHarnessStore.getState().togglePanel("browser");
+    expect(useHarnessStore.getState().openPanels).not.toContain("browser");
+
+    await act(async () => {
+      resolveDetail({
+        session: sess,
+        events: takeoverEvents,
+        todos: [],
+        diffs: [],
+        artifacts: []
+      });
+      await pendingSelect;
+    });
+
+    expect(useHarnessStore.getState().openPanels).not.toContain("browser");
+    const pi = useHarnessStore.getState().pendingInterrupt;
+    expect(pi?.kind).toBe("takeover");
+    if (pi?.kind === "takeover") {
+      expect(pi.vncUrl).toBeUndefined();
+    }
   });
 });

@@ -685,6 +685,84 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     );
   });
 
+  it("allows another client of the same user to complete or abort awaiting_takeover directly with control transfer (#171)", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+    const session = await engine.createSession();
+
+    // 设备 A 发起并触发验证码中断
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[takeover] cross-device captcha handoff",
+      clientId: "client-a",
+      deviceLabel: "设备 A"
+    });
+    await waitForStatus(engine, session.id, "awaiting_takeover");
+
+    const detail1 = await engine.getSessionDetail(session.id);
+    const req1 = detail1.events.find((e) => e.event.type === "takeover.requested");
+    expect(req1?.event.type).toBe("takeover.requested");
+    if (req1?.event.type === "takeover.requested") {
+      // 设备 B 直接交还（无需先调用 takeoverControl）
+      await engine.resumeTakeover({
+        sessionId: session.id,
+        interruptId: req1.event.interruptId,
+        resolution: "resumed",
+        note: "Handled on device B",
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      });
+    }
+    await waitForStatus(engine, session.id, "idle");
+
+    const afterResume = await engine.getSessionDetail(session.id);
+    expect(
+      afterResume.events.some(
+        (e) =>
+          e.event.type === "control.transferred" &&
+          e.event.controllerClientId === "client-b" &&
+          e.event.controlEpoch === 2 &&
+          e.event.reason === "remote_takeover"
+      )
+    ).toBe(true);
+    expect(
+      afterResume.events.some(
+        (e) => e.event.type === "takeover.resolved" && e.event.resolution === "resumed"
+      )
+    ).toBe(true);
+
+    // 同一会话切回设备 A 再次触发登录接管，验证设备 B 直接取消（aborted）
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[takeover:login] login wall on device A",
+      clientId: "client-a",
+      deviceLabel: "设备 A"
+    });
+    await waitForStatus(engine, session.id, "awaiting_takeover");
+    const detail2 = await engine.getSessionDetail(session.id);
+    const req2 = [...detail2.events].reverse().find((e) => e.event.type === "takeover.requested");
+    expect(req2?.event.type).toBe("takeover.requested");
+    if (req2?.event.type === "takeover.requested") {
+      await engine.resumeTakeover({
+        sessionId: session.id,
+        interruptId: req2.event.interruptId,
+        resolution: "aborted",
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      });
+    }
+    await waitForStatus(engine, session.id, "idle");
+
+    const afterAbort = await engine.getSessionDetail(session.id);
+    const resolvedAbort = [...afterAbort.events]
+      .reverse()
+      .find((e) => e.event.type === "takeover.resolved");
+    expect(resolvedAbort?.event.type === "takeover.resolved" ? resolvedAbort.event.resolution : "").toBe(
+      "aborted"
+    );
+  });
+
   it("enforces HITL approval in ask mode and accepts mid-flight steering", async () => {
     const driver = createInMemoryDriver();
     const engine = new HarnessEngine({ driver });

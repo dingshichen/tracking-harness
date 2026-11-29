@@ -1,11 +1,11 @@
 import React from "react";
 import {
   createBrowserPlatformBridge,
+  VncTakeoverViewport,
   type IPlatformBridge,
   type PersistedAuthSession,
   type PlatformKind
 } from "@tracking-harness/ui";
-import { VncTakeoverViewport } from "./components/VncTakeoverViewport.js";
 
 function detectPlatformKind(): PlatformKind {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
@@ -116,11 +116,19 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
         }
         return results;
       },
-      renderTakeoverViewport: ({ vncUrl, onConnected, onDisconnected }) => (
+      renderTakeoverViewport: ({
+        vncUrl,
+        onConnected,
+        onDisconnected,
+        onRequestReconnect,
+        reconnecting
+      }) => (
         <VncTakeoverViewport
           vncUrl={vncUrl}
           onConnected={onConnected}
           onDisconnected={onDisconnected}
+          onRequestReconnect={onRequestReconnect}
+          reconnecting={reconnecting}
         />
       )
     };
@@ -159,11 +167,19 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       startSsoLoopback: api.startSsoLoopback,
       awaitSsoLoopback: api.awaitSsoLoopback,
       cancelSsoLoopback: api.cancelSsoLoopback,
-      renderTakeoverViewport: ({ vncUrl, onConnected, onDisconnected }) => (
+      renderTakeoverViewport: ({
+        vncUrl,
+        onConnected,
+        onDisconnected,
+        onRequestReconnect,
+        reconnecting
+      }) => (
         <VncTakeoverViewport
           vncUrl={vncUrl}
           onConnected={onConnected}
           onDisconnected={onDisconnected}
+          onRequestReconnect={onRequestReconnect}
+          reconnecting={reconnecting}
         />
       )
     };
@@ -182,11 +198,19 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
     defaultControlCenterUrl,
     defaultControlCenterPortalUrl,
     requireControlCenterAuth: true,
-    renderTakeoverViewport: ({ vncUrl, onConnected, onDisconnected }) => (
+    renderTakeoverViewport: ({
+      vncUrl,
+      onConnected,
+      onDisconnected,
+      onRequestReconnect,
+      reconnecting
+    }) => (
       <VncTakeoverViewport
         vncUrl={vncUrl}
         onConnected={onConnected}
         onDisconnected={onDisconnected}
+        onRequestReconnect={onRequestReconnect}
+        reconnecting={reconnecting}
       />
     )
   });

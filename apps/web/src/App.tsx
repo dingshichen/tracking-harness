@@ -1,6 +1,9 @@
 import React, { useMemo } from "react";
-import { createBrowserPlatformBridge, WorkbenchLayout } from "@tracking-harness/ui";
-import { VncTakeoverViewport } from "./components/VncTakeoverViewport.js";
+import {
+  createBrowserPlatformBridge,
+  VncTakeoverViewport,
+  WorkbenchLayout
+} from "@tracking-harness/ui";
 
 declare const __STARTUP_CONTROL_CENTER_URL__: string | undefined;
 declare const __STARTUP_CONTROL_CENTER_PORTAL_URL__: string | undefined;
@@ -57,11 +60,19 @@ export const App: React.FC = () => {
       defaultControlCenterUrl: defaultControlCenter,
       defaultControlCenterPortalUrl,
       requireControlCenterAuth: true,
-      renderTakeoverViewport: ({ vncUrl, onConnected, onDisconnected }) => (
+      renderTakeoverViewport: ({
+        vncUrl,
+        onConnected,
+        onDisconnected,
+        onRequestReconnect,
+        reconnecting
+      }) => (
         <VncTakeoverViewport
           vncUrl={vncUrl}
           onConnected={onConnected}
           onDisconnected={onDisconnected}
+          onRequestReconnect={onRequestReconnect}
+          reconnecting={reconnecting}
         />
       )
     });
