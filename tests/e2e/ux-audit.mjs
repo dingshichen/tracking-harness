@@ -8224,7 +8224,8 @@ async function main() {
           { timeout: 10_000 }
         );
 
-        const ctxToggle15e = desktopPage.locator('aside[aria-label="右侧检查器"] [data-testid="inspector-context-toggle"]');
+        const inspector = desktopPage.locator('aside[aria-label="右侧检查器"]');
+        const ctxToggle15e = inspector.locator('[data-testid="inspector-context-toggle"]');
         await ctxToggle15e.waitFor({ state: "visible", timeout: 5_000 });
         if ((await ctxToggle15e.getAttribute("aria-expanded")) !== "true") {
           await ctxToggle15e.click();
