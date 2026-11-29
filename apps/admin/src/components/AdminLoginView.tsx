@@ -112,38 +112,24 @@ export const AdminLoginView: React.FC<{
           >
             <ShieldCheck className="h-5 w-5" />
           </div>
-          <div>
-            <h1 className="font-editorial text-lg font-semibold">
-              {initialized === false ? "初始化中控中心" : "Tracking Harness 中控中心"}
-            </h1>
-            <p className="text-xs text-fg-secondary">
-              {initialized === false
-                ? "首次部署：创建默认组织和平台管理员账号。"
-                : "登录以管理个人用量、设备会话、工作区与组织控制台。"}
-            </p>
-          </div>
+          <h1 className="font-editorial text-lg font-semibold">
+            {initialized === false ? "初始化中控中心" : "Tracking Harness 中控中心"}
+          </h1>
         </div>
 
         {ssoContext && (
           <div
             data-testid="admin-login-sso-banner"
-            className="mb-4 flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 text-xs bg-accent-soft text-fg border border-subtle"
+            className="mb-4 flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs bg-accent-soft text-fg border border-subtle"
           >
             {ssoContext.clientType === "desktop" ? (
-              <Laptop className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+              <Laptop className="h-4 w-4 shrink-0 text-accent" />
             ) : (
-              <Globe className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+              <Globe className="h-4 w-4 shrink-0 text-accent" />
             )}
-            <div className="min-w-0 leading-relaxed">
-              <div>
-                登录后将自动授权并返回{" "}
-                <strong>{ssoContext.clientType === "desktop" ? "Tracking Harness 桌面客户端" : "Tracking Harness Web 工作台"}</strong>
-              </div>
-              {ssoContext.redirectOrigin && (
-                <div className="font-code truncate text-[11px] text-fg-secondary">
-                  回调地址: {ssoContext.redirectOrigin}
-                </div>
-              )}
+            <div className="min-w-0 truncate">
+              继续登录{" "}
+              <strong>{ssoContext.clientType === "desktop" ? "Tracking Harness 桌面端" : "Tracking Harness Web 工作台"}</strong>
             </div>
           </div>
         )}

@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from "react";
-import { ArrowRight, CheckCircle2, Globe, Laptop, Loader2, LogOut, ShieldCheck, X } from "lucide-react";
+import React, { useState } from "react";
+import { ArrowRight, CheckCircle2, Globe, Laptop, Loader2, LogOut, X } from "lucide-react";
 import type {
   OrganizationSummary,
   OrgMembershipItem,
@@ -121,14 +121,6 @@ export const SsoAuthorizeView: React.FC<{
   const [completed, setCompleted] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const redirectOrigin = useMemo(() => {
-    try {
-      return new URL(params.redirectUri).origin;
-    } catch {
-      return params.redirectUri;
-    }
-  }, [params.redirectUri]);
-
   const selectedMembership =
     organizations.find((o) => o.orgId === selectedOrgId) ?? organizations[0];
   const displayRole = selectedMembership?.role ?? orgRole;
@@ -185,10 +177,7 @@ export const SsoAuthorizeView: React.FC<{
           className="w-full max-w-md space-y-3 rounded-2xl p-6 text-center shadow-xl bg-elevated border border-strong"
         >
           <CheckCircle2 className="mx-auto h-9 w-9 text-success" />
-          <h1 className="font-editorial text-lg font-semibold">授权成功，正在跳转回应用</h1>
-          <p className="text-xs text-fg-secondary">
-            如果没有自动跳转或关闭，请手动切换回 Tracking Harness 客户端。
-          </p>
+          <h1 className="font-editorial text-lg font-semibold">授权已完成，正在返回应用</h1>
         </div>
       </div>
     );
@@ -215,7 +204,7 @@ export const SsoAuthorizeView: React.FC<{
           <div>
             <h1 className="font-editorial text-lg font-semibold">授权登录 Tracking Harness</h1>
             <p className="text-xs text-fg-secondary">
-              {params.clientType === "desktop" ? "桌面客户端" : "Web 工作台"} 请求验证您的账号身份
+              {params.clientType === "desktop" ? "桌面端" : "Web 工作台"}
             </p>
           </div>
         </div>
@@ -274,20 +263,6 @@ export const SsoAuthorizeView: React.FC<{
               <span className="font-medium">{activeOrg.name}</span>
             </div>
           )}
-
-          <div
-            className="flex items-center justify-between pt-2 text-[11px] border-t border-subtle text-fg-muted"
-          >
-            <span>回调目标</span>
-            <span className="font-code truncate max-w-[240px]">{redirectOrigin}</span>
-          </div>
-        </div>
-
-        <div className="flex items-start gap-2 text-[11px] text-fg-secondary">
-          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
-          <span>
-            授权后将为您签发独立设备会话，用于同步工作区、组织模型与个人用量配额。您随时可在中控门户下线该设备。
-          </span>
         </div>
 
         {error && (
