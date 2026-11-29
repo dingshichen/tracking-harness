@@ -6752,6 +6752,169 @@ async function main() {
       }
     });
 
+    // 10i. Issue #167：云端会话来源与同步状态、空态与跨设备续会引导、同步失败重试与离线只读恢复
+    await runScenario(scenarios, "10i-cloud-session-sync-resume", async () => {
+      let emptyListInterceptActive = false;
+      let syncFailInterceptActive = false;
+      const expandSidebarIfNeeded = async () => {
+        const sidebar = page.locator('aside[aria-label="左侧导航栏"]');
+        const expandBtn = page.getByRole("button", { name: "展开左侧导航栏", exact: true });
+        await Promise.race([
+          sidebar.waitFor({ state: "visible", timeout: 15_000 }),
+          expandBtn.waitFor({ state: "visible", timeout: 15_000 })
+        ]);
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          await expandBtn.click();
+          await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return sidebar;
+      };
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const sidebar = await expandSidebarIfNeeded();
+
+        const syncBar = sidebar.getByTestId("sidebar-cloud-sync-bar");
+        await sidebar
+          .locator('[data-testid="sidebar-cloud-sync-bar"][data-sync-status="synced"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const syncBarText = (await syncBar.textContent()) ?? "";
+        if (!syncBarText.includes("已同步")) {
+          throw new Error(`10i 侧栏云端同步条应展示「已同步」，实际为: ${syncBarText}`);
+        }
+
+        const firstRow = sidebar.locator("[data-session-id]").first();
+        await firstRow.waitFor({ state: "visible", timeout: 8_000 });
+        const firstSyncMeta = (await firstRow.getByTestId("session-sync-meta").textContent()) ?? "";
+        const firstBtnTitle = (await firstRow.locator("button").first().getAttribute("title")) ?? "";
+        if (!firstSyncMeta.includes("云端 · ") || !firstBtnTitle.includes("来源：云端")) {
+          throw new Error(
+            `10i 会话行缺少云端来源或完整 title 提示: meta=${firstSyncMeta}, title=${firstBtnTitle}`
+          );
+        }
+
+        // 新建草稿空会话页应显示「继续最近会话」恢复引导
+        await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
+        const resumeCard = page.getByTestId("cloud-resume-guidance-card");
+        await resumeCard.waitFor({ state: "visible", timeout: 5_000 });
+        const lightTelemetry = await collectDomTelemetry(page);
+        const lightScreenshot = await snap(page, "10i-cloud-sync-resume-light.png");
+
+        await page.getByTestId("cloud-resume-latest-btn").click();
+        await page.waitForFunction(
+          () => document.querySelector('[data-testid="cloud-resume-guidance-card"]') === null,
+          undefined,
+          { timeout: 8_000 }
+        );
+
+        // 模拟工作区暂无可恢复云端会话时的明确空态说明
+        emptyListInterceptActive = true;
+        await page.route("**/rpc", async (route) => {
+          const req = route.request();
+          let parsed = null;
+          try {
+            parsed = req.postDataJSON();
+          } catch {
+            parsed = null;
+          }
+          if (emptyListInterceptActive && parsed && parsed.method === "session.list") {
+            await route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: [] })
+            });
+            return;
+          }
+          await route.continue();
+        });
+        await sidebar.getByTestId("sidebar-cloud-sync-refresh-btn").click();
+        await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
+        await sidebar.getByTestId("sidebar-cloud-empty-hint").waitFor({ state: "visible", timeout: 8_000 });
+        await page.getByTestId("cloud-resume-empty-card").waitFor({ state: "visible", timeout: 8_000 });
+        emptyListInterceptActive = false;
+        await page.unroute("**/rpc");
+        await sidebar.getByTestId("sidebar-cloud-sync-refresh-btn").click();
+        await sidebar.locator("[data-session-id]").first().waitFor({ state: "visible", timeout: 8_000 });
+
+        // 模拟同步失败，验证错误横幅与「重试同步」「在本机继续」「稍后查看」
+        syncFailInterceptActive = true;
+        await page.route("**/rpc", async (route) => {
+          const req = route.request();
+          let parsed = null;
+          try {
+            parsed = req.postDataJSON();
+          } catch {
+            parsed = null;
+          }
+          if (syncFailInterceptActive && parsed && parsed.method === "session.get") {
+            await route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id,
+                error: { code: -32000, message: "模拟云端同步超时 (503)" }
+              })
+            });
+            return;
+          }
+          await route.continue();
+        });
+
+        await sidebar.locator("[data-session-id] button").first().click();
+        const errBanner = page.getByTestId("session-sync-banner");
+        await errBanner.waitFor({ state: "visible", timeout: 8_000 });
+        if ((await errBanner.getAttribute("data-sync-kind")) !== "error") {
+          throw new Error(`10i 同步失败横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
+        }
+        await page.getByTestId("sync-banner-retry-btn").waitFor({ state: "visible", timeout: 3_000 });
+        await page.getByTestId("sync-banner-continue-local-btn").waitFor({ state: "visible", timeout: 3_000 });
+        await page.getByTestId("sync-banner-defer-btn").waitFor({ state: "visible", timeout: 3_000 });
+
+        await page.locator('button[title="切换到深色主题"]').click();
+        await page.waitForTimeout(200);
+        const darkErrorTelemetry = await collectDomTelemetry(page);
+        const darkErrorScreenshot = await snap(page, "10i-cloud-sync-error-dark.png");
+
+        syncFailInterceptActive = false;
+        await page.unroute("**/rpc");
+        await page.getByTestId("sync-banner-retry-btn").click();
+        await errBanner.waitFor({ state: "hidden", timeout: 8_000 });
+        await sidebar
+          .locator('[data-testid="sidebar-cloud-sync-bar"][data-sync-status="synced"]')
+          .waitFor({ state: "visible", timeout: 8_000 });
+
+        // 离线只读与「在本机继续」
+        await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+        await errBanner.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await errBanner.getAttribute("data-sync-kind")) !== "offline") {
+          throw new Error(`10i 离线横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
+        }
+        await page.getByTestId("composer-offline-readonly-guard").waitFor({ state: "visible", timeout: 5_000 });
+        await page.getByTestId("sync-banner-continue-local-btn").click();
+        await errBanner.waitFor({ state: "hidden", timeout: 5_000 });
+        await page.getByTestId("composer-offline-readonly-guard").waitFor({ state: "hidden", timeout: 5_000 });
+        await page.evaluate(() => window.dispatchEvent(new Event("online")));
+        await page.waitForTimeout(200);
+
+        return {
+          lightScreenshot,
+          darkErrorScreenshot,
+          telemetry: lightTelemetry,
+          darkErrorTelemetry
+        };
+      } finally {
+        emptyListInterceptActive = false;
+        syncFailInterceptActive = false;
+        await page.unroute("**/rpc").catch(() => {});
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）

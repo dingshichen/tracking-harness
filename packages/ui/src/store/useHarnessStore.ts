@@ -97,6 +97,11 @@ import {
 } from "../utils/sso-pkce.js";
 import { formatCompactTokens } from "../utils/context-metrics.js";
 import { resolveArtifactWorkspacePath } from "../utils/artifact-export.js";
+import type {
+  SessionSyncConflict,
+  SessionSyncMeta,
+  SessionSyncStatus
+} from "../utils/cloud-session-sync.js";
 import {
   applyFontScaleToDocument,
   applyThemeToDocument,
@@ -406,6 +411,13 @@ export interface HarnessUiState {
   executionMode: "cloud" | "local-daemon";
   switchingExecutionMode: boolean;
   deepLinkError: string | null;
+  cloudSyncStatus: SessionSyncStatus;
+  cloudSyncError: string | null;
+  lastCloudSyncedAt: string | null;
+  sessionSyncById: Record<string, Partial<SessionSyncMeta>>;
+  sessionSyncConflict: SessionSyncConflict | null;
+  dismissedSyncBannerSessionId: string | null;
+  localContinueSessionIds: Record<string, boolean>;
   managedTokenExpiresAt: string | null;
   effectiveCatalog: EffectiveCatalogResponse | null;
   myUsageRange: "today" | "7d" | "30d";
@@ -545,6 +557,15 @@ export interface HarnessUiState {
     options?: { workspaceId?: string; sessionId?: string }
   ) => Promise<void>;
   openCloudSessionDeepLink: (sessionId: string, workspaceId?: string) => Promise<boolean>;
+  refreshCloudSessions: () => Promise<void>;
+  retrySessionSync: (sessionId?: string) => Promise<void>;
+  setSessionSyncState: (sessionId: string, patch: Partial<SessionSyncMeta>) => void;
+  setSessionSyncConflict: (conflict: SessionSyncConflict | null) => void;
+  resolveSessionSyncConflict: (
+    action: "retry" | "continue_local" | "defer",
+    sessionId?: string
+  ) => Promise<void>;
+  setCloudSyncOffline: (offline: boolean) => void;
 
   init: (
     serverUrl: string,
@@ -2092,7 +2113,14 @@ const UNAUTHENTICATED_AUTH_RESET = {
   sharedPreviewError: null as string | null,
   sharedPreviewDetail: null as OrgShareDetail | null,
   mcpOAuthConnections: [] as McpOAuthConnectionSummary[],
-  mcpOAuthLoading: false
+  mcpOAuthLoading: false,
+  cloudSyncStatus: "synced" as SessionSyncStatus,
+  cloudSyncError: null as string | null,
+  lastCloudSyncedAt: null as string | null,
+  sessionSyncById: {} as Record<string, Partial<SessionSyncMeta>>,
+  sessionSyncConflict: null as SessionSyncConflict | null,
+  dismissedSyncBannerSessionId: null as string | null,
+  localContinueSessionIds: {} as Record<string, boolean>
 };
 
 /**
@@ -2414,6 +2442,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   executionMode: "cloud",
   switchingExecutionMode: false,
   deepLinkError: null,
+  cloudSyncStatus: "synced",
+  cloudSyncError: null,
+  lastCloudSyncedAt: null,
+  sessionSyncById: {},
+  sessionSyncConflict: null,
+  dismissedSyncBannerSessionId: null,
+  localContinueSessionIds: {},
   managedTokenExpiresAt: null,
   effectiveCatalog: null,
   myUsageRange: "30d",
@@ -3558,6 +3593,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       desktopVncConnecting: false,
       desktopVncError: null,
       browserAutoOpenedForTakeover: false,
+      cloudSyncStatus: "syncing",
+      cloudSyncError: null,
+      sessionSyncById: {},
+      sessionSyncConflict: null,
+      dismissedSyncBannerSessionId: null,
+      localContinueSessionIds: {},
       ...EMPTY_ACTIVE_SESSION_STATE
     });
     inFlightInit = null;
@@ -3599,6 +3640,190 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   clearDeepLinkError: () => set({ deepLinkError: null }),
+
+  /**
+   * 主动拉取当前云端工作区会话列表并刷新同步状态与时间戳。
+   * @author ding.shichen
+   */
+  refreshCloudSessions: async () => {
+    const { client, executionMode, connected } = get();
+    if (executionMode !== "cloud") return;
+    const isOffline =
+      get().cloudSyncStatus === "offline" ||
+      (typeof navigator !== "undefined" && navigator.onLine === false);
+    if (isOffline) {
+      set({
+        cloudSyncStatus: "offline",
+        cloudSyncError: "当前网络已断开，无法同步云端会话。"
+      });
+      return;
+    }
+    set({ cloudSyncStatus: "syncing", cloudSyncError: null });
+    try {
+      const list = await client.call("session.list");
+      const nowIso = new Date().toISOString();
+      const filtered = list.filter((item) => !item.isEphemeral);
+      set((s) => {
+        const offlineNow =
+          s.cloudSyncStatus === "offline" ||
+          (typeof navigator !== "undefined" && navigator.onLine === false);
+        const nextById = { ...s.sessionSyncById };
+        for (const item of filtered) {
+          const prev = nextById[item.id];
+          nextById[item.id] = {
+            ...prev,
+            origin: prev?.origin ?? "cloud",
+            syncStatus:
+              s.sessionSyncConflict?.sessionId === item.id
+                ? "conflict"
+                : offlineNow && !s.localContinueSessionIds[item.id]
+                  ? "offline"
+                  : "synced",
+            lastSyncedAt: nowIso,
+            errorMessage: undefined
+          };
+        }
+        return {
+          connected: true,
+          connectionError: null,
+          sessions: filtered,
+          cloudSyncStatus: offlineNow ? "offline" : "synced",
+          cloudSyncError: offlineNow ? s.cloudSyncError : null,
+          lastCloudSyncedAt: nowIso,
+          sessionSyncById: nextById
+        };
+      });
+      if (!connected && get().cloudSyncStatus === "synced") {
+        get().showToast("已重新连接云端工作区并同步会话列表");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const offlineNow =
+        get().cloudSyncStatus === "offline" ||
+        (typeof navigator !== "undefined" && navigator.onLine === false);
+      set({
+        cloudSyncStatus: offlineNow ? "offline" : "error",
+        cloudSyncError: msg,
+        dismissedSyncBannerSessionId: null
+      });
+    }
+  },
+
+  /**
+   * 重试同步当前云端会话或工作区会话列表；自动过滤 `__workspace__` 哨兵键避免误请求。
+   * @author ding.shichen
+   */
+  retrySessionSync: async (sessionId?: string) => {
+    const rawTargetId = sessionId ?? get().activeSessionId ?? undefined;
+    const targetId =
+      rawTargetId && rawTargetId !== "__workspace__" ? rawTargetId : undefined;
+    set((s) => ({
+      cloudSyncStatus: s.cloudSyncStatus === "offline" ? "syncing" : s.cloudSyncStatus,
+      dismissedSyncBannerSessionId: null,
+      sessionSyncConflict:
+        targetId && s.sessionSyncConflict?.sessionId === targetId
+          ? null
+          : s.sessionSyncConflict
+    }));
+    await get().refreshCloudSessions();
+    if (targetId && get().cloudSyncStatus === "synced") {
+      await get().selectSession(targetId, false);
+    }
+  },
+
+  setSessionSyncState: (sessionId, patch) =>
+    set((s) => ({
+      sessionSyncById: {
+        ...s.sessionSyncById,
+        [sessionId]: {
+          ...s.sessionSyncById[sessionId],
+          ...patch
+        }
+      },
+      ...(patch.syncStatus === "error" || patch.syncStatus === "offline"
+        ? {
+            dismissedSyncBannerSessionId: null,
+            ...(patch.errorMessage ? { cloudSyncError: patch.errorMessage } : {})
+          }
+        : {})
+    })),
+
+  setSessionSyncConflict: (conflict) =>
+    set((s) => ({
+      sessionSyncConflict: conflict,
+      dismissedSyncBannerSessionId: conflict ? null : s.dismissedSyncBannerSessionId,
+      ...(conflict
+        ? {
+            sessionSyncById: {
+              ...s.sessionSyncById,
+              [conflict.sessionId]: {
+                ...s.sessionSyncById[conflict.sessionId],
+                origin: "other_device",
+                syncStatus: "conflict",
+                deviceLabel: conflict.deviceLabel,
+                errorMessage: conflict.message
+              }
+            }
+          }
+        : {})
+    })),
+
+  resolveSessionSyncConflict: async (action, sessionId) => {
+    const state = get();
+    const rawTargetId =
+      sessionId ??
+      state.sessionSyncConflict?.sessionId ??
+      state.activeSessionId ??
+      "__workspace__";
+    if (action === "retry") {
+      await get().retrySessionSync(
+        rawTargetId !== "__workspace__" ? rawTargetId : undefined
+      );
+      return;
+    }
+    const targetId = rawTargetId;
+    if (action === "defer") {
+      set({ dismissedSyncBannerSessionId: targetId });
+      get().showToast("已保留当前视图，稍后可随时重试同步");
+      return;
+    }
+    set((s) => ({
+      localContinueSessionIds: {
+        ...s.localContinueSessionIds,
+        [targetId]: true
+      },
+      dismissedSyncBannerSessionId: targetId,
+      sessionSyncConflict:
+        s.sessionSyncConflict?.sessionId === targetId ? null : s.sessionSyncConflict,
+      ...(targetId !== "__workspace__"
+        ? {
+            sessionSyncById: {
+              ...s.sessionSyncById,
+              [targetId]: {
+                ...s.sessionSyncById[targetId],
+                origin: "local",
+                syncStatus:
+                  s.cloudSyncStatus === "offline" ? "offline" : "synced",
+                errorMessage: undefined
+              }
+            }
+          }
+        : {})
+    }));
+    get().showToast("已切换为在本机继续编辑与对话，连线恢复后可重新同步");
+  },
+
+  setCloudSyncOffline: (offline) =>
+    set((s) => ({
+      cloudSyncStatus: offline ? "offline" : s.cloudSyncError ? "error" : "synced",
+      ...(offline
+        ? {
+            dismissedSyncBannerSessionId: null,
+            cloudSyncError:
+              s.cloudSyncError || "当前网络已离线，云端会话处于只读状态。"
+          }
+        : { cloudSyncError: null })
+    })),
 
   /**
    * 在桌面端（或支持云端入口的桥接环境）于「本机守护进程」与「云端沙箱」间安全切换。
@@ -3661,6 +3886,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       desktopVncConnecting: false,
       desktopVncError: null,
       browserAutoOpenedForTakeover: false,
+      cloudSyncStatus: mode === "cloud" ? "syncing" : "synced",
+      cloudSyncError: null,
+      lastCloudSyncedAt: null,
+      sessionSyncById: {},
+      sessionSyncConflict: null,
+      dismissedSyncBannerSessionId: null,
+      localContinueSessionIds: {},
       ...EMPTY_ACTIVE_SESSION_STATE
     });
 
@@ -3751,6 +3983,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         });
       } else {
         await get().selectSession(resolved.sessionId, true);
+        if (get().activeSessionId !== resolved.sessionId) {
+          throw new Error("无法打开指定云端会话：会话不存在或当前账号无权访问。");
+        }
       }
       return true;
     } catch (err) {
@@ -3847,7 +4082,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     };
     activeInitTracking = tracking;
 
-    set(
+    set((s) =>
       switchedServer
         ? {
             client,
@@ -3861,9 +4096,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             desktopVncConnecting: false,
             desktopVncError: null,
             browserAutoOpenedForTakeover: false,
+            cloudSyncStatus: s.executionMode === "cloud" ? "syncing" : "synced",
+            cloudSyncError: null,
             ...EMPTY_ACTIVE_SESSION_STATE
           }
-        : { client, connectionError: null }
+        : {
+            client,
+            connectionError: null,
+            ...(s.executionMode === "cloud" && s.cloudSyncStatus !== "offline"
+              ? { cloudSyncStatus: "syncing" as const, cloudSyncError: null }
+              : {})
+          }
     );
 
     const run = (async () => {
@@ -3898,6 +4141,29 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         const validSessionIds = new Set(mergedSessions.map((item) => item.id));
 
         set((s) => {
+          const syncedAtIso = new Date().toISOString();
+          const isCloud = s.executionMode === "cloud";
+          const isOffline =
+            s.cloudSyncStatus === "offline" ||
+            (typeof navigator !== "undefined" && navigator.onLine === false);
+          const nextSyncById = { ...s.sessionSyncById };
+          for (const item of mergedSessions) {
+            const prevMeta = nextSyncById[item.id];
+            const isConflicted = s.sessionSyncConflict?.sessionId === item.id;
+            nextSyncById[item.id] = {
+              ...prevMeta,
+              origin: s.localContinueSessionIds[item.id]
+                ? "local"
+                : (prevMeta?.origin ?? (isCloud ? "cloud" : "local")),
+              syncStatus: isConflicted
+                ? "conflict"
+                : isCloud && isOffline && !s.localContinueSessionIds[item.id]
+                  ? "offline"
+                  : "synced",
+              lastSyncedAt: syncedAtIso,
+              errorMessage: isConflicted ? prevMeta?.errorMessage : undefined
+            };
+          }
           const prunedDrafts: Record<string, SessionDraftState> = {};
           for (const [id, draft] of Object.entries(s.sessionDrafts)) {
             if (validSessionIds.has(id)) {
@@ -3928,6 +4194,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             environment: env,
             recentWorkspaceRoots: recentRootsChanged ? nextRecentRoots : s.recentWorkspaceRoots,
             sessionDrafts: prunedDrafts,
+            cloudSyncStatus: isCloud && isOffline ? "offline" : "synced",
+            cloudSyncError: isCloud && isOffline ? s.cloudSyncError : null,
+            lastCloudSyncedAt: isCloud ? syncedAtIso : s.lastCloudSyncedAt,
+            sessionSyncById: nextSyncById,
             ...(s.activeSessionId === null
               ? {
                   pendingSessionUseWorktree: isEnvironmentGitRepo(env)
@@ -3955,13 +4225,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               let deepLinkLoaded = false;
               try {
                 await get().selectSession(options.preferredSessionId, true);
-                deepLinkLoaded = true;
+                deepLinkLoaded = get().activeSessionId === options.preferredSessionId;
               } catch {
+                deepLinkLoaded = false;
+              }
+              if (!deepLinkLoaded) {
                 const msg = "无法打开指定云端会话：会话不存在或当前账号无权访问。";
                 set({ deepLinkError: msg });
                 get().showToast(msg);
-              }
-              if (!deepLinkLoaded) {
                 if (mergedSessions.length > 0) {
                   const fallback =
                     mergedSessions.find((item) => !item.isArchived) ?? mergedSessions[0]!;
@@ -3987,10 +4258,21 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         }
       } catch (err) {
         if (currentSeq !== initSeq || currentEpoch !== serverEpoch) return;
-        set({
+        const msg = err instanceof Error ? err.message : String(err);
+        const offlineErr =
+          get().cloudSyncStatus === "offline" ||
+          (typeof navigator !== "undefined" && navigator.onLine === false);
+        set((s) => ({
           connected: false,
-          connectionError: err instanceof Error ? err.message : String(err)
-        });
+          connectionError: msg,
+          ...(s.executionMode === "cloud"
+            ? {
+                cloudSyncStatus: offlineErr ? ("offline" as const) : ("error" as const),
+                cloudSyncError: msg,
+                dismissedSyncBannerSessionId: null
+              }
+            : {})
+        }));
       } finally {
         if (activeInitTracking?.seq === currentSeq) {
           activeInitTracking = null;
@@ -4694,8 +4976,50 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     const prevActiveSession = resolveActiveSession(get());
     const prevWorktreePath = prevActiveSession?.worktree?.path;
-    const detail: SessionDetail = await client.call("session.get", { sessionId });
+    if (get().executionMode === "cloud") {
+      set((s) => ({
+        sessionSyncById: {
+          ...s.sessionSyncById,
+          [sessionId]: {
+            ...s.sessionSyncById[sessionId],
+            origin: s.sessionSyncById[sessionId]?.origin ?? "cloud",
+            syncStatus: s.cloudSyncStatus === "offline" ? "offline" : "syncing",
+            errorMessage: undefined
+          }
+        }
+      }));
+    }
+    let detail: SessionDetail;
+    try {
+      detail = await client.call("session.get", { sessionId });
+    } catch (err) {
+      if (reqSeq !== selectSessionSeq || startEpoch !== serverEpoch) return;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const offlineNow =
+        get().cloudSyncStatus === "offline" ||
+        (typeof navigator !== "undefined" && navigator.onLine === false);
+      const nextSyncStatus: SessionSyncStatus = offlineNow ? "offline" : "error";
+      set((s) => ({
+        cloudSyncStatus: nextSyncStatus,
+        cloudSyncError: errMsg,
+        dismissedSyncBannerSessionId: null,
+        sessionSyncById: {
+          ...s.sessionSyncById,
+          [sessionId]: {
+            ...s.sessionSyncById[sessionId],
+            origin:
+              s.sessionSyncById[sessionId]?.origin ??
+              (s.executionMode === "cloud" ? "cloud" : "local"),
+            syncStatus: nextSyncStatus,
+            errorMessage: errMsg
+          }
+        }
+      }));
+      get().showToast(`云端会话同步失败：${errMsg}`);
+      return;
+    }
     if (reqSeq !== selectSessionSeq || startEpoch !== serverEpoch) return;
+    const syncedAtNow = new Date().toISOString();
     const isEphemeralTarget = Boolean(detail.session.isEphemeral);
     const nextWorktreePath = detail.session.worktree?.path;
 
@@ -4858,6 +5182,36 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         sideChatModelWarning: false,
         navHistory: nextHistory,
         navCursor: nextCursor,
+        cloudSyncStatus:
+          (s.cloudSyncStatus === "offline" ||
+            (typeof navigator !== "undefined" && navigator.onLine === false)) &&
+          s.executionMode === "cloud"
+            ? "offline"
+            : "synced",
+        cloudSyncError: s.cloudSyncStatus === "offline" ? s.cloudSyncError : null,
+        lastCloudSyncedAt:
+          s.executionMode === "cloud" ? syncedAtNow : s.lastCloudSyncedAt,
+        sessionSyncById: {
+          ...s.sessionSyncById,
+          [sessionId]: {
+            ...s.sessionSyncById[sessionId],
+            origin: s.localContinueSessionIds[sessionId]
+              ? "local"
+              : (s.sessionSyncById[sessionId]?.origin ??
+                  (s.executionMode === "cloud" ? "cloud" : "local")),
+            syncStatus:
+              s.sessionSyncConflict?.sessionId === sessionId
+                ? "conflict"
+                : (s.cloudSyncStatus === "offline" ||
+                      (typeof navigator !== "undefined" && navigator.onLine === false)) &&
+                    s.executionMode === "cloud" &&
+                    !s.localContinueSessionIds[sessionId]
+                  ? "offline"
+                  : "synced",
+            lastSyncedAt: syncedAtNow,
+            errorMessage: undefined
+          }
+        },
         sessions: (() => {
           let found = false;
           const mapped = s.sessions.map((item) => {
@@ -5465,6 +5819,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   sendMessage: async (content: string) => {
     const preState = get();
+    const syncKey = preState.activeSessionId ?? "__workspace__";
+    const offlineLocked =
+      preState.executionMode === "cloud" &&
+      (preState.cloudSyncStatus === "offline" ||
+        (preState.activeSessionId !== null &&
+          preState.sessionSyncById[preState.activeSessionId]?.syncStatus === "offline")) &&
+      !preState.localContinueSessionIds[syncKey];
+    if (offlineLocked) {
+      preState.showToast("当前网络已离线且会话处于只读状态，请恢复连线或选择「在本机继续」。");
+      return false;
+    }
     if (
       preState.activeSessionId &&
       (preState.activeSessionStatus === "running" ||

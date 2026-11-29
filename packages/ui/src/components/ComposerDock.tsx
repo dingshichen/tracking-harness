@@ -23,6 +23,7 @@ import {
   Settings,
   Slash,
   Square,
+  WifiOff,
   X
 } from "lucide-react";
 import {
@@ -317,6 +318,10 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     settings,
     authStatus,
     executionMode,
+    cloudSyncStatus,
+    sessionSyncById,
+    localContinueSessionIds,
+    resolveSessionSyncConflict,
     effectiveCatalog,
     environment,
     recentWorkspaceRoots,
@@ -417,9 +422,17 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const visionUnsupported = Boolean(
     activeModel && hasImageAttachment && !activeModel.supportsVision
   );
+  const syncTargetKey = activeSessionId ?? "__workspace__";
+  const isCloudOfflineReadOnly =
+    executionMode === "cloud" &&
+    (cloudSyncStatus === "offline" ||
+      (activeSessionId !== null &&
+        sessionSyncById[activeSessionId]?.syncStatus === "offline")) &&
+    !localContinueSessionIds[syncTargetKey];
   const sendDisabled =
     isRunning ||
     isSendingAttachmentsOnly ||
+    isCloudOfflineReadOnly ||
     (isAwaitingInterrupt && !canRunSlashWhileAwaiting) ||
     (visionUnsupported && !isLocalSlashCommand(inputValue)) ||
     (!hasText && !hasPendingAttachments);
@@ -436,9 +449,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       : awaitingKind === "takeover"
         ? "请先在接管画面完成验证或登录并交还 Agent 后再继续。斜杠命令（/）仍可使用。"
         : "等待你在上方回答澄清问题后继续。斜杠命令（/）仍可使用。";
-  const composerPlaceholder = isAwaitingInterrupt
-    ? "请先处理上方的待确认提示..."
-    : "输入 / 查看快捷命令";
+  const composerPlaceholder = isCloudOfflineReadOnly
+    ? "当前离线只读，请先恢复连线或选择「在本机继续」..."
+    : isAwaitingInterrupt
+      ? "请先处理上方的待确认提示..."
+      : "输入 / 查看快捷命令";
   const [modelWarning, setModelWarning] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);
@@ -1594,6 +1609,26 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               打开接管画面
             </button>
           )}
+        </div>
+      )}
+
+      {isCloudOfflineReadOnly && (
+        <div
+          role="status"
+          data-testid="composer-offline-readonly-guard"
+          className="mb-2 flex items-center justify-between gap-2 rounded-2xl border border-strong bg-status-warn-bg px-3 py-1.5 text-xs text-fg"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <WifiOff className="h-3.5 w-3.5 shrink-0 text-status-warn-fg" aria-hidden="true" />
+            <span className="truncate">当前处于离线只读状态，仅可查阅历史记录。</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void resolveSessionSyncConflict("continue_local", syncTargetKey)}
+            className="shrink-0 rounded-lg border border-subtle bg-elevated px-2 py-0.5 text-[11px] font-medium text-fg transition hover:bg-hover"
+          >
+            在本机继续
+          </button>
         </div>
       )}
 
