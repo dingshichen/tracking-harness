@@ -165,9 +165,6 @@ export const MyProfileView: React.FC<{
     <div className="space-y-4" data-testid="portal-my-profile-view">
       <div>
         <h1 className="font-editorial text-xl font-semibold">个人资料与安全</h1>
-        <p className="text-xs text-fg-secondary">
-          管理您的个人信息、修改登录密码，并查看或远程下线您在桌面端、Web 端和中控门户的登录设备。
-        </p>
       </div>
 
       {error && (
@@ -244,7 +241,7 @@ export const MyProfileView: React.FC<{
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* 编辑个人资料 */}
-        <PanelCard title="基本信息" subtitle="更新您在中控门户与客户端显示的姓名">
+        <PanelCard title="基本信息">
           <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-3">
             <div>
               <label
@@ -303,7 +300,7 @@ export const MyProfileView: React.FC<{
         </PanelCard>
 
         {/* 修改密码 */}
-        <PanelCard title="修改登录密码" subtitle="支持随时变更个人登录密码，并可同步踢出其他已登录设备">
+        <PanelCard title="修改登录密码">
           <form onSubmit={(e) => void handleChangePassword(e)} className="space-y-2.5">
             <div>
               <label
@@ -394,7 +391,6 @@ export const MyProfileView: React.FC<{
       {/* 登录设备与活跃会话 */}
       <PanelCard
         title={`登录设备与会话 (${sessions.length})`}
-        subtitle="在客户端或 Web 端退出仅注销对应端会话；如需远程踢出某台设备，可在此处操作"
         actions={
           <Button variant="secondary" size="md" onClick={() => void loadSessions()} className="gap-1 bg-sidebar border-0 px-3 py-1.5 font-normal">
             <RefreshCw className={`h-3.5 w-3.5 ${loadingSessions ? "animate-spin" : ""}`} />

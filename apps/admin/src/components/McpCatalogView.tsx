@@ -280,12 +280,7 @@ export const McpCatalogView: React.FC<{
   return (
     <div className="space-y-4" data-testid="admin-mcp-catalog-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="font-editorial text-xl font-semibold">组织 MCP 目录</h1>
-          <p className="text-xs text-fg-secondary">
-            向成员发布经组织审批的推荐 MCP 连接器模板；敏感环境变量与请求头采用 AES-256-GCM 加密托管并仅以掩码回显。
-          </p>
-        </div>
+        <h1 className="font-editorial text-xl font-semibold">组织 MCP 目录</h1>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -471,7 +466,7 @@ export const McpCatalogView: React.FC<{
               </div>
               {activeRows.length === 0 ? (
                 <div className="text-[11px] text-fg-muted">
-                  暂无键值项（敏感字段保存后将自动 AES-256-GCM 加密并仅掩码回显）。
+                  暂无键值项。
                 </div>
               ) : (
                 <div className="space-y-1.5">

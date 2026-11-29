@@ -352,12 +352,7 @@ export const ProvidersModelsView: React.FC<{
   return (
     <div className="space-y-4" data-testid="admin-providers-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="font-editorial text-xl font-semibold">供应商与模型目录</h1>
-          <p className="text-xs text-fg-secondary">
-            组织 API 密钥采用 AES-256-GCM 加密托管在中控 PostgreSQL，永不回传明文，亦不进入任何沙箱容器环境变量。
-          </p>
-        </div>
+        <h1 className="font-editorial text-xl font-semibold">供应商与模型目录</h1>
         <div className="flex flex-wrap items-center gap-2">
           <div
             className="flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] bg-sidebar text-fg-secondary"
@@ -491,7 +486,7 @@ export const ProvidersModelsView: React.FC<{
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="mb-1 block text-[11px] text-fg-secondary">
-                  API Key（加密入库）
+                  API Key
                 </label>
                 <input
                   type="password"

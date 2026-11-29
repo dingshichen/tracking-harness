@@ -11140,12 +11140,12 @@ async function main() {
           const text = el.textContent ?? "";
           return {
             hasPasswordType: input instanceof HTMLInputElement && input.type === "password",
-            hasEncryptionNote: text.includes("AES-256-GCM"),
+            hasWhitepaperCopy: text.includes("AES-256-GCM"),
             hasSearchAndFetch: text.includes("Search & Fetch")
           };
         });
-        if (!directCredCheck.hasPasswordType || !directCredCheck.hasEncryptionNote || directCredCheck.hasSearchAndFetch) {
-          throw new Error(`联网工具独立密钥标签/说明或中文化校验失败 (#161): ${JSON.stringify(directCredCheck)}`);
+        if (!directCredCheck.hasPasswordType || directCredCheck.hasWhitepaperCopy || directCredCheck.hasSearchAndFetch) {
+          throw new Error(`联网工具独立密钥标签/白皮书文案清理或中文化校验失败 (#161/#186): ${JSON.stringify(directCredCheck)}`);
         }
         await assertWebToolsSurfaces("Light", true);
         await assertAdminViewTelemetry("WebTools Light Form");

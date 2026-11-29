@@ -159,14 +159,7 @@ export const RuntimeView: React.FC<{
   return (
     <div className="space-y-4" data-testid="admin-runtime-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="font-editorial text-xl font-semibold">运行数据巡检</h1>
-          <p className="text-xs text-fg-secondary">
-            {detail
-              ? `工作区独立持久化于${isLocalMode ? "本地专属 SQLite" : "沙箱持久卷"} ${dbPathLabel}，中控通过安全内网令牌代理 RPC 按需查阅、审计与强停。`
-              : "工作区数据独立持久化于专属 SQLite（沙箱 /data/harness.db 或本地 .tracking-harness/harness.db），中控通过安全内网令牌代理 RPC 按需查阅、审计与强停。"}
-          </p>
-        </div>
+        <h1 className="font-editorial text-xl font-semibold">运行数据巡检</h1>
         <div className="flex items-center gap-2">
           <select
             aria-label="选择要巡检的工作区"
@@ -238,7 +231,7 @@ export const RuntimeView: React.FC<{
       {detail && (
         <>
           <PanelCard
-            title={`${isLocalMode ? "本地运行存储与 SQLite 状态" : "沙箱持久卷与 SQLite 状态"} (${dbPathLabel})`}
+            title={isLocalMode ? "本地运行存储" : "沙箱持久卷"}
           >
             <div className="grid grid-cols-2 gap-3 text-xs md:grid-cols-5">
               <div>
@@ -256,7 +249,7 @@ export const RuntimeView: React.FC<{
                 </div>
               </div>
               <div>
-                <div className="text-fg-muted">SQLite 存储大小</div>
+                <div className="text-fg-muted">数据库大小</div>
                 <div className="font-code mt-1 font-semibold" data-testid="runtime-db-bytes">
                   {detail.storageStats ? formatBytes(detail.storageStats.dbBytes) : "—"}
                 </div>

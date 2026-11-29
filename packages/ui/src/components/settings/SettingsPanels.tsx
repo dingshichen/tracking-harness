@@ -254,12 +254,7 @@ export const StandaloneProvidersPanel: React.FC<{
   return (
     <section className="space-y-3" data-testid="standalone-providers-section">
       <div className="flex items-center justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-semibold">模型供应商</h3>
-          <p className="mt-0.5 text-[11px] text-fg-secondary">
-            添加大模型供应商并一键拉取模型列表，按需启用要在对话选择器中展示的模型。
-          </p>
-        </div>
+        <h3 className="text-sm font-semibold">模型供应商</h3>
         {!shouldShowForm && (
           <button
             type="button"
@@ -785,9 +780,6 @@ export const CompactionSettingsPanel: React.FC<{
             <SlidersHorizontal className="h-3.5 w-3.5 text-accent" />
             <span>上下文压缩</span>
           </h3>
-          <p className="mt-0.5 text-[11px] text-fg-secondary">
-            配置上下文窗口的自动摘要触发阈值与预留缓冲比例。
-          </p>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <button
@@ -1027,9 +1019,6 @@ export const GatewayConnectionPanel: React.FC<{
       }`}
     >
       <div className="font-semibold text-fg">连接远程网关 / 本地守护进程</div>
-      <p className="text-[11px] text-fg-secondary">
-        输入本地守护进程或远程服务端地址以切换当前连接目标。
-      </p>
       <div className="flex gap-2">
         <input
           type="text"
@@ -1114,9 +1103,6 @@ export const InstructionsAndMemoryPanel: React.FC<{
         >
           自定义系统指令
         </label>
-        <p className="text-[11px] text-fg-secondary">
-          定义全局编码规范、回复风格或领域约束，将在新对话与助手执行时持续生效。
-        </p>
         <textarea
           id="settings-system-instructions"
           rows={4}

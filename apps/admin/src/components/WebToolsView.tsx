@@ -377,15 +377,10 @@ export const WebToolsView: React.FC<{
   return (
     <div className="space-y-4" data-testid="web-tools-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="flex items-center gap-2 text-lg font-semibold">
-            <Globe className="h-5 w-5 text-accent" />
-            <span>联网工具配置</span>
-          </h1>
-          <p className="text-xs text-fg-secondary">
-            由中控统一托管 API Key、路由供应商与安全策略，Web 与桌面端共用中控代理通道执行网页搜索与抓取。
-          </p>
-        </div>
+        <h1 className="flex items-center gap-2 text-lg font-semibold">
+          <Globe className="h-5 w-5 text-accent" />
+          <span>联网工具配置</span>
+        </h1>
         <button
           type="button"
           onClick={() => void loadAll()}
@@ -409,7 +404,6 @@ export const WebToolsView: React.FC<{
       {/* 1. 组织总控与路由策略 */}
       <PanelCard
         title="组织联网策略与路由"
-        subtitle="控制是否向工作区下发网页搜索（web_search）与网页抓取（web_fetch）能力，并指定默认及故障回退供应商"
       >
         <form onSubmit={(e) => void handleSaveConfig(e)} className="space-y-4">
           <div className="grid gap-3 md:grid-cols-3">
@@ -852,7 +846,6 @@ export const WebToolsView: React.FC<{
       {/* 2. 联网供应商配置 */}
       <PanelCard
         title="联网供应商管理"
-        subtitle="支持独立加密存储 Key、服务端环境变量或一键复用组织 DeepSeek 模型供应商密钥"
         actions={
           canWrite ? (
             <Button
@@ -1040,7 +1033,7 @@ export const WebToolsView: React.FC<{
                     htmlFor="web-tool-provider-api-key"
                     className="block font-medium text-fg-secondary"
                   >
-                    独立 API Key（AES-256-GCM 加密托管）
+                    独立 API Key
                   </label>
                   <input
                     id="web-tool-provider-api-key"
@@ -1049,12 +1042,9 @@ export const WebToolsView: React.FC<{
                     autoComplete="new-password"
                     value={pApiKey}
                     onChange={(e) => setPApiKey(e.target.value)}
-                    placeholder={editingId ? "留空保留现有加密密钥，填写则覆盖更新" : "输入 sk-... API Key"}
+                    placeholder={editingId ? "留空保留现有密钥，填写则覆盖更新" : "输入 sk-... API Key"}
                     className="font-code w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
                   />
-                  <p className="text-[11px] text-fg-muted">
-                    密钥采用 AES-256-GCM 加密托管于中控数据库，保存后仅展示脱敏掩码，永不明文回显，亦不注入沙箱环境变量。
-                  </p>
                 </div>
               )}
 
@@ -1075,9 +1065,6 @@ export const WebToolsView: React.FC<{
                     placeholder="例如：DEEPSEEK_API_KEY"
                     className="font-code w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
                   />
-                  <p className="text-[11px] text-fg-muted">
-                    运行时从中控服务进程环境变量读取对应 API Key，不落盘存储明文密钥。
-                  </p>
                 </div>
               )}
             </div>
@@ -1255,7 +1242,6 @@ export const WebToolsView: React.FC<{
       {/* 3. 调用统计与审计流水 */}
       <PanelCard
         title="联网调用统计与近期明细"
-        subtitle="所有工作区经中控代理发起的网页搜索与抓取均在此汇总审计"
         actions={
           <div className="flex items-center gap-1">
             {(
