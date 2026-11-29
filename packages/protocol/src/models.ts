@@ -367,6 +367,12 @@ export type GitBranchList = z.infer<typeof GitBranchListSchema>;
  */
 export const DEFAULT_WORKTREE_BRANCH_PREFIX = "th/";
 
+/**
+ * 新建会话是否默认允许从其他设备或窗口远程接管控制权。
+ * @author ding.shichen
+ */
+export const DEFAULT_ALLOW_REMOTE_CONTROL = true;
+
 const INVALID_BRANCH_PREFIX_CHARS_RE = /[\s~^:?*[\\@{}\u0000-\u001f\u007f]/;
 
 /**
@@ -506,7 +512,8 @@ export const WorktreePreferencesSchema = z.object({
     .string()
     .default(DEFAULT_WORKTREE_BRANCH_PREFIX)
     .transform((val) => normalizeWorktreeBranchPrefix(val)),
-  defaultUseWorktree: z.boolean().default(false)
+  defaultUseWorktree: z.boolean().default(false),
+  defaultAllowRemoteControl: z.boolean().default(DEFAULT_ALLOW_REMOTE_CONTROL)
 });
 /**
  * Git Worktree 隔离偏好配置类型。
@@ -523,7 +530,8 @@ export const WorktreePreferencesPatchSchema = z.object({
     .string()
     .transform((val) => normalizeWorktreeBranchPrefix(val))
     .optional(),
-  defaultUseWorktree: z.boolean().optional()
+  defaultUseWorktree: z.boolean().optional(),
+  defaultAllowRemoteControl: z.boolean().optional()
 });
 /**
  * Git Worktree 隔离偏好配置部分更新类型。
@@ -901,7 +909,11 @@ export function normalizeHarnessSettings(
     defaultUseWorktree:
       legacyOrCurrentPrefs?.defaultUseWorktree ??
       defaults?.worktreePreferences?.defaultUseWorktree ??
-      false
+      false,
+    defaultAllowRemoteControl:
+      legacyOrCurrentPrefs?.defaultAllowRemoteControl ??
+      defaults?.worktreePreferences?.defaultAllowRemoteControl ??
+      DEFAULT_ALLOW_REMOTE_CONTROL
   };
   const rawAutoArchive = raw?.autoArchivePolicy;
   const defaultAutoArchive = defaults?.autoArchivePolicy;

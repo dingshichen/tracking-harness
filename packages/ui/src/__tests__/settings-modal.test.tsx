@@ -67,7 +67,11 @@ function createTestSettings(overrides?: Partial<HarnessSettings>): HarnessSettin
     disabledMemoryPaths: [],
     activeGatewayId: "local-daemon",
     gateways: [],
-    worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false },
+    worktreePreferences: {
+      worktreeBranchPrefix: "th/",
+      defaultUseWorktree: false,
+      defaultAllowRemoteControl: true
+    },
     autoArchivePolicy: { enabled: false, inactiveDays: 30, skipPinned: true },
     ...overrides
   };
@@ -275,7 +279,7 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
 
     // 4. 英文别名搜索 “worktree” 并按 Enter 跳转至对应菜单
     fireEvent.change(searchInput, { target: { value: "worktree" } });
-    expect(within(dialog).getByTestId("settings-nav-count-worktree").textContent).toBe("1");
+    expect(within(dialog).getByTestId("settings-nav-count-worktree").textContent).toBe("2");
     expect(within(dialog).getByTestId("settings-search-hit-worktree-preferences")).toBeTruthy();
     fireEvent.keyDown(searchInput, { key: "Enter" });
     expect(searchInput.value).toBe("");
@@ -394,5 +398,14 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     const hit = within(dialog).getByTestId("settings-search-hit-appearance-view-density");
     fireEvent.click(hit);
     expect(within(dialog).getByTestId("settings-appearance-section")).toBeTruthy();
+
+    // 通过搜索 "remote control" 直达 Git Worktree 中的默认允许远程接管开关 (#168)
+    fireEvent.change(searchInput, { target: { value: "remote control" } });
+    const rcHit = within(dialog).getByTestId("settings-search-hit-remote-control-default");
+    fireEvent.click(rcHit);
+    expect(within(dialog).getByTestId("settings-worktree-preferences-section")).toBeTruthy();
+    expect(
+      within(dialog).getByTestId("default-remote-control-toggle").getAttribute("aria-checked")
+    ).toBe("true");
   });
 });

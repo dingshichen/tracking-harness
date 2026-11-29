@@ -104,7 +104,8 @@ export const SessionControlStateSchema = z.object({
   controllerClientId: z.string().min(1),
   controllerDeviceLabel: z.string().optional(),
   controlledAt: z.string(),
-  controlEpoch: z.number().int().positive()
+  controlEpoch: z.number().int().positive(),
+  allowRemoteControl: z.boolean().default(true)
 });
 /**
  * 会话单用户多设备控制权状态类型。

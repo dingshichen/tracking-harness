@@ -406,6 +406,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     sessionControlTakenOverBy
   });
   const isRemoteReadOnly = controlRole !== "controller";
+  const remoteTakeoverClosed = activeSessionControl?.allowRemoteControl === false;
   const [takeoverConfirmOpen, setTakeoverConfirmOpen] = useState(false);
   const { showBrowser } = resolveRightPaneVisibility(openPanels, activeArtifactId);
   const hasText = inputValue.trim().length > 0;
@@ -1574,7 +1575,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     : "正在其他设备运行"}
             </span>
           </div>
-          {!takeoverConfirmOpen ? (
+          {remoteTakeoverClosed ? (
+            <span className="shrink-0 text-[11px] text-fg-muted">未开放远程接管</span>
+          ) : !takeoverConfirmOpen ? (
             <button
               type="button"
               data-testid={

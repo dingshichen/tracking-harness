@@ -637,9 +637,12 @@ export const LeftSidebar: React.FC = () => {
                 const isRemoteControlled = Boolean(
                   item.control?.controllerClientId && item.control.controllerClientId !== clientId
                 );
-                const statusLabel = isRemoteControlled
-                  ? `${formatSessionStatusLabel(item.status)} · 可接管`
-                  : formatSessionStatusLabel(item.status);
+                const statusLabel =
+                  item.control?.allowRemoteControl === false
+                    ? `${formatSessionStatusLabel(item.status)} · 未开放接管`
+                    : isRemoteControlled
+                      ? `${formatSessionStatusLabel(item.status)} · 可接管`
+                      : formatSessionStatusLabel(item.status);
                 return (
                   <span
                     data-testid={`session-status-badge-${item.id}`}
@@ -1054,9 +1057,12 @@ export const LeftSidebar: React.FC = () => {
                   const isRemote = Boolean(
                     item.control?.controllerClientId && item.control.controllerClientId !== clientId
                   );
-                  const tagText = isRemote
-                    ? `${formatSessionStatusLabel(item.status)} · 可接管`
-                    : formatSessionStatusLabel(item.status);
+                  const tagText =
+                    item.control?.allowRemoteControl === false
+                      ? `${formatSessionStatusLabel(item.status)} · 未开放接管`
+                      : isRemote
+                        ? `${formatSessionStatusLabel(item.status)} · 可接管`
+                        : formatSessionStatusLabel(item.status);
                   return (
                     <button
                       key={`run-${item.id}`}
