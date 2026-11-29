@@ -62,12 +62,7 @@ export const WorkspacesView: React.FC<{
   return (
     <div className="space-y-4" data-testid="admin-workspaces-view">
       <div className="flex items-center justify-between">
-        <div>
-          <h1 className="font-editorial text-xl font-semibold">工作区与沙箱</h1>
-          <p className="text-xs text-fg-secondary">
-            每工作区独立持久化卷（SQLite /data/harness.db），仅内部隔离网络鉴权接入，支持生命周期启停控制。
-          </p>
-        </div>
+        <h1 className="font-editorial text-xl font-semibold">工作区与沙箱</h1>
         <button
           type="button"
           onClick={() => void load()}

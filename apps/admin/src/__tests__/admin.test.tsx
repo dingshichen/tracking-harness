@@ -3082,7 +3082,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(toggleFormBtn.textContent).toContain("收起表单");
     expect(form.textContent).not.toContain("Search & Fetch");
 
-    // 3. 三种凭据来源均具可见 <label> 与 aria-label，独立密钥含 AES-256-GCM 说明且保持 password
+    // 3. 三种凭据来源均具可见 <label> 与 aria-label，独立密钥保持 password 且不含白皮书式加密长文
     const linkedSelect = within(form).getByLabelText("关联组织模型供应商") as HTMLSelectElement;
     expect(linkedSelect.tagName).toBe("SELECT");
 
@@ -3093,7 +3093,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     fireEvent.click(within(form).getByRole("button", { name: "独立托管密钥" }));
     const apiKeyInput = within(form).getByLabelText(/独立 API Key/) as HTMLInputElement;
     expect(apiKeyInput.type).toBe("password");
-    expect(form.textContent).toContain("AES-256-GCM");
+    expect(form.textContent).not.toContain("AES-256-GCM");
 
     fireEvent.change(apiKeyInput, { target: { value: "sk-secret-web-161" } });
     fireEvent.click(within(form).getByRole("button", { name: "确认添加" }));
@@ -3178,5 +3178,58 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       expect(checkbox.disabled).toBe(true);
       expect(labelEl?.className).toContain("cursor-default");
     }
+  });
+
+  it("omits whitepaper implementation details and capability checklists across admin views (#186)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-186"
+    });
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin"))
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const nav = screen.getByLabelText("中控台导航");
+
+    // 1. 个人资料与安全：不含能力清单页头与副标题
+    fireEvent.click(within(nav).getByText("个人资料与安全"));
+    const profileView = await screen.findByTestId("portal-my-profile-view");
+    expect(profileView.textContent).not.toContain("管理您的个人信息");
+    expect(profileView.textContent).not.toContain("支持随时变更个人登录密码");
+
+    // 2. 供应商与模型：不含 AES-256-GCM / PostgreSQL 白皮书说明
+    fireEvent.click(within(nav).getByText("供应商与模型"));
+    const providersView = await screen.findByTestId("admin-providers-view");
+    expect(providersView.textContent).not.toContain("AES-256-GCM");
+    expect(providersView.textContent).not.toContain("PostgreSQL");
+
+    // 3. 联网工具：不含中控代理/密钥托管旁白
+    fireEvent.click(within(nav).getByText("联网工具"));
+    const webToolsView = await screen.findByTestId("web-tools-view");
+    expect(webToolsView.textContent).not.toContain("AES-256-GCM");
+    expect(webToolsView.textContent).not.toContain("共用中控代理通道");
+
+    // 4. 运行数据巡检：保留 runtime-db-path 数据格，但不含安全内网令牌代理 RPC 说明
+    fireEvent.click(within(nav).getByText("运行数据巡检"));
+    const runtimeView = await screen.findByTestId("admin-runtime-view");
+    await waitFor(() => {
+      expect(within(runtimeView).getByTestId("runtime-db-path").textContent).toBe("/data/harness.db");
+    });
+    expect(runtimeView.textContent).not.toContain("安全内网令牌代理 RPC");
+    expect(runtimeView.textContent).not.toContain("SQLite 存储大小");
+
+    // 5. MCP 目录与工作区与沙箱：不含 AES-256-GCM 与内部隔离网络鉴权说明
+    fireEvent.click(within(nav).getByText("MCP 目录"));
+    const mcpView = await screen.findByTestId("admin-mcp-catalog-view");
+    expect(mcpView.textContent).not.toContain("AES-256-GCM");
+
+    fireEvent.click(within(nav).getByText("工作区与沙箱"));
+    const workspacesView = await screen.findByTestId("admin-workspaces-view");
+    expect(workspacesView.textContent).not.toContain("内部隔离网络鉴权");
   });
 });

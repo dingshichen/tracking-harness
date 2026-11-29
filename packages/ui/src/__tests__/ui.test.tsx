@@ -49,6 +49,7 @@ import { LoginView } from "../components/LoginView.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { OrgShareModal, OrgSharePreviewModal } from "../components/OrgShareModals.js";
 import { SettingsMcpSection } from "../components/SettingsMcpPluginsSections.js";
+import { InstructionsAndMemoryPanel } from "../components/settings/SettingsPanels.js";
 import {
   resolveSessionControlRole,
   useHarnessStore,
@@ -19639,6 +19640,106 @@ describe("Issue #185: 精简工作台常驻控件 tooltip 与重复 Toast", () =
       expect(screen.getByTestId("close-ephemeral-session-btn").getAttribute("title")).toBe("结束临时会话");
     } finally {
       useHarnessStore.setState(realActions);
+    }
+  });
+});
+
+describe("Issue #186: 精简空会话欢迎区、临时会话横幅与设置说明文案", () => {
+  it("keeps empty welcome concise without @/+ tutorial, trims ephemeral banner, and omits settings mechanism prose", async () => {
+    const prev = useHarnessStore.getState();
+    const realInit = prev.init;
+    const now = new Date().toISOString();
+
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        authStatus: "authenticated",
+        connected: true,
+        leftSidebarOpen: false,
+        rightInspectorOpen: false,
+        activeSessionId: null,
+        activeEphemeralSession: null,
+        pendingSessionIsEphemeral: false,
+        settings: {
+          activeModelId: "m-186",
+          permissionMode: "auto",
+          providers: [
+            {
+              id: "p-186",
+              name: "OpenAI",
+              type: "openai",
+              enabled: true
+            }
+          ],
+          models: [
+            {
+              id: "m-186",
+              providerId: "p-186",
+              provider: "openai",
+              model: "gpt-4o",
+              label: "GPT-4o",
+              enabled: true,
+              supportsReasoning: true,
+              reasoningEffort: "medium",
+              contextWindowTokens: 128_000,
+              maxOutputTokens: 16_384,
+              temperature: 0.2,
+              fallbackModels: []
+            }
+          ],
+          systemInstructions: "",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [],
+          plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        }
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      const welcome = screen.getByTestId("empty-session-welcome");
+      expect(within(welcome).getByRole("heading", { name: "今天想一起完成什么？" })).toBeTruthy();
+      expect(welcome.textContent).not.toContain("可以直接提出问题");
+      expect(welcome.textContent).not.toContain("输入 @");
+
+      // 切换为临时会话草稿态
+      await act(async () => {
+        useHarnessStore.setState({
+          pendingSessionIsEphemeral: true,
+          activeEphemeralSession: {
+            id: "ephem-186",
+            title: "临时会话",
+            status: "idle",
+            permissionMode: "auto",
+            modelId: "m-186",
+            workspaceRoot: "/repo",
+            lastSeq: 0,
+            createdAt: now,
+            updatedAt: now,
+            isEphemeral: true
+          }
+        });
+      });
+
+      const banner = screen.getByTestId("ephemeral-session-welcome-banner");
+      expect(banner.textContent).toContain("临时会话");
+      expect(within(banner).getByTestId("switch-to-normal-session-btn").textContent).toBe("切回普通对话");
+      expect(banner.textContent).not.toContain("不会写入历史记录");
+      expect(banner.textContent).not.toContain("全文索引");
+      expect(banner.textContent).not.toContain("配额与审计管控");
+
+      cleanup();
+      render(<InstructionsAndMemoryPanel modalOpen={true} />);
+      const instrPanel = screen.getByTestId("settings-instructions-panel");
+      expect(instrPanel.textContent).toContain("自定义系统指令");
+      expect(instrPanel.textContent).not.toContain("将在新对话与助手执行时持续生效");
+    } finally {
+      useHarnessStore.setState({ init: realInit });
     }
   });
 });
