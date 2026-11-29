@@ -36,7 +36,7 @@ describe("apps/web", () => {
 
     render(<App />);
     expect(screen.getByTestId("control-center-login-view")).toBeTruthy();
-    expect(screen.getByText(/登录 Tracking Harness/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Tracking Harness" })).toBeTruthy();
     expect(screen.getByTestId("sso-browser-login-btn")).toBeTruthy();
     expect(screen.queryByLabelText("邮箱")).toBeNull();
     expect(screen.queryByLabelText("密码")).toBeNull();

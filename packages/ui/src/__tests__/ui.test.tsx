@@ -8415,12 +8415,16 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
 
       const firstRender = render(<LoginView platformBridge={bridge} />);
       await waitFor(() => {
-        expect(screen.getByText("登录 Tracking Harness")).toBeTruthy();
+        expect(screen.getByRole("heading", { name: "Tracking Harness" })).toBeTruthy();
         expect(screen.getByRole("button", { name: /前往浏览器初始化并登录/ })).toBeTruthy();
       });
       expect(screen.queryByLabelText("Control Center URL")).toBeNull();
       expect(screen.queryByLabelText("Email")).toBeNull();
       expect(screen.queryByLabelText("Password")).toBeNull();
+      expect(screen.queryByText(/通过浏览器中控门户/)).toBeNull();
+      expect(screen.queryByText(/首次部署将在浏览器/)).toBeNull();
+      expect(screen.queryByText(/点击下方按钮后/)).toBeNull();
+      expect(screen.queryByText(/中控门户地址/)).toBeNull();
       expect(setCcUrlSpy).toHaveBeenCalledWith("http://127.0.0.1:17721");
       expect(checkStatus).toHaveBeenCalledWith("http://127.0.0.1:17721");
 
@@ -8436,9 +8440,20 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
         ssoAuthorizeUrl: "http://127.0.0.1:17722/sso/authorize?state=abc"
       });
       render(<LoginView platformBridge={bridge} />);
-      expect(screen.getByTestId("sso-waiting-browser-panel")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "重新打开浏览器" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "复制登录链接" })).toBeTruthy();
+      const waitingPanel = screen.getByTestId("sso-waiting-browser-panel");
+      expect(waitingPanel).toBeTruthy();
+      expect(within(waitingPanel).getByText("在浏览器中完成登录")).toBeTruthy();
+      expect(screen.queryByText(/已为您打开中控门户网页/)).toBeNull();
+      expect(screen.queryByTestId("sso-manual-url-box")).toBeNull();
+      expect(screen.getByRole("button", { name: "重新打开" })).toBeTruthy();
+      const copyBtn = screen.getByRole("button", { name: "复制链接" });
+      expect(copyBtn).toBeTruthy();
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(screen.getByTestId("sso-manual-url-box").textContent).toContain(
+          "http://127.0.0.1:17722/sso/authorize?state=abc"
+        );
+      });
       fireEvent.click(screen.getByRole("button", { name: "取消" }));
       expect(cancelSsoSpy).toHaveBeenCalledTimes(1);
 
@@ -8446,7 +8461,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       useHarnessStore.setState({ ssoFlowState: "idle", ssoAuthorizeUrl: null });
       render(<LoginView platformBridge={{ ...bridge, isDesktop: true, platform: "windows" }} />);
       expect(screen.queryByLabelText("Control Center URL")).toBeNull();
-      expect(screen.getByText(/桌面端通过本地守护进程在本地运行/)).toBeTruthy();
+      expect(screen.queryByText(/桌面端通过本地守护进程在本地运行/)).toBeNull();
     } finally {
       useHarnessStore.setState(realActions);
     }
@@ -11417,9 +11432,31 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     expect(useHarnessStore.getState().theme).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
 
-    // 正文字号缩放切换为 Large (18px) 并校验 CSS 变量与持久化
-    fireEvent.click(within(appearanceSection).getByTestId("font-size-option-lg"));
+    // 正文字号默认选中「标准」(14px / 0.875)，切换各档位并校验 CSS 变量与持久化
+    const fontSmBtn = within(appearanceSection).getByTestId("font-size-option-sm");
+    const fontMdBtn = within(appearanceSection).getByTestId("font-size-option-md");
+    const fontLgBtn = within(appearanceSection).getByTestId("font-size-option-lg");
+    const fontXlBtn = within(appearanceSection).getByTestId("font-size-option-xl");
+    expect(fontSmBtn.textContent).toContain("小");
+    expect(fontSmBtn.textContent).toContain("12px");
+    expect(fontMdBtn.textContent).toContain("标准");
+    expect(fontMdBtn.textContent).toContain("14px");
+    expect(fontMdBtn.getAttribute("aria-checked")).toBe("true");
+    expect(fontLgBtn.textContent).toContain("大");
+    expect(fontLgBtn.textContent).toContain("16px");
+    expect(fontXlBtn.textContent).toContain("特大");
+    expect(fontXlBtn.textContent).toContain("18px");
+
+    fireEvent.click(fontSmBtn);
+    expect(document.documentElement.style.getPropertyValue("--prose-font-scale")).toBe("0.75");
+    expect(document.documentElement.dataset.fontScale).toBe("sm");
+
+    fireEvent.click(fontXlBtn);
     expect(document.documentElement.style.getPropertyValue("--prose-font-scale")).toBe("1.125");
+    expect(document.documentElement.dataset.fontScale).toBe("xl");
+
+    fireEvent.click(fontLgBtn);
+    expect(document.documentElement.style.getPropertyValue("--prose-font-scale")).toBe("1");
     expect(document.documentElement.dataset.fontScale).toBe("lg");
 
     // 对话视图密度默认选中「标准」，切换为「详细」并校验 store 与持久化
@@ -15617,7 +15654,8 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
       gateways: [],
       worktreePreferences: {
         worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
-        defaultUseWorktree: false
+        defaultUseWorktree: false,
+        defaultAllowRemoteControl: true
       }
     };
 
@@ -15711,7 +15749,8 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     expect(call).toHaveBeenCalledWith("settings.update", {
       worktreePreferences: {
         worktreeBranchPrefix: "feat/",
-        defaultUseWorktree: true
+        defaultUseWorktree: true,
+        defaultAllowRemoteControl: true
       }
     });
     // 关闭设置弹窗并选中 Worktree 会话，校验顶栏标题更新及右侧栏 Worktree 卡片、删除确认安全守卫
@@ -17129,7 +17168,7 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
         disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: [],
-        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false, defaultAllowRemoteControl: true }
       }
     });
 
@@ -17275,7 +17314,7 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
         disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: [],
-        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false, defaultAllowRemoteControl: true }
       },
       lastSeenSeq: 0
     });
@@ -19136,7 +19175,8 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
       controllerClientId: "client-a",
       controllerDeviceLabel: "设备 A",
       controlledAt: "2026-11-29T00:00:00.000Z",
-      controlEpoch: 1
+      controlEpoch: 1,
+      allowRemoteControl: true
     };
     expect(
       resolveSessionControlRole({
@@ -19192,7 +19232,8 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
         controllerClientId: "client-other",
         controllerDeviceLabel: "设备 A · Safari",
         controlledAt: now,
-        controlEpoch: 1
+        controlEpoch: 1,
+        allowRemoteControl: true
       }
     };
 
@@ -19413,7 +19454,8 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
               controllerClientId: "web-tab-1",
               controllerDeviceLabel: "Web 浏览器",
               controlledAt: now,
-              controlEpoch: 1
+              controlEpoch: 1,
+              allowRemoteControl: true
             }
           }
         }
@@ -19452,6 +19494,153 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
     fireEvent.click(screen.getByTestId("sidebar-switch-local-daemon-btn"));
     expect(switchToLocalDaemon).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Issue #185: 精简工作台常驻控件 tooltip 与重复 Toast", () => {
+  it("uses short concise tooltips without explanatory prose and omits worktree draft toast", async () => {
+    const prev = useHarnessStore.getState();
+    const realActions = {
+      init: prev.init,
+      createNewSession: prev.createNewSession,
+      showToast: prev.showToast
+    };
+    const createNewSessionSpy = vi.fn(async () => {});
+    const showToastSpy = vi.fn();
+    const now = new Date().toISOString();
+
+    const wtSession: SessionSummary = {
+      id: "sess-wt-185",
+      title: "Worktree 会话",
+      status: "idle",
+      permissionMode: "auto",
+      modelId: "m-185",
+      workspaceRoot: "/tmp/wt-185",
+      worktree: {
+        path: "/tmp/wt-185",
+        branch: "th/fix-185",
+        repoRoot: "/repo"
+      },
+      lastSeq: 1,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        createNewSession: createNewSessionSpy,
+        showToast: showToastSpy,
+        authStatus: "authenticated",
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: false,
+        activeSessionId: null,
+        activeEphemeralSession: null,
+        pendingSessionUseWorktree: false,
+        sessions: [wtSession],
+        settings: {
+          activeModelId: "m-185",
+          permissionMode: "auto",
+          providers: [
+            {
+              id: "p-185",
+              name: "OpenAI",
+              type: "openai",
+              enabled: true
+            }
+          ],
+          models: [
+            {
+              id: "m-185",
+              providerId: "p-185",
+              provider: "openai",
+              model: "gpt-4o",
+              label: "GPT-4o",
+              enabled: true,
+              supportsReasoning: true,
+              reasoningEffort: "medium",
+              contextWindowTokens: 128_000,
+              maxOutputTokens: 16_384,
+              temperature: 0.2,
+              fallbackModels: []
+            }
+          ],
+          systemInstructions: "",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [],
+          plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        },
+        environment: {
+          hostLabel: "This computer",
+          mode: "local",
+          platform: "win32",
+          workspaceRoots: ["/repo"],
+          activeRoot: "/repo",
+          isGitRepo: true,
+          gitRepoRoot: "/repo",
+          gitBranch: "main",
+          vncAvailable: false
+        }
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      const ephemeralBtn = screen.getByTestId("sidebar-new-ephemeral-session-btn");
+      expect(ephemeralBtn.getAttribute("aria-label")).toBe("新建临时会话");
+      expect(ephemeralBtn.getAttribute("title")).toBe("新建临时会话");
+
+      const worktreeNewBtn = screen.getByTestId("sidebar-new-worktree-session-btn");
+      expect(worktreeNewBtn.getAttribute("aria-label")).toBe("新建 Worktree 对话");
+      expect(worktreeNewBtn.getAttribute("title")).toBe("新建 Worktree 对话");
+      fireEvent.click(worktreeNewBtn);
+      expect(createNewSessionSpy).toHaveBeenCalledWith({ useWorktree: true });
+      expect(showToastSpy).not.toHaveBeenCalledWith("已开启独立 Git Worktree 草稿会话");
+
+      const draftWorktreeToggle = screen.getByTestId("composer-worktree-toggle");
+      expect(draftWorktreeToggle.getAttribute("title")).toBeNull();
+
+      const reasoningSelect = screen.getByTestId("session-reasoning-select");
+      expect(reasoningSelect.getAttribute("aria-label")).toBe("会话推理深度");
+      expect(reasoningSelect.getAttribute("title")).toBeNull();
+
+      // 切换到已有 Worktree 会话：title 仅展示分支名，不展示路径与教学句；分享按钮 title 为「分享」
+      await act(async () => {
+        useHarnessStore.setState({ activeSessionId: wtSession.id });
+      });
+      const activeWorktreeToggle = screen.getByTestId("composer-worktree-toggle");
+      expect(activeWorktreeToggle.getAttribute("title")).toBe("th/fix-185");
+      expect(screen.getByTestId("header-share-session-btn").getAttribute("title")).toBe("分享");
+      expect(screen.getByTestId("workbench-export-btn").getAttribute("title")).toBe("导出");
+
+      // 切换到临时会话：结束按钮 title 为「结束临时会话」
+      await act(async () => {
+        useHarnessStore.setState({
+          activeSessionId: null,
+          activeEphemeralSession: {
+            id: "ephem-185",
+            title: "临时会话",
+            status: "idle",
+            permissionMode: "auto",
+            modelId: "m-185",
+            workspaceRoot: "/repo",
+            lastSeq: 1,
+            createdAt: now,
+            updatedAt: now,
+            isEphemeral: true
+          }
+        });
+      });
+      expect(screen.getByTestId("close-ephemeral-session-btn").getAttribute("title")).toBe("结束临时会话");
+    } finally {
+      useHarnessStore.setState(realActions);
+    }
   });
 });
 

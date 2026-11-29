@@ -14,7 +14,6 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
     authStatus,
     authError,
     controlCenterUrl,
-    controlCenterPortalUrl,
     ssoFlowState,
     ssoAuthorizeUrl,
     setControlCenterUrl,
@@ -37,6 +36,8 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
   const [startingSso, setStartingSso] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [showManualUrl, setShowManualUrl] = useState(false);
+  const [browserOpenError, setBrowserOpenError] = useState<string | null>(null);
 
   const probeServer = async (targetUrl: string) => {
     const clean = targetUrl.trim().replace(/\/+$/, "");
@@ -112,7 +113,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
         </div>
         <div className="text-sm font-semibold">授权已完成</div>
         <div className="text-fg-secondary">
-          正在返回 Tracking Harness 工作台，您可安全关闭此弹窗。
+          正在返回应用，可关闭此窗口。
         </div>
       </div>
     );
@@ -128,7 +129,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
         <Loader2 className="h-5 w-5 animate-spin text-accent" />
         <span>
           {ssoFlowState === "exchanging"
-            ? "正在完成 SSO 登录并加载工作区..."
+            ? "正在完成登录..."
             : "正在校验中控中心登录状态..."}
         </span>
       </div>
@@ -137,12 +138,15 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
 
   const handleStartSso = async () => {
     setLocalError(null);
+    setBrowserOpenError(null);
+    setShowManualUrl(false);
     setStartingSso(true);
     try {
       setControlCenterUrl(configuredControlCenterUrl);
       await startBrowserSsoLogin();
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : String(err));
+      setShowManualUrl(true);
     } finally {
       setStartingSso(false);
     }
@@ -150,26 +154,40 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
 
   const handleReopenBrowser = async () => {
     if (!ssoAuthorizeUrl) return;
-    if (platformBridge.openExternalUrl) {
-      await platformBridge.openExternalUrl(ssoAuthorizeUrl);
-    } else if (typeof window !== "undefined") {
-      window.open(ssoAuthorizeUrl, "tracking-harness-sso", "popup=yes,width=520,height=740");
+    setBrowserOpenError(null);
+    try {
+      if (platformBridge.openExternalUrl) {
+        await platformBridge.openExternalUrl(ssoAuthorizeUrl);
+      } else if (typeof window !== "undefined") {
+        const popup = window.open(ssoAuthorizeUrl, "tracking-harness-sso", "popup=yes,width=520,height=740");
+        if (!popup) {
+          setBrowserOpenError("无法打开浏览器窗口，请复制链接手动打开。");
+          setShowManualUrl(true);
+        }
+      }
+    } catch {
+      setBrowserOpenError("无法打开浏览器窗口，请复制链接手动打开。");
+      setShowManualUrl(true);
     }
   };
 
   const handleCopyLink = async () => {
-    if (!ssoAuthorizeUrl || typeof navigator === "undefined" || !navigator.clipboard) return;
+    if (!ssoAuthorizeUrl) return;
+    setShowManualUrl(true);
+    if (typeof navigator === "undefined" || !navigator.clipboard) {
+      setBrowserOpenError("当前环境不支持自动复制，请手动复制下方链接。");
+      return;
+    }
     try {
       await navigator.clipboard.writeText(ssoAuthorizeUrl);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 1800);
     } catch {
-      // 忽略剪贴板权限异常
+      setBrowserOpenError("复制失败，请手动复制下方链接。");
     }
   };
 
   const displayError = localError || authError || statusError;
-  const portalHint = controlCenterPortalUrl || "中控门户";
 
   return renderShell(
     <div
@@ -183,14 +201,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
           >
             <Sparkles className="h-5 w-5" />
           </div>
-          <div>
-            <h1 className="font-editorial text-lg font-semibold">登录 Tracking Harness</h1>
-            <p className="text-xs text-fg-secondary">
-              {initialized === false
-                ? "首次部署将在浏览器中控门户完成组织与管理员初始化。"
-                : "通过浏览器中控门户统一单点登录，一次登录畅享全端工作区。"}
-            </p>
-          </div>
+          <h1 className="font-editorial text-lg font-semibold">Tracking Harness</h1>
         </div>
 
         {ssoFlowState === "waiting_browser" ? (
@@ -198,18 +209,27 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
             data-testid="sso-waiting-browser-panel"
             className="space-y-4 rounded-xl p-4 bg-sidebar border border-subtle"
           >
-            <div className="flex items-start gap-3">
+            <div className="flex items-center gap-2.5 text-xs">
               <Loader2
-                className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-accent"
+                className="h-4 w-4 shrink-0 animate-spin text-accent"
               />
-              <div className="space-y-1 text-xs">
-                <div className="font-semibold">等待浏览器完成登录授权</div>
-                <p className="leading-relaxed text-fg-secondary">
-                  已为您打开中控门户网页（<span className="font-code">{portalHint}</span>
-                  ）。请在浏览器中登录并点击确认授权，完成后将自动返回本应用。
-                </p>
-              </div>
+              <span className="font-semibold">在浏览器中完成登录</span>
             </div>
+
+            {browserOpenError && (
+              <div role="alert" className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-xs text-danger">
+                {browserOpenError}
+              </div>
+            )}
+
+            {showManualUrl && ssoAuthorizeUrl && (
+              <div
+                data-testid="sso-manual-url-box"
+                className="font-code break-all rounded-lg bg-elevated px-2.5 py-2 text-[11px] text-fg-secondary border border-subtle select-all"
+              >
+                {ssoAuthorizeUrl}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-2">
               {ssoAuthorizeUrl && (
@@ -220,7 +240,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
                     className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-hover bg-elevated border border-subtle"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    <span>重新打开浏览器</span>
+                    <span>重新打开</span>
                   </button>
                   <button
                     type="button"
@@ -232,13 +252,17 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
-                    <span>{copiedLink ? "已复制链接" : "复制登录链接"}</span>
+                    <span>{copiedLink ? "已复制" : "复制链接"}</span>
                   </button>
                 </>
               )}
               <button
                 type="button"
-                onClick={() => void cancelBrowserSsoLogin()}
+                onClick={() => {
+                  setBrowserOpenError(null);
+                  setShowManualUrl(false);
+                  void cancelBrowserSsoLogin();
+                }}
                 className="ml-auto flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger/10"
               >
                 <X className="h-3.5 w-3.5" />
@@ -248,15 +272,6 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
           </div>
         ) : (
           <div className="space-y-4">
-            <div
-              className="rounded-xl p-3.5 text-xs leading-relaxed bg-sidebar border border-subtle text-fg-secondary"
-            >
-              点击下方按钮后，将在浏览器打开中控门户完成身份认证；若浏览器已登录，只需一键确认即可自动回跳。
-              <div className="font-code mt-1.5 truncate text-[11px] text-fg-muted">
-                中控门户地址：{portalHint}
-              </div>
-            </div>
-
             {displayError && (
               <div
                 role="alert"
@@ -293,20 +308,12 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
               )}
               <span>
                 {startingSso
-                  ? "正在启动浏览器登录..."
+                  ? "正在启动..."
                   : initialized === false
                     ? "前往浏览器初始化并登录"
                     : "前往浏览器登录"}
               </span>
             </Button>
-          </div>
-        )}
-
-        {platformBridge.isDesktop && (
-          <div
-            className="mt-4 pt-3 text-[11px] border-t border-subtle text-fg-muted"
-          >
-            桌面端通过本地守护进程在本地运行。登录中控中心可同步组织模型，也可在设置中配置本地直连供应商。
           </div>
         )}
       </div>

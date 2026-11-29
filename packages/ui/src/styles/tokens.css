@@ -81,7 +81,7 @@
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
 
-  --prose-font-scale: 1;
+  --prose-font-scale: 0.875;
   --prose-font-size: calc(16px * var(--prose-font-scale));
   --chat-user-font-size: calc(14.5px * var(--prose-font-scale));
   --artifact-prose-font-size: calc(15px * var(--prose-font-scale));
@@ -155,19 +155,19 @@ body,
 }
 
 .text-prose {
-  font-size: var(--prose-font-size, 16px);
+  font-size: var(--prose-font-size, 14px);
 }
 
 .text-chat-user {
-  font-size: var(--chat-user-font-size, 14.5px);
+  font-size: var(--chat-user-font-size, 12.6875px);
 }
 
 .text-artifact-prose {
-  font-size: var(--artifact-prose-font-size, 15px);
+  font-size: var(--artifact-prose-font-size, 13.125px);
 }
 
 .text-sidechat-prose {
-  font-size: var(--sidechat-prose-font-size, 13.5px);
+  font-size: var(--sidechat-prose-font-size, 11.8125px);
 }
 
 /* 与 desktop-design.md 风格一致的纤细低对比度滚动条 */

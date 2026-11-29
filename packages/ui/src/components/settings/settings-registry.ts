@@ -155,7 +155,7 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "workspace",
     label: "Git Worktree",
     title: "Git Worktree",
-    description: "配置在 Git 仓库下新建对话时的独立 Git Worktree 分支前缀与默认隔离策略。",
+    description: "配置在 Git 仓库下新建对话时的独立分支前缀、默认隔离策略与远程接管默认开关。",
     Icon: GitBranch
   },
   {
@@ -428,6 +428,14 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     title: "Git Worktree 隔离偏好",
     description: "配置 Git 仓库新建会话时的独立分支前缀与默认隔离启用开关。",
     keywords: ["git", "worktree", "branch", "prefix", "隔离", "分支", "前缀"]
+  },
+  {
+    id: "remote-control-default",
+    menuId: "worktree",
+    anchorId: "worktree-preferences",
+    title: "默认允许远程接管",
+    description: "配置新建会话是否默认允许从其他设备或窗口查看状态并接管运行中的任务。",
+    keywords: ["remote", "remote control", "takeover", "远程接管", "接管", "控制权", "跨设备"]
   },
   {
     id: "gateway-connection",

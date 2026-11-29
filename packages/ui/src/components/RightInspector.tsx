@@ -19,12 +19,17 @@ import {
   Trash2,
   X
 } from "lucide-react";
-import type { ContextAssetItem, EnvironmentPreset } from "@tracking-harness/protocol";
+import {
+  DEFAULT_ALLOW_REMOTE_CONTROL,
+  type ContextAssetItem,
+  type EnvironmentPreset
+} from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
   isAwaitingInterruptStatus,
   resolveActiveSession,
   resolveRightPaneVisibility,
+  resolveSessionControlRole,
   useHarnessStore
 } from "../store/useHarnessStore.js";
 import {
@@ -147,6 +152,9 @@ export const RightInspector: React.FC<{
     compactions,
     compactingSessionId,
     activeSessionStatus,
+    clientId,
+    activeSessionControl,
+    sessionControlTakenOverBy,
     pendingInterrupt,
     messages,
     settings,
@@ -311,6 +319,35 @@ export const RightInspector: React.FC<{
     isCloudSandbox && activeWorkspace?.name?.trim()
       ? activeWorkspace.name.trim()
       : rootSegments || "默认工作区";
+  const controlRole = resolveSessionControlRole({
+    clientId,
+    activeSessionStatus,
+    activeSessionControl,
+    sessionControlTakenOverBy
+  });
+  const isLiveSession =
+    activeSessionStatus === "running" ||
+    Boolean(pendingInterrupt) ||
+    isAwaitingInterruptStatus(activeSessionStatus);
+  const executionLocationNodeLabel = isCloudSandbox ? "云端沙箱" : "本地守护进程";
+  const defaultAllowRemoteControl =
+    settings?.worktreePreferences?.defaultAllowRemoteControl ?? DEFAULT_ALLOW_REMOTE_CONTROL;
+  const controlStatusText =
+    controlRole === "taken_over"
+      ? "已在其他窗口被接管"
+      : controlRole === "observer"
+        ? "其他窗口运行中"
+        : isLiveSession
+          ? "本窗口控制中"
+          : "本窗口就绪";
+  const controlDetailText =
+    controlRole === "taken_over"
+      ? `${executionLocationNodeLabel} · 由 ${sessionControlTakenOverBy?.deviceLabel || "其他窗口"} 接管`
+      : controlRole === "observer"
+        ? `${executionLocationNodeLabel} · 正由 ${activeSessionControl?.controllerDeviceLabel || "其他窗口"} 运行`
+        : isLiveSession
+          ? `${executionLocationNodeLabel} · ${activeSessionControl?.allowRemoteControl !== false ? "允许远程接管" : "未开放远程接管"}`
+          : `${executionLocationNodeLabel} · ${defaultAllowRemoteControl ? "默认允许远程接管" : "默认关闭远程接管"}`;
 
   const openPresetEditor = () => {
     setPresetError(null);
@@ -653,6 +690,38 @@ export const RightInspector: React.FC<{
               )}
             </div>
           )}
+
+          <div
+            data-testid="environment-execution-location"
+            className="mt-2 rounded-lg border border-subtle bg-elevated px-2.5 py-2 text-[11px]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-fg-muted">
+                <Monitor className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>执行位置</span>
+              </span>
+              <span
+                data-testid="environment-control-holder"
+                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  controlRole === "taken_over"
+                    ? "bg-status-warn-bg text-status-warn-fg"
+                    : controlRole === "observer"
+                      ? "bg-status-accent-bg text-status-accent-fg"
+                      : isLiveSession
+                        ? "bg-accent-soft text-accent"
+                        : "bg-hover text-fg-secondary"
+                }`}
+              >
+                {controlStatusText}
+              </span>
+            </div>
+            <div
+              className="mt-1 truncate text-[10.5px] text-fg-secondary"
+              title={controlDetailText}
+            >
+              {controlDetailText}
+            </div>
+          </div>
 
           {activeSession?.worktree && (
             <div
@@ -1101,7 +1170,7 @@ export const RightInspector: React.FC<{
               type="button"
               data-testid="context-threshold-link"
               onClick={() => openSettings("compaction")}
-              title="在设置中调节自动压缩阈值与预留缓冲区"
+              title="压缩设置"
               className="font-code inline-flex min-w-0 items-center gap-1 truncate rounded px-1 py-0.5 transition hover:bg-hover text-fg-muted"
             >
               <span className="truncate">自动压缩阈值 {thresholdPct}%</span>
@@ -1353,7 +1422,7 @@ export const RightInspector: React.FC<{
             </h3>
             <button
               type="button"
-              title="在设置中管理 MCP 连接器"
+              title="管理 MCP 连接器"
               aria-label="在设置中管理 MCP 连接器"
               onClick={() => openSettings("mcp")}
               className="shrink-0 rounded p-1 transition hover:bg-hover text-fg-muted"

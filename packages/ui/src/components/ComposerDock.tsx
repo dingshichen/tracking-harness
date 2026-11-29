@@ -28,7 +28,6 @@ import {
   X
 } from "lucide-react";
 import {
-  DEFAULT_WORKTREE_BRANCH_PREFIX,
   getEnabledModels,
   type ContextSnapshot,
   type ModelConfig,
@@ -407,6 +406,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     sessionControlTakenOverBy
   });
   const isRemoteReadOnly = controlRole !== "controller";
+  const remoteTakeoverClosed = activeSessionControl?.allowRemoteControl === false;
   const [takeoverConfirmOpen, setTakeoverConfirmOpen] = useState(false);
   const { showBrowser } = resolveRightPaneVisibility(openPanels, activeArtifactId);
   const hasText = inputValue.trim().length > 0;
@@ -425,8 +425,6 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const hasActiveSessionWorktree = Boolean(activeSession?.worktree);
   const showWorktreeToggle = canToggleDraftWorktree || hasActiveSessionWorktree;
   const worktreeChecked = hasActiveSessionWorktree ? true : pendingSessionUseWorktree;
-  const worktreeBranchPrefix =
-    settings?.worktreePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
   const preferredModelId =
     activeSession?.modelId && enabledModels.some((m) => m.id === activeSession.modelId)
@@ -1577,7 +1575,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     : "正在其他设备运行"}
             </span>
           </div>
-          {!takeoverConfirmOpen ? (
+          {remoteTakeoverClosed ? (
+            <span className="shrink-0 text-[11px] text-fg-muted">未开放远程接管</span>
+          ) : !takeoverConfirmOpen ? (
             <button
               type="button"
               data-testid={
@@ -2113,8 +2113,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               disabled={hasActiveSessionWorktree}
               title={
                 hasActiveSessionWorktree && activeSession?.worktree
-                  ? `当前会话运行于独立 Git Worktree：${activeSession.worktree.branch}（${activeSession.worktree.path}）`
-                  : `使用独立 Git Worktree（分支前缀：${worktreeBranchPrefix}）· 右键可修改前缀`
+                  ? activeSession.worktree.branch
+                  : undefined
               }
               onClick={() => {
                 if (hasActiveSessionWorktree) return;
@@ -2197,7 +2197,6 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <select
             aria-label="会话推理深度"
             data-testid="session-reasoning-select"
-            title="覆盖当前会话的推理深度（仅对当前会话生效）"
             value={
               (activeSession
                 ? activeSession.reasoningEffort

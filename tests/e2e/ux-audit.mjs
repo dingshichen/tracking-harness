@@ -7122,7 +7122,10 @@ async function main() {
     await runScenario(scenarios, "11-desktop-renderer-1440", async () => {
       await desktopPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
       await desktopPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
-      await desktopPage.locator('text=桌面端通过本地守护进程在本地运行').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.locator('[data-testid="login-window-header"]').waitFor({ state: "visible", timeout: 5_000 });
+      if ((await desktopPage.locator('text=桌面端通过本地守护进程在本地运行').count()) !== 0) {
+        throw new Error("Desktop 登录页不应再展示架构旁白页脚 (#184)");
+      }
       const desktopSsoBtn = desktopPage.locator('[data-testid="sso-browser-login-btn"]');
       await desktopSsoBtn.waitFor({ state: "visible", timeout: 10_000 });
 
@@ -9013,7 +9016,7 @@ async function main() {
         // Desktop 端必须渲染防休眠开关
         await appearance.getByTestId("desktop-prevent-sleep-row").waitFor({ state: "visible", timeout: 5_000 });
 
-        // 切换字号为 Large (18px)，发送键为 Ctrl+Enter，并校验主题随系统三态按钮
+        // 切换字号为 大 (16px)，发送键为 Ctrl+Enter，并校验主题随系统三态按钮
         await appearance.getByTestId("font-size-option-lg").click();
         await appearance.getByTestId("send-shortcut-option-ctrl_enter").click();
         await desktopPage.waitForTimeout(150);
@@ -9025,7 +9028,7 @@ async function main() {
             cssScale: document.documentElement.style.getPropertyValue("--prose-font-scale")
           };
         });
-        if (afterFontPx.cssScale !== "1.125" || !(afterFontPx.fontSize > beforeFontPx)) {
+        if (afterFontPx.cssScale !== "1" || !(afterFontPx.fontSize > beforeFontPx)) {
           throw new Error(`正文字号缩放未生效: before=${beforeFontPx}, after=${JSON.stringify(afterFontPx)}`);
         }
 
@@ -9059,7 +9062,7 @@ async function main() {
           scale: document.documentElement.style.getPropertyValue("--prose-font-scale"),
           shortcut: document.querySelector('[data-testid="composer-input"]')?.getAttribute("data-send-shortcut")
         }));
-        if (!sendBtnTitleAfterReload.includes("Ctrl+Enter") || persistedScale.scale !== "1.125" || persistedScale.shortcut !== "ctrl_enter") {
+        if (!sendBtnTitleAfterReload.includes("Ctrl+Enter") || persistedScale.scale !== "1" || persistedScale.shortcut !== "ctrl_enter") {
           throw new Error(`刷新后外观/快捷键偏好未持久化: ${JSON.stringify({ sendBtnTitleAfterReload, persistedScale })}`);
         }
 
