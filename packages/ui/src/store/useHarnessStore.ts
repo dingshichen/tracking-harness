@@ -1952,7 +1952,8 @@ function buildMessagesFromEvents(
           controllerClientId: ev.controllerClientId,
           ...(ev.controllerDeviceLabel ? { controllerDeviceLabel: ev.controllerDeviceLabel } : {}),
           controlledAt: env.timestamp,
-          controlEpoch: ev.controlEpoch
+          controlEpoch: ev.controlEpoch,
+          allowRemoteControl: ev.allowRemoteControl ?? true
         };
         break;
       case "error":
@@ -8608,7 +8609,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             controllerClientId: ev.controllerClientId,
             ...(ev.controllerDeviceLabel ? { controllerDeviceLabel: ev.controllerDeviceLabel } : {}),
             controlledAt: env.timestamp,
-            controlEpoch: ev.controlEpoch
+            controlEpoch: ev.controlEpoch,
+            allowRemoteControl: ev.allowRemoteControl ?? true
           };
           nextSessionControl = transferredControl;
           if (ev.controllerClientId === s.clientId) {

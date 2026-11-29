@@ -27,6 +27,7 @@ import {
   aggregateSessionSearchHits,
   assertValidSessionTransition,
   evaluateMcpSandboxPolicy,
+  DEFAULT_ALLOW_REMOTE_CONTROL,
   extractSearchDocsFromSessionEvents,
   formatSessionExport,
   getEnabledModels,
@@ -458,6 +459,11 @@ export class HarnessEngine {
       ? normalizeHarnessSettings(saved, this.defaultSettings)
       : await this.driver.persistence.settings.save(this.defaultSettings);
     return this.buildManagedCatalogSettings(normalized);
+  }
+
+  private async resolveDefaultAllowRemoteControl(): Promise<boolean> {
+    const settings = await this.getRawSettings();
+    return settings.worktreePreferences?.defaultAllowRemoteControl ?? DEFAULT_ALLOW_REMOTE_CONTROL;
   }
 
   async getSettings(): Promise<HarnessSettings> {
@@ -1189,7 +1195,8 @@ export class HarnessEngine {
           controllerClientId: ev.controllerClientId,
           ...(ev.controllerDeviceLabel ? { controllerDeviceLabel: ev.controllerDeviceLabel } : {}),
           controlledAt: events[i]!.timestamp,
-          controlEpoch: ev.controlEpoch
+          controlEpoch: ev.controlEpoch,
+          allowRemoteControl: ev.allowRemoteControl ?? true
         };
         this.sessionControllers.set(sessionId, recovered);
         return recovered;
@@ -1242,11 +1249,13 @@ export class HarnessEngine {
     const currentControl = await this.resolveSessionControl(session.id);
 
     if (!currentControl) {
+      const allowRemoteControl = await this.resolveDefaultAllowRemoteControl();
       const nextControl: SessionControlState = {
         controllerClientId: trimmedClientId,
         ...(trimmedLabel ? { controllerDeviceLabel: trimmedLabel } : {}),
         controlledAt: nowIso(),
-        controlEpoch: 1
+        controlEpoch: 1,
+        allowRemoteControl
       };
       this.sessionControllers.set(session.id, nextControl);
       this.resolvedControlLookups.add(session.id);
@@ -1257,6 +1266,7 @@ export class HarnessEngine {
           ? { controllerDeviceLabel: nextControl.controllerDeviceLabel }
           : {}),
         controlEpoch: nextControl.controlEpoch,
+        allowRemoteControl: nextControl.allowRemoteControl,
         reason: "session_started"
       });
       return nextControl;
@@ -1274,6 +1284,10 @@ export class HarnessEngine {
       return currentControl;
     }
 
+    if (currentControl.allowRemoteControl === false) {
+      throw new Error("该会话未开启远程接管，无法从其他窗口接手。");
+    }
+
     const canAutoClaimAwaitingTakeover =
       Boolean(options.allowAutoClaimWhenAwaitingTakeover) &&
       (session.status === "awaiting_takeover" ||
@@ -1284,7 +1298,8 @@ export class HarnessEngine {
         controllerClientId: trimmedClientId,
         ...(trimmedLabel ? { controllerDeviceLabel: trimmedLabel } : {}),
         controlledAt: nowIso(),
-        controlEpoch: currentControl.controlEpoch + 1
+        controlEpoch: currentControl.controlEpoch + 1,
+        allowRemoteControl: currentControl.allowRemoteControl
       };
       this.sessionControllers.set(session.id, nextControl);
       await this.emitEvent(session.id, createId("ctrl"), {
@@ -1298,6 +1313,7 @@ export class HarnessEngine {
           ? { previousControllerDeviceLabel: currentControl.controllerDeviceLabel }
           : {}),
         controlEpoch: nextControl.controlEpoch,
+        allowRemoteControl: nextControl.allowRemoteControl,
         reason: "remote_takeover"
       });
       return nextControl;
@@ -1400,6 +1416,10 @@ export class HarnessEngine {
     const trimmedLabel = input.deviceLabel?.trim() || undefined;
     const prev = (await this.resolveSessionControl(input.sessionId)) ?? null;
 
+    if (prev && prev.controllerClientId !== trimmedClientId && prev.allowRemoteControl === false) {
+      throw new Error("该会话未开启远程接管，无法从其他窗口接手。");
+    }
+
     if (prev && prev.controllerClientId === trimmedClientId) {
       const updatedControl: SessionControlState =
         trimmedLabel && prev.controllerDeviceLabel !== trimmedLabel
@@ -1416,11 +1436,13 @@ export class HarnessEngine {
       };
     }
 
+    const allowRemoteControl = prev?.allowRemoteControl ?? (await this.resolveDefaultAllowRemoteControl());
     const nextControl: SessionControlState = {
       controllerClientId: trimmedClientId,
       ...(trimmedLabel ? { controllerDeviceLabel: trimmedLabel } : {}),
       controlledAt: nowIso(),
-      controlEpoch: (prev?.controlEpoch ?? 0) + 1
+      controlEpoch: (prev?.controlEpoch ?? 0) + 1,
+      allowRemoteControl
     };
     this.sessionControllers.set(input.sessionId, nextControl);
     this.resolvedControlLookups.add(input.sessionId);
@@ -1437,6 +1459,7 @@ export class HarnessEngine {
         ? { previousControllerDeviceLabel: prev.controllerDeviceLabel }
         : {}),
       controlEpoch: nextControl.controlEpoch,
+      allowRemoteControl: nextControl.allowRemoteControl,
       reason: prev ? "remote_takeover" : "manual_reclaim"
     });
     await this.flushEmits(input.sessionId);

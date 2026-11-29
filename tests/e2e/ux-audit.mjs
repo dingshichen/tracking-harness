@@ -9356,7 +9356,7 @@ async function main() {
         // Desktop 端必须渲染防休眠开关
         await appearance.getByTestId("desktop-prevent-sleep-row").waitFor({ state: "visible", timeout: 5_000 });
 
-        // 切换字号为 Large (18px)，发送键为 Ctrl+Enter，并校验主题随系统三态按钮
+        // 切换字号为 大 (16px)，发送键为 Ctrl+Enter，并校验主题随系统三态按钮
         await appearance.getByTestId("font-size-option-lg").click();
         await appearance.getByTestId("send-shortcut-option-ctrl_enter").click();
         await desktopPage.waitForTimeout(150);
@@ -9368,7 +9368,7 @@ async function main() {
             cssScale: document.documentElement.style.getPropertyValue("--prose-font-scale")
           };
         });
-        if (afterFontPx.cssScale !== "1.125" || !(afterFontPx.fontSize > beforeFontPx)) {
+        if (afterFontPx.cssScale !== "1" || !(afterFontPx.fontSize > beforeFontPx)) {
           throw new Error(`正文字号缩放未生效: before=${beforeFontPx}, after=${JSON.stringify(afterFontPx)}`);
         }
 
@@ -9402,7 +9402,7 @@ async function main() {
           scale: document.documentElement.style.getPropertyValue("--prose-font-scale"),
           shortcut: document.querySelector('[data-testid="composer-input"]')?.getAttribute("data-send-shortcut")
         }));
-        if (!sendBtnTitleAfterReload.includes("Ctrl+Enter") || persistedScale.scale !== "1.125" || persistedScale.shortcut !== "ctrl_enter") {
+        if (!sendBtnTitleAfterReload.includes("Ctrl+Enter") || persistedScale.scale !== "1" || persistedScale.shortcut !== "ctrl_enter") {
           throw new Error(`刷新后外观/快捷键偏好未持久化: ${JSON.stringify({ sendBtnTitleAfterReload, persistedScale })}`);
         }
 
@@ -11483,12 +11483,12 @@ async function main() {
           const text = el.textContent ?? "";
           return {
             hasPasswordType: input instanceof HTMLInputElement && input.type === "password",
-            hasEncryptionNote: text.includes("AES-256-GCM"),
+            hasWhitepaperCopy: text.includes("AES-256-GCM"),
             hasSearchAndFetch: text.includes("Search & Fetch")
           };
         });
-        if (!directCredCheck.hasPasswordType || !directCredCheck.hasEncryptionNote || directCredCheck.hasSearchAndFetch) {
-          throw new Error(`联网工具独立密钥标签/说明或中文化校验失败 (#161): ${JSON.stringify(directCredCheck)}`);
+        if (!directCredCheck.hasPasswordType || directCredCheck.hasWhitepaperCopy || directCredCheck.hasSearchAndFetch) {
+          throw new Error(`联网工具独立密钥标签/白皮书文案清理或中文化校验失败 (#161/#186): ${JSON.stringify(directCredCheck)}`);
         }
         await assertWebToolsSurfaces("Light", true);
         await assertAdminViewTelemetry("WebTools Light Form");

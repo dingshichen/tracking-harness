@@ -41,7 +41,7 @@ function anchorHighlightClass(active: boolean): string {
 /**
  * Settings 弹窗内的「外观与交互偏好」分区：
  * 1) 主题切换（浅色 / 深色 / 跟随系统）；
- * 2) 正文字号缩放（14px / 16px / 18px / 20px）；
+ * 2) 正文字号缩放（12px 小 / 14px 标准 / 16px 大 / 18px 特大，默认 14px 标准）；
  * 3) 对话视图密度（摘要 / 标准 / 详细，默认标准）；
  * 4) 发送快捷键（Enter vs Ctrl+Enter，含中文 IME 保护）；
  * 5) 异步任务离屏通知开关；
@@ -182,7 +182,7 @@ export const AppearancePreferencesSection: React.FC<{
                 <Type className="h-3.5 w-3.5 text-fg-secondary" />
                 <span className="text-xs font-medium text-fg">正文字号大小</span>
                 <span className="font-code text-[10px] text-fg-muted">
-                  {FONT_SIZE_PRESET_META.find((item) => item.id === fontSizePreset)?.pxLabel ?? "16px"}
+                  {FONT_SIZE_PRESET_META.find((item) => item.id === fontSizePreset)?.pxLabel ?? "14px"}
                 </span>
               </div>
               <p className="text-[11px] leading-snug text-fg-muted">

@@ -338,7 +338,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             <button
               type="button"
               data-testid="takeover-close-pane-btn"
-              title="收起接管画面（仅折叠面板，不会结束接管）"
+              title="收起接管画面"
               aria-label="收起接管画面"
               onClick={() => {
                 togglePanel("browser");

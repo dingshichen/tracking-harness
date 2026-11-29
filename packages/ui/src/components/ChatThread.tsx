@@ -2374,28 +2374,15 @@ const EmptySessionWelcome: React.FC = () => {
       >
         今天想一起完成什么？
       </h1>
-      <p
-        className="mt-2 max-w-lg text-[12.5px] leading-relaxed text-fg-secondary"
-      >
-        可以直接提出问题，输入 <code className="font-code">@</code> 引用工作区文件，或点击{" "}
-        <code className="font-code">+</code> 挂载本地仓库、连接器与插件。
-      </p>
 
       {isEphemeralMode && (
         <div
           data-testid="ephemeral-session-welcome-banner"
           className="mt-4 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left bg-accent-soft border border-accent"
         >
-          <div className="flex min-w-0 items-start gap-2.5">
-            <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
-            <div className="min-w-0">
-              <div className="text-[12.5px] font-semibold text-fg">
-                临时会话模式（关闭即彻底清理）
-              </div>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-fg-secondary">
-                不会写入历史记录、全文索引或本地缓存；禁止置顶、归档、分组、Worktree 与组织分享。模型请求仍受企业中控配额与审计管控。
-              </p>
-            </div>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <EyeOff className="h-4 w-4 shrink-0 text-accent" />
+            <span className="text-[12.5px] font-semibold text-fg">临时会话</span>
           </div>
           <button
             type="button"

@@ -4,6 +4,7 @@ import {
   AuthMeResponseSchema,
   AuthStatusResponseSchema,
   BUILTIN_MCP_TEMPLATES,
+  DEFAULT_ALLOW_REMOTE_CONTROL,
   DEFAULT_WORKTREE_BRANCH_PREFIX,
   EnvironmentInfoSchema,
   canTransitionSessionStatus,
@@ -33,6 +34,7 @@ import {
   restoreMaskedMcpSecrets,
   RoutineDefinitionSchema,
   RpcMethodSchemas,
+  SessionControlStateSchema,
   SessionGroupSchema,
   SessionSearchParamsSchema,
   SessionSearchResponseSchema,
@@ -1084,7 +1086,8 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
     const defaults = normalizeHarnessSettings({});
     expect(defaults.worktreePreferences).toEqual({
       worktreeBranchPrefix: "th/",
-      defaultUseWorktree: false
+      defaultUseWorktree: false,
+      defaultAllowRemoteControl: true
     });
 
     // 兼容历史持久化 JSON 中的 codePreferences 自动平滑迁移为 worktreePreferences
@@ -1093,14 +1096,16 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
     });
     expect(migratedFromLegacy.worktreePreferences).toEqual({
       worktreeBranchPrefix: "legacy/",
-      defaultUseWorktree: true
+      defaultUseWorktree: true,
+      defaultAllowRemoteControl: true
     });
     expect((migratedFromLegacy as Record<string, unknown>).codePreferences).toBeUndefined();
 
     const fullPrefs = WorktreePreferencesSchema.parse({});
     expect(fullPrefs).toEqual({
       worktreeBranchPrefix: "th/",
-      defaultUseWorktree: false
+      defaultUseWorktree: false,
+      defaultAllowRemoteControl: true
     });
 
     // 部分更新仅修改前缀时，不可默认覆盖 defaultUseWorktree
@@ -1512,5 +1517,80 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
       completedToolEnv
     ]);
     expect(searchDocs.some((d) => d.bodyText.includes("/src/feature.ts"))).toBe(true);
+  });
+
+  it("validates remote control default preference, session control state, and takeover RPC/event contracts (#168)", () => {
+    const normalizedDefault = normalizeHarnessSettings({});
+    expect(normalizedDefault.worktreePreferences?.defaultAllowRemoteControl).toBe(
+      DEFAULT_ALLOW_REMOTE_CONTROL
+    );
+    expect(normalizedDefault.worktreePreferences?.defaultAllowRemoteControl).toBe(true);
+
+    const normalizedDisabled = normalizeHarnessSettings({
+      worktreePreferences: {
+        worktreeBranchPrefix: "feat/",
+        defaultUseWorktree: false,
+        defaultAllowRemoteControl: false
+      }
+    });
+    expect(normalizedDisabled.worktreePreferences?.defaultAllowRemoteControl).toBe(false);
+
+    const partialPatch = HarnessSettingsPatchSchema.parse({
+      worktreePreferences: {
+        defaultAllowRemoteControl: false
+      }
+    });
+    expect(partialPatch.worktreePreferences).toEqual({
+      defaultAllowRemoteControl: false
+    });
+
+    const control = SessionControlStateSchema.parse({
+      controllerClientId: "cli-device-a",
+      controllerDeviceLabel: "Web 窗口 · A1B2",
+      controlledAt: "2026-11-29T10:00:00.000Z",
+      controlEpoch: 2
+    });
+    expect(control.allowRemoteControl).toBe(true);
+
+    const summary = SessionSummarySchema.parse({
+      id: "sess_ctrl_1",
+      title: "远程接管测试",
+      status: "running",
+      workspaceRoot: "/repo",
+      control,
+      createdAt: "2026-11-29T10:00:00.000Z",
+      updatedAt: "2026-11-29T10:00:00.000Z"
+    });
+    expect(summary.control?.controllerClientId).toBe("cli-device-a");
+
+    const transferredEnv = HarnessEventEnvelopeSchema.parse({
+      seq: 3,
+      sessionId: "sess_ctrl_1",
+      runId: "ctrl_1",
+      timestamp: "2026-11-29T10:00:05.000Z",
+      event: {
+        type: "control.transferred",
+        controllerClientId: "cli-device-b",
+        controllerDeviceLabel: "Web 窗口 · C3D4",
+        previousControllerClientId: "cli-device-a",
+        controlEpoch: 3,
+        allowRemoteControl: true,
+        reason: "remote_takeover"
+      }
+    });
+    expect(transferredEnv.event.type).toBe("control.transferred");
+
+    const takeoverParams = RpcMethodSchemas["session.takeoverControl"].params.parse({
+      sessionId: "sess_ctrl_1",
+      clientId: "cli-device-b",
+      deviceLabel: "Web 窗口 · C3D4"
+    });
+    expect(takeoverParams.clientId).toBe("cli-device-b");
+
+    const releaseParams = RpcMethodSchemas["session.releaseControl"].params.parse({
+      sessionId: "sess_ctrl_1",
+      clientId: "cli-device-b"
+    });
+    expect(releaseParams.clientId).toBe("cli-device-b");
   });
 });

@@ -495,6 +495,7 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     previousControllerClientId: z.string().optional(),
     previousControllerDeviceLabel: z.string().optional(),
     controlEpoch: z.number().int().positive(),
+    allowRemoteControl: z.boolean().optional(),
     reason: z.enum(["session_started", "remote_takeover", "manual_reclaim"]).default("remote_takeover")
   }),
   z.object({

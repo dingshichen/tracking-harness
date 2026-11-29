@@ -139,10 +139,10 @@ export function formatWorkspaceFolderName(rootPath?: string | null): string {
 }
 
 export const FONT_SCALE_FACTORS: Record<FontSizePreset, number> = {
-  sm: 0.875,
-  md: 1,
-  lg: 1.125,
-  xl: 1.25
+  sm: 0.75,
+  md: 0.875,
+  lg: 1,
+  xl: 1.125
 };
 
 export const FONT_SIZE_PRESET_META: ReadonlyArray<{
@@ -150,10 +150,10 @@ export const FONT_SIZE_PRESET_META: ReadonlyArray<{
   label: string;
   pxLabel: string;
 }> = [
-  { id: "sm", label: "小", pxLabel: "14px" },
-  { id: "md", label: "默认", pxLabel: "16px" },
-  { id: "lg", label: "大", pxLabel: "18px" },
-  { id: "xl", label: "特大", pxLabel: "20px" }
+  { id: "sm", label: "小", pxLabel: "12px" },
+  { id: "md", label: "标准", pxLabel: "14px" },
+  { id: "lg", label: "大", pxLabel: "16px" },
+  { id: "xl", label: "特大", pxLabel: "18px" }
 ];
 
 export const VIEW_DENSITY_OPTIONS: ReadonlyArray<{
@@ -168,7 +168,7 @@ export const VIEW_DENSITY_OPTIONS: ReadonlyArray<{
 
 export function applyFontScaleToDocument(preset: FontSizePreset): void {
   if (typeof document === "undefined") return;
-  const factor = FONT_SCALE_FACTORS[preset] ?? 1;
+  const factor = FONT_SCALE_FACTORS[preset] ?? FONT_SCALE_FACTORS.md;
   document.documentElement.style.setProperty("--prose-font-scale", String(factor));
   document.documentElement.dataset.fontScale = preset;
 }

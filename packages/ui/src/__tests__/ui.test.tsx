@@ -49,6 +49,7 @@ import { LoginView } from "../components/LoginView.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { OrgShareModal, OrgSharePreviewModal } from "../components/OrgShareModals.js";
 import { SettingsMcpSection } from "../components/SettingsMcpPluginsSections.js";
+import { InstructionsAndMemoryPanel } from "../components/settings/SettingsPanels.js";
 import {
   resolveSessionControlRole,
   useHarnessStore,
@@ -11431,9 +11432,31 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     expect(useHarnessStore.getState().theme).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
 
-    // 正文字号缩放切换为 Large (18px) 并校验 CSS 变量与持久化
-    fireEvent.click(within(appearanceSection).getByTestId("font-size-option-lg"));
+    // 正文字号默认选中「标准」(14px / 0.875)，切换各档位并校验 CSS 变量与持久化
+    const fontSmBtn = within(appearanceSection).getByTestId("font-size-option-sm");
+    const fontMdBtn = within(appearanceSection).getByTestId("font-size-option-md");
+    const fontLgBtn = within(appearanceSection).getByTestId("font-size-option-lg");
+    const fontXlBtn = within(appearanceSection).getByTestId("font-size-option-xl");
+    expect(fontSmBtn.textContent).toContain("小");
+    expect(fontSmBtn.textContent).toContain("12px");
+    expect(fontMdBtn.textContent).toContain("标准");
+    expect(fontMdBtn.textContent).toContain("14px");
+    expect(fontMdBtn.getAttribute("aria-checked")).toBe("true");
+    expect(fontLgBtn.textContent).toContain("大");
+    expect(fontLgBtn.textContent).toContain("16px");
+    expect(fontXlBtn.textContent).toContain("特大");
+    expect(fontXlBtn.textContent).toContain("18px");
+
+    fireEvent.click(fontSmBtn);
+    expect(document.documentElement.style.getPropertyValue("--prose-font-scale")).toBe("0.75");
+    expect(document.documentElement.dataset.fontScale).toBe("sm");
+
+    fireEvent.click(fontXlBtn);
     expect(document.documentElement.style.getPropertyValue("--prose-font-scale")).toBe("1.125");
+    expect(document.documentElement.dataset.fontScale).toBe("xl");
+
+    fireEvent.click(fontLgBtn);
+    expect(document.documentElement.style.getPropertyValue("--prose-font-scale")).toBe("1");
     expect(document.documentElement.dataset.fontScale).toBe("lg");
 
     // 对话视图密度默认选中「标准」，切换为「详细」并校验 store 与持久化
@@ -15631,7 +15654,8 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
       gateways: [],
       worktreePreferences: {
         worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
-        defaultUseWorktree: false
+        defaultUseWorktree: false,
+        defaultAllowRemoteControl: true
       }
     };
 
@@ -15725,7 +15749,8 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     expect(call).toHaveBeenCalledWith("settings.update", {
       worktreePreferences: {
         worktreeBranchPrefix: "feat/",
-        defaultUseWorktree: true
+        defaultUseWorktree: true,
+        defaultAllowRemoteControl: true
       }
     });
     // 关闭设置弹窗并选中 Worktree 会话，校验顶栏标题更新及右侧栏 Worktree 卡片、删除确认安全守卫
@@ -17143,7 +17168,7 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
         disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: [],
-        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false, defaultAllowRemoteControl: true }
       }
     });
 
@@ -17289,7 +17314,7 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
         disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: [],
-        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false, defaultAllowRemoteControl: true }
       },
       lastSeenSeq: 0
     });
@@ -19150,7 +19175,8 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
       controllerClientId: "client-a",
       controllerDeviceLabel: "设备 A",
       controlledAt: "2026-11-29T00:00:00.000Z",
-      controlEpoch: 1
+      controlEpoch: 1,
+      allowRemoteControl: true
     };
     expect(
       resolveSessionControlRole({
@@ -19206,7 +19232,8 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
         controllerClientId: "client-other",
         controllerDeviceLabel: "设备 A · Safari",
         controlledAt: now,
-        controlEpoch: 1
+        controlEpoch: 1,
+        allowRemoteControl: true
       }
     };
 
@@ -19427,7 +19454,8 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
               controllerClientId: "web-tab-1",
               controllerDeviceLabel: "Web 浏览器",
               controlledAt: now,
-              controlEpoch: 1
+              controlEpoch: 1,
+              allowRemoteControl: true
             }
           }
         }
@@ -19542,7 +19570,8 @@ describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Deskto
         controllerClientId: "client-device-a",
         controllerDeviceLabel: "设备 A",
         controlledAt: now,
-        controlEpoch: 1
+        controlEpoch: 1,
+        allowRemoteControl: true
       }
     };
 
@@ -19967,6 +19996,253 @@ describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Deskto
     expect(pi?.kind).toBe("takeover");
     if (pi?.kind === "takeover") {
       expect(pi.vncUrl).toBeUndefined();
+    }
+  });
+});
+
+describe("Issue #185: 精简工作台常驻控件 tooltip 与重复 Toast", () => {
+  it("uses short concise tooltips without explanatory prose and omits worktree draft toast", async () => {
+    const prev = useHarnessStore.getState();
+    const realActions = {
+      init: prev.init,
+      createNewSession: prev.createNewSession,
+      showToast: prev.showToast
+    };
+    const createNewSessionSpy = vi.fn(async () => {});
+    const showToastSpy = vi.fn();
+    const now = new Date().toISOString();
+
+    const wtSession: SessionSummary = {
+      id: "sess-wt-185",
+      title: "Worktree 会话",
+      status: "idle",
+      permissionMode: "auto",
+      modelId: "m-185",
+      workspaceRoot: "/tmp/wt-185",
+      worktree: {
+        path: "/tmp/wt-185",
+        branch: "th/fix-185",
+        repoRoot: "/repo"
+      },
+      lastSeq: 1,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        createNewSession: createNewSessionSpy,
+        showToast: showToastSpy,
+        authStatus: "authenticated",
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: false,
+        activeSessionId: null,
+        activeEphemeralSession: null,
+        pendingSessionUseWorktree: false,
+        sessions: [wtSession],
+        settings: {
+          activeModelId: "m-185",
+          permissionMode: "auto",
+          providers: [
+            {
+              id: "p-185",
+              name: "OpenAI",
+              type: "openai",
+              enabled: true
+            }
+          ],
+          models: [
+            {
+              id: "m-185",
+              providerId: "p-185",
+              provider: "openai",
+              model: "gpt-4o",
+              label: "GPT-4o",
+              enabled: true,
+              supportsReasoning: true,
+              reasoningEffort: "medium",
+              contextWindowTokens: 128_000,
+              maxOutputTokens: 16_384,
+              temperature: 0.2,
+              fallbackModels: []
+            }
+          ],
+          systemInstructions: "",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [],
+          plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        },
+        environment: {
+          hostLabel: "This computer",
+          mode: "local",
+          platform: "win32",
+          workspaceRoots: ["/repo"],
+          activeRoot: "/repo",
+          isGitRepo: true,
+          gitRepoRoot: "/repo",
+          gitBranch: "main",
+          vncAvailable: false
+        }
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      const ephemeralBtn = screen.getByTestId("sidebar-new-ephemeral-session-btn");
+      expect(ephemeralBtn.getAttribute("aria-label")).toBe("新建临时会话");
+      expect(ephemeralBtn.getAttribute("title")).toBe("新建临时会话");
+
+      const worktreeNewBtn = screen.getByTestId("sidebar-new-worktree-session-btn");
+      expect(worktreeNewBtn.getAttribute("aria-label")).toBe("新建 Worktree 对话");
+      expect(worktreeNewBtn.getAttribute("title")).toBe("新建 Worktree 对话");
+      fireEvent.click(worktreeNewBtn);
+      expect(createNewSessionSpy).toHaveBeenCalledWith({ useWorktree: true });
+      expect(showToastSpy).not.toHaveBeenCalledWith("已开启独立 Git Worktree 草稿会话");
+
+      const draftWorktreeToggle = screen.getByTestId("composer-worktree-toggle");
+      expect(draftWorktreeToggle.getAttribute("title")).toBeNull();
+
+      const reasoningSelect = screen.getByTestId("session-reasoning-select");
+      expect(reasoningSelect.getAttribute("aria-label")).toBe("会话推理深度");
+      expect(reasoningSelect.getAttribute("title")).toBeNull();
+
+      // 切换到已有 Worktree 会话：title 仅展示分支名，不展示路径与教学句；分享按钮 title 为「分享」
+      await act(async () => {
+        useHarnessStore.setState({ activeSessionId: wtSession.id });
+      });
+      const activeWorktreeToggle = screen.getByTestId("composer-worktree-toggle");
+      expect(activeWorktreeToggle.getAttribute("title")).toBe("th/fix-185");
+      expect(screen.getByTestId("header-share-session-btn").getAttribute("title")).toBe("分享");
+      expect(screen.getByTestId("workbench-export-btn").getAttribute("title")).toBe("导出");
+
+      // 切换到临时会话：结束按钮 title 为「结束临时会话」
+      await act(async () => {
+        useHarnessStore.setState({
+          activeSessionId: null,
+          activeEphemeralSession: {
+            id: "ephem-185",
+            title: "临时会话",
+            status: "idle",
+            permissionMode: "auto",
+            modelId: "m-185",
+            workspaceRoot: "/repo",
+            lastSeq: 1,
+            createdAt: now,
+            updatedAt: now,
+            isEphemeral: true
+          }
+        });
+      });
+      expect(screen.getByTestId("close-ephemeral-session-btn").getAttribute("title")).toBe("结束临时会话");
+    } finally {
+      useHarnessStore.setState(realActions);
+    }
+  });
+});
+
+describe("Issue #186: 精简空会话欢迎区、临时会话横幅与设置说明文案", () => {
+  it("keeps empty welcome concise without @/+ tutorial, trims ephemeral banner, and omits settings mechanism prose", async () => {
+    const prev = useHarnessStore.getState();
+    const realInit = prev.init;
+    const now = new Date().toISOString();
+
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        authStatus: "authenticated",
+        connected: true,
+        leftSidebarOpen: false,
+        rightInspectorOpen: false,
+        activeSessionId: null,
+        activeEphemeralSession: null,
+        pendingSessionIsEphemeral: false,
+        settings: {
+          activeModelId: "m-186",
+          permissionMode: "auto",
+          providers: [
+            {
+              id: "p-186",
+              name: "OpenAI",
+              type: "openai",
+              enabled: true
+            }
+          ],
+          models: [
+            {
+              id: "m-186",
+              providerId: "p-186",
+              provider: "openai",
+              model: "gpt-4o",
+              label: "GPT-4o",
+              enabled: true,
+              supportsReasoning: true,
+              reasoningEffort: "medium",
+              contextWindowTokens: 128_000,
+              maxOutputTokens: 16_384,
+              temperature: 0.2,
+              fallbackModels: []
+            }
+          ],
+          systemInstructions: "",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [],
+          plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        }
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      const welcome = screen.getByTestId("empty-session-welcome");
+      expect(within(welcome).getByRole("heading", { name: "今天想一起完成什么？" })).toBeTruthy();
+      expect(welcome.textContent).not.toContain("可以直接提出问题");
+      expect(welcome.textContent).not.toContain("输入 @");
+
+      // 切换为临时会话草稿态
+      await act(async () => {
+        useHarnessStore.setState({
+          pendingSessionIsEphemeral: true,
+          activeEphemeralSession: {
+            id: "ephem-186",
+            title: "临时会话",
+            status: "idle",
+            permissionMode: "auto",
+            modelId: "m-186",
+            workspaceRoot: "/repo",
+            lastSeq: 0,
+            createdAt: now,
+            updatedAt: now,
+            isEphemeral: true
+          }
+        });
+      });
+
+      const banner = screen.getByTestId("ephemeral-session-welcome-banner");
+      expect(banner.textContent).toContain("临时会话");
+      expect(within(banner).getByTestId("switch-to-normal-session-btn").textContent).toBe("切回普通对话");
+      expect(banner.textContent).not.toContain("不会写入历史记录");
+      expect(banner.textContent).not.toContain("全文索引");
+      expect(banner.textContent).not.toContain("配额与审计管控");
+
+      cleanup();
+      render(<InstructionsAndMemoryPanel modalOpen={true} />);
+      const instrPanel = screen.getByTestId("settings-instructions-panel");
+      expect(instrPanel.textContent).toContain("自定义系统指令");
+      expect(instrPanel.textContent).not.toContain("将在新对话与助手执行时持续生效");
+    } finally {
+      useHarnessStore.setState({ init: realInit });
     }
   });
 });
