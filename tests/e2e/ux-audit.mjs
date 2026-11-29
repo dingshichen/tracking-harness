@@ -10987,7 +10987,7 @@ async function main() {
         );
         await assertButtonHoverChangesBg(
           adminPage,
-          adminPage.locator('aside[aria-label="中控导航栏"] button:has-text("深色")'),
+          adminPage.locator('aside[aria-label="中控导航栏"] button[aria-label="深色"]'),
           "浅色侧栏 深色按钮"
         );
         await adminPage.mouse.move(10, 10);
@@ -11498,7 +11498,7 @@ async function main() {
 
         await nav.getByText("审计日志").click();
         await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
-        await adminPage.locator('button:has-text("深色")').click();
+        await adminPage.locator('aside[aria-label="中控导航栏"] button[aria-label="深色"]').click();
         await adminPage.waitForTimeout(200);
 
         // 验证深色主题写入 localStorage 且刷新页面后仍保持深色模式 (#92)
@@ -11528,7 +11528,7 @@ async function main() {
         );
         await assertButtonHoverChangesBg(
           adminPage,
-          adminPage.locator('aside[aria-label="中控导航栏"] button:has-text("浅色")'),
+          adminPage.locator('aside[aria-label="中控导航栏"] button[aria-label="浅色"]'),
           "深色侧栏 浅色按钮"
         );
         await adminPage.mouse.move(10, 10);
@@ -11710,7 +11710,7 @@ async function main() {
           compactAuditCheck
         };
       } finally {
-        const lightSwitch = adminPage.locator('button:has-text("浅色")');
+        const lightSwitch = adminPage.locator('aside[aria-label="中控导航栏"] button[aria-label="浅色"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
           await lightSwitch.click().catch(() => {});
         }

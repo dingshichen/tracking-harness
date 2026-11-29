@@ -340,10 +340,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               data-testid="takeover-close-pane-btn"
               title="收起接管画面"
               aria-label="收起接管画面"
-              onClick={() => {
-                togglePanel("browser");
-                showToast("接管画面已收起，会话仍在等待人工接管");
-              }}
+              onClick={() => togglePanel("browser")}
               className="rounded p-1 hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent text-fg-secondary"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -822,9 +819,6 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               {displaySubmitError}
             </div>
           )}
-          <div className="text-[11px] text-fg-muted">
-            完成操作后请交还控制权；关闭面板不会结束当前接管。
-          </div>
           <div className="flex items-center justify-end gap-2">
             <Button
               variant="secondary"
