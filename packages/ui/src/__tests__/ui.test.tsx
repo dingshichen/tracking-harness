@@ -3584,7 +3584,27 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
 
     const bufferSeg = document.querySelector('[data-context-segment="autocompact_buffer"]') as HTMLElement | null;
     expect(bufferSeg).toBeTruthy();
-    expect(bufferSeg?.style.backgroundImage).toContain("repeating-linear-gradient");
+    expect(bufferSeg?.className).toContain("bg-ctx-buffer");
+    expect(parseFloat(bufferSeg?.style.width ?? "")).toBeCloseTo(15, 5);
+    const messagesSeg = document.querySelector('[data-context-segment="messages"]') as HTMLElement | null;
+    expect(messagesSeg?.className).toContain("bg-ctx-messages");
+    const promptSeg = document.querySelector('[data-context-segment="system_prompt"]') as HTMLElement | null;
+    expect(promptSeg?.className).toContain("bg-ctx-prompt");
+    expect(
+      [...document.querySelectorAll("[data-context-segment]")].map((el) => el.getAttribute("data-context-segment"))
+    ).toEqual(["messages", "system_prompt", "system_tools", "autocompact_buffer"]);
+    expect(
+      [...document.querySelectorAll("[data-context-row]")].map((el) => el.getAttribute("data-context-row"))
+    ).toEqual([
+      "messages",
+      "system_prompt",
+      "skills",
+      "system_tools",
+      "mcp_tools",
+      "memory_files",
+      "autocompact_buffer",
+      "free_space"
+    ]);
 
     const ringGauge = screen.getByTestId("context-ring-gauge");
     expect(ringGauge.getAttribute("data-allocated-percent")).toBe("15");

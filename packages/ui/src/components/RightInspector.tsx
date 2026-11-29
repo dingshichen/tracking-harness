@@ -33,9 +33,11 @@ import {
   useHarnessStore
 } from "../store/useHarnessStore.js";
 import {
+  contextCategoryBarClass,
   deriveContextMetrics,
   formatCompactTokens,
-  formatContextPercent
+  formatContextPercent,
+  orderContextCategories
 } from "../utils/context-metrics.js";
 import {
   formatContextCategoryLabel,
@@ -472,26 +474,10 @@ export const RightInspector: React.FC<{
   const thresholdPct = Math.round(thresholdRatio * 100);
   const lastCompaction =
     compactions.length > 0 ? compactions[compactions.length - 1] : null;
-  const activeCategories = categories.filter(
-    (c) => c.key !== "free_space" && c.key !== "autocompact_buffer" && c.tokens > 0
+  const orderedCategories = orderContextCategories(categories);
+  const barSegments = orderedCategories.filter(
+    (c) => c.key !== "free_space" && c.tokens > 0
   );
-  const bufferCategory = categories.find(
-    (c) => c.key === "autocompact_buffer" && c.tokens > 0
-  );
-  const allocatedWidthPct =
-    metrics.totalTokens > 0
-      ? Math.min(
-          100,
-          Math.max(
-            metrics.allocatedTokens > 0 ? 1 : 0,
-            (metrics.allocatedTokens / metrics.totalTokens) * 100
-          )
-        )
-      : 0;
-  const activeShareInAllocated =
-    metrics.allocatedTokens > 0
-      ? Math.min(100, (metrics.usedTokens / metrics.allocatedTokens) * 100)
-      : 0;
 
   const {
     showTerminal: terminalActive,
@@ -1211,58 +1197,22 @@ export const RightInspector: React.FC<{
             </div>
           )}
 
-          {/* Multi-color horizontal stacked progress bar (solid active + hatched reserved buffer) */}
           <div
-            className="relative mb-3 flex h-2 w-full overflow-hidden rounded-full bg-hover"
+            data-testid="context-usage-bar"
+            className="mb-3 flex h-1 w-full overflow-hidden rounded-full bg-ctx-track"
           >
-            {allocatedWidthPct > 0 && (
+            {barSegments.map((cat) => (
               <div
-                data-context-bar="allocated"
-                className="flex h-full overflow-hidden"
-                style={{ width: `${allocatedWidthPct}%` }}
-              >
-                {activeCategories.length > 0 && (
-                  <div
-                    className="flex h-full shrink-0 overflow-hidden"
-                    style={{
-                      width: `${activeShareInAllocated}%`,
-                      minWidth: "4px",
-                      maxWidth: "100%"
-                    }}
-                  >
-                    {activeCategories.map((cat) => (
-                      <div
-                        key={cat.key}
-                        data-context-segment={cat.key}
-                        title={`${formatContextCategoryLabel(cat.key, cat.label)}: ${formatCompactTokens(cat.tokens)} (${formatContextPercent(cat.percent, cat.tokens)})`}
-                        style={{
-                          flexGrow: cat.tokens,
-                          minWidth: "1px",
-                          backgroundColor: cat.color
-                        }}
-                      />
-                    ))}
-                  </div>
-                )}
-                {bufferCategory && (
-                  <div
-                    key={bufferCategory.key}
-                    data-context-segment="autocompact_buffer"
-                    title={`自动压缩预留缓冲区：${formatCompactTokens(bufferCategory.tokens)} (${formatContextPercent(bufferCategory.percent, bufferCategory.tokens)})`}
-                    className="h-full min-w-0 flex-1"
-                    style={{
-                      backgroundColor: "rgba(168, 159, 145, 0.22)",
-                      backgroundImage:
-                        "repeating-linear-gradient(-45deg, rgba(168, 159, 145, 0.58) 0 3px, rgba(168, 159, 145, 0.14) 3px 6px)",
-                      borderLeft:
-                        activeCategories.length > 0
-                          ? "1px dashed rgba(168, 159, 145, 0.85)"
-                          : undefined
-                    }}
-                  />
-                )}
-              </div>
-            )}
+                key={cat.key}
+                data-context-segment={cat.key}
+                title={`${formatContextCategoryLabel(cat.key, cat.label)}: ${formatCompactTokens(cat.tokens)} (${formatContextPercent(cat.percent, cat.tokens)})`}
+                className={`h-full shrink-0 ${contextCategoryBarClass(cat.key)}`}
+                style={{
+                  width: `${(cat.tokens / metrics.totalTokens) * 100}%`,
+                  minWidth: "2px"
+                }}
+              />
+            ))}
           </div>
 
           {/* 4-column structured breakdown table */}
@@ -1272,7 +1222,7 @@ export const RightInspector: React.FC<{
             </div>
           ) : (
             <div className="space-y-1.5" data-testid="context-breakdown-table">
-              {categories.map((cat) => (
+              {orderedCategories.map((cat) => (
                 <div
                   key={cat.key}
                   data-context-row={cat.key}
@@ -1280,17 +1230,7 @@ export const RightInspector: React.FC<{
                   className="grid grid-cols-[12px_1fr_auto_auto] items-center gap-2 text-[12px]"
                 >
                   <span
-                    className="inline-block h-2 w-2 rounded-full"
-                    style={
-                      cat.key === "autocompact_buffer"
-                        ? {
-                            backgroundColor: "rgba(168, 159, 145, 0.28)",
-                            backgroundImage:
-                              "repeating-linear-gradient(-45deg, rgba(168, 159, 145, 0.75) 0 2px, transparent 2px 4px)",
-                            border: "1px solid rgba(168, 159, 145, 0.7)"
-                          }
-                        : { backgroundColor: cat.color }
-                    }
+                    className={`inline-block h-2.5 w-2.5 rounded-sm ${contextCategoryBarClass(cat.key)}`}
                   />
                   <span
                     className={`${cat.detail

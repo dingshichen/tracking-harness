@@ -1,5 +1,45 @@
 import type { ContextSnapshot } from "@tracking-harness/protocol";
 
+/** 进度条与图例的从左到右 / 从上到下顺序，对齐分类色块。 */
+const CONTEXT_CATEGORY_ORDER = [
+  "messages",
+  "system_prompt",
+  "skills",
+  "system_tools",
+  "mcp_tools",
+  "memory_files",
+  "autocompact_buffer",
+  "free_space"
+] as const;
+
+const CONTEXT_CATEGORY_BAR_CLASS: Record<string, string> = {
+  messages: "bg-ctx-messages",
+  system_prompt: "bg-ctx-prompt",
+  skills: "bg-ctx-skills",
+  system_tools: "bg-ctx-tools",
+  mcp_tools: "bg-ctx-mcp",
+  memory_files: "bg-ctx-memory",
+  autocompact_buffer: "bg-ctx-buffer",
+  free_space: "bg-ctx-track"
+};
+
+/**
+ * 上下文分类在进度条和图例上的语义色类名。未知分类落到轨道色。
+ * @author ding.shichen
+ */
+export function contextCategoryBarClass(key: string): string {
+  return CONTEXT_CATEGORY_BAR_CLASS[key] ?? "bg-ctx-track";
+}
+
+/**
+ * 按进度条色块顺序排列分类；未知 key 保持在已知项之后。
+ * @author ding.shichen
+ */
+export function orderContextCategories<T extends { key: string }>(categories: T[]): T[] {
+  const rank = new Map<string, number>(CONTEXT_CATEGORY_ORDER.map((key, index) => [key, index]));
+  return [...categories].sort((a, b) => (rank.get(a.key) ?? 99) - (rank.get(b.key) ?? 99));
+}
+
 export interface DerivedContextMetrics {
   totalTokens: number;
   usedTokens: number;
