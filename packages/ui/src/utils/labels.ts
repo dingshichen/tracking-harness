@@ -126,15 +126,46 @@ export function formatContextCategoryLabel(key: string, fallback?: string): stri
 export function formatTakeoverReasonLabel(reason: string): string {
   switch (reason) {
     case "captcha":
-      return "人机验证";
+      return "验证码";
     case "login":
-      return "登录验证";
+      return "登录";
     case "mfa":
-      return "双重验证";
+      return "二次验证";
     case "manual":
       return "手动接管";
     default:
       return reason;
+  }
+}
+
+/**
+ * 格式化人工接管目标界面名称（沙箱浏览器 / 沙箱桌面）。
+ * @author ding.shichen
+ */
+export function formatTakeoverTargetLabel(target?: "browser" | "desktop"): string {
+  return target === "desktop" ? "沙箱桌面" : "沙箱浏览器";
+}
+
+/**
+ * 在缺少实时 noVNC 画面时，按原因与接管目标生成具体的简体中文下一步操作提示。
+ * @author ding.shichen
+ */
+export function getTakeoverNextStepHint(
+  reason: string,
+  target: "browser" | "desktop" = "browser"
+): string {
+  if (target === "desktop") {
+    return "当前未连接沙箱桌面实时画面。如环境支持 noVNC，可点击下方按钮连接远程桌面；若在本地或静态截图模式下处理，请完成桌面弹窗或登录操作后点击「我已完成，交还 Agent」。";
+  }
+  switch (reason) {
+    case "captcha":
+      return "当前页面触发了验证码拦截。请先核对下方页面截图或复制地址在外部完成验证；确认拦截解除后点击「我已完成，交还 Agent」，或点击「取消接管」终止当前步骤。";
+    case "login":
+      return "当前页面需要登录授权。若暂无实时远程画面，请参考下方截图或打开对应地址完成账号登录，再点击「我已完成，交还 Agent」继续任务。";
+    case "mfa":
+      return "当前账号需要二次验证（如短信、邮箱或动态口令）。完成验证后请点击「我已完成，交还 Agent」，若暂时无法验证可点击「取消接管」。";
+    default:
+      return "当前步骤需要人工协助处理。若暂无实时远程画面，请依据上方地址与截图信息完成操作，或切换「沙箱桌面」连接远程桌面，完成后点击「我已完成，交还 Agent」。";
   }
 }
 

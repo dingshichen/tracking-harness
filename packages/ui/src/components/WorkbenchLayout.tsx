@@ -154,6 +154,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     cycleViewDensity,
     openPanels,
     togglePanel,
+    openBrowserPanel,
+    pendingInterrupt,
+    activeSessionStatus,
     sideChatOpen,
     searchModalOpen,
     customizeModalOpen,
@@ -457,6 +460,32 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     Boolean(worktreeCleanupModal) ||
     domModalOpen;
   const previousCompactWorkspace = useRef(compactWorkspace);
+  const lastAutoTakeoverKeyRef = useRef<string | null>(null);
+
+  // 收到人工接管中断或回放 awaiting_takeover 会话时，自动展开接管画面（不重复强弹用户手动收起或刚刚交还的中断）
+  useEffect(() => {
+    const sessionPrefix = `${activeSessionId ?? ""}:`;
+    if (pendingInterrupt?.kind === "takeover") {
+      const takeoverKey = `${sessionPrefix}${pendingInterrupt.interruptId}`;
+      if (lastAutoTakeoverKeyRef.current === takeoverKey) {
+        return;
+      }
+      lastAutoTakeoverKeyRef.current = takeoverKey;
+      openBrowserPanel(pendingInterrupt.target === "desktop" ? "desktop" : "browser", {
+        autoForTakeover: true
+      });
+      return;
+    }
+    if (activeSessionStatus === "awaiting_takeover") {
+      if (lastAutoTakeoverKeyRef.current?.startsWith(sessionPrefix)) {
+        return;
+      }
+      lastAutoTakeoverKeyRef.current = `${sessionPrefix}status`;
+      openBrowserPanel("browser", { autoForTakeover: true });
+      return;
+    }
+    lastAutoTakeoverKeyRef.current = null;
+  }, [activeSessionId, activeSessionStatus, openBrowserPanel, pendingInterrupt]);
 
   useLayoutEffect(() => {
     if (!toastMessage || hasOpenModal) {

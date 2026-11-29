@@ -294,6 +294,60 @@ export class DeterministicMockChatModel extends BaseChatModel {
       };
     }
 
+    if (lower.includes("[takeover:desktop]") && this.boundToolNames.includes("browser_request_takeover")) {
+      return {
+        reasoning: "Encountered desktop-level confirmation; escalating to sandbox desktop takeover.",
+        content: "",
+        toolCalls: [
+          {
+            name: "browser_request_takeover",
+            args: {
+              reason: "manual",
+              target: "desktop",
+              url: "desktop://sandbox",
+              message: "需要在沙箱桌面中手动操作，请在完成后交还给 Agent。"
+            }
+          }
+        ]
+      };
+    }
+
+    if (lower.includes("[takeover:login]") && this.boundToolNames.includes("browser_request_takeover")) {
+      return {
+        reasoning: "Encountered interactive login wall; escalating to Human Takeover.",
+        content: "",
+        toolCalls: [
+          {
+            name: "browser_request_takeover",
+            args: {
+              reason: "login",
+              target: "browser",
+              url: "https://example.com/signin",
+              message: "当前页面需要登录账号，请完成登录后交还给 Agent。"
+            }
+          }
+        ]
+      };
+    }
+
+    if (lower.includes("[takeover:mfa]") && this.boundToolNames.includes("browser_request_takeover")) {
+      return {
+        reasoning: "Encountered multi-factor challenge; escalating to Human Takeover.",
+        content: "",
+        toolCalls: [
+          {
+            name: "browser_request_takeover",
+            args: {
+              reason: "mfa",
+              target: "browser",
+              url: "https://example.com/mfa",
+              message: "当前账号需要二次验证，请完成验证后交还给 Agent。"
+            }
+          }
+        ]
+      };
+    }
+
     if (lower.includes("[takeover]") && this.boundToolNames.includes("browser_request_takeover")) {
       return {
         reasoning: "Encountered interactive login/CAPTCHA gate; escalating to Human Takeover.",
@@ -303,8 +357,9 @@ export class DeterministicMockChatModel extends BaseChatModel {
             name: "browser_request_takeover",
             args: {
               reason: "captcha",
+              target: "browser",
               url: "https://example.com/login",
-              message: "Please solve the verification challenge in the remote browser viewport."
+              message: "当前页面触发验证码拦截，请完成验证后交还给 Agent。"
             }
           }
         ]

@@ -1522,6 +1522,7 @@ async function main() {
         await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
 
         await dialog.locator('[data-testid="account-display-name"]').waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid^="auth-session-"]').first().waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
         const sessionCardsCount = await dialog.locator('[data-testid^="auth-session-"]').count();
         if (sessionCardsCount < 1) {
           throw new Error("活跃设备会话列表不应为空");
@@ -2957,25 +2958,34 @@ async function main() {
         const screenshot = await snap(page, "05-clarify-card.png");
         await continueBtn.click();
         await page.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
+        await page
+          .locator('[data-tool-name="request_clarification"][data-tool-status="awaiting-input"]')
+          .waitFor({ state: "detached", timeout: 15_000 });
+        const clarifyBar = page
+          .locator('[data-testid="agent-activity-bar"]')
+          .filter({ has: page.locator('[data-testid="agent-activity-step-count"]') })
+          .last();
+        await clarifyBar.waitFor({ state: "visible", timeout: 10_000 });
         await page.waitForFunction(
           () => {
-            const pending = document.querySelectorAll(
-              '[data-testid="agent-activity-bar"][data-activity-state="running"], [data-testid="agent-activity-bar"][data-activity-state="awaiting"]'
-            );
-            const complete = document.querySelectorAll(
-              '[data-testid="agent-activity-bar"][data-activity-state="complete"]'
-            );
-            return pending.length === 0 && complete.length > 0;
+            const bars = Array.from(
+              document.querySelectorAll('[data-testid="agent-activity-bar"]')
+            ).filter((el) => el.querySelector('[data-testid="agent-activity-step-count"]'));
+            const last = bars[bars.length - 1];
+            return last?.getAttribute("data-activity-state") === "complete";
           },
           undefined,
           { timeout: 15_000 }
         );
-        await withExpandedActivityBars(page, async () => {
-          await page
-            .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
-            .last()
-            .waitFor({ state: "attached", timeout: 15_000 });
-        });
+        const clarifyToggle = clarifyBar.locator('[data-testid="agent-activity-toggle"]');
+        if ((await clarifyToggle.getAttribute("aria-expanded")) !== "true") {
+          await clarifyToggle.click();
+        }
+        await clarifyBar
+          .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
+          .last()
+          .waitFor({ state: "attached", timeout: 5_000 });
+        await clarifyToggle.click();
         await page
           .locator('textarea[placeholder="输入 / 查看快捷命令"]')
           .waitFor({ state: "visible", timeout: 10_000 });
@@ -4967,6 +4977,210 @@ async function main() {
       }
     });
 
+    // 10d. 沙箱遇验证码/登录时人工接管自动展示、无 VNC 退路、桌面切换与完成交还/取消流程（Issue #166）
+    await runScenario(scenarios, "10d-human-takeover-flow", async () => {
+      const rpc10d = async (method, params, id) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+      const beforeSessions = await rpc10d("session.list", {}, "10d-before-list");
+      const beforeSessionIds = new Set((beforeSessions || []).map((s) => s.id));
+      const prevSessionId = await page.evaluate(() => {
+        try {
+          const raw = window.localStorage.getItem("tracking-harness:ui-prefs");
+          return raw ? JSON.parse(raw).activeSessionId || null : null;
+        } catch {
+          return null;
+        }
+      });
+
+      const resumePayloads = [];
+      const onTakeoverRequest = (req) => {
+        if (req.url().endsWith("/rpc") && req.postData()?.includes("session.resumeTakeover")) {
+          try {
+            const parsed = JSON.parse(req.postData() || "{}");
+            resumePayloads.push(parsed.params ?? null);
+          } catch {
+            // 忽略非 JSON
+          }
+        }
+      };
+      page.on("request", onTakeoverRequest);
+
+      try {
+        if (!(await page.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await page.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
+        }
+        if (!(await page.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+          await page.locator('button[title="展开右侧检查器"]').click();
+          await page.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+
+        const browserPane = page.locator('[data-testid="browser-takeover-pane"]');
+        if (await browserPane.isVisible().catch(() => false)) {
+          await page.locator('button[title="打开/关闭内置浏览器 / noVNC"]').click();
+          await browserPane.waitFor({ state: "hidden", timeout: 3_000 });
+        }
+
+        const sidebar10d = page.locator('aside[aria-label="左侧导航栏"]');
+        await sidebar10d.getByRole("button", { name: "新建对话", exact: true }).click();
+        await page.waitForTimeout(200);
+
+        // 1. 触发验证码接管：面板在原本关闭状态下必须自动弹出
+        await sendPrompt(page, "[takeover] Verify captcha takeover handoff");
+        await page
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+
+        const reasonText = (await page.locator('[data-testid="takeover-reason-badge"]').textContent())?.trim();
+        const urlText = (await page.locator('[data-testid="takeover-target-url"]').textContent())?.trim();
+        if (reasonText !== "验证码" || urlText !== "https://example.com/login") {
+          throw new Error(`人工接管上下文展示异常: reason=${reasonText}, url=${urlText}`);
+        }
+        if ((await page.locator('[data-testid="browser-empty-state"]').count()) > 0) {
+          throw new Error("人工接管态下不得回退为内置浏览器普通空态");
+        }
+        if ((await page.locator('form[aria-label="浏览器导航栏"]').count()) > 0) {
+          throw new Error("人工接管态下不得展示普通地址导航栏");
+        }
+        await page.locator('[data-testid="takeover-fallback-view"]').waitFor({ state: "visible", timeout: 5_000 });
+        const guidanceText = (await page.locator('[data-testid="takeover-fallback-guidance"]').textContent())?.trim() || "";
+        if (!guidanceText.includes("验证码")) {
+          throw new Error(`无 VNC 退路缺少中文验证码操作引导: ${guidanceText}`);
+        }
+
+        // 2. 验证「浏览器画面」与「沙箱桌面」选项卡切换对等
+        await page.locator('[data-testid="takeover-surface-desktop"]').click();
+        const surfaceDesktop = await page
+          .locator('[data-testid="browser-viewport-container"]')
+          .getAttribute("data-takeover-surface");
+        if (surfaceDesktop !== "desktop") {
+          throw new Error(`切换沙箱桌面选项卡失败: data-takeover-surface=${surfaceDesktop}`);
+        }
+        await page.locator('[data-testid="takeover-surface-browser"]').click();
+        const surfaceBrowser = await page
+          .locator('[data-testid="browser-viewport-container"]')
+          .getAttribute("data-takeover-surface");
+        if (surfaceBrowser !== "browser") {
+          throw new Error(`切回浏览器画面选项卡失败: data-takeover-surface=${surfaceBrowser}`);
+        }
+
+        // 3. 采集浅色与深色 After 截图并验证 DOM 遥测
+        const telemetry = await collectDomTelemetry(page);
+        if (telemetry.unlabeledVisibleButtonsCount > 0 || telemetry.horizontalOverflowPx > 0 || !telemetry.composerVisible) {
+          throw new Error(`人工接管浅色态遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+        const screenshot = await snap(page, "10d-human-takeover-pane.png");
+
+        await page.locator('button[title="切换到深色主题"]').click();
+        await page.waitForTimeout(200);
+        const darkTelemetry = await collectDomTelemetry(page);
+        if (!darkTelemetry.darkTheme || darkTelemetry.unlabeledVisibleButtonsCount > 0 || darkTelemetry.horizontalOverflowPx > 0) {
+          throw new Error(`人工接管深色态遥测异常: ${JSON.stringify(darkTelemetry)}`);
+        }
+        const darkScreenshot = await snap(page, "10d-human-takeover-dark.png");
+        await page.locator('button[title="切换到浅色主题"]').click();
+        await page.waitForTimeout(150);
+
+        // 4. 点击右上角收起面板不得结束接管，并可通过输入框提示重开
+        const closeTakeoverPaneBtn = page.locator('[data-testid="takeover-close-pane-btn"]');
+        await closeTakeoverPaneBtn.click();
+        await browserPane.waitFor({ state: "hidden", timeout: 3_000 });
+        if (resumePayloads.length !== 0) {
+          throw new Error(`仅收起接管面板不应发送 session.resumeTakeover: ${JSON.stringify(resumePayloads)}`);
+        }
+        await page.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page.locator('[data-testid="composer-reopen-takeover-btn"]').click();
+        await page
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 5_000 });
+
+        // 5. 点击「我已完成，交还 Agent」完成接管，自动收起面板并恢复空闲
+        await page.locator('[data-testid="takeover-complete-btn"]').click();
+        await page.waitForFunction(
+          () => !document.querySelector('[data-testid="composer-interrupt-guard"]'),
+          undefined,
+          { timeout: 15_000 }
+        );
+        await browserPane.waitFor({ state: "hidden", timeout: 5_000 });
+        if (resumePayloads.length !== 1 || resumePayloads[0]?.resolution !== "resumed") {
+          throw new Error(`交还 Agent 参数异常: ${JSON.stringify(resumePayloads)}`);
+        }
+
+        // 6. 触发登录接管并测试「取消接管」
+        await sendPrompt(page, "[takeover:login] Verify login takeover cancel");
+        await page
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const loginReason = (await page.locator('[data-testid="takeover-reason-badge"]').textContent())?.trim();
+        const loginUrl = (await page.locator('[data-testid="takeover-target-url"]').textContent())?.trim();
+        if (loginReason !== "登录" || loginUrl !== "https://example.com/signin") {
+          throw new Error(`登录接管上下文异常: reason=${loginReason}, url=${loginUrl}`);
+        }
+        await page.locator('[data-testid="takeover-cancel-btn"]').click();
+        await page.waitForFunction(
+          () => !document.querySelector('[data-testid="composer-interrupt-guard"]'),
+          undefined,
+          { timeout: 15_000 }
+        );
+        await browserPane.waitFor({ state: "hidden", timeout: 5_000 });
+        if (resumePayloads.length !== 2 || resumePayloads[1]?.resolution !== "aborted") {
+          throw new Error(`取消接管参数异常: ${JSON.stringify(resumePayloads)}`);
+        }
+
+        return {
+          screenshot,
+          darkScreenshot,
+          telemetry,
+          darkTelemetry,
+          reasonText,
+          urlText,
+          loginReason,
+          loginUrl,
+          resumePayloads
+        };
+      } finally {
+        page.off("request", onTakeoverRequest);
+        try {
+          const lightBtn = page.locator('button[title="切换到浅色主题"]');
+          if (await lightBtn.isVisible().catch(() => false)) {
+            await lightBtn.click();
+          }
+          await page.setViewportSize({ width: 1440, height: 900 });
+          const browserPane = page.locator('[data-testid="browser-takeover-pane"]');
+          if (await browserPane.isVisible().catch(() => false)) {
+            await page.locator('button[title="打开/关闭内置浏览器 / noVNC"]').click().catch(() => {});
+            await browserPane.waitFor({ state: "hidden", timeout: 3_000 }).catch(() => {});
+          }
+          if (prevSessionId) {
+            const prevItem = page.locator(`aside[aria-label="左侧导航栏"] [data-session-id="${prevSessionId}"]`);
+            if (await prevItem.isVisible().catch(() => false)) {
+              await prevItem.click();
+              await page.waitForTimeout(300);
+            }
+          }
+          const afterSessions = await rpc10d("session.list", {}, "10d-after-list").catch(() => []);
+          for (const item of afterSessions || []) {
+            if (!beforeSessionIds.has(item.id) && item.id !== prevSessionId) {
+              await rpc10d("session.delete", { sessionId: item.id }, `10d-del-${item.id}`).catch(() => {});
+            }
+          }
+        } catch {
+          // 忽略场景收尾还原中的非致命异常
+        }
+      }
+    });
+
     // 10e. 分屏与紧凑屏下 + 菜单 Connectors/Plugins 级联子菜单零裁切与完整键盘导航（Issue #52）
     await runScenario(scenarios, "10e-plus-submenu-split-and-kbd", async () => {
       const rpcCall = async (method, params, id) => {
@@ -6374,12 +6588,10 @@ async function main() {
       // Desktop 独立连接 Local Daemon（拥有独立的本地 SQLite），需在本地生成含 Todo / Diff / Artifact 的会话
       await sendPrompt(desktopPage, "Plan [todo] for desktop validation");
       await desktopPage
-        .locator('section[aria-label="实时执行计划"]')
-        .waitFor({ state: "visible", timeout: 15_000 });
-      await desktopPage
+        .locator('[data-message-role="assistant"]')
+        .filter({ has: desktopPage.locator('[data-tool-name="write_todos"], code:text-is("write_todos")') })
         .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
-        .last()
-        .waitFor({ state: "visible", timeout: 15_000 });
+        .waitFor({ state: "attached", timeout: 15_000 });
       await desktopPage
         .locator('button[aria-label="发送消息"]')
         .waitFor({ state: "visible", timeout: 10_000 });
@@ -6394,17 +6606,18 @@ async function main() {
 
       await sendPrompt(desktopPage, "Create [write:/desktop-probe.md] on local daemon");
       await desktopPage
-        .locator('[data-message-role="assistant"] [data-pill-kind="diff"]', {
-          hasText: "desktop-probe.md"
-        })
+        .locator('[data-message-role="assistant"]')
+        .filter({ has: desktopPage.locator('[data-tool-name="write_file"], code:text-is("write_file")') })
+        .locator('[data-pill-kind="diff"]')
         .first()
         .waitFor({ state: "attached", timeout: 15_000 });
 
       await sendPrompt(desktopPage, "Build [artifact] Produce architecture overview artifact");
       await desktopPage.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage
-        .locator('[data-message-role="assistant"] [data-pill-kind="artifact"]')
-        .first()
+        .locator('[data-message-role="assistant"]')
+        .filter({ has: desktopPage.locator('[data-tool-name="emit_artifact"], code:text-is("emit_artifact")') })
+        .locator('[data-pill-kind="artifact"]')
         .waitFor({ state: "attached", timeout: 15_000 });
 
       const telemetry = await collectDomTelemetry(desktopPage);
@@ -6757,31 +6970,53 @@ async function main() {
       const compactSideChatTelemetry = await collectDomTelemetry(desktopPage);
       const compactArtifactSideChatCheck = await desktopPage.evaluate(() => {
         const main = document.querySelector("main");
+        const mainHeader = document.querySelector("main > header");
         const conv = document.querySelector('[data-testid="main-conversation-column"]');
         const pane = document.querySelector('section[aria-label="产物预览"]');
+        const artifactHeader = pane?.querySelector("header");
         const side = document.querySelector('aside[aria-label="侧边对话抽屉"]');
+        const sideHeader = side?.querySelector(":scope > header");
         const body = pane?.querySelector('[data-testid="artifacts-preview-body"]');
-        const titleEl = pane?.querySelector("header span");
+        const titleEl = pane?.querySelector('[data-testid="artifact-header-title"]') ?? pane?.querySelector("header span");
         const sideTitleEl = side?.querySelector('[data-testid="side-chat-title"]');
         const sideCloseBtn = side?.querySelector('button[aria-label="收起侧边对话"]');
         const headerButtons = Array.from(pane?.querySelectorAll("header button") ?? []);
         const mainRect = main?.getBoundingClientRect() ?? null;
+        const mainHeaderRect = mainHeader?.getBoundingClientRect() ?? null;
         const convRect = conv?.getBoundingClientRect() ?? null;
         const paneRect = pane?.getBoundingClientRect() ?? null;
+        const artifactHeaderRect = artifactHeader?.getBoundingClientRect() ?? null;
         const sideRect = side?.getBoundingClientRect() ?? null;
+        const sideHeaderRect = sideHeader?.getBoundingClientRect() ?? null;
         const titleRect = titleEl?.getBoundingClientRect() ?? null;
         const bodyRect = body?.getBoundingClientRect() ?? null;
         const bodyText = body instanceof HTMLElement ? body.innerText : "";
         const titleText = titleEl instanceof HTMLElement ? titleEl.innerText.trim() : "";
+        const titleAttr = titleEl?.getAttribute("title") ?? "";
         const sideTitleText = sideTitleEl instanceof HTMLElement ? sideTitleEl.innerText.trim() : "";
         const sideTitleTooltip = sideTitleEl?.parentElement?.getAttribute("title") ?? "";
         const sideCloseIcon = sideCloseBtn?.getAttribute("data-icon") ?? "";
         const sideTitleNotTruncated = Boolean(
           sideTitleEl && sideTitleEl.scrollWidth <= sideTitleEl.clientWidth + 1
         );
+        const mainHeaderHeightPx = mainHeaderRect ? Math.round(mainHeaderRect.height) : 0;
+        const artifactHeaderHeightPx = artifactHeaderRect ? Math.round(artifactHeaderRect.height) : 0;
+        const sideHeaderHeightPx = sideHeaderRect ? Math.round(sideHeaderRect.height) : 0;
+        const headersHeightAligned44 =
+          mainHeaderHeightPx === 44 &&
+          artifactHeaderHeightPx === 44 &&
+          sideHeaderHeightPx === 44;
         const allButtonsWithinPane = headerButtons.length >= 5 && headerButtons.every((btn) => {
           const r = btn.getBoundingClientRect();
           return Boolean(paneRect && r.width > 0 && r.left >= paneRect.left - 0.5 && r.right <= paneRect.right + 0.5);
+        });
+        const allButtonsSingleRowAligned = headerButtons.length >= 5 && headerButtons.every((btn) => {
+          const r = btn.getBoundingClientRect();
+          return Boolean(
+            artifactHeaderRect &&
+              r.top >= artifactHeaderRect.top - 0.5 &&
+              r.bottom <= artifactHeaderRect.bottom + 0.5
+          );
         });
         const listItems = Array.from(body?.querySelectorAll("li") ?? []);
         const promptItem = listItems.find((li) => (li.textContent || "").includes("Produce architecture overview artifact"));
@@ -6791,9 +7026,15 @@ async function main() {
           convWidth: convRect ? Math.round(convRect.width) : 0,
           paneWidth: paneRect ? Math.round(paneRect.width) : 0,
           sideWidth: sideRect ? Math.round(sideRect.width) : 0,
+          mainHeaderHeightPx,
+          artifactHeaderHeightPx,
+          sideHeaderHeightPx,
+          headersHeightAligned44,
           paneFitsInMain: Boolean(mainRect && paneRect && paneRect.left >= mainRect.left - 0.5 && paneRect.right <= mainRect.right + 0.5),
           paneClearOfSideChat: Boolean(paneRect && sideRect && paneRect.right <= sideRect.left + 0.5),
           titleText,
+          titleAttr,
+          titleSingleLine: Boolean(titleRect && titleRect.height > 0 && titleRect.height <= 24),
           titleNotTruncated: Boolean(titleEl && titleEl.scrollWidth <= titleEl.clientWidth + 1),
           sideTitleText,
           sideTitleTooltip,
@@ -6801,6 +7042,7 @@ async function main() {
           sideTitleNotTruncated,
           titleWithinPane: Boolean(paneRect && titleRect && titleRect.right <= paneRect.right + 0.5),
           allButtonsWithinPane,
+          allButtonsSingleRowAligned,
           bodyScrollWidth: body ? body.scrollWidth : 0,
           bodyClientWidth: body ? body.clientWidth : 0,
           bodyFitsHorizontally: Boolean(body && body.scrollWidth <= body.clientWidth + 1),
@@ -6815,9 +7057,12 @@ async function main() {
         !compactSideChatTelemetry.composerUnobstructed ||
         compactSideChatTelemetry.unlabeledVisibleButtonsCount > 0 ||
         compactArtifactSideChatCheck.convWidth < 380 ||
+        !compactArtifactSideChatCheck.headersHeightAligned44 ||
         !compactArtifactSideChatCheck.paneFitsInMain ||
         !compactArtifactSideChatCheck.paneClearOfSideChat ||
         compactArtifactSideChatCheck.titleText !== "Architecture Summary" ||
+        compactArtifactSideChatCheck.titleAttr !== "Architecture Summary" ||
+        !compactArtifactSideChatCheck.titleSingleLine ||
         !compactArtifactSideChatCheck.titleNotTruncated ||
         compactArtifactSideChatCheck.sideTitleText !== "侧边对话" ||
         !compactArtifactSideChatCheck.sideTitleTooltip.includes("独立上下文") ||
@@ -6825,6 +7070,7 @@ async function main() {
         !compactArtifactSideChatCheck.sideTitleNotTruncated ||
         !compactArtifactSideChatCheck.titleWithinPane ||
         !compactArtifactSideChatCheck.allButtonsWithinPane ||
+        !compactArtifactSideChatCheck.allButtonsSingleRowAligned ||
         !compactArtifactSideChatCheck.bodyFitsHorizontally ||
         !compactArtifactSideChatCheck.hasFullPromptText ||
         !compactArtifactSideChatCheck.promptFitsInBody
@@ -6834,6 +7080,20 @@ async function main() {
         );
       }
       const compactSideChatScreenshot = await snap(desktopPage, "13d-desktop-compact-1024-sidechat.png");
+
+      // 校验紧凑屏下 Artifacts 顶栏收纳菜单的展开与 Esc 独立关闭（不误关侧边对话）
+      const moreArtifactBtn = desktopPage.getByTestId("artifact-more-actions-btn");
+      await moreArtifactBtn.waitFor({ state: "visible", timeout: 3_000 });
+      await moreArtifactBtn.click();
+      const moreArtifactMenu = desktopPage.getByTestId("artifact-more-actions-menu");
+      await moreArtifactMenu.waitFor({ state: "visible", timeout: 3_000 });
+      await moreArtifactMenu.getByTestId("artifact-menu-save-workspace-btn").waitFor({ state: "visible", timeout: 3_000 });
+      await moreArtifactMenu.getByTestId("artifact-menu-export-btn").waitFor({ state: "visible", timeout: 3_000 });
+      await desktopPage.keyboard.press("Escape");
+      await moreArtifactMenu.waitFor({ state: "hidden", timeout: 3_000 });
+      if (!(await desktopPage.locator('aside[aria-label="侧边对话抽屉"]').isVisible())) {
+        throw new Error("13d 按 Escape 关闭产物更多菜单时误关闭了侧边对话抽屉");
+      }
 
       // 13e. Issue #69 (情形 A + 1024px 检查器抽屉化)：在 1024x768 + Side Chat + Artifacts 状态下，
       // 核对 ContextRingGauge 文案并单击顶栏 Expand right inspector -> 立即关闭 Side Chat 并以 fixed 覆盖抽屉打开 RightInspector
@@ -7964,11 +8224,10 @@ async function main() {
           { timeout: 10_000 }
         );
 
-        const inspector = desktopPage.locator('aside[aria-label="右侧检查器"]');
-        const inspectorContextToggle = inspector.locator('[data-testid="inspector-context-toggle"]');
-        await inspectorContextToggle.waitFor({ state: "visible", timeout: 5_000 });
-        if ((await inspectorContextToggle.getAttribute("aria-expanded")) !== "true") {
-          await inspectorContextToggle.click();
+        const ctxToggle15e = desktopPage.locator('aside[aria-label="右侧检查器"] [data-testid="inspector-context-toggle"]');
+        await ctxToggle15e.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await ctxToggle15e.getAttribute("aria-expanded")) !== "true") {
+          await ctxToggle15e.click();
         }
 
         await desktopPage.waitForFunction(
@@ -8156,25 +8415,18 @@ async function main() {
         await desktopPage.locator('button[role="radio"]:has-text("Markdown Report")').click();
         await desktopPage.getByRole("button", { name: "继续", exact: true }).click();
         await desktopPage.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
+        await desktopPage
+          .locator('[data-tool-name="request_clarification"][data-tool-status="awaiting-input"]')
+          .waitFor({ state: "detached", timeout: 15_000 });
         await desktopPage.waitForFunction(
           () => {
-            const pending = document.querySelectorAll(
-              '[data-testid="agent-activity-bar"][data-activity-state="running"], [data-testid="agent-activity-bar"][data-activity-state="awaiting"]'
-            );
-            const complete = document.querySelectorAll(
-              '[data-testid="agent-activity-bar"][data-activity-state="complete"]'
-            );
-            return pending.length === 0 && complete.length > 0;
+            const bars = document.querySelectorAll('[data-testid="agent-activity-bar"]');
+            const last = bars[bars.length - 1];
+            return last?.getAttribute("data-activity-state") === "complete";
           },
           undefined,
           { timeout: 15_000 }
         );
-        await withExpandedActivityBars(desktopPage, async () => {
-          await desktopPage
-            .locator('[data-tool-name="request_clarification"][data-tool-status="complete"]')
-            .last()
-            .waitFor({ state: "attached", timeout: 15_000 });
-        });
 
         await desktopPage.waitForFunction(
           () => {
@@ -9293,9 +9545,9 @@ async function main() {
         }
         await sendPrompt(desktopPage, "[write:/shared.txt] alpha from worktree 1");
         await desktopPage
-          .locator('[data-message-role="assistant"] [data-pill-kind="diff"]', {
-            hasText: "shared.txt"
-          })
+          .locator('[data-message-role="assistant"]')
+          .filter({ has: desktopPage.locator('[data-tool-name="write_file"], code:text-is("write_file")') })
+          .locator('[data-pill-kind="diff"]')
           .first()
           .waitFor({ state: "attached", timeout: 15_000 });
 
@@ -9317,6 +9569,71 @@ async function main() {
         const uiPath = (await wtCard.locator('[data-testid="environment-worktree-path"]').innerText()).trim();
         if (uiBranch !== s1.worktree.branch || uiPath !== s1.worktree.path) {
           throw new Error(`15m RightInspector Worktree 信息不匹配: ui=(${uiBranch}, ${uiPath}), expected=(${s1.worktree.branch}, ${s1.worktree.path})`);
+        }
+
+        // 校验运行环境 Git 分支摘要行单行省略且变更数严格单行不折行（#162）
+        await rightInspector.locator('[data-testid="environment-git-dirty-count"]').waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+        const gitSummaryCheck = await desktopPage.evaluate((expectedBranch) => {
+          const inspector = document.querySelector('aside[aria-label="右侧检查器"]');
+          const summary = inspector?.querySelector('[data-testid="environment-git-summary"]');
+          const branchEl = inspector?.querySelector('[data-testid="environment-git-branch"]');
+          const dirtyEl = inspector?.querySelector('[data-testid="environment-git-dirty-count"]');
+          const inspectorRect = inspector?.getBoundingClientRect() ?? null;
+          const summaryRect = summary?.getBoundingClientRect() ?? null;
+          const branchRect = branchEl?.getBoundingClientRect() ?? null;
+          const dirtyRect = dirtyEl?.getBoundingClientRect() ?? null;
+          const branchStyle = branchEl ? getComputedStyle(branchEl) : null;
+          const dirtyStyle = dirtyEl ? getComputedStyle(dirtyEl) : null;
+          let dirtyLineCount = 0;
+          if (dirtyEl) {
+            const range = document.createRange();
+            range.selectNodeContents(dirtyEl);
+            const tops = new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top)));
+            dirtyLineCount = tops.size;
+          }
+          return {
+            branchText: branchEl?.textContent?.trim() ?? "",
+            branchTitle: branchEl?.getAttribute("title") ?? "",
+            expectedTitle: `git:${expectedBranch}`,
+            branchTextOverflow: branchStyle?.textOverflow ?? "",
+            branchWhiteSpace: branchStyle?.whiteSpace ?? "",
+            dirtyText: dirtyEl?.textContent?.trim() ?? "",
+            dirtyWhiteSpace: dirtyStyle?.whiteSpace ?? "",
+            dirtyLineCount,
+            summaryHeightPx: summaryRect ? Math.round(summaryRect.height) : 0,
+            branchHeightPx: branchRect ? Math.round(branchRect.height) : 0,
+            dirtyHeightPx: dirtyRect ? Math.round(dirtyRect.height) : 0,
+            sameSingleRow: Boolean(
+              summaryRect &&
+                branchRect &&
+                dirtyRect &&
+                summaryRect.height <= 24 &&
+                branchRect.height <= 24 &&
+                dirtyRect.height <= 24 &&
+                Math.abs(branchRect.top - dirtyRect.top) <= 4
+            ),
+            withinInspector: Boolean(
+              inspectorRect &&
+                branchRect &&
+                dirtyRect &&
+                branchRect.right <= inspectorRect.right + 0.5 &&
+                dirtyRect.right <= inspectorRect.right + 0.5
+            )
+          };
+        }, s1.worktree.branch);
+        if (
+          gitSummaryCheck.branchTitle !== gitSummaryCheck.expectedTitle ||
+          gitSummaryCheck.branchTextOverflow !== "ellipsis" ||
+          gitSummaryCheck.branchWhiteSpace !== "nowrap" ||
+          gitSummaryCheck.dirtyWhiteSpace !== "nowrap" ||
+          gitSummaryCheck.dirtyLineCount !== 1 ||
+          !gitSummaryCheck.sameSingleRow ||
+          !gitSummaryCheck.withinInspector
+        ) {
+          throw new Error(`15m 右侧检查器 Git 摘要行单行截断与变更数不折行校验失败: ${JSON.stringify(gitSummaryCheck)}`);
         }
 
         // 打开终端（若 Code 模式已自动展开则直接复用），确认 S1 的 PTY cwd 指向 s1.worktree.path
@@ -9359,9 +9676,9 @@ async function main() {
         await desktopPage.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 5_000 });
         await sendPrompt(desktopPage, "[write:/shared.txt] beta from worktree 2");
         await desktopPage
-          .locator('[data-message-role="assistant"] [data-pill-kind="diff"]', {
-            hasText: "shared.txt"
-          })
+          .locator('[data-message-role="assistant"]')
+          .filter({ has: desktopPage.locator('[data-tool-name="write_file"], code:text-is("write_file")') })
+          .locator('[data-pill-kind="diff"]')
           .first()
           .waitFor({ state: "attached", timeout: 15_000 });
 

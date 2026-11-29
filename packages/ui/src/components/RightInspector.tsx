@@ -8,6 +8,7 @@ import {
   Globe,
   Loader2,
   Minimize2,
+  Monitor,
   MoreHorizontal,
   PanelRightClose,
   Pencil,
@@ -33,7 +34,8 @@ import {
 } from "../utils/context-metrics.js";
 import {
   formatContextCategoryLabel,
-  formatPermissionModeLabel
+  formatPermissionModeLabel,
+  formatTakeoverReasonLabel
 } from "../utils/labels.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
@@ -139,6 +141,7 @@ export const RightInspector: React.FC<{
     activeArtifactId,
     openArtifact,
     togglePanel,
+    openBrowserPanel,
     environment,
     contextSnapshot,
     compactions,
@@ -535,9 +538,22 @@ export const RightInspector: React.FC<{
             title="打开/关闭内置浏览器 / noVNC"
             aria-pressed={browserActive}
             onClick={() => togglePanel("browser")}
-            className={`rounded-lg p-1.5 transition hover:bg-hover ${browserActive ? "bg-active" : "bg-transparent"} ${browserActive ? "text-fg" : "text-fg-secondary"}`}
+            className={`relative rounded-lg p-1.5 transition hover:bg-hover ${browserActive ? "bg-active" : "bg-transparent"} ${
+              pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover"
+                ? "text-accent"
+                : browserActive
+                  ? "text-fg"
+                  : "text-fg-secondary"
+            }`}
           >
             <Globe className="h-3.5 w-3.5" />
+            {(pendingInterrupt?.kind === "takeover" ||
+              activeSessionStatus === "awaiting_takeover") && (
+              <span
+                aria-hidden="true"
+                className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
+              />
+            )}
           </button>
           <button
             type="button"
@@ -617,11 +633,23 @@ export const RightInspector: React.FC<{
             {workspaceDisplayLabel}
           </div>
           {environment?.gitBranch && (
-            <div className="mt-1 flex items-center gap-2 font-code text-[11px] text-fg-muted">
-              <span>git:{environment.gitBranch}</span>
+            <div
+              data-testid="environment-git-summary"
+              className="mt-1 flex min-w-0 items-center gap-1.5 font-code text-[11px] text-fg-muted"
+            >
+              <span
+                data-testid="environment-git-branch"
+                className="min-w-0 truncate"
+                title={`git:${environment.gitBranch}`}
+              >
+                git:{environment.gitBranch}
+              </span>
               {typeof environment.gitDirtyCount === "number" && environment.gitDirtyCount > 0 && (
-                <span className="text-accent">
-                  ({environment.gitDirtyCount} 项变更)
+                <span
+                  data-testid="environment-git-dirty-count"
+                  className="shrink-0 whitespace-nowrap text-accent"
+                >
+                  {`(${environment.gitDirtyCount} 项变更)`}
                 </span>
               )}
             </div>
@@ -640,7 +668,7 @@ export const RightInspector: React.FC<{
                   <span>独立 Git Worktree</span>
                 </div>
                 <span
-                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${(environment?.gitDirtyCount ?? 0) > 0 ? "bg-accent-soft" : "bg-hover"} ${(environment?.gitDirtyCount ?? 0) > 0 ? "text-accent" : "text-fg-muted"}`}
+                  className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] ${(environment?.gitDirtyCount ?? 0) > 0 ? "bg-accent-soft" : "bg-hover"} ${(environment?.gitDirtyCount ?? 0) > 0 ? "text-accent" : "text-fg-muted"}`}
                 >
                   {(environment?.gitDirtyCount ?? 0) > 0
                     ? `${environment?.gitDirtyCount} 项未提交`
@@ -651,7 +679,7 @@ export const RightInspector: React.FC<{
                 <div className="flex items-center justify-between gap-1.5">
                   <span
                     data-testid="environment-worktree-branch"
-                    className="truncate font-code text-fg"
+                    className="min-w-0 truncate font-code text-fg"
                     title={activeSession.worktree.branch}
                   >
                     {activeSession.worktree.branch}
@@ -680,7 +708,7 @@ export const RightInspector: React.FC<{
                 <div className="flex items-center justify-between gap-1.5">
                   <span
                     data-testid="environment-worktree-path"
-                    className="truncate font-code text-[10.5px] text-fg-secondary"
+                    className="min-w-0 truncate font-code text-[10.5px] text-fg-secondary"
                     title={activeSession.worktree.path}
                   >
                     {activeSession.worktree.path}
@@ -738,6 +766,55 @@ export const RightInspector: React.FC<{
               </div>
             </div>
           )}
+
+          {(pendingInterrupt?.kind === "takeover" ||
+            activeSessionStatus === "awaiting_takeover") && (
+            <div
+              data-testid="inspector-takeover-alert"
+              className="mt-2.5 rounded-xl border border-accent bg-accent-soft p-2.5 text-[11px]"
+            >
+              <div className="font-medium text-accent">
+                等待人工接管
+                {pendingInterrupt?.kind === "takeover"
+                  ? ` · ${formatTakeoverReasonLabel(pendingInterrupt.reason)}`
+                  : ""}
+              </div>
+              <div className="mt-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="inspector-browser-takeover-btn"
+                  onClick={() => openBrowserPanel("browser")}
+                  className="flex-1 rounded-lg bg-elevated px-2 py-1 font-medium text-fg border border-subtle transition hover:bg-hover"
+                >
+                  浏览器画面
+                </button>
+                <button
+                  type="button"
+                  data-testid="inspector-desktop-takeover-btn"
+                  onClick={() => openBrowserPanel("desktop")}
+                  className="flex-1 rounded-lg bg-elevated px-2 py-1 font-medium text-fg border border-subtle transition hover:bg-hover"
+                >
+                  接手沙箱桌面
+                </button>
+              </div>
+            </div>
+          )}
+
+          {pendingInterrupt?.kind !== "takeover" &&
+            activeSessionStatus !== "awaiting_takeover" &&
+            (environment?.vncAvailable || environment?.mode === "sandbox") && (
+              <div className="mt-2">
+                <button
+                  type="button"
+                  data-testid="inspector-desktop-takeover-btn"
+                  onClick={() => openBrowserPanel("desktop")}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-subtle bg-elevated px-2.5 py-1.5 text-[11px] font-medium text-fg transition hover:bg-hover"
+                >
+                  <Monitor className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                  <span>接手沙箱桌面</span>
+                </button>
+              </div>
+            )}
 
           {presetEditorOpen && (
             <form

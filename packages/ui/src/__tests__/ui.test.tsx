@@ -2610,9 +2610,9 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
     });
 
     const resumeBtn = screen.getByRole("button", {
-      name: "已完成处理，继续执行"
+      name: "我已完成，交还 Agent"
     }) as HTMLButtonElement;
-    const abortBtn = screen.getByRole("button", { name: "中止任务" }) as HTMLButtonElement;
+    const abortBtn = screen.getByRole("button", { name: "取消接管" }) as HTMLButtonElement;
 
     fireEvent.click(resumeBtn);
     fireEvent.click(resumeBtn);
@@ -4600,13 +4600,14 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
 
       render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge()} />);
 
-      // 1440×900 且右侧检查器打开时，顶栏通过容器查询保持单行 h-11 齐平且标题容器使用 @[350px]:min-w-0（#155）
+      // 无论面板处于何种宽度，顶栏始终保持单行 h-11 flex-nowrap 不折行且标题容器 min-w-0 flex-1（#155 / #162）
       expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
       const artifactPane = screen.getByLabelText("产物预览");
       expect(artifactPane.className).toContain("@container");
       const header = artifactPane.querySelector("header") as HTMLElement;
-      expect(header.className).toContain("@[350px]:h-11");
-      expect(header.className).toContain("@[350px]:flex-nowrap");
+      expect(header.className).toContain("h-11");
+      expect(header.className).toContain("flex-nowrap");
+      expect(header.className).not.toContain("flex-wrap");
 
       const shortTitleEl = within(artifactPane).getByRole("heading", {
         name: "Architecture Summary"
@@ -4614,8 +4615,12 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
       expect(shortTitleEl.textContent).toBe("Architecture Summary");
       expect(shortTitleEl.getAttribute("title")).toBe("Architecture Summary");
       expect(shortTitleEl.getAttribute("aria-label")).toBe("Architecture Summary");
-      expect(shortTitleEl.parentElement?.className).toContain("@[350px]:min-w-0");
+      expect(shortTitleEl.parentElement?.className).toContain("min-w-0");
+      expect(shortTitleEl.parentElement?.className).toContain("flex-1");
       expect(shortTitleEl.parentElement?.className).not.toContain("min-w-[min(100%,220px)]");
+      expect(shortTitleEl.className).toContain("min-w-0");
+      expect(shortTitleEl.className).toContain("flex-1");
+      expect(shortTitleEl.className).toContain("truncate");
       expect(shortTitleEl.scrollWidth).toBeLessThanOrEqual(shortTitleEl.clientWidth);
 
       // 切换到长标题产物：保留截断样式与完整 tooltip / aria-label
@@ -4667,7 +4672,11 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     render(<BuiltInBrowserPane platformBridge={bridge} />);
 
     expect(screen.getByText("远程接管 (noVNC)")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "关闭内置浏览器" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "收起接管画面" })).toBeTruthy();
+    expect(screen.getByTestId("takeover-reason-badge").textContent).toBe("验证码");
+    expect(screen.getByTestId("takeover-target-url").textContent).toBe("https://example.com/login");
+    expect(screen.getByRole("button", { name: "我已完成，交还 Agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "取消接管" })).toBeTruthy();
     expect(screen.queryByLabelText("浏览器地址")).toBeNull();
     expect(screen.queryByTitle("内置浏览器")).toBeNull();
     expect(renderTakeoverViewport).toHaveBeenCalledWith({
@@ -4963,8 +4972,9 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       expect(artifactPane.className).toContain("@container");
       expect(artifactPane.className).toContain("min-w-0");
       expect(artifactPane.className).not.toContain("min-w-[340px]");
-      expect(artifactPane.querySelector("header")?.className).toContain("@[350px]:h-11");
-      expect(artifactPane.querySelector("header")?.className).toContain("@[350px]:flex-nowrap");
+      expect(artifactPane.querySelector("header")?.className).toContain("h-11");
+      expect(artifactPane.querySelector("header")?.className).toContain("flex-nowrap");
+      expect(artifactPane.querySelector("header")?.className).not.toContain("flex-wrap");
 
       const titleSpan = within(artifactPane).getByText("Architecture Summary");
       expect(titleSpan.getAttribute("title")).toBe("Architecture Summary");
@@ -16731,12 +16741,17 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     expect(artifactPane.className).toContain("@container");
 
     const artifactHeader = screen.getByTestId("artifact-pane-header");
-    expect(artifactHeader.className).toContain("@[350px]:h-11");
-    expect(artifactHeader.className).toContain("@[350px]:flex-nowrap");
+    expect(artifactHeader.className).toContain("h-11");
+    expect(artifactHeader.className).toContain("flex-nowrap");
+    expect(artifactHeader.className).not.toContain("flex-wrap");
 
     const titleEl = screen.getByTestId("artifact-header-title");
-    expect(titleEl.parentElement?.className).toContain("@[350px]:min-w-0");
+    expect(titleEl.parentElement?.className).toContain("min-w-0");
+    expect(titleEl.parentElement?.className).toContain("flex-1");
     expect(titleEl.parentElement?.className).not.toContain("min-w-[min(100%,220px)]");
+    expect(titleEl.className).toContain("min-w-0");
+    expect(titleEl.className).toContain("flex-1");
+    expect(titleEl.className).toContain("truncate");
     expect(screen.getByTestId("artifact-share-btn")).toBeTruthy();
 
     await waitFor(() => {
@@ -17622,5 +17637,466 @@ describe("RightInspector 移除会话用量与默认折叠上下文/MCP 连接�
     fireEvent.click(mcpToggle);
     expect(mcpToggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("inspector-mcp-panel")).toBeNull();
+  });
+
+  it("keeps ArtifactsPane header single-row with overflow menu at compact width and restores inline actions on widen (#162)", () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    let observedTarget: Element | null = null;
+
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe = vi.fn((el: Element) => {
+        observedTarget = el;
+      });
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+
+    const openShareModalMock = vi.fn();
+    const saveArtifactMock = vi.fn(async () => "D:\\repo\\Architecture_Summary.md");
+    const sampleArtifact: ArtifactRecord = {
+      artifactId: "art-compact-162",
+      title: "Architecture Summary",
+      kind: "markdown",
+      content: "# Compact Header\n\nBody.",
+      version: 1,
+      createdAt: new Date().toISOString()
+    };
+
+    try {
+      useHarnessStore.setState({
+        authStatus: "authenticated",
+        artifacts: [sampleArtifact],
+        activeArtifactId: sampleArtifact.artifactId,
+        openShareModal: openShareModalMock,
+        saveArtifactToWorkspace: saveArtifactMock
+      });
+
+      render(<ArtifactsPane />);
+
+      const artifactPane = screen.getByLabelText("产物预览");
+      const header = screen.getByTestId("artifact-pane-header");
+      expect(header.className).toContain("h-11");
+      expect(header.className).toContain("flex-nowrap");
+      expect(header.className).not.toContain("flex-wrap");
+
+      // 触发紧凑宽度（1024px 三栏下约 324px）
+      expect(resizeCallback).toBeTruthy();
+      expect(observedTarget).toBe(artifactPane);
+      act(() => {
+        resizeCallback?.(
+          [{ target: observedTarget!, contentRect: { width: 324 } } as ResizeObserverEntry],
+          {} as ResizeObserver
+        );
+      });
+
+      // 标题保持 min-w-0 flex-1 truncate 与完整 title
+      const titleEl = screen.getByTestId("artifact-header-title");
+      expect(titleEl.className).toContain("min-w-0");
+      expect(titleEl.className).toContain("flex-1");
+      expect(titleEl.className).toContain("truncate");
+      expect(titleEl.getAttribute("title")).toBe("Architecture Summary");
+
+      // 紧凑态顶栏仅直显 5 个按钮（预览/代码/复制/更多/关闭），分享等收纳进菜单
+      expect(header.querySelectorAll("button")).toHaveLength(5);
+      expect(screen.queryByTestId("artifact-share-btn")).toBeNull();
+      const moreBtn = screen.getByTestId("artifact-more-actions-btn");
+      expect(moreBtn).toBeTruthy();
+
+      // 展开更多菜单可见保存/分享/导出三项，点击分享后关闭菜单并触发弹窗
+      fireEvent.click(moreBtn);
+      const menu = screen.getByTestId("artifact-more-actions-menu");
+      expect(within(menu).getByTestId("artifact-menu-save-workspace-btn")).toBeTruthy();
+      expect(within(menu).getByTestId("artifact-menu-share-btn")).toBeTruthy();
+      expect(within(menu).getByTestId("artifact-menu-export-btn")).toBeTruthy();
+
+      fireEvent.click(within(menu).getByTestId("artifact-menu-share-btn"));
+      expect(openShareModalMock).toHaveBeenCalledWith("artifact", "art-compact-162");
+      expect(screen.queryByTestId("artifact-more-actions-menu")).toBeNull();
+
+      // 重新打开后按 Escape 应独立关闭菜单，且不冒泡到外层 window 监听器（避免误关 SideChatDrawer）
+      const bubbleEscapeSpy = vi.fn();
+      window.addEventListener("keydown", bubbleEscapeSpy);
+      try {
+        fireEvent.click(moreBtn);
+        expect(screen.getByTestId("artifact-more-actions-menu")).toBeTruthy();
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.queryByTestId("artifact-more-actions-menu")).toBeNull();
+        expect(bubbleEscapeSpy).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener("keydown", bubbleEscapeSpy);
+      }
+
+      // 恢复宽态（>= 360px）后收回菜单并恢复直显全部图标按钮
+      act(() => {
+        resizeCallback?.(
+          [{ target: observedTarget!, contentRect: { width: 384 } } as ResizeObserverEntry],
+          {} as ResizeObserver
+        );
+      });
+      expect(screen.queryByTestId("artifact-more-actions-btn")).toBeNull();
+      expect(screen.getByTestId("artifact-share-btn")).toBeTruthy();
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it("truncates long git branch and prevents dirty count wrapping in RightInspector (#162)", () => {
+    const now = new Date().toISOString();
+    const longBranch = "feat/write-shared-txt-alpha-f-246698f1";
+    useHarnessStore.setState({
+      sessions: [
+        {
+          id: "sess-wt-162",
+          title: "Worktree 长分支展示测试",
+          status: "idle",
+          permissionMode: "code",
+          workspaceRoot: "D:\\repo\\.worktrees\\wt-162",
+          worktree: {
+            path: "D:\\repo\\.worktrees\\wt-162",
+            branch: longBranch,
+            repoRoot: "D:\\repo",
+            baseBranch: "main"
+          },
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-wt-162",
+      environment: {
+        hostLabel: "本机",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: ["D:\\repo"],
+        activeRoot: "D:\\repo\\.worktrees\\wt-162",
+        gitBranch: longBranch,
+        gitDirtyCount: 1,
+        vncAvailable: false
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<RightInspector platformBridge={bridge} />);
+
+    const summary = screen.getByTestId("environment-git-summary");
+    expect(summary.className).toContain("flex");
+    expect(summary.className).toContain("min-w-0");
+
+    const branchEl = screen.getByTestId("environment-git-branch");
+    expect(branchEl.textContent).toBe(`git:${longBranch}`);
+    expect(branchEl.getAttribute("title")).toBe(`git:${longBranch}`);
+    expect(branchEl.className).toContain("min-w-0");
+    expect(branchEl.className).toContain("truncate");
+
+    const dirtyEl = screen.getByTestId("environment-git-dirty-count");
+    expect(dirtyEl.textContent).toBe("(1 项变更)");
+    expect(dirtyEl.className).toContain("shrink-0");
+    expect(dirtyEl.className).toContain("whitespace-nowrap");
+
+    const wtBranchEl = screen.getByTestId("environment-worktree-branch");
+    expect(wtBranchEl.className).toContain("min-w-0");
+    expect(wtBranchEl.className).toContain("truncate");
+    const wtPathEl = screen.getByTestId("environment-worktree-path");
+    expect(wtPathEl.className).toContain("min-w-0");
+    expect(wtPathEl.className).toContain("truncate");
+  });
+});
+
+describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交还/取消流程 (#166)", () => {
+  const originalResizeObserver = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    globalThis.ResizeObserver = class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalResizeObserver;
+    useHarnessStore.setState({
+      pendingInterrupt: null,
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      activeEvents: [],
+      messages: [],
+      lastSeenSeq: 0,
+      interruptSubmitting: false,
+      interruptError: null,
+      openPanels: [],
+      activeArtifactId: null,
+      artifacts: [],
+      environment: null,
+      browserPaneMode: "preview",
+      takeoverSurface: "browser",
+      browserAutoOpenedForTakeover: false,
+      desktopVncUrl: null,
+      desktopVncConnecting: false,
+      desktopVncError: null
+    });
+  });
+
+  it("收到 takeover.requested 时即使浏览器面板关闭且正在预览产物，也会自动弹出接管画面并收起重开交还后自动收起", async () => {
+    const call = vi.fn(async (method: string) => {
+      if (method === "session.resumeTakeover") {
+        return { resumed: true };
+      }
+      return {};
+    });
+
+    const now = new Date().toISOString();
+    const baseSession: SessionSummary = {
+      id: "sess-takeover-auto",
+      title: "Takeover Session",
+      status: "running",
+      permissionMode: "auto",
+      workspaceRoot: "/tmp/ws-takeover",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      sessions: [baseSession],
+      activeSessionId: baseSession.id,
+      activeSessionStatus: "running",
+      activeEvents: [],
+      messages: [],
+      lastSeenSeq: 0,
+      openPanels: [],
+      artifacts: [
+        {
+          artifactId: "art-takeover-1",
+          title: "Prev Artifact",
+          kind: "markdown",
+          version: 1,
+          content: "# Demo",
+          createdAt: new Date().toISOString()
+        }
+      ],
+      activeArtifactId: "art-takeover-1"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 初始展示产物面板，未打开内置浏览器
+    expect(screen.getByLabelText("产物预览")).toBeTruthy();
+    expect(screen.queryByTestId("browser-takeover-pane")).toBeNull();
+
+    // 推送实时 takeover.requested 事件：自动关闭互斥产物槽位并展开接管画面
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: baseSession.id,
+        runId: "run-takeover-1",
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        event: {
+          type: "session.status",
+          status: "awaiting_takeover",
+          reason: "Captcha detected"
+        }
+      });
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: baseSession.id,
+        runId: "run-takeover-1",
+        seq: 2,
+        timestamp: new Date().toISOString(),
+        event: {
+          type: "takeover.requested",
+          interruptId: "int-takeover-auto-1",
+          reason: "captcha",
+          target: "browser",
+          url: "https://portal.example.com/verify",
+          message: "请完成验证码校验后交还 Agent。"
+        }
+      });
+    });
+
+    const pane = await screen.findByTestId("browser-takeover-pane");
+    expect(pane.getAttribute("data-takeover-active")).toBe("true");
+    expect(screen.getByTestId("takeover-reason-badge").textContent).toBe("验证码");
+    expect(screen.getByTestId("takeover-target-url").textContent).toBe(
+      "https://portal.example.com/verify"
+    );
+    expect(screen.getByTestId("takeover-message").textContent).toContain("请完成验证码校验");
+
+    // 仅点击右上角收起面板，绝不能触发 session.resumeTakeover，且保留自动收起标志
+    fireEvent.click(screen.getByTestId("takeover-close-pane-btn"));
+    expect(screen.queryByTestId("browser-takeover-pane")).toBeNull();
+    expect(call).not.toHaveBeenCalledWith("session.resumeTakeover", expect.anything());
+    expect(useHarnessStore.getState().pendingInterrupt?.kind).toBe("takeover");
+    expect(useHarnessStore.getState().browserAutoOpenedForTakeover).toBe(true);
+
+    // 通过 Composer 引导条上的快捷入口重新打开接管画面
+    fireEvent.click(screen.getByTestId("composer-reopen-takeover-btn"));
+    expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
+    expect(useHarnessStore.getState().browserAutoOpenedForTakeover).toBe(true);
+
+    // 点击「我已完成，交还 Agent」发出 resumed，并自动收起面板
+    fireEvent.click(screen.getByTestId("takeover-complete-btn"));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.resumeTakeover", {
+        sessionId: baseSession.id,
+        interruptId: "int-takeover-auto-1",
+        resolution: "resumed"
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("browser-takeover-pane")).toBeNull();
+    });
+    expect(useHarnessStore.getState().browserAutoOpenedForTakeover).toBe(false);
+  });
+
+  it("无 vncUrl 时展示截图与中文下一步说明且不回退空态，并支持桌面接手入口与取消接管", async () => {
+    const renderTakeoverViewport = vi.fn(({ vncUrl }: { vncUrl: string }) => (
+      <div data-testid="mock-desktop-vnc">{vncUrl}</div>
+    ));
+    const createWsTicket = vi.fn(async () => ({ ticket: "vnc-ticket-166" }));
+    const call = vi.fn(async (method: string) => {
+      if (method === "session.resumeTakeover") {
+        return { resumed: true };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as never,
+      controlCenterClient: {
+        getAccessToken: () => "cc-access-token",
+        createWsTicket
+      } as never,
+      authStatus: "authenticated",
+      activeWorkspaceId: "ws-sandbox-166",
+      controlCenterUrl: "http://127.0.0.1:17721",
+      activeSessionId: "sess-takeover-fallback",
+      activeSessionStatus: "awaiting_takeover",
+      openPanels: ["browser"],
+      environment: {
+        hostLabel: "Cloud Sandbox",
+        mode: "sandbox",
+        platform: "linux-container",
+        workspaceRoots: ["/workspace"],
+        activeRoot: "/workspace",
+        vncAvailable: true
+      },
+      pendingInterrupt: {
+        kind: "takeover",
+        interruptId: "int-takeover-fallback",
+        reason: "mfa",
+        target: "browser",
+        url: "https://sso.example.com/mfa",
+        message: "请输入动态口令完成二次验证。",
+        screenshotBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({
+      isDesktop: false,
+      platform: "web",
+      renderTakeoverViewport
+    });
+
+    render(<BuiltInBrowserPane platformBridge={bridge} />);
+
+    // 无 vncUrl 时不回退为普通预览空态，必须展示截图与下一步操作指引
+    expect(screen.queryByTestId("browser-empty-state")).toBeNull();
+    expect(screen.getByTestId("takeover-reason-badge").textContent).toBe("二次验证");
+    expect(screen.getByTestId("takeover-fallback-view")).toBeTruthy();
+    expect(screen.getByTestId("takeover-fallback-guidance").textContent).toContain("二次验证");
+    const shotImg = screen.getByTestId("takeover-screenshot") as HTMLImageElement;
+    expect(shotImg.getAttribute("src")).toContain("data:image/png;base64,");
+
+    // 切换到沙箱桌面选项卡并主动连接沙箱桌面 noVNC
+    fireEvent.click(screen.getByTestId("takeover-surface-desktop"));
+    expect(
+      screen.getByTestId("browser-viewport-container").getAttribute("data-takeover-surface")
+    ).toBe("desktop");
+    fireEvent.click(screen.getByTestId("takeover-connect-desktop-btn"));
+    await waitFor(() => {
+      expect(createWsTicket).toHaveBeenCalledWith("vnc", "ws-sandbox-166");
+    });
+    expect(await screen.findByTestId("mock-desktop-vnc")).toBeTruthy();
+    expect(screen.getByTestId("mock-desktop-vnc").textContent).toContain("ticket=vnc-ticket-166");
+
+    // 点击「取消接管」发出 aborted
+    fireEvent.click(screen.getByTestId("takeover-cancel-btn"));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.resumeTakeover", {
+        sessionId: "sess-takeover-fallback",
+        interruptId: "int-takeover-fallback",
+        resolution: "aborted"
+      });
+    });
+  });
+
+  it("非接管态下 RightInspector 与 BuiltInBrowserPane 提供对等的沙箱桌面接手入口", async () => {
+    const createWsTicket = vi.fn(async () => ({ ticket: "desktop-only-ticket" }));
+    const renderTakeoverViewport = vi.fn(({ vncUrl }: { vncUrl: string }) => (
+      <div data-testid="desktop-mode-viewport">{vncUrl}</div>
+    ));
+
+    useHarnessStore.setState({
+      authStatus: "authenticated",
+      activeWorkspaceId: "ws-desktop-entry",
+      controlCenterUrl: "http://127.0.0.1:17721",
+      controlCenterClient: {
+        getAccessToken: () => "cc-token",
+        createWsTicket
+      } as never,
+      openPanels: [],
+      environment: {
+        hostLabel: "Cloud Sandbox",
+        mode: "sandbox",
+        platform: "linux-container",
+        workspaceRoots: ["/workspace"],
+        activeRoot: "/workspace",
+        vncAvailable: true
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({
+      isDesktop: false,
+      platform: "web",
+      renderTakeoverViewport
+    });
+
+    render(
+      <div className="flex h-screen">
+        <BuiltInBrowserPane platformBridge={bridge} />
+        <RightInspector platformBridge={bridge} />
+      </div>
+    );
+
+    // RightInspector 展示「接手沙箱桌面」按钮，点击后切换到桌面视图
+    fireEvent.click(screen.getByTestId("inspector-desktop-takeover-btn"));
+    expect(useHarnessStore.getState().openPanels).toContain("browser");
+    expect(useHarnessStore.getState().browserPaneMode).toBe("desktop");
+    expect(screen.getByTestId("sandbox-desktop-panel")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("connect-sandbox-desktop-btn"));
+    await waitFor(() => {
+      expect(createWsTicket).toHaveBeenCalledWith("vnc", "ws-desktop-entry");
+    });
+    expect(screen.getByTestId("desktop-mode-viewport").textContent).toContain(
+      "ticket=desktop-only-ticket"
+    );
   });
 });

@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Check, Code, Copy, Download, Eye, FolderDown, Loader2, Share2, X } from "lucide-react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Check, Code, Copy, Download, Eye, FolderDown, Loader2, MoreHorizontal, Share2, X } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { buildArtifactExportFileName } from "../utils/artifact-export.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
@@ -21,9 +21,29 @@ export const ArtifactsPane: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [savingWorkspace, setSavingWorkspace] = useState(false);
   const [savedWorkspace, setSavedWorkspace] = useState(false);
+  const [paneWidth, setPaneWidth] = useState<number | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const ctxMenu = useOptionalContextMenu();
+  const paneRef = useRef<HTMLElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const savedTimerRef = useRef<number | null>(null);
+
+  const active =
+    artifacts.find((a) => a.artifactId === activeArtifactId) ??
+    artifacts[artifacts.length - 1];
+  const hasActive = Boolean(active && activeArtifactId);
+
+  const versions = active
+    ? artifacts
+        .filter((a) => a.title === active.title)
+        .slice()
+        .sort((a, b) => a.version - b.version)
+    : [];
+
+  const compactThreshold = versions.length > 1 ? 420 : 360;
+  const isCompactHeader =
+    paneWidth !== null && paneWidth > 0 && paneWidth < compactThreshold;
 
   useEffect(() => {
     return () => {
@@ -32,15 +52,62 @@ export const ArtifactsPane: React.FC = () => {
     };
   }, []);
 
-  const active =
-    artifacts.find((a) => a.artifactId === activeArtifactId) ??
-    artifacts[artifacts.length - 1];
-  if (!active || !activeArtifactId) return null;
+  useLayoutEffect(() => {
+    if (!hasActive) {
+      setPaneWidth(null);
+      return;
+    }
+    const el = paneRef.current;
+    if (!el) return;
 
-  const versions = artifacts
-    .filter((a) => a.title === active.title)
-    .slice()
-    .sort((a, b) => a.version - b.version);
+    const measure = (rawWidth?: number) => {
+      const width = Math.round(
+        typeof rawWidth === "number" && rawWidth > 0
+          ? rawWidth
+          : el.getBoundingClientRect().width
+      );
+      if (width > 0) {
+        setPaneWidth((prev) => (prev === width ? prev : width));
+      }
+    };
+
+    measure();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      measure(entry?.contentRect?.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasActive]);
+
+  useEffect(() => {
+    setMoreMenuOpen(false);
+  }, [active?.artifactId, isCompactHeader]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [moreMenuOpen]);
+
+  if (!active || !activeArtifactId) return null;
 
   const versionCounts = new Map<number, number>();
   for (const item of versions) {
@@ -95,6 +162,7 @@ export const ArtifactsPane: React.FC = () => {
 
   return (
     <section
+      ref={paneRef}
       aria-label="产物预览"
       onContextMenu={(e) => {
         if (!ctxMenu) return;
@@ -156,16 +224,16 @@ export const ArtifactsPane: React.FC = () => {
     >
       <header
         data-testid="artifact-pane-header"
-        className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1 px-2.5 py-1 @[350px]:h-11 @[350px]:flex-nowrap @[350px]:py-0 border-b border-subtle"
+        className={`flex h-11 shrink-0 flex-nowrap items-center justify-between gap-1.5 ${isCompactHeader ? "px-2" : "px-2.5"} border-b border-subtle`}
       >
-        <div className="flex min-w-[min(100%,150px)] flex-1 items-center gap-1.5 @[350px]:min-w-0">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <span
             role="heading"
             aria-level={2}
             aria-label={active.title}
             title={active.title}
             data-testid="artifact-header-title"
-            className="min-w-0 truncate text-[13px] font-medium"
+            className="min-w-0 flex-1 truncate text-[13px] font-medium"
           >
             {active.title}
           </span>
@@ -221,43 +289,119 @@ export const ArtifactsPane: React.FC = () => {
           >
             {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
           </button>
-          <button
-            type="button"
-            title="保存到工作区"
-            aria-label="保存到工作区"
-            disabled={savingWorkspace}
-            onClick={() => void handleSaveToWorkspace()}
-            className="rounded-lg p-1 hover:bg-hover disabled:opacity-50"
-          >
-            {savingWorkspace ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : savedWorkspace ? (
-              <Check className="h-3.5 w-3.5" />
-            ) : (
-              <FolderDown className="h-3.5 w-3.5" />
-            )}
-          </button>
-          {authStatus === "authenticated" && (
-            <button
-              type="button"
-              data-testid="artifact-share-btn"
-              title="在组织内只读分享此产物"
-              aria-label="在组织内只读分享此产物"
-              onClick={() => openShareModal("artifact", active.artifactId)}
-              className="rounded-lg p-1 hover:bg-hover"
-            >
-              <Share2 className="h-3.5 w-3.5" />
-            </button>
+          {isCompactHeader ? (
+            <div ref={moreMenuRef} className="relative">
+              <button
+                type="button"
+                data-testid="artifact-more-actions-btn"
+                title="更多产物操作"
+                aria-label="更多产物操作"
+                aria-haspopup="menu"
+                aria-expanded={moreMenuOpen}
+                onClick={() => setMoreMenuOpen((v) => !v)}
+                className={`rounded-lg p-1 hover:bg-hover ${moreMenuOpen ? "bg-hover" : ""}`}
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </button>
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  data-testid="artifact-more-actions-menu"
+                  aria-label="更多产物操作"
+                  className="absolute right-0 top-full z-40 mt-1 min-w-[164px] rounded-xl p-1 bg-elevated border border-strong shadow-popover"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="artifact-menu-save-workspace-btn"
+                    disabled={savingWorkspace}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void handleSaveToWorkspace();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-hover text-fg disabled:opacity-50"
+                  >
+                    {savingWorkspace ? (
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                    ) : savedWorkspace ? (
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <FolderDown className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span>{savingWorkspace ? "保存中..." : "保存到工作区"}</span>
+                  </button>
+                  {authStatus === "authenticated" && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="artifact-menu-share-btn"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        openShareModal("artifact", active.artifactId);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-hover text-fg"
+                    >
+                      <Share2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>组织内只读分享</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="artifact-menu-export-btn"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      handleDownload();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-hover text-fg"
+                  >
+                    <Download className="h-3.5 w-3.5 shrink-0" />
+                    <span>导出产物</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                title="保存到工作区"
+                aria-label="保存到工作区"
+                disabled={savingWorkspace}
+                onClick={() => void handleSaveToWorkspace()}
+                className="rounded-lg p-1 hover:bg-hover disabled:opacity-50"
+              >
+                {savingWorkspace ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : savedWorkspace ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <FolderDown className="h-3.5 w-3.5" />
+                )}
+              </button>
+              {authStatus === "authenticated" && (
+                <button
+                  type="button"
+                  data-testid="artifact-share-btn"
+                  title="在组织内只读分享此产物"
+                  aria-label="在组织内只读分享此产物"
+                  onClick={() => openShareModal("artifact", active.artifactId)}
+                  className="rounded-lg p-1 hover:bg-hover"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                title="导出产物"
+                aria-label="导出产物"
+                onClick={handleDownload}
+                className="rounded-lg p-1 hover:bg-hover"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            title="导出产物"
-            aria-label="导出产物"
-            onClick={handleDownload}
-            className="rounded-lg p-1 hover:bg-hover"
-          >
-            <Download className="h-3.5 w-3.5" />
-          </button>
           <button
             type="button"
             title="关闭产物面板"
