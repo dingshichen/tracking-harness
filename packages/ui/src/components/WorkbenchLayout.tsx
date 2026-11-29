@@ -188,7 +188,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     toastMessage,
     showToast,
     deepLinkError,
-    clearDeepLinkError
+    clearDeepLinkError,
+    refreshSessions
   } = useHarnessStore();
 
   const { openContextMenu } = useContextMenu();
@@ -215,6 +216,28 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       void init(platformBridge.defaultServerUrl);
     }
   }, [bootstrapControlCenter, init, platformBridge, requiresCcAuth]);
+
+  // 轻量同步跨窗口运行中会话状态，确保侧边栏及时发现可接管会话
+  useEffect(() => {
+    if (!connected) return;
+    const syncSessions = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void refreshSessions();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        syncSessions();
+      }
+    };
+    window.addEventListener("focus", syncSessions);
+    document.addEventListener("visibilitychange", onVisibility);
+    const timer = window.setInterval(syncSessions, 4000);
+    return () => {
+      window.removeEventListener("focus", syncSessions);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(timer);
+    };
+  }, [connected, refreshSessions]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

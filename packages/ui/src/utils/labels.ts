@@ -2,6 +2,7 @@ import type {
   OrgRole,
   PermissionMode,
   ReasoningEffort,
+  SessionSummary,
   ViewDensity
 } from "@tracking-harness/protocol";
 
@@ -217,4 +218,57 @@ export function formatProviderTypeLabel(type: string): string {
     default:
       return type;
   }
+}
+
+export interface RemoteSessionStatusBadge {
+  label: string;
+  fullTitle: string;
+  isRemote: boolean;
+  canTakeover: boolean;
+}
+
+/**
+ * 为侧边栏会话条目生成运行位置与可接管状态徽标（仅在运行中或挂起中断态展示）。
+ * @author ding.shichen
+ */
+export function formatRemoteSessionStatusBadge(
+  session: SessionSummary,
+  currentClientId?: string | null
+): RemoteSessionStatusBadge | null {
+  const isAwaiting =
+    session.status === "awaiting_approval" ||
+    session.status === "awaiting_clarification" ||
+    session.status === "awaiting_takeover";
+  const isLive = session.status === "running" || isAwaiting;
+  if (!isLive) return null;
+
+  const stateText = isAwaiting ? "待处理" : "运行中";
+  const ctrl = session.control;
+  if (!ctrl || (currentClientId && ctrl.controllerClientId === currentClientId)) {
+    return {
+      label: `本窗口${stateText}`,
+      fullTitle: ctrl?.controllerDeviceLabel
+        ? `${stateText} · 当前窗口（${ctrl.controllerDeviceLabel}）`
+        : `${stateText} · 当前窗口`,
+      isRemote: false,
+      canTakeover: false
+    };
+  }
+
+  const deviceText = ctrl.controllerDeviceLabel || "其他窗口";
+  if (ctrl.allowRemoteControl === false) {
+    return {
+      label: `${stateText} · 未开放接管`,
+      fullTitle: `${stateText} · 来源：${deviceText}（未开启远程接管）`,
+      isRemote: true,
+      canTakeover: false
+    };
+  }
+
+  return {
+    label: `${stateText} · 可接管`,
+    fullTitle: `${stateText} · 来源：${deviceText}（点击进入并接管控制）`,
+    isRemote: true,
+    canTakeover: true
+  };
 }

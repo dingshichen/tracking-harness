@@ -26,6 +26,7 @@ import { z } from "zod";
 import {
   aggregateSessionSearchHits,
   assertValidSessionTransition,
+  DEFAULT_ALLOW_REMOTE_CONTROL,
   evaluateMcpSandboxPolicy,
   extractSearchDocsFromSessionEvents,
   formatSessionExport,
@@ -70,6 +71,7 @@ import {
   type ReasoningEffort,
   type RoutineDefinition,
   type SearchableSessionDoc,
+  type SessionControlState,
   type SessionDetail,
   type SessionExportFormat,
   type SessionExportResult,
@@ -227,6 +229,8 @@ export class HarnessEngine {
   private readonly allowLocalCustomProviders: boolean;
   private readonly mcpSecurityPolicy?: McpSecurityPolicy;
   private readonly webToolsFetchImpl?: typeof fetch;
+  private readonly sessionControls = new Map<string, SessionControlState>();
+  private readonly sessionControlEpochs = new Map<string, number>();
   private localUsageWriteQueue: Promise<void> = Promise.resolve();
 
   constructor(options: HarnessEngineOptions) {
@@ -1149,6 +1153,7 @@ export class HarnessEngine {
       this.deletedSessionIds.add(sid);
       this.activeAgents.delete(sid);
       this.pendingInterrupts.delete(sid);
+      this.clearSessionControl(sid);
       await this.deleteCheckpointerThread(sid);
       await this.driver.persistence.sessions.delete(sid).catch(() => false);
     }
@@ -1169,7 +1174,7 @@ export class HarnessEngine {
   async listSessions(): Promise<SessionSummary[]> {
     await this.applyAutoArchivePolicy().catch(() => []);
     const list = await this.driver.persistence.sessions.list();
-    return list.filter((s) => !s.isEphemeral);
+    return list.filter((s) => !s.isEphemeral).map((s) => this.attachSessionControl(s));
   }
 
   /**
@@ -1255,7 +1260,7 @@ export class HarnessEngine {
         await this.refreshSingleSessionContextSnapshot(updated, await this.getRawSettings());
       }
     }
-    return updated;
+    return this.attachSessionControl(updated);
   }
 
   /**
@@ -1385,6 +1390,8 @@ export class HarnessEngine {
     this.steeringMailbox.clear(sessionId);
     this.activeAgents.delete(sessionId);
     this.pendingInterrupts.delete(sessionId);
+    this.clearSessionControl(sessionId);
+    this.sessionControlEpochs.delete(sessionId);
     await this.flushEmits(sessionId);
     this.emitQueues.delete(sessionId);
 
@@ -1536,7 +1543,11 @@ export class HarnessEngine {
     }
     const events = await this.driver.persistence.events.readAfter(sessionId, afterSeq);
     const environment = await this.driver.env.getEnvironmentInfo(session.workspaceRoot);
-    const detail = reconstructSessionDetail(session, events, environment);
+    const detail = reconstructSessionDetail(
+      this.attachSessionControl(session),
+      events,
+      environment
+    );
     if (afterSeq === 0) {
       if (!detail.context) {
         detail.context = await this.buildBaselineContextSnapshot(session);
@@ -1566,12 +1577,13 @@ export class HarnessEngine {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
     this.activeAgents.delete(input.sessionId);
-    return this.driver.persistence.sessions.update(input.sessionId, {
+    const updated = await this.driver.persistence.sessions.update(input.sessionId, {
       permissionMode: input.permissionMode ?? session.permissionMode,
       modelId: input.modelId ?? session.modelId,
       ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
       updatedAt: nowIso()
     });
+    return this.attachSessionControl(updated);
   }
 
   async mountWorkspace(sessionId: string | undefined, rootPath: string): Promise<EnvironmentInfo> {
@@ -1742,6 +1754,70 @@ export class HarnessEngine {
       : new HumanMessage({ id: messageId, content: fullPromptText });
   }
 
+  private isControlTrackedStatus(status: SessionStatus): boolean {
+    return (
+      status === "running" ||
+      status === "awaiting_approval" ||
+      status === "awaiting_clarification" ||
+      status === "awaiting_takeover"
+    );
+  }
+
+  private attachSessionControl(session: SessionSummary): SessionSummary {
+    const control = this.sessionControls.get(session.id);
+    if (!control || !this.isControlTrackedStatus(session.status)) {
+      return session;
+    }
+    return { ...session, control };
+  }
+
+  private assertClientMayControl(sessionId: string, clientId?: string): void {
+    if (!clientId) return;
+    const existing = this.sessionControls.get(sessionId);
+    if (existing && existing.controllerClientId !== clientId) {
+      throw new Error("当前会话正由其他窗口控制，请先接管此会话。");
+    }
+  }
+
+  private clearSessionControl(sessionId: string): void {
+    this.sessionControls.delete(sessionId);
+  }
+
+  private async assignSessionControl(input: {
+    sessionId: string;
+    runId: string;
+    clientId: string;
+    deviceLabel?: string;
+    allowRemoteControl: boolean;
+    reason: "session_started" | "remote_takeover" | "manual_reclaim";
+  }): Promise<{ control: SessionControlState; previous: SessionControlState | null }> {
+    const previous = this.sessionControls.get(input.sessionId) ?? null;
+    const nextEpoch = (this.sessionControlEpochs.get(input.sessionId) ?? 0) + 1;
+    this.sessionControlEpochs.set(input.sessionId, nextEpoch);
+    const trimmedLabel = input.deviceLabel?.trim() || undefined;
+    const control: SessionControlState = {
+      controllerClientId: input.clientId,
+      ...(trimmedLabel ? { controllerDeviceLabel: trimmedLabel } : {}),
+      controlledAt: nowIso(),
+      controlEpoch: nextEpoch,
+      allowRemoteControl: input.allowRemoteControl
+    };
+    this.sessionControls.set(input.sessionId, control);
+    await this.emitEvent(input.sessionId, input.runId, {
+      type: "control.transferred",
+      controllerClientId: control.controllerClientId,
+      ...(control.controllerDeviceLabel ? { controllerDeviceLabel: control.controllerDeviceLabel } : {}),
+      ...(previous?.controllerClientId ? { previousControllerClientId: previous.controllerClientId } : {}),
+      ...(previous?.controllerDeviceLabel
+        ? { previousControllerDeviceLabel: previous.controllerDeviceLabel }
+        : {}),
+      controlEpoch: control.controlEpoch,
+      allowRemoteControl: control.allowRemoteControl,
+      reason: input.reason
+    });
+    return { control, previous };
+  }
+
   async sendMessage(input: {
     sessionId: string;
     content: string;
@@ -1749,7 +1825,10 @@ export class HarnessEngine {
     modelId?: string;
     permissionMode?: PermissionMode;
     reasoningEffort?: ReasoningEffort | null;
+    clientId?: string;
+    deviceLabel?: string;
   }): Promise<{ runId: string; accepted: boolean }> {
+    this.assertClientMayControl(input.sessionId, input.clientId);
     const session = await this.assertSessionAvailableForMutation(input.sessionId);
 
     this.startingRuns.add(input.sessionId);
@@ -1804,8 +1883,20 @@ export class HarnessEngine {
         attachments
       });
 
-      // 返回前先切换到 running，避免调用方或监听方观察到过时的 idle 状态
+      // 返回前先切换到 running 并写入活跃控制权，避免跨窗口或监听方观察到过时状态
       await this.transitionStatus(input.sessionId, runId, "running");
+      if (input.clientId) {
+        const allowRemoteControl =
+          settings.worktreePreferences?.defaultAllowRemoteControl ?? DEFAULT_ALLOW_REMOTE_CONTROL;
+        await this.assignSessionControl({
+          sessionId: input.sessionId,
+          runId,
+          clientId: input.clientId,
+          deviceLabel: input.deviceLabel,
+          allowRemoteControl,
+          reason: "session_started"
+        });
+      }
 
       // 异步执行本轮处理，使 RPC 立即返回，同时通过 WS/SSE 推送事件
       void this.executeAgentGraph(
@@ -1821,13 +1912,22 @@ export class HarnessEngine {
     }
   }
 
-  async steerTurn(sessionId: string, content: string): Promise<{ steerId: string; queued: boolean }> {
+  async steerTurn(
+    sessionId: string,
+    content: string,
+    clientContext?: { clientId?: string; deviceLabel?: string }
+  ): Promise<{ steerId: string; queued: boolean }> {
+    this.assertClientMayControl(sessionId, clientContext?.clientId);
     const steerId = createId("steer");
     this.steeringMailbox.enqueue(sessionId, { steerId, content });
     return { steerId, queued: true };
   }
 
-  async abortRun(sessionId: string): Promise<{ aborted: boolean }> {
+  async abortRun(
+    sessionId: string,
+    clientContext?: { clientId?: string; deviceLabel?: string }
+  ): Promise<{ aborted: boolean }> {
+    this.assertClientMayControl(sessionId, clientContext?.clientId);
     const controller = this.activeAbortControllers.get(sessionId);
     if (!controller) return { aborted: false };
     controller.abort();
@@ -1842,7 +1942,10 @@ export class HarnessEngine {
     decision: "approve" | "edit" | "reject";
     editedArgs?: Record<string, unknown>;
     note?: string;
+    clientId?: string;
+    deviceLabel?: string;
   }): Promise<{ resumed: boolean }> {
+    this.assertClientMayControl(input.sessionId, input.clientId);
     const pending = this.pendingInterrupts.get(input.sessionId);
     if (!pending || pending.interruptId !== input.interruptId) {
       throw new Error(`No matching approval interrupt ${input.interruptId} for session ${input.sessionId}`);
@@ -1873,7 +1976,10 @@ export class HarnessEngine {
     sessionId: string;
     interruptId: string;
     answers: Record<string, string | string[]>;
+    clientId?: string;
+    deviceLabel?: string;
   }): Promise<{ resumed: boolean }> {
+    this.assertClientMayControl(input.sessionId, input.clientId);
     const pending = this.pendingInterrupts.get(input.sessionId);
     if (!pending || pending.interruptId !== input.interruptId) {
       throw new Error(`No matching clarification interrupt ${input.interruptId}`);
@@ -1894,7 +2000,10 @@ export class HarnessEngine {
     interruptId: string;
     resolution: "resumed" | "aborted";
     note?: string;
+    clientId?: string;
+    deviceLabel?: string;
   }): Promise<{ resumed: boolean }> {
+    this.assertClientMayControl(input.sessionId, input.clientId);
     const pending = this.pendingInterrupts.get(input.sessionId);
     if (!pending || pending.interruptId !== input.interruptId) {
       throw new Error(`No matching takeover interrupt ${input.interruptId}`);
@@ -1921,6 +2030,98 @@ export class HarnessEngine {
       })
     );
     return { resumed: true };
+  }
+
+  /**
+   * 将运行中或挂起中断会话的控制权转移至当前客户端窗口，并原子递增控制 Epoch。
+   * @author ding.shichen
+   */
+  async takeoverControl(input: {
+    sessionId: string;
+    clientId: string;
+    deviceLabel?: string;
+  }): Promise<{
+    sessionId: string;
+    takenOver: boolean;
+    control: SessionControlState;
+    previousController: SessionControlState | null;
+    session: SessionSummary;
+  }> {
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+    const existing = this.sessionControls.get(input.sessionId) ?? null;
+    if (existing && existing.controllerClientId !== input.clientId && !existing.allowRemoteControl) {
+      throw new Error("该会话未开启远程接管，无法从其他窗口接手。");
+    }
+    if (existing && existing.controllerClientId === input.clientId) {
+      return {
+        sessionId: input.sessionId,
+        takenOver: false,
+        control: existing,
+        previousController: null,
+        session: this.attachSessionControl(session)
+      };
+    }
+
+    const settings = await this.getRawSettings();
+    const defaultAllowRemote =
+      settings.worktreePreferences?.defaultAllowRemoteControl ?? DEFAULT_ALLOW_REMOTE_CONTROL;
+    const allowRemoteControl = existing?.allowRemoteControl ?? defaultAllowRemote;
+
+    if (!existing && !this.isControlTrackedStatus(session.status)) {
+      const nextEpoch = (this.sessionControlEpochs.get(input.sessionId) ?? 0) + 1;
+      this.sessionControlEpochs.set(input.sessionId, nextEpoch);
+      const trimmedLabel = input.deviceLabel?.trim() || undefined;
+      return {
+        sessionId: input.sessionId,
+        takenOver: false,
+        control: {
+          controllerClientId: input.clientId,
+          ...(trimmedLabel ? { controllerDeviceLabel: trimmedLabel } : {}),
+          controlledAt: nowIso(),
+          controlEpoch: nextEpoch,
+          allowRemoteControl
+        },
+        previousController: null,
+        session
+      };
+    }
+
+    const { control, previous } = await this.assignSessionControl({
+      sessionId: input.sessionId,
+      runId: createId("ctrl"),
+      clientId: input.clientId,
+      deviceLabel: input.deviceLabel,
+      allowRemoteControl,
+      reason: existing ? "remote_takeover" : "manual_reclaim"
+    });
+    await this.flushEmits(input.sessionId);
+    const latest = (await this.driver.persistence.sessions.get(input.sessionId)) ?? session;
+    return {
+      sessionId: input.sessionId,
+      takenOver: true,
+      control,
+      previousController: previous,
+      session: this.attachSessionControl(latest)
+    };
+  }
+
+  /**
+   * 仅当传入客户端确为当前控制权持有者时，主动释放会话控制权。
+   * @author ding.shichen
+   */
+  async releaseControl(input: {
+    sessionId: string;
+    clientId: string;
+  }): Promise<{ released: boolean }> {
+    const existing = this.sessionControls.get(input.sessionId);
+    if (!existing || existing.controllerClientId !== input.clientId) {
+      return { released: false };
+    }
+    this.clearSessionControl(input.sessionId);
+    return { released: true };
   }
 
   /**
@@ -3925,6 +4126,9 @@ export class HarnessEngine {
 
     assertValidSessionTransition(current.status, nextStatus);
     await this.driver.persistence.sessions.setStatus(sessionId, nextStatus);
+    if (!this.isControlTrackedStatus(nextStatus)) {
+      this.clearSessionControl(sessionId);
+    }
     await this.emitEvent(sessionId, runId, {
       type: "session.status",
       status: nextStatus,
@@ -3992,6 +4196,7 @@ export class HarnessEngine {
   ): Promise<void> {
     this.activeAgents.delete(sessionId);
     this.pendingInterrupts.delete(sessionId);
+    this.clearSessionControl(sessionId);
     this.steeringMailbox.clear(sessionId);
     if (this.driver.persistence.events.truncateAfter) {
       await this.driver.persistence.events.truncateAfter(sessionId, cutoffSeq);

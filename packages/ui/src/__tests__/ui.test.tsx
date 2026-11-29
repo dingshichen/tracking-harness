@@ -6684,11 +6684,14 @@ describe("packages/ui 会话切换 Diff 批注与待发附件草稿隔离 (#51)"
     const attB = makeAttachment("att-b-1", "public-b.txt");
     useHarnessStore.getState().addPendingAttachment(attB);
     await useHarnessStore.getState().sendMessage("Hello from session B");
-    expect(call).toHaveBeenCalledWith("session.send", {
-      sessionId: sessB.id,
-      content: "Hello from session B",
-      attachments: [attB]
-    });
+    expect(call).toHaveBeenCalledWith(
+      "session.send",
+      expect.objectContaining({
+        sessionId: sessB.id,
+        content: "Hello from session B",
+        attachments: [attB]
+      })
+    );
     expect(useHarnessStore.getState().pendingAttachments).toEqual([]);
 
     // 5. 点击新建会话：进入干净草稿态，零残留，且不提前调用 session.create
@@ -7822,11 +7825,13 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     await waitFor(() => {
       expect(sentPayloads).toHaveLength(1);
     });
-    expect(sentPayloads[0]).toEqual({
-      sessionId: sess.id,
-      content: "",
-      attachments: [att1]
-    });
+    expect(sentPayloads[0]).toEqual(
+      expect.objectContaining({
+        sessionId: sess.id,
+        content: "",
+        attachments: [att1]
+      })
+    );
     expect(useHarnessStore.getState().pendingAttachments).toEqual([]);
     expect(sendButton.disabled).toBe(true);
     const firstBubble = container.querySelector('[data-user-message-id="u-65-1"]') as HTMLElement;
@@ -7850,11 +7855,13 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     await waitFor(() => {
       expect(sentPayloads).toHaveLength(2);
     });
-    expect(sentPayloads[1]).toEqual({
-      sessionId: sess.id,
-      content: "",
-      attachments: [att2]
-    });
+    expect(sentPayloads[1]).toEqual(
+      expect.objectContaining({
+        sessionId: sess.id,
+        content: "",
+        attachments: [att2]
+      })
+    );
     expect(useHarnessStore.getState().pendingAttachments).toEqual([]);
     const secondBubble = container.querySelector('[data-user-message-id="u-65-2"]') as HTMLElement;
     expect(secondBubble).toBeTruthy();
@@ -15513,7 +15520,11 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
             defaultUseWorktree:
               nextWorktreePrefs?.defaultUseWorktree ??
               cur.worktreePreferences?.defaultUseWorktree ??
-              false
+              false,
+            defaultAllowRemoteControl:
+              nextWorktreePrefs?.defaultAllowRemoteControl ??
+              cur.worktreePreferences?.defaultAllowRemoteControl ??
+              true
           }
         };
       }
@@ -15611,7 +15622,8 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
       gateways: [],
       worktreePreferences: {
         worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
-        defaultUseWorktree: false
+        defaultUseWorktree: false,
+        defaultAllowRemoteControl: true
       }
     };
 
@@ -15699,13 +15711,18 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
 
     fireEvent.change(prefixInput, { target: { value: "feat" } });
     fireEvent.click(screen.getByTestId("default-worktree-toggle"));
+    expect(
+      screen.getByTestId("default-remote-control-toggle").getAttribute("aria-checked")
+    ).toBe("true");
+    fireEvent.click(screen.getByTestId("default-remote-control-toggle"));
     await act(async () => {
       fireEvent.click(screen.getByTestId("save-worktree-preferences-btn"));
     });
     expect(call).toHaveBeenCalledWith("settings.update", {
       worktreePreferences: {
         worktreeBranchPrefix: "feat/",
-        defaultUseWorktree: true
+        defaultUseWorktree: true,
+        defaultAllowRemoteControl: false
       }
     });
     // 关闭设置弹窗并选中 Worktree 会话，校验顶栏标题更新及右侧栏 Worktree 卡片、删除确认安全守卫
@@ -17123,7 +17140,11 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
         disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: [],
-        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+        worktreePreferences: {
+          worktreeBranchPrefix: "th/",
+          defaultUseWorktree: false,
+          defaultAllowRemoteControl: true
+        }
       }
     });
 
@@ -17269,7 +17290,11 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
         disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: [],
-        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+        worktreePreferences: {
+          worktreeBranchPrefix: "th/",
+          defaultUseWorktree: false,
+          defaultAllowRemoteControl: true
+        }
       },
       lastSeenSeq: 0
     });
@@ -17948,11 +17973,14 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
     // 点击「我已完成，交还 Agent」发出 resumed，并自动收起面板
     fireEvent.click(screen.getByTestId("takeover-complete-btn"));
     await waitFor(() => {
-      expect(call).toHaveBeenCalledWith("session.resumeTakeover", {
-        sessionId: baseSession.id,
-        interruptId: "int-takeover-auto-1",
-        resolution: "resumed"
-      });
+      expect(call).toHaveBeenCalledWith(
+        "session.resumeTakeover",
+        expect.objectContaining({
+          sessionId: baseSession.id,
+          interruptId: "int-takeover-auto-1",
+          resolution: "resumed"
+        })
+      );
     });
     await waitFor(() => {
       expect(screen.queryByTestId("browser-takeover-pane")).toBeNull();
@@ -18039,11 +18067,14 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
     // 点击「取消接管」发出 aborted
     fireEvent.click(screen.getByTestId("takeover-cancel-btn"));
     await waitFor(() => {
-      expect(call).toHaveBeenCalledWith("session.resumeTakeover", {
-        sessionId: "sess-takeover-fallback",
-        interruptId: "int-takeover-fallback",
-        resolution: "aborted"
-      });
+      expect(call).toHaveBeenCalledWith(
+        "session.resumeTakeover",
+        expect.objectContaining({
+          sessionId: "sess-takeover-fallback",
+          interruptId: "int-takeover-fallback",
+          resolution: "aborted"
+        })
+      );
     });
   });
 
@@ -18925,5 +18956,286 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
     expect(within(leftSidebar).queryByTestId("desktop-cloud-workspace-bar")).toBeNull();
     expect(within(leftSidebar).getByText("本机代码调试")).toBeTruthy();
     expect(within(leftSidebar).queryByText("云端同步会话")).toBeNull();
+  });
+
+  it("renders remote session running badge, takeover confirm dialog, original-window readonly mutex, and inspector execution location (#168)", async () => {
+    const remoteRunningSession: SessionSummary = {
+      id: "sess-remote-running-168",
+      title: "跨设备正在持续运行的超长任务名称用于验证截断效果与悬浮完整提示",
+      status: "running",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 2,
+      control: {
+        controllerClientId: "cli-other-device-a",
+        controllerDeviceLabel: "Web 窗口 · D1A0",
+        controlledAt: "2026-11-29T10:00:00.000Z",
+        controlEpoch: 1,
+        allowRemoteControl: true
+      },
+      createdAt: "2026-11-29T10:00:00.000Z",
+      updatedAt: "2026-11-29T10:00:05.000Z"
+    };
+    const remoteLockedSession: SessionSummary = {
+      id: "sess-remote-locked-168",
+      title: "未开放远程接管的远端任务",
+      status: "running",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 1,
+      control: {
+        controllerClientId: "cli-other-device-b",
+        controllerDeviceLabel: "桌面端 · B2C3",
+        controlledAt: "2026-11-29T10:00:00.000Z",
+        controlEpoch: 1,
+        allowRemoteControl: false
+      },
+      createdAt: "2026-11-29T10:00:00.000Z",
+      updatedAt: "2026-11-29T10:00:02.000Z"
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.list") {
+        return [remoteRunningSession, remoteLockedSession];
+      }
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "");
+        const target = sid === remoteLockedSession.id ? remoteLockedSession : remoteRunningSession;
+        return {
+          session: target,
+          events: [
+            {
+              seq: 1,
+              sessionId: target.id,
+              runId: "run-1",
+              timestamp: "2026-11-29T10:00:01.000Z",
+              event: {
+                type: "message.user",
+                messageId: "msg-u1",
+                content: "运行远程任务",
+                attachments: []
+              }
+            },
+            {
+              seq: 2,
+              sessionId: target.id,
+              runId: "run-1",
+              timestamp: "2026-11-29T10:00:02.000Z",
+              event: {
+                type: "session.status",
+                status: "running"
+              }
+            }
+          ],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          environment: {
+            hostLabel: "Cloud Sandbox",
+            mode: "sandbox",
+            platform: "linux",
+            workspaceRoots: ["/workspace"],
+            activeRoot: "/workspace",
+            vncAvailable: false
+          }
+        };
+      }
+      if (method === "session.takeoverControl") {
+        const curClientId = useHarnessStore.getState().clientId;
+        const curLabel = useHarnessStore.getState().clientDeviceLabel;
+        const nextCtrl = {
+          controllerClientId: curClientId,
+          controllerDeviceLabel: curLabel,
+          controlledAt: "2026-11-29T10:01:00.000Z",
+          controlEpoch: 2,
+          allowRemoteControl: true
+        };
+        return {
+          sessionId: remoteRunningSession.id,
+          takenOver: true,
+          control: nextCtrl,
+          previousController: remoteRunningSession.control,
+          session: {
+            ...remoteRunningSession,
+            control: nextCtrl
+          }
+        };
+      }
+      if (method === "workspace.tree" || method === "skills.list" || method === "memories.list") {
+        return [];
+      }
+      if (method === "workspace.contextPreview") {
+        return { usedTokens: 200, totalTokens: 128000, usedPercent: 0, categories: [] };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as never,
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      clientId: "cli-local-viewer",
+      clientDeviceLabel: "Web 窗口 · LOCL",
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      activeSessionId: remoteRunningSession.id,
+      activeSessionStatus: "running",
+      activeSessionControl: remoteRunningSession.control ?? null,
+      sessionControlTakenOverBy: null,
+      messages: [
+        {
+          id: "msg-u1",
+          role: "user",
+          text: "运行远程任务",
+          attachments: [],
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: "2026-11-29T10:00:01.000Z"
+        }
+      ],
+      sessions: [remoteRunningSession, remoteLockedSession],
+      environment: {
+        hostLabel: "Cloud Sandbox",
+        mode: "sandbox",
+        platform: "linux",
+        workspaceRoots: ["/workspace"],
+        activeRoot: "/workspace",
+        vncAvailable: false
+      },
+      settings: {
+        activeModelId: "prov-mock::mock-echo-agent",
+        providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "prov-mock::mock-echo-agent",
+            providerId: "prov-mock",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 128000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: [],
+        worktreePreferences: {
+          worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
+          defaultUseWorktree: false,
+          defaultAllowRemoteControl: true
+        }
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 侧边栏展示「运行中 · 可接管」与「运行中 · 未开放接管」，且长标题截断带完整 title
+    const sidebar = screen.getByLabelText("左侧导航栏");
+    const badgeTakeover = within(sidebar).getByTestId(
+      `session-remote-status-${remoteRunningSession.id}`
+    );
+    expect(badgeTakeover.textContent).toBe("运行中 · 可接管");
+    expect(badgeTakeover.getAttribute("title")).toContain("Web 窗口 · D1A0");
+    const sessionRowBtn = within(sidebar)
+      .getAllByRole("button")
+      .find((btn) =>
+        (btn.getAttribute("title") ?? "").includes(remoteRunningSession.title)
+      );
+    expect(sessionRowBtn).toBeTruthy();
+
+    const badgeLocked = within(sidebar).getByTestId(
+      `session-remote-status-${remoteLockedSession.id}`
+    );
+    expect(badgeLocked.textContent).toBe("运行中 · 未开放接管");
+    expect(within(sidebar).getByTestId("sidebar-running-sessions-section")).toBeTruthy();
+
+    // 2. 观察者窗口右侧检查器展示执行位置，底部展示观察者横幅与二次确认流程
+    expect(screen.getByTestId("environment-execution-location").textContent).toContain("云端沙箱");
+    expect(screen.getByTestId("environment-control-holder").textContent).toBe("其他窗口运行中");
+    expect(screen.getByTestId("remote-control-observer-banner").textContent).toContain(
+      "Web 窗口 · D1A0"
+    );
+
+    // 点击「接管此会话」先展示二次确认条，尚未触发 RPC
+    fireEvent.click(screen.getByTestId("remote-takeover-trigger-btn"));
+    expect(screen.getByTestId("remote-takeover-confirm-bar")).toBeTruthy();
+    expect(call).not.toHaveBeenCalledWith("session.takeoverControl", expect.anything());
+
+    // 点击「取消」收起确认条
+    fireEvent.click(screen.getByTestId("remote-takeover-cancel-btn"));
+    expect(screen.queryByTestId("remote-takeover-confirm-bar")).toBeNull();
+
+    // 再次触发并点击「确认接管」才正式调用 RPC 接管并切为控制者
+    fireEvent.click(screen.getByTestId("remote-takeover-trigger-btn"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("remote-takeover-confirm-btn"));
+    });
+    expect(call).toHaveBeenCalledWith(
+      "session.takeoverControl",
+      expect.objectContaining({
+        sessionId: remoteRunningSession.id,
+        clientId: "cli-local-viewer",
+        deviceLabel: "Web 窗口 · LOCA"
+      })
+    );
+    expect(screen.queryByTestId("remote-control-observer-banner")).toBeNull();
+    expect(screen.getByTestId("environment-control-holder").textContent).toBe("本窗口控制中");
+
+    // 3. 模拟原窗口收到其他设备的 control.transferred（含等待审批中断态），应进入「已在其他窗口被接管」只读态并锁住审批按钮
+    act(() => {
+      useHarnessStore.setState({
+        activeSessionStatus: "awaiting_approval",
+        pendingInterrupt: {
+          kind: "approval",
+          interruptId: "int-apr-168",
+          toolName: "execute",
+          args: { command: "ls" },
+          description: "Approve command"
+        }
+      });
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 3,
+        sessionId: remoteRunningSession.id,
+        runId: "ctrl-2",
+        timestamp: "2026-11-29T10:02:00.000Z",
+        event: {
+          type: "control.transferred",
+          controllerClientId: "cli-device-z",
+          controllerDeviceLabel: "桌面端 · Z999",
+          previousControllerClientId: "cli-local-viewer",
+          previousControllerDeviceLabel: "Web 窗口 · LOCL",
+          controlEpoch: 3,
+          allowRemoteControl: true,
+          reason: "remote_takeover"
+        }
+      });
+    });
+
+    const takenOverBanner = screen.getByTestId("remote-control-taken-over-banner");
+    expect(takenOverBanner.textContent).toContain("已在其他窗口被接管");
+    expect(takenOverBanner.textContent).toContain("桌面端 · Z999");
+    expect(screen.getByTestId("environment-control-holder").textContent).toBe("已在其他窗口被接管");
+    expect(screen.getByTestId("interrupt-remote-readonly-hint")).toBeTruthy();
+    const approveBtn = screen.getByRole("button", { name: "批准执行" }) as HTMLButtonElement;
+    expect(approveBtn.disabled).toBe(true);
   });
 });

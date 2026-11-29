@@ -3573,4 +3573,135 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     ).json()) as WorkspaceSummary[];
     expect(afterDelWorkspaces.find((w) => w.id === aliceWs1)?.lastActiveSessionId).toBeNull();
   }, 20_000);
+
+  it("forwards X-Harness-Client-Id/Device-Label over /rpc and writes session.control.takeover audit log (#168)", async () => {
+    const db = await createPgliteDatabase();
+    await runControlPlaneMigrations(db);
+    const server = await createControlPlaneServer({
+      db,
+      jwtSecret: "test-jwt-secret-168-takeover",
+      encryptionKey: "test-encryption-key-32-bytes-168",
+      autoSyncModelCatalog: false
+    });
+    cleanups.push(async () => {
+      await server.close();
+    });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Remote Control Org",
+          email: "admin@rc168.dev",
+          displayName: "RC Admin",
+          password: "AdminPassword123!"
+        })
+      })
+    ).json()) as { accessToken: string };
+
+    const provRes = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          name: "Mock Provider",
+          type: "mock"
+        })
+      })
+    ).json()) as { id: string };
+
+    await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: provRes.id,
+        modelKey: "mock-echo-agent",
+        label: "Mock Agent",
+        enabled: true
+      })
+    });
+
+    const wsList = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as WorkspaceSummary[];
+    const wsId = wsList[0]!.id;
+
+    const callAsClient = async (
+      clientId: string,
+      deviceLabel: string,
+      method: string,
+      params: Record<string, unknown>
+    ) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`,
+          "X-Workspace-Id": wsId,
+          "X-Harness-Client-Id": clientId,
+          "X-Harness-Device-Label": encodeURIComponent(deviceLabel)
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: Math.random(), method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    const created = (await callAsClient("cp-win-a", "Web 窗口 A", "session.create", {
+      title: "中控接管审计会话"
+    })).result as { id: string };
+
+    const sent = await callAsClient("cp-win-a", "Web 窗口 A", "session.send", {
+      sessionId: created.id,
+      content: "[slow:2500] Control plane slow turn"
+    });
+    expect(sent.error).toBeUndefined();
+
+    // 另一设备先调用 session.abort 必须被拒绝
+    const deniedAbort = await callAsClient("cp-win-b", "Web 窗口 B", "session.abort", {
+      sessionId: created.id
+    });
+    expect(deniedAbort.error?.message ?? "").toContain("当前会话正由其他窗口控制");
+
+    // 另一设备调用 session.takeoverControl 接管成功并写入审计日志
+    const takeover = await callAsClient("cp-win-b", "Web 窗口 B", "session.takeoverControl", {
+      sessionId: created.id,
+      clientId: "cp-win-b"
+    });
+    expect(takeover.error).toBeUndefined();
+    const takeoverResult = takeover.result as {
+      takenOver: boolean;
+      control: { controllerClientId: string; controllerDeviceLabel?: string };
+    };
+    expect(takeoverResult.takenOver).toBe(true);
+    expect(takeoverResult.control.controllerDeviceLabel).toBe("Web 窗口 B");
+
+    const auditRes = await fetch(
+      `${baseUrl}/api/admin/audit-logs?action=session.control.takeover`,
+      { headers: { Authorization: `Bearer ${boot.accessToken}` } }
+    );
+    expect(auditRes.status).toBe(200);
+    const auditData = (await auditRes.json()) as {
+      items: Array<{ action: string; targetId?: string; detailJson?: Record<string, unknown> }>;
+    };
+    const record = auditData.items.find((item) => item.targetId === created.id);
+    expect(record).toBeDefined();
+    expect(record?.detailJson?.controllerClientId).toBe("cp-win-b");
+    expect(record?.detailJson?.previousControllerClientId).toBe("cp-win-a");
+
+    // 收尾中止运行中的任务
+    const aborted = await callAsClient("cp-win-b", "Web 窗口 B", "session.abort", {
+      sessionId: created.id
+    });
+    expect((aborted.result as { aborted: boolean }).aborted).toBe(true);
+  }, 20_000);
 });

@@ -6,11 +6,32 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import {
   ManagedRuntimeContextSchema,
   type AttachmentRef,
+  type HarnessEventEnvelope,
   type IHarnessDriver
 } from "@tracking-harness/protocol";
 import { createId, HarnessEngine } from "@tracking-harness/harness-core";
 import { parseSafeTerminalId, PtyManager, type TerminalSocketLike } from "./pty-manager.js";
 import { dispatchJsonRpc } from "./rpc-dispatcher.js";
+
+function extractClientContextFromHeaders(
+  headers: FastifyRequest["headers"]
+): { clientId?: string; deviceLabel?: string } {
+  const rawId = headers["x-harness-client-id"];
+  const rawLabel = headers["x-harness-device-label"];
+  const clientId = typeof rawId === "string" && rawId.trim() ? rawId.trim().slice(0, 128) : undefined;
+  let deviceLabel: string | undefined;
+  if (typeof rawLabel === "string" && rawLabel.trim()) {
+    try {
+      deviceLabel = decodeURIComponent(rawLabel.trim()).slice(0, 120);
+    } catch {
+      deviceLabel = rawLabel.trim().slice(0, 120);
+    }
+  }
+  return {
+    ...(clientId ? { clientId } : {}),
+    ...(deviceLabel ? { deviceLabel } : {})
+  };
+}
 
 export interface HarnessServerOptions {
   driver: IHarnessDriver;
@@ -100,7 +121,12 @@ export async function createHarnessServer(
         // 忽略格式错误的运行时上下文头
       }
     }
-    return dispatchJsonRpc(request.body, { engine, driver, ptyManager });
+    return dispatchJsonRpc(request.body, {
+      engine,
+      driver,
+      ptyManager,
+      clientContext: extractClientContextFromHeaders(request.headers)
+    });
   });
 
   app.post("/upload", async (request, reply) => {
@@ -163,32 +189,55 @@ export async function createHarnessServer(
     };
 
     let lastSentSeq = afterSeq;
-    const missed = await driver.persistence.events.readAfter(sessionId, afterSeq);
-    for (const env of missed) {
-      writeEnvelope(env, true);
-      lastSentSeq = Math.max(lastSentSeq, env.seq);
-    }
+    let replaying = true;
+    let closed = false;
+    const buffered: HarnessEventEnvelope[] = [];
 
     const unsubscribe = engine.subscribeSessionEvents(sessionId, (env) => {
+      if (closed) return;
+      if (replaying) {
+        buffered.push(env);
+        return;
+      }
       if (env.seq <= lastSentSeq) return;
       lastSentSeq = env.seq;
       writeEnvelope(env, false);
     });
 
     const heartbeat = setInterval(() => {
-      reply.raw.write(`: heartbeat\n\n`);
+      if (!closed) {
+        reply.raw.write(`: heartbeat\n\n`);
+      }
     }, 15_000);
 
     request.raw.on("close", () => {
+      closed = true;
       clearInterval(heartbeat);
       unsubscribe();
     });
 
+    const missed = await driver.persistence.events.readAfter(sessionId, afterSeq);
+    if (closed) {
+      return reply;
+    }
+    for (const env of missed) {
+      writeEnvelope(env, true);
+      lastSentSeq = Math.max(lastSentSeq, env.seq);
+    }
+    replaying = false;
+    for (const env of buffered) {
+      if (env.seq <= lastSentSeq) continue;
+      lastSentSeq = env.seq;
+      writeEnvelope(env, false);
+    }
+    buffered.length = 0;
+
     return reply;
   });
 
-  app.get("/ws", { websocket: true }, (socket) => {
+  app.get("/ws", { websocket: true }, (socket, req) => {
     const subscriptions = new Map<string, () => void>();
+    const clientContext = extractClientContextFromHeaders(req.headers);
 
     socket.on("message", async (raw) => {
       try {
@@ -200,13 +249,14 @@ export async function createHarnessServer(
           subscriptions.get(sessionId)?.();
 
           let lastSentSeq = afterSeq;
-          const missed = await driver.persistence.events.readAfter(sessionId, afterSeq);
-          for (const env of missed) {
-            lastSentSeq = Math.max(lastSentSeq, env.seq);
-            socket.send(JSON.stringify({ type: "event", envelope: { ...env, replay: true } }));
-          }
+          let replaying = true;
+          const buffered: HarnessEventEnvelope[] = [];
 
           const unsub = engine.subscribeSessionEvents(sessionId, (env) => {
+            if (replaying) {
+              buffered.push(env);
+              return;
+            }
             if (env.seq <= lastSentSeq) return;
             lastSentSeq = env.seq;
             if (socket.readyState === 1) {
@@ -214,7 +264,27 @@ export async function createHarnessServer(
             }
           });
           subscriptions.set(sessionId, unsub);
-          socket.send(JSON.stringify({ type: "subscribed", sessionId, lastSeq: lastSentSeq }));
+
+          const missed = await driver.persistence.events.readAfter(sessionId, afterSeq);
+          for (const env of missed) {
+            lastSentSeq = Math.max(lastSentSeq, env.seq);
+            if (socket.readyState === 1) {
+              socket.send(JSON.stringify({ type: "event", envelope: { ...env, replay: true } }));
+            }
+          }
+          replaying = false;
+          for (const env of buffered) {
+            if (env.seq <= lastSentSeq) continue;
+            lastSentSeq = env.seq;
+            if (socket.readyState === 1) {
+              socket.send(JSON.stringify({ type: "event", envelope: env }));
+            }
+          }
+          buffered.length = 0;
+
+          if (socket.readyState === 1) {
+            socket.send(JSON.stringify({ type: "subscribed", sessionId, lastSeq: lastSentSeq }));
+          }
           return;
         }
 
@@ -225,7 +295,12 @@ export async function createHarnessServer(
         }
 
         // 否则将其视为 JSON-RPC 2.0 帧
-        const rpcRes = await dispatchJsonRpc(msg, { engine, driver, ptyManager });
+        const rpcRes = await dispatchJsonRpc(msg, {
+          engine,
+          driver,
+          ptyManager,
+          clientContext
+        });
         socket.send(JSON.stringify(rpcRes));
       } catch (err) {
         socket.send(

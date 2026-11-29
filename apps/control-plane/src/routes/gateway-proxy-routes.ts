@@ -216,6 +216,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       "Content-Type": "application/json",
       "x-harness-runtime-context": runtimeCtxB64
     };
+    if (typeof req.headers["x-harness-client-id"] === "string" && req.headers["x-harness-client-id"].trim()) {
+      headers["x-harness-client-id"] = req.headers["x-harness-client-id"].trim();
+    }
+    if (typeof req.headers["x-harness-device-label"] === "string" && req.headers["x-harness-device-label"].trim()) {
+      headers["x-harness-device-label"] = req.headers["x-harness-device-label"].trim();
+    }
     if (endpoint.internalToken) {
       headers["x-harness-internal-token"] = endpoint.internalToken;
     }
@@ -274,6 +280,38 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             sourceIp: ctx.sourceIp,
             result: "success",
             detail: { workspaceId, ephemeral: true, deleted: Boolean(parsed.result.deleted) }
+          });
+        }
+      } catch {
+        // 忽略审计解析异常，不阻塞沙箱主流程
+      }
+    } else if (upstream.ok && body?.method === "session.takeoverControl") {
+      try {
+        const parsed = JSON.parse(text) as {
+          result?: {
+            sessionId?: string;
+            takenOver?: boolean;
+            control?: { controllerClientId?: string; controllerDeviceLabel?: string; controlEpoch?: number };
+            previousController?: { controllerClientId?: string; controllerDeviceLabel?: string } | null;
+          };
+        };
+        if (parsed.result?.takenOver && parsed.result.sessionId) {
+          await deps.auditService.record({
+            orgId: ctx.activeOrg.id,
+            actorUserId: ctx.user.id,
+            actorEmail: ctx.user.email,
+            action: "session.control.takeover",
+            targetType: "session",
+            targetId: parsed.result.sessionId,
+            sourceIp: ctx.sourceIp,
+            result: "success",
+            detail: {
+              workspaceId,
+              controlEpoch: parsed.result.control?.controlEpoch,
+              controllerClientId: parsed.result.control?.controllerClientId,
+              controllerDeviceLabel: parsed.result.control?.controllerDeviceLabel,
+              previousControllerClientId: parsed.result.previousController?.controllerClientId
+            }
           });
         }
       } catch {

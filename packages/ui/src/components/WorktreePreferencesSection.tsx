@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { GitBranch, Loader2 } from "lucide-react";
 import {
+  DEFAULT_ALLOW_REMOTE_CONTROL,
   DEFAULT_WORKTREE_BRANCH_PREFIX,
   validateWorktreeBranchPrefix
 } from "@tracking-harness/protocol";
@@ -22,9 +23,12 @@ export const WorktreePreferencesSection: React.FC<{
   const savedPrefix =
     settings?.worktreePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
   const savedDefaultUse = Boolean(settings?.worktreePreferences?.defaultUseWorktree);
+  const savedAllowRemoteControl =
+    settings?.worktreePreferences?.defaultAllowRemoteControl ?? DEFAULT_ALLOW_REMOTE_CONTROL;
 
   const [prefixDraft, setPrefixDraft] = useState(savedPrefix);
   const [defaultUseDraft, setDefaultUseDraft] = useState(savedDefaultUse);
+  const [allowRemoteControlDraft, setAllowRemoteControlDraft] = useState(savedAllowRemoteControl);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -35,15 +39,20 @@ export const WorktreePreferencesSection: React.FC<{
     }
     setPrefixDraft(savedPrefix);
     setDefaultUseDraft(savedDefaultUse);
-  }, [settingsModalOpen, savedPrefix, savedDefaultUse]);
+    setAllowRemoteControlDraft(savedAllowRemoteControl);
+  }, [settingsModalOpen, savedPrefix, savedDefaultUse, savedAllowRemoteControl]);
 
   if (!settings) return null;
 
   const validation = validateWorktreeBranchPrefix(prefixDraft);
   const hasChanges =
-    validation.normalized !== savedPrefix || defaultUseDraft !== savedDefaultUse;
+    validation.normalized !== savedPrefix ||
+    defaultUseDraft !== savedDefaultUse ||
+    allowRemoteControlDraft !== savedAllowRemoteControl;
   const isDefault =
-    validation.normalized === DEFAULT_WORKTREE_BRANCH_PREFIX && !defaultUseDraft;
+    validation.normalized === DEFAULT_WORKTREE_BRANCH_PREFIX &&
+    !defaultUseDraft &&
+    allowRemoteControlDraft === DEFAULT_ALLOW_REMOTE_CONTROL;
 
   const handleSave = async () => {
     if (busy || !validation.valid) return;
@@ -54,12 +63,13 @@ export const WorktreePreferencesSection: React.FC<{
       await updateSettings({
         worktreePreferences: {
           worktreeBranchPrefix: validation.normalized,
-          defaultUseWorktree: defaultUseDraft
+          defaultUseWorktree: defaultUseDraft,
+          defaultAllowRemoteControl: allowRemoteControlDraft
         }
       });
       setFeedback({
         ok: true,
-        text: `Git Worktree 隔离偏好已保存：分支前缀 ${validation.normalized}，新建会话${defaultUseDraft ? "默认启用" : "按需手动启用"}独立 Git Worktree。`
+        text: `Git Worktree 与接管偏好已保存：分支前缀 ${validation.normalized}，新建会话${defaultUseDraft ? "默认启用" : "按需启用"}独立 Worktree，${allowRemoteControlDraft ? "默认允许" : "默认关闭"}远程接管。`
       });
     } catch (err) {
       setFeedback({
@@ -75,13 +85,15 @@ export const WorktreePreferencesSection: React.FC<{
     if (busy) return;
     setPrefixDraft(DEFAULT_WORKTREE_BRANCH_PREFIX);
     setDefaultUseDraft(false);
+    setAllowRemoteControlDraft(DEFAULT_ALLOW_REMOTE_CONTROL);
     if (
       savedPrefix === DEFAULT_WORKTREE_BRANCH_PREFIX &&
-      savedDefaultUse === false
+      savedDefaultUse === false &&
+      savedAllowRemoteControl === DEFAULT_ALLOW_REMOTE_CONTROL
     ) {
       setFeedback({
         ok: true,
-        text: `当前已处于默认配置（前缀 ${DEFAULT_WORKTREE_BRANCH_PREFIX}，按需启用）。`
+        text: `当前已处于默认配置（前缀 ${DEFAULT_WORKTREE_BRANCH_PREFIX}，按需启用 Worktree，默认允许远程接管）。`
       });
       return;
     }
@@ -91,12 +103,13 @@ export const WorktreePreferencesSection: React.FC<{
       await updateSettings({
         worktreePreferences: {
           worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
-          defaultUseWorktree: false
+          defaultUseWorktree: false,
+          defaultAllowRemoteControl: DEFAULT_ALLOW_REMOTE_CONTROL
         }
       });
       setFeedback({
         ok: true,
-        text: `已恢复默认 Git Worktree 偏好（分支前缀 ${DEFAULT_WORKTREE_BRANCH_PREFIX}）。`
+        text: `已恢复默认配置（分支前缀 ${DEFAULT_WORKTREE_BRANCH_PREFIX}，默认允许远程接管）。`
       });
     } catch (err) {
       setFeedback({
@@ -131,7 +144,7 @@ export const WorktreePreferencesSection: React.FC<{
             <h3 className="text-xs font-semibold text-fg">隔离策略与分支前缀</h3>
           )}
           <p className="mt-0.5 text-[11px] text-fg-secondary">
-            配置在 Git 仓库下新建对话时的独立 Git Worktree 分支前缀与默认隔离策略。
+            配置在 Git 仓库下新建对话时的独立分支前缀、默认隔离策略及远程接管默认开关。
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -228,6 +241,31 @@ export const WorktreePreferencesSection: React.FC<{
             data-testid="default-worktree-toggle"
             onCheckedChange={(next) => {
               setDefaultUseDraft(next);
+              if (feedback) setFeedback(null);
+            }}
+          />
+        </Card>
+
+        <Card
+          variant="sidebar"
+          padding="sm"
+          className="flex items-start justify-between gap-3 sm:col-span-2"
+        >
+          <div className="min-w-0 space-y-1">
+            <div className="text-xs font-medium text-fg">
+              新建会话默认允许远程接管
+            </div>
+            <p className="text-[10.5px] leading-snug text-fg-muted">
+              开启后，运行中的会话可从其他设备或窗口查看状态并确认接管。
+            </p>
+          </div>
+          <Switch
+            checked={allowRemoteControlDraft}
+            disabled={busy}
+            aria-label="新建会话默认允许远程接管"
+            data-testid="default-remote-control-toggle"
+            onCheckedChange={(next) => {
+              setAllowRemoteControlDraft(next);
               if (feedback) setFeedback(null);
             }}
           />

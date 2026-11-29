@@ -47,6 +47,7 @@ import {
   type ProviderConfig,
   type ReasoningEffort,
   type RoutineDefinition,
+  type SessionControlState,
   type SessionDetail,
   type SessionExportFormat,
   type SessionExportResult,
@@ -386,6 +387,65 @@ export interface WorktreeCleanupModalState {
   mode: "delete" | "archive" | "cleanup";
 }
 
+export type SessionControlRole = "controller" | "observer" | "taken_over";
+
+export interface SessionTakenOverNotice {
+  controllerClientId: string;
+  controllerDeviceLabel?: string;
+  controlEpoch: number;
+}
+
+const CLIENT_ID_STORAGE_KEY = "tracking-harness:client-id";
+
+function getOrCreateClientId(): string {
+  try {
+    if (typeof window !== "undefined" && window.sessionStorage) {
+      const existing = window.sessionStorage.getItem(CLIENT_ID_STORAGE_KEY);
+      if (existing && existing.trim()) {
+        return existing.trim();
+      }
+      const generated =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? `cli_${crypto.randomUUID().slice(0, 12)}`
+          : `cli_${Math.random().toString(36).slice(2, 14)}`;
+      window.sessionStorage.setItem(CLIENT_ID_STORAGE_KEY, generated);
+      return generated;
+    }
+  } catch {
+    // 忽略受限存储异常
+  }
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? `cli_${crypto.randomUUID().slice(0, 12)}`
+    : `cli_${Math.random().toString(36).slice(2, 14)}`;
+}
+
+function formatClientDeviceLabel(clientId: string, bridge?: IPlatformBridge | null): string {
+  const suffix = clientId.replace(/^cli[_-]/, "").slice(0, 4).toUpperCase();
+  return bridge?.isDesktop ? `桌面端 · ${suffix}` : `Web 窗口 · ${suffix}`;
+}
+
+/**
+ * 解析当前窗口对激活会话的控制角色：控制者 / 只读观察者 / 已被其他窗口接管。
+ * @author ding.shichen
+ */
+export function resolveSessionControlRole(input: {
+  clientId: string;
+  activeSessionStatus: SessionStatus;
+  activeSessionControl: SessionControlState | null;
+  sessionControlTakenOverBy: SessionTakenOverNotice | null;
+}): SessionControlRole {
+  const { clientId, activeSessionStatus, activeSessionControl, sessionControlTakenOverBy } = input;
+  if (sessionControlTakenOverBy && sessionControlTakenOverBy.controllerClientId !== clientId) {
+    return "taken_over";
+  }
+  const isLiveStatus =
+    activeSessionStatus === "running" || isAwaitingInterruptStatus(activeSessionStatus);
+  if (isLiveStatus && activeSessionControl && activeSessionControl.controllerClientId !== clientId) {
+    return "observer";
+  }
+  return "controller";
+}
+
 export interface HarnessUiState {
   client: HarnessRpcClient;
   controlCenterClient: ControlCenterClient;
@@ -469,11 +529,16 @@ export interface HarnessUiState {
   navCursor: number;
 
   // 数据
+  clientId: string;
+  clientDeviceLabel: string;
   sessions: SessionSummary[];
   activeEphemeralSession: SessionSummary | null;
   sessionGroups: SessionGroup[];
   activeSessionId: string | null;
   activeSessionStatus: SessionStatus;
+  activeSessionControl: SessionControlState | null;
+  sessionControlTakenOverBy: SessionTakenOverNotice | null;
+  takingOverControl: boolean;
   activeEvents: HarnessEventEnvelope[];
   checkpoints: TurnCheckpoint[];
   pendingSessionReasoningEffort: ReasoningEffort | null;
@@ -709,6 +774,9 @@ export interface HarnessUiState {
   submitClarification: (answers: Record<string, string | string[]>) => Promise<void>;
   submitApproval: (decision: "approve" | "edit" | "reject") => Promise<void>;
   submitTakeover: (resolution: "resumed" | "aborted") => Promise<void>;
+  takeoverSessionControl: (targetSessionId?: string) => Promise<boolean>;
+  dismissTakenOverReadOnly: () => void;
+  refreshSessions: () => Promise<void>;
 
   sendSideChat: (prompt: string) => Promise<void>;
   clearSideChat: () => void;
@@ -912,6 +980,9 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   activeSessionId: null as string | null,
   activeEphemeralSession: null as SessionSummary | null,
   activeSessionStatus: "idle" as SessionStatus,
+  activeSessionControl: null as SessionControlState | null,
+  sessionControlTakenOverBy: null as SessionTakenOverNotice | null,
+  takingOverControl: false,
   activeEvents: [] as HarnessEventEnvelope[],
   checkpoints: [] as TurnCheckpoint[],
   pendingSessionReasoningEffort: null as ReasoningEffort | null,
@@ -2394,8 +2465,16 @@ async function syncPresetMcpConnectors(
   await refreshBaselineContext(get, set);
 }
 
+const initialClientId = getOrCreateClientId();
+const initialClientLabel = formatClientDeviceLabel(initialClientId, null);
+
 export const useHarnessStore = create<HarnessUiState>((set, get) => ({
-  client: new HarnessRpcClient("http://127.0.0.1:14310"),
+  client: new HarnessRpcClient("http://127.0.0.1:14310", {
+    getClientId: () => get().clientId,
+    getDeviceLabel: () => get().clientDeviceLabel
+  }),
+  clientId: initialClientId,
+  clientDeviceLabel: initialClientLabel,
   controlCenterClient: new ControlCenterClient("http://127.0.0.1:17721"),
   platformBridge: null,
   authStatus: "checking",
@@ -2438,6 +2517,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   leftSidebarOpen: storedPrefs.leftSidebarOpen !== false,
   rightInspectorOpen: storedPrefs.rightInspectorOpen !== false,
   viewDensity: initialUiPrefs.viewDensity,
+  ...EMPTY_ACTIVE_SESSION_STATE,
   openPanels: [],
   activeArtifactId: null,
   activeDiffId: null,
@@ -3792,6 +3872,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? {
             getAccessToken: () => get().controlCenterClient.getAccessToken(),
             getWorkspaceId: () => get().activeWorkspaceId,
+            getClientId: () => get().clientId,
+            getDeviceLabel: () => get().clientDeviceLabel,
             requestWsTicket: async (purpose, workspaceId, ticketOpts) => {
               const res = await get().controlCenterClient.createWsTicket(
                 purpose,
@@ -3803,7 +3885,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             },
             onUnauthorized: () => get().controlCenterClient.tryRefresh()
           }
-        : {}
+        : {
+            getClientId: () => get().clientId,
+            getDeviceLabel: () => get().clientDeviceLabel
+          }
     );
     if (switchedServer) {
       const prevEphemeral = get().activeEphemeralSession;
@@ -4011,7 +4096,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   setPlatformBridge: (bridge: IPlatformBridge) => {
     if (get().platformBridge !== bridge) {
-      set({ platformBridge: bridge });
+      set((s) => ({
+        platformBridge: bridge,
+        clientDeviceLabel: formatClientDeviceLabel(s.clientId, bridge)
+      }));
     }
   },
 
@@ -4800,6 +4888,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         activeSessionId: sessionId,
         activeEphemeralSession: isEphemeralTarget ? detail.session : null,
         activeSessionStatus: detail.session.status,
+        activeSessionControl: detail.session.control ?? null,
+        sessionControlTakenOverBy:
+          !isSameSession ||
+          !detail.session.control ||
+          detail.session.control.controllerClientId === s.clientId
+            ? null
+            : s.sessionControlTakenOverBy,
+        takingOverControl: false,
         activeEvents: detail.events,
         checkpoints: detail.checkpoints ?? built.checkpoints,
         pendingSessionReasoningEffort: null,
@@ -4869,7 +4965,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               title: detail.session.title,
               updatedAt: detail.session.updatedAt,
               isUnread: wasUnread ? false : item.isUnread,
-              worktree: detail.session.worktree
+              worktree: detail.session.worktree,
+              control: detail.session.control
             };
           });
           if (!found && !isEphemeralTarget) {
@@ -5465,6 +5562,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   sendMessage: async (content: string) => {
     const preState = get();
+    const controlRole = resolveSessionControlRole({
+      clientId: preState.clientId,
+      activeSessionStatus: preState.activeSessionStatus,
+      activeSessionControl: preState.activeSessionControl,
+      sessionControlTakenOverBy: preState.sessionControlTakenOverBy
+    });
+    if (preState.activeSessionId && controlRole !== "controller") {
+      preState.showToast(
+        controlRole === "taken_over"
+          ? "当前会话已在其他窗口被接管，请先接管或恢复控制后再继续。"
+          : "当前会话正在其他窗口运行，请先接管此会话。"
+      );
+      return false;
+    }
     if (
       preState.activeSessionId &&
       (preState.activeSessionStatus === "running" ||
@@ -5580,7 +5691,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       await client.call("session.send", {
         sessionId: activeSessionId,
         content,
-        attachments: attachmentsToSend
+        attachments: attachmentsToSend,
+        clientId: get().clientId,
+        deviceLabel: get().clientDeviceLabel
       });
       if (inFlightOptimisticTurn === optimisticHandle) {
         inFlightOptimisticTurn = null;
@@ -6000,33 +6113,142 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   clearSessionError: () => set({ sessionError: null }),
 
   steerRun: async (content: string) => {
-    const { client, activeSessionId } = get();
+    const { client, activeSessionId, clientId, clientDeviceLabel } = get();
     if (!activeSessionId || !content.trim()) return;
-    await client.call("session.steer", { sessionId: activeSessionId, content });
+    await client.call("session.steer", {
+      sessionId: activeSessionId,
+      content,
+      clientId,
+      deviceLabel: clientDeviceLabel
+    });
   },
 
   abortRun: async () => {
-    const { client, activeSessionId } = get();
+    const { client, activeSessionId, clientId, clientDeviceLabel } = get();
     if (!activeSessionId) return;
-    await client.call("session.abort", { sessionId: activeSessionId });
+    await client.call("session.abort", {
+      sessionId: activeSessionId,
+      clientId,
+      deviceLabel: clientDeviceLabel
+    });
   },
 
   submitClarification: async (answers) => {
+    const { clientId, clientDeviceLabel } = get();
     await submitInterruptAction(get, set, "clarification", (client, sessionId, interruptId) =>
-      client.call("session.resumeClarification", { sessionId, interruptId, answers })
+      client.call("session.resumeClarification", {
+        sessionId,
+        interruptId,
+        answers,
+        clientId,
+        deviceLabel: clientDeviceLabel
+      })
     );
   },
 
   submitApproval: async (decision) => {
+    const { clientId, clientDeviceLabel } = get();
     await submitInterruptAction(get, set, "approval", (client, sessionId, interruptId) =>
-      client.call("session.resumeApproval", { sessionId, interruptId, decision })
+      client.call("session.resumeApproval", {
+        sessionId,
+        interruptId,
+        decision,
+        clientId,
+        deviceLabel: clientDeviceLabel
+      })
     );
   },
 
   submitTakeover: async (resolution) => {
+    const { clientId, clientDeviceLabel } = get();
     await submitInterruptAction(get, set, "takeover", (client, sessionId, interruptId) =>
-      client.call("session.resumeTakeover", { sessionId, interruptId, resolution })
+      client.call("session.resumeTakeover", {
+        sessionId,
+        interruptId,
+        resolution,
+        clientId,
+        deviceLabel: clientDeviceLabel
+      })
     );
+  },
+
+  takeoverSessionControl: async (targetSessionId?: string) => {
+    const state = get();
+    const sessionId = targetSessionId ?? state.activeSessionId;
+    if (!sessionId || state.takingOverControl) return false;
+    set({ takingOverControl: true });
+    try {
+      const res = await state.client.call("session.takeoverControl", {
+        sessionId,
+        clientId: state.clientId,
+        deviceLabel: state.clientDeviceLabel
+      });
+      set((s) => ({
+        takingOverControl: false,
+        ...(s.activeSessionId === sessionId
+          ? {
+              activeSessionControl: res.control,
+              sessionControlTakenOverBy: null,
+              activeSessionStatus: res.session.status
+            }
+          : {}),
+        sessions: s.sessions.map((item) =>
+          item.id === sessionId ? { ...item, ...res.session, control: res.control } : item
+        )
+      }));
+      get().showToast("已接管此会话，当前窗口已获得控制权");
+      return true;
+    } catch (err) {
+      set({ takingOverControl: false });
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(`接管会话失败：${msg}`);
+      return false;
+    }
+  },
+
+  dismissTakenOverReadOnly: () => {
+    set({ sessionControlTakenOverBy: null });
+  },
+
+  refreshSessions: async () => {
+    const { connected, client } = get();
+    if (!connected) return;
+    try {
+      const list = await client.call("session.list");
+      if (!Array.isArray(list)) return;
+      const filtered = list.filter((item) => !item.isEphemeral);
+      set((s) => {
+        const activeItem = s.activeSessionId
+          ? filtered.find((item) => item.id === s.activeSessionId)
+          : undefined;
+        let nextTakenOverBy = s.sessionControlTakenOverBy;
+        if (
+          activeItem?.control &&
+          activeItem.control.controllerClientId !== s.clientId &&
+          s.activeSessionControl?.controllerClientId === s.clientId
+        ) {
+          nextTakenOverBy = {
+            controllerClientId: activeItem.control.controllerClientId,
+            controllerDeviceLabel: activeItem.control.controllerDeviceLabel,
+            controlEpoch: activeItem.control.controlEpoch
+          };
+        } else if (activeItem?.control?.controllerClientId === s.clientId) {
+          nextTakenOverBy = null;
+        }
+        return {
+          sessions: filtered,
+          ...(activeItem
+            ? {
+                activeSessionControl: activeItem.control ?? null,
+                activeSessionStatus: activeItem.status,
+                sessionControlTakenOverBy: nextTakenOverBy
+              }
+            : {})
+        };
+      });
+    } catch {
+      // 静默同步会话列表时不打断当前操作
+    }
   },
 
   clearSideChat: () => {
@@ -7155,10 +7377,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return;
     }
 
+    let tookOverToastText: string | null = null;
+
     set((s) => {
       let nextMsgs = [...s.messages];
       let nextCheckpoints = [...s.checkpoints];
       let nextStatus = s.activeSessionStatus;
+      let nextActiveControl = s.activeSessionControl;
+      let nextTakenOverBy = s.sessionControlTakenOverBy;
+      let nextSessions = s.sessions;
       let nextInterrupt = s.pendingInterrupt;
       let nextInterruptSubmitting = s.interruptSubmitting;
       let nextInterruptError = s.interruptError;
@@ -7210,8 +7437,51 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       };
 
       switch (ev.type) {
+        case "control.transferred": {
+          const prevCtrl = nextActiveControl;
+          const wasControlledHere =
+            prevCtrl?.controllerClientId === s.clientId ||
+            ev.previousControllerClientId === s.clientId;
+          nextActiveControl = {
+            controllerClientId: ev.controllerClientId,
+            ...(ev.controllerDeviceLabel ? { controllerDeviceLabel: ev.controllerDeviceLabel } : {}),
+            controlledAt: env.timestamp,
+            controlEpoch: ev.controlEpoch,
+            allowRemoteControl: ev.allowRemoteControl ?? prevCtrl?.allowRemoteControl ?? true
+          };
+          if (ev.controllerClientId === s.clientId) {
+            nextTakenOverBy = null;
+          } else if (!env.replay && wasControlledHere) {
+            nextTakenOverBy = {
+              controllerClientId: ev.controllerClientId,
+              controllerDeviceLabel: ev.controllerDeviceLabel,
+              controlEpoch: ev.controlEpoch
+            };
+            tookOverToastText = ev.controllerDeviceLabel
+              ? `当前会话已在「${ev.controllerDeviceLabel}」被接管`
+              : "当前会话已在其他窗口被接管";
+          }
+          nextSessions = nextSessions.map((item) =>
+            item.id === env.sessionId ? { ...item, control: nextActiveControl ?? undefined } : item
+          );
+          break;
+        }
         case "session.status":
           nextStatus = ev.status;
+          if (ev.status === "idle" || ev.status === "paused" || ev.status === "error") {
+            nextActiveControl = null;
+          }
+          nextSessions = nextSessions.map((item) =>
+            item.id === env.sessionId
+              ? {
+                  ...item,
+                  status: ev.status,
+                  ...(ev.status === "idle" || ev.status === "paused" || ev.status === "error"
+                    ? { control: undefined }
+                    : {})
+                }
+              : item
+          );
           if (ev.status === "awaiting_takeover") {
             if (s.activeSessionStatus !== "awaiting_takeover") {
               const wasBrowserVisible =
@@ -7597,6 +7867,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         checkpoints: nextCheckpoints,
         messages: nextMsgs,
         activeSessionStatus: nextStatus,
+        activeSessionControl: nextActiveControl,
+        sessionControlTakenOverBy: nextTakenOverBy,
+        ...(nextSessions !== s.sessions ? { sessions: nextSessions } : {}),
         ...(s.activeEphemeralSession?.id === env.sessionId &&
         s.activeEphemeralSession.status !== nextStatus
           ? {
@@ -7617,6 +7890,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         browserAutoOpenedForTakeover: nextAutoOpened
       };
     });
+
+    if (tookOverToastText) {
+      get().showToast(tookOverToastText);
+    }
 
     if (ev.type === "tool.completed" && !ev.isError && FILE_MUTATING_TOOLS.has(ev.toolName)) {
       scheduleWorkspaceTreeRefresh(get);

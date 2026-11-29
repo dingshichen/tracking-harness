@@ -6752,6 +6752,246 @@ async function main() {
       }
     });
 
+    // 10i. 远程接管正在运行的 Agent：列表状态、接管二次确认、原窗口互斥提示与设置默认开关 (#168)
+    await runScenario(scenarios, "10i-remote-control-takeover-ux", async () => {
+      const rpcCall = async (method, params, id) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const expandSidebarIfNeeded = async (targetPage) => {
+        const sidebar = targetPage.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          const openBtn = targetPage.locator('button[aria-label="展开左侧导航栏"]');
+          if (await openBtn.isVisible().catch(() => false)) {
+            await openBtn.click();
+            await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+          }
+        }
+        return sidebar;
+      };
+
+      const ensureRightInspector = async (targetPage) => {
+        const inspector = targetPage.locator('aside[aria-label="右侧检查器"]');
+        if (!(await inspector.isVisible().catch(() => false))) {
+          const openBtn = targetPage.locator('button[aria-label="展开右侧检查器"]');
+          if (await openBtn.isVisible().catch(() => false)) {
+            await openBtn.click();
+            await inspector.waitFor({ state: "visible", timeout: 5_000 });
+          }
+        }
+        return inspector;
+      };
+
+      const origSettings = await rpcCall("settings.get", {}, "10i-orig-settings");
+      const origWorktreePrefs = origSettings?.worktreePreferences ?? {
+        worktreeBranchPrefix: "th/",
+        defaultUseWorktree: false,
+        defaultAllowRemoteControl: true
+      };
+      const createdSessionIds = [];
+      let windowBCtx = null;
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click();
+          await page.waitForTimeout(120);
+        }
+        await expandSidebarIfNeeded(page);
+        await ensureRightInspector(page);
+
+        // 1) 在设置 -> Git Worktree 验证「新建会话默认允许远程接管」开关读取、关闭持久化与恢复默认
+        await page.locator('button[title="设置"]').click();
+        const settingsDialog = page.getByRole("dialog", { name: "设置" });
+        await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
+        await settingsDialog.getByTestId("settings-nav-worktree").click();
+        const worktreeSection = settingsDialog.getByTestId("settings-worktree-preferences-section");
+        await worktreeSection.waitFor({ state: "visible", timeout: 5_000 });
+        const rcToggle = worktreeSection.getByTestId("default-remote-control-toggle");
+        await rcToggle.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await rcToggle.getAttribute("aria-checked")) !== "true") {
+          throw new Error("10i 默认允许远程接管开关初始应为开启状态");
+        }
+        await rcToggle.click();
+        if ((await rcToggle.getAttribute("aria-checked")) !== "false") {
+          throw new Error("10i 点击开关后未切换为关闭");
+        }
+        await worktreeSection.getByTestId("save-worktree-preferences-btn").click();
+        await worktreeSection.getByTestId("worktree-preferences-feedback").waitFor({ state: "visible", timeout: 5_000 });
+        await closeAnyModal(page);
+        await settingsDialog.waitFor({ state: "hidden", timeout: 5_000 });
+
+        // 重开设置验证已写入配置，随后恢复为默认开启并截图
+        await page.locator('button[title="设置"]').click();
+        await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
+        await settingsDialog.getByTestId("settings-nav-worktree").click();
+        if ((await worktreeSection.getByTestId("default-remote-control-toggle").getAttribute("aria-checked")) !== "false") {
+          throw new Error("10i 重开设置后 defaultAllowRemoteControl=false 未持久化");
+        }
+        await worktreeSection.getByTestId("default-remote-control-toggle").click();
+        await worktreeSection.getByTestId("save-worktree-preferences-btn").click();
+        await worktreeSection.getByTestId("worktree-preferences-feedback").waitFor({ state: "visible", timeout: 5_000 });
+        const settingsShot = await snap(page, "10i-remote-control-settings-light.png");
+        await closeAnyModal(page);
+        await settingsDialog.waitFor({ state: "hidden", timeout: 5_000 });
+
+        // 2) 提前建立独立浏览器上下文窗口 B 并登录同账号，模拟另一设备/窗口始终在线
+        windowBCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const windowBPage = await windowBCtx.newPage();
+        attachListeners(windowBPage, "web-remote-window-b");
+        await windowBPage.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await windowBPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [bPopup] = await Promise.all([
+          windowBCtx.waitForEvent("page", { timeout: 15_000 }),
+          windowBPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await bPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await bPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await bPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await bPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await bPopup.locator('button[type="submit"]').click();
+        await windowBPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+        await expandSidebarIfNeeded(windowBPage);
+        await ensureRightInspector(windowBPage);
+
+        // 3) 窗口 A 创建长标题会话并发送慢速指令，持续处于 running 状态
+        await page.bringToFront();
+        const beforeIds = new Set((await rpcCall("session.list", {}, "10i-list-before")).map((s) => s.id));
+        await page.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
+        await page.waitForFunction(
+          () => document.querySelectorAll('[data-message-role="user"]').length === 0,
+          undefined,
+          { timeout: 8_000 }
+        );
+        const longSlowPrompt = "[slow:15000] 远程接管跨窗口协同执行超长标题验证任务用于检测截断";
+        await sendPrompt(page, longSlowPrompt);
+        await page.locator('[data-testid="composer-dock"] button:has-text("停止")').waitFor({ state: "visible", timeout: 10_000 });
+
+        const listAfterSend = await rpcCall("session.list", {}, "10i-list-after-send");
+        const runningSess = listAfterSend.find((s) => !beforeIds.has(s.id));
+        if (!runningSess) {
+          throw new Error("10i 未定位到窗口 A 新发起的运行中会话");
+        }
+        createdSessionIds.push(runningSess.id);
+
+        // 4) 切至窗口 B，验证侧边栏「正在运行」区与「运行中 · 可接管」徽标及长文本截断 title
+        await windowBPage.bringToFront();
+        await windowBPage.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const bSidebar = await expandSidebarIfNeeded(windowBPage);
+        const remoteBadge = bSidebar.getByTestId(`session-remote-status-${runningSess.id}`);
+        await remoteBadge.waitFor({ state: "visible", timeout: 10_000 });
+        const remoteBadgeText = (await remoteBadge.textContent())?.trim() ?? "";
+        if (remoteBadgeText !== "运行中 · 可接管") {
+          throw new Error(`10i 窗口 B 侧边栏状态徽标异常: ${remoteBadgeText}`);
+        }
+        const badgeTitle = (await remoteBadge.getAttribute("title")) ?? "";
+        if (!badgeTitle.includes("来源")) {
+          throw new Error(`10i 窗口 B 侧边栏状态徽标缺少完整来源 title: ${badgeTitle}`);
+        }
+        await bSidebar.getByTestId(`sidebar-running-item-${runningSess.id}`).click();
+
+        // 等待窗口 B 异步完成 session.get 会话切换与观察者状态更新
+        const observerBanner = windowBPage.getByTestId("remote-control-observer-banner");
+        await observerBanner.waitFor({ state: "visible", timeout: 10_000 });
+        await windowBPage.getByTestId("environment-execution-location").waitFor({ state: "visible", timeout: 8_000 });
+        const bControlHolder = (await windowBPage.getByTestId("environment-control-holder").textContent()) ?? "";
+        if (bControlHolder.trim() !== "其他窗口运行中") {
+          throw new Error(`10i 窗口 B 右侧检查器控制状态异常: ${bControlHolder}`);
+        }
+        const readonlyAttrB = await windowBPage.locator('[data-remote-readonly="true"]').count();
+        if (readonlyAttrB < 1) {
+          throw new Error("10i 窗口 B 在接管前输入框应处于只读保护态");
+        }
+
+        // 点击「接管此会话」触发二次确认条并截图
+        await windowBPage.getByTestId("remote-takeover-trigger-btn").click();
+        await windowBPage.getByTestId("remote-takeover-confirm-bar").waitFor({ state: "visible", timeout: 5_000 });
+        const confirmShot = await snap(windowBPage, "10i-remote-takeover-confirm-window-b.png");
+        const confirmTelemetry = await collectDomTelemetry(windowBPage);
+        if (confirmTelemetry.horizontalOverflowPx > 0 || confirmTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`10i 窗口 B 接管确认态遥测异常: ${JSON.stringify(confirmTelemetry)}`);
+        }
+
+        // 5) 窗口 B 点击「确认接管」，验证控制权切换至窗口 B
+        await windowBPage.getByTestId("remote-takeover-confirm-btn").click();
+        await observerBanner.waitFor({ state: "hidden", timeout: 8_000 });
+        await windowBPage.waitForFunction(
+          () => document.querySelector('[data-testid="environment-control-holder"]')?.textContent?.trim() === "本窗口控制中",
+          undefined,
+          { timeout: 8_000 }
+        );
+        await windowBPage.locator('[data-testid="composer-dock"] button:has-text("停止")').waitFor({ state: "visible", timeout: 8_000 });
+
+        // 6) 切回窗口 A，验证实时收到 control.transferred 并切入「已在其他窗口被接管」互斥只读提示
+        await page.bringToFront();
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const takenOverBanner = page.getByTestId("remote-control-taken-over-banner");
+        await takenOverBanner.waitFor({ state: "visible", timeout: 10_000 });
+        const takenOverText = (await takenOverBanner.textContent()) ?? "";
+        if (!takenOverText.includes("已在其他窗口被接管")) {
+          throw new Error(`10i 原窗口互斥提示文案异常: ${takenOverText}`);
+        }
+        await ensureRightInspector(page);
+        await page.getByTestId("environment-control-holder").waitFor({ state: "visible", timeout: 5_000 });
+        const aControlHolder = (await page.getByTestId("environment-control-holder").textContent()) ?? "";
+        if (aControlHolder.trim() !== "已在其他窗口被接管") {
+          throw new Error(`10i 原窗口右侧检查器控制状态异常: ${aControlHolder}`);
+        }
+        const mutexShot = await snap(page, "10i-remote-takeover-mutex-window-a.png");
+        const mutexTelemetry = await collectDomTelemetry(page);
+        if (mutexTelemetry.horizontalOverflowPx > 0 || mutexTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`10i 原窗口互斥态遥测异常: ${JSON.stringify(mutexTelemetry)}`);
+        }
+
+        // 7) 在接管方窗口 B 中止任务，验证运行中置顶区自动清空无残留
+        await windowBPage.bringToFront();
+        await windowBPage.locator('[data-testid="composer-dock"] button:has-text("停止")').click();
+        await windowBPage.getByTestId("sidebar-running-sessions-section").waitFor({ state: "hidden", timeout: 10_000 });
+
+        return {
+          screenshot: confirmShot,
+          settingsShot,
+          mutexShot,
+          confirmTelemetry,
+          mutexTelemetry,
+          remoteBadgeText,
+          takenOverText
+        };
+      } finally {
+        if (windowBCtx) {
+          await windowBCtx.close().catch(() => {});
+        }
+        for (const sid of createdSessionIds) {
+          await rpcCall("session.abort", { sessionId: sid }, `10i-abort-${sid}`).catch(() => {});
+          await rpcCall("session.delete", { sessionId: sid }, `10i-del-${sid}`).catch(() => {});
+        }
+        await rpcCall(
+          "settings.update",
+          { worktreePreferences: origWorktreePrefs },
+          "10i-restore-settings"
+        ).catch(() => {});
+        await closeAnyModal(page).catch(() => {});
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）

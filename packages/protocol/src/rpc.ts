@@ -45,6 +45,7 @@ import {
   SessionSearchResponseSchema
 } from "./session-search.js";
 import {
+  SessionControlStateSchema,
   SessionGroupReferenceSchema,
   SessionGroupSchema,
   SessionSummarySchema
@@ -280,7 +281,9 @@ export const RpcMethodSchemas = {
       attachments: z.array(AttachmentRefSchema).default([]),
       modelId: z.string().optional(),
       permissionMode: PermissionModeSchema.optional(),
-      reasoningEffort: ReasoningEffortSchema.nullable().optional()
+      reasoningEffort: ReasoningEffortSchema.nullable().optional(),
+      clientId: z.string().min(1).optional(),
+      deviceLabel: z.string().max(120).optional()
     }),
     result: z.object({
       runId: z.string(),
@@ -290,7 +293,9 @@ export const RpcMethodSchemas = {
   "session.steer": {
     params: z.object({
       sessionId: z.string(),
-      content: z.string()
+      content: z.string(),
+      clientId: z.string().min(1).optional(),
+      deviceLabel: z.string().max(120).optional()
     }),
     result: z.object({
       steerId: z.string(),
@@ -299,7 +304,9 @@ export const RpcMethodSchemas = {
   },
   "session.abort": {
     params: z.object({
-      sessionId: z.string()
+      sessionId: z.string(),
+      clientId: z.string().min(1).optional(),
+      deviceLabel: z.string().max(120).optional()
     }),
     result: z.object({ aborted: z.boolean() })
   },
@@ -309,7 +316,9 @@ export const RpcMethodSchemas = {
       interruptId: z.string(),
       decision: z.enum(["approve", "edit", "reject"]),
       editedArgs: z.record(z.string(), z.unknown()).optional(),
-      note: z.string().optional()
+      note: z.string().optional(),
+      clientId: z.string().min(1).optional(),
+      deviceLabel: z.string().max(120).optional()
     }),
     result: z.object({ resumed: z.boolean() })
   },
@@ -317,7 +326,9 @@ export const RpcMethodSchemas = {
     params: z.object({
       sessionId: z.string(),
       interruptId: z.string(),
-      answers: z.record(z.string(), z.union([z.string(), z.array(z.string())]))
+      answers: z.record(z.string(), z.union([z.string(), z.array(z.string())])),
+      clientId: z.string().min(1).optional(),
+      deviceLabel: z.string().max(120).optional()
     }),
     result: z.object({ resumed: z.boolean() })
   },
@@ -326,9 +337,32 @@ export const RpcMethodSchemas = {
       sessionId: z.string(),
       interruptId: z.string(),
       resolution: z.enum(["resumed", "aborted"]),
-      note: z.string().optional()
+      note: z.string().optional(),
+      clientId: z.string().min(1).optional(),
+      deviceLabel: z.string().max(120).optional()
     }),
     result: z.object({ resumed: z.boolean() })
+  },
+  "session.takeoverControl": {
+    params: z.object({
+      sessionId: z.string().min(1),
+      clientId: z.string().min(1),
+      deviceLabel: z.string().max(120).optional()
+    }),
+    result: z.object({
+      sessionId: z.string(),
+      takenOver: z.boolean(),
+      control: SessionControlStateSchema,
+      previousController: SessionControlStateSchema.nullable().optional(),
+      session: SessionSummarySchema
+    })
+  },
+  "session.releaseControl": {
+    params: z.object({
+      sessionId: z.string().min(1),
+      clientId: z.string().min(1)
+    }),
+    result: z.object({ released: z.boolean() })
   },
   "session.sideChat": {
     params: z.object({

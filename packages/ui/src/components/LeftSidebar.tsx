@@ -36,6 +36,7 @@ import { canSwitchCloudExecutionMode } from "../bridge/platform-bridge.js";
 import { isEnvironmentGitRepo, useHarnessStore } from "../store/useHarnessStore.js";
 import {
   formatPermissionModeLabel,
+  formatRemoteSessionStatusBadge,
   formatSandboxStatusLabel,
   formatSessionTitleForDisplay
 } from "../utils/labels.js";
@@ -201,6 +202,7 @@ export const LeftSidebar: React.FC = () => {
     presets,
     environment,
     workspaceTree,
+    clientId,
     showToast
   } = useHarnessStore();
 
@@ -270,6 +272,23 @@ export const LeftSidebar: React.FC = () => {
   const pinnedSessions = useMemo(
     () => activeSessions.filter((s) => Boolean(s.isPinned)),
     [activeSessions]
+  );
+  const runningSessions = useMemo(
+    () =>
+      activeSessions
+        .filter(
+          (s) =>
+            s.status === "running" ||
+            s.status === "awaiting_approval" ||
+            s.status === "awaiting_clarification" ||
+            s.status === "awaiting_takeover"
+        )
+        .sort((a, b) => {
+          const aRemote = a.control && a.control.controllerClientId !== clientId ? 0 : 1;
+          const bRemote = b.control && b.control.controllerClientId !== clientId ? 0 : 1;
+          return aRemote - bRemote;
+        }),
+    [activeSessions, clientId]
   );
   const ungroupedSessions = useMemo(
     () =>
@@ -488,6 +507,8 @@ export const LeftSidebar: React.FC = () => {
     const active = item.id === activeSessionId;
     const isRenaming = renamingSessionId === item.id;
     const displayTitle = formatSessionTitleForDisplay(item.title);
+    const remoteBadge = formatRemoteSessionStatusBadge(item, clientId);
+    const rowTitle = remoteBadge ? `${displayTitle} · ${remoteBadge.fullTitle}` : displayTitle;
 
     return (
       <div
@@ -538,7 +559,7 @@ export const LeftSidebar: React.FC = () => {
               className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-hover ${
                 item.isUnread ? "font-medium" : ""
               } ${active || item.isUnread ? "text-fg" : "text-fg-secondary"}`}
-              title={displayTitle}
+              title={rowTitle}
             >
               {item.isUnread && (
                 <span
@@ -557,7 +578,22 @@ export const LeftSidebar: React.FC = () => {
                   />
                 </span>
               )}
-              <span className="truncate">{displayTitle}</span>
+              <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
+              {remoteBadge && (
+                <span
+                  data-testid={`session-remote-status-${item.id}`}
+                  title={remoteBadge.fullTitle}
+                  className={`max-w-[104px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                    remoteBadge.canTakeover
+                      ? "bg-status-accent-bg text-status-accent-fg"
+                      : remoteBadge.isRemote
+                        ? "bg-hover text-fg-muted"
+                        : "bg-accent-soft text-accent"
+                  }`}
+                >
+                  {remoteBadge.label}
+                </span>
+              )}
             </button>
 
             <button
@@ -886,6 +922,51 @@ export const LeftSidebar: React.FC = () => {
             className="px-2.5 py-6 text-center text-xs text-fg-muted"
           >
             暂无对话记录
+          </div>
+        )}
+
+        {runningSessions.length > 0 && (
+          <div className="mb-3" data-testid="sidebar-running-sessions-section">
+            <div className="mb-1 flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium tracking-wide text-accent">
+              <Sparkles className="h-3 w-3 shrink-0" />
+              <span>正在运行</span>
+            </div>
+            <div className="space-y-0.5">
+              {runningSessions.map((item) => {
+                const displayTitle = formatSessionTitleForDisplay(item.title);
+                const badge = formatRemoteSessionStatusBadge(item, clientId);
+                const fullTitle = badge ? `${displayTitle} · ${badge.fullTitle}` : displayTitle;
+                const active = item.id === activeSessionId;
+                return (
+                  <button
+                    key={`running-${item.id}`}
+                    type="button"
+                    data-testid={`sidebar-running-item-${item.id}`}
+                    title={fullTitle}
+                    onClick={() => void selectSession(item.id, true)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-hover ${
+                      active ? "bg-active text-fg font-medium" : "text-fg-secondary"
+                    }`}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
+                    {badge && (
+                      <span
+                        title={badge.fullTitle}
+                        className={`max-w-[104px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                          badge.canTakeover
+                            ? "bg-status-accent-bg text-status-accent-fg"
+                            : badge.isRemote
+                              ? "bg-hover text-fg-muted"
+                              : "bg-accent-soft text-accent"
+                        }`}
+                      >
+                        {badge.label}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 

@@ -49,6 +49,7 @@ import {
   isAwaitingInterruptStatus,
   resolveMessageTimelineSegments,
   resolveRightPaneVisibility,
+  resolveSessionControlRole,
   useHarnessStore,
   type PendingInterruptState,
   type UiChatMessage,
@@ -1732,8 +1733,9 @@ const ClarificationCard: React.FC<{
   interrupt: Extract<PendingInterruptState, { kind: "clarification" }>;
   storeSubmitting: boolean;
   storeError: string | null;
+  readOnlyBlocked?: boolean;
   onSubmit: (answers: Record<string, string | string[]>) => Promise<void>;
-}> = ({ interrupt, storeSubmitting, storeError, onSubmit }) => {
+}> = ({ interrupt, storeSubmitting, storeError, readOnlyBlocked = false, onSubmit }) => {
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [freeText, setFreeText] = useState<Record<string, string>>({});
   const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
@@ -1748,7 +1750,7 @@ const ClarificationCard: React.FC<{
   const canSubmit = isClarificationValid(interrupt.questions, answers, freeText);
 
   const handleOptionSelect = (q: ClarifyingQuestion, optionId: string) => {
-    if (isSubmitting) return;
+    if (isSubmitting || readOnlyBlocked) return;
     if (q.multiSelect) {
       setAnswers((prev) => {
         const current = Array.isArray(prev[q.id]) ? (prev[q.id] as string[]) : [];
@@ -1783,7 +1785,7 @@ const ClarificationCard: React.FC<{
   };
 
   const handleContinue = async () => {
-    if (!canSubmit || isSubmitting) return;
+    if (!canSubmit || isSubmitting || readOnlyBlocked) return;
     const payload = buildClarificationPayload(interrupt.questions, answers, freeText);
     if (Object.keys(payload).length === 0) return;
     await runAction("clarify", () => onSubmit(payload));
@@ -1844,7 +1846,7 @@ const ClarificationCard: React.FC<{
                       type="button"
                       role={q.multiSelect ? "checkbox" : "radio"}
                       aria-checked={selected}
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || readOnlyBlocked}
                       onClick={() => handleOptionSelect(q, opt.id)}
                       className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-65 border ${selected ? "bg-accent-soft" : "bg-sidebar"} ${selected ? "border-accent" : "border-subtle"}`}
                     >
@@ -1884,7 +1886,7 @@ const ClarificationCard: React.FC<{
                   type="text"
                   aria-label={`${q.question} 的自定义回答`}
                   placeholder="或输入自定义偏好..."
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || readOnlyBlocked}
                   value={freeText[q.id] ?? ""}
                   onChange={(e) => handleFreeTextChange(q, e.target.value)}
                   onKeyDown={(e) => {
@@ -1903,13 +1905,22 @@ const ClarificationCard: React.FC<{
 
       <InterruptErrorAlert message={displayError} />
 
+      {readOnlyBlocked && (
+        <div
+          data-testid="interrupt-remote-readonly-hint"
+          className="mt-2 rounded-lg bg-status-warn-bg px-2.5 py-1.5 text-[11px] text-status-warn-fg"
+        >
+          当前窗口为只读状态，请先在下方接管此会话后再提交。
+        </div>
+      )}
+
       <div className="mt-3 flex items-center justify-between gap-2">
         <span className="text-[11px] text-fg-muted">
           {!canSubmit ? "请选择一个选项或输入自定义回答后继续。" : ""}
         </span>
         <InterruptActionButton
           variant="primary"
-          disabled={!canSubmit || isSubmitting}
+          disabled={!canSubmit || isSubmitting || readOnlyBlocked}
           loading={submittingAction === "clarify"}
           muted={!canSubmit && !isSubmitting}
           onClick={() => void handleContinue()}
@@ -1925,8 +1936,9 @@ const ApprovalCard: React.FC<{
   interrupt: Extract<PendingInterruptState, { kind: "approval" }>;
   storeSubmitting: boolean;
   storeError: string | null;
+  readOnlyBlocked?: boolean;
   onSubmit: (decision: "approve" | "edit" | "reject") => Promise<void>;
-}> = ({ interrupt, storeSubmitting, storeError, onSubmit }) => {
+}> = ({ interrupt, storeSubmitting, storeError, readOnlyBlocked = false, onSubmit }) => {
   const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
     interrupt.interruptId,
     storeSubmitting,
@@ -1950,10 +1962,18 @@ const ApprovalCard: React.FC<{
         {JSON.stringify(interrupt.args, null, 2)}
       </pre>
       <InterruptErrorAlert message={displayError} />
+      {readOnlyBlocked && (
+        <div
+          data-testid="interrupt-remote-readonly-hint"
+          className="mt-2 rounded-lg bg-status-warn-bg px-2.5 py-1.5 text-[11px] text-status-warn-fg"
+        >
+          当前窗口为只读状态，请先在下方接管此会话后再操作。
+        </div>
+      )}
       <div className="mt-3 flex justify-end gap-2">
         <InterruptActionButton
           variant="secondary"
-          disabled={isSubmitting}
+          disabled={isSubmitting || readOnlyBlocked}
           loading={submittingAction === "reject"}
           onClick={() => void runAction("reject", () => onSubmit("reject"))}
         >
@@ -1961,7 +1981,7 @@ const ApprovalCard: React.FC<{
         </InterruptActionButton>
         <InterruptActionButton
           variant="primary"
-          disabled={isSubmitting}
+          disabled={isSubmitting || readOnlyBlocked}
           loading={submittingAction === "approve"}
           onClick={() => void runAction("approve", () => onSubmit("approve"))}
         >
@@ -1977,8 +1997,9 @@ const TakeoverCard: React.FC<{
   platformBridge: IPlatformBridge;
   storeSubmitting: boolean;
   storeError: string | null;
+  readOnlyBlocked?: boolean;
   onSubmit: (resolution: "resumed" | "aborted") => Promise<void>;
-}> = ({ interrupt, platformBridge, storeSubmitting, storeError, onSubmit }) => {
+}> = ({ interrupt, platformBridge, storeSubmitting, storeError, readOnlyBlocked = false, onSubmit }) => {
   const openPanels = useHarnessStore((s) => s.openPanels);
   const activeArtifactId = useHarnessStore((s) => s.activeArtifactId);
   const openBrowserPanel = useHarnessStore((s) => s.openBrowserPanel);
@@ -2034,6 +2055,15 @@ const TakeoverCard: React.FC<{
 
       <InterruptErrorAlert message={displayError} />
 
+      {readOnlyBlocked && (
+        <div
+          data-testid="interrupt-remote-readonly-hint"
+          className="mt-2 rounded-lg bg-status-warn-bg px-2.5 py-1.5 text-[11px] text-status-warn-fg"
+        >
+          当前窗口为只读状态，请先在下方接管此会话后再交还或取消。
+        </div>
+      )}
+
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <Button
@@ -2066,7 +2096,7 @@ const TakeoverCard: React.FC<{
         <div className="flex items-center gap-2">
           <InterruptActionButton
             variant="secondary"
-            disabled={isSubmitting}
+            disabled={isSubmitting || readOnlyBlocked}
             loading={submittingAction === "aborted"}
             onClick={() => void runAction("aborted", () => onSubmit("aborted"))}
           >
@@ -2074,7 +2104,7 @@ const TakeoverCard: React.FC<{
           </InterruptActionButton>
           <InterruptActionButton
             variant="primary"
-            disabled={isSubmitting}
+            disabled={isSubmitting || readOnlyBlocked}
             loading={submittingAction === "resumed"}
             onClick={() => void runAction("resumed", () => onSubmit("resumed"))}
           >
@@ -2093,12 +2123,24 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
     pendingInterrupt,
     interruptSubmitting,
     interruptError,
+    clientId,
+    activeSessionStatus,
+    activeSessionControl,
+    sessionControlTakenOverBy,
     submitClarification,
     submitApproval,
     submitTakeover
   } = useHarnessStore();
 
   if (!pendingInterrupt) return null;
+
+  const readOnlyBlocked =
+    resolveSessionControlRole({
+      clientId,
+      activeSessionStatus,
+      activeSessionControl,
+      sessionControlTakenOverBy
+    }) !== "controller";
 
   if (pendingInterrupt.kind === "clarification") {
     return (
@@ -2107,6 +2149,7 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
         interrupt={pendingInterrupt}
         storeSubmitting={interruptSubmitting}
         storeError={interruptError}
+        readOnlyBlocked={readOnlyBlocked}
         onSubmit={submitClarification}
       />
     );
@@ -2119,6 +2162,7 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
         interrupt={pendingInterrupt}
         storeSubmitting={interruptSubmitting}
         storeError={interruptError}
+        readOnlyBlocked={readOnlyBlocked}
         onSubmit={submitApproval}
       />
     );
@@ -2131,6 +2175,7 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
       platformBridge={platformBridge}
       storeSubmitting={interruptSubmitting}
       storeError={interruptError}
+      readOnlyBlocked={readOnlyBlocked}
       onSubmit={submitTakeover}
     />
   );
@@ -2754,6 +2799,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
             <div data-testid="empty-session-welcome-wrapper" className="my-auto w-full">
               <EmptySessionWelcome />
             </div>
+            <PendingInterruptCard platformBridge={platformBridge} />
             <SessionErrorCard />
           </div>
         ) : (

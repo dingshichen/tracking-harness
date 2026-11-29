@@ -26,6 +26,42 @@ export interface DeterministicMockChatModelOptions extends BaseChatModelParams {
   }>;
 }
 
+function extractSlowDelayMs(messages: BaseMessage[]): number {
+  const lastMsg = messages[messages.length - 1];
+  if (lastMsg instanceof ToolMessage || lastMsg?.getType() === "tool") {
+    return 0;
+  }
+  const lastUserText = [...messages].reverse().find((m) => m.getType() === "human");
+  const prompt = lastUserText ? extractTextContent(lastUserText.content) : "";
+  const match = prompt.match(/\[slow:(\d{2,5})\]/i);
+  if (!match) return 0;
+  const parsed = Number.parseInt(match[1] ?? "0", 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.min(15_000, Math.max(100, parsed));
+}
+
+async function waitWithAbortSignal(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (delayMs <= 0) return;
+  if (signal?.aborted) {
+    throw new Error("Mock model generation aborted");
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, delayMs);
+    const onAbort = () => {
+      clearTimeout(timer);
+      cleanup();
+      reject(new Error("Mock model generation aborted"));
+    };
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /**
  * 确定性 mock ChatModel，支持 LangChain 工具绑定、流式数据块、
  * 推理轨迹，以及通过脚本或提示词驱动的行为（澄清卡片、todos、
@@ -75,9 +111,13 @@ export class DeterministicMockChatModel extends BaseChatModel {
 
   async _generate(
     messages: BaseMessage[],
-    _options: this["ParsedCallOptions"],
+    options: this["ParsedCallOptions"],
     runManager?: CallbackManagerForLLMRun
   ): Promise<ChatResult> {
+    const slowMs = extractSlowDelayMs(messages);
+    if (slowMs > 0) {
+      await waitWithAbortSignal(slowMs, options?.signal);
+    }
     const next = this.resolveNextResponse(messages);
     const toolCalls = (next.toolCalls ?? []).map((tc, idx) => ({
       id: tc.id ?? `mock_tc_${idx}_${Math.random().toString(36).slice(2, 7)}`,
@@ -130,9 +170,10 @@ export class DeterministicMockChatModel extends BaseChatModel {
 
   override async *_streamResponseChunks(
     messages: BaseMessage[],
-    _options: this["ParsedCallOptions"],
+    options: this["ParsedCallOptions"],
     runManager?: CallbackManagerForLLMRun
   ): AsyncGenerator<ChatGenerationChunk> {
+    const slowMs = extractSlowDelayMs(messages);
     const next = this.resolveNextResponse(messages);
     const toolCalls = (next.toolCalls ?? []).map((tc, idx) => ({
       id: tc.id ?? `mock_tc_${idx}_${Math.random().toString(36).slice(2, 7)}`,
@@ -163,6 +204,10 @@ export class DeterministicMockChatModel extends BaseChatModel {
         });
       }
       yield reasoningChunk;
+    }
+
+    if (slowMs > 0) {
+      await waitWithAbortSignal(slowMs, options?.signal);
     }
 
     const words = next.content ? next.content.split(/(\s+)/) : [""];

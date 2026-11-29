@@ -1785,4 +1785,211 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       await reopenDriver.close();
     }
   }, 20_000);
+
+  it("enforces single-user remote control takeover, epoch mutex, SSE broadcast, and defaultAllowRemoteControl=false (#168)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-ctrl-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const rpcAs = async (
+      clientId: string,
+      deviceLabel: string,
+      method: string,
+      params: Record<string, unknown> = {}
+    ) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Harness-Client-Id": clientId,
+          "X-Harness-Device-Label": encodeURIComponent(deviceLabel)
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: Math.random(), method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    const settingsRes = await rpcAs("cli-a", "Web 窗口 A", "settings.update", {
+      activeModelId: "prov-mock::mock-echo-agent",
+      providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-mock::mock-echo-agent",
+          providerId: "prov-mock",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock Agent",
+          enabled: true
+        }
+      ],
+      worktreePreferences: {
+        worktreeBranchPrefix: "th/",
+        defaultUseWorktree: false,
+        defaultAllowRemoteControl: true
+      }
+    });
+    expect(settingsRes.error).toBeUndefined();
+
+    // 1. 窗口 A 创建会话并发送慢速任务，进入 running 并持有控制权
+    const created = (await rpcAs("cli-a", "Web 窗口 A", "session.create", {
+      title: "跨窗口接管测试会话"
+    })).result as { id: string };
+    const sendRes = await rpcAs("cli-a", "Web 窗口 A", "session.send", {
+      sessionId: created.id,
+      content: "[slow:3000] Running task for remote takeover"
+    });
+    expect(sendRes.error).toBeUndefined();
+
+    const listAfterSend = (await rpcAs("cli-b", "Web 窗口 B", "session.list")).result as Array<{
+      id: string;
+      status: string;
+      control?: {
+        controllerClientId: string;
+        controllerDeviceLabel?: string;
+        controlEpoch: number;
+        allowRemoteControl: boolean;
+      };
+    }>;
+    const runningItem = listAfterSend.find((item) => item.id === created.id);
+    expect(runningItem?.status).toBe("running");
+    expect(runningItem?.control?.controllerClientId).toBe("cli-a");
+    expect(runningItem?.control?.controllerDeviceLabel).toBe("Web 窗口 A");
+    expect(runningItem?.control?.allowRemoteControl).toBe(true);
+
+    // 2. 窗口 A 挂载 SSE 实时订阅
+    const sseAbort = new AbortController();
+    const sseEvents: HarnessEventEnvelope[] = [];
+    const ssePromise = (async () => {
+      const resp = await fetch(`${baseUrl}/events/${encodeURIComponent(created.id)}?afterSeq=0`, {
+        signal: sseAbort.signal
+      });
+      const reader = resp.body!.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split("\n\n");
+          buf = frames.pop() ?? "";
+          for (const frame of frames) {
+            for (const line of frame.split("\n")) {
+              if (line.startsWith("data: ")) {
+                sseEvents.push(JSON.parse(line.slice(6)) as HarnessEventEnvelope);
+              }
+            }
+          }
+        }
+      } catch {
+        // abort cleanup
+      }
+    })();
+
+    // 3. 窗口 B 未接管前禁止纠偏或中止
+    const blockedSteer = await rpcAs("cli-b", "Web 窗口 B", "session.steer", {
+      sessionId: created.id,
+      content: "未经接管尝试插话"
+    });
+    expect(blockedSteer.error?.message ?? "").toContain("当前会话正由其他窗口控制");
+
+    const blockedAbort = await rpcAs("cli-b", "Web 窗口 B", "session.abort", {
+      sessionId: created.id
+    });
+    expect(blockedAbort.error?.message ?? "").toContain("当前会话正由其他窗口控制");
+
+    // 4. 窗口 B 发起接管控制权：原子递增 epoch 并通过 SSE 通知窗口 A
+    const takeoverRes = await rpcAs("cli-b", "Web 窗口 B", "session.takeoverControl", {
+      sessionId: created.id,
+      clientId: "cli-b",
+      deviceLabel: "Web 窗口 B"
+    });
+    expect(takeoverRes.error).toBeUndefined();
+    const takeoverPayload = takeoverRes.result as {
+      takenOver: boolean;
+      control: { controllerClientId: string; controlEpoch: number };
+      previousController?: { controllerClientId: string } | null;
+    };
+    expect(takeoverPayload.takenOver).toBe(true);
+    expect(takeoverPayload.control.controllerClientId).toBe("cli-b");
+    expect(takeoverPayload.control.controlEpoch).toBeGreaterThan(
+      runningItem!.control!.controlEpoch
+    );
+    expect(takeoverPayload.previousController?.controllerClientId).toBe("cli-a");
+
+    const sseDeadline = Date.now() + 4000;
+    while (
+      Date.now() < sseDeadline &&
+      !sseEvents.some(
+        (e) =>
+          e.event.type === "control.transferred" &&
+          e.event.controllerClientId === "cli-b" &&
+          !e.replay
+      )
+    ) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(
+      sseEvents.some(
+        (e) =>
+          e.event.type === "control.transferred" &&
+          e.event.controllerClientId === "cli-b" &&
+          e.event.previousControllerClientId === "cli-a"
+      )
+    ).toBe(true);
+    sseAbort.abort();
+    await ssePromise;
+
+    // 5. 接管后窗口 A 失去控制权，窗口 B 可正常中止任务并清空活跃控制锁
+    const aBlockedAfterTakeover = await rpcAs("cli-a", "Web 窗口 A", "session.abort", {
+      sessionId: created.id
+    });
+    expect(aBlockedAfterTakeover.error?.message ?? "").toContain("当前会话正由其他窗口控制");
+
+    const bAbortRes = await rpcAs("cli-b", "Web 窗口 B", "session.abort", {
+      sessionId: created.id
+    });
+    expect(bAbortRes.error).toBeUndefined();
+    expect((bAbortRes.result as { aborted: boolean }).aborted).toBe(true);
+
+    const listAfterAbort = (await rpcAs("cli-b", "Web 窗口 B", "session.list")).result as Array<{
+      id: string;
+      status: string;
+      control?: unknown;
+    }>;
+    const pausedItem = listAfterAbort.find((item) => item.id === created.id);
+    expect(pausedItem?.status).toBe("paused");
+    expect(pausedItem?.control).toBeUndefined();
+
+    // 6. 关闭 defaultAllowRemoteControl 后新建运行中会话禁止其他窗口接管
+    await rpcAs("cli-a", "Web 窗口 A", "settings.update", {
+      worktreePreferences: { defaultAllowRemoteControl: false }
+    });
+    const closedSession = (await rpcAs("cli-a", "Web 窗口 A", "session.create", {
+      title: "关闭远程接管会话"
+    })).result as { id: string };
+    await rpcAs("cli-a", "Web 窗口 A", "session.send", {
+      sessionId: closedSession.id,
+      content: "[slow:2500] Locked remote control run"
+    });
+    const deniedTakeover = await rpcAs("cli-b", "Web 窗口 B", "session.takeoverControl", {
+      sessionId: closedSession.id,
+      clientId: "cli-b",
+      deviceLabel: "Web 窗口 B"
+    });
+    expect(deniedTakeover.error?.message ?? "").toContain("未开启远程接管");
+
+    // 原窗口 A 清理收尾
+    await rpcAs("cli-a", "Web 窗口 A", "session.abort", { sessionId: closedSession.id });
+  }, 20_000);
 });
