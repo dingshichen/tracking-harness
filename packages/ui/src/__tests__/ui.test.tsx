@@ -8414,12 +8414,16 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
 
       const firstRender = render(<LoginView platformBridge={bridge} />);
       await waitFor(() => {
-        expect(screen.getByText("登录 Tracking Harness")).toBeTruthy();
+        expect(screen.getByRole("heading", { name: "Tracking Harness" })).toBeTruthy();
         expect(screen.getByRole("button", { name: /前往浏览器初始化并登录/ })).toBeTruthy();
       });
       expect(screen.queryByLabelText("Control Center URL")).toBeNull();
       expect(screen.queryByLabelText("Email")).toBeNull();
       expect(screen.queryByLabelText("Password")).toBeNull();
+      expect(screen.queryByText(/通过浏览器中控门户/)).toBeNull();
+      expect(screen.queryByText(/首次部署将在浏览器/)).toBeNull();
+      expect(screen.queryByText(/点击下方按钮后/)).toBeNull();
+      expect(screen.queryByText(/中控门户地址/)).toBeNull();
       expect(setCcUrlSpy).toHaveBeenCalledWith("http://127.0.0.1:17721");
       expect(checkStatus).toHaveBeenCalledWith("http://127.0.0.1:17721");
 
@@ -8435,9 +8439,20 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
         ssoAuthorizeUrl: "http://127.0.0.1:17722/sso/authorize?state=abc"
       });
       render(<LoginView platformBridge={bridge} />);
-      expect(screen.getByTestId("sso-waiting-browser-panel")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "重新打开浏览器" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "复制登录链接" })).toBeTruthy();
+      const waitingPanel = screen.getByTestId("sso-waiting-browser-panel");
+      expect(waitingPanel).toBeTruthy();
+      expect(within(waitingPanel).getByText("在浏览器中完成登录")).toBeTruthy();
+      expect(screen.queryByText(/已为您打开中控门户网页/)).toBeNull();
+      expect(screen.queryByTestId("sso-manual-url-box")).toBeNull();
+      expect(screen.getByRole("button", { name: "重新打开" })).toBeTruthy();
+      const copyBtn = screen.getByRole("button", { name: "复制链接" });
+      expect(copyBtn).toBeTruthy();
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(screen.getByTestId("sso-manual-url-box").textContent).toContain(
+          "http://127.0.0.1:17722/sso/authorize?state=abc"
+        );
+      });
       fireEvent.click(screen.getByRole("button", { name: "取消" }));
       expect(cancelSsoSpy).toHaveBeenCalledTimes(1);
 
@@ -8445,7 +8460,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       useHarnessStore.setState({ ssoFlowState: "idle", ssoAuthorizeUrl: null });
       render(<LoginView platformBridge={{ ...bridge, isDesktop: true, platform: "windows" }} />);
       expect(screen.queryByLabelText("Control Center URL")).toBeNull();
-      expect(screen.getByText(/桌面端通过本地守护进程在本地运行/)).toBeTruthy();
+      expect(screen.queryByText(/桌面端通过本地守护进程在本地运行/)).toBeNull();
     } finally {
       useHarnessStore.setState(realActions);
     }

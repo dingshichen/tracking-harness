@@ -7122,7 +7122,10 @@ async function main() {
     await runScenario(scenarios, "11-desktop-renderer-1440", async () => {
       await desktopPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
       await desktopPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
-      await desktopPage.locator('text=桌面端通过本地守护进程在本地运行').waitFor({ state: "visible", timeout: 5_000 });
+      await desktopPage.locator('[data-testid="login-window-header"]').waitFor({ state: "visible", timeout: 5_000 });
+      if ((await desktopPage.locator('text=桌面端通过本地守护进程在本地运行').count()) !== 0) {
+        throw new Error("Desktop 登录页不应再展示架构旁白页脚 (#184)");
+      }
       const desktopSsoBtn = desktopPage.locator('[data-testid="sso-browser-login-btn"]');
       await desktopSsoBtn.waitFor({ state: "visible", timeout: 10_000 });
 
