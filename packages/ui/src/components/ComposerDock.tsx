@@ -839,7 +839,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   const handlePickFolder = async () => {
     closePlusMenu();
-    if (platformBridge.pickFolder) {
+    if (
+      platformBridge.pickFolder &&
+      (environment?.mode === "local" ||
+        !(authStatus === "authenticated" && executionMode === "cloud"))
+    ) {
       try {
         const dir = await platformBridge.pickFolder();
         if (dir) {

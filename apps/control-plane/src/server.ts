@@ -259,6 +259,7 @@ export async function createControlPlaneServer(
     orgMcpCatalogService,
     webToolsService,
     quotaUsageService,
+    auditService,
     resolvePublicLlmGatewayUrl,
     resolvePublicWebToolsGatewayUrl,
     resolvePublicMcpOAuthGatewayUrl

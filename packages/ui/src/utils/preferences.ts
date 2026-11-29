@@ -37,6 +37,53 @@ export const UI_PREF_KEYS = [
   "recentWorkspaceRoots"
 ] as const;
 
+export const SCOPED_SESSION_PREF_KEYS = [
+  "localActiveSessionId",
+  "cloudActiveSessionByWorkspace"
+] as const;
+
+export type StoredUiPrefsRecord = Partial<
+  Record<(typeof UI_PREF_KEYS)[number], unknown>
+> & {
+  localActiveSessionId?: string | null;
+  cloudActiveSessionByWorkspace?: Record<string, string | null>;
+};
+
+export function readStoredUiPrefs(): StoredUiPrefsRecord {
+  try {
+    return JSON.parse(globalThis.localStorage?.getItem(UI_PREFS_KEY) ?? "{}") as StoredUiPrefsRecord;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 按运行作用域隔离读取本地最近打开会话 ID，避免桌面端本机与云端会话互相覆盖。
+ * @author ding.shichen
+ */
+export function readScopedActiveSessionId(
+  scope: "local-daemon" | "cloud",
+  workspaceId?: string | null,
+  stored: StoredUiPrefsRecord = readStoredUiPrefs()
+): string | null {
+  if (scope === "local-daemon") {
+    if (typeof stored.localActiveSessionId === "string" && stored.localActiveSessionId.trim()) {
+      return stored.localActiveSessionId;
+    }
+    return typeof stored.activeSessionId === "string" && stored.activeSessionId.trim()
+      ? stored.activeSessionId
+      : null;
+  }
+  const map = stored.cloudActiveSessionByWorkspace;
+  if (workspaceId && map && typeof map === "object") {
+    const scoped = map[workspaceId];
+    if (typeof scoped === "string" && scoped.trim()) {
+      return scoped;
+    }
+  }
+  return null;
+}
+
 /**
  * 规范化工作区目录路径作为去重比较键（统一斜杠、移除尾部冗余斜杠并兼容 Windows 盘符大小写）。
  * @author ding.shichen
@@ -119,20 +166,6 @@ export const VIEW_DENSITY_OPTIONS: ReadonlyArray<{
   { id: "verbose", label: "详细", description: "默认展开工具参数、执行输出与思考过程" }
 ];
 
-export function readStoredUiPrefs(): Partial<
-  Record<(typeof UI_PREF_KEYS)[number], unknown>
-> {
-  try {
-    return JSON.parse(globalThis.localStorage?.getItem(UI_PREFS_KEY) ?? "{}");
-  } catch {
-    return {};
-  }
-}
-
-/**
- * 将正文字号缩放系数同步至根节点 CSS 变量，统一驱动对话正文、侧边对话与产物预览字体。
- * @author ding.shichen
- */
 export function applyFontScaleToDocument(preset: FontSizePreset): void {
   if (typeof document === "undefined") return;
   const factor = FONT_SCALE_FACTORS[preset] ?? 1;

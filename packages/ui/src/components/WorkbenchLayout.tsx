@@ -186,7 +186,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     insertIntoComposer,
     sendSideChat,
     toastMessage,
-    showToast
+    showToast,
+    deepLinkError,
+    clearDeepLinkError
   } = useHarnessStore();
 
   const { openContextMenu } = useContextMenu();
@@ -736,6 +738,24 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
             )}
           </div>
         </header>
+
+        {deepLinkError && (
+          <div
+            role="alert"
+            data-testid="session-deeplink-error"
+            className="flex shrink-0 items-center justify-between gap-3 px-4 py-2 text-xs bg-status-danger-bg text-status-danger-fg border-b border-subtle"
+          >
+            <span className="min-w-0 truncate">{deepLinkError}</span>
+            <button
+              type="button"
+              aria-label="关闭提示"
+              onClick={clearDeepLinkError}
+              className="shrink-0 rounded-md p-1 transition hover:bg-hover"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Elastic Multi-Panel Workspace Area */}
         <div ref={workspaceRef} className="flex min-h-0 flex-1 overflow-hidden">

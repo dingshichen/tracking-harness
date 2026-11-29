@@ -18100,3 +18100,830 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
     );
   });
 });
+
+describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", () => {
+  const realClient = useHarnessStore.getState().client;
+  const realControlCenterClient = useHarnessStore.getState().controlCenterClient;
+  const realInit = useHarnessStore.getState().init;
+  const realBootstrapControlCenter = useHarnessStore.getState().bootstrapControlCenter;
+  const realSelectSession = useHarnessStore.getState().selectSession;
+  const realRefreshControlCenterData = useHarnessStore.getState().refreshControlCenterData;
+  const realSyncLocalDaemonRuntimeContext =
+    useHarnessStore.getState().syncLocalDaemonRuntimeContext;
+
+  const setTestBrowserUrl = (nextUrl: string) => {
+    const win = window as unknown as { happyDOM?: { setURL?: (url: string) => void } };
+    if (typeof win.happyDOM?.setURL === "function") {
+      win.happyDOM.setURL(nextUrl);
+      return;
+    }
+    window.history.replaceState({}, "", nextUrl);
+  };
+
+  const resetCloudTestState = () => {
+    cleanup();
+    window.localStorage.clear();
+    setTestBrowserUrl("http://127.0.0.1:17723/");
+    globalThis.fetch = REAL_FETCH;
+    window.fetch = REAL_FETCH;
+    useHarnessStore.setState({
+      client: realClient,
+      controlCenterClient: realControlCenterClient,
+      platformBridge: null,
+      authStatus: "checking",
+      authError: null,
+      executionMode: "cloud",
+      switchingExecutionMode: false,
+      deepLinkError: null,
+      currentUser: null,
+      activeOrg: null,
+      orgRole: null,
+      organizations: [],
+      workspaces: [],
+      activeWorkspaceId: null,
+      sessions: [],
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      messages: [],
+      artifacts: [],
+      todos: [],
+      diffs: [],
+      pendingInterrupt: null,
+      connected: false,
+      connectionError: null,
+      environment: null,
+      init: realInit,
+      bootstrapControlCenter: realBootstrapControlCenter,
+      selectSession: realSelectSession,
+      refreshControlCenterData: realRefreshControlCenterData,
+      syncLocalDaemonRuntimeContext: realSyncLocalDaemonRuntimeContext
+    });
+  };
+
+  beforeEach(() => {
+    resetCloudTestState();
+  });
+
+  afterEach(() => {
+    resetCloudTestState();
+    vi.restoreAllMocks();
+  });
+
+  function createSessionSummary(overrides: Partial<SessionSummary>): SessionSummary {
+    const now = new Date().toISOString();
+    return {
+      id: "sess-default",
+      title: "会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 1,
+      createdAt: now,
+      updatedAt: now,
+      ...overrides
+    };
+  }
+
+  function installCloudFetchRouter(params: {
+    cloudUrl: string;
+    localUrl?: string;
+    workspaces: Array<{
+      id: string;
+      name: string;
+      lastActiveSessionId?: string | null;
+      sessions: SessionSummary[];
+      details: Record<string, { detail: unknown }>;
+    }>;
+    localSessions?: SessionSummary[];
+    localDetails?: Record<string, { detail: unknown }>;
+    onPreferencePatch?: (workspaceId: string, lastActiveSessionId: string | null) => void;
+  }) {
+    const localSessions = params.localSessions ?? [];
+    const localDetails = params.localDetails ?? {};
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+
+      if (url.startsWith(`${params.cloudUrl}/api/me/workspaces`) && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify(
+            params.workspaces.map((ws) => ({
+              id: ws.id,
+              orgId: "org-1",
+              ownerUserId: "user-1",
+              name: ws.name,
+              status: "active",
+              sandboxStatus: "running",
+              lastActiveSessionId: ws.lastActiveSessionId ?? null,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString()
+            }))
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      const prefMatch = url.match(/\/api\/me\/workspaces\/([^/]+)\/preferences$/);
+      if (prefMatch && init?.method === "PATCH") {
+        const wsId = decodeURIComponent(prefMatch[1]!);
+        const body = JSON.parse(String(init.body || "{}")) as { lastActiveSessionId: string | null };
+        const ws = params.workspaces.find((item) => item.id === wsId);
+        if (!ws) {
+          return new Response(JSON.stringify({ error: "工作区不存在" }), { status: 404 });
+        }
+        ws.lastActiveSessionId = body.lastActiveSessionId;
+        params.onPreferencePatch?.(wsId, body.lastActiveSessionId);
+        return new Response(
+          JSON.stringify({
+            id: ws.id,
+            orgId: "org-1",
+            ownerUserId: "user-1",
+            name: ws.name,
+            status: "active",
+            sandboxStatus: "running",
+            lastActiveSessionId: ws.lastActiveSessionId,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.includes("/api/me/cloud-sessions/resolve")) {
+        const parsedUrl = new URL(url);
+        const targetSid = parsedUrl.searchParams.get("sessionId") ?? "";
+        const targetWsId = parsedUrl.searchParams.get("workspaceId");
+        const candidates = targetWsId
+          ? params.workspaces.filter((w) => w.id === targetWsId)
+          : params.workspaces;
+        for (const ws of candidates) {
+          const hit = ws.sessions.find((s) => s.id === targetSid);
+          if (hit) {
+            return new Response(
+              JSON.stringify({
+                workspaceId: ws.id,
+                workspaceName: ws.name,
+                sessionId: hit.id,
+                title: hit.title,
+                status: hit.status
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+        }
+        return new Response(JSON.stringify({ error: "会话不存在或当前账号无权访问。" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+
+      if (url.startsWith(`${params.cloudUrl}/api/me/catalog`)) {
+        return new Response(
+          JSON.stringify({
+            models: [],
+            policy: {
+              defaultPermissionMode: "auto",
+              allowedPermissionModes: ["ask", "plan", "code", "auto"],
+              systemInstructionsPrefix: ""
+            }
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.startsWith(`${params.cloudUrl}/api/me/runtime-context`)) {
+        return new Response(
+          JSON.stringify({
+            managed: true,
+            allowLocalCustomProviders: true,
+            llmGatewayBaseUrl: `${params.cloudUrl}/llm`,
+            llmToken: "llm-tok",
+            models: [],
+            policy: {
+              defaultPermissionMode: "auto",
+              allowedPermissionModes: ["ask", "plan", "code", "auto"],
+              systemInstructionsPrefix: ""
+            }
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.startsWith(`${params.cloudUrl}/api/auth/me`)) {
+        return new Response(
+          JSON.stringify({
+            user: {
+              id: "user-1",
+              email: "alice@example.com",
+              displayName: "Alice",
+              platformRole: "user",
+              status: "active",
+              createdAt: new Date().toISOString()
+            },
+            activeOrg: {
+              id: "org-1",
+              slug: "acme",
+              name: "Acme",
+              status: "active",
+              defaultPermissionMode: "auto",
+              allowedPermissionModes: ["ask", "plan", "code", "auto"],
+              maxSandboxes: 5,
+              maxRunningSandboxes: 5,
+              sandboxImage: "img",
+              systemInstructionsPrefix: "",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString()
+            },
+            orgRole: "member",
+            organizations: [],
+            currentSessionId: "auth-sess-169"
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.startsWith(`${params.cloudUrl}/api/auth/ws-ticket`)) {
+        return new Response(
+          JSON.stringify({ ticket: "vnc-ticket-169", expiresAt: new Date().toISOString() }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.startsWith(`${params.cloudUrl}/api/`)) {
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+
+      if (params.localUrl && url.startsWith(`${params.localUrl}/internal/runtime-context`)) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+
+      if (url.endsWith("/rpc")) {
+        const body = JSON.parse(String(init?.body || "{}")) as {
+          id: unknown;
+          method: string;
+          params?: Record<string, unknown>;
+        };
+        const isLocal = Boolean(params.localUrl && url.startsWith(params.localUrl));
+        const hdrs = new Headers(init?.headers);
+        const wsId = hdrs.get("x-workspace-id") ?? params.workspaces[0]?.id;
+        const ws = params.workspaces.find((w) => w.id === wsId) ?? params.workspaces[0]!;
+        const sessions = isLocal ? localSessions : ws.sessions;
+        const details = isLocal ? localDetails : ws.details;
+
+        let result: unknown = {};
+        switch (body.method) {
+          case "session.list":
+            result = sessions;
+            break;
+          case "session.get": {
+            const sid = String(body.params?.sessionId ?? "");
+            const found = details[sid];
+            if (!found) {
+              return new Response(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: body.id,
+                  error: { code: -32000, message: `Session not found: ${sid}` }
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } }
+              );
+            }
+            result = found.detail;
+            break;
+          }
+          case "sessionGroup.list":
+          case "skills.list":
+          case "memories.list":
+          case "preset.list":
+          case "routine.list":
+          case "workspace.tree":
+            result = [];
+            break;
+          case "settings.get":
+            result = {
+              providers: [],
+              models: [],
+              mcpServers: [],
+              plugins: [],
+              gateways: [],
+              permissionMode: "auto"
+            };
+            break;
+          case "workspace.env":
+            result = isLocal
+              ? {
+                  hostLabel: "This computer",
+                  mode: "local",
+                  platform: "win32",
+                  workspaceRoots: ["D:/local-repo"],
+                  activeRoot: "D:/local-repo"
+                }
+              : {
+                  hostLabel: "Cloud Sandbox",
+                  mode: "sandbox",
+                  platform: "linux",
+                  sandboxId: "sb-169",
+                  workspaceRoots: ["/workspace"],
+                  activeRoot: "/workspace"
+                };
+            break;
+          case "workspace.contextPreview":
+            result = null;
+            break;
+          default:
+            result = {};
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as unknown as typeof fetch;
+    window.fetch = globalThis.fetch;
+  }
+
+  it("新设备空 localStorage 登录依据服务端 lastActiveSessionId 恢复会话并同步运行/挂起态", async () => {
+    window.localStorage.clear();
+    const cloudUrl = "http://127.0.0.1:17721";
+    const sFirst = createSessionSummary({ id: "sess-first", title: "列表中首条会话" });
+    const sTarget = createSessionSummary({
+      id: "sess-takeover",
+      title: "跨设备接管会话",
+      status: "awaiting_takeover"
+    });
+    const patched: Array<{ wsId: string; sessionId: string | null }> = [];
+
+    installCloudFetchRouter({
+      cloudUrl,
+      workspaces: [
+        {
+          id: "ws-cloud-1",
+          name: "研发云工作区",
+          lastActiveSessionId: sTarget.id,
+          sessions: [sFirst, sTarget],
+          details: {
+            [sFirst.id]: {
+              detail: {
+                session: sFirst,
+                events: [],
+                todos: [],
+                diffs: [],
+                artifacts: []
+              }
+            },
+            [sTarget.id]: {
+              detail: {
+                session: sTarget,
+                events: [
+                  {
+                    seq: 1,
+                    sessionId: sTarget.id,
+                    runId: "run-1",
+                    timestamp: new Date().toISOString(),
+                    event: { type: "message.user", messageId: "u1", content: "登录校验门户" }
+                  },
+                  {
+                    seq: 2,
+                    sessionId: sTarget.id,
+                    runId: "run-1",
+                    timestamp: new Date().toISOString(),
+                    event: {
+                      type: "session.status",
+                      status: "awaiting_takeover",
+                      reason: "需要登录"
+                    }
+                  },
+                  {
+                    seq: 3,
+                    sessionId: sTarget.id,
+                    runId: "run-1",
+                    timestamp: new Date().toISOString(),
+                    event: {
+                      type: "takeover.requested",
+                      interruptId: "int-takeover-169",
+                      reason: "login",
+                      url: "https://portal.example.com/login",
+                      vncUrl: "ws://127.0.0.1:17721/vnc/ws-cloud-1",
+                      message: "请完成页面登录"
+                    }
+                  }
+                ],
+                todos: [],
+                diffs: [],
+                artifacts: [
+                  {
+                    artifactId: "art-169",
+                    title: "Handoff Note",
+                    kind: "markdown",
+                    content: "# Handoff"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      onPreferencePatch: (wsId, sessionId) => patched.push({ wsId, sessionId })
+    });
+
+    const ccClient = new ControlCenterClient(cloudUrl);
+    ccClient.setTokens("access-169", "refresh-169");
+    vi.spyOn(ccClient, "refreshWithToken").mockResolvedValue({
+      accessToken: "access-169",
+      refreshToken: "refresh-169",
+      expiresInSec: 900,
+      user: {
+        id: "user-1",
+        email: "alice@example.com",
+        displayName: "Alice",
+        platformRole: "user",
+        status: "active",
+        createdAt: new Date().toISOString()
+      },
+      activeOrg: {
+        id: "org-1",
+        slug: "acme",
+        name: "Acme",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["ask", "plan", "code", "auto"],
+        maxSandboxes: 5,
+        maxRunningSandboxes: 5,
+        sandboxImage: "img",
+        systemInstructionsPrefix: "",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      },
+      orgRole: "member",
+      organizations: []
+    });
+
+    useHarnessStore.setState({ controlCenterClient: ccClient });
+
+    const bridge = createBrowserPlatformBridge({
+      platform: "web",
+      isDesktop: false,
+      runtimeMode: "cloud",
+      defaultServerUrl: cloudUrl,
+      defaultControlCenterUrl: cloudUrl,
+      requireControlCenterAuth: true
+    });
+    await bridge.saveAuthSession?.({ controlCenterUrl: cloudUrl, refreshToken: "refresh-169" });
+
+    await useHarnessStore.getState().bootstrapControlCenter(bridge);
+
+    const st = useHarnessStore.getState();
+    expect(st.authStatus).toBe("authenticated");
+    expect(st.activeSessionId).toBe(sTarget.id);
+    expect(st.activeSessionStatus).toBe("awaiting_takeover");
+    expect(st.pendingInterrupt?.kind).toBe("takeover");
+    expect(st.artifacts).toHaveLength(1);
+    await waitFor(() => {
+      const latest = useHarnessStore.getState();
+      expect(
+        latest.pendingInterrupt?.kind === "takeover" ? latest.pendingInterrupt.vncUrl : ""
+      ).toContain("ticket=vnc-ticket-169");
+    });
+
+    // 切换到另一会话时主动回写服务端偏好
+    await useHarnessStore.getState().selectSession(sFirst.id, true);
+    expect(patched.some((p) => p.wsId === "ws-cloud-1" && p.sessionId === sFirst.id)).toBe(true);
+  });
+
+  it("支持 ?session= 深链直达云端运行/挂起态，并在越权或无效 ID 时展示中文错误横幅", async () => {
+    const cloudUrl = "http://127.0.0.1:17721";
+    const sRunning = createSessionSummary({
+      id: "sess-running-169",
+      title: "运行中深链会话",
+      status: "running"
+    });
+    const sClarify = createSessionSummary({
+      id: "sess-clarify-169",
+      title: "澄清深链会话",
+      status: "awaiting_clarification"
+    });
+
+    installCloudFetchRouter({
+      cloudUrl,
+      workspaces: [
+        {
+          id: "ws-default",
+          name: "默认工作区",
+          lastActiveSessionId: null,
+          sessions: [],
+          details: {}
+        },
+        {
+          id: "ws-target",
+          name: "专项工作区",
+          lastActiveSessionId: null,
+          sessions: [sRunning, sClarify],
+          details: {
+            [sRunning.id]: {
+              detail: {
+                session: sRunning,
+                events: [
+                  {
+                    seq: 1,
+                    sessionId: sRunning.id,
+                    runId: "run-r",
+                    timestamp: new Date().toISOString(),
+                    event: { type: "message.user", messageId: "u1", content: "Run task" }
+                  },
+                  {
+                    seq: 2,
+                    sessionId: sRunning.id,
+                    runId: "run-r",
+                    timestamp: new Date().toISOString(),
+                    event: { type: "session.status", status: "running" }
+                  }
+                ],
+                todos: [],
+                diffs: [],
+                artifacts: []
+              }
+            },
+            [sClarify.id]: {
+              detail: {
+                session: sClarify,
+                events: [
+                  {
+                    seq: 1,
+                    sessionId: sClarify.id,
+                    runId: "run-c",
+                    timestamp: new Date().toISOString(),
+                    event: { type: "message.user", messageId: "u1", content: "Clarify me" }
+                  },
+                  {
+                    seq: 2,
+                    sessionId: sClarify.id,
+                    runId: "run-c",
+                    timestamp: new Date().toISOString(),
+                    event: {
+                      type: "session.status",
+                      status: "awaiting_clarification",
+                      reason: "Clarify scope"
+                    }
+                  },
+                  {
+                    seq: 3,
+                    sessionId: sClarify.id,
+                    runId: "run-c",
+                    timestamp: new Date().toISOString(),
+                    event: {
+                      type: "clarification.requested",
+                      interruptId: "int-clarify-169",
+                      title: "Clarify task scope",
+                      questions: [
+                        { id: "q1", label: "Target", options: ["Web", "Desktop"], allowCustom: false }
+                      ]
+                    }
+                  }
+                ],
+                todos: [],
+                diffs: [],
+                artifacts: []
+              }
+            }
+          }
+        }
+      ]
+    });
+
+    const ccClient = new ControlCenterClient(cloudUrl);
+    ccClient.setTokens("access-169", "refresh-169");
+    vi.spyOn(ccClient, "refreshWithToken").mockResolvedValue({
+      accessToken: "access-169",
+      refreshToken: "refresh-169",
+      expiresInSec: 900,
+      user: {
+        id: "user-1",
+        email: "alice@example.com",
+        displayName: "Alice",
+        platformRole: "user",
+        status: "active",
+        createdAt: new Date().toISOString()
+      },
+      activeOrg: {
+        id: "org-1",
+        slug: "acme",
+        name: "Acme",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["ask", "plan", "code", "auto"],
+        maxSandboxes: 5,
+        maxRunningSandboxes: 5,
+        sandboxImage: "img",
+        systemInstructionsPrefix: "",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      },
+      orgRole: "member",
+      organizations: []
+    });
+
+    useHarnessStore.setState({ controlCenterClient: ccClient });
+    const bridge = createBrowserPlatformBridge({
+      platform: "web",
+      isDesktop: false,
+      runtimeMode: "cloud",
+      defaultServerUrl: cloudUrl,
+      defaultControlCenterUrl: cloudUrl,
+      requireControlCenterAuth: true
+    });
+    await bridge.saveAuthSession?.({ controlCenterUrl: cloudUrl, refreshToken: "refresh-169" });
+
+    setTestBrowserUrl(`http://127.0.0.1:17723/?session=${sClarify.id}`);
+    await useHarnessStore.getState().bootstrapControlCenter(bridge);
+
+    let st = useHarnessStore.getState();
+    expect(st.activeWorkspaceId).toBe("ws-target");
+    expect(st.activeSessionId).toBe(sClarify.id);
+    expect(st.activeSessionStatus).toBe("awaiting_clarification");
+    expect(st.pendingInterrupt?.kind).toBe("clarification");
+
+    // 深链切至 running 会话
+    const okRunning = await useHarnessStore
+      .getState()
+      .openCloudSessionDeepLink(sRunning.id, "ws-target");
+    expect(okRunning).toBe(true);
+    st = useHarnessStore.getState();
+    expect(st.activeSessionId).toBe(sRunning.id);
+    expect(st.activeSessionStatus).toBe("running");
+
+    // 无效深链触发中文错误横幅而不崩溃
+    const okInvalid = await useHarnessStore
+      .getState()
+      .openCloudSessionDeepLink("missing-session-169");
+    expect(okInvalid).toBe(false);
+
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    const banner = await screen.findByTestId("session-deeplink-error");
+    expect(banner.textContent).toContain("会话不存在或当前账号无权访问");
+    fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
+    expect(screen.queryByTestId("session-deeplink-error")).toBeNull();
+  });
+
+  it("Desktop 端展示「本机 | 云端」会话来源切换器，切换后列表与身份严格隔离互不覆盖", async () => {
+    window.localStorage.clear();
+    const cloudUrl = "http://127.0.0.1:17721";
+    const localUrl = "http://127.0.0.1:14310";
+    const localS1 = createSessionSummary({
+      id: "local-s1",
+      title: "本机代码调试",
+      workspaceRoot: "D:/local-repo"
+    });
+    const cloudS1 = createSessionSummary({
+      id: "cloud-s1",
+      title: "云端同步会话",
+      workspaceRoot: "/workspace"
+    });
+
+    installCloudFetchRouter({
+      cloudUrl,
+      localUrl,
+      localSessions: [localS1],
+      localDetails: {
+        [localS1.id]: {
+          detail: {
+            session: localS1,
+            events: [],
+            todos: [],
+            diffs: [],
+            artifacts: [],
+            environment: {
+              hostLabel: "This computer",
+              mode: "local",
+              platform: "win32",
+              workspaceRoots: ["D:/local-repo"],
+              activeRoot: "D:/local-repo"
+            }
+          }
+        }
+      },
+      workspaces: [
+        {
+          id: "ws-desktop-cloud",
+          name: "云端开发沙箱",
+          lastActiveSessionId: cloudS1.id,
+          sessions: [cloudS1],
+          details: {
+            [cloudS1.id]: {
+              detail: {
+                session: cloudS1,
+                events: [],
+                todos: [],
+                diffs: [],
+                artifacts: [],
+                environment: {
+                  hostLabel: "Cloud Sandbox",
+                  mode: "sandbox",
+                  platform: "linux",
+                  sandboxId: "sb-169",
+                  workspaceRoots: ["/workspace"],
+                  activeRoot: "/workspace"
+                }
+              }
+            }
+          }
+        }
+      ]
+    });
+
+    const ccClient = new ControlCenterClient(cloudUrl);
+    ccClient.setTokens("access-desk", "refresh-desk");
+    vi.spyOn(ccClient, "refreshWithToken").mockResolvedValue({
+      accessToken: "access-desk",
+      refreshToken: "refresh-desk",
+      expiresInSec: 900,
+      user: {
+        id: "user-1",
+        email: "alice@example.com",
+        displayName: "Alice",
+        platformRole: "user",
+        status: "active",
+        createdAt: new Date().toISOString()
+      },
+      activeOrg: {
+        id: "org-1",
+        slug: "acme",
+        name: "Acme",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["ask", "plan", "code", "auto"],
+        maxSandboxes: 5,
+        maxRunningSandboxes: 5,
+        sandboxImage: "img",
+        systemInstructionsPrefix: "",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      },
+      orgRole: "member",
+      organizations: []
+    });
+
+    useHarnessStore.setState({ controlCenterClient: ccClient });
+    const bridge = createBrowserPlatformBridge({
+      platform: "windows",
+      isDesktop: true,
+      runtimeMode: "local-daemon",
+      supportsCloudSessions: true,
+      defaultServerUrl: localUrl,
+      localDaemonUrl: localUrl,
+      defaultControlCenterUrl: cloudUrl,
+      requireControlCenterAuth: true
+    });
+    await bridge.saveAuthSession?.({ controlCenterUrl: cloudUrl, refreshToken: "refresh-desk" });
+
+    await useHarnessStore.getState().bootstrapControlCenter(bridge);
+    expect(useHarnessStore.getState().executionMode).toBe("local-daemon");
+    expect(useHarnessStore.getState().activeSessionId).toBe(localS1.id);
+
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 初始展示「本机 | 云端」切换器且处于「本机」
+    const leftSidebar = screen.getByLabelText("左侧导航栏");
+    const sourceSwitch = within(leftSidebar).getByTestId("desktop-session-source-switch");
+    expect(sourceSwitch).toBeTruthy();
+    expect(
+      within(leftSidebar).getByTestId("session-source-local-btn").getAttribute("aria-selected")
+    ).toBe("true");
+    expect(screen.getByTestId("environment-host-label").textContent).toBe("本机");
+    expect(within(leftSidebar).getByText("本机代码调试")).toBeTruthy();
+    expect(within(leftSidebar).queryByText("云端同步会话")).toBeNull();
+
+    // 点击「云端」切入云端工作区会话列表，本机会话不得混入
+    fireEvent.click(within(leftSidebar).getByTestId("session-source-cloud-btn"));
+    await waitFor(() => {
+      expect(useHarnessStore.getState().executionMode).toBe("cloud");
+      expect(useHarnessStore.getState().activeSessionId).toBe(cloudS1.id);
+    });
+    expect(
+      within(leftSidebar).getByTestId("session-source-cloud-btn").getAttribute("aria-selected")
+    ).toBe("true");
+    expect(
+      within(leftSidebar).getByTestId("desktop-cloud-workspace-bar").textContent
+    ).toContain("云端开发沙箱");
+    expect(screen.getByTestId("environment-host-label").textContent).toBe("云端沙箱");
+    expect(within(leftSidebar).getByText("云端同步会话")).toBeTruthy();
+    expect(within(leftSidebar).queryByText("本机代码调试")).toBeNull();
+
+    // 切回「本机」恢复 localS1，云端会话不得混入本机列表
+    fireEvent.click(within(leftSidebar).getByTestId("session-source-local-btn"));
+    await waitFor(() => {
+      expect(useHarnessStore.getState().executionMode).toBe("local-daemon");
+      expect(useHarnessStore.getState().activeSessionId).toBe(localS1.id);
+    });
+    expect(screen.getByTestId("environment-host-label").textContent).toBe("本机");
+    expect(within(leftSidebar).queryByTestId("desktop-cloud-workspace-bar")).toBeNull();
+    expect(within(leftSidebar).getByText("本机代码调试")).toBeTruthy();
+    expect(within(leftSidebar).queryByText("云端同步会话")).toBeNull();
+  });
+});
