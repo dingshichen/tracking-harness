@@ -1,4 +1,5 @@
 import type {
+  ActiveCloudSessionItem,
   AuthBootstrapRequest,
   AuthLoginRequest,
   AuthMeResponse,
@@ -259,6 +260,11 @@ export class ControlCenterClient {
   // 工作区
   async listWorkspaces(): Promise<WorkspaceSummary[]> {
     return this.request<WorkspaceSummary[]>("/api/me/workspaces");
+  }
+
+  async listActiveSessions(workspaceId?: string): Promise<ActiveCloudSessionItem[]> {
+    const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
+    return this.request<ActiveCloudSessionItem[]>(`/api/me/active-sessions${qs}`);
   }
 
   async createWorkspace(name: string): Promise<WorkspaceSummary> {

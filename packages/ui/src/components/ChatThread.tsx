@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Circle,
   Clock,
+  Cloud,
   Copy,
   EyeOff,
   FileDiff,
@@ -27,9 +28,11 @@ import {
   MonitorPlay,
   Pencil,
   Plug,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  WifiOff,
   X,
   XCircle
 } from "lucide-react";
@@ -45,6 +48,12 @@ import {
   formatTakeoverReasonLabel,
   formatTakeoverTargetLabel
 } from "../utils/labels.js";
+import {
+  formatRelativeSyncTime,
+  formatSessionOriginLabel,
+  formatSessionSyncStatusLabel,
+  resolveSessionSyncMeta
+} from "../utils/cloud-session-sync.js";
 import {
   isAwaitingInterruptStatus,
   resolveMessageTimelineSegments,
@@ -1733,9 +1742,9 @@ const ClarificationCard: React.FC<{
   interrupt: Extract<PendingInterruptState, { kind: "clarification" }>;
   storeSubmitting: boolean;
   storeError: string | null;
-  readOnlyBlocked?: boolean;
+  readOnly?: boolean;
   onSubmit: (answers: Record<string, string | string[]>) => Promise<void>;
-}> = ({ interrupt, storeSubmitting, storeError, readOnlyBlocked = false, onSubmit }) => {
+}> = ({ interrupt, storeSubmitting, storeError, readOnly = false, onSubmit }) => {
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [freeText, setFreeText] = useState<Record<string, string>>({});
   const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
@@ -1750,7 +1759,7 @@ const ClarificationCard: React.FC<{
   const canSubmit = isClarificationValid(interrupt.questions, answers, freeText);
 
   const handleOptionSelect = (q: ClarifyingQuestion, optionId: string) => {
-    if (isSubmitting || readOnlyBlocked) return;
+    if (isSubmitting) return;
     if (q.multiSelect) {
       setAnswers((prev) => {
         const current = Array.isArray(prev[q.id]) ? (prev[q.id] as string[]) : [];
@@ -1785,7 +1794,7 @@ const ClarificationCard: React.FC<{
   };
 
   const handleContinue = async () => {
-    if (!canSubmit || isSubmitting || readOnlyBlocked) return;
+    if (!canSubmit || isSubmitting) return;
     const payload = buildClarificationPayload(interrupt.questions, answers, freeText);
     if (Object.keys(payload).length === 0) return;
     await runAction("clarify", () => onSubmit(payload));
@@ -1846,7 +1855,7 @@ const ClarificationCard: React.FC<{
                       type="button"
                       role={q.multiSelect ? "checkbox" : "radio"}
                       aria-checked={selected}
-                      disabled={isSubmitting || readOnlyBlocked}
+                      disabled={isSubmitting}
                       onClick={() => handleOptionSelect(q, opt.id)}
                       className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-65 border ${selected ? "bg-accent-soft" : "bg-sidebar"} ${selected ? "border-accent" : "border-subtle"}`}
                     >
@@ -1886,7 +1895,7 @@ const ClarificationCard: React.FC<{
                   type="text"
                   aria-label={`${q.question} 的自定义回答`}
                   placeholder="或输入自定义偏好..."
-                  disabled={isSubmitting || readOnlyBlocked}
+                  disabled={isSubmitting}
                   value={freeText[q.id] ?? ""}
                   onChange={(e) => handleFreeTextChange(q, e.target.value)}
                   onKeyDown={(e) => {
@@ -1905,12 +1914,12 @@ const ClarificationCard: React.FC<{
 
       <InterruptErrorAlert message={displayError} />
 
-      {readOnlyBlocked && (
+      {readOnly && (
         <div
-          data-testid="interrupt-remote-readonly-hint"
-          className="mt-2 rounded-lg bg-status-warn-bg px-2.5 py-1.5 text-[11px] text-status-warn-fg"
+          data-testid="interrupt-remote-readonly-notice"
+          className="mt-2 text-xs text-fg-secondary"
         >
-          当前窗口为只读状态，请先在下方接管此会话后再提交。
+          当前会话正由其他设备控制，请先接管此会话后再确认。
         </div>
       )}
 
@@ -1920,7 +1929,7 @@ const ClarificationCard: React.FC<{
         </span>
         <InterruptActionButton
           variant="primary"
-          disabled={!canSubmit || isSubmitting || readOnlyBlocked}
+          disabled={!canSubmit || isSubmitting || readOnly}
           loading={submittingAction === "clarify"}
           muted={!canSubmit && !isSubmitting}
           onClick={() => void handleContinue()}
@@ -1936,9 +1945,9 @@ const ApprovalCard: React.FC<{
   interrupt: Extract<PendingInterruptState, { kind: "approval" }>;
   storeSubmitting: boolean;
   storeError: string | null;
-  readOnlyBlocked?: boolean;
+  readOnly?: boolean;
   onSubmit: (decision: "approve" | "edit" | "reject") => Promise<void>;
-}> = ({ interrupt, storeSubmitting, storeError, readOnlyBlocked = false, onSubmit }) => {
+}> = ({ interrupt, storeSubmitting, storeError, readOnly = false, onSubmit }) => {
   const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
     interrupt.interruptId,
     storeSubmitting,
@@ -1962,18 +1971,18 @@ const ApprovalCard: React.FC<{
         {JSON.stringify(interrupt.args, null, 2)}
       </pre>
       <InterruptErrorAlert message={displayError} />
-      {readOnlyBlocked && (
+      {readOnly && (
         <div
-          data-testid="interrupt-remote-readonly-hint"
-          className="mt-2 rounded-lg bg-status-warn-bg px-2.5 py-1.5 text-[11px] text-status-warn-fg"
+          data-testid="interrupt-remote-readonly-notice"
+          className="mt-2 text-xs text-fg-secondary"
         >
-          当前窗口为只读状态，请先在下方接管此会话后再操作。
+          当前会话正由其他设备控制，请先接管此会话后再确认。
         </div>
       )}
       <div className="mt-3 flex justify-end gap-2">
         <InterruptActionButton
           variant="secondary"
-          disabled={isSubmitting || readOnlyBlocked}
+          disabled={isSubmitting || readOnly}
           loading={submittingAction === "reject"}
           onClick={() => void runAction("reject", () => onSubmit("reject"))}
         >
@@ -1981,7 +1990,7 @@ const ApprovalCard: React.FC<{
         </InterruptActionButton>
         <InterruptActionButton
           variant="primary"
-          disabled={isSubmitting || readOnlyBlocked}
+          disabled={isSubmitting || readOnly}
           loading={submittingAction === "approve"}
           onClick={() => void runAction("approve", () => onSubmit("approve"))}
         >
@@ -1997,9 +2006,9 @@ const TakeoverCard: React.FC<{
   platformBridge: IPlatformBridge;
   storeSubmitting: boolean;
   storeError: string | null;
-  readOnlyBlocked?: boolean;
+  readOnly?: boolean;
   onSubmit: (resolution: "resumed" | "aborted") => Promise<void>;
-}> = ({ interrupt, platformBridge, storeSubmitting, storeError, readOnlyBlocked = false, onSubmit }) => {
+}> = ({ interrupt, platformBridge, storeSubmitting, storeError, readOnly = false, onSubmit }) => {
   const openPanels = useHarnessStore((s) => s.openPanels);
   const activeArtifactId = useHarnessStore((s) => s.activeArtifactId);
   const openBrowserPanel = useHarnessStore((s) => s.openBrowserPanel);
@@ -2055,12 +2064,12 @@ const TakeoverCard: React.FC<{
 
       <InterruptErrorAlert message={displayError} />
 
-      {readOnlyBlocked && (
+      {readOnly && (
         <div
-          data-testid="interrupt-remote-readonly-hint"
-          className="mt-2 rounded-lg bg-status-warn-bg px-2.5 py-1.5 text-[11px] text-status-warn-fg"
+          data-testid="interrupt-remote-readonly-notice"
+          className="mt-2 text-xs text-fg-secondary"
         >
-          当前窗口为只读状态，请先在下方接管此会话后再交还或取消。
+          当前会话正由其他设备控制，请先接管此会话后再确认。
         </div>
       )}
 
@@ -2096,7 +2105,7 @@ const TakeoverCard: React.FC<{
         <div className="flex items-center gap-2">
           <InterruptActionButton
             variant="secondary"
-            disabled={isSubmitting || readOnlyBlocked}
+            disabled={isSubmitting || readOnly}
             loading={submittingAction === "aborted"}
             onClick={() => void runAction("aborted", () => onSubmit("aborted"))}
           >
@@ -2104,7 +2113,7 @@ const TakeoverCard: React.FC<{
           </InterruptActionButton>
           <InterruptActionButton
             variant="primary"
-            disabled={isSubmitting || readOnlyBlocked}
+            disabled={isSubmitting || readOnly}
             loading={submittingAction === "resumed"}
             onClick={() => void runAction("resumed", () => onSubmit("resumed"))}
           >
@@ -2134,7 +2143,7 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
 
   if (!pendingInterrupt) return null;
 
-  const readOnlyBlocked =
+  const isRemoteReadOnly =
     resolveSessionControlRole({
       clientId,
       activeSessionStatus,
@@ -2149,7 +2158,7 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
         interrupt={pendingInterrupt}
         storeSubmitting={interruptSubmitting}
         storeError={interruptError}
-        readOnlyBlocked={readOnlyBlocked}
+        readOnly={isRemoteReadOnly}
         onSubmit={submitClarification}
       />
     );
@@ -2162,7 +2171,7 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
         interrupt={pendingInterrupt}
         storeSubmitting={interruptSubmitting}
         storeError={interruptError}
-        readOnlyBlocked={readOnlyBlocked}
+        readOnly={isRemoteReadOnly}
         onSubmit={submitApproval}
       />
     );
@@ -2175,7 +2184,7 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
       platformBridge={platformBridge}
       storeSubmitting={interruptSubmitting}
       storeError={interruptError}
-      readOnlyBlocked={readOnlyBlocked}
+      readOnly={isRemoteReadOnly}
       onSubmit={submitTakeover}
     />
   );
@@ -2271,6 +2280,15 @@ const EmptySessionWelcome: React.FC = () => {
   const authStatus = useHarnessStore((s) => s.authStatus);
   const executionMode = useHarnessStore((s) => s.executionMode);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const sessions = useHarnessStore((s) => s.sessions);
+  const selectSession = useHarnessStore((s) => s.selectSession);
+  const refreshCloudSessions = useHarnessStore((s) => s.refreshCloudSessions);
+  const cloudSyncStatus = useHarnessStore((s) => s.cloudSyncStatus);
+  const cloudSyncError = useHarnessStore((s) => s.cloudSyncError);
+  const lastCloudSyncedAt = useHarnessStore((s) => s.lastCloudSyncedAt);
+  const sessionSyncById = useHarnessStore((s) => s.sessionSyncById);
+  const sessionSyncConflict = useHarnessStore((s) => s.sessionSyncConflict);
+  const localContinueSessionIds = useHarnessStore((s) => s.localContinueSessionIds);
   const pendingSessionIsEphemeral = useHarnessStore((s) => s.pendingSessionIsEphemeral);
   const activeEphemeralSession = useHarnessStore((s) => s.activeEphemeralSession);
   const createNewSession = useHarnessStore((s) => s.createNewSession);
@@ -2295,6 +2313,36 @@ const EmptySessionWelcome: React.FC = () => {
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
   const showModelSetup = (settings !== null || connected) && enabledModels.length === 0;
   const isCloudManagedOnly = authStatus === "authenticated" && executionMode === "cloud";
+
+  const resumableCloudSessions = useMemo(
+    () => sessions.filter((s) => !s.isEphemeral && !s.isArchived),
+    [sessions]
+  );
+  const latestCloudSession = resumableCloudSessions[0] ?? null;
+  const latestCloudMeta = useMemo(
+    () =>
+      latestCloudSession && executionMode === "cloud"
+        ? resolveSessionSyncMeta(latestCloudSession, {
+            executionMode,
+            cloudSyncStatus,
+            cloudSyncError,
+            lastCloudSyncedAt,
+            sessionSyncById,
+            sessionSyncConflict,
+            localContinueSessionIds
+          })
+        : null,
+    [
+      latestCloudSession,
+      executionMode,
+      cloudSyncStatus,
+      cloudSyncError,
+      lastCloudSyncedAt,
+      sessionSyncById,
+      sessionSyncConflict,
+      localContinueSessionIds
+    ]
+  );
 
   const handleUsePreset = async (presetId: string) => {
     if (busyPresetId !== null) return;
@@ -2379,6 +2427,81 @@ const EmptySessionWelcome: React.FC = () => {
           )}
         </div>
       )}
+
+      {executionMode === "cloud" &&
+        activeSessionId === null &&
+        !isEphemeralMode &&
+        (latestCloudSession && latestCloudMeta ? (
+          <div
+            role="region"
+            aria-label="继续云端会话"
+            data-testid="cloud-resume-guidance-card"
+            className="mt-4 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-subtle bg-sidebar px-4 py-2.5 text-left"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div
+                  className="truncate text-[12.5px] font-medium text-fg"
+                  title={latestCloudSession.title}
+                >
+                  最近云端会话：{latestCloudSession.title}
+                </div>
+                <div className="mt-0.5 truncate text-[11px] text-fg-secondary">
+                  {formatSessionOriginLabel(latestCloudMeta.origin)} ·{" "}
+                  {formatSessionSyncStatusLabel(latestCloudMeta.syncStatus)}
+                  {latestCloudMeta.lastSyncedAt
+                    ? ` · ${formatRelativeSyncTime(latestCloudMeta.lastSyncedAt)}`
+                    : ""}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="cloud-resume-latest-btn"
+              onClick={() => void selectSession(latestCloudSession.id, true)}
+              className="shrink-0 rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-on-solid transition hover:opacity-90"
+            >
+              继续最近会话
+            </button>
+          </div>
+        ) : (
+          <div
+            role="status"
+            data-testid="cloud-resume-empty-card"
+            className="mt-4 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-subtle bg-sidebar px-4 py-2.5 text-left"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-elevated text-fg-muted">
+                {cloudSyncStatus === "offline" ? (
+                  <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </span>
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium text-fg">
+                  尚无可恢复的云端会话
+                </div>
+                <div className="mt-0.5 text-[11px] text-fg-secondary">
+                  直接发送消息即可新建云端会话，稍后可在其他设备续用。
+                </div>
+              </div>
+            </div>
+            {(cloudSyncStatus === "error" || cloudSyncStatus === "offline") && (
+              <button
+                type="button"
+                onClick={() => void refreshCloudSessions()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-subtle bg-elevated px-2.5 py-1 text-xs font-medium text-fg transition hover:bg-hover"
+              >
+                <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                <span>重试同步</span>
+              </button>
+            )}
+          </div>
+        ))}
 
       {showModelSetup && (
         <div
@@ -2799,7 +2922,6 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
             <div data-testid="empty-session-welcome-wrapper" className="my-auto w-full">
               <EmptySessionWelcome />
             </div>
-            <PendingInterruptCard platformBridge={platformBridge} />
             <SessionErrorCard />
           </div>
         ) : (

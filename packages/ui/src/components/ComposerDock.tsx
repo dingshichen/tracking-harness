@@ -24,10 +24,10 @@ import {
   Settings,
   Slash,
   Square,
+  WifiOff,
   X
 } from "lucide-react";
 import {
-  DEFAULT_WORKTREE_BRANCH_PREFIX,
   getEnabledModels,
   type ContextSnapshot,
   type ModelConfig,
@@ -44,7 +44,6 @@ import {
   resolveSessionControlRole,
   useHarnessStore
 } from "../store/useHarnessStore.js";
-import { Badge, Button } from "../primitives/index.js";
 import {
   deriveContextMetrics,
   formatCompactTokens,
@@ -320,6 +319,10 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     settings,
     authStatus,
     executionMode,
+    cloudSyncStatus,
+    sessionSyncById,
+    localContinueSessionIds,
+    resolveSessionSyncConflict,
     effectiveCatalog,
     environment,
     recentWorkspaceRoots,
@@ -357,7 +360,6 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     sessionControlTakenOverBy,
     takingOverControl,
     takeoverSessionControl,
-    dismissTakenOverReadOnly,
     createNewSession,
     setModalOpen,
     openSettings,
@@ -404,7 +406,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     sessionControlTakenOverBy
   });
   const isRemoteReadOnly = controlRole !== "controller";
-  const canTakeoverControl = activeSessionControl?.allowRemoteControl !== false;
+  const remoteTakeoverClosed = activeSessionControl?.allowRemoteControl === false;
   const [takeoverConfirmOpen, setTakeoverConfirmOpen] = useState(false);
   const { showBrowser } = resolveRightPaneVisibility(openPanels, activeArtifactId);
   const hasText = inputValue.trim().length > 0;
@@ -423,8 +425,6 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const hasActiveSessionWorktree = Boolean(activeSession?.worktree);
   const showWorktreeToggle = canToggleDraftWorktree || hasActiveSessionWorktree;
   const worktreeChecked = hasActiveSessionWorktree ? true : pendingSessionUseWorktree;
-  const worktreeBranchPrefix =
-    settings?.worktreePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
   const preferredModelId =
     activeSession?.modelId && enabledModels.some((m) => m.id === activeSession.modelId)
@@ -436,10 +436,18 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const visionUnsupported = Boolean(
     activeModel && hasImageAttachment && !activeModel.supportsVision
   );
+  const syncTargetKey = activeSessionId ?? "__workspace__";
+  const isCloudOfflineReadOnly =
+    executionMode === "cloud" &&
+    (cloudSyncStatus === "offline" ||
+      (activeSessionId !== null &&
+        sessionSyncById[activeSessionId]?.syncStatus === "offline")) &&
+    !localContinueSessionIds[syncTargetKey];
   const sendDisabled =
     isRunning ||
     isSendingAttachmentsOnly ||
     (isRemoteReadOnly && !canRunSlashWhileRemoteReadOnly) ||
+    isCloudOfflineReadOnly ||
     (isAwaitingInterrupt && !canRunSlashWhileAwaiting) ||
     (visionUnsupported && !isLocalSlashCommand(inputValue)) ||
     (!hasText && !hasPendingAttachments);
@@ -458,14 +466,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         : "等待你在上方回答澄清问题后继续。斜杠命令（/）仍可使用。";
   const composerPlaceholder =
     controlRole === "taken_over"
-      ? "已在其他窗口被接管，当前仅只读..."
+      ? "已在其他设备被接管，请先重新接管此会话..."
       : controlRole === "observer"
-        ? canTakeoverControl
-          ? "正在其他窗口运行，请先接管此会话..."
-          : "原窗口未开启远程接管，当前仅可只读查看..."
-        : isAwaitingInterrupt
-          ? "请先处理上方的待确认提示..."
-          : "输入 / 查看快捷命令";
+        ? "正在其他设备运行，请先接管此会话..."
+        : isCloudOfflineReadOnly
+          ? "当前离线只读，请先恢复连线或选择「在本机继续」..."
+          : isAwaitingInterrupt
+            ? "请先处理上方的待确认提示..."
+            : "输入 / 查看快捷命令";
   const [modelWarning, setModelWarning] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);
@@ -1037,15 +1045,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         return "blocked";
       }
       e.preventDefault();
-      if (hasText || hasPendingAttachments) {
-        showToast(
-          controlRole === "taken_over"
-            ? "当前会话已在其他窗口被接管，请先接管或恢复操作。"
-            : canTakeoverControl
-              ? "当前会话正由其他窗口运行，请先接管此会话。"
-              : "原窗口未开启远程接管，当前仅可只读查看。"
-        );
-      }
+      showToast("当前会话正由其他设备控制，请先接管此会话。");
       return "blocked";
     }
     if (isAwaitingInterrupt) {
@@ -1548,7 +1548,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         onChange={(e) => void handleBrowserFileChange(e)}
       />
 
-      {/* 远程接管状态、二次确认与原窗口互斥只读提示 */}
+      {/* 远端控制权状态条（只读跟随或已被其他设备接管） */}
       {isRemoteReadOnly && (
         <div
           role="status"
@@ -1557,106 +1557,68 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               ? "remote-control-taken-over-banner"
               : "remote-control-observer-banner"
           }
-          className={`mb-2 rounded-2xl px-3 py-2 text-xs border ${
-            controlRole === "taken_over"
-              ? "bg-status-warn-bg text-status-warn-fg border-subtle"
-              : "bg-sidebar text-fg border-strong"
-          }`}
+          className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-1.5 text-xs bg-sidebar border border-strong text-fg-secondary"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <Monitor
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  controlRole === "taken_over" ? "text-status-warn-fg" : "text-accent"
-                }`}
-                aria-hidden="true"
-              />
-              <span
-                className="min-w-0 truncate font-medium"
-                title={
-                  controlRole === "taken_over"
-                    ? `已在其他窗口被接管${sessionControlTakenOverBy?.controllerDeviceLabel ? `（${sessionControlTakenOverBy.controllerDeviceLabel}）` : ""}，当前窗口已转为只读`
-                    : `正在${activeSessionControl?.controllerDeviceLabel || "其他窗口"}运行中`
-                }
-              >
-                {controlRole === "taken_over"
-                  ? `已在其他窗口被接管${sessionControlTakenOverBy?.controllerDeviceLabel ? ` · ${sessionControlTakenOverBy.controllerDeviceLabel}` : ""} · 当前只读`
-                  : `正在 ${activeSessionControl?.controllerDeviceLabel || "其他窗口"} 运行中`}
-              </span>
-            </div>
-
-            {controlRole === "observer" && !canTakeoverControl && (
-              <Badge tone="neutral" size="xs">
-                未开放远程接管
-              </Badge>
-            )}
-
-            {controlRole === "observer" && canTakeoverControl && !takeoverConfirmOpen && (
-              <Button
-                variant="soft"
-                size="xs"
-                data-testid="remote-takeover-trigger-btn"
-                onClick={() => setTakeoverConfirmOpen(true)}
-              >
-                接管此会话
-              </Button>
-            )}
-
-            {controlRole === "taken_over" &&
-              (isRunning || isAwaitingInterrupt) &&
-              canTakeoverControl &&
-              !takeoverConfirmOpen && (
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  data-testid="remote-reclaim-trigger-btn"
-                  onClick={() => setTakeoverConfirmOpen(true)}
-                >
-                  重新接管
-                </Button>
-              )}
-
-            {controlRole === "taken_over" && !isRunning && !isAwaitingInterrupt && (
-              <Button
-                variant="secondary"
-                size="xs"
-                data-testid="remote-dismiss-readonly-btn"
-                onClick={() => dismissTakenOverReadOnly()}
-              >
-                恢复本窗口操作
-              </Button>
-            )}
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <Monitor className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+            <span className="min-w-0 truncate text-fg">
+              {controlRole === "taken_over"
+                ? sessionControlTakenOverBy?.deviceLabel
+                  ? `已在其他设备（${sessionControlTakenOverBy.deviceLabel}）被接管`
+                  : "已在其他设备被接管"
+                : activeSessionControl?.controllerDeviceLabel
+                  ? `正在其他设备（${activeSessionControl.controllerDeviceLabel}）${
+                      isAwaitingInterrupt ? "等待处理" : "运行"
+                    }`
+                  : isAwaitingInterrupt
+                    ? "正在其他设备等待处理"
+                    : "正在其他设备运行"}
+            </span>
           </div>
-
-          {takeoverConfirmOpen && canTakeoverControl && (
-            <div
-              data-testid="remote-takeover-confirm-bar"
-              className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-subtle pt-2"
+          {remoteTakeoverClosed ? (
+            <span className="shrink-0 text-[11px] text-fg-muted">未开放远程接管</span>
+          ) : !takeoverConfirmOpen ? (
+            <button
+              type="button"
+              data-testid={
+                controlRole === "taken_over"
+                  ? "remote-control-reclaim-btn"
+                  : "remote-control-takeover-btn"
+              }
+              disabled={takingOverControl}
+              onClick={() => setTakeoverConfirmOpen(true)}
+              className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium bg-accent text-on-solid transition hover:bg-accent-hover disabled:opacity-50"
             >
-              <span className="text-[11px] text-fg-secondary">
-                接管后原窗口将转为只读并停止接收指令，确认由本窗口接手？
-              </span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  data-testid="remote-takeover-cancel-btn"
-                  disabled={takingOverControl}
-                  onClick={() => setTakeoverConfirmOpen(false)}
-                >
-                  取消
-                </Button>
-                <Button
-                  variant="primary"
-                  size="xs"
-                  data-testid="remote-takeover-confirm-btn"
-                  loading={takingOverControl}
-                  disabled={takingOverControl}
-                  onClick={() => void takeoverSessionControl()}
-                >
-                  {takingOverControl ? "正在接管..." : "确认接管"}
-                </Button>
-              </div>
+              {controlRole === "taken_over" ? "重新接管此会话" : "接管此会话"}
+            </button>
+          ) : (
+            <div
+              data-testid="remote-control-confirm-bar"
+              className="flex shrink-0 items-center gap-1.5"
+            >
+              <span className="text-[11px] text-fg-muted">接管后原设备将变为只读</span>
+              <button
+                type="button"
+                data-testid="remote-control-confirm-btn"
+                disabled={takingOverControl}
+                onClick={() => {
+                  void takeoverSessionControl().then((ok) => {
+                    if (ok) setTakeoverConfirmOpen(false);
+                  });
+                }}
+                className="rounded-lg px-2.5 py-1 text-[11px] font-medium bg-accent text-on-solid transition hover:bg-accent-hover disabled:opacity-50"
+              >
+                {takingOverControl ? "接管中..." : "确认接管"}
+              </button>
+              <button
+                type="button"
+                data-testid="remote-control-cancel-btn"
+                disabled={takingOverControl}
+                onClick={() => setTakeoverConfirmOpen(false)}
+                className="rounded-lg px-2 py-1 text-[11px] text-fg-secondary transition hover:bg-hover disabled:opacity-50"
+              >
+                取消
+              </button>
             </div>
           )}
         </div>
@@ -1756,6 +1718,26 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               打开接管画面
             </button>
           )}
+        </div>
+      )}
+
+      {isCloudOfflineReadOnly && (
+        <div
+          role="status"
+          data-testid="composer-offline-readonly-guard"
+          className="mb-2 flex items-center justify-between gap-2 rounded-2xl border border-strong bg-status-warn-bg px-3 py-1.5 text-xs text-fg"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <WifiOff className="h-3.5 w-3.5 shrink-0 text-status-warn-fg" aria-hidden="true" />
+            <span className="truncate">当前处于离线只读状态，仅可查阅历史记录。</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void resolveSessionSyncConflict("continue_local", syncTargetKey)}
+            className="shrink-0 rounded-lg border border-subtle bg-elevated px-2 py-0.5 text-[11px] font-medium text-fg transition hover:bg-hover"
+          >
+            在本机继续
+          </button>
         </div>
       )}
 
@@ -2005,8 +1987,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         <ComposerPrimitive.Root
           onSubmit={handleSendAttempt}
           data-awaiting-interrupt={isAwaitingInterrupt ? "true" : "false"}
-          data-remote-readonly={isRemoteReadOnly ? "true" : "false"}
-          className={`flex items-end gap-2 rounded-3xl px-3 py-2 bg-composer border ${isAwaitingInterrupt || isRemoteReadOnly ? "border-subtle" : "border-strong"}`}
+          className={`flex items-end gap-2 rounded-3xl px-3 py-2 bg-composer border ${isAwaitingInterrupt ? "border-subtle" : "border-strong"}`}
         >
           <button
             type="button"
@@ -2088,15 +2069,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             type="button"
             aria-label="发送消息"
             title={
-              isRemoteReadOnly
-                ? controlRole === "taken_over"
-                  ? "已在其他窗口被接管，当前仅只读"
-                  : "正在其他窗口运行，请先接管此会话"
-                : isAwaitingInterrupt && !canRunSlashWhileAwaiting
-                  ? "请先处理上方的待确认提示后再继续"
-                  : sendShortcut === "ctrl_enter"
-                    ? "发送消息 (Ctrl+Enter)"
-                    : "发送消息 (Enter)"
+              isAwaitingInterrupt && !canRunSlashWhileAwaiting
+                ? "请先处理上方的待确认提示后再继续"
+                : sendShortcut === "ctrl_enter"
+                  ? "发送消息 (Ctrl+Enter)"
+                  : "发送消息 (Enter)"
             }
             disabled={sendDisabled}
             onClick={handleSendButtonClick}
@@ -2136,8 +2113,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               disabled={hasActiveSessionWorktree}
               title={
                 hasActiveSessionWorktree && activeSession?.worktree
-                  ? `当前会话运行于独立 Git Worktree：${activeSession.worktree.branch}（${activeSession.worktree.path}）`
-                  : `使用独立 Git Worktree（分支前缀：${worktreeBranchPrefix}）· 右键可修改前缀`
+                  ? activeSession.worktree.branch
+                  : undefined
               }
               onClick={() => {
                 if (hasActiveSessionWorktree) return;
@@ -2220,7 +2197,6 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           <select
             aria-label="会话推理深度"
             data-testid="session-reasoning-select"
-            title="覆盖当前会话的推理深度（仅对当前会话生效）"
             value={
               (activeSession
                 ? activeSession.reasoningEffort

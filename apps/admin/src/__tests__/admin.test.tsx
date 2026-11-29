@@ -553,6 +553,7 @@ describe("apps/admin Control Center Console", () => {
     expect(screen.queryByLabelText("Control Center URL")).toBeNull();
     expect(screen.queryByText("中控服务地址 (Control Center URL)")).toBeNull();
     expect(screen.queryByText("仅限组织管理员或只读审计员登录治理。")).toBeNull();
+    expect(screen.queryByText(/登录以管理个人用量/)).toBeNull();
     expect(setBaseUrlSpy).toHaveBeenCalledWith("http://127.0.0.1:14492");
   });
 
@@ -802,6 +803,8 @@ describe("apps/admin Control Center Console", () => {
       expect(screen.getByTestId("sso-authorize-confirm")).toBeTruthy();
       expect(screen.getByText("以 Carl Member 继续并授权")).toBeTruthy();
     });
+    expect(screen.queryByText("回调目标")).toBeNull();
+    expect(screen.queryByText(/授权后将为您签发独立设备会话/)).toBeNull();
 
     fireEvent.click(screen.getByTestId("sso-confirm-authorize-btn"));
     await waitFor(() => {
@@ -831,6 +834,10 @@ describe("apps/admin Control Center Console", () => {
     await waitFor(() => {
       expect(screen.getByTestId("admin-login-sso-banner")).toBeTruthy();
     });
+    const ssoBanner = screen.getByTestId("admin-login-sso-banner");
+    expect(ssoBanner.textContent).toContain("Tracking Harness 桌面端");
+    expect(ssoBanner.textContent).not.toContain("回调地址");
+    expect(ssoBanner.textContent).not.toContain("自动授权");
     fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "member@acme.dev" } });
     fireEvent.change(screen.getByLabelText("密码"), { target: { value: "Str0ngPass!" } });
     fireEvent.click(screen.getByRole("button", { name: "登录并授权返回" }));

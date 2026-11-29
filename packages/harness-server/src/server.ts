@@ -13,22 +13,28 @@ import { createId, HarnessEngine } from "@tracking-harness/harness-core";
 import { parseSafeTerminalId, PtyManager, type TerminalSocketLike } from "./pty-manager.js";
 import { dispatchJsonRpc } from "./rpc-dispatcher.js";
 
-function extractClientContextFromHeaders(
-  headers: FastifyRequest["headers"]
-): { clientId?: string; deviceLabel?: string } {
-  const rawId = headers["x-harness-client-id"];
-  const rawLabel = headers["x-harness-device-label"];
-  const clientId = typeof rawId === "string" && rawId.trim() ? rawId.trim().slice(0, 128) : undefined;
+function parseClientContext(headers: Record<string, unknown>): {
+  clientId?: string;
+  deviceLabel?: string;
+} {
+  const rawClientId =
+    typeof headers["x-harness-client-id"] === "string"
+      ? headers["x-harness-client-id"].trim()
+      : "";
+  const rawDeviceLabel =
+    typeof headers["x-harness-device-label"] === "string"
+      ? headers["x-harness-device-label"].trim()
+      : "";
   let deviceLabel: string | undefined;
-  if (typeof rawLabel === "string" && rawLabel.trim()) {
+  if (rawDeviceLabel) {
     try {
-      deviceLabel = decodeURIComponent(rawLabel.trim()).slice(0, 120);
+      deviceLabel = decodeURIComponent(rawDeviceLabel).slice(0, 120);
     } catch {
-      deviceLabel = rawLabel.trim().slice(0, 120);
+      deviceLabel = rawDeviceLabel.slice(0, 120);
     }
   }
   return {
-    ...(clientId ? { clientId } : {}),
+    ...(rawClientId ? { clientId: rawClientId.slice(0, 120) } : {}),
     ...(deviceLabel ? { deviceLabel } : {})
   };
 }
@@ -121,12 +127,8 @@ export async function createHarnessServer(
         // 忽略格式错误的运行时上下文头
       }
     }
-    return dispatchJsonRpc(request.body, {
-      engine,
-      driver,
-      ptyManager,
-      clientContext: extractClientContextFromHeaders(request.headers)
-    });
+    const clientContext = parseClientContext(request.headers as Record<string, unknown>);
+    return dispatchJsonRpc(request.body, { engine, driver, ptyManager, clientContext });
   });
 
   app.post("/upload", async (request, reply) => {
@@ -189,13 +191,13 @@ export async function createHarnessServer(
     };
 
     let lastSentSeq = afterSeq;
-    let replaying = true;
-    let closed = false;
+    let replayDone = false;
+    let disposed = false;
     const buffered: HarnessEventEnvelope[] = [];
 
     const unsubscribe = engine.subscribeSessionEvents(sessionId, (env) => {
-      if (closed) return;
-      if (replaying) {
+      if (disposed) return;
+      if (!replayDone) {
         buffered.push(env);
         return;
       }
@@ -205,39 +207,41 @@ export async function createHarnessServer(
     });
 
     const heartbeat = setInterval(() => {
-      if (!closed) {
-        reply.raw.write(`: heartbeat\n\n`);
-      }
+      reply.raw.write(`: heartbeat\n\n`);
     }, 15_000);
 
     request.raw.on("close", () => {
-      closed = true;
+      disposed = true;
       clearInterval(heartbeat);
       unsubscribe();
     });
 
     const missed = await driver.persistence.events.readAfter(sessionId, afterSeq);
-    if (closed) {
+    if (disposed) {
+      clearInterval(heartbeat);
+      unsubscribe();
       return reply;
     }
     for (const env of missed) {
+      if (env.seq <= lastSentSeq) continue;
       writeEnvelope(env, true);
-      lastSentSeq = Math.max(lastSentSeq, env.seq);
+      lastSentSeq = env.seq;
     }
-    replaying = false;
     for (const env of buffered) {
       if (env.seq <= lastSentSeq) continue;
-      lastSentSeq = env.seq;
       writeEnvelope(env, false);
+      lastSentSeq = env.seq;
     }
     buffered.length = 0;
+    replayDone = true;
 
     return reply;
   });
 
   app.get("/ws", { websocket: true }, (socket, req) => {
     const subscriptions = new Map<string, () => void>();
-    const clientContext = extractClientContextFromHeaders(req.headers);
+    const wsClientContext = parseClientContext(req.headers as Record<string, unknown>);
+    let socketClosed = false;
 
     socket.on("message", async (raw) => {
       try {
@@ -249,11 +253,13 @@ export async function createHarnessServer(
           subscriptions.get(sessionId)?.();
 
           let lastSentSeq = afterSeq;
-          let replaying = true;
+          let replayDone = false;
+          let subDisposed = false;
           const buffered: HarnessEventEnvelope[] = [];
 
-          const unsub = engine.subscribeSessionEvents(sessionId, (env) => {
-            if (replaying) {
+          const rawUnsub = engine.subscribeSessionEvents(sessionId, (env) => {
+            if (subDisposed || socketClosed) return;
+            if (!replayDone) {
               buffered.push(env);
               return;
             }
@@ -263,16 +269,24 @@ export async function createHarnessServer(
               socket.send(JSON.stringify({ type: "event", envelope: env }));
             }
           });
-          subscriptions.set(sessionId, unsub);
+          const cleanupSub = () => {
+            subDisposed = true;
+            rawUnsub();
+          };
+          subscriptions.set(sessionId, cleanupSub);
 
           const missed = await driver.persistence.events.readAfter(sessionId, afterSeq);
+          if (subDisposed || socketClosed) {
+            cleanupSub();
+            return;
+          }
           for (const env of missed) {
-            lastSentSeq = Math.max(lastSentSeq, env.seq);
+            if (env.seq <= lastSentSeq) continue;
+            lastSentSeq = env.seq;
             if (socket.readyState === 1) {
               socket.send(JSON.stringify({ type: "event", envelope: { ...env, replay: true } }));
             }
           }
-          replaying = false;
           for (const env of buffered) {
             if (env.seq <= lastSentSeq) continue;
             lastSentSeq = env.seq;
@@ -281,6 +295,7 @@ export async function createHarnessServer(
             }
           }
           buffered.length = 0;
+          replayDone = true;
 
           if (socket.readyState === 1) {
             socket.send(JSON.stringify({ type: "subscribed", sessionId, lastSeq: lastSentSeq }));
@@ -299,7 +314,7 @@ export async function createHarnessServer(
           engine,
           driver,
           ptyManager,
-          clientContext
+          clientContext: wsClientContext
         });
         socket.send(JSON.stringify(rpcRes));
       } catch (err) {
@@ -313,6 +328,7 @@ export async function createHarnessServer(
     });
 
     socket.on("close", () => {
+      socketClosed = true;
       for (const unsub of subscriptions.values()) {
         unsub();
       }

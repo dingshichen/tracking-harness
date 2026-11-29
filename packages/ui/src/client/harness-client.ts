@@ -13,9 +13,9 @@ export interface HarnessClientAuthOptions {
   getAccessToken?: () => string | null;
   /** 返回当前工作区 ID（仅在连接中控网关时附带 X-Workspace-Id）。 */
   getWorkspaceId?: () => string | null;
-  /** 返回当前标签页/窗口唯一标识（X-Harness-Client-Id）。 */
+  /** 返回当前窗口/客户端唯一标识（用于单用户多设备控制权协调）。 */
   getClientId?: () => string | null;
-  /** 返回当前窗口中文展示名（X-Harness-Device-Label）。 */
+  /** 返回当前设备显示名称。 */
   getDeviceLabel?: () => string | null;
   /** 为 WS / Terminal / VNC 申请一次性短时票据。 */
   requestWsTicket?: (
@@ -69,11 +69,11 @@ export class HarnessRpcClient {
     if (workspaceId) {
       headers["X-Workspace-Id"] = workspaceId;
     }
-    const clientId = this.authOptions.getClientId?.();
+    const clientId = this.authOptions.getClientId?.()?.trim();
     if (clientId) {
       headers["X-Harness-Client-Id"] = clientId;
     }
-    const deviceLabel = this.authOptions.getDeviceLabel?.();
+    const deviceLabel = this.authOptions.getDeviceLabel?.()?.trim();
     if (deviceLabel) {
       headers["X-Harness-Device-Label"] = encodeURIComponent(deviceLabel);
     }

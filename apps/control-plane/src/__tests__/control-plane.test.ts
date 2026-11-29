@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import type {
+  ActiveCloudSessionItem,
   AuthTokensResponse,
   ControlModelSummary,
   ControlProviderSummary,
@@ -3574,134 +3575,431 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(afterDelWorkspaces.find((w) => w.id === aliceWs1)?.lastActiveSessionId).toBeNull();
   }, 20_000);
 
-  it("forwards X-Harness-Client-Id/Device-Label over /rpc and writes session.control.takeover audit log (#168)", async () => {
-    const db = await createPgliteDatabase();
-    await runControlPlaneMigrations(db);
-    const server = await createControlPlaneServer({
-      db,
-      jwtSecret: "test-jwt-secret-168-takeover",
-      encryptionKey: "test-encryption-key-32-bytes-168",
-      autoSyncModelCatalog: false
-    });
+  it("discovers active cloud sessions without waking stopped sandboxes, enforces single-user remote takeover with audit log, and blocks cross-user access with 403", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-remote-takeover-"));
+    const innerManager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const ensuredWorkspaceIds: string[] = [];
+
+    const cp = await createControlPlaneServer({ sandboxManager: innerManager });
+    const origEnsureRunning = cp.workspaceService.ensureWorkspaceSandboxRunning.bind(cp.workspaceService);
+    cp.workspaceService.ensureWorkspaceSandboxRunning = async (wsId: string) => {
+      ensuredWorkspaceIds.push(wsId);
+      return origEnsureRunning(wsId);
+    };
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    const openSockets: WebSocket[] = [];
     cleanups.push(async () => {
-      await server.close();
+      for (const ws of openSockets) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
-    const baseUrl = await server.listen(0, "127.0.0.1");
 
-    const boot = (await (
-      await fetch(`${baseUrl}/api/auth/bootstrap`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          orgName: "Remote Control Org",
-          email: "admin@rc168.dev",
-          displayName: "RC Admin",
-          password: "AdminPassword123!"
-        })
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Remote Takeover Org",
+        email: "admin@takeover.test",
+        displayName: "Org Admin",
+        password: "Password123!"
       })
-    ).json()) as { accessToken: string };
+    });
+    expect(bootRes.status).toBe(201);
+    const adminAuth = (await bootRes.json()) as AuthTokensResponse;
 
-    const provRes = (await (
-      await fetch(`${baseUrl}/api/admin/providers`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${boot.accessToken}`
-        },
-        body: JSON.stringify({
-          name: "Mock Provider",
-          type: "mock"
-        })
-      })
-    ).json()) as { id: string };
-
-    await fetch(`${baseUrl}/api/admin/models`, {
+    const provRes = await fetch(`${baseUrl}/api/admin/providers`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${boot.accessToken}`
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ name: "Takeover Mock", type: "mock", enabled: true })
+    });
+    expect(provRes.status).toBe(201);
+    const prov = (await provRes.json()) as ControlProviderSummary;
+
+    const modelRes = await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
       },
       body: JSON.stringify({
-        providerId: provRes.id,
+        providerId: prov.id,
         modelKey: "mock-echo-agent",
-        label: "Mock Agent",
-        enabled: true
+        label: "Mock Remote Agent",
+        enabled: true,
+        supportsReasoning: true,
+        isDefault: true
       })
     });
+    expect(modelRes.status).toBe(200);
 
-    const wsList = (await (
-      await fetch(`${baseUrl}/api/me/workspaces`, {
-        headers: { Authorization: `Bearer ${boot.accessToken}` }
-      })
-    ).json()) as WorkspaceSummary[];
-    const wsId = wsList[0]!.id;
+    for (const [email, displayName] of [
+      ["alice@takeover.test", "Alice"],
+      ["bob@takeover.test", "Bob"]
+    ] as const) {
+      const userRes = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          email,
+          displayName,
+          password: "Password123!",
+          orgRole: "member"
+        })
+      });
+      expect(userRes.status).toBe(201);
+    }
 
-    const callAsClient = async (
-      clientId: string,
-      deviceLabel: string,
+    const loginAs = async (email: string) => {
+      const res = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password: "Password123!" })
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as AuthTokensResponse;
+    };
+
+    const aliceDeviceA = await loginAs("alice@takeover.test");
+    const aliceDeviceB = await loginAs("alice@takeover.test");
+    const bobAuth = await loginAs("bob@takeover.test");
+
+    // Alice 拥有默认工作区（即将运行）和第二个已停止工作区
+    const aliceWsRes = await fetch(`${baseUrl}/api/me/workspaces`, {
+      headers: { Authorization: `Bearer ${aliceDeviceA.accessToken}` }
+    });
+    const aliceWorkspaces = (await aliceWsRes.json()) as WorkspaceSummary[];
+    const aliceActiveWsId = aliceWorkspaces[0]!.id;
+
+    const createStoppedWsRes = await fetch(`${baseUrl}/api/me/workspaces`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${aliceDeviceA.accessToken}`
+      },
+      body: JSON.stringify({ name: "Alice Stopped WS" })
+    });
+    expect(createStoppedWsRes.status).toBe(201);
+    const aliceStoppedWs = (await createStoppedWsRes.json()) as WorkspaceSummary;
+    expect(aliceStoppedWs.sandboxStatus).toBe("stopped");
+
+    const callRpc = async (
+      token: string,
+      workspaceId: string,
       method: string,
-      params: Record<string, unknown>
+      params: unknown,
+      headers: Record<string, string> = {},
+      id = 1
     ) => {
       const res = await fetch(`${baseUrl}/rpc`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${boot.accessToken}`,
-          "X-Workspace-Id": wsId,
-          "X-Harness-Client-Id": clientId,
-          "X-Harness-Device-Label": encodeURIComponent(deviceLabel)
+          Authorization: `Bearer ${token}`,
+          "X-Workspace-Id": workspaceId,
+          ...headers
         },
-        body: JSON.stringify({ jsonrpc: "2.0", id: Math.random(), method, params })
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
       });
-      return (await res.json()) as JsonRpcResponse;
+      const json = (await res.json()) as JsonRpcResponse & { error?: { message: string } };
+      return { status: res.status, json };
     };
 
-    const created = (await callAsClient("cp-win-a", "Web 窗口 A", "session.create", {
-      title: "中控接管审计会话"
-    })).result as { id: string };
-
-    const sent = await callAsClient("cp-win-a", "Web 窗口 A", "session.send", {
-      sessionId: created.id,
-      content: "[slow:2500] Control plane slow turn"
-    });
-    expect(sent.error).toBeUndefined();
-
-    // 另一设备先调用 session.abort 必须被拒绝
-    const deniedAbort = await callAsClient("cp-win-b", "Web 窗口 B", "session.abort", {
-      sessionId: created.id
-    });
-    expect(deniedAbort.error?.message ?? "").toContain("当前会话正由其他窗口控制");
-
-    // 另一设备调用 session.takeoverControl 接管成功并写入审计日志
-    const takeover = await callAsClient("cp-win-b", "Web 窗口 B", "session.takeoverControl", {
-      sessionId: created.id,
-      clientId: "cp-win-b"
-    });
-    expect(takeover.error).toBeUndefined();
-    const takeoverResult = takeover.result as {
-      takenOver: boolean;
-      control: { controllerClientId: string; controllerDeviceLabel?: string };
+    const devAHeaders = {
+      "X-Harness-Client-Id": "alice-dev-a",
+      "X-Harness-Device-Label": encodeURIComponent("Alice 桌面端 A")
     };
-    expect(takeoverResult.takenOver).toBe(true);
-    expect(takeoverResult.control.controllerDeviceLabel).toBe("Web 窗口 B");
+    const devBHeaders = {
+      "X-Harness-Client-Id": "alice-dev-b",
+      "X-Harness-Device-Label": encodeURIComponent("Alice 浏览器 B")
+    };
 
-    const auditRes = await fetch(
-      `${baseUrl}/api/admin/audit-logs?action=session.control.takeover`,
-      { headers: { Authorization: `Bearer ${boot.accessToken}` } }
+    // 1. Alice 设备 A 创建并启动运行中会话
+    const created = await callRpc(
+      aliceDeviceA.accessToken,
+      aliceActiveWsId,
+      "session.create",
+      { title: "Cloud Remote Session" },
+      devAHeaders
     );
-    expect(auditRes.status).toBe(200);
-    const auditData = (await auditRes.json()) as {
-      items: Array<{ action: string; targetId?: string; detailJson?: Record<string, unknown> }>;
-    };
-    const record = auditData.items.find((item) => item.targetId === created.id);
-    expect(record).toBeDefined();
-    expect(record?.detailJson?.controllerClientId).toBe("cp-win-b");
-    expect(record?.detailJson?.previousControllerClientId).toBe("cp-win-a");
+    expect(created.status).toBe(200);
+    const sessionId = (created.json.result as { id: string }).id;
 
-    // 收尾中止运行中的任务
-    const aborted = await callAsClient("cp-win-b", "Web 窗口 B", "session.abort", {
-      sessionId: created.id
+    const sendRes = await callRpc(
+      aliceDeviceA.accessToken,
+      aliceActiveWsId,
+      "session.send",
+      { sessionId, content: "[slow-tool:1500] 跨设备跟随与接管" },
+      devAHeaders,
+      2
+    );
+    expect(sendRes.status).toBe(200);
+
+    const waitUntil = async (cond: () => boolean | Promise<boolean>, label: string, timeoutMs = 8_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await cond()) return;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      throw new Error(`Timed out waiting for: ${label}`);
+    };
+
+    // 2. Alice 设备 B 通过 /api/me/active-sessions 发现运行中会话，且不会唤醒已停止工作区
+    ensuredWorkspaceIds.length = 0;
+    let discovered: ActiveCloudSessionItem[] = [];
+    await waitUntil(async () => {
+      const activeRes = await fetch(`${baseUrl}/api/me/active-sessions`, {
+        headers: { Authorization: `Bearer ${aliceDeviceB.accessToken}` }
+      });
+      expect(activeRes.status).toBe(200);
+      discovered = (await activeRes.json()) as ActiveCloudSessionItem[];
+      return discovered.some(
+        (item) =>
+          item.workspaceId === aliceActiveWsId &&
+          item.session.id === sessionId &&
+          item.session.status === "running" &&
+          item.session.control?.controllerClientId === "alice-dev-a"
+      );
+    }, "device B discovers active cloud session");
+    expect(ensuredWorkspaceIds).not.toContain(aliceStoppedWs.id);
+
+    // 3. Alice 设备 B 订阅 /ws 实时事件流，未夺权前 steer 被拒
+    const ticketB = (await (
+      await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${aliceDeviceB.accessToken}`
+        },
+        body: JSON.stringify({ purpose: "ws", workspaceId: aliceActiveWsId })
+      })
+    ).json()) as { ticket: string };
+
+    const wsB = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/ws?ticket=${encodeURIComponent(ticketB.ticket)}`);
+    openSockets.push(wsB);
+    const eventsB: HarnessEventEnvelope[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("wsB subscribe timeout")), 5_000);
+      wsB.once("open", () => {
+        wsB.send(JSON.stringify({ type: "subscribe", sessionId, afterSeq: 0 }));
+      });
+      wsB.on("message", (buf) => {
+        const msg = JSON.parse(String(buf)) as { type?: string; envelope?: HarnessEventEnvelope };
+        if (msg.type === "subscribed") {
+          clearTimeout(timer);
+          resolve();
+        } else if (msg.type === "event" && msg.envelope) {
+          eventsB.push(msg.envelope);
+        }
+      });
+      wsB.once("error", reject);
     });
-    expect((aborted.result as { aborted: boolean }).aborted).toBe(true);
-  }, 20_000);
+
+    const preTakeoverSteer = await callRpc(
+      aliceDeviceB.accessToken,
+      aliceActiveWsId,
+      "session.steer",
+      { sessionId, content: "unauthorized steer" },
+      devBHeaders,
+      3
+    );
+    expect(preTakeoverSteer.json.error?.message).toMatch(/由其他设备控制|接管此会话/);
+
+    // 4. 设备 B 接管控制权 -> 审计日志写入 session.control.takeover -> 设备 A 失去控制权 -> 设备 B steer 成功
+    const takeoverRes = await callRpc(
+      aliceDeviceB.accessToken,
+      aliceActiveWsId,
+      "session.takeoverControl",
+      { sessionId, clientId: "alice-dev-b", deviceLabel: "Alice 浏览器 B" },
+      devBHeaders,
+      4
+    );
+    expect(takeoverRes.status).toBe(200);
+    expect(takeoverRes.json.error).toBeUndefined();
+
+    await waitUntil(
+      () =>
+        eventsB.some(
+          (e) =>
+            e.event.type === "control.transferred" &&
+            e.event.controllerClientId === "alice-dev-b"
+        ),
+      "wsB sees control.transferred"
+    );
+
+    const staleSteerA = await callRpc(
+      aliceDeviceA.accessToken,
+      aliceActiveWsId,
+      "session.steer",
+      { sessionId, content: "stale A steer" },
+      devAHeaders,
+      5
+    );
+    expect(staleSteerA.json.error?.message).toMatch(/由其他设备控制|接管此会话/);
+
+    const okSteerB = await callRpc(
+      aliceDeviceB.accessToken,
+      aliceActiveWsId,
+      "session.steer",
+      { sessionId, content: "只汇报最终检查结论" },
+      devBHeaders,
+      6
+    );
+    expect(okSteerB.status).toBe(200);
+    expect(okSteerB.json.error).toBeUndefined();
+
+    await waitUntil(
+      () => eventsB.some((e) => e.event.type === "session.status" && e.event.status === "idle"),
+      "session idle after device B steer"
+    );
+
+    const detailAfterSteer = await callRpc(
+      aliceDeviceB.accessToken,
+      aliceActiveWsId,
+      "session.get",
+      { sessionId },
+      devBHeaders,
+      7
+    );
+    const eventsDetail = (detailAfterSteer.json.result as { events: HarnessEventEnvelope[] }).events;
+    const completedMsgs = eventsDetail
+      .map((e) => e.event)
+      .filter(
+        (ev): ev is Extract<HarnessEventEnvelope["event"], { type: "message.completed" }> =>
+          ev.type === "message.completed"
+      );
+    expect(completedMsgs[completedMsgs.length - 1]?.content).toContain("只汇报最终检查结论");
+
+    // 审计日志必须记录 session.control.takeover
+    const auditRes = await fetch(`${baseUrl}/api/admin/audit-logs?action=session.control.takeover&limit=50`, {
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(auditRes.status).toBe(200);
+    const auditLogs = (await auditRes.json()) as {
+      items: Array<{ action: string; targetId?: string | null; detailJson?: { workspaceId?: string } }>;
+    };
+    expect(
+      auditLogs.items.some(
+        (item) =>
+          item.action === "session.control.takeover" &&
+          item.targetId === sessionId &&
+          item.detailJson?.workspaceId === aliceActiveWsId
+      )
+    ).toBe(true);
+
+    // 5. 第二段：设备 B 接管 [slow:2500] 运行中会话并成功 abort
+    const created2 = await callRpc(
+      aliceDeviceA.accessToken,
+      aliceActiveWsId,
+      "session.create",
+      { title: "Cloud Abort Session" },
+      devAHeaders,
+      8
+    );
+    const session2Id = (created2.json.result as { id: string }).id;
+    await callRpc(
+      aliceDeviceA.accessToken,
+      aliceActiveWsId,
+      "session.send",
+      { sessionId: session2Id, content: "[slow:2500] 等待跨设备中止" },
+      devAHeaders,
+      9
+    );
+    await waitUntil(async () => {
+      const activeRes = await fetch(
+        `${baseUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(aliceActiveWsId)}`,
+        { headers: { Authorization: `Bearer ${aliceDeviceB.accessToken}` } }
+      );
+      const rows = (await activeRes.json()) as ActiveCloudSessionItem[];
+      return rows.some((r) => r.session.id === session2Id && r.session.status === "running");
+    }, "session2 running in active-sessions");
+
+    await callRpc(
+      aliceDeviceB.accessToken,
+      aliceActiveWsId,
+      "session.takeoverControl",
+      { sessionId: session2Id, clientId: "alice-dev-b", deviceLabel: "Alice 浏览器 B" },
+      devBHeaders,
+      10
+    );
+    const abort2 = await callRpc(
+      aliceDeviceB.accessToken,
+      aliceActiveWsId,
+      "session.abort",
+      { sessionId: session2Id },
+      devBHeaders,
+      11
+    );
+    expect(abort2.status).toBe(200);
+    expect(abort2.json.error).toBeUndefined();
+    await waitUntil(async () => {
+      const detail2 = await callRpc(
+        aliceDeviceB.accessToken,
+        aliceActiveWsId,
+        "session.get",
+        { sessionId: session2Id },
+        devBHeaders,
+        12
+      );
+      return (detail2.json.result as { session: { status: string } }).session.status === "paused";
+    }, "session2 paused after remote abort");
+
+    // 6. 跨用户安全边界校验：Bob 越权访问 Alice 工作区全部返回 HTTP 403
+    const bobActiveRes = await fetch(
+      `${baseUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(aliceActiveWsId)}`,
+      { headers: { Authorization: `Bearer ${bobAuth.accessToken}` } }
+    );
+    expect(bobActiveRes.status).toBe(403);
+
+    for (const method of ["session.list", "session.takeoverControl", "session.steer", "session.abort"]) {
+      const bobRpc = await callRpc(
+        bobAuth.accessToken,
+        aliceActiveWsId,
+        method,
+        { sessionId, clientId: "bob-dev", content: "hijack" },
+        { "X-Harness-Client-Id": "bob-dev" }
+      );
+      expect(bobRpc.status).toBe(403);
+    }
+
+    for (const purpose of ["ws", "sse"] as const) {
+      const bobTicketRes = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${bobAuth.accessToken}`
+        },
+        body: JSON.stringify({ purpose, workspaceId: aliceActiveWsId })
+      });
+      expect(bobTicketRes.status).toBe(403);
+    }
+
+    const bobSseRes = await fetch(
+      `${baseUrl}/events/${encodeURIComponent(sessionId)}?workspaceId=${encodeURIComponent(aliceActiveWsId)}`,
+      { headers: { Authorization: `Bearer ${bobAuth.accessToken}` } }
+    );
+    await bobSseRes.body?.cancel().catch(() => {});
+    expect(bobSseRes.status).toBe(403);
+
+    const bobSseHeaderRes = await fetch(`${baseUrl}/events/${encodeURIComponent(sessionId)}`, {
+      headers: {
+        Authorization: `Bearer ${bobAuth.accessToken}`,
+        "X-Workspace-Id": aliceActiveWsId
+      }
+    });
+    await bobSseHeaderRes.body?.cancel().catch(() => {});
+    expect(bobSseHeaderRes.status).toBe(403);
+  }, 30_000);
 });

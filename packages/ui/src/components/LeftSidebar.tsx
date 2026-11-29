@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Archive,
   BookOpen,
   ChevronDown,
@@ -19,12 +20,14 @@ import {
   PanelLeftClose,
   Pin,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   SlidersHorizontal,
   Sparkles,
   Sun,
-  Trash2
+  Trash2,
+  WifiOff
 } from "lucide-react";
 import type {
   SessionGroup,
@@ -33,13 +36,24 @@ import type {
   WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import { canSwitchCloudExecutionMode } from "../bridge/platform-bridge.js";
-import { isEnvironmentGitRepo, useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  isEnvironmentGitRepo,
+  isSessionActiveOrAwaiting,
+  useHarnessStore
+} from "../store/useHarnessStore.js";
 import {
   formatPermissionModeLabel,
-  formatRemoteSessionStatusBadge,
   formatSandboxStatusLabel,
+  formatSessionStatusLabel,
   formatSessionTitleForDisplay
 } from "../utils/labels.js";
+import {
+  buildSessionRowTooltip,
+  formatRelativeSyncTime,
+  formatSessionOriginLabel,
+  formatSessionSyncStatusLabel,
+  resolveSessionSyncMeta
+} from "../utils/cloud-session-sync.js";
 import {
   buildEditableContextMenuItems,
   copyTextToClipboard,
@@ -193,6 +207,10 @@ export const LeftSidebar: React.FC = () => {
     activeWorkspaceId,
     selectWorkspace,
     createWorkspace,
+    switchToCloudWorkspace,
+    switchToLocalDaemon,
+    activeCloudSessions,
+    clientId,
     executionMode,
     switchingExecutionMode,
     switchExecutionMode,
@@ -202,8 +220,14 @@ export const LeftSidebar: React.FC = () => {
     presets,
     environment,
     workspaceTree,
-    clientId,
-    showToast
+    showToast,
+    cloudSyncStatus,
+    cloudSyncError,
+    lastCloudSyncedAt,
+    sessionSyncById,
+    sessionSyncConflict,
+    localContinueSessionIds,
+    refreshCloudSessions
   } = useHarnessStore();
 
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
@@ -272,23 +296,6 @@ export const LeftSidebar: React.FC = () => {
   const pinnedSessions = useMemo(
     () => activeSessions.filter((s) => Boolean(s.isPinned)),
     [activeSessions]
-  );
-  const runningSessions = useMemo(
-    () =>
-      activeSessions
-        .filter(
-          (s) =>
-            s.status === "running" ||
-            s.status === "awaiting_approval" ||
-            s.status === "awaiting_clarification" ||
-            s.status === "awaiting_takeover"
-        )
-        .sort((a, b) => {
-          const aRemote = a.control && a.control.controllerClientId !== clientId ? 0 : 1;
-          const bRemote = b.control && b.control.controllerClientId !== clientId ? 0 : 1;
-          return aRemote - bRemote;
-        }),
-    [activeSessions, clientId]
   );
   const ungroupedSessions = useMemo(
     () =>
@@ -507,8 +514,33 @@ export const LeftSidebar: React.FC = () => {
     const active = item.id === activeSessionId;
     const isRenaming = renamingSessionId === item.id;
     const displayTitle = formatSessionTitleForDisplay(item.title);
-    const remoteBadge = formatRemoteSessionStatusBadge(item, clientId);
-    const rowTitle = remoteBadge ? `${displayTitle} · ${remoteBadge.fullTitle}` : displayTitle;
+    const shouldShowSyncMeta =
+      !item.isEphemeral &&
+      (executionMode === "cloud" ||
+        Boolean(sessionSyncById[item.id]) ||
+        sessionSyncConflict?.sessionId === item.id ||
+        Boolean(localContinueSessionIds[item.id]));
+    const syncMeta = shouldShowSyncMeta
+      ? resolveSessionSyncMeta(item, {
+          executionMode,
+          cloudSyncStatus,
+          cloudSyncError,
+          lastCloudSyncedAt,
+          sessionSyncById,
+          sessionSyncConflict,
+          localContinueSessionIds
+        })
+      : null;
+    const fullRowTitle = buildSessionRowTooltip(
+      item.title.trim() || displayTitle,
+      syncMeta
+    );
+    const syncMetaToneClass =
+      syncMeta?.syncStatus === "error"
+        ? "text-status-danger-fg"
+        : syncMeta?.syncStatus === "conflict" || syncMeta?.syncStatus === "offline"
+          ? "text-status-warn-fg"
+          : "text-fg-muted";
 
     return (
       <div
@@ -535,6 +567,7 @@ export const LeftSidebar: React.FC = () => {
           <>
             <button
               type="button"
+              aria-label={displayTitle}
               onClick={() => void selectSession(item.id, true)}
               onKeyDown={(e) => {
                 if (e.ctrlKey || e.metaKey || e.altKey || e.nativeEvent.isComposing) return;
@@ -556,21 +589,21 @@ export const LeftSidebar: React.FC = () => {
                   requestDeleteSession(item);
                 }
               }}
-              className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-hover ${
+              className={`flex min-w-0 flex-1 items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-hover ${
                 item.isUnread ? "font-medium" : ""
               } ${active || item.isUnread ? "text-fg" : "text-fg-secondary"}`}
-              title={rowTitle}
+              title={fullRowTitle}
             >
               {item.isUnread && (
                 <span
                   aria-label="未读"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
+                  className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
                 />
               )}
               {item.worktree && (
                 <span
-                  className="inline-flex shrink-0"
-                  title={`独立 Git Worktree 分支：${item.worktree.branch}`}
+                  className="mt-1 inline-flex shrink-0"
+                  title={item.worktree.branch}
                 >
                   <GitBranch
                     className="h-3 w-3 text-accent"
@@ -578,22 +611,48 @@ export const LeftSidebar: React.FC = () => {
                   />
                 </span>
               )}
-              <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
-              {remoteBadge && (
-                <span
-                  data-testid={`session-remote-status-${item.id}`}
-                  title={remoteBadge.fullTitle}
-                  className={`max-w-[104px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                    remoteBadge.canTakeover
-                      ? "bg-status-accent-bg text-status-accent-fg"
-                      : remoteBadge.isRemote
-                        ? "bg-hover text-fg-muted"
-                        : "bg-accent-soft text-accent"
-                  }`}
-                >
-                  {remoteBadge.label}
-                </span>
-              )}
+              <span className="min-w-0 flex-1 flex flex-col">
+                <span className="truncate">{displayTitle}</span>
+                {syncMeta && (
+                  <span
+                    data-testid="session-sync-meta"
+                    className={`mt-0.5 flex items-center gap-1 truncate text-[10.5px] leading-tight font-normal ${syncMetaToneClass}`}
+                  >
+                    {syncMeta.syncStatus === "error" ? (
+                      <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    ) : syncMeta.syncStatus === "offline" || syncMeta.syncStatus === "conflict" ? (
+                      <WifiOff className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    ) : syncMeta.origin === "local" ? (
+                      <Laptop className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Cloud className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span className="truncate">
+                      {formatSessionOriginLabel(syncMeta.origin)} · {formatSessionSyncStatusLabel(syncMeta.syncStatus)}
+                    </span>
+                  </span>
+                )}
+              </span>
+              {isSessionActiveOrAwaiting(item.status) && (() => {
+                const isRemoteControlled = Boolean(
+                  item.control?.controllerClientId && item.control.controllerClientId !== clientId
+                );
+                const statusLabel =
+                  item.control?.allowRemoteControl === false
+                    ? `${formatSessionStatusLabel(item.status)} · 未开放接管`
+                    : isRemoteControlled
+                      ? `${formatSessionStatusLabel(item.status)} · 可接管`
+                      : formatSessionStatusLabel(item.status);
+                return (
+                  <span
+                    data-testid={`session-status-badge-${item.id}`}
+                    title={statusLabel}
+                    className="ml-auto max-w-[96px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg"
+                  >
+                    {statusLabel}
+                  </span>
+                );
+              })()}
             </button>
 
             <button
@@ -747,7 +806,7 @@ export const LeftSidebar: React.FC = () => {
             type="button"
             data-testid="sidebar-new-ephemeral-session-btn"
             aria-label="新建临时会话"
-            title="新建临时会话（关闭即彻底清理）"
+            title="新建临时会话"
             onClick={() => {
               setNewPresetMenuOpen(false);
               void createNewSession({ isEphemeral: true });
@@ -762,7 +821,7 @@ export const LeftSidebar: React.FC = () => {
               aria-label="从环境预设新建对话"
               aria-expanded={newPresetMenuOpen}
               aria-haspopup="menu"
-              title="使用环境预设新建对话"
+              title="从预设新建"
               onClick={() => setNewPresetMenuOpen((v) => !v)}
               className="shrink-0 rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
             >
@@ -773,12 +832,11 @@ export const LeftSidebar: React.FC = () => {
             <button
               type="button"
               data-testid="sidebar-new-worktree-session-btn"
-              aria-label="使用独立 Git Worktree 新建对话"
-              title="使用独立 Git Worktree 新建对话"
+              aria-label="新建 Worktree 对话"
+              title="新建 Worktree 对话"
               onClick={() => {
                 setNewPresetMenuOpen(false);
                 void createNewSession({ useWorktree: true });
-                showToast("已开启独立 Git Worktree 草稿会话");
               }}
               className="shrink-0 rounded-lg p-1.5 transition hover:bg-hover text-accent"
             >
@@ -915,58 +973,156 @@ export const LeftSidebar: React.FC = () => {
         </div>
       )}
 
-      {/* 3. Pinned, Custom Groups, Chronological History & Archived */}
-      <div className="slim-scroll mt-4 flex-1 overflow-y-auto px-2.5 pb-3">
-        {sessions.length === 0 && (
-          <div
-            className="px-2.5 py-6 text-center text-xs text-fg-muted"
+      {(executionMode === "cloud" || cloudSyncStatus !== "synced") && (
+        <div
+          data-testid="sidebar-cloud-sync-bar"
+          data-sync-status={cloudSyncStatus}
+          className="mt-2.5 mx-2.5 flex items-center justify-between gap-2 rounded-lg border border-subtle bg-elevated/60 px-2.5 py-1 text-[11px] text-fg-secondary"
+          title={
+            cloudSyncError
+              ? `云端同步：${formatSessionSyncStatusLabel(cloudSyncStatus)}（${cloudSyncError}）`
+              : `云端同步：${formatSessionSyncStatusLabel(cloudSyncStatus)}${
+                  lastCloudSyncedAt ? ` · ${formatRelativeSyncTime(lastCloudSyncedAt)}` : ""
+                }`
+          }
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            {cloudSyncStatus === "syncing" ? (
+              <RefreshCw className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
+            ) : cloudSyncStatus === "error" ? (
+              <AlertTriangle className="h-3 w-3 shrink-0 text-status-danger-fg" aria-hidden="true" />
+            ) : cloudSyncStatus === "offline" || cloudSyncStatus === "conflict" ? (
+              <WifiOff className="h-3 w-3 shrink-0 text-status-warn-fg" aria-hidden="true" />
+            ) : (
+              <Cloud className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+            )}
+            <span
+              className={`truncate ${
+                cloudSyncStatus === "error"
+                  ? "text-status-danger-fg"
+                  : cloudSyncStatus === "offline" || cloudSyncStatus === "conflict"
+                    ? "text-status-warn-fg"
+                    : "text-fg-secondary"
+              }`}
+            >
+              {formatSessionSyncStatusLabel(cloudSyncStatus)}
+              {cloudSyncStatus === "synced" && lastCloudSyncedAt
+                ? ` · ${formatRelativeSyncTime(lastCloudSyncedAt)}`
+                : ""}
+            </span>
+          </span>
+          <button
+            type="button"
+            data-testid="sidebar-cloud-sync-refresh-btn"
+            aria-label="刷新云端会话"
+            title="刷新云端会话"
+            disabled={cloudSyncStatus === "syncing"}
+            onClick={() => void refreshCloudSessions()}
+            className="shrink-0 rounded p-0.5 text-fg-muted transition hover:bg-hover hover:text-fg disabled:opacity-50"
           >
-            暂无对话记录
-          </div>
-        )}
+            <RefreshCw
+              className={`h-3 w-3 ${cloudSyncStatus === "syncing" ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      )}
 
-        {runningSessions.length > 0 && (
-          <div className="mb-3" data-testid="sidebar-running-sessions-section">
-            <div className="mb-1 flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium tracking-wide text-accent">
-              <Sparkles className="h-3 w-3 shrink-0" />
-              <span>正在运行</span>
-            </div>
-            <div className="space-y-0.5">
-              {runningSessions.map((item) => {
-                const displayTitle = formatSessionTitleForDisplay(item.title);
-                const badge = formatRemoteSessionStatusBadge(item, clientId);
-                const fullTitle = badge ? `${displayTitle} · ${badge.fullTitle}` : displayTitle;
-                const active = item.id === activeSessionId;
-                return (
-                  <button
-                    key={`running-${item.id}`}
-                    type="button"
-                    data-testid={`sidebar-running-item-${item.id}`}
-                    title={fullTitle}
-                    onClick={() => void selectSession(item.id, true)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-hover ${
-                      active ? "bg-active text-fg font-medium" : "text-fg-secondary"
-                    }`}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
-                    {badge && (
-                      <span
-                        title={badge.fullTitle}
-                        className={`max-w-[104px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                          badge.canTakeover
-                            ? "bg-status-accent-bg text-status-accent-fg"
-                            : badge.isRemote
-                              ? "bg-hover text-fg-muted"
-                              : "bg-accent-soft text-accent"
-                        }`}
-                      >
-                        {badge.label}
-                      </span>
-                    )}
-                  </button>
+      {/* 3. Pinned, Custom Groups, Chronological History & Archived */}
+      <div className="slim-scroll mt-3 flex-1 overflow-y-auto px-2.5 pb-3">
+        {(() => {
+          const localRunning = activeSessions.filter((s) => isSessionActiveOrAwaiting(s.status));
+          const sessionsById = new Set(sessions.map((s) => s.id));
+          const cloudRunning =
+            executionMode === "local-daemon"
+              ? activeCloudSessions
+              : activeCloudSessions.filter(
+                  (entry) =>
+                    entry.workspaceId !== activeWorkspaceId || !sessionsById.has(entry.session.id)
                 );
-              })}
+          if (localRunning.length === 0 && cloudRunning.length === 0) {
+            return null;
+          }
+          return (
+            <div data-testid="sidebar-running-sessions" className="mb-3">
+              <div className="mb-1 flex items-center justify-between px-2 py-1 text-[11px] font-medium tracking-wide text-fg-muted">
+                <span>运行中</span>
+                <span className="font-code text-[10px]">
+                  {localRunning.length + cloudRunning.length}
+                </span>
+              </div>
+              <div className="space-y-0.5">
+                {localRunning.map((item) => {
+                  const titleText = formatSessionTitleForDisplay(item.title);
+                  const isRemote = Boolean(
+                    item.control?.controllerClientId && item.control.controllerClientId !== clientId
+                  );
+                  const tagText =
+                    item.control?.allowRemoteControl === false
+                      ? `${formatSessionStatusLabel(item.status)} · 未开放接管`
+                      : isRemote
+                        ? `${formatSessionStatusLabel(item.status)} · 可接管`
+                        : formatSessionStatusLabel(item.status);
+                  return (
+                    <button
+                      key={`run-${item.id}`}
+                      type="button"
+                      data-testid={`sidebar-running-item-${item.id}`}
+                      title={`${titleText} · ${tagText}`}
+                      onClick={() => void selectSession(item.id, true)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-hover ${
+                        item.id === activeSessionId ? "bg-active text-fg" : "text-fg-secondary"
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{titleText}</span>
+                      <span className="max-w-[92px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg">
+                        {tagText}
+                      </span>
+                    </button>
+                  );
+                })}
+                {cloudRunning.map((entry) => {
+                  const titleText = formatSessionTitleForDisplay(entry.session.title);
+                  const isSameCloudWorkspace =
+                    executionMode === "cloud" && entry.workspaceId === activeWorkspaceId;
+                  const tagText = `${entry.workspaceName} · ${formatSessionStatusLabel(entry.session.status)}`;
+                  return (
+                    <button
+                      key={`cloud-run-${entry.workspaceId}-${entry.session.id}`}
+                      type="button"
+                      data-testid={`sidebar-running-cloud-${entry.session.id}`}
+                      title={`${titleText} · ${tagText}`}
+                      onClick={() =>
+                        isSameCloudWorkspace
+                          ? void selectSession(entry.session.id, true)
+                          : void switchToCloudWorkspace(entry.workspaceId, entry.session.id)
+                      }
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-fg-secondary transition hover:bg-hover"
+                    >
+                      <span className="min-w-0 flex-1 truncate">{titleText}</span>
+                      <span className="max-w-[104px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg">
+                        {tagText}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
+          );
+        })()}
+
+        {sessions.length === 0 &&
+          (executionMode !== "local-daemon" || activeCloudSessions.length === 0) && (
+          <div className="px-2.5 py-6 text-center text-xs text-fg-muted">
+            <div>暂无对话记录</div>
+            {executionMode === "cloud" && (
+              <div
+                data-testid="sidebar-cloud-empty-hint"
+                className="mt-1 text-[11px] text-fg-secondary"
+              >
+                尚无可恢复的云端会话
+              </div>
+            )}
           </div>
         )}
 
@@ -1297,7 +1453,48 @@ export const LeftSidebar: React.FC = () => {
                   </div>
                 )}
 
-                <div className={executionMode === "cloud" ? "space-y-0.5 pt-1 border-t border-subtle" : "space-y-0.5"}>
+                {executionMode === "local-daemon" && workspaces.length > 0 && (
+                  <div data-testid="sidebar-desktop-cloud-workspaces">
+                    <div className="px-2 py-0.5 text-[10px] font-medium text-fg-muted">
+                      云端工作区
+                    </div>
+                    <div className="slim-scroll max-h-36 space-y-0.5 overflow-y-auto">
+                      {workspaces.map((ws) => (
+                        <button
+                          key={ws.id}
+                          type="button"
+                          data-testid={`sidebar-cloud-workspace-${ws.id}`}
+                          onClick={() => {
+                            setGatewayOpen(false);
+                            void switchToCloudWorkspace(ws.id);
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg bg-transparent px-2 py-1.5 text-left transition hover:bg-hover"
+                        >
+                          <span className="truncate text-fg">{ws.name}</span>
+                          <span className="font-code text-[10px] text-fg-muted">
+                            {formatSandboxStatusLabel(ws.sandboxStatus)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className={executionMode === "cloud" || (executionMode === "local-daemon" && workspaces.length > 0) ? "space-y-0.5 pt-1 border-t border-subtle" : "space-y-0.5"}>
+                  {executionMode === "cloud" && platformBridge?.localDaemonUrl && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-switch-local-daemon-btn"
+                      onClick={() => {
+                        setGatewayOpen(false);
+                        void switchToLocalDaemon();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover text-fg"
+                    >
+                      <Folder className="h-3.5 w-3.5 text-accent" />
+                      <span>切回本地守护进程</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     data-testid="sidebar-account-usage-btn"

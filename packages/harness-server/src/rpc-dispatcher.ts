@@ -20,17 +20,15 @@ async function resolveRpcFs(driver: IHarnessDriver, sessionId?: string): Promise
   return driver.fs;
 }
 
-export interface RpcClientContext {
-  clientId?: string;
-  deviceLabel?: string;
-}
-
 export interface RpcDispatcherDeps {
   engine: HarnessEngine;
   driver: IHarnessDriver;
   ptyManager?: PtyManager;
   onRoutineChanged?: () => Promise<void> | void;
-  clientContext?: RpcClientContext;
+  clientContext?: {
+    clientId?: string;
+    deviceLabel?: string;
+  };
 }
 
 export async function dispatchJsonRpc(
@@ -183,7 +181,12 @@ async function executeRpcMethod(
       });
     }
     case "session.steer": {
-      const p = params as { sessionId: string; content: string; clientId?: string; deviceLabel?: string };
+      const p = params as {
+        sessionId: string;
+        content: string;
+        clientId?: string;
+        deviceLabel?: string;
+      };
       return engine.steerTurn(p.sessionId, p.content, {
         clientId: p.clientId ?? deps.clientContext?.clientId,
         deviceLabel: p.deviceLabel ?? deps.clientContext?.deviceLabel
@@ -220,17 +223,14 @@ async function executeRpcMethod(
         deviceLabel: p.deviceLabel ?? deps.clientContext?.deviceLabel
       });
     }
-    case "session.takeoverControl": {
-      const p = params as Parameters<HarnessEngine["takeoverControl"]>[0];
-      return engine.takeoverControl({
-        ...p,
-        deviceLabel: p.deviceLabel ?? deps.clientContext?.deviceLabel
-      });
-    }
-    case "session.releaseControl": {
-      const p = params as Parameters<HarnessEngine["releaseControl"]>[0];
-      return engine.releaseControl(p);
-    }
+    case "session.takeoverControl":
+      return engine.takeoverSessionControl(
+        params as Parameters<HarnessEngine["takeoverSessionControl"]>[0]
+      );
+    case "session.releaseControl":
+      return engine.releaseSessionControl(
+        params as Parameters<HarnessEngine["releaseSessionControl"]>[0]
+      );
     case "session.sideChat":
       return engine.runSideChat(params as Parameters<HarnessEngine["runSideChat"]>[0]);
     case "session.submitDiffComments": {

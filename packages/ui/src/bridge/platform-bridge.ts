@@ -38,7 +38,9 @@ export interface IPlatformBridge {
   readonly platform: PlatformKind;
   readonly isDesktop: boolean;
   readonly runtimeMode?: BridgeRuntimeMode;
+  readonly supportsCloudWorkspaces?: boolean;
   readonly supportsCloudSessions?: boolean;
+  readonly deviceLabel?: string;
   readonly defaultServerUrl: string;
   readonly defaultControlCenterUrl?: string;
   readonly defaultControlCenterPortalUrl?: string;

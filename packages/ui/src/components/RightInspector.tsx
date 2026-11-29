@@ -1170,7 +1170,7 @@ export const RightInspector: React.FC<{
               type="button"
               data-testid="context-threshold-link"
               onClick={() => openSettings("compaction")}
-              title="在设置中调节自动压缩阈值与预留缓冲区"
+              title="压缩设置"
               className="font-code inline-flex min-w-0 items-center gap-1 truncate rounded px-1 py-0.5 transition hover:bg-hover text-fg-muted"
             >
               <span className="truncate">自动压缩阈值 {thresholdPct}%</span>
@@ -1422,7 +1422,7 @@ export const RightInspector: React.FC<{
             </h3>
             <button
               type="button"
-              title="在设置中管理 MCP 连接器"
+              title="管理 MCP 连接器"
               aria-label="在设置中管理 MCP 连接器"
               onClick={() => openSettings("mcp")}
               className="shrink-0 rounded p-1 transition hover:bg-hover text-fg-muted"

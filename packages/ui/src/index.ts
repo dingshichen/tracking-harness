@@ -27,6 +27,7 @@ export * from "./components/AutoArchiveSettingsSection.js";
 export * from "./components/WorktreePreferencesSection.js";
 export * from "./components/WorktreeCleanupDialog.js";
 export * from "./utils/artifact-export.js";
+export * from "./utils/cloud-session-sync.js";
 export * from "./utils/unified-diff.js";
 export * from "./utils/file-encoding.js";
 export * from "./utils/sso-pkce.js";

@@ -99,7 +99,13 @@ async function resolveTargetWorkspaceId(
   sourceIp?: string
 ): Promise<string> {
   const headerWs = req.headers["x-workspace-id"];
-  const requestedId = typeof headerWs === "string" && headerWs.trim() ? headerWs.trim() : undefined;
+  const queryWs = (req.query as { workspaceId?: unknown } | undefined)?.workspaceId;
+  const requestedId =
+    typeof headerWs === "string" && headerWs.trim()
+      ? headerWs.trim()
+      : typeof queryWs === "string" && queryWs.trim()
+        ? queryWs.trim()
+        : undefined;
   if (requestedId) {
     await workspaceService.assertWorkspaceAccess(requestedId, {
       userId: user.id,
@@ -216,14 +222,16 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       "Content-Type": "application/json",
       "x-harness-runtime-context": runtimeCtxB64
     };
-    if (typeof req.headers["x-harness-client-id"] === "string" && req.headers["x-harness-client-id"].trim()) {
-      headers["x-harness-client-id"] = req.headers["x-harness-client-id"].trim();
-    }
-    if (typeof req.headers["x-harness-device-label"] === "string" && req.headers["x-harness-device-label"].trim()) {
-      headers["x-harness-device-label"] = req.headers["x-harness-device-label"].trim();
-    }
     if (endpoint.internalToken) {
       headers["x-harness-internal-token"] = endpoint.internalToken;
+    }
+    const clientIdHeader = req.headers["x-harness-client-id"];
+    if (typeof clientIdHeader === "string" && clientIdHeader.trim()) {
+      headers["x-harness-client-id"] = clientIdHeader.trim().slice(0, 120);
+    }
+    const deviceLabelHeader = req.headers["x-harness-device-label"];
+    if (typeof deviceLabelHeader === "string" && deviceLabelHeader.trim()) {
+      headers["x-harness-device-label"] = deviceLabelHeader.trim().slice(0, 240);
     }
 
     const body = req.body as { method?: string; params?: Record<string, unknown> } | undefined;
@@ -291,8 +299,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           result?: {
             sessionId?: string;
             takenOver?: boolean;
-            control?: { controllerClientId?: string; controllerDeviceLabel?: string; controlEpoch?: number };
-            previousController?: { controllerClientId?: string; controllerDeviceLabel?: string } | null;
+            control?: { controlEpoch?: number };
           };
         };
         if (parsed.result?.takenOver && parsed.result.sessionId) {
@@ -307,10 +314,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             result: "success",
             detail: {
               workspaceId,
-              controlEpoch: parsed.result.control?.controlEpoch,
-              controllerClientId: parsed.result.control?.controllerClientId,
-              controllerDeviceLabel: parsed.result.control?.controllerDeviceLabel,
-              previousControllerClientId: parsed.result.previousController?.controllerClientId
+              controlEpoch: parsed.result.control?.controlEpoch ?? null
             }
           });
         }
