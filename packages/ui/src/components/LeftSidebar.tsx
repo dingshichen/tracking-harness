@@ -603,7 +603,7 @@ export const LeftSidebar: React.FC = () => {
               {item.worktree && (
                 <span
                   className="mt-1 inline-flex shrink-0"
-                  title={`独立 Git Worktree 分支：${item.worktree.branch}`}
+                  title={item.worktree.branch}
                 >
                   <GitBranch
                     className="h-3 w-3 text-accent"
@@ -803,7 +803,7 @@ export const LeftSidebar: React.FC = () => {
             type="button"
             data-testid="sidebar-new-ephemeral-session-btn"
             aria-label="新建临时会话"
-            title="新建临时会话（关闭即彻底清理）"
+            title="新建临时会话"
             onClick={() => {
               setNewPresetMenuOpen(false);
               void createNewSession({ isEphemeral: true });
@@ -818,7 +818,7 @@ export const LeftSidebar: React.FC = () => {
               aria-label="从环境预设新建对话"
               aria-expanded={newPresetMenuOpen}
               aria-haspopup="menu"
-              title="使用环境预设新建对话"
+              title="从预设新建"
               onClick={() => setNewPresetMenuOpen((v) => !v)}
               className="shrink-0 rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
             >
@@ -829,12 +829,11 @@ export const LeftSidebar: React.FC = () => {
             <button
               type="button"
               data-testid="sidebar-new-worktree-session-btn"
-              aria-label="使用独立 Git Worktree 新建对话"
-              title="使用独立 Git Worktree 新建对话"
+              aria-label="新建 Worktree 对话"
+              title="新建 Worktree 对话"
               onClick={() => {
                 setNewPresetMenuOpen(false);
                 void createNewSession({ useWorktree: true });
-                showToast("已开启独立 Git Worktree 草稿会话");
               }}
               className="shrink-0 rounded-lg p-1.5 transition hover:bg-hover text-accent"
             >

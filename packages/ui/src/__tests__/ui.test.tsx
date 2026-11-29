@@ -19453,3 +19453,150 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     expect(switchToLocalDaemon).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Issue #185: 精简工作台常驻控件 tooltip 与重复 Toast", () => {
+  it("uses short concise tooltips without explanatory prose and omits worktree draft toast", async () => {
+    const prev = useHarnessStore.getState();
+    const realActions = {
+      init: prev.init,
+      createNewSession: prev.createNewSession,
+      showToast: prev.showToast
+    };
+    const createNewSessionSpy = vi.fn(async () => {});
+    const showToastSpy = vi.fn();
+    const now = new Date().toISOString();
+
+    const wtSession: SessionSummary = {
+      id: "sess-wt-185",
+      title: "Worktree 会话",
+      status: "idle",
+      permissionMode: "auto",
+      modelId: "m-185",
+      workspaceRoot: "/tmp/wt-185",
+      worktree: {
+        path: "/tmp/wt-185",
+        branch: "th/fix-185",
+        repoRoot: "/repo"
+      },
+      lastSeq: 1,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        createNewSession: createNewSessionSpy,
+        showToast: showToastSpy,
+        authStatus: "authenticated",
+        connected: true,
+        leftSidebarOpen: true,
+        rightInspectorOpen: false,
+        activeSessionId: null,
+        activeEphemeralSession: null,
+        pendingSessionUseWorktree: false,
+        sessions: [wtSession],
+        settings: {
+          activeModelId: "m-185",
+          permissionMode: "auto",
+          providers: [
+            {
+              id: "p-185",
+              name: "OpenAI",
+              type: "openai",
+              enabled: true
+            }
+          ],
+          models: [
+            {
+              id: "m-185",
+              providerId: "p-185",
+              provider: "openai",
+              model: "gpt-4o",
+              label: "GPT-4o",
+              enabled: true,
+              supportsReasoning: true,
+              reasoningEffort: "medium",
+              contextWindowTokens: 128_000,
+              maxOutputTokens: 16_384,
+              temperature: 0.2,
+              fallbackModels: []
+            }
+          ],
+          systemInstructions: "",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [],
+          plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        },
+        environment: {
+          hostLabel: "This computer",
+          mode: "local",
+          platform: "win32",
+          workspaceRoots: ["/repo"],
+          activeRoot: "/repo",
+          isGitRepo: true,
+          gitRepoRoot: "/repo",
+          gitBranch: "main",
+          vncAvailable: false
+        }
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      const ephemeralBtn = screen.getByTestId("sidebar-new-ephemeral-session-btn");
+      expect(ephemeralBtn.getAttribute("aria-label")).toBe("新建临时会话");
+      expect(ephemeralBtn.getAttribute("title")).toBe("新建临时会话");
+
+      const worktreeNewBtn = screen.getByTestId("sidebar-new-worktree-session-btn");
+      expect(worktreeNewBtn.getAttribute("aria-label")).toBe("新建 Worktree 对话");
+      expect(worktreeNewBtn.getAttribute("title")).toBe("新建 Worktree 对话");
+      fireEvent.click(worktreeNewBtn);
+      expect(createNewSessionSpy).toHaveBeenCalledWith({ useWorktree: true });
+      expect(showToastSpy).not.toHaveBeenCalledWith("已开启独立 Git Worktree 草稿会话");
+
+      const draftWorktreeToggle = screen.getByTestId("composer-worktree-toggle");
+      expect(draftWorktreeToggle.getAttribute("title")).toBeNull();
+
+      const reasoningSelect = screen.getByTestId("session-reasoning-select");
+      expect(reasoningSelect.getAttribute("aria-label")).toBe("会话推理深度");
+      expect(reasoningSelect.getAttribute("title")).toBeNull();
+
+      // 切换到已有 Worktree 会话：title 仅展示分支名，不展示路径与教学句；分享按钮 title 为「分享」
+      await act(async () => {
+        useHarnessStore.setState({ activeSessionId: wtSession.id });
+      });
+      const activeWorktreeToggle = screen.getByTestId("composer-worktree-toggle");
+      expect(activeWorktreeToggle.getAttribute("title")).toBe("th/fix-185");
+      expect(screen.getByTestId("header-share-session-btn").getAttribute("title")).toBe("分享");
+      expect(screen.getByTestId("workbench-export-btn").getAttribute("title")).toBe("导出");
+
+      // 切换到临时会话：结束按钮 title 为「结束临时会话」
+      await act(async () => {
+        useHarnessStore.setState({
+          activeSessionId: null,
+          activeEphemeralSession: {
+            id: "ephem-185",
+            title: "临时会话",
+            status: "idle",
+            permissionMode: "auto",
+            modelId: "m-185",
+            workspaceRoot: "/repo",
+            lastSeq: 1,
+            createdAt: now,
+            updatedAt: now,
+            isEphemeral: true
+          }
+        });
+      });
+      expect(screen.getByTestId("close-ephemeral-session-btn").getAttribute("title")).toBe("结束临时会话");
+    } finally {
+      useHarnessStore.setState(realActions);
+    }
+  });
+});
