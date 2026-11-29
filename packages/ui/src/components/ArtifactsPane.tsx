@@ -383,8 +383,8 @@ export const ArtifactsPane: React.FC = () => {
                 <button
                   type="button"
                   data-testid="artifact-share-btn"
-                  title="在组织内只读分享此产物"
-                  aria-label="在组织内只读分享此产物"
+                  title="分享"
+                  aria-label="分享产物"
                   onClick={() => openShareModal("artifact", active.artifactId)}
                   className="rounded-lg p-1 hover:bg-hover"
                 >

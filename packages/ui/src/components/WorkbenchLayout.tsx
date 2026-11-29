@@ -695,7 +695,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <button
                 type="button"
                 data-testid="close-ephemeral-session-btn"
-                title="结束临时会话并彻底清理本地记录"
+                title="结束临时会话"
                 onClick={() => void closeEphemeralSession()}
                 className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition hover:bg-hover border border-subtle text-fg-secondary"
               >
@@ -732,7 +732,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                   data-testid="workbench-export-btn"
                   aria-haspopup="menu"
                   aria-expanded={exportMenuOpen}
-                  title="导出当前会话记录"
+                  title="导出"
                   onClick={() => setExportMenuOpen((v) => !v)}
                   className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover text-fg-secondary ${exportMenuOpen ? "bg-hover" : "bg-transparent"}`}
                 >
@@ -778,7 +778,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <button
                 type="button"
                 data-testid="header-share-session-btn"
-                title="在组织内只读分享当前会话"
+                title="分享"
                 onClick={() => openShareModal("session")}
                 className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover text-fg-secondary"
               >
