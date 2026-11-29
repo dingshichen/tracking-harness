@@ -38,6 +38,14 @@
   --color-diff-add-fg: var(--diff-add-fg);
   --color-diff-del-bg: var(--diff-del-bg);
   --color-diff-del-fg: var(--diff-del-fg);
+  --color-ctx-messages: var(--ctx-messages);
+  --color-ctx-prompt: var(--ctx-prompt);
+  --color-ctx-skills: var(--ctx-skills);
+  --color-ctx-tools: var(--ctx-tools);
+  --color-ctx-mcp: var(--ctx-mcp);
+  --color-ctx-memory: var(--ctx-memory);
+  --color-ctx-buffer: var(--ctx-buffer);
+  --color-ctx-track: var(--ctx-track);
 }
 
 :root {
@@ -76,6 +84,14 @@
   --status-accent-bg: rgba(201, 100, 66, 0.12);
   --status-accent-fg: #9f4324;
   --shadow-popover: 0 12px 32px rgba(24, 22, 18, 0.1);
+  --ctx-messages: #3b78e7;
+  --ctx-prompt: #e07a2f;
+  --ctx-skills: #1aa37a;
+  --ctx-tools: #c4921a;
+  --ctx-mcp: #8b919a;
+  --ctx-memory: #6d7480;
+  --ctx-buffer: #8d9bb0;
+  --ctx-track: #d8d4cb;
 
   --font-serif: "Newsreader", "Source Serif 4", "Georgia", "Noto Serif SC", serif;
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
@@ -123,6 +139,14 @@
   --status-accent-bg: rgba(217, 119, 87, 0.18);
   --status-accent-fg: #f09b7e;
   --shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.45);
+  --ctx-messages: #4c8dff;
+  --ctx-prompt: #e8883c;
+  --ctx-skills: #3cb89a;
+  --ctx-tools: #d6a43a;
+  --ctx-mcp: #8e939a;
+  --ctx-memory: #b0b5bc;
+  --ctx-buffer: #9aabb8;
+  --ctx-track: #3e3e42;
 }
 
 html,
