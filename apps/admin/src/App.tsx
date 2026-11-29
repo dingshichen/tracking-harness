@@ -561,7 +561,7 @@ export const App: React.FC<{
             <div
               role="group"
               aria-label="主题"
-              className="flex flex-1 items-center gap-0.5 rounded-xl bg-elevated p-0.5 border border-subtle"
+              className="flex items-center gap-0.5 rounded-xl bg-elevated p-0.5 border border-subtle"
             >
               {THEME_PREFERENCE_OPTIONS.map(({ id, label }) => {
                 const selected = themePreference === id;
@@ -574,12 +574,11 @@ export const App: React.FC<{
                     title={label}
                     aria-pressed={selected}
                     onClick={() => setThemePreference(id)}
-                    className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-medium transition ${
+                    className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
                       selected ? "bg-active text-fg" : "text-fg-secondary hover:bg-hover"
                     }`}
                   >
-                    <Icon className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{label}</span>
+                    <Icon className="h-3.5 w-3.5" />
                   </button>
                 );
               })}
