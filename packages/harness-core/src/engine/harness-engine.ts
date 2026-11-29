@@ -1241,7 +1241,7 @@ export class HarnessEngine {
     session: SessionSummary,
     clientId?: string,
     deviceLabel?: string,
-    options: { allowAutoClaimWhenIdle?: boolean } = {}
+    options: { allowAutoClaimWhenIdle?: boolean; allowAutoClaimWhenAwaitingTakeover?: boolean } = {}
   ): Promise<SessionControlState | undefined> {
     const trimmedClientId = clientId?.trim();
     if (!trimmedClientId) return undefined;
@@ -1288,7 +1288,12 @@ export class HarnessEngine {
       throw new Error("该会话未开启远程接管，无法从其他窗口接手。");
     }
 
-    if (options.allowAutoClaimWhenIdle && session.status === "idle") {
+    const canAutoClaimAwaitingTakeover =
+      Boolean(options.allowAutoClaimWhenAwaitingTakeover) &&
+      (session.status === "awaiting_takeover" ||
+        this.pendingInterrupts.get(session.id)?.kind === "takeover");
+
+    if ((options.allowAutoClaimWhenIdle && session.status === "idle") || canAutoClaimAwaitingTakeover) {
       const nextControl: SessionControlState = {
         controllerClientId: trimmedClientId,
         ...(trimmedLabel ? { controllerDeviceLabel: trimmedLabel } : {}),
@@ -2272,7 +2277,8 @@ export class HarnessEngine {
     const session = await this.driver.persistence.sessions.get(input.sessionId);
     if (session) {
       await this.assertAndMaybeClaimControl(session, input.clientId, input.deviceLabel, {
-        allowAutoClaimWhenIdle: false
+        allowAutoClaimWhenIdle: false,
+        allowAutoClaimWhenAwaitingTakeover: true
       });
     }
     this.pendingInterrupts.delete(input.sessionId);
@@ -2286,6 +2292,7 @@ export class HarnessEngine {
     });
 
     await this.transitionStatus(input.sessionId, runId, "running", "Takeover resolved");
+    await this.flushEmits(input.sessionId);
     void this.executeAgentGraph(
       input.sessionId,
       runId,

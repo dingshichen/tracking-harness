@@ -63,6 +63,8 @@ export interface IPlatformBridge {
     vncUrl: string;
     onConnected?: () => void;
     onDisconnected?: () => void;
+    onRequestReconnect?: () => void;
+    reconnecting?: boolean;
   }) => React.ReactNode;
 }
 

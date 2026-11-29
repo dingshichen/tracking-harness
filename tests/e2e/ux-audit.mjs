@@ -7071,6 +7071,242 @@ async function main() {
       }
     });
 
+    // 10j. Issue #171：沙箱遇验证码或登录时从其他设备完成 Human Takeover、VNC 票据安全与双端同步
+    await runScenario(scenarios, "10j-human-takeover-cross-device", async () => {
+      const rpc10j = async (method, params, id, extraHeaders = {}) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId,
+            ...extraHeaders
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const expandSidebarIfNeeded = async (targetPage) => {
+        const sidebar = targetPage.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          const openBtn = targetPage.locator('button[aria-label="展开左侧导航栏"]');
+          if (await openBtn.isVisible().catch(() => false)) {
+            await openBtn.click();
+            await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+          }
+        }
+        return sidebar;
+      };
+
+      // 1. Node 侧校验中控 /vnc/:workspaceId 一次性票据安全闭环（不触发浏览器 consoleErrors）
+      const unauthVnc = await fetch(`${controlPlaneUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}`);
+      await unauthVnc.body?.cancel().catch(() => {});
+      if (unauthVnc.status !== 401) {
+        throw new Error(`10j 无票据访问 /vnc 应返回 401，实际: ${unauthVnc.status}`);
+      }
+      const wsTicketForVnc = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${e2eAuth.accessToken}`
+        },
+        body: JSON.stringify({ purpose: "ws", workspaceId: e2eAuth.workspaceId })
+      });
+      const wsTicketJson = await wsTicketForVnc.json();
+      const wrongPurposeVnc = await fetch(
+        `${controlPlaneUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}?ticket=${encodeURIComponent(wsTicketJson.ticket)}`
+      );
+      await wrongPurposeVnc.body?.cancel().catch(() => {});
+      if (wrongPurposeVnc.status !== 403) {
+        throw new Error(`10j 错 purpose 票据访问 /vnc 应返回 403，实际: ${wrongPurposeVnc.status}`);
+      }
+      const vncTicket1Res = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${e2eAuth.accessToken}`
+        },
+        body: JSON.stringify({ purpose: "vnc", workspaceId: e2eAuth.workspaceId })
+      });
+      if (vncTicket1Res.status !== 200) {
+        throw new Error(`10j 申请 VNC 票据失败: ${vncTicket1Res.status}`);
+      }
+      const vncTicket1 = (await vncTicket1Res.json()).ticket;
+      if (!vncTicket1 || !String(vncTicket1).startsWith("wst_")) {
+        throw new Error(`10j VNC 票据格式异常: ${vncTicket1}`);
+      }
+
+      const createdSessionIds = [];
+      const contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await contextB.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+      const pageB = await contextB.newPage();
+      attachListeners(pageB, "web-takeover-b");
+
+      const resumePayloadsB = [];
+      const resumePayloadsA = [];
+      pageB.on("request", (req) => {
+        if (req.url().endsWith("/rpc") && req.postData()?.includes("session.resumeTakeover")) {
+          try {
+            resumePayloadsB.push(JSON.parse(req.postData() || "{}").params ?? null);
+          } catch {
+            // 忽略非 JSON 请求
+          }
+        }
+      });
+      const onPageAResumeRequest = (req) => {
+        if (req.url().endsWith("/rpc") && req.postData()?.includes("session.resumeTakeover")) {
+          try {
+            resumePayloadsA.push(JSON.parse(req.postData() || "{}").params ?? null);
+          } catch {
+            // 忽略非 JSON 请求
+          }
+        }
+      };
+      page.on("request", onPageAResumeRequest);
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expandSidebarIfNeeded(page);
+
+        // 2. 设备 B 独立上下文登录同一账号
+        await pageB.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await pageB.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popupB] = await Promise.all([
+          contextB.waitForEvent("page", { timeout: 15_000 }),
+          pageB.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popupB.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popupB.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popupB.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popupB.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popupB.locator('button[type="submit"]').click();
+        await pageB
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 });
+        await expandSidebarIfNeeded(pageB);
+
+        // 3. 设备 A 新建会话并触发验证码 Human Takeover
+        const beforeIds = new Set((await rpc10j("session.list", {}, "10j-before-list")).map((s) => s.id));
+        await page
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        await sendPrompt(page, "[takeover] 跨设备验证码人工接管闭环");
+        await page
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+
+        const listAfterCreate = await rpc10j("session.list", {}, "10j-after-create");
+        const takeoverSess = listAfterCreate.find((s) => !beforeIds.has(s.id));
+        if (!takeoverSess) {
+          throw new Error("10j 未定位到设备 A 创建的接管会话");
+        }
+        createdSessionIds.push(takeoverSess.id);
+
+        // 4. 设备 B 通过侧边栏活跃区发现 awaiting_takeover 会话并点击接手
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const takeoverRowB = pageB.getByTestId(`sidebar-running-item-${takeoverSess.id}`);
+        await takeoverRowB.waitFor({ state: "visible", timeout: 10_000 });
+        await takeoverRowB.click();
+        await pageB
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 10_000 });
+
+        // 仅收起面板不得触发 session.resumeTakeover，两端均维持 awaiting_takeover
+        await pageB.locator('[data-testid="takeover-close-pane-btn"]').click();
+        await pageB.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 5_000 });
+        if (resumePayloadsB.length !== 0) {
+          throw new Error(`10j 仅收起接管面板不应发送 session.resumeTakeover: ${JSON.stringify(resumePayloadsB)}`);
+        }
+        await pageB.locator('[data-testid="composer-reopen-takeover-btn"]').click();
+        await pageB
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 5_000 });
+
+        const telemetryB = await collectDomTelemetry(pageB);
+        if (telemetryB.horizontalOverflowPx > 0 || telemetryB.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`10j 设备 B 接管画面遥测异常: ${JSON.stringify(telemetryB)}`);
+        }
+        const deviceBShot = await snap(pageB, "10j-cross-device-takeover-device-b.png");
+
+        // 5. 设备 B 直接点击「我已完成，交还 Agent」-> 两端接管面板同步收起并恢复空闲
+        const completeBtnB = pageB.locator('[data-testid="takeover-complete-btn"]');
+        await completeBtnB.waitFor({ state: "visible", timeout: 5_000 });
+        if (await completeBtnB.isDisabled()) {
+          throw new Error("10j 设备 B 在 awaiting_takeover 态下交还按钮不应禁用");
+        }
+        await completeBtnB.click();
+
+        await pageB.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 });
+        await page.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 });
+        await page
+          .locator('[data-testid="composer-interrupt-guard"]')
+          .waitFor({ state: "detached", timeout: 10_000 });
+        if (resumePayloadsB.length !== 1 || resumePayloadsB[0]?.resolution !== "resumed") {
+          throw new Error(`10j 设备 B 交还载荷异常: ${JSON.stringify(resumePayloadsB)}`);
+        }
+
+        const deviceASyncedTelemetry = await collectDomTelemetry(page);
+        if (deviceASyncedTelemetry.horizontalOverflowPx > 0) {
+          throw new Error(`10j 设备 A 同步后存在水平溢出: ${JSON.stringify(deviceASyncedTelemetry)}`);
+        }
+        const deviceASyncedShot = await snap(page, "10j-cross-device-takeover-device-a-synced.png");
+
+        // 6. 同一会话由已接管控制的设备 B 再次触发登录墙，验证设备 A 点击「取消接管」(aborted) 两端同步收起
+        await pageB
+          .locator('[data-testid="composer-control-banner"]')
+          .waitFor({ state: "detached", timeout: 10_000 })
+          .catch(() => {});
+        await pageB.waitForFunction(
+          () => {
+            const ta = document.querySelector("textarea");
+            const stopBtn = document.querySelector('button[aria-label="停止生成"]');
+            return Boolean(ta && !ta.disabled && !stopBtn && !ta.placeholder.includes("其他设备"));
+          },
+          undefined,
+          { timeout: 10_000 }
+        );
+        await sendPrompt(pageB, "[takeover:login] 跨设备登录接管取消闭环");
+        await pageB
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await page
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await page.locator('[data-testid="takeover-cancel-btn"]').click();
+        await page.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 });
+        await pageB.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 });
+        if (resumePayloadsB.length !== 1 || resumePayloadsB[0]?.resolution !== "resumed") {
+          throw new Error(`10j 设备 B 交还载荷异常: ${JSON.stringify(resumePayloadsB)}`);
+        }
+        if (resumePayloadsA.length !== 1 || resumePayloadsA[0]?.resolution !== "aborted") {
+          throw new Error(`10j 设备 A 取消接管载荷异常: ${JSON.stringify(resumePayloadsA)}`);
+        }
+
+        return {
+          deviceBShot,
+          deviceASyncedShot,
+          telemetryB,
+          deviceASyncedTelemetry,
+          takeoverSessionId: takeoverSess.id,
+          resumePayloadsB,
+          resumePayloadsA
+        };
+      } finally {
+        page.off("request", onPageAResumeRequest);
+        await contextB.close().catch(() => {});
+        for (const sid of createdSessionIds) {
+          await rpc10j("session.delete", { sessionId: sid }, `10j-del-${sid}`).catch(() => {});
+        }
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）
@@ -7375,6 +7611,110 @@ async function main() {
           await desktopPage.waitForTimeout(300);
         }
         await rpcCloud("session.delete", { sessionId: cloudSessionId }, "11b-del-cloud").catch(() => {});
+      }
+    });
+
+    // 11c. Desktop 云端会话入口接手 awaiting_takeover 并完成交还 (#171)
+    await runScenario(scenarios, "11c-desktop-cloud-human-takeover", async () => {
+      const rpcCloud = async (method, params, id, extraHeaders = {}) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId,
+            ...extraHeaders
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const devAHeaders = {
+        "X-Harness-Client-Id": "e2e-other-device-11c",
+        "X-Harness-Device-Label": encodeURIComponent("远程浏览器 A")
+      };
+      const created = await rpcCloud(
+        "session.create",
+        { title: "Desktop Cloud Takeover 171" },
+        "11c-create",
+        devAHeaders
+      );
+      const sessionId = created.id;
+
+      try {
+        await rpcCloud(
+          "session.send",
+          { sessionId, content: "[takeover:login] 桌面端云端接管验证" },
+          "11c-send",
+          devAHeaders
+        );
+        const waitDeadline = Date.now() + 15_000;
+        let status = "";
+        while (Date.now() < waitDeadline) {
+          const detail = await rpcCloud("session.get", { sessionId }, "11c-poll", devAHeaders);
+          status = detail?.session?.status ?? "";
+          if (status === "awaiting_takeover") break;
+          await desktopPage.waitForTimeout(150);
+        }
+        if (status !== "awaiting_takeover") {
+          throw new Error(`11c 云端会话未进入 awaiting_takeover 状态: ${status}`);
+        }
+
+        // Desktop 在本机模式刷新活跃云端会话后点击该接管会话，自动切入云端沙箱并弹出接管面板
+        await desktopPage.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const cloudTakeoverRow = desktopPage.getByTestId(`sidebar-running-cloud-${sessionId}`);
+        await cloudTakeoverRow.waitFor({ state: "visible", timeout: 10_000 });
+        await cloudTakeoverRow.click();
+
+        await desktopPage
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const reasonBadge = (await desktopPage.locator('[data-testid="takeover-reason-badge"]').textContent())?.trim();
+        if (reasonBadge !== "登录") {
+          throw new Error(`11c Desktop 云端接管原因标签异常: ${reasonBadge}`);
+        }
+
+        const telemetry = await collectDomTelemetry(desktopPage);
+        if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`11c Desktop 云端接管遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+        const desktopTakeoverShot = await snap(desktopPage, "11c-desktop-cloud-human-takeover.png");
+
+        // 完成交还，验证恢复运行并收起接管面板
+        await desktopPage.locator('[data-testid="takeover-complete-btn"]').click();
+        await desktopPage
+          .locator('[data-testid="browser-takeover-pane"]')
+          .waitFor({ state: "hidden", timeout: 15_000 });
+        const idleDeadline = Date.now() + 15_000;
+        let finalStatus = "";
+        while (Date.now() < idleDeadline) {
+          const detail = await rpcCloud("session.get", { sessionId }, "11c-poll-idle");
+          finalStatus = detail?.session?.status ?? "";
+          if (finalStatus === "idle") break;
+          await desktopPage.waitForTimeout(150);
+        }
+        if (finalStatus !== "idle") {
+          throw new Error(`11c Desktop 交还后云端会话未恢复完成: ${finalStatus}`);
+        }
+
+        return {
+          screenshot: desktopTakeoverShot,
+          telemetry,
+          sessionId,
+          finalStatus
+        };
+      } finally {
+        if (
+          (await desktopPage.locator('[data-testid="session-source-local-btn"]').getAttribute("aria-selected").catch(() => null)) !==
+          "true"
+        ) {
+          await desktopPage.locator('[data-testid="session-source-local-btn"]').click().catch(() => {});
+          await desktopPage.waitForTimeout(300);
+        }
+        await rpcCloud("session.delete", { sessionId }, "11c-del").catch(() => {});
       }
     });
 

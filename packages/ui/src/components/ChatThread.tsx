@@ -2184,7 +2184,7 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
       platformBridge={platformBridge}
       storeSubmitting={interruptSubmitting}
       storeError={interruptError}
-      readOnly={isRemoteReadOnly}
+      readOnly={false}
       onSubmit={submitTakeover}
     />
   );

@@ -426,8 +426,60 @@ function resolveWindowDeviceLabel(bridge?: IPlatformBridge | null): string {
   return bridge?.deviceLabel?.trim() || (bridge?.isDesktop ? "桌面端" : "Web 工作台");
 }
 
+export function isControlCenterVncUrl(url?: string | null): boolean {
+  if (!url || typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (/^wss?:\/\/[^/]+\/vnc\//i.test(trimmed)) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return /^\/vnc\/[^/]+/i.test(parsed.pathname);
+  } catch {
+    return trimmed.includes("/vnc/");
+  }
+}
+
+export function hasVncTicketParam(url?: string | null): boolean {
+  if (!url || typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url.trim());
+    return Boolean(parsed.searchParams.get("ticket")?.trim());
+  } catch {
+    return /[?&]ticket=[^&#]+/i.test(url);
+  }
+}
+
+export function stripVncTicketParam(url?: string | null): string | null {
+  if (!url || typeof url !== "string") return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    parsed.searchParams.delete("ticket");
+    return parsed.toString();
+  } catch {
+    return trimmed
+      .replace(/([?&])ticket=[^&#]*(&|$)/gi, (_m, sep: string, tail: string) =>
+        sep === "?" && tail ? "?" : tail ? "&" : ""
+      )
+      .replace(/[?&]$/, "");
+  }
+}
+
+function buildControlCenterVncBaseUrl(
+  controlCenterUrl: string | null | undefined,
+  fallbackBaseUrl: string | null | undefined,
+  workspaceId: string
+): string {
+  const httpBase = (controlCenterUrl || fallbackBaseUrl || "http://127.0.0.1:17721")
+    .trim()
+    .replace(/\/+$/, "");
+  const wsBase = httpBase.replace(/^https:/i, "wss:").replace(/^http:/i, "ws:");
+  return `${wsBase}/vnc/${encodeURIComponent(workspaceId)}`;
+}
+
 /**
- * 判断会话状态是否属于正在执行或等待人工确认的活跃态。
+ * 判定会话状态是否属于正在执行或等待人工确认的活跃态。
  * @author ding.shichen
  */
 export function isSessionActiveOrAwaiting(status: SessionStatus): boolean {
@@ -525,6 +577,10 @@ export interface HarnessUiState {
   browserPaneMode: "preview" | "desktop";
   takeoverSurface: "browser" | "desktop";
   browserAutoOpenedForTakeover: boolean;
+  takeoverVncBaseUrl: string | null;
+  takeoverVncConnecting: boolean;
+  takeoverVncDisconnected: boolean;
+  takeoverVncError: string | null;
   desktopVncUrl: string | null;
   desktopVncConnecting: boolean;
   desktopVncError: string | null;
@@ -679,6 +735,9 @@ export interface HarnessUiState {
   ) => void;
   setBrowserPaneMode: (mode: "preview" | "desktop") => void;
   setTakeoverSurface: (surface: "browser" | "desktop") => void;
+  refreshTakeoverVncTicket: () => Promise<string | null>;
+  invalidateTakeoverVncTicket: (reason?: string) => void;
+  markTakeoverVncConnected: () => void;
   connectSandboxDesktopVnc: () => Promise<string | null>;
   disconnectSandboxDesktopVnc: () => void;
   openArtifact: (artifactId: string | null) => void;
@@ -1037,6 +1096,10 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   pendingInterrupt: null as PendingInterruptState | null,
   interruptSubmitting: false,
   interruptError: null as string | null,
+  takeoverVncBaseUrl: null as string | null,
+  takeoverVncConnecting: false,
+  takeoverVncDisconnected: false,
+  takeoverVncError: null as string | null,
   sessionError: null as SessionErrorState | null,
   activeSessionControl: null as SessionControlState | null,
   sessionControlTakenOverBy: null as TakenOverByInfo | null,
@@ -2019,6 +2082,17 @@ async function submitInterruptAction<K extends PendingInterruptState["kind"]>(
         pendingInterrupt: null,
         interruptSubmitting: false,
         interruptError: null,
+        ...(expectedKind === "takeover"
+          ? {
+              takeoverVncBaseUrl: null,
+              takeoverVncConnecting: false,
+              takeoverVncDisconnected: false,
+              takeoverVncError: null,
+              ...(isControlCenterVncUrl(current.desktopVncUrl)
+                ? { desktopVncUrl: null, desktopVncConnecting: false, desktopVncError: null }
+                : {})
+            }
+          : {}),
         ...(expectedKind === "takeover" && current.activeSessionStatus === "awaiting_takeover"
           ? { activeSessionStatus: "running" as SessionStatus }
           : {}),
@@ -2146,32 +2220,80 @@ async function resolveTakeoverVncUrlIfNeeded(
   get: () => HarnessUiState,
   set: (partial: Partial<HarnessUiState> | ((s: HarnessUiState) => Partial<HarnessUiState>)) => void,
   interrupt: PendingInterruptState | null
-): Promise<void> {
-  if (!interrupt || interrupt.kind !== "takeover" || !interrupt.vncUrl) return;
-  if (!interrupt.vncUrl.includes("/vnc/") || interrupt.vncUrl.includes("ticket=")) return;
-  const { authStatus, currentUser, activeWorkspaceId, controlCenterClient } = get();
-  if (
-    (authStatus !== "authenticated" && !currentUser) ||
-    !activeWorkspaceId ||
-    !controlCenterClient.getAccessToken()
-  ) {
-    return;
+): Promise<string | null> {
+  if (!interrupt || interrupt.kind !== "takeover") return null;
+  const { authStatus, currentUser, activeWorkspaceId, controlCenterClient, controlCenterUrl, client, executionMode } = get();
+  const isCloudAuthed = Boolean(
+    (authStatus === "authenticated" || currentUser) &&
+      activeWorkspaceId &&
+      controlCenterClient.getAccessToken()
+  );
+
+  const rawVncUrl = interrupt.vncUrl?.trim() || "";
+  const isManagedPath = isControlCenterVncUrl(rawVncUrl);
+  const shouldUseManagedProxy =
+    isManagedPath ||
+    (executionMode === "cloud" &&
+      Boolean(activeWorkspaceId) &&
+      (Boolean(rawVncUrl) || Boolean(get().takeoverVncBaseUrl)));
+
+  if (!shouldUseManagedProxy) {
+    return rawVncUrl || null;
   }
-  try {
-    const { ticket } = await controlCenterClient.createWsTicket("vnc", activeWorkspaceId);
-    const sep = interrupt.vncUrl.includes("?") ? "&" : "?";
-    const authedUrl = `${interrupt.vncUrl}${sep}ticket=${encodeURIComponent(ticket)}`;
+
+  const baseVncUrl = isManagedPath
+    ? stripVncTicketParam(rawVncUrl)
+    : activeWorkspaceId
+      ? (get().takeoverVncBaseUrl ||
+          buildControlCenterVncBaseUrl(controlCenterUrl, client.getBaseUrl(), activeWorkspaceId))
+      : stripVncTicketParam(get().takeoverVncBaseUrl);
+
+  if (baseVncUrl) {
+    set({ takeoverVncBaseUrl: baseVncUrl });
+  }
+
+  if (rawVncUrl && hasVncTicketParam(rawVncUrl)) {
+    return rawVncUrl;
+  }
+
+  if (!isCloudAuthed || !activeWorkspaceId || !baseVncUrl) {
+    // 禁止将无票据中控 /vnc/<wsId> 或裸内网地址留给前端直接连
     set((s) => {
       if (
         s.pendingInterrupt?.kind === "takeover" &&
         s.pendingInterrupt.interruptId === interrupt.interruptId
       ) {
         return {
-          pendingInterrupt: { ...s.pendingInterrupt, vncUrl: authedUrl }
+          pendingInterrupt: { ...s.pendingInterrupt, vncUrl: undefined },
+          takeoverVncConnecting: false
         };
       }
-      return {};
+      return { takeoverVncConnecting: false };
     });
+    return null;
+  }
+
+  set({ takeoverVncConnecting: true, takeoverVncDisconnected: false, takeoverVncError: null });
+  try {
+    const { ticket } = await controlCenterClient.createWsTicket("vnc", activeWorkspaceId);
+    const sep = baseVncUrl.includes("?") ? "&" : "?";
+    const authedUrl = `${baseVncUrl}${sep}ticket=${encodeURIComponent(ticket)}`;
+    set((s) => {
+      if (
+        s.pendingInterrupt?.kind === "takeover" &&
+        s.pendingInterrupt.interruptId === interrupt.interruptId
+      ) {
+        return {
+          pendingInterrupt: { ...s.pendingInterrupt, vncUrl: authedUrl },
+          takeoverVncBaseUrl: baseVncUrl,
+          takeoverVncConnecting: false,
+          takeoverVncDisconnected: false,
+          takeoverVncError: null
+        };
+      }
+      return { takeoverVncConnecting: false };
+    });
+    return authedUrl;
   } catch (err) {
     const errMsg =
       err instanceof Error ? err.message : "获取远程接管连接票据失败，已切换为引导视图。";
@@ -2182,11 +2304,21 @@ async function resolveTakeoverVncUrlIfNeeded(
       ) {
         return {
           pendingInterrupt: { ...s.pendingInterrupt, vncUrl: undefined },
+          takeoverVncBaseUrl: baseVncUrl,
+          takeoverVncConnecting: false,
+          takeoverVncDisconnected: true,
+          takeoverVncError: errMsg,
           desktopVncError: errMsg
         };
       }
-      return { desktopVncError: errMsg };
+      return {
+        takeoverVncConnecting: false,
+        takeoverVncDisconnected: true,
+        takeoverVncError: errMsg,
+        desktopVncError: errMsg
+      };
     });
+    return null;
   }
 }
 
@@ -2590,6 +2722,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   browserPaneMode: "preview",
   takeoverSurface: "browser",
   browserAutoOpenedForTakeover: false,
+  takeoverVncBaseUrl: null,
+  takeoverVncConnecting: false,
+  takeoverVncDisconnected: false,
+  takeoverVncError: null,
   desktopVncUrl: null,
   desktopVncConnecting: false,
   desktopVncError: null,
@@ -3774,8 +3910,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       ...EMPTY_ACTIVE_SESSION_STATE
     });
     inFlightInit = null;
-    await get().init(controlCenterUrl);
-    if (sessionId) {
+    await get().init(
+      controlCenterUrl,
+      sessionId ? { preferredSessionId: sessionId } : undefined
+    );
+    if (sessionId && get().activeSessionId !== sessionId) {
       await get().selectSession(sessionId, true);
     }
   },
@@ -4686,7 +4825,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   setViewDensity: (density: ViewDensity) => set({ viewDensity: density }),
 
-  togglePanel: (panel: AuxPanelKind) =>
+  togglePanel: (panel: AuxPanelKind) => {
+    let shouldRefreshVncTicket = false;
     set((s) => {
       if (RIGHT_SPLIT_PANELS.has(panel)) {
         // 防御逻辑：即使因外部状态注入导致 activeArtifactId 与 openPanels 并存，单击也应立即清掉 Artifact 并展示目标面板
@@ -4695,6 +4835,35 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         const isTakeoverState =
           s.pendingInterrupt?.kind === "takeover" ||
           s.activeSessionStatus === "awaiting_takeover";
+
+        if (panel === "browser" && isTakeoverState) {
+          if (isCurrentlyVisible) {
+            const cleanedInterrupt =
+              s.pendingInterrupt?.kind === "takeover" &&
+              isControlCenterVncUrl(s.pendingInterrupt.vncUrl)
+                ? { ...s.pendingInterrupt, vncUrl: undefined }
+                : s.pendingInterrupt;
+            const cleanedDesktopVnc = isControlCenterVncUrl(s.desktopVncUrl)
+              ? null
+              : s.desktopVncUrl;
+            return {
+              openPanels: s.openPanels.filter((p) => p !== panel),
+              activeArtifactId: null,
+              pendingInterrupt: cleanedInterrupt,
+              desktopVncUrl: cleanedDesktopVnc,
+              takeoverVncDisconnected: false,
+              takeoverVncError: null
+            };
+          }
+          if (
+            s.pendingInterrupt?.kind === "takeover" &&
+            !hasVncTicketParam(s.pendingInterrupt.vncUrl) &&
+            s.takeoverVncBaseUrl
+          ) {
+            shouldRefreshVncTicket = true;
+          }
+        }
+
         return {
           openPanels: isCurrentlyVisible
             ? s.openPanels.filter((p) => p !== panel)
@@ -4713,13 +4882,18 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         openPanels: s.activeArtifactId ? stripRightSplitPanels(nextPanels) : nextPanels,
         activeArtifactId: s.activeArtifactId
       };
-    }),
+    });
+    if (shouldRefreshVncTicket) {
+      void get().refreshTakeoverVncTicket();
+    }
+  },
 
   /**
    * 打开内置浏览器 / 人工接管面板，并同步切换浏览器或沙箱桌面视图。
    * @author ding.shichen
    */
-  openBrowserPanel: (mode = "preview", options) =>
+  openBrowserPanel: (mode = "preview", options) => {
+    let shouldRefreshVncTicket = false;
     set((s) => {
       const wasVisible = s.activeArtifactId === null && s.openPanels.includes("browser");
       const isTakeover =
@@ -4728,6 +4902,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         Boolean(options?.autoForTakeover);
       const nextSurface: "browser" | "desktop" = mode === "desktop" ? "desktop" : "browser";
       const nextPaneMode: "preview" | "desktop" = mode === "desktop" ? "desktop" : "preview";
+      if (
+        isTakeover &&
+        s.pendingInterrupt?.kind === "takeover" &&
+        !hasVncTicketParam(s.pendingInterrupt.vncUrl) &&
+        s.takeoverVncBaseUrl
+      ) {
+        shouldRefreshVncTicket = true;
+      }
       return {
         openPanels: [...stripRightSplitPanels(s.openPanels), "browser"],
         activeArtifactId: null,
@@ -4738,11 +4920,79 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           ? { takeoverSurface: nextSurface }
           : { browserPaneMode: nextPaneMode })
       };
-    }),
+    });
+    if (shouldRefreshVncTicket) {
+      void get().refreshTakeoverVncTicket();
+    }
+  },
 
   setBrowserPaneMode: (mode: "preview" | "desktop") => set({ browserPaneMode: mode }),
 
   setTakeoverSurface: (surface: "browser" | "desktop") => set({ takeoverSurface: surface }),
+
+  /**
+   * 为当前 Human Takeover 中断重新向中控申请一次性 VNC 票据并写回安全连接地址。
+   * @author ding.shichen
+   */
+  refreshTakeoverVncTicket: async () => {
+    const { pendingInterrupt, takeoverVncConnecting } = get();
+    if (takeoverVncConnecting || pendingInterrupt?.kind !== "takeover") {
+      return null;
+    }
+    const strippedInterrupt = isControlCenterVncUrl(pendingInterrupt.vncUrl)
+      ? {
+          ...pendingInterrupt,
+          vncUrl: stripVncTicketParam(pendingInterrupt.vncUrl) ?? undefined
+        }
+      : pendingInterrupt;
+    if (strippedInterrupt !== pendingInterrupt) {
+      set({
+        pendingInterrupt: strippedInterrupt,
+        takeoverVncBaseUrl:
+          strippedInterrupt.vncUrl ?? get().takeoverVncBaseUrl,
+        takeoverVncDisconnected: false,
+        takeoverVncError: null
+      });
+    }
+    return resolveTakeoverVncUrlIfNeeded(get, set, strippedInterrupt);
+  },
+
+  /**
+   * VNC 连接断开或票据失效时，立即清除带有已消费一次性票据的 URL，防止匿名复用或使用失效凭据。
+   * @author ding.shichen
+   */
+  invalidateTakeoverVncTicket: (reason?: string) =>
+    set((s) => {
+      const nextBaseUrl =
+        s.takeoverVncBaseUrl ??
+        (s.pendingInterrupt?.kind === "takeover" && isControlCenterVncUrl(s.pendingInterrupt.vncUrl)
+          ? stripVncTicketParam(s.pendingInterrupt.vncUrl)
+          : null) ??
+        (isControlCenterVncUrl(s.desktopVncUrl)
+          ? stripVncTicketParam(s.desktopVncUrl)
+          : null);
+      return {
+        takeoverVncBaseUrl: nextBaseUrl,
+        takeoverVncConnecting: false,
+        takeoverVncDisconnected: true,
+        takeoverVncError:
+          reason?.trim() || "远程桌面连接已断开，一次性连接票据已失效。",
+        ...(s.pendingInterrupt?.kind === "takeover" &&
+        isControlCenterVncUrl(s.pendingInterrupt.vncUrl)
+          ? {
+              pendingInterrupt: { ...s.pendingInterrupt, vncUrl: undefined }
+            }
+          : {}),
+        ...(isControlCenterVncUrl(s.desktopVncUrl) ? { desktopVncUrl: null } : {})
+      };
+    }),
+
+  markTakeoverVncConnected: () =>
+    set({
+      takeoverVncConnecting: false,
+      takeoverVncDisconnected: false,
+      takeoverVncError: null
+    }),
 
   /**
    * 主动向中控申请一次性 VNC 票据或读取本地守护进程健康端点以连接沙箱桌面。
@@ -4752,6 +5002,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const {
       authStatus,
       activeWorkspaceId,
+      executionMode,
       controlCenterClient,
       controlCenterUrl,
       client,
@@ -4769,13 +5020,27 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         controlCenterClient.getAccessToken()
       ) {
         const { ticket } = await controlCenterClient.createWsTicket("vnc", activeWorkspaceId);
-        const httpBase = (controlCenterUrl || client.getBaseUrl() || "http://127.0.0.1:17721")
-          .trim()
-          .replace(/\/+$/, "");
-        const wsBase = httpBase.replace(/^https:/i, "wss:").replace(/^http:/i, "ws:");
-        const url = `${wsBase}/vnc/${encodeURIComponent(activeWorkspaceId)}?ticket=${encodeURIComponent(ticket)}`;
-        set({ desktopVncUrl: url, desktopVncConnecting: false, desktopVncError: null });
+        const baseVncUrl = buildControlCenterVncBaseUrl(
+          controlCenterUrl,
+          client.getBaseUrl(),
+          activeWorkspaceId
+        );
+        const url = `${baseVncUrl}?ticket=${encodeURIComponent(ticket)}`;
+        set({
+          desktopVncUrl: url,
+          desktopVncConnecting: false,
+          desktopVncError: null,
+          takeoverVncBaseUrl: baseVncUrl,
+          takeoverVncDisconnected: false,
+          takeoverVncError: null
+        });
         return url;
+      }
+
+      if (executionMode === "cloud" || activeWorkspaceId) {
+        const msg = "未获取到有效中控凭证，无法申请安全 VNC 连接票据。";
+        set({ desktopVncConnecting: false, desktopVncError: msg });
+        return null;
       }
 
       const baseUrl = client.getBaseUrl().trim().replace(/\/+$/, "");
@@ -5399,18 +5664,31 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       const isTakeoverSession =
         built.pendingInterrupt?.kind === "takeover" ||
         detail.session.status === "awaiting_takeover";
+      const sameTakeoverInterrupt =
+        isSameSession &&
+        isTakeoverSession &&
+        (built.pendingInterrupt?.kind === "takeover"
+          ? s.pendingInterrupt?.kind === "takeover" &&
+            s.pendingInterrupt.interruptId === built.pendingInterrupt.interruptId
+          : s.activeSessionStatus === "awaiting_takeover");
       const wasBrowserVisible =
         s.activeArtifactId === null && s.openPanels.includes("browser");
-      const resolvedNextArtifactId = isTakeoverSession ? null : nextActiveArtifactId;
+      const preserveCollapsedTakeover =
+        sameTakeoverInterrupt && !wasBrowserVisible;
+      const resolvedNextArtifactId =
+        isTakeoverSession && !preserveCollapsedTakeover ? null : nextActiveArtifactId;
       const nextOpenPanels = isTakeoverSession
-        ? [...stripRightSplitPanels(s.openPanels), "browser" as AuxPanelKind]
+        ? preserveCollapsedTakeover
+          ? s.openPanels
+          : [...stripRightSplitPanels(s.openPanels), "browser" as AuxPanelKind]
         : resolvedNextArtifactId
           ? stripRightSplitPanels(s.openPanels)
           : s.browserAutoOpenedForTakeover
             ? s.openPanels.filter((p) => p !== "browser")
             : s.openPanels;
       const nextAutoOpenedForTakeover = isTakeoverSession
-        ? (isSameSession ? s.browserAutoOpenedForTakeover : false) || !wasBrowserVisible
+        ? (isSameSession ? s.browserAutoOpenedForTakeover : false) ||
+          (!preserveCollapsedTakeover && !wasBrowserVisible)
         : false;
 
       return {
@@ -5447,9 +5725,25 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             ? mergeRecentWorkspaceRoots(s.recentWorkspaceRoots, [selectedRoot])
             : s.recentWorkspaceRoots;
         })(),
-        pendingInterrupt: built.pendingInterrupt,
+        pendingInterrupt:
+          preserveCollapsedTakeover &&
+          built.pendingInterrupt?.kind === "takeover" &&
+          isControlCenterVncUrl(built.pendingInterrupt.vncUrl)
+            ? { ...built.pendingInterrupt, vncUrl: undefined }
+            : built.pendingInterrupt,
         interruptSubmitting: false,
         interruptError: null,
+        takeoverVncBaseUrl:
+          built.pendingInterrupt?.kind === "takeover" &&
+          isControlCenterVncUrl(built.pendingInterrupt.vncUrl)
+            ? stripVncTicketParam(built.pendingInterrupt.vncUrl)
+            : null,
+        takeoverVncConnecting: false,
+        takeoverVncDisconnected: false,
+        takeoverVncError: null,
+        desktopVncUrl: isSameSession ? s.desktopVncUrl : null,
+        desktopVncConnecting: isSameSession ? s.desktopVncConnecting : false,
+        desktopVncError: isSameSession ? s.desktopVncError : null,
         sessionError: built.sessionError,
         activeSessionControl: detail.session.control ?? built.latestControl ?? null,
         sessionControlTakenOverBy: null,
@@ -5549,7 +5843,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     activeUnsub = client.subscribe(sessionId, built.lastSeq, (env) => {
       get().applyEventEnvelope(env);
     });
-    if (built.pendingInterrupt?.kind === "takeover") {
+    if (built.pendingInterrupt?.kind === "takeover" && get().openPanels.includes("browser")) {
       void resolveTakeoverVncUrlIfNeeded(get, set, built.pendingInterrupt);
     }
     if (!isEphemeralTarget) {
@@ -6706,11 +7000,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   submitTakeover: async (resolution) => {
-    const state = get();
-    if (resolveSessionControlRole(state) !== "controller") {
-      state.showToast("当前会话正由其他设备控制，请先接管此会话。");
-      return;
-    }
     await submitInterruptAction(get, set, "takeover", (client, sessionId, interruptId) =>
       client.call("session.resumeTakeover", { sessionId, interruptId, resolution })
     );
@@ -7849,6 +8138,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       let nextInterrupt = s.pendingInterrupt;
       let nextInterruptSubmitting = s.interruptSubmitting;
       let nextInterruptError = s.interruptError;
+      let nextTakeoverVncBaseUrl = s.takeoverVncBaseUrl;
+      let nextTakeoverVncConnecting = s.takeoverVncConnecting;
+      let nextTakeoverVncDisconnected = s.takeoverVncDisconnected;
+      let nextTakeoverVncError = s.takeoverVncError;
+      let nextDesktopVncUrl = s.desktopVncUrl;
       let nextSessionError = s.sessionError;
       let nextSessionUsage = s.sessionUsage;
       let nextOpenPanels = s.openPanels;
@@ -7913,6 +8207,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             nextInterrupt = null;
             nextInterruptSubmitting = false;
             nextInterruptError = null;
+            nextTakeoverVncBaseUrl = null;
+            nextTakeoverVncConnecting = false;
+            nextTakeoverVncDisconnected = false;
+            nextTakeoverVncError = null;
+            if (isControlCenterVncUrl(nextDesktopVncUrl)) {
+              nextDesktopVncUrl = null;
+            }
             nextSessionError = null;
             nextMsgs = settleMessagesOnTerminate(nextMsgs, false, env.timestamp);
             if (nextAutoOpened) {
@@ -7923,6 +8224,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             nextInterrupt = null;
             nextInterruptSubmitting = false;
             nextInterruptError = null;
+            nextTakeoverVncBaseUrl = null;
+            nextTakeoverVncConnecting = false;
+            nextTakeoverVncDisconnected = false;
+            nextTakeoverVncError = null;
+            if (isControlCenterVncUrl(nextDesktopVncUrl)) {
+              nextDesktopVncUrl = null;
+            }
             nextSessionError = null;
             if (nextAutoOpened) {
               nextOpenPanels = nextOpenPanels.filter((p) => p !== "browser");
@@ -7932,6 +8240,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             nextInterrupt = null;
             nextInterruptSubmitting = false;
             nextInterruptError = null;
+            nextTakeoverVncBaseUrl = null;
+            nextTakeoverVncConnecting = false;
+            nextTakeoverVncDisconnected = false;
+            nextTakeoverVncError = null;
+            if (isControlCenterVncUrl(nextDesktopVncUrl)) {
+              nextDesktopVncUrl = null;
+            }
             nextMsgs = settleMessagesOnTerminate(nextMsgs, false, env.timestamp);
             if (nextAutoOpened) {
               nextOpenPanels = nextOpenPanels.filter((p) => p !== "browser");
@@ -7941,6 +8256,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             nextInterrupt = null;
             nextInterruptSubmitting = false;
             nextInterruptError = null;
+            nextTakeoverVncBaseUrl = null;
+            nextTakeoverVncConnecting = false;
+            nextTakeoverVncDisconnected = false;
+            nextTakeoverVncError = null;
+            if (isControlCenterVncUrl(nextDesktopVncUrl)) {
+              nextDesktopVncUrl = null;
+            }
             nextMsgs = settleMessagesOnTerminate(nextMsgs, true, env.timestamp);
             nextSessionError = resolveSessionStatusError(nextSessionError, ev.reason, env.timestamp);
             if (nextAutoOpened) {
@@ -8242,6 +8564,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           if (ev.interruptId !== s.pendingInterrupt?.interruptId) {
             nextInterruptSubmitting = false;
             nextInterruptError = null;
+            nextTakeoverVncBaseUrl = isControlCenterVncUrl(ev.vncUrl)
+              ? stripVncTicketParam(ev.vncUrl)
+              : null;
+            nextTakeoverVncConnecting = false;
+            nextTakeoverVncDisconnected = false;
+            nextTakeoverVncError = null;
             const wasBrowserVisible =
               nextActiveArtifactId === null && nextOpenPanels.includes("browser");
             nextAutoOpened = nextAutoOpened || !wasBrowserVisible;
@@ -8264,6 +8592,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           nextInterrupt = null;
           nextInterruptSubmitting = false;
           nextInterruptError = null;
+          nextTakeoverVncBaseUrl = null;
+          nextTakeoverVncConnecting = false;
+          nextTakeoverVncDisconnected = false;
+          nextTakeoverVncError = null;
+          if (isControlCenterVncUrl(nextDesktopVncUrl)) {
+            nextDesktopVncUrl = null;
+          }
           if (nextAutoOpened) {
             nextOpenPanels = nextOpenPanels.filter((p) => p !== "browser");
             nextAutoOpened = false;
@@ -8323,6 +8658,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         pendingInterrupt: nextInterrupt,
         interruptSubmitting: nextInterruptSubmitting,
         interruptError: nextInterruptError,
+        takeoverVncBaseUrl: nextTakeoverVncBaseUrl,
+        takeoverVncConnecting: nextTakeoverVncConnecting,
+        takeoverVncDisconnected: nextTakeoverVncDisconnected,
+        takeoverVncError: nextTakeoverVncError,
+        desktopVncUrl: nextDesktopVncUrl,
         sessionError: nextSessionError,
         sessionUsage: nextSessionUsage,
         openPanels: nextOpenPanels,

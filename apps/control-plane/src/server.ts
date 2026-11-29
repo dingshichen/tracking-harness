@@ -46,6 +46,7 @@ export interface ControlPlaneOptions {
   encryptionKey?: string;
   portalUrl?: string;
   allowedRedirectOrigins?: string[];
+  wsTicketTtlSec?: number;
   envLookup?: (key: string) => string | undefined;
   fetchImpl?: typeof fetch;
   autoSyncModelCatalog?: boolean;
@@ -102,7 +103,8 @@ export async function createControlPlaneServer(
   const authService = new AuthService(db, auditService, {
     jwtSecret: options.jwtSecret,
     portalUrl: options.portalUrl,
-    allowedRedirectOrigins: options.allowedRedirectOrigins
+    allowedRedirectOrigins: options.allowedRedirectOrigins,
+    wsTicketTtlSec: options.wsTicketTtlSec
   });
   const orgUserService = new OrgUserService(db, auditService, authService);
   const workspaceService = new WorkspaceService(

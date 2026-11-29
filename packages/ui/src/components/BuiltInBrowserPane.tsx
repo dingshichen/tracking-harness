@@ -15,7 +15,11 @@ import {
 } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { Badge, Button } from "../primitives/index.js";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  hasVncTicketParam,
+  isControlCenterVncUrl,
+  useHarnessStore
+} from "../store/useHarnessStore.js";
 import {
   formatTakeoverReasonLabel,
   formatTakeoverTargetLabel,
@@ -78,6 +82,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
 }) => {
   const {
     authStatus,
+    executionMode,
     activeWorkspaceId,
     pendingInterrupt,
     activeSessionStatus,
@@ -88,6 +93,13 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
     setBrowserPaneMode,
     takeoverSurface,
     setTakeoverSurface,
+    takeoverVncBaseUrl,
+    takeoverVncConnecting,
+    takeoverVncDisconnected,
+    takeoverVncError,
+    refreshTakeoverVncTicket,
+    invalidateTakeoverVncTicket,
+    markTakeoverVncConnected,
     desktopVncUrl,
     desktopVncConnecting,
     desktopVncError,
@@ -125,7 +137,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
     environment?.vncAvailable || environment?.mode === "sandbox"
   );
 
-  const effectiveVncUrl = isTakeoverActive
+  const rawEffectiveVncUrl = isTakeoverActive
     ? takeoverSurface === "desktop"
       ? (desktopVncUrl || takeoverInterrupt?.vncUrl)
       : (takeoverInterrupt?.vncUrl || desktopVncUrl)
@@ -133,15 +145,34 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
       ? desktopVncUrl
       : undefined;
 
-  const waitingForVncTicket = Boolean(
-    effectiveVncUrl &&
-      effectiveVncUrl.includes("/vnc/") &&
-      !effectiveVncUrl.includes("ticket=") &&
-      authStatus === "authenticated" &&
-      activeWorkspaceId
+  const isManagedVncPath = isControlCenterVncUrl(rawEffectiveVncUrl);
+  const isUnauthedManagedVnc = Boolean(
+    rawEffectiveVncUrl && isManagedVncPath && !hasVncTicketParam(rawEffectiveVncUrl)
   );
+  const isBlockedRawCloudVnc = Boolean(
+    rawEffectiveVncUrl &&
+      executionMode === "cloud" &&
+      activeWorkspaceId &&
+      !isManagedVncPath
+  );
+  const waitingForVncTicket = Boolean(
+    takeoverVncConnecting ||
+      ((isUnauthedManagedVnc || isBlockedRawCloudVnc) &&
+        authStatus === "authenticated" &&
+        activeWorkspaceId &&
+        !takeoverVncDisconnected)
+  );
+  const effectiveVncUrl =
+    isUnauthedManagedVnc || isBlockedRawCloudVnc ? undefined : rawEffectiveVncUrl;
   const canRenderVnc = Boolean(
     effectiveVncUrl && platformBridge.renderTakeoverViewport && !waitingForVncTicket
+  );
+  const isManagedCloudVnc = Boolean(
+    effectiveVncUrl && isControlCenterVncUrl(effectiveVncUrl) && hasVncTicketParam(effectiveVncUrl)
+  );
+  const canReconnectTakeoverVnc = Boolean(
+    (takeoverVncBaseUrl || (environment?.vncAvailable && executionMode === "cloud")) &&
+      platformBridge.renderTakeoverViewport
   );
   const safeExternalTakeoverUrl = takeoverUrl ? normalizeSafeBrowserUrl(takeoverUrl) : null;
 
@@ -515,7 +546,74 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               <span>正在建立安全 noVNC 连接...</span>
             </div>
           ) : canRenderVnc ? (
-            platformBridge.renderTakeoverViewport!({ vncUrl: effectiveVncUrl! })
+            platformBridge.renderTakeoverViewport!(
+              isManagedCloudVnc
+                ? {
+                    vncUrl: effectiveVncUrl!,
+                    onConnected: markTakeoverVncConnected,
+                    onDisconnected: () =>
+                      invalidateTakeoverVncTicket("远程桌面连接已断开，一次性连接票据已失效。"),
+                    onRequestReconnect: () => {
+                      if (takeoverSurface === "desktop" && desktopVncUrl) {
+                        void connectSandboxDesktopVnc();
+                      } else {
+                        void refreshTakeoverVncTicket();
+                      }
+                    },
+                    reconnecting: takeoverVncConnecting || desktopVncConnecting
+                  }
+                : { vncUrl: effectiveVncUrl! }
+            )
+          ) : takeoverVncDisconnected && canReconnectTakeoverVnc ? (
+            <div
+              data-testid="takeover-vnc-disconnected"
+              className="slim-scroll flex h-full flex-col gap-3 overflow-y-auto p-3.5"
+            >
+              <div className="rounded-xl border border-strong bg-elevated p-3 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-fg">
+                  <MonitorPlay className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                  <span>noVNC · 已断开</span>
+                </div>
+                <p className="mt-1.5 text-[11.5px] leading-relaxed text-fg-secondary">
+                  {takeoverVncError ||
+                    "一次性连接票据已失效或连接中断，请重新申请票据以继续远程操作。"}
+                </p>
+                <div className="mt-2.5 flex items-center gap-2">
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    data-testid="takeover-reconnect-vnc-btn"
+                    disabled={takeoverVncConnecting || desktopVncConnecting}
+                    loading={takeoverVncConnecting || desktopVncConnecting}
+                    onClick={() => {
+                      if (takeoverSurface === "desktop") {
+                        void connectSandboxDesktopVnc();
+                      } else {
+                        void refreshTakeoverVncTicket();
+                      }
+                    }}
+                  >
+                    {(takeoverVncConnecting || desktopVncConnecting) && (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    )}
+                    <span>重新申请票据并连接</span>
+                  </Button>
+                </div>
+              </div>
+              {screenshotSrc && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-fg-secondary">
+                    触发接管时的页面截图
+                  </div>
+                  <img
+                    data-testid="takeover-screenshot"
+                    alt="触发接管时的页面截图"
+                    src={screenshotSrc}
+                    className="max-h-64 w-full rounded-xl border border-subtle bg-elevated object-contain"
+                  />
+                </div>
+              )}
+            </div>
           ) : (
             <div
               data-testid="takeover-fallback-view"
@@ -556,12 +654,12 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                     </Button>
                   </div>
                 )}
-                {desktopVncError && (
+                {(desktopVncError || takeoverVncError) && (
                   <div
                     role="alert"
                     className="mt-2 rounded-lg bg-diff-del-bg px-2.5 py-1.5 text-[11px] text-diff-del-fg"
                   >
-                    {desktopVncError}
+                    {desktopVncError || takeoverVncError}
                   </div>
                 )}
               </div>
@@ -582,9 +680,26 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             </div>
           )
         ) : browserPaneMode === "desktop" ? (
-          desktopVncUrl && platformBridge.renderTakeoverViewport ? (
+          desktopVncUrl &&
+          platformBridge.renderTakeoverViewport &&
+          !(isControlCenterVncUrl(desktopVncUrl) && !hasVncTicketParam(desktopVncUrl)) ? (
             <div data-testid="sandbox-desktop-panel" className="relative h-full w-full">
-              {platformBridge.renderTakeoverViewport({ vncUrl: desktopVncUrl })}
+              {platformBridge.renderTakeoverViewport(
+                isControlCenterVncUrl(desktopVncUrl)
+                  ? {
+                      vncUrl: desktopVncUrl,
+                      onConnected: markTakeoverVncConnected,
+                      onDisconnected: () => {
+                        disconnectSandboxDesktopVnc();
+                        useHarnessStore.setState({
+                          desktopVncError: "远程桌面连接已断开，请重新申请票据并连接。"
+                        });
+                      },
+                      onRequestReconnect: () => void connectSandboxDesktopVnc(),
+                      reconnecting: desktopVncConnecting
+                    }
+                  : { vncUrl: desktopVncUrl }
+              )}
               <div className="absolute right-2.5 top-2 z-10">
                 <Button
                   variant="secondary"
