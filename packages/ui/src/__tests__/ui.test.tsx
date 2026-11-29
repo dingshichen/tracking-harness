@@ -11416,9 +11416,31 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     expect(useHarnessStore.getState().theme).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
 
-    // 正文字号缩放切换为 Large (18px) 并校验 CSS 变量与持久化
-    fireEvent.click(within(appearanceSection).getByTestId("font-size-option-lg"));
+    // 正文字号默认选中「标准」(14px / 0.875)，切换各档位并校验 CSS 变量与持久化
+    const fontSmBtn = within(appearanceSection).getByTestId("font-size-option-sm");
+    const fontMdBtn = within(appearanceSection).getByTestId("font-size-option-md");
+    const fontLgBtn = within(appearanceSection).getByTestId("font-size-option-lg");
+    const fontXlBtn = within(appearanceSection).getByTestId("font-size-option-xl");
+    expect(fontSmBtn.textContent).toContain("小");
+    expect(fontSmBtn.textContent).toContain("12px");
+    expect(fontMdBtn.textContent).toContain("标准");
+    expect(fontMdBtn.textContent).toContain("14px");
+    expect(fontMdBtn.getAttribute("aria-checked")).toBe("true");
+    expect(fontLgBtn.textContent).toContain("大");
+    expect(fontLgBtn.textContent).toContain("16px");
+    expect(fontXlBtn.textContent).toContain("特大");
+    expect(fontXlBtn.textContent).toContain("18px");
+
+    fireEvent.click(fontSmBtn);
+    expect(document.documentElement.style.getPropertyValue("--prose-font-scale")).toBe("0.75");
+    expect(document.documentElement.dataset.fontScale).toBe("sm");
+
+    fireEvent.click(fontXlBtn);
     expect(document.documentElement.style.getPropertyValue("--prose-font-scale")).toBe("1.125");
+    expect(document.documentElement.dataset.fontScale).toBe("xl");
+
+    fireEvent.click(fontLgBtn);
+    expect(document.documentElement.style.getPropertyValue("--prose-font-scale")).toBe("1");
     expect(document.documentElement.dataset.fontScale).toBe("lg");
 
     // 对话视图密度默认选中「标准」，切换为「详细」并校验 store 与持久化
