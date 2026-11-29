@@ -99,7 +99,13 @@ async function resolveTargetWorkspaceId(
   sourceIp?: string
 ): Promise<string> {
   const headerWs = req.headers["x-workspace-id"];
-  const requestedId = typeof headerWs === "string" && headerWs.trim() ? headerWs.trim() : undefined;
+  const queryWs = (req.query as { workspaceId?: unknown } | undefined)?.workspaceId;
+  const requestedId =
+    typeof headerWs === "string" && headerWs.trim()
+      ? headerWs.trim()
+      : typeof queryWs === "string" && queryWs.trim()
+        ? queryWs.trim()
+        : undefined;
   if (requestedId) {
     await workspaceService.assertWorkspaceAccess(requestedId, {
       userId: user.id,
@@ -219,6 +225,14 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     if (endpoint.internalToken) {
       headers["x-harness-internal-token"] = endpoint.internalToken;
     }
+    const clientIdHeader = req.headers["x-harness-client-id"];
+    if (typeof clientIdHeader === "string" && clientIdHeader.trim()) {
+      headers["x-harness-client-id"] = clientIdHeader.trim().slice(0, 120);
+    }
+    const deviceLabelHeader = req.headers["x-harness-device-label"];
+    if (typeof deviceLabelHeader === "string" && deviceLabelHeader.trim()) {
+      headers["x-harness-device-label"] = deviceLabelHeader.trim().slice(0, 240);
+    }
 
     const body = req.body as { method?: string; params?: Record<string, unknown> } | undefined;
     const upstream = await fetch(`${endpoint.serverUrl}/rpc`, {
@@ -274,6 +288,34 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             sourceIp: ctx.sourceIp,
             result: "success",
             detail: { workspaceId, ephemeral: true, deleted: Boolean(parsed.result.deleted) }
+          });
+        }
+      } catch {
+        // 忽略审计解析异常，不阻塞沙箱主流程
+      }
+    } else if (upstream.ok && body?.method === "session.takeoverControl") {
+      try {
+        const parsed = JSON.parse(text) as {
+          result?: {
+            sessionId?: string;
+            takenOver?: boolean;
+            control?: { controlEpoch?: number };
+          };
+        };
+        if (parsed.result?.takenOver && parsed.result.sessionId) {
+          await deps.auditService.record({
+            orgId: ctx.activeOrg.id,
+            actorUserId: ctx.user.id,
+            actorEmail: ctx.user.email,
+            action: "session.control.takeover",
+            targetType: "session",
+            targetId: parsed.result.sessionId,
+            sourceIp: ctx.sourceIp,
+            result: "success",
+            detail: {
+              workspaceId,
+              controlEpoch: parsed.result.control?.controlEpoch ?? null
+            }
           });
         }
       } catch {

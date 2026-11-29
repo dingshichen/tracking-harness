@@ -51,6 +51,8 @@ export const App: React.FC = () => {
       platform: "web",
       isDesktop: false,
       runtimeMode: "cloud",
+      supportsCloudWorkspaces: true,
+      deviceLabel: "Web 工作台",
       defaultServerUrl: import.meta.env.VITE_HARNESS_URL?.trim() || defaultControlCenter,
       defaultControlCenterUrl: defaultControlCenter,
       defaultControlCenterPortalUrl,

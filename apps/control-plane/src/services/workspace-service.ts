@@ -250,6 +250,19 @@ export class WorkspaceService {
     return mapWorkspaceRow(await this.getWorkspaceOrThrow(workspaceId));
   }
 
+  async getRunningSandboxEndpoint(workspaceId: string): Promise<SandboxEndpointInfo | null> {
+    const row = await this.getWorkspaceOrThrow(workspaceId);
+    const existing = await this.sandboxManager.getSandbox(workspaceId);
+    if (!existing || existing.status !== "running") {
+      return null;
+    }
+    const internalToken = decryptSecret(row.internal_token_encrypted, this.encryptionKey);
+    return {
+      ...existing,
+      internalToken: existing.internalToken || internalToken
+    };
+  }
+
   /**
    * 持久化当前工作区最后打开的云端会话 ID，供同一账号在其他设备或桌面端自动续接。
    * @author ding.shichen

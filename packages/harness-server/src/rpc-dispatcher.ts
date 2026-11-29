@@ -25,6 +25,10 @@ export interface RpcDispatcherDeps {
   driver: IHarnessDriver;
   ptyManager?: PtyManager;
   onRoutineChanged?: () => Promise<void> | void;
+  clientContext?: {
+    clientId?: string;
+    deviceLabel?: string;
+  };
 }
 
 export async function dispatchJsonRpc(
@@ -168,24 +172,65 @@ async function executeRpcMethod(
       const p = params as { sessionId: string; afterSeq?: number };
       return engine.getSessionDetail(p.sessionId, p.afterSeq ?? 0);
     }
-    case "session.send":
-      return engine.sendMessage(params as Parameters<HarnessEngine["sendMessage"]>[0]);
+    case "session.send": {
+      const p = params as Parameters<HarnessEngine["sendMessage"]>[0];
+      return engine.sendMessage({
+        ...p,
+        clientId: p.clientId ?? deps.clientContext?.clientId,
+        deviceLabel: p.deviceLabel ?? deps.clientContext?.deviceLabel
+      });
+    }
     case "session.steer": {
-      const p = params as { sessionId: string; content: string };
-      return engine.steerTurn(p.sessionId, p.content);
+      const p = params as {
+        sessionId: string;
+        content: string;
+        clientId?: string;
+        deviceLabel?: string;
+      };
+      return engine.steerTurn(p.sessionId, p.content, {
+        clientId: p.clientId ?? deps.clientContext?.clientId,
+        deviceLabel: p.deviceLabel ?? deps.clientContext?.deviceLabel
+      });
     }
     case "session.abort": {
-      const p = params as { sessionId: string };
-      return engine.abortRun(p.sessionId);
+      const p = params as { sessionId: string; clientId?: string; deviceLabel?: string };
+      return engine.abortRun(p.sessionId, {
+        clientId: p.clientId ?? deps.clientContext?.clientId,
+        deviceLabel: p.deviceLabel ?? deps.clientContext?.deviceLabel
+      });
     }
-    case "session.resumeApproval":
-      return engine.resumeApproval(params as Parameters<HarnessEngine["resumeApproval"]>[0]);
-    case "session.resumeClarification":
-      return engine.resumeClarification(
-        params as Parameters<HarnessEngine["resumeClarification"]>[0]
+    case "session.resumeApproval": {
+      const p = params as Parameters<HarnessEngine["resumeApproval"]>[0];
+      return engine.resumeApproval({
+        ...p,
+        clientId: p.clientId ?? deps.clientContext?.clientId,
+        deviceLabel: p.deviceLabel ?? deps.clientContext?.deviceLabel
+      });
+    }
+    case "session.resumeClarification": {
+      const p = params as Parameters<HarnessEngine["resumeClarification"]>[0];
+      return engine.resumeClarification({
+        ...p,
+        clientId: p.clientId ?? deps.clientContext?.clientId,
+        deviceLabel: p.deviceLabel ?? deps.clientContext?.deviceLabel
+      });
+    }
+    case "session.resumeTakeover": {
+      const p = params as Parameters<HarnessEngine["resumeTakeover"]>[0];
+      return engine.resumeTakeover({
+        ...p,
+        clientId: p.clientId ?? deps.clientContext?.clientId,
+        deviceLabel: p.deviceLabel ?? deps.clientContext?.deviceLabel
+      });
+    }
+    case "session.takeoverControl":
+      return engine.takeoverSessionControl(
+        params as Parameters<HarnessEngine["takeoverSessionControl"]>[0]
       );
-    case "session.resumeTakeover":
-      return engine.resumeTakeover(params as Parameters<HarnessEngine["resumeTakeover"]>[0]);
+    case "session.releaseControl":
+      return engine.releaseSessionControl(
+        params as Parameters<HarnessEngine["releaseSessionControl"]>[0]
+      );
     case "session.sideChat":
       return engine.runSideChat(params as Parameters<HarnessEngine["runSideChat"]>[0]);
     case "session.submitDiffComments": {

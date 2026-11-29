@@ -49,7 +49,11 @@ import { LoginView } from "../components/LoginView.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { OrgShareModal, OrgSharePreviewModal } from "../components/OrgShareModals.js";
 import { SettingsMcpSection } from "../components/SettingsMcpPluginsSections.js";
-import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
+import {
+  resolveSessionControlRole,
+  useHarnessStore,
+  type PendingInterruptState
+} from "../store/useHarnessStore.js";
 import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
 import { buildSplitRows, parseUnifiedDiff } from "../utils/unified-diff.js";
@@ -19115,5 +19119,337 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
     } finally {
       useHarnessStore.setState({ init: origInit });
     }
+  });
+});
+
+describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥夺权与 Desktop 云端切换", () => {
+  const initialStoreSnapshot = useHarnessStore.getState();
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState(initialStoreSnapshot, true);
+  });
+
+  it("resolveSessionControlRole 准确识别 controller / observer / taken_over 三种状态", () => {
+    const baseControl = {
+      controllerClientId: "client-a",
+      controllerDeviceLabel: "设备 A",
+      controlledAt: "2026-11-29T00:00:00.000Z",
+      controlEpoch: 1
+    };
+    expect(
+      resolveSessionControlRole({
+        clientId: "client-a",
+        activeSessionStatus: "running",
+        activeSessionControl: baseControl,
+        sessionControlTakenOverBy: null
+      })
+    ).toBe("controller");
+    expect(
+      resolveSessionControlRole({
+        clientId: "client-b",
+        activeSessionStatus: "running",
+        activeSessionControl: baseControl,
+        sessionControlTakenOverBy: null
+      })
+    ).toBe("observer");
+    expect(
+      resolveSessionControlRole({
+        clientId: "client-a",
+        activeSessionStatus: "running",
+        activeSessionControl: { ...baseControl, controllerClientId: "client-b", controlEpoch: 2 },
+        sessionControlTakenOverBy: {
+          clientId: "client-b",
+          deviceLabel: "设备 B",
+          takenOverAt: "2026-11-29T00:00:01.000Z"
+        }
+      })
+    ).toBe("taken_over");
+    expect(
+      resolveSessionControlRole({
+        clientId: "client-a",
+        activeSessionStatus: "running",
+        activeSessionControl: null,
+        sessionControlTakenOverBy: null
+      })
+    ).toBe("controller");
+  });
+
+  it("观察者确认接管控制权、接收 control.transferred 进入只读接管态，且禁用中断卡片提交按钮", async () => {
+    const now = "2026-11-29T00:00:00.000Z";
+    const remoteSession: SessionSummary = {
+      id: "sess-remote-1",
+      title: "Cloud Long Task",
+      status: "running",
+      permissionMode: "auto",
+      modelId: "m-mock",
+      workspaceRoot: "/workspace",
+      lastSeq: 3,
+      createdAt: now,
+      updatedAt: now,
+      control: {
+        controllerClientId: "client-other",
+        controllerDeviceLabel: "设备 A · Safari",
+        controlledAt: now,
+        controlEpoch: 1
+      }
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.takeoverControl") {
+        return {
+          sessionId: String(params?.sessionId ?? "sess-remote-1"),
+          takenOver: true,
+          control: {
+            controllerClientId: "client-self",
+            controllerDeviceLabel: "设备 B · Chrome",
+            controlledAt: now,
+            controlEpoch: 2
+          },
+          previousController: remoteSession.control,
+          session: {
+            ...remoteSession,
+            control: {
+              controllerClientId: "client-self",
+              controllerDeviceLabel: "设备 B · Chrome",
+              controlledAt: now,
+              controlEpoch: 2
+            }
+          }
+        };
+      }
+      if (method === "session.context") {
+        return { categories: [], totalTokens: 128000, usedTokens: 1200, remainingTokens: 126800 };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      leftSidebarOpen: true,
+      authStatus: "authenticated",
+      connected: true,
+      clientId: "client-self",
+      deviceLabel: "设备 B · Chrome",
+      client: { call, subscribe: () => () => {} } as never,
+      sessions: [remoteSession],
+      sessionGroups: [],
+      activeSessionId: "sess-remote-1",
+      activeSessionStatus: "running",
+      activeSessionControl: remoteSession.control,
+      sessionControlTakenOverBy: null,
+      takingOverControl: false,
+      settings: {
+        activeModelId: "m-mock",
+        providers: [{ id: "p-mock", name: "Mock", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "m-mock",
+            providerId: "p-mock",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 16_384,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        systemInstructions: "",
+        permissionMode: "auto",
+        toolPermissionRules: { allow: [], ask: [], deny: [] },
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "cloud",
+        gateways: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 侧边栏「运行中」置顶区显示「运行中 · 可接管」
+    expect(screen.getByTestId("sidebar-running-sessions")).toBeTruthy();
+    expect(screen.getByTestId("session-status-badge-sess-remote-1").textContent).toContain("运行中 · 可接管");
+
+    // 观察者横幅可见，未确认前不弹出危险控制按钮
+    expect(screen.getByTestId("remote-control-observer-banner")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("remote-control-takeover-btn"));
+    expect(screen.getByTestId("remote-control-confirm-bar")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("remote-control-confirm-btn"));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.takeoverControl", {
+        sessionId: "sess-remote-1",
+        clientId: "client-self",
+        deviceLabel: "Web 工作台"
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("remote-control-observer-banner")).toBeNull();
+    });
+
+    // 收到另一设备的 control.transferred 事件后立即切回只读「已在其他设备被接管」态
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: "sess-remote-1",
+        runId: "run-remote-1",
+        seq: 4,
+        timestamp: now,
+        event: {
+          type: "control.transferred",
+          controllerClientId: "client-c",
+          controllerDeviceLabel: "设备 C · Edge",
+          previousControllerClientId: "client-self",
+          previousControllerDeviceLabel: "设备 B · Chrome",
+          controlEpoch: 3,
+          reason: "remote_takeover"
+        }
+      });
+    });
+
+    expect(screen.getByTestId("remote-control-taken-over-banner").textContent).toContain("设备 C · Edge");
+    expect(screen.getByTestId("remote-control-reclaim-btn")).toBeTruthy();
+
+    // 当处于只读被接管态时，PendingInterruptCard 也必须禁用所有决策提交按钮
+    cleanup();
+    useHarnessStore.setState({
+      activeSessionId: "sess-remote-1",
+      activeSessionStatus: "awaiting_clarification",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-remote-1",
+        title: "Need format",
+        questions: [
+          {
+            id: "fmt",
+            question: "选择输出格式",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [{ id: "md", label: "Markdown" }]
+          }
+        ]
+      }
+    });
+    render(<PendingInterruptCard platformBridge={bridge} />);
+    expect(screen.getByTestId("interrupt-remote-readonly-notice")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "继续" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("Desktop 支持从 LeftSidebar 发现运行中云端会话与云端工作区并一键切回 Local Daemon", () => {
+    const now = "2026-11-29T00:00:00.000Z";
+    const switchToCloudWorkspace = vi.fn(async () => {});
+    const switchToLocalDaemon = vi.fn(async () => {});
+
+    useHarnessStore.setState({
+      leftSidebarOpen: true,
+      platformBridge: createBrowserPlatformBridge({
+        isDesktop: true,
+        runtimeMode: "local-daemon",
+        defaultControlCenterUrl: "http://127.0.0.1:17721",
+        localDaemonUrl: "http://127.0.0.1:14310",
+        requireControlCenterAuth: true
+      }),
+      executionMode: "local-daemon",
+      currentUser: {
+        id: "u-1",
+        email: "alice@example.com",
+        displayName: "Alice",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      activeOrg: {
+        id: "org-1",
+        name: "Acme",
+        slug: "acme",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["ask", "auto"],
+        maxSandboxes: 10,
+        maxRunningSandboxes: 5,
+        sandboxImage: "tracking-harness-sandbox:latest",
+        systemInstructionsPrefix: "",
+        createdAt: now,
+        updatedAt: now
+      },
+      workspaces: [
+        {
+          id: "ws-cloud-1",
+          orgId: "org-1",
+          ownerUserId: "u-1",
+          name: "云端研究空间",
+          status: "active",
+          sandboxStatus: "running",
+          lastActiveAt: now,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeCloudSessions: [
+        {
+          workspaceId: "ws-cloud-1",
+          workspaceName: "云端研究空间",
+          session: {
+            id: "sess-cloud-run-1",
+            title: "云端后台分析任务",
+            status: "running",
+            permissionMode: "auto",
+            modelId: "m-mock",
+            workspaceRoot: "/workspace",
+            lastSeq: 5,
+            createdAt: now,
+            updatedAt: now,
+            control: {
+              controllerClientId: "web-tab-1",
+              controllerDeviceLabel: "Web 浏览器",
+              controlledAt: now,
+              controlEpoch: 1
+            }
+          }
+        }
+      ],
+      sessions: [],
+      sessionGroups: [],
+      switchToCloudWorkspace,
+      switchToLocalDaemon
+    });
+
+    render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+
+    const cloudRunningItem = screen.getByTestId("sidebar-running-cloud-sess-cloud-run-1");
+    expect(cloudRunningItem.textContent).toContain("云端研究空间");
+    fireEvent.click(cloudRunningItem);
+    expect(switchToCloudWorkspace).toHaveBeenCalledWith("ws-cloud-1", "sess-cloud-run-1");
+
+    // 账户菜单展示云端工作区列表并可点击切换
+    fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
+    expect(screen.getByTestId("sidebar-desktop-cloud-workspaces")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("sidebar-cloud-workspace-ws-cloud-1"));
+    expect(switchToCloudWorkspace).toHaveBeenCalledWith("ws-cloud-1");
+
+    // 切换进入云端模式后展示「切回本地守护进程」按钮
+    cleanup();
+    useHarnessStore.setState({ executionMode: "cloud" });
+    render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+    fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
+    fireEvent.click(screen.getByTestId("sidebar-switch-local-daemon-btn"));
+    expect(switchToLocalDaemon).toHaveBeenCalledTimes(1);
   });
 });

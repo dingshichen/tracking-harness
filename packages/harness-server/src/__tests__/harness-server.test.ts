@@ -1785,4 +1785,295 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       await reopenDriver.close();
     }
   }, 20_000);
+
+  it("supports single-user exclusive remote control transfer, mid-run /ws streaming, steering, abort, and awaiting interrupt resolution", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-remote-takeover-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    const wsClients: WebSocket[] = [];
+    cleanups.push(async () => {
+      for (const ws of wsClients) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const rpc = async (
+      method: string,
+      params: unknown,
+      headers: Record<string, string> = {},
+      id = 1
+    ) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...headers
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    const clientAHeaders = {
+      "X-Harness-Client-Id": "client-a",
+      "X-Harness-Device-Label": encodeURIComponent("设备 A · 工作站")
+    };
+    const clientBHeaders = {
+      "X-Harness-Client-Id": "client-b",
+      "X-Harness-Device-Label": encodeURIComponent("设备 B · Chrome")
+    };
+
+    await rpc(
+      "settings.update",
+      {
+        providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
+        activeModelId: "prov-mock::mock-echo-agent",
+        models: [
+          {
+            id: "prov-mock::mock-echo-agent",
+            providerId: "prov-mock",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock Agent",
+            enabled: true
+          }
+        ]
+      },
+      clientAHeaders
+    );
+
+    const openAndSubscribe = async (sessionId: string, headers: Record<string, string>) => {
+      const ws = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/ws`, { headers });
+      wsClients.push(ws);
+      const events: HarnessEventEnvelope[] = [];
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("WS subscribe timeout")), 5_000);
+        ws.once("open", () => {
+          ws.send(JSON.stringify({ type: "subscribe", sessionId, afterSeq: 0 }));
+        });
+        ws.on("message", (buf) => {
+          const msg = JSON.parse(buf.toString()) as {
+            type?: string;
+            envelope?: HarnessEventEnvelope;
+          };
+          if (msg.type === "subscribed") {
+            clearTimeout(timer);
+            resolve();
+          } else if (msg.type === "event" && msg.envelope) {
+            events.push(msg.envelope);
+          }
+        });
+        ws.once("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      return { ws, events };
+    };
+
+    const waitUntil = async (cond: () => boolean | Promise<boolean>, label: string, timeoutMs = 8_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await cond()) return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`Timed out waiting for: ${label}`);
+    };
+
+    // 1. 设备 A 发起慢速工具会话 -> 设备 B 中途订阅同步 -> 设备 B 夺取控制权并注入 steer
+    const sess1 = ((await rpc("session.create", { title: "Remote Steer Session" }, clientAHeaders)).result as {
+      id: string;
+    });
+    const subA = await openAndSubscribe(sess1.id, clientAHeaders);
+
+    const send1 = await rpc(
+      "session.send",
+      {
+        sessionId: sess1.id,
+        content: "[slow-tool:1500] 远程慢速执行验证"
+      },
+      clientAHeaders
+    );
+    expect(send1.error).toBeUndefined();
+
+    await waitUntil(async () => {
+      const listed = (await rpc("session.list", {}, clientBHeaders)).result as Array<{
+        id: string;
+        status: string;
+        control?: { controllerClientId: string; controlEpoch: number };
+      }>;
+      const item = listed.find((s) => s.id === sess1.id);
+      return item?.status === "running" && item.control?.controllerClientId === "client-a";
+    }, "sess1 running with client-a controller");
+
+    const subB = await openAndSubscribe(sess1.id, clientBHeaders);
+
+    // 未接管前设备 B 无权 steer / abort
+    const rejectedSteerB = await rpc(
+      "session.steer",
+      { sessionId: sess1.id, content: "unauthorized steer" },
+      clientBHeaders
+    );
+    expect(rejectedSteerB.error?.message).toMatch(/由其他设备控制|接管此会话/);
+
+    const rejectedAbortB = await rpc("session.abort", { sessionId: sess1.id }, clientBHeaders);
+    expect(rejectedAbortB.error?.message).toMatch(/由其他设备控制|接管此会话/);
+
+    // 设备 B 接管控制权
+    const takeoverRes = await rpc(
+      "session.takeoverControl",
+      { sessionId: sess1.id, clientId: "client-b", deviceLabel: "设备 B · Chrome" },
+      clientBHeaders
+    );
+    expect(takeoverRes.error).toBeUndefined();
+    const takeoverPayload = takeoverRes.result as {
+      takenOver: boolean;
+      control: { controllerClientId: string; controllerDeviceLabel?: string; controlEpoch: number };
+      previousController?: { controllerClientId: string } | null;
+    };
+    expect(takeoverPayload.takenOver).toBe(true);
+    expect(takeoverPayload.control.controllerClientId).toBe("client-b");
+    expect(takeoverPayload.control.controllerDeviceLabel).toBe("设备 B · Chrome");
+    expect(takeoverPayload.control.controlEpoch).toBe(2);
+    expect(takeoverPayload.previousController?.controllerClientId).toBe("client-a");
+
+    // 设备 A 与 B 实时收到 control.transferred 事件
+    await waitUntil(
+      () =>
+        subA.events.some(
+          (e) =>
+            e.event.type === "control.transferred" &&
+            e.event.controllerClientId === "client-b" &&
+            e.event.controlEpoch === 2
+        ) &&
+        subB.events.some(
+          (e) =>
+            e.event.type === "control.transferred" &&
+            e.event.controllerClientId === "client-b" &&
+            e.event.controlEpoch === 2
+        ),
+      "control.transferred broadcast to client A and B"
+    );
+
+    // 夺权后设备 A 立即失去控制权
+    const rejectedSteerA = await rpc(
+      "session.steer",
+      { sessionId: sess1.id, content: "stale controller steer" },
+      clientAHeaders
+    );
+    expect(rejectedSteerA.error?.message).toMatch(/由其他设备控制|接管此会话/);
+
+    // 设备 B 成功发送实时纠偏，并在执行结束时生效
+    const steerB = await rpc(
+      "session.steer",
+      { sessionId: sess1.id, content: "请只总结目录清单" },
+      clientBHeaders
+    );
+    expect(steerB.error).toBeUndefined();
+
+    await waitUntil(
+      () => subB.events.some((e) => e.event.type === "session.status" && e.event.status === "idle"),
+      "sess1 idle on subB"
+    );
+    expect(subB.events.some((e) => e.event.type === "steer.accepted")).toBe(true);
+    const detail1 = (await rpc("session.get", { sessionId: sess1.id }, clientBHeaders)).result as {
+      events: HarnessEventEnvelope[];
+    };
+    const completedMsgs1 = detail1.events
+      .map((e) => e.event)
+      .filter(
+        (ev): ev is Extract<HarnessEventEnvelope["event"], { type: "message.completed" }> =>
+          ev.type === "message.completed"
+      );
+    expect(completedMsgs1[completedMsgs1.length - 1]?.content).toContain("请只总结目录清单");
+
+    // 2. 设备 B 接管运行中慢速流会话并执行中止 (abort)
+    const sess2 = ((await rpc("session.create", { title: "Remote Abort Session" }, clientAHeaders)).result as {
+      id: string;
+    });
+    const sub2B = await openAndSubscribe(sess2.id, clientBHeaders);
+    await rpc(
+      "session.send",
+      { sessionId: sess2.id, content: "[slow:2500] 长时间流式任务等待远程中止" },
+      clientAHeaders
+    );
+    await waitUntil(async () => {
+      const listed = (await rpc("session.list", {}, clientBHeaders)).result as Array<{
+        id: string;
+        status: string;
+      }>;
+      return listed.find((s) => s.id === sess2.id)?.status === "running";
+    }, "sess2 running");
+
+    const takeover2 = await rpc(
+      "session.takeoverControl",
+      { sessionId: sess2.id, clientId: "client-b", deviceLabel: "设备 B · Chrome" },
+      clientBHeaders
+    );
+    expect(takeover2.error).toBeUndefined();
+    const abortB = await rpc("session.abort", { sessionId: sess2.id }, clientBHeaders);
+    expect(abortB.error).toBeUndefined();
+    await waitUntil(
+      () => sub2B.events.some((e) => e.event.type === "session.status" && e.event.status === "paused"),
+      "sess2 aborted to paused"
+    );
+
+    // 3. 设备 B 接管并恢复等待澄清 (awaiting_clarification) 的会话
+    const sess3 = ((await rpc("session.create", { title: "Remote Clarify Session" }, clientAHeaders)).result as {
+      id: string;
+    });
+    const sub3B = await openAndSubscribe(sess3.id, clientBHeaders);
+    await rpc(
+      "session.send",
+      { sessionId: sess3.id, content: "[clarify] 需要确认输出语言" },
+      clientAHeaders
+    );
+    await waitUntil(async () => {
+      const listed = (await rpc("session.list", {}, clientBHeaders)).result as Array<{
+        id: string;
+        status: string;
+      }>;
+      return listed.find((s) => s.id === sess3.id)?.status === "awaiting_clarification";
+    }, "sess3 awaiting_clarification");
+
+    const clarifyReq = sub3B.events.find((e) => e.event.type === "clarification.requested");
+    expect(clarifyReq).toBeTruthy();
+    const clarifyId =
+      clarifyReq && clarifyReq.event.type === "clarification.requested" ? clarifyReq.event.interruptId : "clarify-1";
+
+    const rejectedClarifyB = await rpc(
+      "session.resumeClarification",
+      { sessionId: sess3.id, interruptId: clarifyId, answers: { goal: "Summary" } },
+      clientBHeaders
+    );
+    expect(rejectedClarifyB.error?.message).toMatch(/由其他设备控制|接管此会话/);
+
+    await rpc(
+      "session.takeoverControl",
+      { sessionId: sess3.id, clientId: "client-b", deviceLabel: "设备 B · Chrome" },
+      clientBHeaders
+    );
+    const resumeClarifyB = await rpc(
+      "session.resumeClarification",
+      { sessionId: sess3.id, interruptId: clarifyId, answers: { goal: "Summary", output_format: "Markdown" } },
+      clientBHeaders
+    );
+    expect(resumeClarifyB.error).toBeUndefined();
+    await waitUntil(
+      () => sub3B.events.some((e) => e.event.type === "session.status" && e.event.status === "idle"),
+      "sess3 resumed to idle"
+    );
+  }, 25_000);
 });

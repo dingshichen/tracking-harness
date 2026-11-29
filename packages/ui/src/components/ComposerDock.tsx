@@ -16,6 +16,7 @@ import {
   FolderPlus,
   ImagePlus,
   Loader2,
+  Monitor,
   Plug,
   Plus,
   Puzzle,
@@ -41,6 +42,7 @@ import {
   isEnvironmentGitRepo,
   resolveActiveSession,
   resolveRightPaneVisibility,
+  resolveSessionControlRole,
   useHarnessStore
 } from "../store/useHarnessStore.js";
 import {
@@ -354,6 +356,11 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     compactSession,
     steerRun,
     abortRun,
+    clientId,
+    activeSessionControl,
+    sessionControlTakenOverBy,
+    takingOverControl,
+    takeoverSessionControl,
     createNewSession,
     setModalOpen,
     openSettings,
@@ -393,11 +400,20 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const isRunning = activeSessionStatus === "running";
   const isAwaitingInterrupt =
     Boolean(pendingInterrupt) || isAwaitingInterruptStatus(activeSessionStatus);
+  const controlRole = resolveSessionControlRole({
+    clientId,
+    activeSessionStatus,
+    activeSessionControl,
+    sessionControlTakenOverBy
+  });
+  const isRemoteReadOnly = controlRole !== "controller";
+  const [takeoverConfirmOpen, setTakeoverConfirmOpen] = useState(false);
   const { showBrowser } = resolveRightPaneVisibility(openPanels, activeArtifactId);
   const hasText = inputValue.trim().length > 0;
   const hasPendingAttachments = pendingAttachments.length > 0;
   const hasImageAttachment = pendingAttachments.some((a) => a.kind === "image");
   const canRunSlashWhileAwaiting = isAwaitingInterrupt && isLocalSlashCommand(inputValue);
+  const canRunSlashWhileRemoteReadOnly = isRemoteReadOnly && isLocalSlashCommand(inputValue);
   const activeSession = resolveActiveSession({
     sessions,
     activeSessionId,
@@ -432,6 +448,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const sendDisabled =
     isRunning ||
     isSendingAttachmentsOnly ||
+    (isRemoteReadOnly && !canRunSlashWhileRemoteReadOnly) ||
     isCloudOfflineReadOnly ||
     (isAwaitingInterrupt && !canRunSlashWhileAwaiting) ||
     (visionUnsupported && !isLocalSlashCommand(inputValue)) ||
@@ -449,11 +466,16 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       : awaitingKind === "takeover"
         ? "请先在接管画面完成验证或登录并交还 Agent 后再继续。斜杠命令（/）仍可使用。"
         : "等待你在上方回答澄清问题后继续。斜杠命令（/）仍可使用。";
-  const composerPlaceholder = isCloudOfflineReadOnly
-    ? "当前离线只读，请先恢复连线或选择「在本机继续」..."
-    : isAwaitingInterrupt
-      ? "请先处理上方的待确认提示..."
-      : "输入 / 查看快捷命令";
+  const composerPlaceholder =
+    controlRole === "taken_over"
+      ? "已在其他设备被接管，请先重新接管此会话..."
+      : controlRole === "observer"
+        ? "正在其他设备运行，请先接管此会话..."
+        : isCloudOfflineReadOnly
+          ? "当前离线只读，请先恢复连线或选择「在本机继续」..."
+          : isAwaitingInterrupt
+            ? "请先处理上方的待确认提示..."
+            : "输入 / 查看快捷命令";
   const [modelWarning, setModelWarning] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);
@@ -764,6 +786,10 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     setFolderError(null);
   }, [activeSessionId]);
 
+  useEffect(() => {
+    setTakeoverConfirmOpen(false);
+  }, [activeSessionId, controlRole]);
+
   /**
    * 统一处理本地文件批量的编码与上传：单个文件失败只记录行内错误，不中断同批次其余文件。
    *
@@ -1013,6 +1039,15 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   }): "blocked" | "attachment-only" | "text" => {
     if (isRunning || sendingAttachmentsRef.current.has(currentSessionKey)) {
       e.preventDefault();
+      return "blocked";
+    }
+    if (isRemoteReadOnly) {
+      if (executeSlashCommand(inputValue, false)) {
+        e.preventDefault();
+        return "blocked";
+      }
+      e.preventDefault();
+      showToast("当前会话正由其他设备控制，请先接管此会话。");
       return "blocked";
     }
     if (isAwaitingInterrupt) {
@@ -1515,8 +1550,82 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         onChange={(e) => void handleBrowserFileChange(e)}
       />
 
+      {/* 远端控制权状态条（只读跟随或已被其他设备接管） */}
+      {isRemoteReadOnly && (
+        <div
+          role="status"
+          data-testid={
+            controlRole === "taken_over"
+              ? "remote-control-taken-over-banner"
+              : "remote-control-observer-banner"
+          }
+          className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-1.5 text-xs bg-sidebar border border-strong text-fg-secondary"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <Monitor className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+            <span className="min-w-0 truncate text-fg">
+              {controlRole === "taken_over"
+                ? sessionControlTakenOverBy?.deviceLabel
+                  ? `已在其他设备（${sessionControlTakenOverBy.deviceLabel}）被接管`
+                  : "已在其他设备被接管"
+                : activeSessionControl?.controllerDeviceLabel
+                  ? `正在其他设备（${activeSessionControl.controllerDeviceLabel}）${
+                      isAwaitingInterrupt ? "等待处理" : "运行"
+                    }`
+                  : isAwaitingInterrupt
+                    ? "正在其他设备等待处理"
+                    : "正在其他设备运行"}
+            </span>
+          </div>
+          {!takeoverConfirmOpen ? (
+            <button
+              type="button"
+              data-testid={
+                controlRole === "taken_over"
+                  ? "remote-control-reclaim-btn"
+                  : "remote-control-takeover-btn"
+              }
+              disabled={takingOverControl}
+              onClick={() => setTakeoverConfirmOpen(true)}
+              className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium bg-accent text-on-solid transition hover:bg-accent-hover disabled:opacity-50"
+            >
+              {controlRole === "taken_over" ? "重新接管此会话" : "接管此会话"}
+            </button>
+          ) : (
+            <div
+              data-testid="remote-control-confirm-bar"
+              className="flex shrink-0 items-center gap-1.5"
+            >
+              <span className="text-[11px] text-fg-muted">接管后原设备将变为只读</span>
+              <button
+                type="button"
+                data-testid="remote-control-confirm-btn"
+                disabled={takingOverControl}
+                onClick={() => {
+                  void takeoverSessionControl().then((ok) => {
+                    if (ok) setTakeoverConfirmOpen(false);
+                  });
+                }}
+                className="rounded-lg px-2.5 py-1 text-[11px] font-medium bg-accent text-on-solid transition hover:bg-accent-hover disabled:opacity-50"
+              >
+                {takingOverControl ? "接管中..." : "确认接管"}
+              </button>
+              <button
+                type="button"
+                data-testid="remote-control-cancel-btn"
+                disabled={takingOverControl}
+                onClick={() => setTakeoverConfirmOpen(false)}
+                className="rounded-lg px-2 py-1 text-[11px] text-fg-secondary transition hover:bg-hover disabled:opacity-50"
+              >
+                取消
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Mid-flight Interrupt & Steer Strip */}
-      {isRunning && (
+      {isRunning && !isRemoteReadOnly && (
         <div
           className="mb-2 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-xs bg-sidebar border border-strong"
         >
@@ -1582,7 +1691,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       )}
 
       {/* Pending Interrupt Guidance Strip */}
-      {isAwaitingInterrupt && !isRunning && (
+      {isAwaitingInterrupt && !isRunning && !isRemoteReadOnly && (
         <div
           role="status"
           data-testid="composer-interrupt-guard"

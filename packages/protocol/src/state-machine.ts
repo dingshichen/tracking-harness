@@ -97,6 +97,22 @@ export const SessionGroupSchema = z.object({
 export type SessionGroup = z.infer<typeof SessionGroupSchema>;
 
 /**
+ * 会话单用户多设备控制权状态数据结构 Schema（同一时刻仅允许一个活跃控制客户端）。
+ * @author ding.shichen
+ */
+export const SessionControlStateSchema = z.object({
+  controllerClientId: z.string().min(1),
+  controllerDeviceLabel: z.string().optional(),
+  controlledAt: z.string(),
+  controlEpoch: z.number().int().positive()
+});
+/**
+ * 会话单用户多设备控制权状态类型。
+ * @author ding.shichen
+ */
+export type SessionControlState = z.infer<typeof SessionControlStateSchema>;
+
+/**
  * 会话摘要信息数据结构 Schema。
  * @author ding.shichen
  */
@@ -115,6 +131,7 @@ export const SessionSummarySchema = z.object({
   isEphemeral: z.boolean().optional(),
   groupId: z.string().optional(),
   worktree: SessionWorktreeInfoSchema.optional(),
+  control: SessionControlStateSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string()
 });
