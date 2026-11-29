@@ -15653,7 +15653,8 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
       gateways: [],
       worktreePreferences: {
         worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
-        defaultUseWorktree: false
+        defaultUseWorktree: false,
+        defaultAllowRemoteControl: true
       }
     };
 
@@ -15747,7 +15748,8 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     expect(call).toHaveBeenCalledWith("settings.update", {
       worktreePreferences: {
         worktreeBranchPrefix: "feat/",
-        defaultUseWorktree: true
+        defaultUseWorktree: true,
+        defaultAllowRemoteControl: true
       }
     });
     // 关闭设置弹窗并选中 Worktree 会话，校验顶栏标题更新及右侧栏 Worktree 卡片、删除确认安全守卫
@@ -17165,7 +17167,7 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
         disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: [],
-        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false, defaultAllowRemoteControl: true }
       }
     });
 
@@ -17311,7 +17313,7 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
         disabledMemoryPaths: [],
         activeGatewayId: "local-daemon",
         gateways: [],
-        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false }
+        worktreePreferences: { worktreeBranchPrefix: "th/", defaultUseWorktree: false, defaultAllowRemoteControl: true }
       },
       lastSeenSeq: 0
     });

@@ -342,7 +342,7 @@ export const RightInspector: React.FC<{
           : "本窗口就绪";
   const controlDetailText =
     controlRole === "taken_over"
-      ? `${executionLocationNodeLabel} · 由 ${sessionControlTakenOverBy?.controllerDeviceLabel || "其他窗口"} 接管`
+      ? `${executionLocationNodeLabel} · 由 ${sessionControlTakenOverBy?.deviceLabel || "其他窗口"} 接管`
       : controlRole === "observer"
         ? `${executionLocationNodeLabel} · 正由 ${activeSessionControl?.controllerDeviceLabel || "其他窗口"} 运行`
         : isLiveSession
