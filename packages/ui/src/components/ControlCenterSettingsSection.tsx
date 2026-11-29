@@ -357,19 +357,40 @@ export const ControlCenterProvidersSection: React.FC<{
           </div>
 
           <div
-            className="grid gap-2 rounded-xl px-3.5 py-2.5 text-[11px] sm:grid-cols-2 bg-sidebar border border-subtle"
+            data-testid="org-web-tools-grid"
+            className="grid gap-2.5 text-[11px] sm:grid-cols-2"
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-fg-secondary">网页搜索</span>
-              <span className="font-medium text-fg">
+            <div
+              data-testid="org-web-tools-search-card"
+              className="flex min-w-0 items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 bg-sidebar border border-subtle"
+            >
+              <span className="shrink-0 text-fg-secondary">网页搜索</span>
+              <span
+                title={
+                  effectiveCatalog.webTools.searchEnabled
+                    ? effectiveCatalog.webTools.searchProviderName || "已开放"
+                    : "未开放"
+                }
+                className={`min-w-0 truncate font-medium ${effectiveCatalog.webTools.searchEnabled ? "text-fg" : "text-fg-muted"}`}
+              >
                 {effectiveCatalog.webTools.searchEnabled
                   ? effectiveCatalog.webTools.searchProviderName || "已开放"
                   : "未开放"}
               </span>
             </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-fg-secondary">网页抓取</span>
-              <span className="font-medium text-fg">
+            <div
+              data-testid="org-web-tools-fetch-card"
+              className="flex min-w-0 items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 bg-sidebar border border-subtle"
+            >
+              <span className="shrink-0 text-fg-secondary">网页抓取</span>
+              <span
+                title={
+                  effectiveCatalog.webTools.fetchEnabled
+                    ? effectiveCatalog.webTools.fetchProviderName || "已开放"
+                    : "未开放"
+                }
+                className={`min-w-0 truncate font-medium ${effectiveCatalog.webTools.fetchEnabled ? "text-fg" : "text-fg-muted"}`}
+              >
                 {effectiveCatalog.webTools.fetchEnabled
                   ? effectiveCatalog.webTools.fetchProviderName || "已开放"
                   : "未开放"}

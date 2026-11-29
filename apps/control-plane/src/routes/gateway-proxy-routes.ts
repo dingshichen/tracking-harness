@@ -257,6 +257,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             result: "success",
             detail: { workspaceId, ephemeral: true }
           });
+        } else if (parsed.result?.id && !parsed.result.isEphemeral) {
+          await deps.workspaceService
+            .recordLastActiveSessionId(workspaceId, parsed.result.id)
+            .catch(() => {});
         }
       } catch {
         // 忽略审计解析异常，不阻塞沙箱主流程
@@ -268,6 +272,11 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         };
         const targetSessionId =
           typeof body.params?.sessionId === "string" ? body.params.sessionId : undefined;
+        if (targetSessionId && parsed.result?.deleted !== false && !parsed.result?.wasEphemeral) {
+          await deps.workspaceService
+            .clearLastActiveSessionIdIfMatches(workspaceId, targetSessionId)
+            .catch(() => {});
+        }
         if (parsed.result?.wasEphemeral && targetSessionId) {
           await deps.auditService.record({
             orgId: ctx.activeOrg.id,

@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Circle,
   Clock,
+  Cloud,
   Copy,
   EyeOff,
   FileDiff,
@@ -27,9 +28,11 @@ import {
   MonitorPlay,
   Pencil,
   Plug,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  WifiOff,
   X,
   XCircle
 } from "lucide-react";
@@ -45,6 +48,12 @@ import {
   formatTakeoverReasonLabel,
   formatTakeoverTargetLabel
 } from "../utils/labels.js";
+import {
+  formatRelativeSyncTime,
+  formatSessionOriginLabel,
+  formatSessionSyncStatusLabel,
+  resolveSessionSyncMeta
+} from "../utils/cloud-session-sync.js";
 import {
   isAwaitingInterruptStatus,
   resolveMessageTimelineSegments,
@@ -2271,6 +2280,15 @@ const EmptySessionWelcome: React.FC = () => {
   const authStatus = useHarnessStore((s) => s.authStatus);
   const executionMode = useHarnessStore((s) => s.executionMode);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const sessions = useHarnessStore((s) => s.sessions);
+  const selectSession = useHarnessStore((s) => s.selectSession);
+  const refreshCloudSessions = useHarnessStore((s) => s.refreshCloudSessions);
+  const cloudSyncStatus = useHarnessStore((s) => s.cloudSyncStatus);
+  const cloudSyncError = useHarnessStore((s) => s.cloudSyncError);
+  const lastCloudSyncedAt = useHarnessStore((s) => s.lastCloudSyncedAt);
+  const sessionSyncById = useHarnessStore((s) => s.sessionSyncById);
+  const sessionSyncConflict = useHarnessStore((s) => s.sessionSyncConflict);
+  const localContinueSessionIds = useHarnessStore((s) => s.localContinueSessionIds);
   const pendingSessionIsEphemeral = useHarnessStore((s) => s.pendingSessionIsEphemeral);
   const activeEphemeralSession = useHarnessStore((s) => s.activeEphemeralSession);
   const createNewSession = useHarnessStore((s) => s.createNewSession);
@@ -2295,6 +2313,36 @@ const EmptySessionWelcome: React.FC = () => {
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
   const showModelSetup = (settings !== null || connected) && enabledModels.length === 0;
   const isCloudManagedOnly = authStatus === "authenticated" && executionMode === "cloud";
+
+  const resumableCloudSessions = useMemo(
+    () => sessions.filter((s) => !s.isEphemeral && !s.isArchived),
+    [sessions]
+  );
+  const latestCloudSession = resumableCloudSessions[0] ?? null;
+  const latestCloudMeta = useMemo(
+    () =>
+      latestCloudSession && executionMode === "cloud"
+        ? resolveSessionSyncMeta(latestCloudSession, {
+            executionMode,
+            cloudSyncStatus,
+            cloudSyncError,
+            lastCloudSyncedAt,
+            sessionSyncById,
+            sessionSyncConflict,
+            localContinueSessionIds
+          })
+        : null,
+    [
+      latestCloudSession,
+      executionMode,
+      cloudSyncStatus,
+      cloudSyncError,
+      lastCloudSyncedAt,
+      sessionSyncById,
+      sessionSyncConflict,
+      localContinueSessionIds
+    ]
+  );
 
   const handleUsePreset = async (presetId: string) => {
     if (busyPresetId !== null) return;
@@ -2379,6 +2427,81 @@ const EmptySessionWelcome: React.FC = () => {
           )}
         </div>
       )}
+
+      {executionMode === "cloud" &&
+        activeSessionId === null &&
+        !isEphemeralMode &&
+        (latestCloudSession && latestCloudMeta ? (
+          <div
+            role="region"
+            aria-label="继续云端会话"
+            data-testid="cloud-resume-guidance-card"
+            className="mt-4 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-subtle bg-sidebar px-4 py-2.5 text-left"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div
+                  className="truncate text-[12.5px] font-medium text-fg"
+                  title={latestCloudSession.title}
+                >
+                  最近云端会话：{latestCloudSession.title}
+                </div>
+                <div className="mt-0.5 truncate text-[11px] text-fg-secondary">
+                  {formatSessionOriginLabel(latestCloudMeta.origin)} ·{" "}
+                  {formatSessionSyncStatusLabel(latestCloudMeta.syncStatus)}
+                  {latestCloudMeta.lastSyncedAt
+                    ? ` · ${formatRelativeSyncTime(latestCloudMeta.lastSyncedAt)}`
+                    : ""}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="cloud-resume-latest-btn"
+              onClick={() => void selectSession(latestCloudSession.id, true)}
+              className="shrink-0 rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-on-solid transition hover:opacity-90"
+            >
+              继续最近会话
+            </button>
+          </div>
+        ) : (
+          <div
+            role="status"
+            data-testid="cloud-resume-empty-card"
+            className="mt-4 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-subtle bg-sidebar px-4 py-2.5 text-left"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-elevated text-fg-muted">
+                {cloudSyncStatus === "offline" ? (
+                  <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </span>
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium text-fg">
+                  尚无可恢复的云端会话
+                </div>
+                <div className="mt-0.5 text-[11px] text-fg-secondary">
+                  直接发送消息即可新建云端会话，稍后可在其他设备续用。
+                </div>
+              </div>
+            </div>
+            {(cloudSyncStatus === "error" || cloudSyncStatus === "offline") && (
+              <button
+                type="button"
+                onClick={() => void refreshCloudSessions()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-subtle bg-elevated px-2.5 py-1 text-xs font-medium text-fg transition hover:bg-hover"
+              >
+                <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                <span>重试同步</span>
+              </button>
+            )}
+          </div>
+        ))}
 
       {showModelSetup && (
         <div

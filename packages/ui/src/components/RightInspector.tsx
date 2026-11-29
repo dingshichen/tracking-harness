@@ -154,6 +154,8 @@ export const RightInspector: React.FC<{
     activeEphemeralSession,
     activeSessionId,
     pendingSessionPermissionMode,
+    authStatus,
+    currentUser,
     executionMode,
     workspaces,
     activeWorkspaceId,
@@ -268,16 +270,16 @@ export const RightInspector: React.FC<{
     .join(" · ");
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
-  const isDesktopRuntime = executionMode === "local-daemon";
-  const isCloudSandbox =
-    environment?.mode === "sandbox" ||
-    (!isDesktopRuntime && executionMode === "cloud");
+  const isCloudMode =
+    executionMode === "cloud" &&
+    (authStatus === "authenticated" || Boolean(currentUser));
+  const isCloudSandbox = environment?.mode === "sandbox" || isCloudMode;
   const rawHostLabel = environment?.hostLabel?.trim() ?? "";
   const hostDisplayLabel = isCloudSandbox
     ? !rawHostLabel ||
       rawHostLabel === "This computer" ||
       rawHostLabel === "本机" ||
-      /^Cloud Sandbox\s*\(/i.test(rawHostLabel)
+      /^Cloud Sandbox(?:\s*\(|$)/i.test(rawHostLabel)
       ? "云端沙箱"
       : rawHostLabel
     : !rawHostLabel || rawHostLabel === "This computer"

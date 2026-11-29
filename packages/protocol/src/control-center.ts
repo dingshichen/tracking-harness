@@ -410,6 +410,8 @@ export const WorkspaceSummarySchema = z.object({
   sandboxStatus: SandboxStatusSchema,
   sandboxImage: z.string().nullable().optional(),
   lastActiveAt: z.string().nullable().optional(),
+  lastActiveSessionId: z.string().nullable().optional(),
+  lastSessionUpdatedAt: z.string().nullable().optional(),
   lastError: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string()
@@ -432,6 +434,40 @@ export const CreateWorkspaceInputSchema = z.object({
  * @author ding.shichen
  */
 export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
+
+/**
+ * 更新云端工作区跨设备恢复偏好（记录当前工作区最后活跃的云端会话 ID）。
+ * @author ding.shichen
+ */
+export const UpdateWorkspacePreferencesInputSchema = z.object({
+  lastActiveSessionId: z.string().trim().min(1).max(128).nullable()
+});
+/**
+ * 更新云端工作区跨设备恢复偏好入参类型。
+ * @author ding.shichen
+ */
+export type UpdateWorkspacePreferencesInput = z.infer<
+  typeof UpdateWorkspacePreferencesInputSchema
+>;
+
+/**
+ * 云端会话深链解析响应数据结构 Schema（定位目标工作区与会话摘要）。
+ * @author ding.shichen
+ */
+export const CloudSessionResolveResponseSchema = z.object({
+  workspaceId: z.string(),
+  workspaceName: z.string(),
+  sessionId: z.string(),
+  title: z.string(),
+  status: z.string()
+});
+/**
+ * 云端会话深链解析响应类型。
+ * @author ding.shichen
+ */
+export type CloudSessionResolveResponse = z.infer<
+  typeof CloudSessionResolveResponseSchema
+>;
 
 /**
  * 中控托管模型供应商摘要信息数据结构 Schema（密钥仅返回脱敏掩码）。

@@ -400,42 +400,97 @@ async function sendPrompt(page, text) {
   await sendBtn.click({ timeout: 8_000 });
 }
 
+/**
+ * 在非 verbose 模式下临时展开所有已折叠的 AgentActivityBar，执行回调后精确恢复折叠态。
+ * 使用唯一临时标记索引，避免多条消息复用 seg_act_0 时发生严格模式选择器冲突。
+ * @author ding.shichen
+ */
+async function withExpandedActivityBars(page, fn) {
+  const markedCount = await page.evaluate(() => {
+    const toggles = Array.from(
+      document.querySelectorAll(
+        '[data-message-role="assistant"] [data-testid="agent-activity-toggle"][aria-expanded="false"]'
+      )
+    );
+    toggles.forEach((btn, idx) => btn.setAttribute("data-e2e-temp-toggle", String(idx)));
+    return toggles.length;
+  });
+
+  for (let i = 0; i < markedCount; i += 1) {
+    const toggle = page.locator(`[data-e2e-temp-toggle="${i}"]`);
+    if ((await toggle.getAttribute("aria-expanded").catch(() => null)) === "false") {
+      await toggle.click();
+    }
+  }
+
+  try {
+    return await fn();
+  } finally {
+    for (let i = 0; i < markedCount; i += 1) {
+      const toggle = page.locator(`[data-e2e-temp-toggle="${i}"]`);
+      if ((await toggle.getAttribute("aria-expanded").catch(() => null)) === "true") {
+        await toggle.click().catch(() => {});
+      }
+    }
+    await page
+      .evaluate(() => {
+        document
+          .querySelectorAll("[data-e2e-temp-toggle]")
+          .forEach((el) => el.removeAttribute("data-e2e-temp-toggle"));
+      })
+      .catch(() => {});
+  }
+}
+
 /** Issue #6：按助手回合校验徽章归属，避免全局计数被新增历史消息掩盖。 */
 async function assertScopedMessagePills(page, { includeFile = false } = {}) {
-  const rows = page.locator('[data-message-role="assistant"]');
-  const rowForTool = (toolName) =>
-    rows.filter({
-      has: page.locator(`[data-tool-name="${toolName}"], code:text-is("${toolName}")`)
-    });
-  const todoRow = rowForTool("write_todos");
-  const artifactRow = rowForTool("emit_artifact");
-  await artifactRow.locator('[data-pill-kind="artifact"]').waitFor({ state: "attached", timeout: 15_000 });
-  const telemetry = {
-    assistantMessageCount: await rows.count(),
-    todoArtifactPills: await todoRow.locator('[data-pill-kind="artifact"]').count(),
-    todoDiffPills: await todoRow.locator('[data-pill-kind="diff"]').count(),
-    artifactArtifactPills: await artifactRow.locator('[data-pill-kind="artifact"]').count(),
-    artifactDiffPills: await artifactRow.locator('[data-pill-kind="diff"]').count(),
-    fileArtifactPills: null,
-    fileDiffPills: null,
-    totalArtifactPills: await page.locator('[data-message-role="assistant"] [data-pill-kind="artifact"]').count()
-  };
+  await page
+    .locator('[data-message-role="assistant"] [data-pill-kind="artifact"]')
+    .first()
+    .waitFor({ state: "attached", timeout: 15_000 });
   if (includeFile) {
-    const fileRow = rowForTool("write_file");
-    await fileRow.locator('[data-pill-kind="diff"]').first().waitFor({ state: "attached", timeout: 15_000 });
-    telemetry.fileArtifactPills = await fileRow.locator('[data-pill-kind="artifact"]').count();
-    telemetry.fileDiffPills = await fileRow.locator('[data-pill-kind="diff"]').count();
+    await page
+      .locator('[data-message-role="assistant"] [data-pill-kind="diff"]')
+      .first()
+      .waitFor({ state: "attached", timeout: 15_000 });
   }
-  const valid = telemetry.todoArtifactPills === 0 &&
-    telemetry.todoDiffPills === 0 &&
-    telemetry.artifactArtifactPills === 1 &&
-    telemetry.artifactDiffPills === 0 &&
-    telemetry.totalArtifactPills === 1 &&
-    (!includeFile || (telemetry.fileArtifactPills === 0 && telemetry.fileDiffPills >= 1));
-  if (!valid) {
-    throw new Error(`Diff/Artifact 徽章跨消息重复或缺失: ${JSON.stringify(telemetry)}`);
-  }
-  return telemetry;
+
+  return withExpandedActivityBars(page, async () => {
+    const rows = page.locator('[data-message-role="assistant"]');
+    const rowForTool = (toolName) =>
+      rows.filter({
+        has: page.locator(`[data-tool-name="${toolName}"]`)
+      });
+    const todoRow = rowForTool("write_todos");
+    const artifactRow = rowForTool("emit_artifact");
+    await artifactRow.locator('[data-pill-kind="artifact"]').waitFor({ state: "attached", timeout: 15_000 });
+    const telemetry = {
+      assistantMessageCount: await rows.count(),
+      todoArtifactPills: await todoRow.locator('[data-pill-kind="artifact"]').count(),
+      todoDiffPills: await todoRow.locator('[data-pill-kind="diff"]').count(),
+      artifactArtifactPills: await artifactRow.locator('[data-pill-kind="artifact"]').count(),
+      artifactDiffPills: await artifactRow.locator('[data-pill-kind="diff"]').count(),
+      fileArtifactPills: null,
+      fileDiffPills: null,
+      totalArtifactPills: await page.locator('[data-message-role="assistant"] [data-pill-kind="artifact"]').count()
+    };
+    if (includeFile) {
+      const fileRow = rowForTool("write_file");
+      await fileRow.locator('[data-pill-kind="diff"]').first().waitFor({ state: "attached", timeout: 15_000 });
+      telemetry.fileArtifactPills = await fileRow.locator('[data-pill-kind="artifact"]').count();
+      telemetry.fileDiffPills = await fileRow.locator('[data-pill-kind="diff"]').count();
+    }
+    const valid = telemetry.todoArtifactPills === 0 &&
+      telemetry.todoDiffPills === 0 &&
+      telemetry.artifactArtifactPills === 1 &&
+      telemetry.artifactDiffPills === 0 &&
+      telemetry.totalArtifactPills === 1 &&
+      (!includeFile || (telemetry.fileArtifactPills === 0 && telemetry.fileDiffPills >= 1));
+    if (!valid) {
+      throw new Error(`Diff/Artifact 徽章跨消息重复或缺失: ${JSON.stringify(telemetry)}`);
+    }
+    return telemetry;
+  });
 }
 
 async function assertLiveTodoVisibleAfterScroll(page) {
@@ -913,6 +968,26 @@ async function main() {
       await page.locator(`[data-testid="org-model-item-${adminModel.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
 
       await page.waitForTimeout(300);
+      const webToolsLayoutCheck = await settingsDlg03.evaluate(() => {
+        const searchCard = document.querySelector('[data-testid="org-web-tools-search-card"]');
+        const fetchCard = document.querySelector('[data-testid="org-web-tools-fetch-card"]');
+        if (!searchCard || !fetchCard) return null;
+        const sr = searchCard.getBoundingClientRect();
+        const fr = fetchCard.getBoundingClientRect();
+        return {
+          searchVisible: sr.width > 0 && sr.height > 0,
+          fetchVisible: fr.width > 0 && fr.height > 0,
+          gapPx: Math.round(fr.left - sr.right)
+        };
+      });
+      if (
+        !webToolsLayoutCheck ||
+        !webToolsLayoutCheck.searchVisible ||
+        !webToolsLayoutCheck.fetchVisible ||
+        webToolsLayoutCheck.gapPx < 8
+      ) {
+        throw new Error(`03 组织联网工具双卡分隔校验失败: ${JSON.stringify(webToolsLayoutCheck)}`);
+      }
       const screenshot = await snap(page, "03-settings-provider-mock.png");
 
       await closeAnyModal(page);
@@ -1078,6 +1153,14 @@ async function main() {
           darkControls.inputBg === "rgb(255, 255, 255)"
         ) {
           throw new Error(`深色模式 Settings MCP 控件背景异常泛白: ${JSON.stringify(darkControls)}`);
+        }
+        const envEditorText = (await dialog.locator('[data-testid="mcp-env-editor"]').textContent()) || "";
+        if (
+          !envEditorText.includes("环境变量") ||
+          envEditorText.includes("环境变量（env）") ||
+          envEditorText.includes("HTTP 请求头（headers）")
+        ) {
+          throw new Error(`03c MCP 连接器表单标签残留双语重复拼写: ${envEditorText}`);
         }
         const darkScreenshot = await snap(page, "03c-settings-mcp-connectors-dark.png");
         await closeAnyModal(page);
@@ -4453,23 +4536,41 @@ async function main() {
         const cronErr = dialog.locator('[data-testid="routine-cron-error"]');
         await cronErr.waitFor({ state: "visible", timeout: 5_000 });
         const cronErrText = (await cronErr.textContent()) || "";
-        if (!cronErrText.includes("Invalid cron expression") || !cronErrText.includes("0 9 * * *")) {
+        if (
+          !cronErrText.includes("Cron 表达式格式无效") ||
+          !cronErrText.includes("0 9 * * *") ||
+          cronErrText.includes("Invalid cron expression")
+        ) {
           throw new Error(`非法 Cron 错误提示内容异常: ${cronErrText}`);
         }
         if (/configuration entry|illegal characters|CronPattern/i.test(cronErrText)) {
           throw new Error(`非法 Cron 错误提示不得直接暴露底层 croner 原文: ${cronErrText}`);
         }
         const layoutCheck = await dialog.evaluate((dlg) => {
+          const nameLabel = dlg.querySelector('label[for="routine-name-input"]');
+          const cronLabel = dlg.querySelector('label[for="routine-cron-input"]');
+          const promptLabel = dlg.querySelector('label[for="routine-prompt-input"]');
           const nameEl = dlg.querySelector('input[aria-label="例行任务名称"]');
           const cronEl = dlg.querySelector('input[aria-label="Cron 表达式"]');
           const promptEl = dlg.querySelector('textarea[aria-label="例行任务提示词"]');
           const errEl = dlg.querySelector('[data-testid="routine-cron-error"]');
-          if (!nameEl || !cronEl || !promptEl || !errEl) return null;
+          if (!nameLabel || !cronLabel || !promptLabel || !nameEl || !cronEl || !promptEl || !errEl) return null;
           const nameRect = nameEl.getBoundingClientRect();
           const cronRect = cronEl.getBoundingClientRect();
           const promptRect = promptEl.getBoundingClientRect();
           const errRect = errEl.getBoundingClientRect();
+          const labelVisible = (el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
           return {
+            labelsValid:
+              labelVisible(nameLabel) &&
+              labelVisible(cronLabel) &&
+              labelVisible(promptLabel) &&
+              nameLabel.textContent?.trim() === "任务名称" &&
+              cronLabel.textContent?.trim() === "定时 Cron（可选）" &&
+              promptLabel.textContent?.trim() === "任务提示词",
             topAligned: Math.abs(nameRect.top - cronRect.top) <= 1,
             heightAligned: Math.abs(nameRect.height - cronRect.height) <= 1,
             cronWidth: Math.round(cronRect.width),
@@ -4481,6 +4582,7 @@ async function main() {
         });
         if (
           !layoutCheck ||
+          !layoutCheck.labelsValid ||
           !layoutCheck.topAligned ||
           !layoutCheck.heightAligned ||
           layoutCheck.insideHalfGrid ||
@@ -5851,6 +5953,10 @@ async function main() {
           })
           .first()
           .waitFor({ state: "visible", timeout: 15_000 });
+        await page
+          .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
+          .last()
+          .waitFor({ state: "visible", timeout: 15_000 });
         const afterList = await rpcCall("session.list", {}, "err64-list-after");
         const created = afterList.find((s) => !beforeIds.has(s.id));
         testSessionId = created?.id ?? null;
@@ -6554,6 +6660,417 @@ async function main() {
       }
     });
 
+    // 10h. 云端会话跨设备续用（服务端记录上次会话）、?session= 深链、挂起态恢复与越权拦截 (#169)
+    await runScenario(scenarios, "10h-cloud-session-cross-device-deeplink", async () => {
+      const rpcCall = async (method, params, id) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const expandSidebarIfNeeded = async (targetPage) => {
+        const sidebar = targetPage.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          const openBtn = targetPage.locator('button[aria-label="展开左侧导航栏"]');
+          if (await openBtn.isVisible().catch(() => false)) {
+            await openBtn.click();
+            await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+          }
+        }
+        return sidebar;
+      };
+
+      const createdSessionIds = [];
+      let deviceBCtx = null;
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expandSidebarIfNeeded(page);
+
+        // 1) 在设备 A 通过界面创建两个云端会话：S1（含 Artifact）与 S2，然后切回 S1，让服务端记住 S1
+        const beforeIds1 = new Set((await rpcCall("session.list", {}, "10h-list-0")).map((s) => s.id));
+        await page.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
+        await page.waitForFunction(
+          () => document.querySelectorAll('[data-message-role="user"]').length === 0,
+          undefined,
+          { timeout: 8_000 }
+        );
+        await sendPrompt(page, "[artifact] Cross-device cloud handoff artifact");
+        await page.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 15_000 });
+        const listAfterS1 = await rpcCall("session.list", {}, "10h-list-1");
+        const s1 = listAfterS1.find((s) => !beforeIds1.has(s.id));
+        if (!s1) throw new Error("10h 未定位到设备 A 创建的云端会话 S1");
+        createdSessionIds.push(s1.id);
+
+        await page.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
+        await page.waitForFunction(
+          () => document.querySelectorAll('[data-message-role="user"]').length === 0,
+          undefined,
+          { timeout: 8_000 }
+        );
+        await sendPrompt(page, "Second session S2 on device A");
+        await page.locator('[data-message-role="assistant"]').first().waitFor({ state: "visible", timeout: 15_000 });
+        await page.waitForFunction(
+          (prevCount) => document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length >= prevCount,
+          beforeIds1.size + 2,
+          { timeout: 12_000 }
+        );
+        const listAfterS2 = await rpcCall("session.list", {}, "10h-list-2");
+        const s2 = listAfterS2.find((s) => !beforeIds1.has(s.id) && s.id !== s1.id);
+        if (!s2) throw new Error("10h 未定位到设备 A 创建的云端会话 S2");
+        createdSessionIds.push(s2.id);
+        await page.waitForFunction(
+          (targetId) => {
+            const row = document.querySelector(`aside[aria-label="左侧导航栏"] [data-session-id="${targetId}"]`);
+            return Boolean(row && row.className.includes("bg-active"));
+          },
+          s2.id,
+          { timeout: 8_000 }
+        );
+
+        // 切回 S1，等待中控持久化 lastActiveSessionId === s1.id
+        await page.locator(`aside[aria-label="左侧导航栏"] [data-session-id="${s1.id}"] button`).first().click();
+        await page.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 10_000 });
+        const deadline = Date.now() + 8_000;
+        let persistedLastId = null;
+        while (Date.now() < deadline) {
+          const wsRes = await fetch(`${controlPlaneUrl}/api/me/workspaces`, {
+            headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+          });
+          const wsRows = await wsRes.json();
+          const curWs = wsRows.find((w) => w.id === e2eAuth.workspaceId);
+          persistedLastId = curWs?.lastActiveSessionId ?? null;
+          if (persistedLastId === s1.id) break;
+          await page.waitForTimeout(150);
+        }
+        if (persistedLastId !== s1.id) {
+          throw new Error(`10h 服务端未持久化工作区最近会话 S1 (${s1.id})，实际: ${persistedLastId}`);
+        }
+
+        // 2) 通过后台 RPC 创建一个处于 awaiting_clarification 挂起态的云端会话 S_clarify，但不覆盖服务端工作区 lastActiveSessionId (仍保持 S1)
+        const sClarifyCreated = await rpcCall(
+          "session.create",
+          { title: "Clarify Handoff S3" },
+          "10h-create-clarify"
+        );
+        const sClarifyId = sClarifyCreated.id;
+        createdSessionIds.push(sClarifyId);
+        await rpcCall(
+          "session.send",
+          { sessionId: sClarifyId, content: "[clarify] Clarify cross-device scope" },
+          "10h-send-clarify"
+        );
+        const clarifyDeadline = Date.now() + 12_000;
+        let clarifyStatus = "";
+        while (Date.now() < clarifyDeadline) {
+          const detail = await rpcCall("session.get", { sessionId: sClarifyId }, "10h-poll-clarify");
+          clarifyStatus = detail?.session?.status ?? "";
+          if (clarifyStatus === "awaiting_clarification") break;
+          await page.waitForTimeout(200);
+        }
+        if (clarifyStatus !== "awaiting_clarification") {
+          throw new Error(`10h S_clarify 未进入 awaiting_clarification 状态: ${clarifyStatus}`);
+        }
+        // 将服务端工作区最近会话指回 S1，验证设备 B 首次登录依然恢复 S1 而非 S_clarify
+        await fetch(`${controlPlaneUrl}/api/me/workspaces/${encodeURIComponent(e2eAuth.workspaceId)}/preferences`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ lastActiveSessionId: s1.id })
+        });
+
+        // 3) 模拟全新设备 B（空 localStorage，新浏览器上下文）登录同一账号，应自动恢复 S1 及产物预览
+        deviceBCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const deviceBPage = await deviceBCtx.newPage();
+        attachListeners(deviceBPage, "web-device-b");
+        await deviceBPage.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await deviceBPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [bPopup] = await Promise.all([
+          deviceBCtx.waitForEvent("page", { timeout: 15_000 }),
+          deviceBPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await bPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await bPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await bPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await bPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await bPopup.locator('button[type="submit"]').click();
+
+        await deviceBPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+        await deviceBPage.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 15_000 });
+        const activeS1Class = await deviceBPage
+          .locator(`aside[aria-label="左侧导航栏"] [data-session-id="${s1.id}"]`)
+          .getAttribute("class");
+        if (!activeS1Class?.includes("bg-active")) {
+          throw new Error(`10h 设备 B 空 localStorage 登录后未自动恢复到服务端记录的 S1 (${s1.id})`);
+        }
+        const bText = (await deviceBPage.locator('[data-testid="main-conversation-column"]').textContent()) ?? "";
+        if (!bText.includes("Cross-device cloud handoff artifact")) {
+          throw new Error("10h 设备 B 恢复 S1 后未显示完整历史消息");
+        }
+        const resumeScreenshot = await snap(deviceBPage, "10h-cloud-session-cross-device-deeplink.png");
+        const telemetry = await collectDomTelemetry(deviceBPage);
+
+        // 4) 设备 B 通过 ?session=<S_clarifyId> 深链直达挂起态会话，应完整恢复澄清卡片与输入保护
+        await deviceBPage.goto(`${webUrl}/?session=${encodeURIComponent(sClarifyId)}`, {
+          waitUntil: "domcontentloaded",
+          timeout: 20_000
+        });
+        await deviceBPage.locator("text=Clarify task scope").waitFor({ state: "visible", timeout: 15_000 });
+        await deviceBPage.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 8_000 });
+        const deepLinkCapsule = await deviceBPage
+          .locator('[data-tool-name="request_clarification"]')
+          .last()
+          .getAttribute("data-tool-status");
+        if (deepLinkCapsule !== "awaiting-input") {
+          throw new Error(`10h 深链恢复澄清会话后工具胶囊状态应为 awaiting-input，实际: ${deepLinkCapsule}`);
+        }
+
+        // 5) 后端越权与无效深链接口校验（Node fetch 验证 403/404 与数据隔离，不污染浏览器全局 httpErrors）
+        const memberEmail = "deeplink-other-169@tracking-harness.dev";
+        const memberPass = "OtherPass123!";
+        await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            email: memberEmail,
+            displayName: "Other Member",
+            password: memberPass,
+            orgRole: "member"
+          })
+        });
+        const otherLoginRes = await fetch(`${controlPlaneUrl}/api/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: memberEmail, password: memberPass, deviceLabel: "E2E 169" })
+        });
+        const otherTokens = await otherLoginRes.json();
+        const crossUserRes = await fetch(
+          `${controlPlaneUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(s1.id)}&workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
+          { headers: { Authorization: `Bearer ${otherTokens.accessToken}` } }
+        );
+        if (crossUserRes.status !== 403) {
+          throw new Error(`10h 跨用户深链访问应返回 403，实际: ${crossUserRes.status}`);
+        }
+        const crossUserText = await crossUserRes.text();
+        if (crossUserText.includes("Cross-device cloud handoff artifact")) {
+          throw new Error("10h 越权深链响应泄漏了他人会话内容");
+        }
+
+        // 在独立探针页访问无效深链，确认前端渲染中文错误横幅并保留可用工作台（独立监听 pageerror）
+        const invalidProbeErrors = [];
+        const probeInvalidPage = await deviceBCtx.newPage();
+        probeInvalidPage.on("pageerror", (err) => invalidProbeErrors.push(err.message));
+        await probeInvalidPage.goto(`${webUrl}/?session=nonexistent_session_169`, {
+          waitUntil: "domcontentloaded",
+          timeout: 20_000
+        });
+        const errBanner = probeInvalidPage.locator('[data-testid="session-deeplink-error"]');
+        await errBanner.waitFor({ state: "visible", timeout: 15_000 });
+        const errBannerText = (await errBanner.textContent()) ?? "";
+        if (!errBannerText.includes("会话不存在或当前账号无权访问")) {
+          throw new Error(`10h 无效深链中文提示异常: ${errBannerText}`);
+        }
+        if (invalidProbeErrors.length > 0) {
+          throw new Error(`10h 无效深链页触发 JS 异常: ${invalidProbeErrors.join("; ")}`);
+        }
+        await probeInvalidPage.close();
+
+        return {
+          screenshot: resumeScreenshot,
+          telemetry,
+          s1Id: s1.id,
+          s2Id: s2.id,
+          sClarifyId,
+          persistedLastId,
+          errBannerText
+        };
+      } finally {
+        if (deviceBCtx) {
+          await deviceBCtx.close().catch(() => {});
+        }
+        for (const sid of createdSessionIds) {
+          await rpcCall("session.delete", { sessionId: sid }, `10h-del-${sid}`).catch(() => {});
+        }
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
+    // 10i. Issue #167：云端会话来源与同步状态、空态与跨设备续会引导、同步失败重试与离线只读恢复
+    await runScenario(scenarios, "10i-cloud-session-sync-resume", async () => {
+      let emptyListInterceptActive = false;
+      let syncFailInterceptActive = false;
+      const expandSidebarIfNeeded = async () => {
+        const sidebar = page.locator('aside[aria-label="左侧导航栏"]');
+        const expandBtn = page.getByRole("button", { name: "展开左侧导航栏", exact: true });
+        await Promise.race([
+          sidebar.waitFor({ state: "visible", timeout: 15_000 }),
+          expandBtn.waitFor({ state: "visible", timeout: 15_000 })
+        ]);
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          await expandBtn.click();
+          await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return sidebar;
+      };
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const sidebar = await expandSidebarIfNeeded();
+
+        const syncBar = sidebar.getByTestId("sidebar-cloud-sync-bar");
+        await sidebar
+          .locator('[data-testid="sidebar-cloud-sync-bar"][data-sync-status="synced"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const syncBarText = (await syncBar.textContent()) ?? "";
+        if (!syncBarText.includes("已同步")) {
+          throw new Error(`10i 侧栏云端同步条应展示「已同步」，实际为: ${syncBarText}`);
+        }
+
+        const firstRow = sidebar.locator("[data-session-id]").first();
+        await firstRow.waitFor({ state: "visible", timeout: 8_000 });
+        const firstSyncMeta = (await firstRow.getByTestId("session-sync-meta").textContent()) ?? "";
+        const firstBtnTitle = (await firstRow.locator("button").first().getAttribute("title")) ?? "";
+        if (!firstSyncMeta.includes("云端 · ") || !firstBtnTitle.includes("来源：云端")) {
+          throw new Error(
+            `10i 会话行缺少云端来源或完整 title 提示: meta=${firstSyncMeta}, title=${firstBtnTitle}`
+          );
+        }
+
+        // 新建草稿空会话页应显示「继续最近会话」恢复引导
+        await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
+        const resumeCard = page.getByTestId("cloud-resume-guidance-card");
+        await resumeCard.waitFor({ state: "visible", timeout: 5_000 });
+        const lightTelemetry = await collectDomTelemetry(page);
+        const lightScreenshot = await snap(page, "10i-cloud-sync-resume-light.png");
+
+        await page.getByTestId("cloud-resume-latest-btn").click();
+        await page.waitForFunction(
+          () => document.querySelector('[data-testid="cloud-resume-guidance-card"]') === null,
+          undefined,
+          { timeout: 8_000 }
+        );
+
+        // 模拟工作区暂无可恢复云端会话时的明确空态说明
+        emptyListInterceptActive = true;
+        await page.route("**/rpc", async (route) => {
+          const req = route.request();
+          let parsed = null;
+          try {
+            parsed = req.postDataJSON();
+          } catch {
+            parsed = null;
+          }
+          if (emptyListInterceptActive && parsed && parsed.method === "session.list") {
+            await route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: [] })
+            });
+            return;
+          }
+          await route.continue();
+        });
+        await sidebar.getByTestId("sidebar-cloud-sync-refresh-btn").click();
+        await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
+        await sidebar.getByTestId("sidebar-cloud-empty-hint").waitFor({ state: "visible", timeout: 8_000 });
+        await page.getByTestId("cloud-resume-empty-card").waitFor({ state: "visible", timeout: 8_000 });
+        emptyListInterceptActive = false;
+        await page.unroute("**/rpc");
+        await sidebar.getByTestId("sidebar-cloud-sync-refresh-btn").click();
+        await sidebar.locator("[data-session-id]").first().waitFor({ state: "visible", timeout: 8_000 });
+
+        // 模拟同步失败，验证错误横幅与「重试同步」「在本机继续」「稍后查看」
+        syncFailInterceptActive = true;
+        await page.route("**/rpc", async (route) => {
+          const req = route.request();
+          let parsed = null;
+          try {
+            parsed = req.postDataJSON();
+          } catch {
+            parsed = null;
+          }
+          if (syncFailInterceptActive && parsed && parsed.method === "session.get") {
+            await route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id,
+                error: { code: -32000, message: "模拟云端同步超时 (503)" }
+              })
+            });
+            return;
+          }
+          await route.continue();
+        });
+
+        await sidebar.locator("[data-session-id] button").first().click();
+        const errBanner = page.getByTestId("session-sync-banner");
+        await errBanner.waitFor({ state: "visible", timeout: 8_000 });
+        if ((await errBanner.getAttribute("data-sync-kind")) !== "error") {
+          throw new Error(`10i 同步失败横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
+        }
+        await page.getByTestId("sync-banner-retry-btn").waitFor({ state: "visible", timeout: 3_000 });
+        await page.getByTestId("sync-banner-continue-local-btn").waitFor({ state: "visible", timeout: 3_000 });
+        await page.getByTestId("sync-banner-defer-btn").waitFor({ state: "visible", timeout: 3_000 });
+
+        await page.locator('button[title="切换到深色主题"]').click();
+        await page.waitForTimeout(200);
+        const darkErrorTelemetry = await collectDomTelemetry(page);
+        const darkErrorScreenshot = await snap(page, "10i-cloud-sync-error-dark.png");
+
+        syncFailInterceptActive = false;
+        await page.unroute("**/rpc");
+        await page.getByTestId("sync-banner-retry-btn").click();
+        await errBanner.waitFor({ state: "hidden", timeout: 8_000 });
+        await sidebar
+          .locator('[data-testid="sidebar-cloud-sync-bar"][data-sync-status="synced"]')
+          .waitFor({ state: "visible", timeout: 8_000 });
+
+        // 离线只读与「在本机继续」
+        await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+        await errBanner.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await errBanner.getAttribute("data-sync-kind")) !== "offline") {
+          throw new Error(`10i 离线横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
+        }
+        await page.getByTestId("composer-offline-readonly-guard").waitFor({ state: "visible", timeout: 5_000 });
+        await page.getByTestId("sync-banner-continue-local-btn").click();
+        await errBanner.waitFor({ state: "hidden", timeout: 5_000 });
+        await page.getByTestId("composer-offline-readonly-guard").waitFor({ state: "hidden", timeout: 5_000 });
+        await page.evaluate(() => window.dispatchEvent(new Event("online")));
+        await page.waitForTimeout(200);
+
+        return {
+          lightScreenshot,
+          darkErrorScreenshot,
+          telemetry: lightTelemetry,
+          darkErrorTelemetry
+        };
+      } finally {
+        emptyListInterceptActive = false;
+        syncFailInterceptActive = false;
+        await page.unroute("**/rpc").catch(() => {});
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）
@@ -6623,12 +7140,17 @@ async function main() {
       await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 15_000 });
       await desktopPage.waitForTimeout(600);
 
-      // 验证 Desktop 默认使用 Local Daemon：左侧栏无「云端沙箱」模式切换器、新建工作区表单与「本地运行时」栏，但保留可选「云端工作区」切换列表 (#170)
+      // 验证 Desktop 初始处于 Local Daemon，提供「本机 | 云端」来源切换且账户浮层不默认展开工作区与本地运行时栏
+      await desktopPage.locator('[data-testid="desktop-session-source-switch"]').waitFor({ state: "visible", timeout: 5_000 });
+      const localSelectedAttr = await desktopPage.locator('[data-testid="session-source-local-btn"]').getAttribute("aria-selected");
+      if (localSelectedAttr !== "true") {
+        throw new Error(`Desktop 默认应选中「本机」会话来源，实际 aria-selected=${localSelectedAttr}`);
+      }
       const accountBtn = desktopPage.locator('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
       await accountBtn.waitFor({ state: "visible", timeout: 5_000 });
       await accountBtn.click();
       const cloudSwitchCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("云端沙箱")').count();
-      const wsHeaderCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] >> text="工作区"').count();
+      const wsHeaderCount = await desktopPage.locator('aside[aria-label="左侧导航栏"]').getByText("工作区", { exact: true }).count();
       const createWsInputCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] input[placeholder="新工作区名称..."]').count();
       const localRuntimeCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] >> text=本地运行时').count();
       const desktopCloudWsCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] [data-testid="sidebar-desktop-cloud-workspaces"]').count();
@@ -6729,6 +7251,128 @@ async function main() {
 
       const screenshot = await snap(desktopPage, "11-desktop-renderer-1440.png");
       return { screenshot, telemetry, scopedPills, liveTodo, bottomVisibleBeforeReload, replayScopedPills, replayLiveTodo, bottomVisibleAfterReload, desktopIdentityCheck };
+    });
+
+    // 11b. Desktop 云端会话入口：在本机与云端沙箱间切换并保持两套会话身份与列表严格隔离 (#169)
+    await runScenario(scenarios, "11b-desktop-cloud-sessions-entry", async () => {
+      const rpcCloud = async (method, params, id) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const sidebar = desktopPage.locator('aside[aria-label="左侧导航栏"]');
+      await sidebar.waitFor({ state: "visible", timeout: 10_000 });
+      const localSessionIdsBefore = await sidebar.evaluate((el) =>
+        Array.from(el.querySelectorAll("[data-session-id]"))
+          .map((n) => n.getAttribute("data-session-id"))
+          .filter(Boolean)
+      );
+      if (localSessionIdsBefore.length === 0) {
+        throw new Error("11b 前置本机会话列表为空");
+      }
+
+      // 创建并等待一条独立的云端会话供 Desktop 云端入口验证
+      const createdCloud = await rpcCloud(
+        "session.create",
+        { title: "Desktop Cloud Session Probe" },
+        "11b-create-cloud"
+      );
+      const cloudSessionId = createdCloud.id;
+      try {
+        await rpcCloud(
+          "session.send",
+          { sessionId: cloudSessionId, content: "[artifact] Cloud session visible from desktop" },
+          "11b-send-cloud"
+        );
+        const waitDeadline = Date.now() + 15_000;
+        let cloudStatus = "";
+        while (Date.now() < waitDeadline) {
+          const detail = await rpcCloud("session.get", { sessionId: cloudSessionId }, "11b-poll-cloud");
+          cloudStatus = detail?.session?.status ?? "";
+          if (cloudStatus === "idle") break;
+          await desktopPage.waitForTimeout(200);
+        }
+        if (cloudStatus !== "idle") {
+          throw new Error(`11b 云端探针会话未完成执行: ${cloudStatus}`);
+        }
+
+        // 点击「云端」切换器切入云端沙箱会话列表
+        await desktopPage.locator('[data-testid="session-source-cloud-btn"]').click();
+        await desktopPage.locator('[data-testid="desktop-cloud-workspace-bar"]').waitFor({
+          state: "visible",
+          timeout: 15_000
+        });
+        await desktopPage.waitForFunction(
+          () => document.querySelector('[data-testid="environment-host-label"]')?.textContent?.trim() === "云端沙箱",
+          undefined,
+          { timeout: 12_000 }
+        );
+        const cloudRow = sidebar.locator(`[data-session-id="${cloudSessionId}"]`);
+        await cloudRow.waitFor({ state: "visible", timeout: 12_000 });
+
+        // 本机会话不得混入云端列表
+        for (const localId of localSessionIdsBefore) {
+          if ((await sidebar.locator(`[data-session-id="${localId}"]`).count()) !== 0) {
+            throw new Error(`11b 云端会话列表中混入了本机会话 ${localId}`);
+          }
+        }
+
+        await cloudRow.locator("button").first().click();
+        await desktopPage.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 12_000 });
+        const cloudConvoText =
+          (await desktopPage.locator('[data-testid="main-conversation-column"]').textContent()) ?? "";
+        if (!cloudConvoText.includes("Cloud session visible from desktop")) {
+          throw new Error("11b Desktop 打开云端会话后未渲染完整云端历史消息");
+        }
+
+        const cloudScreenshot = await snap(desktopPage, "11b-desktop-cloud-sessions.png");
+        const telemetry = await collectDomTelemetry(desktopPage);
+
+        // 切回「本机」，本机会话列表完整恢复且云端会话不混入
+        await desktopPage.locator('[data-testid="session-source-local-btn"]').click();
+        await desktopPage.waitForFunction(
+          () => document.querySelector('[data-testid="environment-host-label"]')?.textContent?.trim() === "本机",
+          undefined,
+          { timeout: 12_000 }
+        );
+        await desktopPage.locator('[data-testid="desktop-cloud-workspace-bar"]').waitFor({
+          state: "detached",
+          timeout: 8_000
+        });
+        for (const localId of localSessionIdsBefore) {
+          await sidebar.locator(`[data-session-id="${localId}"]`).waitFor({ state: "visible", timeout: 8_000 });
+        }
+        if ((await sidebar.locator(`[data-session-id="${cloudSessionId}"]`).count()) !== 0) {
+          throw new Error(`11b 切回本机后仍混入了云端会话 ${cloudSessionId}`);
+        }
+        await desktopPage.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 10_000 });
+
+        return {
+          screenshot: cloudScreenshot,
+          telemetry,
+          cloudSessionId,
+          localSessionIdsBefore
+        };
+      } finally {
+        if (
+          (await desktopPage.locator('[data-testid="session-source-local-btn"]').getAttribute("aria-selected").catch(() => null)) !==
+          "true"
+        ) {
+          await desktopPage.locator('[data-testid="session-source-local-btn"]').click().catch(() => {});
+          await desktopPage.waitForTimeout(300);
+        }
+        await rpcCloud("session.delete", { sessionId: cloudSessionId }, "11b-del-cloud").catch(() => {});
+      }
     });
 
     // 12. Desktop 渲染器中文右键菜单与会话管理 E2E 验证（深色主题截图对标）
@@ -8276,7 +8920,8 @@ async function main() {
           { timeout: 10_000 }
         );
 
-        const ctxToggle15e = desktopPage.locator('aside[aria-label="右侧检查器"] [data-testid="inspector-context-toggle"]');
+        const inspector = desktopPage.locator('aside[aria-label="右侧检查器"]');
+        const ctxToggle15e = inspector.locator('[data-testid="inspector-context-toggle"]');
         await ctxToggle15e.waitFor({ state: "visible", timeout: 5_000 });
         if ((await ctxToggle15e.getAttribute("aria-expanded")) !== "true") {
           await ctxToggle15e.click();
@@ -8298,7 +8943,6 @@ async function main() {
           { timeout: 10_000 }
         );
 
-        const inspector = desktopPage.locator('aside[aria-label="右侧检查器"]');
         const inspectorSkillsBtn = inspector
           .locator("button")
           .filter({ has: desktopPage.locator('span:text-is("Skills")') })
@@ -9891,142 +10535,6 @@ async function main() {
         }
         fs.rmSync(tempGitRepo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
-      }
-    });
-
-    // 15n. Desktop 端发现运行中云端工作区会话、切换介入接管与一键切回 Local Daemon (#170)
-    await runScenario(scenarios, "15n-desktop-cloud-remote-takeover", async () => {
-      const cloudRpc = async (method, params, id, extraHeaders = {}) => {
-        const res = await fetch(`${controlPlaneUrl}/rpc`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId,
-            ...extraHeaders
-          },
-          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
-        });
-        const json = await res.json();
-        if (json.error) throw new Error(`Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
-        return json.result;
-      };
-
-      const remoteOriginHeaders = {
-        "X-Harness-Client-Id": "e2e-cloud-origin-web",
-        "X-Harness-Device-Label": encodeURIComponent("远端浏览器 A")
-      };
-      let cloudSessionId = "";
-      try {
-        await desktopPage
-          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
-          .first()
-          .waitFor({ state: "visible", timeout: 15_000 });
-        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
-          await desktopPage.locator('button[aria-label="展开左侧导航栏"]').click();
-          await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 5_000 });
-        }
-        if (!(await desktopPage.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
-          await desktopPage.locator('button[title="展开右侧检查器"]').click();
-          await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
-        }
-
-        const created = await cloudRpc(
-          "session.create",
-          { title: "桌面可发现的云端运行会话" },
-          "15n-create",
-          remoteOriginHeaders
-        );
-        cloudSessionId = created.id;
-        await cloudRpc(
-          "session.send",
-          { sessionId: cloudSessionId, content: "[slow-tool:5000] 云端发起任务等待 Desktop 接入" },
-          "15n-send",
-          remoteOriginHeaders
-        );
-
-        const waitDeadline = Date.now() + 8_000;
-        let seenActive = false;
-        while (Date.now() < waitDeadline) {
-          const activeRes = await fetch(`${controlPlaneUrl}/api/me/active-sessions`, {
-            headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
-          });
-          const rows = await activeRes.json();
-          if (Array.isArray(rows) && rows.some((r) => r?.session?.id === cloudSessionId)) {
-            seenActive = true;
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 80));
-        }
-        if (!seenActive) {
-          throw new Error("15n 未在 /api/me/active-sessions 检测到新建云端运行会话");
-        }
-
-        // Desktop 处于 Local Daemon 模式时无需重启即可自动发现云端运行会话
-        await desktopPage.evaluate(() => window.dispatchEvent(new Event("focus")));
-        const cloudRow = desktopPage.getByTestId(`sidebar-running-cloud-${cloudSessionId}`);
-        await cloudRow.waitFor({ state: "visible", timeout: 10_000 });
-
-        const discoveredTelemetry = await collectDomTelemetry(desktopPage);
-        const discoveredShot = await snap(desktopPage, "15n-desktop-cloud-discovered.png");
-
-        // 点击云端运行会话切换进入云端工作区 -> 显示观察者接管条 -> 确认接管
-        await cloudRow.click();
-        await desktopPage.waitForFunction(
-          () => {
-            const label = document.querySelector('[data-testid="environment-host-label"]')?.textContent ?? "";
-            return label.includes("云端沙箱");
-          },
-          undefined,
-          { timeout: 10_000 }
-        );
-        await desktopPage.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 8_000 });
-        await desktopPage.getByTestId("remote-control-takeover-btn").click();
-        await desktopPage.getByTestId("remote-control-confirm-btn").click();
-        await desktopPage.getByTestId("remote-control-observer-banner").waitFor({ state: "hidden", timeout: 8_000 });
-
-        await desktopPage
-          .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
-          .last()
-          .waitFor({ state: "attached", timeout: 15_000 });
-        const takenOverShot = await snap(desktopPage, "15n-desktop-cloud-taken-over.png");
-
-        // 一键切回 Local Daemon
-        await desktopPage.getByTestId("sidebar-account-trigger").click();
-        await desktopPage.getByTestId("sidebar-switch-local-daemon-btn").waitFor({ state: "visible", timeout: 5_000 });
-        await desktopPage.getByTestId("sidebar-switch-local-daemon-btn").click();
-        await desktopPage.waitForFunction(
-          () => {
-            const label = document.querySelector('[data-testid="environment-host-label"]')?.textContent?.trim();
-            return label === "本机";
-          },
-          undefined,
-          { timeout: 10_000 }
-        );
-        const backLocalTelemetry = await collectDomTelemetry(desktopPage);
-
-        return {
-          discoveredShot,
-          takenOverShot,
-          discoveredTelemetry,
-          backLocalTelemetry,
-          cloudSessionId
-        };
-      } finally {
-        const hostText = await desktopPage
-          .locator('[data-testid="environment-host-label"]')
-          .textContent()
-          .catch(() => "");
-        if (hostText && hostText.trim() !== "本机") {
-          await desktopPage.getByTestId("sidebar-account-trigger").click().catch(() => {});
-          if (await desktopPage.getByTestId("sidebar-switch-local-daemon-btn").isVisible().catch(() => false)) {
-            await desktopPage.getByTestId("sidebar-switch-local-daemon-btn").click().catch(() => {});
-          }
-        }
-        if (cloudSessionId) {
-          await cloudRpc("session.abort", { sessionId: cloudSessionId }, "15n-abort").catch(() => {});
-          await cloudRpc("session.delete", { sessionId: cloudSessionId }, "15n-delete").catch(() => {});
-        }
       }
     });
 

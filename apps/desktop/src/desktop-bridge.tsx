@@ -68,6 +68,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       isDesktop: true,
       runtimeMode: "local-daemon",
       supportsCloudWorkspaces: true,
+      supportsCloudSessions: true,
       deviceLabel: "桌面端",
       defaultServerUrl: daemonUrl,
       localDaemonUrl: daemonUrl,
@@ -138,6 +139,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       isDesktop: true,
       runtimeMode: "local-daemon",
       supportsCloudWorkspaces: true,
+      supportsCloudSessions: true,
       deviceLabel: "桌面端",
       defaultServerUrl: daemonUrl,
       localDaemonUrl: daemonUrl,
@@ -167,12 +169,13 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
     };
   }
 
-  // 3. Desktop 渲染器开发回退方案 — 同样锁定 Local Daemon
+  // 3. Desktop 渲染器开发回退方案 — 默认使用 Local Daemon，并开放云端会话切换入口
   const localUrl = import.meta.env.VITE_HARNESS_URL || "http://127.0.0.1:14310";
   return createBrowserPlatformBridge({
     isDesktop: true,
     runtimeMode: "local-daemon",
     supportsCloudWorkspaces: true,
+    supportsCloudSessions: true,
     deviceLabel: "桌面端",
     defaultServerUrl: localUrl,
     localDaemonUrl: localUrl,

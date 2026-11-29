@@ -2,23 +2,30 @@ import type { FastifyInstance } from "fastify";
 import {
   type ActiveCloudSessionItem,
   ChangeMyPasswordInputSchema,
+  type CloudSessionResolveResponse,
   CreateWorkspaceInputSchema,
   type JsonRpcResponse,
   LlmProviderIdSchema,
   ModelCatalogListQuerySchema,
   type ManagedRuntimeContext,
   type SessionSummary,
-  UpdateMyProfileInputSchema
+  UpdateMyProfileInputSchema,
+  UpdateWorkspacePreferencesInputSchema,
+  type WorkspaceSummary
 } from "@tracking-harness/protocol";
 import { requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError } from "../errors.js";
+import type { AuditService } from "../services/audit-service.js";
 import type { ModelCatalogService } from "../services/model-catalog-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
 import type { WebToolsService } from "../services/web-tools-service.js";
-import type { WorkspaceService } from "../services/workspace-service.js";
+import {
+  assertValidCloudSessionId,
+  type WorkspaceService
+} from "../services/workspace-service.js";
 
 export interface MeRoutesDeps {
   authService: AuthService;
@@ -28,9 +35,61 @@ export interface MeRoutesDeps {
   orgMcpCatalogService: OrgMcpCatalogService;
   webToolsService: WebToolsService;
   quotaUsageService: QuotaUsageService;
+  auditService?: AuditService;
   resolvePublicLlmGatewayUrl: (reqHost?: string, proto?: string) => string;
   resolvePublicWebToolsGatewayUrl: (reqHost?: string, proto?: string) => string;
   resolvePublicMcpOAuthGatewayUrl?: (reqHost?: string, proto?: string) => string;
+}
+
+const CLOUD_SESSION_UNAVAILABLE_MSG = "会话不存在或当前账号无权访问。";
+
+async function probeWorkspaceCloudSession(
+  workspaceService: WorkspaceService,
+  workspace: WorkspaceSummary,
+  sessionId: string
+): Promise<CloudSessionResolveResponse | null> {
+  try {
+    const endpoint = await workspaceService.ensureWorkspaceSandboxRunning(workspace.id);
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (endpoint.internalToken) {
+      headers["x-harness-internal-token"] = endpoint.internalToken;
+    }
+    const res = await fetch(`${endpoint.serverUrl}/rpc`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "resolve_cloud_session",
+        method: "session.get",
+        params: { sessionId }
+      })
+    });
+    if (!res.ok) return null;
+    const parsed = (await res.json()) as {
+      result?: {
+        session?: {
+          id?: string;
+          title?: string;
+          status?: string;
+          isEphemeral?: boolean;
+        };
+      };
+      error?: unknown;
+    };
+    const session = parsed.result?.session;
+    if (!session || session.id !== sessionId || session.isEphemeral) {
+      return null;
+    }
+    return {
+      workspaceId: workspace.id,
+      workspaceName: workspace.name,
+      sessionId: session.id,
+      title: session.title || "新对话",
+      status: session.status || "idle"
+    };
+  } catch {
+    return null;
+  }
 }
 
 const PERSONAL_PROVIDERS_DISABLED_MSG =
@@ -183,6 +242,86 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
       return ta - tb;
     });
     return collected;
+  });
+
+  app.patch("/api/me/workspaces/:workspaceId/preferences", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    const { workspaceId } = req.params as { workspaceId: string };
+    const parsed = UpdateWorkspacePreferencesInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "无效的工作区偏好配置参数。", parsed.error.flatten());
+    }
+    return deps.workspaceService.updateWorkspacePreferences(
+      workspaceId,
+      parsed.data,
+      { userId: ctx.user.id, orgId: ctx.activeOrg.id }
+    );
+  });
+
+  app.get("/api/me/cloud-sessions/resolve", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    const q = (req.query ?? {}) as { sessionId?: string; workspaceId?: string };
+    const sessionId = assertValidCloudSessionId(q.sessionId ?? "");
+    const requestedWorkspaceId = q.workspaceId?.trim();
+
+    if (requestedWorkspaceId) {
+      if (
+        requestedWorkspaceId === "." ||
+        requestedWorkspaceId === ".." ||
+        requestedWorkspaceId.length > 128 ||
+        !/^[a-zA-Z0-9._-]+$/.test(requestedWorkspaceId)
+      ) {
+        throw new HttpError(404, "CLOUD_SESSION_UNAVAILABLE", CLOUD_SESSION_UNAVAILABLE_MSG);
+      }
+      let targetWs: WorkspaceSummary;
+      try {
+        targetWs = await deps.workspaceService.assertWorkspaceAccess(requestedWorkspaceId, {
+          userId: ctx.user.id,
+          orgId: ctx.activeOrg.id
+        });
+      } catch (err) {
+        const statusCode = err instanceof HttpError ? err.statusCode : 404;
+        if (statusCode === 403) {
+          await deps.auditService?.record({
+            orgId: ctx.activeOrg.id,
+            actorUserId: ctx.user.id,
+            actorEmail: ctx.user.email,
+            action: "cloud_session.deeplink.denied",
+            targetType: "workspace",
+            targetId: requestedWorkspaceId,
+            sourceIp: ctx.sourceIp,
+            result: "denied",
+            detail: { sessionId }
+          });
+        }
+        throw new HttpError(
+          statusCode === 403 ? 403 : 404,
+          "CLOUD_SESSION_UNAVAILABLE",
+          CLOUD_SESSION_UNAVAILABLE_MSG
+        );
+      }
+
+      const resolved = await probeWorkspaceCloudSession(deps.workspaceService, targetWs, sessionId);
+      if (!resolved) {
+        throw new HttpError(404, "CLOUD_SESSION_NOT_FOUND", CLOUD_SESSION_UNAVAILABLE_MSG);
+      }
+      return resolved;
+    }
+
+    const userWorkspaces = await deps.workspaceService.listUserWorkspaces(ctx.activeOrg.id, ctx.user.id);
+    const prioritized = [...userWorkspaces].sort((a, b) => {
+      const aMatch = a.lastActiveSessionId === sessionId ? 2 : a.sandboxStatus === "running" ? 1 : 0;
+      const bMatch = b.lastActiveSessionId === sessionId ? 2 : b.sandboxStatus === "running" ? 1 : 0;
+      return bMatch - aMatch;
+    });
+    for (const ws of prioritized) {
+      const resolved = await probeWorkspaceCloudSession(deps.workspaceService, ws, sessionId);
+      if (resolved) {
+        return resolved;
+      }
+    }
+
+    throw new HttpError(404, "CLOUD_SESSION_NOT_FOUND", CLOUD_SESSION_UNAVAILABLE_MSG);
   });
 
   app.get("/api/me/catalog", async (req) => {

@@ -3348,6 +3348,233 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(receivedEvents).toContain("message.completed");
   }, 20_000);
 
+  it("persists workspace lastActiveSessionId across devices, enforces deep-link RBAC isolation, and audits denied access (#169)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-resume-169-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    // 验证 0008_workspace_last_session.sql 迁移已幂等应用
+    const migRes = await cp.db.query<{ version: string }>(
+      "SELECT version FROM cc_schema_migrations WHERE version = $1",
+      ["0008_workspace_last_session.sql"]
+    );
+    expect(migRes.rows).toHaveLength(1);
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Resume Org",
+        email: "admin@resume.test",
+        displayName: "Admin",
+        password: "Password123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const adminAuth = (await bootRes.json()) as AuthTokensResponse;
+
+    const createMember = async (email: string, displayName: string) => {
+      const res = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          email,
+          displayName,
+          password: "UserPass123!",
+          orgRole: "member"
+        })
+      });
+      expect(res.status).toBe(201);
+    };
+    await createMember("alice@resume.test", "Alice");
+    await createMember("bob@resume.test", "Bob");
+
+    const loginAs = async (email: string) => {
+      const res = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password: "UserPass123!" })
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as AuthTokensResponse;
+    };
+    const aliceAuth = await loginAs("alice@resume.test");
+    const bobAuth = await loginAs("bob@resume.test");
+
+    // Alice 创建两个工作区（ws1 默认，ws2 新建）
+    const ws1List = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${aliceAuth.accessToken}` }
+      })
+    ).json()) as WorkspaceSummary[];
+    expect(ws1List).toHaveLength(1);
+    const aliceWs1 = ws1List[0]!.id;
+
+    const ws2Res = await fetch(`${baseUrl}/api/me/workspaces`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${aliceAuth.accessToken}`
+      },
+      body: JSON.stringify({ name: "研究工作区" })
+    });
+    expect(ws2Res.status).toBe(201);
+    const aliceWs2 = ((await ws2Res.json()) as WorkspaceSummary).id;
+
+    // 1. Alice 在 ws1 创建会话 s1，在 ws2 创建会话 s2 与临时会话 sTmp
+    const createCloudSession = async (
+      workspaceId: string,
+      title: string,
+      isEphemeral = false
+    ) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${aliceAuth.accessToken}`,
+          "X-Workspace-Id": workspaceId
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: `create_${title}`,
+          method: "session.create",
+          params: { title, ...(isEphemeral ? { isEphemeral: true } : {}) }
+        })
+      });
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as JsonRpcResponse;
+      return (json.result as { id: string }).id;
+    };
+
+    const s1 = await createCloudSession(aliceWs1, "Cross Device S1");
+    const s2 = await createCloudSession(aliceWs2, "Workspace2 S2");
+    const sTmp = await createCloudSession(aliceWs2, "Ephemeral Temp", true);
+
+    // 非临时会话自动写入工作区最近会话，临时会话不覆盖 s2
+    const afterCreateWorkspaces = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${aliceAuth.accessToken}` }
+      })
+    ).json()) as WorkspaceSummary[];
+    expect(afterCreateWorkspaces.find((w) => w.id === aliceWs1)?.lastActiveSessionId).toBe(s1);
+    expect(afterCreateWorkspaces.find((w) => w.id === aliceWs2)?.lastActiveSessionId).toBe(s2);
+
+    // 2. PATCH /api/me/workspaces/:id/preferences 更新并校验格式
+    const s1b = await createCloudSession(aliceWs1, "Cross Device S1B");
+    const prefRes = await fetch(`${baseUrl}/api/me/workspaces/${aliceWs1}/preferences`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${aliceAuth.accessToken}`
+      },
+      body: JSON.stringify({ lastActiveSessionId: s1 })
+    });
+    expect(prefRes.status).toBe(200);
+    const updatedWs1 = (await prefRes.json()) as WorkspaceSummary;
+    expect(updatedWs1.lastActiveSessionId).toBe(s1);
+    expect(updatedWs1.lastSessionUpdatedAt).toBeTruthy();
+
+    // 非法 sessionId 返回 400
+    const badPrefRes = await fetch(`${baseUrl}/api/me/workspaces/${aliceWs1}/preferences`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${aliceAuth.accessToken}`
+      },
+      body: JSON.stringify({ lastActiveSessionId: "../bad/id" })
+    });
+    expect(badPrefRes.status).toBe(400);
+
+    // 3. 深链定位：不传 workspaceId 自动跨工作区定位到 ws2 中的 s2；临时会话不允许通过深链解析
+    const resolveS2 = await fetch(
+      `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(s2)}`,
+      { headers: { Authorization: `Bearer ${aliceAuth.accessToken}` } }
+    );
+    expect(resolveS2.status).toBe(200);
+    const resolvedS2Body = (await resolveS2.json()) as {
+      workspaceId: string;
+      workspaceName: string;
+      sessionId: string;
+      title: string;
+    };
+    expect(resolvedS2Body.workspaceId).toBe(aliceWs2);
+    expect(resolvedS2Body.workspaceName).toBe("研究工作区");
+    expect(resolvedS2Body.sessionId).toBe(s2);
+
+    const resolveTmp = await fetch(
+      `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(sTmp)}`,
+      { headers: { Authorization: `Bearer ${aliceAuth.accessToken}` } }
+    );
+    expect(resolveTmp.status).toBe(404);
+
+    // 4. Bob 越权读写 Alice 的工作区偏好或深链必须拒绝且不泄露工作区名，且写审计日志
+    const bobPatchRes = await fetch(`${baseUrl}/api/me/workspaces/${aliceWs1}/preferences`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${bobAuth.accessToken}`
+      },
+      body: JSON.stringify({ lastActiveSessionId: s1b })
+    });
+    expect(bobPatchRes.status).toBe(403);
+
+    const bobResolveWithWs = await fetch(
+      `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(s2)}&workspaceId=${encodeURIComponent(aliceWs2)}`,
+      { headers: { Authorization: `Bearer ${bobAuth.accessToken}` } }
+    );
+    expect(bobResolveWithWs.status).toBe(403);
+    const bobErrText = await bobResolveWithWs.text();
+    expect(bobErrText).not.toContain("研究工作区");
+    expect(bobErrText).not.toContain("Workspace2 S2");
+
+    const bobResolveNoWs = await fetch(
+      `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(s1)}`,
+      { headers: { Authorization: `Bearer ${bobAuth.accessToken}` } }
+    );
+    expect(bobResolveNoWs.status).toBe(404);
+
+    // 审计日志必须记录 cloud_session.deeplink.denied
+    const auditRes = await fetch(
+      `${baseUrl}/api/admin/audit-logs?action=cloud_session.deeplink.denied`,
+      { headers: { Authorization: `Bearer ${adminAuth.accessToken}` } }
+    );
+    expect(auditRes.status).toBe(200);
+    const auditBody = (await auditRes.json()) as { items: Array<{ action: string; targetId?: string }> };
+    expect(auditBody.items.some((item) => item.targetId === aliceWs2)).toBe(true);
+
+    // 5. 删除当前记录的 lastActiveSessionId 后服务端应自动清理
+    const delRes = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${aliceAuth.accessToken}`,
+        "X-Workspace-Id": aliceWs1
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "del_s1",
+        method: "session.delete",
+        params: { sessionId: s1 }
+      })
+    });
+    expect(delRes.status).toBe(200);
+    const afterDelWorkspaces = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${aliceAuth.accessToken}` }
+      })
+    ).json()) as WorkspaceSummary[];
+    expect(afterDelWorkspaces.find((w) => w.id === aliceWs1)?.lastActiveSessionId).toBeNull();
+  }, 20_000);
+
   it("discovers active cloud sessions without waking stopped sandboxes, enforces single-user remote takeover with audit log, and blocks cross-user access with 403", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-remote-takeover-"));
     const innerManager = new LocalProcessSandboxLifecycleManager(tmpDir);

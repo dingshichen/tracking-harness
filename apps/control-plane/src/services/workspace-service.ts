@@ -18,9 +18,31 @@ interface WorkspaceRow extends Record<string, unknown> {
   sandbox_image: string | null;
   internal_token_encrypted: string;
   last_active_at: unknown;
+  last_active_session_id: string | null;
+  last_session_updated_at: unknown;
   last_error: string | null;
   created_at: unknown;
   updated_at: unknown;
+}
+
+const SAFE_CLOUD_SESSION_ID_RE = /^[a-zA-Z0-9._-]+$/;
+
+/**
+ * 校验云端会话 ID 格式，阻断路径遍历或过长标识。
+ * @author ding.shichen
+ */
+export function assertValidCloudSessionId(rawSessionId: string): string {
+  const trimmed = rawSessionId.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 128 ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    !SAFE_CLOUD_SESSION_ID_RE.test(trimmed)
+  ) {
+    throw new HttpError(400, "INVALID_SESSION_ID", "无效的会话标识。");
+  }
+  return trimmed;
 }
 
 function mapWorkspaceRow(row: WorkspaceRow): WorkspaceSummary {
@@ -36,6 +58,8 @@ function mapWorkspaceRow(row: WorkspaceRow): WorkspaceSummary {
     sandboxStatus: row.sandbox_status,
     sandboxImage: row.sandbox_image,
     lastActiveAt: toNullableIso(row.last_active_at),
+    lastActiveSessionId: row.last_active_session_id ?? null,
+    lastSessionUpdatedAt: toNullableIso(row.last_session_updated_at),
     lastError: row.last_error,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at)
@@ -237,6 +261,71 @@ export class WorkspaceService {
       ...existing,
       internalToken: existing.internalToken || internalToken
     };
+  }
+
+  /**
+   * 持久化当前工作区最后打开的云端会话 ID，供同一账号在其他设备或桌面端自动续接。
+   * @author ding.shichen
+   */
+  async updateWorkspacePreferences(
+    workspaceId: string,
+    input: { lastActiveSessionId: string | null },
+    actor: { userId: string; orgId: string }
+  ): Promise<WorkspaceSummary> {
+    await this.assertWorkspaceAccess(workspaceId, {
+      userId: actor.userId,
+      orgId: actor.orgId
+    });
+    const nextSessionId =
+      input.lastActiveSessionId === null
+        ? null
+        : assertValidCloudSessionId(input.lastActiveSessionId);
+    await this.db.query(
+      `UPDATE cc_workspaces
+       SET last_active_session_id = $1,
+           last_session_updated_at = CASE WHEN $1::text IS NULL THEN NULL ELSE NOW() END,
+           last_active_at = CASE WHEN $1::text IS NULL THEN last_active_at ELSE NOW() END,
+           updated_at = NOW()
+       WHERE id = $2`,
+      [nextSessionId, workspaceId]
+    );
+    return mapWorkspaceRow(await this.getWorkspaceOrThrow(workspaceId));
+  }
+
+  /**
+   * 在网关转发非临时会话创建成功后，兜底记录工作区最近活跃云端会话 ID。
+   * @author ding.shichen
+   */
+  async recordLastActiveSessionId(workspaceId: string, sessionId: string): Promise<void> {
+    const cleanSessionId = assertValidCloudSessionId(sessionId);
+    await this.db.query(
+      `UPDATE cc_workspaces
+       SET last_active_session_id = $1,
+           last_session_updated_at = NOW(),
+           last_active_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $2 AND status <> 'deleting'`,
+      [cleanSessionId, workspaceId]
+    );
+  }
+
+  /**
+   * 若工作区记录的最近活跃会话已被删除，则清空该指针避免后续设备误回查失效会话。
+   * @author ding.shichen
+   */
+  async clearLastActiveSessionIdIfMatches(
+    workspaceId: string,
+    sessionId: string
+  ): Promise<void> {
+    const cleanSessionId = assertValidCloudSessionId(sessionId);
+    await this.db.query(
+      `UPDATE cc_workspaces
+       SET last_active_session_id = NULL,
+           last_session_updated_at = NULL,
+           updated_at = NOW()
+       WHERE id = $1 AND last_active_session_id = $2`,
+      [workspaceId, cleanSessionId]
+    );
   }
 
   async ensureWorkspaceSandboxRunning(workspaceId: string): Promise<SandboxEndpointInfo> {

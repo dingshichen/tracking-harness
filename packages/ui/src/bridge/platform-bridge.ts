@@ -39,6 +39,7 @@ export interface IPlatformBridge {
   readonly isDesktop: boolean;
   readonly runtimeMode?: BridgeRuntimeMode;
   readonly supportsCloudWorkspaces?: boolean;
+  readonly supportsCloudSessions?: boolean;
   readonly deviceLabel?: string;
   readonly defaultServerUrl: string;
   readonly defaultControlCenterUrl?: string;
@@ -66,7 +67,7 @@ export interface IPlatformBridge {
 }
 
 /**
- * 解析当前端运行模式：Desktop 永远使用 local-daemon，Web 永远使用 cloud。
+ * 解析当前端运行模式：Desktop 初始使用 local-daemon，Web 默认使用 cloud。
  * @author ding.shichen
  */
 export function resolveBridgeRuntimeMode(bridge?: IPlatformBridge | null): BridgeRuntimeMode {
@@ -77,6 +78,14 @@ export function resolveBridgeRuntimeMode(bridge?: IPlatformBridge | null): Bridg
     return "local-daemon";
   }
   return "cloud";
+}
+
+/**
+ * 判断当前桌面端是否支持在「本机」与「云端沙箱」间切换会话来源。
+ * @author ding.shichen
+ */
+export function canSwitchCloudExecutionMode(bridge?: IPlatformBridge | null): boolean {
+  return Boolean(bridge?.isDesktop && bridge?.supportsCloudSessions);
 }
 
 const WEB_AUTH_STORAGE_KEY = "tracking-harness:cc-auth-session";
