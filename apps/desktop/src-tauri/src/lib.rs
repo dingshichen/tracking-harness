@@ -1,15 +1,29 @@
 use base64::Engine as _;
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
-struct DaemonState(Mutex<Option<Child>>);
+struct DaemonManager {
+    child: Option<Child>,
+    log_path: Option<PathBuf>,
+    last_error: Option<String>,
+}
+
+struct DaemonState(Mutex<DaemonManager>);
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EnsureLocalDaemonResult {
+    ok: bool,
+    url: String,
+    error: Option<String>,
+}
 
 struct PreventSleepState {
     #[cfg(target_os = "windows")]
@@ -682,38 +696,452 @@ fn save_auth_session(
     }
 }
 
-fn spawn_local_daemon_if_needed() -> Option<Child> {
-    let port = daemon_port();
-    if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-        return None;
+fn parse_health_http_response(raw: &str) -> bool {
+    let mut parts = raw.splitn(2, "\r\n\r\n");
+    let header_block = parts.next().unwrap_or("");
+    let body_block = parts.next().unwrap_or(raw);
+    let status_line = header_block.lines().next().unwrap_or("");
+    if !status_line.contains(" 200") {
+        return false;
+    }
+    let compact_body: String = body_block.chars().filter(|c| !c.is_whitespace()).collect();
+    compact_body.contains("\"ok\":true")
+}
+
+fn is_daemon_healthy(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    let req = format!(
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let _ = stream.flush();
+    let mut buf = [0u8; 4096];
+    let mut total = 0usize;
+    while total < buf.len() {
+        match stream.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(_) => break,
+        }
+    }
+    if total == 0 {
+        return false;
+    }
+    let raw = String::from_utf8_lossy(&buf[..total]);
+    parse_health_http_response(&raw)
+}
+
+fn resolve_daemon_script_from_roots(
+    explicit_script: Option<PathBuf>,
+    resource_dir: Option<PathBuf>,
+    search_roots: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(p) = explicit_script {
+        if p.is_file() {
+            return Some(p);
+        }
     }
 
-    let candidates = [
-        PathBuf::from("../../packages/harness-server/dist/bin/daemon.js"),
-        PathBuf::from("../packages/harness-server/dist/bin/daemon.js"),
-        PathBuf::from("packages/harness-server/dist/bin/daemon.js")
-    ];
+    if let Some(res_dir) = resource_dir {
+        let res_candidates = [
+            res_dir.join("daemon").join("daemon.js"),
+            res_dir
+                .join("packages")
+                .join("harness-server")
+                .join("dist")
+                .join("bin")
+                .join("daemon.js"),
+            res_dir.join("daemon.js"),
+        ];
+        if let Some(found) = res_candidates.into_iter().find(|p| p.is_file()) {
+            return Some(found);
+        }
+    }
 
-    let script = candidates.into_iter().find(|p| p.exists())?;
-    Command::new("node")
-        .arg(script)
-        .arg("--port")
-        .arg(port.to_string())
-        .spawn()
-        .ok()
+    for root in search_roots {
+        for ancestor in root.ancestors().take(8) {
+            let candidate = ancestor
+                .join("packages")
+                .join("harness-server")
+                .join("dist")
+                .join("bin")
+                .join("daemon.js");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+fn resolve_daemon_script(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
+    let explicit_script =
+        non_empty_trimmed(std::env::var("HARNESS_DAEMON_SCRIPT").ok()).map(PathBuf::from);
+    let resource_dir = app.and_then(|a| a.path().resource_dir().ok());
+    let mut search_roots = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        search_roots.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            search_roots.push(parent.to_path_buf());
+        }
+    }
+    search_roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+
+    resolve_daemon_script_from_roots(explicit_script, resource_dir, &search_roots)
+}
+
+fn derive_repo_root_from_script(script_path: &Path) -> Option<PathBuf> {
+    let bin_dir = script_path.parent()?;
+    if bin_dir.file_name().and_then(|s| s.to_str()) != Some("bin") {
+        return None;
+    }
+    let dist_dir = bin_dir.parent()?;
+    if dist_dir.file_name().and_then(|s| s.to_str()) != Some("dist") {
+        return None;
+    }
+    let server_dir = dist_dir.parent()?;
+    if server_dir.file_name().and_then(|s| s.to_str()) != Some("harness-server") {
+        return None;
+    }
+    let packages_dir = server_dir.parent()?;
+    if packages_dir.file_name().and_then(|s| s.to_str()) != Some("packages") {
+        return None;
+    }
+    packages_dir.parent().map(|p| p.to_path_buf())
+}
+
+fn is_desktop_shell_internal_dir(dir: &Path) -> bool {
+    let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if name.eq_ignore_ascii_case("src-tauri") {
+        return true;
+    }
+    if name.eq_ignore_ascii_case("desktop") {
+        if let Some(parent) = dir.parent() {
+            if parent.file_name().and_then(|s| s.to_str()) == Some("apps") {
+                return true;
+            }
+        }
+    }
+    dir.components().any(|c| {
+        let s = c.as_os_str().to_string_lossy();
+        s.eq_ignore_ascii_case("target")
+    })
+}
+
+fn resolve_workspace_root(script_path: &Path) -> Option<PathBuf> {
+    if let Some(explicit) = non_empty_trimmed(std::env::var("HARNESS_WORKSPACE_ROOT").ok()) {
+        return Some(PathBuf::from(explicit));
+    }
+    let repo_root = derive_repo_root_from_script(script_path);
+    if let Ok(cwd) = std::env::current_dir() {
+        if !is_desktop_shell_internal_dir(&cwd) {
+            return Some(cwd);
+        }
+    }
+    repo_root
+}
+
+fn resolve_node_candidates() -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Some(explicit) = non_empty_trimmed(std::env::var("HARNESS_NODE_BIN").ok()) {
+        candidates.push(explicit);
+    }
+    candidates.push("node".to_string());
+
+    #[cfg(target_os = "windows")]
+    {
+        for p in [
+            r"C:\Program Files\nodejs\node.exe",
+            r"C:\Program Files (x86)\nodejs\node.exe",
+        ] {
+            if Path::new(p).is_file() && !candidates.iter().any(|c| c == p) {
+                candidates.push(p.to_string());
+            }
+        }
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let p = PathBuf::from(local_app_data)
+                .join("Programs")
+                .join("nodejs")
+                .join("node.exe");
+            if p.is_file() {
+                let s = p.to_string_lossy().into_owned();
+                if !candidates.iter().any(|c| c == &s) {
+                    candidates.push(s);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        for p in ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"] {
+            if Path::new(p).is_file() && !candidates.iter().any(|c| c == p) {
+                candidates.push(p.to_string());
+            }
+        }
+    }
+
+    candidates
+}
+
+fn read_log_tail(path: Option<&PathBuf>, max_chars: usize) -> Option<String> {
+    let log_path = path?;
+    let raw = std::fs::read_to_string(log_path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= max_chars {
+        Some(trimmed.to_string())
+    } else {
+        Some(chars[chars.len() - max_chars..].iter().collect())
+    }
+}
+
+fn ensure_daemon_spawned(
+    app: &tauri::AppHandle,
+    state: &DaemonState,
+    port: u16,
+) -> Result<(), String> {
+    let mut guard = state
+        .0
+        .lock()
+        .map_err(|_| "守护进程状态锁已损坏，请重启桌面端。".to_string())?;
+
+    if let Some(ref mut proc) = guard.child {
+        match proc.try_wait() {
+            Ok(None) => return Ok(()),
+            Ok(Some(_)) | Err(_) => {
+                guard.child = None;
+            }
+        }
+    }
+
+    if is_daemon_healthy(port) {
+        guard.last_error = None;
+        return Ok(());
+    }
+
+    let Some(script) = resolve_daemon_script(Some(app)) else {
+        let msg = "未找到本地守护进程入口（packages/harness-server/dist/bin/daemon.js），请先在仓库根目录执行 pnpm build。".to_string();
+        guard.last_error = Some(msg.clone());
+        return Err(msg);
+    };
+
+    let app_data_dir = app.path().app_data_dir().ok();
+    let log_path = app_data_dir.as_ref().map(|d| d.join("daemon.log"));
+    if let Some(ref dir) = app_data_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+
+    let db_path = if non_empty_trimmed(std::env::var("HARNESS_DB_PATH").ok()).is_none() {
+        app_data_dir.as_ref().map(|d| d.join("harness.db"))
+    } else {
+        None
+    };
+    let workspace_root = resolve_workspace_root(&script);
+
+    let mut args = vec![
+        script.to_string_lossy().into_owned(),
+        "--port".to_string(),
+        port.to_string(),
+    ];
+    if let Some(ref db) = db_path {
+        args.push("--db".to_string());
+        args.push(db.to_string_lossy().into_owned());
+    }
+    if let Some(ref ws) = workspace_root {
+        args.push("--workspace".to_string());
+        args.push(ws.to_string_lossy().into_owned());
+    }
+
+    let candidates = resolve_node_candidates();
+    let mut last_not_found: Option<String> = None;
+
+    for node_bin in candidates {
+        let (stdout_cfg, stderr_cfg) = match log_path
+            .as_ref()
+            .and_then(|p| std::fs::File::create(p).ok())
+        {
+            Some(file) => match file.try_clone() {
+                Ok(err_file) => (Stdio::from(file), Stdio::from(err_file)),
+                Err(_) => (Stdio::null(), Stdio::null()),
+            },
+            None => (Stdio::null(), Stdio::null()),
+        };
+
+        let mut cmd = Command::new(&node_bin);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(stdout_cfg)
+            .stderr(stderr_cfg);
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        match cmd.spawn() {
+            Ok(child) => {
+                guard.child = Some(child);
+                guard.log_path = log_path;
+                guard.last_error = None;
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                last_not_found = Some(format!("{node_bin}: {e}"));
+                continue;
+            }
+            Err(e) => {
+                let msg = format!("启动本地守护进程失败（{node_bin}）：{e}");
+                guard.last_error = Some(msg.clone());
+                return Err(msg);
+            }
+        }
+    }
+
+    let msg = format!(
+        "未找到可用的 Node.js 运行时，无法启动本地守护进程（{}）",
+        last_not_found.unwrap_or_else(|| "node 不在 PATH 中".to_string())
+    );
+    guard.last_error = Some(msg.clone());
+    Err(msg)
+}
+
+fn wait_for_daemon_ready(
+    app: &tauri::AppHandle,
+    state: &DaemonState,
+    port: u16,
+    timeout: Duration,
+) -> Result<(), String> {
+    if is_daemon_healthy(port) {
+        return Ok(());
+    }
+
+    ensure_daemon_spawned(app, state, port)?;
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        if is_daemon_healthy(port) {
+            if let Ok(mut guard) = state.0.lock() {
+                guard.last_error = None;
+            }
+            return Ok(());
+        }
+
+        {
+            let mut guard = state
+                .0
+                .lock()
+                .map_err(|_| "守护进程状态锁已损坏，请重启桌面端。".to_string())?;
+            if let Some(ref mut proc) = guard.child {
+                match proc.try_wait() {
+                    Ok(Some(status)) => {
+                        guard.child = None;
+                        let tail = read_log_tail(guard.log_path.as_ref(), 500);
+                        let msg = match tail {
+                            Some(t) => format!("本地守护进程启动后异常退出（{status}）：{t}"),
+                            None => format!("本地守护进程启动后异常退出（{status}）"),
+                        };
+                        guard.last_error = Some(msg.clone());
+                        return Err(msg);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        guard.child = None;
+                        let msg = format!("检测本地守护进程状态失败：{e}");
+                        guard.last_error = Some(msg.clone());
+                        return Err(msg);
+                    }
+                }
+            }
+        }
+
+        if Instant::now() >= deadline {
+            let log_tail = state
+                .0
+                .lock()
+                .ok()
+                .and_then(|g| read_log_tail(g.log_path.as_ref(), 500));
+            let msg = match log_tail {
+                Some(t) => format!("等待本地守护进程就绪超时（127.0.0.1:{port}）：{t}"),
+                None => format!("等待本地守护进程就绪超时（127.0.0.1:{port}）"),
+            };
+            if let Ok(mut guard) = state.0.lock() {
+                guard.last_error = Some(msg.clone());
+            }
+            return Err(msg);
+        }
+
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+#[tauri::command]
+async fn ensure_local_daemon(app: tauri::AppHandle) -> EnsureLocalDaemonResult {
+    let port = daemon_port();
+    let url = format!("http://127.0.0.1:{port}");
+    let app_handle = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_handle.state::<DaemonState>();
+        wait_for_daemon_ready(&app_handle, &state, port, Duration::from_secs(15))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(())) => EnsureLocalDaemonResult {
+            ok: true,
+            url,
+            error: None,
+        },
+        Ok(Err(err)) => EnsureLocalDaemonResult {
+            ok: false,
+            url,
+            error: Some(err),
+        },
+        Err(join_err) => EnsureLocalDaemonResult {
+            ok: false,
+            url,
+            error: Some(format!("等待本地守护进程就绪失败：{join_err}")),
+        },
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let child = spawn_local_daemon_if_needed();
-
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(DaemonState(Mutex::new(child)))
+        .manage(DaemonState(Mutex::new(DaemonManager {
+            child: None,
+            log_path: None,
+            last_error: None,
+        })))
         .manage(SsoLoopbackState(Mutex::new(None)))
         .manage(PreventSleepState::new())
+        .setup(|app| {
+            let app_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let state = app_handle.state::<DaemonState>();
+                let _ = ensure_daemon_spawned(&app_handle, &state, daemon_port());
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_daemon_url,
+            ensure_local_daemon,
             get_control_center_url,
             get_control_center_portal_url,
             open_external_url,
@@ -732,7 +1160,7 @@ pub fn run() {
                 let _ = sleep_state.set_active(false, None);
                 let state = window.app_handle().state::<DaemonState>();
                 if let Ok(mut guard) = state.0.lock() {
-                    if let Some(mut proc) = guard.take() {
+                    if let Some(mut proc) = guard.child.take() {
                         let _ = proc.kill();
                     }
                 };
@@ -740,4 +1168,86 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_daemon_script_from_src_tauri_and_target_debug() {
+        let base = std::env::temp_dir().join(format!(
+            "th-tauri-daemon-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+
+        let daemon_path = base
+            .join("packages")
+            .join("harness-server")
+            .join("dist")
+            .join("bin")
+            .join("daemon.js");
+        std::fs::create_dir_all(daemon_path.parent().unwrap()).unwrap();
+        std::fs::write(&daemon_path, "// test daemon").unwrap();
+
+        let src_tauri_dir = base.join("apps").join("desktop").join("src-tauri");
+        let target_debug_dir = src_tauri_dir.join("target").join("debug");
+        std::fs::create_dir_all(&target_debug_dir).unwrap();
+
+        let from_src_tauri =
+            resolve_daemon_script_from_roots(None, None, &[src_tauri_dir.clone()]);
+        assert_eq!(from_src_tauri.as_deref(), Some(daemon_path.as_path()));
+
+        let from_target_debug =
+            resolve_daemon_script_from_roots(None, None, &[target_debug_dir]);
+        assert_eq!(from_target_debug.as_deref(), Some(daemon_path.as_path()));
+
+        assert_eq!(
+            derive_repo_root_from_script(&daemon_path).as_deref(),
+            Some(base.as_path())
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_health_http_responses_correctly() {
+        assert!(parse_health_http_response(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true,\"mode\":\"local\"}"
+        ));
+        assert!(parse_health_http_response(
+            "HTTP/1.1 200 OK\r\n\r\n{ \"ok\": true }"
+        ));
+        assert!(!parse_health_http_response(
+            "HTTP/1.1 503 Service Unavailable\r\n\r\n{\"ok\":true}"
+        ));
+        assert!(!parse_health_http_response(
+            "HTTP/1.1 200 OK\r\n\r\n{\"ok\":false}"
+        ));
+        assert!(!parse_health_http_response(""));
+    }
+
+    #[test]
+    fn detects_healthy_local_tcp_health_endpoint() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let body = "{\"ok\":true,\"mode\":\"local\"}";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        assert!(is_daemon_healthy(port));
+        let _ = handle.join();
+    }
 }

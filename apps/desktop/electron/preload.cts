@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   pickFolder: () => ipcRenderer.invoke("dialog:pickFolder"),
   pickFiles: () => ipcRenderer.invoke("dialog:pickFiles"),
   getDaemonUrl: () => ipcRenderer.invoke("daemon:url"),
+  ensureLocalDaemon: () => ipcRenderer.invoke("daemon:ensure"),
   getControlCenterUrl: () => ipcRenderer.invoke("controlCenter:url"),
   getControlCenterPortalUrl: () => ipcRenderer.invoke("controlCenter:portalUrl"),
   openExternalUrl: (url: string) => ipcRenderer.invoke("shell:openExternal", url),

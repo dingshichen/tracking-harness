@@ -765,7 +765,12 @@ export interface HarnessUiState {
 
   init: (
     serverUrl: string,
-    options?: { preferredSessionId?: string; isDeepLink?: boolean }
+    options?: {
+      preferredSessionId?: string;
+      isDeepLink?: boolean;
+      skipEnsureLocalDaemon?: boolean;
+      precheckedDaemonError?: string;
+    }
   ) => Promise<void>;
   setServerUrl: (url: string) => Promise<void>;
   setPlatformBridge: (bridge: IPlatformBridge) => void;
@@ -1084,6 +1089,46 @@ let sideChatReqSeq = 0;
 let searchLocateSeq = 0;
 let highlightMessageTimer: ReturnType<typeof setTimeout> | null = null;
 let workspaceTreeTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * 判断目标连接地址是否为桌面端托管的本机守护进程地址。
+ * @author ding.shichen
+ */
+function isManagedLocalDaemonUrl(
+  state: Pick<HarnessUiState, "executionMode" | "platformBridge">,
+  normalizedUrl: string
+): boolean {
+  if (state.executionMode !== "local-daemon") return false;
+  const bridge = state.platformBridge;
+  const managedUrl = (
+    bridge?.localDaemonUrl ||
+    (bridge?.isDesktop ? bridge.defaultServerUrl : "")
+  )
+    ?.trim()
+    .replace(/\/+$/, "");
+  return Boolean(managedUrl && managedUrl === normalizedUrl);
+}
+
+/**
+ * 将底层的 fetch 网络异常映射为可行动的中文连接提示，避免向用户裸露英文 Failed to fetch。
+ * @author ding.shichen
+ */
+function formatConnectionErrorMessage(
+  err: unknown,
+  context: { isLocalDaemon: boolean; serverUrl: string }
+): string {
+  const raw = (err instanceof Error ? err.message : String(err)).trim();
+  if (
+    context.isLocalDaemon &&
+    (/^failed to fetch$/i.test(raw) ||
+      /^load failed$/i.test(raw) ||
+      /networkerror when attempting to fetch resource/i.test(raw) ||
+      /fetch failed/i.test(raw))
+  ) {
+    return `无法连接本地守护进程（${context.serverUrl}），请确认本地服务已启动`;
+  }
+  return raw || "连接失败";
+}
 
 const FILE_MUTATING_TOOLS = new Set([
   "write_file",
@@ -2629,15 +2674,41 @@ async function hydrateControlCenterSession(
     effectiveExecutionMode === "local-daemon"
       ? (platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl || "http://127.0.0.1:14310")
       : controlCenterUrl;
+  let precheckedDaemonError: string | undefined;
+  let skipEnsureLocalDaemon = false;
   if (effectiveExecutionMode === "local-daemon") {
-    await get().syncLocalDaemonRuntimeContext();
-    if (seq !== bootstrapSeq) return;
+    if (platformBridge?.ensureLocalDaemon) {
+      skipEnsureLocalDaemon = true;
+      const daemonCheck = await platformBridge
+        .ensureLocalDaemon()
+        .catch((err) => ({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err)
+        }));
+      if (seq !== bootstrapSeq) return;
+      if (daemonCheck.ok) {
+        await get().syncLocalDaemonRuntimeContext();
+        if (seq !== bootstrapSeq) return;
+      } else {
+        precheckedDaemonError =
+          daemonCheck.error?.trim() || "无法启动本地守护进程，请重试或检查设置";
+      }
+    } else {
+      await get().syncLocalDaemonRuntimeContext();
+      if (seq !== bootstrapSeq) return;
+    }
   }
 
   await get().init(
     targetUrl,
-    resolvedDeepLinkSessionId
-      ? { preferredSessionId: resolvedDeepLinkSessionId, isDeepLink: true }
+    resolvedDeepLinkSessionId || skipEnsureLocalDaemon || precheckedDaemonError
+      ? {
+          ...(resolvedDeepLinkSessionId
+            ? { preferredSessionId: resolvedDeepLinkSessionId, isDeepLink: true }
+            : {}),
+          ...(skipEnsureLocalDaemon ? { skipEnsureLocalDaemon: true } : {}),
+          ...(precheckedDaemonError ? { precheckedDaemonError } : {})
+        }
       : undefined
   );
   if (seq !== bootstrapSeq) return;
@@ -4435,15 +4506,41 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           options?.sessionId ? { preferredSessionId: options.sessionId } : undefined
         );
       } else {
-        await get().syncLocalDaemonRuntimeContext();
-        if (currentSwitchSeq !== switchExecutionModeSeq) return;
         const localUrl =
           platformBridge?.localDaemonUrl ||
           platformBridge?.defaultServerUrl ||
           "http://127.0.0.1:14310";
+        let precheckedDaemonError: string | undefined;
+        let skipEnsureLocalDaemon = false;
+        if (platformBridge?.ensureLocalDaemon) {
+          skipEnsureLocalDaemon = true;
+          const daemonCheck = await platformBridge
+            .ensureLocalDaemon()
+            .catch((err) => ({
+              ok: false,
+              error: err instanceof Error ? err.message : String(err)
+            }));
+          if (currentSwitchSeq !== switchExecutionModeSeq) return;
+          if (daemonCheck.ok) {
+            await get().syncLocalDaemonRuntimeContext();
+            if (currentSwitchSeq !== switchExecutionModeSeq) return;
+          } else {
+            precheckedDaemonError =
+              daemonCheck.error?.trim() || "无法启动本地守护进程，请重试或检查设置";
+          }
+        } else {
+          await get().syncLocalDaemonRuntimeContext();
+          if (currentSwitchSeq !== switchExecutionModeSeq) return;
+        }
         await get().init(
           localUrl,
-          options?.sessionId ? { preferredSessionId: options.sessionId } : undefined
+          options?.sessionId || skipEnsureLocalDaemon || precheckedDaemonError
+            ? {
+                ...(options?.sessionId ? { preferredSessionId: options.sessionId } : {}),
+                ...(skipEnsureLocalDaemon ? { skipEnsureLocalDaemon: true } : {}),
+                ...(precheckedDaemonError ? { precheckedDaemonError } : {})
+              }
+            : undefined
         );
       }
     } finally {
@@ -4525,7 +4622,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   init: async (
     serverUrl: string,
-    options?: { preferredSessionId?: string; isDeepLink?: boolean }
+    options?: {
+      preferredSessionId?: string;
+      isDeepLink?: boolean;
+      skipEnsureLocalDaemon?: boolean;
+      precheckedDaemonError?: string;
+    }
   ) => {
     const normalizedUrl = serverUrl.trim().replace(/\/+$/, "");
     if (inFlightInit && inFlightInit.serverUrl === normalizedUrl && !options?.preferredSessionId) {
@@ -4638,8 +4740,28 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           }
     );
 
+    let runSettled = false;
     const run = (async () => {
+      const targetIsLocalDaemon = isManagedLocalDaemonUrl(get(), normalizedUrl);
       try {
+        if (options?.precheckedDaemonError) {
+          throw new Error(options.precheckedDaemonError);
+        }
+        const ensureLocalDaemon = get().platformBridge?.ensureLocalDaemon;
+        if (targetIsLocalDaemon && !options?.skipEnsureLocalDaemon && ensureLocalDaemon) {
+          const daemonCheck = await ensureLocalDaemon();
+          if (currentSeq !== initSeq || currentEpoch !== serverEpoch) return;
+          if (!daemonCheck.ok) {
+            throw new Error(
+              daemonCheck.error?.trim() ||
+                `无法启动本地守护进程（${normalizedUrl}），请重试或检查设置`
+            );
+          }
+          if (get().controlCenterClient.getAccessToken() && !get().managedTokenExpiresAt) {
+            await get().syncLocalDaemonRuntimeContext();
+            if (currentSeq !== initSeq || currentEpoch !== serverEpoch) return;
+          }
+        }
         const [sessions, sessionGroupsRaw, settings, skills, memories, presets, routines, tree, env] =
           await Promise.all([
             client.call("session.list"),
@@ -4787,7 +4909,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         }
       } catch (err) {
         if (currentSeq !== initSeq || currentEpoch !== serverEpoch) return;
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatConnectionErrorMessage(err, {
+          isLocalDaemon: targetIsLocalDaemon,
+          serverUrl: normalizedUrl
+        });
         const offlineErr =
           get().cloudSyncStatus === "offline" ||
           (typeof navigator !== "undefined" && navigator.onLine === false);
@@ -4803,6 +4928,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             : {})
         }));
       } finally {
+        runSettled = true;
         if (activeInitTracking?.seq === currentSeq) {
           activeInitTracking = null;
         }
@@ -4812,7 +4938,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }
     })();
 
-    inFlightInit = { serverUrl: normalizedUrl, seq: currentSeq, promise: run };
+    if (!runSettled) {
+      inFlightInit = { serverUrl: normalizedUrl, seq: currentSeq, promise: run };
+    }
     return run;
   },
 
