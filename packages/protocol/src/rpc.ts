@@ -147,6 +147,38 @@ export const WorkspaceTreeNodeSchema: z.ZodType<WorkspaceTreeNode> = z.lazy(() =
 );
 
 /**
+ * 工作区文件在线预览类型枚举 Schema（图片 / 文本 / 暂不支持预览）。
+ * @author ding.shichen
+ */
+export const WorkspaceFilePreviewKindSchema = z.enum(["image", "text", "unsupported"]);
+/**
+ * 工作区文件在线预览类型。
+ * @author ding.shichen
+ */
+export type WorkspaceFilePreviewKind = z.infer<typeof WorkspaceFilePreviewKindSchema>;
+
+/**
+ * 工作区只读文件预览结果数据结构 Schema。
+ * @author ding.shichen
+ */
+export const WorkspaceFilePreviewResultSchema = z.object({
+  path: z.string(),
+  name: z.string(),
+  kind: WorkspaceFilePreviewKindSchema,
+  mimeType: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  contentBase64: z.string().optional(),
+  textContent: z.string().optional(),
+  truncated: z.boolean().optional(),
+  reason: z.string().optional()
+});
+/**
+ * 工作区只读文件预览结果类型。
+ * @author ding.shichen
+ */
+export type WorkspaceFilePreviewResult = z.infer<typeof WorkspaceFilePreviewResultSchema>;
+
+/**
  * 会话完整详情响应数据结构 Schema（包含摘要、事件流、待办、Diff、产物等）。
  * @author ding.shichen
  */
@@ -526,6 +558,15 @@ export const RpcMethodSchemas = {
       path: z.string(),
       content: z.string()
     })
+  },
+  "workspace.previewFile": {
+    params: z.object({
+      sessionId: z.string().optional(),
+      path: z.string().trim().min(1),
+      maxLines: z.number().int().positive().max(2000).optional(),
+      maxBytes: z.number().int().positive().max(10 * 1024 * 1024).optional()
+    }),
+    result: WorkspaceFilePreviewResultSchema
   },
   "workspace.writeFile": {
     params: z.object({

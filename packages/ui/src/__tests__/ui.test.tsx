@@ -37,6 +37,7 @@ import { DiffReviewerPane } from "../components/DiffReviewerPane.js";
 import { TerminalPane } from "../components/TerminalPane.js";
 import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { FileTreePane } from "../components/FileTreePane.js";
+import { FilePreviewModal } from "../components/FilePreviewModal.js";
 import { ArtifactsPane } from "../components/ArtifactsPane.js";
 import { BuiltInBrowserPane } from "../components/BuiltInBrowserPane.js";
 import { VncTakeoverViewport } from "../components/VncTakeoverViewport.js";
@@ -22630,5 +22631,332 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
     expect(
       within(groupForm).getByLabelText("分组专属指令").getAttribute("placeholder")
     ).toBe("可选，仅对该分组会话生效");
+  });
+});
+
+describe("对话图片缩略图与附件及文件树点击预览 (#179)", () => {
+  const initialStoreSnapshot179 = useHarnessStore.getState();
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    useHarnessStore.setState(initialStoreSnapshot179, true);
+  });
+
+  it("用户消息渲染图片缩略图并支持点击放大、Markdown 切换源码、PDF 不支持提示及 Composer 点击预览", async () => {
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const now = "2026-12-01T00:00:00.000Z";
+    const sess: SessionSummary = {
+      id: "sess-179-chat",
+      title: "Preview Chat 179",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const imgAtt = {
+      id: "att-179-img",
+      kind: "image" as const,
+      name: "mockup.png",
+      path: "/.tracking-harness/uploads/mockup.png",
+      mimeType: "image/png",
+      sizeBytes: 68
+    };
+    const brokenImgAtt = {
+      id: "att-179-broken-img",
+      kind: "image" as const,
+      name: "missing.png",
+      path: "/.tracking-harness/uploads/missing.png",
+      mimeType: "image/png",
+      sizeBytes: 120
+    };
+    const mdAtt = {
+      id: "att-179-md",
+      kind: "file" as const,
+      name: "spec.md",
+      path: "/.tracking-harness/uploads/spec.md",
+      mimeType: "text/markdown",
+      sizeBytes: 256
+    };
+    const pdfAtt = {
+      id: "att-179-pdf",
+      kind: "file" as const,
+      name: "manual.pdf",
+      path: "/.tracking-harness/uploads/manual.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 4096
+    };
+    const pendingAtt = {
+      id: "att-179-pending",
+      kind: "file" as const,
+      name: "draft-notes.txt",
+      path: "/.tracking-harness/uploads/draft-notes.txt",
+      mimeType: "text/plain",
+      sizeBytes: 64
+    };
+
+    const previewCallSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "workspace.previewFile") {
+        const targetPath = String(params?.path ?? "");
+        if (targetPath === imgAtt.path) {
+          return {
+            path: imgAtt.path,
+            name: "mockup.png",
+            kind: "image",
+            mimeType: "image/png",
+            sizeBytes: 68,
+            contentBase64: pngBase64
+          };
+        }
+        if (targetPath === brokenImgAtt.path) {
+          throw new Error("文件不存在或已被移除，无法预览。");
+        }
+        if (targetPath === mdAtt.path) {
+          return {
+            path: mdAtt.path,
+            name: "spec.md",
+            kind: "text",
+            mimeType: "text/markdown",
+            sizeBytes: 256,
+            textContent: "# 设计说明\n\n这里是 **Markdown** 预览正文。",
+            truncated: false
+          };
+        }
+        if (targetPath === pdfAtt.path) {
+          return {
+            path: pdfAtt.path,
+            name: "manual.pdf",
+            kind: "unsupported",
+            mimeType: "application/pdf",
+            sizeBytes: 4096,
+            reason: "暂不支持预览此文件类型。"
+          };
+        }
+        if (targetPath === pendingAtt.path) {
+          return {
+            path: pendingAtt.path,
+            name: "draft-notes.txt",
+            kind: "text",
+            mimeType: "text/plain",
+            sizeBytes: 64,
+            textContent: "待发送附件正文内容",
+            truncated: false
+          };
+        }
+      }
+      if (method === "session.get") {
+        return { session: sess, events: [], todos: [], diffs: [], artifacts: [], context: null };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call: previewCallSpy,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      pendingAttachments: [pendingAtt],
+      messages: [],
+      settings: {
+        activeModelId: "prov-mock::mock-echo-agent",
+        providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "prov-mock::mock-echo-agent",
+            providerId: "prov-mock",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock Echo",
+            enabled: true,
+            supportsVision: true,
+            reasoningEffort: "low",
+            contextWindowTokens: 128000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 1,
+        sessionId: sess.id,
+        runId: "run-179-1",
+        timestamp: now,
+        event: {
+          type: "message.user",
+          messageId: "u-179-1",
+          content: "请查看截图与附件",
+          attachments: [imgAtt, brokenImgAtt, mdAtt, pdfAtt]
+        }
+      });
+    });
+
+    // 1. 对话图片附件渲染真实缩略图，缺失图片降级为图标占位不崩溃
+    const thumbImg = await waitFor(() => {
+      const el = container.querySelector('[data-testid="chat-image-thumbnail"]') as HTMLImageElement | null;
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(thumbImg.getAttribute("src")).toBe(`data:image/png;base64,${pngBase64}`);
+    expect(thumbImg.getAttribute("alt")).toBe("mockup.png");
+
+    await waitFor(() => {
+      const brokenCard = container.querySelector(
+        `[data-attachment-id="${brokenImgAtt.id}"] [data-testid="chat-image-fallback"]`
+      );
+      expect(brokenCard).toBeTruthy();
+    });
+
+    // 2. 点击缩略图打开大图预览弹窗，复用缓存不重复发 RPC
+    const callsBeforeModal = previewCallSpy.mock.calls.filter(
+      (c) => c[0] === "workspace.previewFile" && (c[1] as { path?: string })?.path === imgAtt.path
+    ).length;
+    fireEvent.click(container.querySelector(`[data-attachment-id="${imgAtt.id}"]`)!);
+    const modal = await screen.findByTestId("file-preview-modal");
+    const previewImage = within(modal).getByTestId("file-preview-image") as HTMLImageElement;
+    expect(previewImage.getAttribute("src")).toBe(`data:image/png;base64,${pngBase64}`);
+    const callsAfterModal = previewCallSpy.mock.calls.filter(
+      (c) => c[0] === "workspace.previewFile" && (c[1] as { path?: string })?.path === imgAtt.path
+    ).length;
+    expect(callsAfterModal).toBe(callsBeforeModal);
+    fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
+
+    // 3. 点击 Markdown 附件打开预览并支持切换源码
+    fireEvent.click(container.querySelector(`[data-attachment-id="${mdAtt.id}"]`)!);
+    await screen.findByTestId("file-preview-markdown");
+    expect(screen.getByTestId("file-preview-markdown").textContent).toContain("Markdown");
+    fireEvent.click(screen.getByTestId("file-preview-mode-source"));
+    expect(screen.getByTestId("file-preview-text").textContent).toContain("# 设计说明");
+    fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
+
+    // 4. 点击 PDF 附件显示「暂不支持预览」而非乱码
+    fireEvent.click(container.querySelector(`[data-attachment-id="${pdfAtt.id}"]`)!);
+    const unsupportedBox = await screen.findByTestId("file-preview-unsupported");
+    expect(unsupportedBox.textContent).toContain("暂不支持预览");
+    expect(screen.queryByTestId("file-preview-text")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
+
+    // 5. Composer 待发送附件栏点击文件名也可弹出预览
+    fireEvent.click(screen.getByTestId("composer-attachment-preview-btn"));
+    const pendingPreview = await screen.findByTestId("file-preview-text");
+    expect(pendingPreview.textContent).toContain("待发送附件正文内容");
+  });
+
+  it("FileTreePane 点击图片显示图片预览、点击文本显示正文、点击 PDF 显示暂不支持预览并支持放大弹窗 (#179)", async () => {
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const treeNodes = [
+      { name: "preview.png", path: "/preview.png", kind: "file" as const, size: 68 },
+      { name: "app.ts", path: "/app.ts", kind: "file" as const, size: 32 },
+      { name: "doc.pdf", path: "/doc.pdf", kind: "file" as const, size: 512 }
+    ];
+
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "workspace.tree") return treeNodes;
+      if (method === "workspace.previewFile") {
+        const targetPath = String(params?.path ?? "");
+        if (targetPath === "/preview.png") {
+          return {
+            path: "/preview.png",
+            name: "preview.png",
+            kind: "image",
+            mimeType: "image/png",
+            sizeBytes: 68,
+            contentBase64: pngBase64
+          };
+        }
+        if (targetPath === "/app.ts") {
+          return {
+            path: "/app.ts",
+            name: "app.ts",
+            kind: "text",
+            mimeType: "text/plain",
+            sizeBytes: 32,
+            textContent: "export const ready = true;",
+            truncated: false
+          };
+        }
+        if (targetPath === "/doc.pdf") {
+          return {
+            path: "/doc.pdf",
+            name: "doc.pdf",
+            kind: "unsupported",
+            mimeType: "application/pdf",
+            sizeBytes: 512,
+            reason: "暂不支持预览此文件类型。"
+          };
+        }
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call: callSpy,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      workspaceTree: treeNodes,
+      activeSessionId: "sess-ft-179",
+      filePreviewTarget: null
+    });
+
+    render(
+      <ContextMenuProvider>
+        <FileTreePane />
+        <FilePreviewModal />
+      </ContextMenuProvider>
+    );
+
+    // 1. 点击图片 -> 渲染 <img> 而非 <pre> 或 [base64:]
+    fireEvent.click(screen.getByText("preview.png"));
+    const treeImg = (await screen.findByTestId("file-tree-preview-image")) as HTMLImageElement;
+    expect(treeImg.getAttribute("src")).toBe(`data:image/png;base64,${pngBase64}`);
+    expect(screen.queryByTestId("file-tree-preview-text")).toBeNull();
+
+    // 点击放大按钮 -> 打开大图预览弹窗
+    fireEvent.click(screen.getByTestId("file-tree-preview-expand-btn"));
+    expect((await screen.findByTestId("file-preview-image")).getAttribute("src")).toBe(
+      `data:image/png;base64,${pngBase64}`
+    );
+    fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
+
+    // 2. 点击 .ts 文本 -> 显示可读正文
+    fireEvent.click(screen.getByText("app.ts"));
+    const treeText = await screen.findByTestId("file-tree-preview-text");
+    expect(treeText.textContent).toContain("export const ready = true;");
+
+    // 3. 点击 .pdf -> 显示「暂不支持预览」
+    fireEvent.click(screen.getByText("doc.pdf"));
+    const treeUnsupported = await screen.findByTestId("file-tree-preview-unsupported");
+    expect(treeUnsupported.textContent).toContain("暂不支持预览");
+    expect(screen.queryByTestId("file-tree-preview-text")).toBeNull();
   });
 });

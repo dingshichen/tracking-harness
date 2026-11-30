@@ -1,14 +1,358 @@
+import path from "node:path";
 import {
+  inferMimeTypeFromFilename,
+  inferPreviewFileKindFromFilename,
+  inferPreviewableImageMimeTypeFromFilename,
+  inferWorkspaceReadMimeType,
   JsonRpcRequestSchema,
   RpcMethodSchemas,
+  type FileEntryInfo,
   type IFileSystemDriver,
   type IHarnessDriver,
   type JsonRpcRequest,
   type JsonRpcResponse,
-  type RpcMethodName
+  type RpcMethodName,
+  type WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
 import type { HarnessEngine } from "@tracking-harness/harness-core";
 import type { PtyManager } from "./pty-manager.js";
+
+const DEFAULT_IMAGE_PREVIEW_MAX_BYTES = 5 * 1024 * 1024;
+const DEFAULT_TEXT_PREVIEW_MAX_BYTES = 256 * 1024;
+const MAX_TEXT_PREVIEW_MAX_BYTES = 1024 * 1024;
+const MAX_TEXT_SOURCE_BYTES = 20 * 1024 * 1024;
+const DEFAULT_TEXT_PREVIEW_MAX_LINES = 400;
+
+function isEnoentError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === "object" &&
+      "code" in err &&
+      (err as { code?: unknown }).code === "ENOENT"
+  );
+}
+
+function bytesStartWith(bytes: Uint8Array, prefix: number[]): boolean {
+  if (bytes.byteLength < prefix.length) return false;
+  for (let i = 0; i < prefix.length; i += 1) {
+    if (bytes[i] !== prefix[i]) return false;
+  }
+  return true;
+}
+
+function sniffBinaryMagic(
+  bytes: Uint8Array
+): { kind: "image" | "unsupported"; mimeType: string } | null {
+  if (bytesStartWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) {
+    return { kind: "unsupported", mimeType: "application/pdf" };
+  }
+  if (
+    bytesStartWith(bytes, [0x50, 0x4b, 0x03, 0x04]) ||
+    bytesStartWith(bytes, [0x50, 0x4b, 0x05, 0x06]) ||
+    bytesStartWith(bytes, [0x50, 0x4b, 0x07, 0x08])
+  ) {
+    return { kind: "unsupported", mimeType: "application/zip" };
+  }
+  if (bytesStartWith(bytes, [0x1f, 0x8b])) {
+    return { kind: "unsupported", mimeType: "application/gzip" };
+  }
+  if (bytesStartWith(bytes, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) {
+    return { kind: "unsupported", mimeType: "application/octet-stream" };
+  }
+  if (bytesStartWith(bytes, [0x7f, 0x45, 0x4c, 0x46])) {
+    return { kind: "unsupported", mimeType: "application/octet-stream" };
+  }
+  if (
+    bytesStartWith(
+      bytes,
+      [0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6f, 0x72, 0x6d, 0x61, 0x74, 0x20, 0x33, 0x00]
+    )
+  ) {
+    return { kind: "unsupported", mimeType: "application/octet-stream" };
+  }
+  if (bytesStartWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return { kind: "image", mimeType: "image/png" };
+  }
+  if (bytesStartWith(bytes, [0xff, 0xd8, 0xff])) {
+    return { kind: "image", mimeType: "image/jpeg" };
+  }
+  if (
+    bytesStartWith(bytes, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) ||
+    bytesStartWith(bytes, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
+  ) {
+    return { kind: "image", mimeType: "image/gif" };
+  }
+  if (
+    bytes.byteLength >= 12 &&
+    bytesStartWith(bytes, [0x52, 0x49, 0x46, 0x46]) &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return { kind: "image", mimeType: "image/webp" };
+  }
+  return null;
+}
+
+function hasNullByteInPrefix(bytes: Uint8Array, scanLimit = 8192): boolean {
+  const limit = Math.min(bytes.byteLength, scanLimit);
+  for (let i = 0; i < limit; i += 1) {
+    if (bytes[i] === 0x00) return true;
+  }
+  return false;
+}
+
+/**
+ * 在按字节上限截断 UTF-8 字节序列时回退到多字节字符边界之前，防止截断中文字符被误判为非法编码。
+ * @author ding.shichen
+ */
+function sliceUtf8SafePrefix(bytes: Uint8Array, maxBytes: number): Uint8Array {
+  if (bytes.byteLength <= maxBytes) return bytes;
+  let end = Math.max(0, maxBytes);
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  if (end > 0) {
+    let leadIdx = end - 1;
+    while (leadIdx > 0 && end - leadIdx < 4 && (bytes[leadIdx]! & 0xc0) === 0x80) {
+      leadIdx -= 1;
+    }
+    const lead = bytes[leadIdx]!;
+    let expectedLen = 1;
+    if ((lead & 0xe0) === 0xc0) expectedLen = 2;
+    else if ((lead & 0xf0) === 0xe0) expectedLen = 3;
+    else if ((lead & 0xf8) === 0xf0) expectedLen = 4;
+    if (leadIdx + expectedLen > end) {
+      end = leadIdx;
+    }
+  }
+  return bytes.subarray(0, end);
+}
+
+function hasExcessiveControlChars(text: string): boolean {
+  if (!text) return false;
+  let controlCount = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) {
+      controlCount += 1;
+    }
+  }
+  return controlCount / text.length > 0.1;
+}
+
+function normalizePreviewDisplayPath(rawPath: string): string {
+  const posix = rawPath.replaceAll("\\", "/").trim();
+  if (!posix || posix === "/") return "/";
+  return posix.startsWith("/") ? posix : `/${posix}`;
+}
+
+/**
+ * 为工作台在线预览读取工作区或会话隔离路径文件，严格区分图片、可读文本与不可预览二进制类型。
+ * @author ding.shichen
+ */
+async function previewWorkspaceFile(
+  fsDriver: IFileSystemDriver,
+  params: { path: string; maxLines?: number; maxBytes?: number }
+): Promise<WorkspaceFilePreviewResult> {
+  let st: FileEntryInfo | null = null;
+  if (fsDriver.stat) {
+    try {
+      st = await fsDriver.stat(params.path);
+    } catch (err) {
+      if (isEnoentError(err)) {
+        throw new Error("文件不存在或已被移除，无法预览。");
+      }
+      throw err;
+    }
+    if (st.isDir) {
+      return {
+        path: st.path,
+        name: st.name,
+        kind: "unsupported",
+        mimeType: "inode/directory",
+        sizeBytes: 0,
+        reason: "目录暂不支持直接预览。"
+      };
+    }
+  }
+
+  const resolvedPath = st?.path ?? normalizePreviewDisplayPath(params.path);
+  const fileName = st?.name || path.posix.basename(resolvedPath) || params.path;
+  const initialKind = inferPreviewFileKindFromFilename(fileName);
+
+  if (initialKind === "unsupported") {
+    if (!st) {
+      const exists = await fsDriver.exists(params.path);
+      if (!exists) {
+        throw new Error("文件不存在或已被移除，无法预览。");
+      }
+    }
+    return {
+      path: resolvedPath,
+      name: fileName,
+      kind: "unsupported",
+      mimeType: inferMimeTypeFromFilename(fileName),
+      sizeBytes: st?.size ?? 0,
+      reason: "暂不支持预览此文件类型。"
+    };
+  }
+
+  const imageMaxBytes = params.maxBytes ?? DEFAULT_IMAGE_PREVIEW_MAX_BYTES;
+  if (initialKind === "image") {
+    const imageMime =
+      inferPreviewableImageMimeTypeFromFilename(fileName) ?? inferMimeTypeFromFilename(fileName);
+    if (st && st.size > imageMaxBytes) {
+      return {
+        path: resolvedPath,
+        name: fileName,
+        kind: "unsupported",
+        mimeType: imageMime,
+        sizeBytes: st.size,
+        reason: "图片体积超出预览上限，暂不支持预览。"
+      };
+    }
+    let bytes: Uint8Array;
+    try {
+      if (fsDriver.readBinary) {
+        bytes = await fsDriver.readBinary(params.path);
+      } else {
+        const text = await fsDriver.read(params.path, 0, 100_000);
+        bytes = Buffer.from(text, "utf8");
+      }
+    } catch (err) {
+      if (isEnoentError(err)) {
+        throw new Error("文件不存在或已被移除，无法预览。");
+      }
+      throw err;
+    }
+    if (bytes.byteLength > imageMaxBytes) {
+      return {
+        path: resolvedPath,
+        name: fileName,
+        kind: "unsupported",
+        mimeType: imageMime,
+        sizeBytes: bytes.byteLength,
+        reason: "图片体积超出预览上限，暂不支持预览。"
+      };
+    }
+    return {
+      path: resolvedPath,
+      name: fileName,
+      kind: "image",
+      mimeType: imageMime,
+      sizeBytes: bytes.byteLength,
+      contentBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")
+    };
+  }
+
+  if (st && st.size > MAX_TEXT_SOURCE_BYTES) {
+    return {
+      path: resolvedPath,
+      name: fileName,
+      kind: "unsupported",
+      mimeType: inferWorkspaceReadMimeType(fileName),
+      sizeBytes: st.size,
+      reason: "文件体积过大，暂不支持直接预览。"
+    };
+  }
+
+  const maxLines = params.maxLines ?? DEFAULT_TEXT_PREVIEW_MAX_LINES;
+  let bytes: Uint8Array;
+  try {
+    if (fsDriver.readBinary) {
+      bytes = await fsDriver.readBinary(params.path);
+    } else {
+      const fallbackText = await fsDriver.read(params.path, 0, maxLines + 1);
+      bytes = Buffer.from(fallbackText, "utf8");
+    }
+  } catch (err) {
+    if (isEnoentError(err)) {
+      throw new Error("文件不存在或已被移除，无法预览。");
+    }
+    throw err;
+  }
+
+  const sniffed = sniffBinaryMagic(bytes);
+  if (sniffed?.kind === "image") {
+    if (bytes.byteLength > imageMaxBytes) {
+      return {
+        path: resolvedPath,
+        name: fileName,
+        kind: "unsupported",
+        mimeType: sniffed.mimeType,
+        sizeBytes: bytes.byteLength,
+        reason: "图片体积超出预览上限，暂不支持预览。"
+      };
+    }
+    return {
+      path: resolvedPath,
+      name: fileName,
+      kind: "image",
+      mimeType: sniffed.mimeType,
+      sizeBytes: bytes.byteLength,
+      contentBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")
+    };
+  }
+  if (sniffed?.kind === "unsupported" || hasNullByteInPrefix(bytes)) {
+    return {
+      path: resolvedPath,
+      name: fileName,
+      kind: "unsupported",
+      mimeType: sniffed?.mimeType ?? "application/octet-stream",
+      sizeBytes: bytes.byteLength,
+      reason: "暂不支持预览此二进制文件。"
+    };
+  }
+
+  const textMaxBytes = Math.min(
+    params.maxBytes ?? DEFAULT_TEXT_PREVIEW_MAX_BYTES,
+    MAX_TEXT_PREVIEW_MAX_BYTES
+  );
+  const safeSlice = sliceUtf8SafePrefix(bytes, textMaxBytes);
+  const bytesTruncated = safeSlice.byteLength < bytes.byteLength;
+
+  let decoded: string;
+  try {
+    decoded = new TextDecoder("utf-8", { fatal: true }).decode(safeSlice);
+  } catch {
+    return {
+      path: resolvedPath,
+      name: fileName,
+      kind: "unsupported",
+      mimeType: "application/octet-stream",
+      sizeBytes: bytes.byteLength,
+      reason: "检测到二进制内容，暂不支持预览。"
+    };
+  }
+
+  if (hasExcessiveControlChars(decoded)) {
+    return {
+      path: resolvedPath,
+      name: fileName,
+      kind: "unsupported",
+      mimeType: "application/octet-stream",
+      sizeBytes: bytes.byteLength,
+      reason: "检测到二进制内容，暂不支持预览。"
+    };
+  }
+
+  const normalizedText = decoded.startsWith("\uFEFF") ? decoded.slice(1) : decoded;
+  const lines = normalizedText.split(/\r?\n/);
+  const linesTruncated = lines.length > maxLines;
+  const textContent = linesTruncated ? lines.slice(0, maxLines).join("\n") : normalizedText;
+
+  return {
+    path: resolvedPath,
+    name: fileName,
+    kind: "text",
+    mimeType: inferWorkspaceReadMimeType(fileName),
+    sizeBytes: bytes.byteLength,
+    textContent,
+    truncated: bytesTruncated || linesTruncated
+  };
+}
 
 async function resolveRpcFs(driver: IHarnessDriver, sessionId?: string): Promise<IFileSystemDriver> {
   if (sessionId) {
@@ -281,6 +625,16 @@ async function executeRpcMethod(
       const fsDriver = await resolveRpcFs(driver, p.sessionId);
       const content = await fsDriver.read(p.path, p.offset, p.limit);
       return { path: p.path, content };
+    }
+    case "workspace.previewFile": {
+      const p = params as {
+        sessionId?: string;
+        path: string;
+        maxLines?: number;
+        maxBytes?: number;
+      };
+      const fsDriver = await resolveRpcFs(driver, p.sessionId);
+      return previewWorkspaceFile(fsDriver, p);
     }
     case "workspace.writeFile": {
       const p = params as { sessionId?: string; path: string; content: string };

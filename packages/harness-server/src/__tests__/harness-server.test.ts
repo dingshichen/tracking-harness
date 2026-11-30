@@ -3074,4 +3074,156 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       deleteWorktreeBranch: true
     });
   }, 25_000);
+
+  it("workspace.previewFile 准确返回图片原始 Base64、可读 UTF-8 文本与不可预览类型的中文拦截，并支持 Worktree 路由 (#179)", async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-preview-repo-179-"));
+    const repoDir = path.join(baseDir, "repo");
+    const dataDir = path.join(baseDir, "data");
+    await fs.mkdir(repoDir, { recursive: true });
+    await fs.mkdir(dataDir, { recursive: true });
+
+    await execFileAsync("git", ["init"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["config", "user.name", "Preview Test 179"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["config", "user.email", "preview179@example.com"], { cwd: repoDir, windowsHide: true });
+    await fs.writeFile(path.join(repoDir, "README.md"), "# Preview 179 Repo\n", "utf8");
+    await execFileAsync("git", ["add", "README.md"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["branch", "-M", "main"], { cwd: repoDir, windowsHide: true });
+
+    const driver = createLocalDriver({
+      workspaceRoot: repoDir,
+      dbPath: path.join(dataDir, "harness.db"),
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(baseDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const rpc = async (method: string, params: unknown) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: `${method}_${Date.now()}`, method, params })
+      });
+      return (await res.json()) as {
+        result?: {
+          path: string;
+          name: string;
+          kind: "image" | "text" | "unsupported";
+          mimeType: string;
+          sizeBytes: number;
+          contentBase64?: string;
+          textContent?: string;
+          truncated?: boolean;
+          reason?: string;
+        };
+        error?: { code: number; message: string };
+      };
+    };
+
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64"
+    );
+    const pdfBytes = Buffer.from("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\n%%EOF", "latin1");
+    const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    const rawBinNoExt = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x00, 0xff]);
+    const mdText = "# 预览标题\n\n第一行中文内容\n第二行正文\n第三行结束\n";
+    const tsText = "export const issue = 179;\nconsole.log('preview ok');\n";
+
+    await driver.fs.writeBinary!("/assets/logo.png", pngBytes);
+    await driver.fs.writeBinary!("/docs/manual.pdf", pdfBytes);
+    await driver.fs.writeBinary!("/docs/bundle.zip", zipBytes);
+    await driver.fs.writeBinary!("/docs/mystery-blob", rawBinNoExt);
+    await driver.fs.write("/docs/guide.md", mdText);
+    await driver.fs.write("/src/app.ts", tsText);
+    await driver.fs.write("/docs/zh-boundary.txt", "你好世界".repeat(20));
+
+    // 1. 图片返回原始 Base64（无 [base64:] 包装）
+    const imgRes = await rpc("workspace.previewFile", { path: "/assets/logo.png" });
+    expect(imgRes.error).toBeUndefined();
+    expect(imgRes.result?.kind).toBe("image");
+    expect(imgRes.result?.mimeType).toBe("image/png");
+    expect(imgRes.result?.sizeBytes).toBe(pngBytes.byteLength);
+    expect(Buffer.from(imgRes.result?.contentBase64 ?? "", "base64").equals(pngBytes)).toBe(true);
+
+    // 2. Markdown、TypeScript 与多字节中文按字节/行截断不产生乱码
+    const mdRes = await rpc("workspace.previewFile", { path: "/docs/guide.md", maxLines: 3 });
+    expect(mdRes.result?.kind).toBe("text");
+    expect(mdRes.result?.mimeType).toBe("text/markdown");
+    expect(mdRes.result?.textContent).toBe("# 预览标题\n\n第一行中文内容");
+    expect(mdRes.result?.truncated).toBe(true);
+
+    const tsRes = await rpc("workspace.previewFile", { path: "/src/app.ts" });
+    expect(tsRes.result?.kind).toBe("text");
+    expect(tsRes.result?.textContent).toBe(tsText);
+    expect(tsRes.result?.truncated).toBe(false);
+
+    // 按非 3 字节整数倍字节上限截断中文，应回退到完整字符边界而不被误判为二进制
+    const zhBoundaryRes = await rpc("workspace.previewFile", {
+      path: "/docs/zh-boundary.txt",
+      maxBytes: 10
+    });
+    expect(zhBoundaryRes.result?.kind).toBe("text");
+    expect(zhBoundaryRes.result?.textContent).toBe("你好世");
+    expect(zhBoundaryRes.result?.truncated).toBe(true);
+
+    // 3. PDF、ZIP、无扩展名二进制与目录均返回 unsupported + 中文提示
+    for (const badPath of ["/docs/manual.pdf", "/docs/bundle.zip", "/docs/mystery-blob", "/docs"]) {
+      const badRes = await rpc("workspace.previewFile", { path: badPath });
+      expect(badRes.error).toBeUndefined();
+      expect(badRes.result?.kind).toBe("unsupported");
+      expect(badRes.result?.reason).toContain("暂不支持");
+      expect(badRes.result?.textContent).toBeUndefined();
+    }
+
+    // 4. Worktree 会话通过 sessionId 隔离读取 worktree 内文件
+    const wtCreateRes = await rpc("session.create", {
+      title: "Preview WT 179",
+      useWorktree: true,
+      workspaceRoot: repoDir
+    });
+    const wtSession = wtCreateRes.result as unknown as {
+      id: string;
+      worktree?: { path: string };
+    };
+    expect(wtSession.worktree?.path).toBeTruthy();
+
+    const uploadRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "wt-preview.png",
+        mimeType: "image/png",
+        sessionId: wtSession.id,
+        contentBase64: pngBytes.toString("base64")
+      })
+    });
+    expect(uploadRes.status).toBe(200);
+    const wtAtt = (await uploadRes.json()) as { path: string };
+
+    const wtPreview = await rpc("workspace.previewFile", {
+      sessionId: wtSession.id,
+      path: wtAtt.path
+    });
+    expect(wtPreview.result?.kind).toBe("image");
+    expect(Buffer.from(wtPreview.result?.contentBase64 ?? "", "base64").equals(pngBytes)).toBe(true);
+
+    const mainMiss = await rpc("workspace.previewFile", { path: wtAtt.path });
+    expect(mainMiss.error?.message).toContain("文件不存在");
+
+    // 5. 路径穿越必须拒绝
+    const traversalRes = await rpc("workspace.previewFile", { path: "../../secret.txt" });
+    expect(traversalRes.error?.message).toMatch(/traversal denied/i);
+
+    await rpc("session.delete", {
+      sessionId: wtSession.id,
+      removeWorktree: true,
+      forceRemoveWorktree: true,
+      deleteWorktreeBranch: true
+    });
+  }, 25_000);
 });

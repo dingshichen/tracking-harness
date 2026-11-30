@@ -13,6 +13,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -15160,6 +15161,491 @@ async function main() {
         }
         if (fs.existsSync(tempGitRepo20)) {
           fs.rmSync(tempGitRepo20, { recursive: true, force: true });
+        }
+      }
+    });
+
+    // 21. Issue #179：对话图片缩略图，以及附件与文件树的点击预览（Web + Desktop 双端、浅/深双主题）
+    await runScenario(scenarios, "21-attachment-thumbnail-and-file-preview", async () => {
+      const buildSamplePng = (width = 120, height = 80) => {
+        const crcTable = new Uint32Array(256);
+        for (let n = 0; n < 256; n += 1) {
+          let c = n;
+          for (let k = 0; k < 8; k += 1) {
+            c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+          }
+          crcTable[n] = c >>> 0;
+        }
+        const crc32 = (buf) => {
+          let c = 0xffffffff;
+          for (let i = 0; i < buf.length; i += 1) {
+            c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+          }
+          return (c ^ 0xffffffff) >>> 0;
+        };
+        const makeChunk = (type, data) => {
+          const typeBuf = Buffer.from(type, "ascii");
+          const lenBuf = Buffer.alloc(4);
+          lenBuf.writeUInt32BE(data.length, 0);
+          const crcBuf = Buffer.alloc(4);
+          crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+          return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+        };
+        const ihdr = Buffer.alloc(13);
+        ihdr.writeUInt32BE(width, 0);
+        ihdr.writeUInt32BE(height, 4);
+        ihdr[8] = 8;
+        ihdr[9] = 2;
+        ihdr[10] = 0;
+        ihdr[11] = 0;
+        ihdr[12] = 0;
+
+        const stride = 1 + width * 3;
+        const raw = Buffer.alloc(stride * height);
+        for (let y = 0; y < height; y += 1) {
+          const rowOff = y * stride;
+          raw[rowOff] = 0;
+          for (let x = 0; x < width; x += 1) {
+            const pOff = rowOff + 1 + x * 3;
+            const isBorder = x < 4 || y < 4 || x >= width - 4 || y >= height - 4;
+            const isAccentBox = x >= 14 && x < 54 && y >= 18 && y < 62;
+            const isSlateBar = x >= 64 && x < 106 && y >= 22 && y < 34;
+            const isSubBar = x >= 64 && x < 98 && y >= 42 && y < 52;
+            if (isBorder) {
+              raw[pOff] = 216;
+              raw[pOff + 1] = 207;
+              raw[pOff + 2] = 192;
+            } else if (isAccentBox) {
+              raw[pOff] = 201;
+              raw[pOff + 1] = 100;
+              raw[pOff + 2] = 66;
+            } else if (isSlateBar) {
+              raw[pOff] = 48;
+              raw[pOff + 1] = 56;
+              raw[pOff + 2] = 68;
+            } else if (isSubBar) {
+              raw[pOff] = 128;
+              raw[pOff + 1] = 122;
+              raw[pOff + 2] = 112;
+            } else {
+              raw[pOff] = 247;
+              raw[pOff + 1] = 244;
+              raw[pOff + 2] = 236;
+            }
+          }
+        }
+        return Buffer.concat([
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          makeChunk("IHDR", ihdr),
+          makeChunk("IDAT", zlib.deflateSync(raw)),
+          makeChunk("IEND", Buffer.alloc(0))
+        ]);
+      };
+
+      const pngBytes = buildSamplePng(120, 80);
+      const pdfBytes = Buffer.from("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\n%%EOF", "latin1");
+      const mdText = "# 预览设计规范 #179\n\n- 支持 **Markdown** 渲染与源码切换\n- 验证中文字符完整可读\n";
+      const mdBytes = Buffer.from(mdText, "utf8");
+      const tsSampleText = "export const previewFeature = 'Issue #179';\nconsole.log('可读 TypeScript 正文');\n";
+
+      const rpcCloud21 = async (method, params, tag) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`21 Cloud RPC ${method} 失败: ${json.error.message}`);
+        return json.result;
+      };
+
+      const rpcLocal21 = async (method, params, tag) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`21 Local RPC ${method} 失败: ${json.error.message}`);
+        return json.result;
+      };
+
+      const origLocalSettings = await rpcLocal21("settings.get", {}, "21-get-local-settings");
+      const origLocalEnv = await rpcLocal21("workspace.env", {}, "21-get-local-env");
+      const origLocalRoot = origLocalEnv?.activeRoot;
+      const tempDesktopDir21 = fs.mkdtempSync(path.join(os.tmpdir(), "th-e2e-preview-179-"));
+
+      let webCtx21 = null;
+      let desktopCtx21 = null;
+      let webSessionId = null;
+      let desktopSessionId = null;
+      let settingsPatched = false;
+
+      try {
+        // A. Web 工作台（经中控接入云端沙箱）：对话图片缩略图、附件点击预览与文件树点击预览
+        webCtx21 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await webCtx21.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+        const wPage = await webCtx21.newPage();
+        attachListeners(wPage, "web-21-preview");
+
+        await wPage.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await wPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [webPopup] = await Promise.all([
+          webCtx21.waitForEvent("page", { timeout: 15_000 }),
+          wPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await webPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await webPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await webPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await webPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await webPopup.locator('button[type="submit"]').click();
+        await wPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const createdWebSess = await rpcCloud21(
+          "session.create",
+          { title: "Preview UI 179" },
+          "21-web-create-sess"
+        );
+        webSessionId = createdWebSess.id;
+        await rpcCloud21(
+          "workspace.writeFile",
+          { sessionId: webSessionId, path: "/sample-179.ts", content: tsSampleText },
+          "21-web-write-ts"
+        );
+
+        await wPage.reload({ waitUntil: "domcontentloaded", timeout: 20_000 });
+        const webSidebar = wPage.locator('aside[aria-label="左侧导航栏"]');
+        await webSidebar.waitFor({ state: "visible", timeout: 15_000 });
+        await webSidebar.locator(`[data-session-id="${webSessionId}"] button`).first().click();
+
+        const webFileInput = wPage.locator('input[aria-label="上传文件或图片"]');
+        const webAttachBar = wPage.locator('[data-testid="composer-attachments-bar"]');
+        const uploadViaComposer = async (targetPage, attachBar, fileInput, name, mimeType, buffer) => {
+          const resPromise = targetPage.waitForResponse(
+            (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+            { timeout: 15_000 }
+          );
+          await fileInput.setInputFiles({ name, mimeType, buffer });
+          const res = await resPromise;
+          if (res.status() !== 200) {
+            throw new Error(`21 /upload ${name} 失败: HTTP ${res.status()}`);
+          }
+          await attachBar.getByText(name, { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
+          return await res.json();
+        };
+
+        await uploadViaComposer(wPage, webAttachBar, webFileInput, "mockup-179.png", "image/png", pngBytes);
+        await uploadViaComposer(wPage, webAttachBar, webFileInput, "notes-179.md", "text/markdown", mdBytes);
+        await uploadViaComposer(wPage, webAttachBar, webFileInput, "manual-179.pdf", "application/pdf", pdfBytes);
+
+        // 先验证待发送附件芯片也可点击预览
+        await webAttachBar.locator('button[aria-label="预览附件 notes-179.md"]').click();
+        await wPage.locator('[data-testid="file-preview-markdown"]').waitFor({ state: "visible", timeout: 8_000 });
+        await wPage.locator('button[aria-label="关闭弹窗"]').click();
+        await wPage.locator('[data-testid="file-preview-modal"]').waitFor({ state: "hidden", timeout: 5_000 });
+
+        await sendPrompt(wPage, "请结合附件给出简要说明");
+        for (let deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+          const det = await rpcCloud21("session.get", { sessionId: webSessionId }, "21-web-poll");
+          if (det?.session?.status === "idle" && (det.events || []).some((e) => e.event?.type === "message.completed")) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+
+        // 1) 校验对话图片缩略图真实渲染且非仅有文件名芯片
+        const thumbLocator = wPage.locator('[data-testid="chat-image-thumbnail"]').first();
+        await thumbLocator.waitFor({ state: "visible", timeout: 10_000 });
+        const thumbInfo = await thumbLocator.evaluate((img) => ({
+          complete: img instanceof HTMLImageElement && img.complete,
+          naturalWidth: img instanceof HTMLImageElement ? img.naturalWidth : 0,
+          naturalHeight: img instanceof HTMLImageElement ? img.naturalHeight : 0,
+          srcPrefix: (img.getAttribute("src") || "").slice(0, 30)
+        }));
+        if (!thumbInfo.complete || thumbInfo.naturalWidth !== 120 || thumbInfo.naturalHeight !== 80 || !thumbInfo.srcPrefix.startsWith("data:image/png;base64,")) {
+          throw new Error(`21 Web 对话图片缩略图渲染异常: ${JSON.stringify(thumbInfo)}`);
+        }
+
+        // 2) 点击缩略图打开大图预览弹窗，并截取浅色主题截图
+        await wPage.locator('[data-testid="chat-image-attachment"]').first().click();
+        const modalImg = wPage.locator('[data-testid="file-preview-image"]');
+        await modalImg.waitFor({ state: "visible", timeout: 8_000 });
+        const modalImgOk = await modalImg.evaluate(
+          (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth === 120 && img.naturalHeight === 80
+        );
+        if (!modalImgOk) {
+          throw new Error("21 Web 预览弹窗大图未正常加载");
+        }
+        const lightModalTelemetry = await collectDomTelemetry(wPage);
+        if (lightModalTelemetry.horizontalOverflowPx > 0 || lightModalTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`21 Web 大图预览弹窗遥测异常: ${JSON.stringify(lightModalTelemetry)}`);
+        }
+        const chatImagePreviewLightScreenshot = await snap(wPage, "21a-chat-image-preview-light.png");
+        await wPage.locator('button[aria-label="关闭弹窗"]').click();
+        await wPage.locator('[data-testid="file-preview-modal"]').waitFor({ state: "hidden", timeout: 5_000 });
+
+        // 3) 点击 Markdown 附件芯片并校验渲染正文与源码切换；点击 PDF 显示「暂不支持预览」
+        await wPage.locator('[data-testid="chat-file-attachment"][title="notes-179.md"]').click();
+        await wPage.locator('[data-testid="file-preview-markdown"]').waitFor({ state: "visible", timeout: 8_000 });
+        const mdRenderedText = await wPage.locator('[data-testid="file-preview-markdown"]').innerText();
+        if (!mdRenderedText.includes("预览设计规范 #179") || !mdRenderedText.includes("Markdown")) {
+          throw new Error(`21 Web Markdown 附件预览内容异常: ${mdRenderedText}`);
+        }
+        await wPage.locator('[data-testid="file-preview-mode-source"]').click();
+        const mdSourceText = await wPage.locator('[data-testid="file-preview-text"]').innerText();
+        if (!mdSourceText.includes("# 预览设计规范 #179")) {
+          throw new Error(`21 Web Markdown 源码切换异常: ${mdSourceText}`);
+        }
+        await wPage.locator('button[aria-label="关闭弹窗"]').click();
+
+        await wPage.locator('[data-testid="chat-file-attachment"][title="manual-179.pdf"]').click();
+        await wPage.locator('[data-testid="file-preview-unsupported"]').waitFor({ state: "visible", timeout: 8_000 });
+        const pdfModalText = await wPage.locator('[data-testid="file-preview-unsupported"]').innerText();
+        if (!pdfModalText.includes("暂不支持预览") || (await wPage.locator('[data-testid="file-preview-text"]').count()) !== 0) {
+          throw new Error(`21 Web PDF 附件预览提示异常: ${pdfModalText}`);
+        }
+        await wPage.locator('button[aria-label="关闭弹窗"]').click();
+
+        // 4) 打开文件树，分别验证 .ts 文本、图片预览（无 [base64:/乱码）与 .pdf「暂不支持预览」
+        const filesPane21 = wPage.locator('section[aria-label="文件浏览"]');
+        if (!(await filesPane21.isVisible().catch(() => false))) {
+          await wPage.locator('button[title="打开/关闭文件浏览"]').click();
+          await filesPane21.waitFor({ state: "visible", timeout: 8_000 });
+        }
+        await filesPane21.locator('button[title="刷新文件树"]').click();
+        await filesPane21.locator('[data-file-tree-path="/sample-179.ts"]').waitFor({ state: "visible", timeout: 8_000 });
+        await filesPane21.locator('[data-file-tree-path="/sample-179.ts"]').click();
+        await wPage.locator('[data-testid="file-tree-preview-text"]').waitFor({ state: "visible", timeout: 8_000 });
+        const tsPreviewContent = await wPage.locator('[data-testid="file-tree-preview-text"]').innerText();
+        if (!tsPreviewContent.includes("可读 TypeScript 正文")) {
+          throw new Error(`21 Web 文件树 TypeScript 预览异常: ${tsPreviewContent}`);
+        }
+
+        const uploadsFolderBtn = filesPane21.locator('button:has-text("uploads")').first();
+        await uploadsFolderBtn.waitFor({ state: "visible", timeout: 8_000 });
+        await uploadsFolderBtn.click();
+        const treePngBtn = filesPane21.locator('[data-file-tree-path*="mockup-179.png"]').first();
+        await treePngBtn.waitFor({ state: "visible", timeout: 8_000 });
+        await treePngBtn.click();
+
+        const treePreviewImg = wPage.locator('[data-testid="file-tree-preview-image"]');
+        await treePreviewImg.waitFor({ state: "visible", timeout: 8_000 });
+        const treeImgOk = await treePreviewImg.evaluate(
+          (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth === 120 && img.naturalHeight === 80
+        );
+        if (!treeImgOk || (await wPage.locator('[data-testid="file-tree-preview-text"]').count()) !== 0) {
+          throw new Error("21 Web 文件树图片预览未显示真实图片或误渲染为纯文本");
+        }
+        const lightTreeTelemetry = await collectDomTelemetry(wPage);
+        if (
+          lightTreeTelemetry.horizontalOverflowPx > 0 ||
+          lightTreeTelemetry.unlabeledVisibleButtonsCount > 0 ||
+          lightTreeTelemetry.clippedLongLinePreCount > 0
+        ) {
+          throw new Error(`21 Web 文件树图片预览遥测异常: ${JSON.stringify(lightTreeTelemetry)}`);
+        }
+        const fileTreeImagePreviewLightScreenshot = await snap(wPage, "21b-filetree-image-preview-light.png");
+
+        const treePdfBtn = filesPane21.locator('[data-file-tree-path*="manual-179.pdf"]').first();
+        await treePdfBtn.waitFor({ state: "visible", timeout: 8_000 });
+        await treePdfBtn.click();
+        await wPage.locator('[data-testid="file-tree-preview-unsupported"]').waitFor({ state: "visible", timeout: 8_000 });
+        const treePdfText = await wPage.locator('[data-testid="file-tree-preview-unsupported"]').innerText();
+        if (!treePdfText.includes("暂不支持预览") || (await wPage.locator('[data-testid="file-tree-preview-text"]').count()) !== 0) {
+          throw new Error(`21 Web 文件树 PDF 提示异常: ${treePdfText}`);
+        }
+
+        // 5) 切换深色主题验证对话缩略图、文件树图片预览与大图弹窗均清晰可见
+        await treePngBtn.click();
+        await treePreviewImg.waitFor({ state: "visible", timeout: 8_000 });
+        await wPage.locator('button[title="切换到深色主题"]').click();
+        await wPage.waitForTimeout(250);
+        const darkTelemetry = await collectDomTelemetry(wPage);
+        if (!darkTelemetry.darkTheme || darkTelemetry.horizontalOverflowPx > 0 || darkTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`21 深色主题缩略图与文件树预览遥测异常: ${JSON.stringify(darkTelemetry)}`);
+        }
+        const previewDarkScreenshot = await snap(wPage, "21c-preview-dark.png");
+
+        // 点击文件树放大按钮检查深色弹窗也可正常呈现
+        await wPage.locator('[data-testid="file-tree-preview-expand-btn"]').click();
+        await wPage.locator('[data-testid="file-preview-image"]').waitFor({ state: "visible", timeout: 8_000 });
+        await wPage.locator('button[aria-label="关闭弹窗"]').click();
+        await wPage.locator('button[title="切换到浅色主题"]').click();
+        await wPage.locator('button[title="关闭文件浏览"]').click();
+
+        // B. Desktop 工作台（本地守护进程）：验证对话缩略图、附件点击预览与文件树点击预览一致
+        fs.writeFileSync(path.join(tempDesktopDir21, "desk-shot.png"), pngBytes);
+        fs.writeFileSync(path.join(tempDesktopDir21, "desk-guide.md"), mdText, "utf8");
+        fs.writeFileSync(path.join(tempDesktopDir21, "desk-code.ts"), tsSampleText, "utf8");
+        fs.writeFileSync(path.join(tempDesktopDir21, "desk-spec.pdf"), pdfBytes);
+
+        await rpcLocal21(
+          "settings.update",
+          {
+            permissionMode: "auto",
+            activeModelId: "prov-mock-179::vision-agent",
+            providers: [{ id: "prov-mock-179", name: "Mock", type: "mock", enabled: true }],
+            models: [
+              {
+                id: "prov-mock-179::vision-agent",
+                providerId: "prov-mock-179",
+                provider: "mock",
+                model: "mock-echo-agent",
+                label: "Mock Vision 179",
+                enabled: true,
+                supportsVision: true,
+                supportsReasoning: false,
+                supportedReasoningEfforts: [],
+                reasoningEffort: "low",
+                contextWindowTokens: 128000,
+                maxOutputTokens: 4096,
+                temperature: 0.2,
+                fallbackModels: []
+              }
+            ]
+          },
+          "21-patch-local-settings"
+        );
+        settingsPatched = true;
+        await rpcLocal21("workspace.mount", { rootPath: tempDesktopDir21 }, "21-mount-local-dir");
+        const createdDeskSess = await rpcLocal21(
+          "session.create",
+          { title: "Desktop Preview 179", workspaceRoot: tempDesktopDir21 },
+          "21-create-desk-sess"
+        );
+        desktopSessionId = createdDeskSess.id;
+
+        desktopCtx21 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await desktopCtx21.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
+        await desktopCtx21.addInitScript((daemonUrl) => {
+          const storageKey = "desktop-e2e-cc-auth-179";
+          window.electronAPI = {
+            platform: "win32",
+            minimizeWindow: async () => {},
+            toggleMaximizeWindow: async () => {},
+            closeWindow: async () => {},
+            pickFolder: async () => null,
+            pickFiles: async () => [],
+            getDaemonUrl: async () => daemonUrl,
+            openExternalUrl: async () => {},
+            sendNotification: async () => {},
+            setPreventSleep: async () => {},
+            loadAuthSession: async () => {
+              try {
+                const raw = window.localStorage.getItem(storageKey);
+                return raw ? JSON.parse(raw) : null;
+              } catch {
+                return null;
+              }
+            },
+            saveAuthSession: async (session) => {
+              if (!session) window.localStorage.removeItem(storageKey);
+              else window.localStorage.setItem(storageKey, JSON.stringify(session));
+            }
+          };
+        }, serverUrl);
+
+        const dPage = await desktopCtx21.newPage();
+        attachListeners(dPage, "desktop-21-preview");
+        await dPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await dPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [dPopup] = await Promise.all([
+          desktopCtx21.waitForEvent("page", { timeout: 15_000 }),
+          dPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await dPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await dPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await dPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await dPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await dPopup.locator('button[type="submit"]').click();
+        await dPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        await dPage.locator('aside[aria-label="左侧导航栏"]').locator(`[data-session-id="${desktopSessionId}"] button`).first().click();
+        const dFileInput = dPage.locator('input[aria-label="上传文件或图片"]');
+        const dAttachBar = dPage.locator('[data-testid="composer-attachments-bar"]');
+        await uploadViaComposer(dPage, dAttachBar, dFileInput, "desk-shot.png", "image/png", pngBytes);
+        await uploadViaComposer(dPage, dAttachBar, dFileInput, "desk-spec.pdf", "application/pdf", pdfBytes);
+        await sendPrompt(dPage, "请核对桌面端预览");
+        for (let deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+          const det = await rpcLocal21("session.get", { sessionId: desktopSessionId }, "21-desk-poll");
+          if (det?.session?.status === "idle" && (det.events || []).some((e) => e.event?.type === "message.completed")) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+
+        const dThumb = dPage.locator('[data-testid="chat-image-thumbnail"]').first();
+        await dThumb.waitFor({ state: "visible", timeout: 10_000 });
+        const dThumbOk = await dThumb.evaluate(
+          (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth === 120
+        );
+        if (!dThumbOk) {
+          throw new Error("21 Desktop 对话图片缩略图未正常加载");
+        }
+        await dPage.locator('[data-testid="chat-image-attachment"]').first().click();
+        await dPage.locator('[data-testid="file-preview-image"]').waitFor({ state: "visible", timeout: 8_000 });
+        await dPage.locator('button[aria-label="关闭弹窗"]').click();
+
+        await dPage.locator('[data-testid="chat-file-attachment"][title="desk-spec.pdf"]').click();
+        await dPage.locator('[data-testid="file-preview-unsupported"]').waitFor({ state: "visible", timeout: 8_000 });
+        await dPage.locator('button[aria-label="关闭弹窗"]').click();
+
+        const dFilesPane = dPage.locator('section[aria-label="文件浏览"]');
+        if (!(await dFilesPane.isVisible().catch(() => false))) {
+          await dPage.locator('button[title="打开/关闭文件浏览"]').click();
+          await dFilesPane.waitFor({ state: "visible", timeout: 8_000 });
+        }
+        await dFilesPane.locator('[data-file-tree-path="/desk-shot.png"]').click();
+        await dPage.locator('[data-testid="file-tree-preview-image"]').waitFor({ state: "visible", timeout: 8_000 });
+        await dFilesPane.locator('[data-file-tree-path="/desk-code.ts"]').click();
+        await dPage.locator('[data-testid="file-tree-preview-text"]').waitFor({ state: "visible", timeout: 8_000 });
+        await dFilesPane.locator('[data-file-tree-path="/desk-spec.pdf"]').click();
+        await dPage.locator('[data-testid="file-tree-preview-unsupported"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        const desktopTelemetry = await collectDomTelemetry(dPage);
+        if (desktopTelemetry.horizontalOverflowPx > 0 || desktopTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`21 Desktop 预览工作台遥测异常: ${JSON.stringify(desktopTelemetry)}`);
+        }
+
+        return {
+          screenshot: chatImagePreviewLightScreenshot,
+          fileTreeImagePreviewLightScreenshot,
+          previewDarkScreenshot,
+          telemetry: darkTelemetry,
+          lightModalTelemetry,
+          lightTreeTelemetry,
+          desktopTelemetry
+        };
+      } finally {
+        if (desktopCtx21) await desktopCtx21.close().catch(() => {});
+        if (webCtx21) await webCtx21.close().catch(() => {});
+        if (webSessionId) {
+          await rpcCloud21("session.delete", { sessionId: webSessionId }, "21-del-web-sess").catch(() => {});
+        }
+        if (desktopSessionId) {
+          await rpcLocal21("session.delete", { sessionId: desktopSessionId }, "21-del-desk-sess").catch(() => {});
+        }
+        if (settingsPatched && origLocalSettings) {
+          await rpcLocal21(
+            "settings.update",
+            {
+              permissionMode: origLocalSettings.permissionMode ?? "auto",
+              activeModelId: origLocalSettings.activeModelId ?? "",
+              providers: origLocalSettings.providers ?? [],
+              models: origLocalSettings.models ?? []
+            },
+            "21-restore-settings"
+          ).catch(() => {});
+        }
+        if (origLocalRoot) {
+          await rpcLocal21("workspace.mount", { rootPath: origLocalRoot }, "21-restore-root").catch(() => {});
+        }
+        if (fs.existsSync(tempDesktopDir21)) {
+          fs.rmSync(tempDesktopDir21, { recursive: true, force: true });
         }
       }
     });

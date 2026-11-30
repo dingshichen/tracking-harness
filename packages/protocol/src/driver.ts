@@ -140,6 +140,8 @@ export interface IFileSystemDriver {
   withRootPath?(rootPath: string): IFileSystemDriver;
   /** 列出指定目录下的文件与子目录条目 */
   lsInfo(dirPath: string): Promise<FileEntryInfo[]>;
+  /** 获取单个文件或目录的基础元数据（大小、是否为目录、修改时间） */
+  stat?(filePath: string): Promise<FileEntryInfo>;
   /** 读取文件内容，支持按行偏移与行数限制 */
   read(filePath: string, offset?: number, limit?: number): Promise<string>;
   /** 读取文件原始行数组及创建/修改时间戳 */

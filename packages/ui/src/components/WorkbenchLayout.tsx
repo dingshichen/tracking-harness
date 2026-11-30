@@ -34,6 +34,7 @@ import {
 } from "./ContextMenu.js";
 import { DiffReviewerPane } from "./DiffReviewerPane.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
+import { FilePreviewModal } from "./FilePreviewModal.js";
 import { FileTreePane } from "./FileTreePane.js";
 import { LeftSidebar } from "./LeftSidebar.js";
 import { LoginView } from "./LoginView.js";
@@ -175,6 +176,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     openShareModal,
     worktreeCleanupModal,
     closeWorktreeCleanupModal,
+    filePreviewTarget,
     setModalOpen,
     activeArtifactId,
     sessions,
@@ -468,7 +470,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     routinesModalOpen,
     settingsModalOpen,
     shareModalOpen,
-    sharedPreviewOpen
+    sharedPreviewOpen,
+    filePreviewTarget
   ]);
   const hasOpenModal =
     searchModalOpen ||
@@ -478,6 +481,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     shareModalOpen ||
     sharedPreviewOpen ||
     Boolean(worktreeCleanupModal) ||
+    Boolean(filePreviewTarget) ||
     domModalOpen;
   const previousCompactWorkspace = useRef(compactWorkspace);
   const lastAutoTakeoverKeyRef = useRef<string | null>(null);
@@ -1015,6 +1019,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       <SettingsModal />
       <OrgShareModal />
       <OrgSharePreviewModal />
+      <FilePreviewModal />
       {worktreeCleanupModal && (
         <WorktreeCleanupDialog
           session={worktreeCleanupModal.session}
