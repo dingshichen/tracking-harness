@@ -143,9 +143,6 @@ export const WorktreePreferencesSection: React.FC<{
           ) : (
             <h3 className="text-xs font-semibold text-fg">隔离策略与分支前缀</h3>
           )}
-          <p className="mt-0.5 text-[11px] text-fg-secondary">
-            配置在 Git 仓库下新建对话时的独立分支前缀、默认隔离策略及远程接管默认开关。
-          </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Button
@@ -249,15 +246,12 @@ export const WorktreePreferencesSection: React.FC<{
         <Card
           variant="sidebar"
           padding="sm"
-          className="flex items-start justify-between gap-3 sm:col-span-2"
+          className="flex items-center justify-between gap-3 sm:col-span-2"
         >
-          <div className="min-w-0 space-y-1">
+          <div className="min-w-0">
             <div className="text-xs font-medium text-fg">
               新建会话默认允许远程接管
             </div>
-            <p className="text-[10.5px] leading-snug text-fg-muted">
-              开启后，运行中的会话可从其他设备或窗口查看状态并确认接管。
-            </p>
           </div>
           <Switch
             checked={allowRemoteControlDraft}

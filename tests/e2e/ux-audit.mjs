@@ -4856,6 +4856,10 @@ async function main() {
         }
         const emptyState = browserPane.locator('[data-testid="browser-empty-state"]');
         await emptyState.waitFor({ state: "visible", timeout: 3_000 });
+        const emptyStateText = (await emptyState.textContent()) ?? "";
+        if (emptyStateText.includes("在上方地址栏输入") || emptyStateText.includes("已保护宿主会话与 Cookie")) {
+          throw new Error(`Built-in Browser 空态仍存在教学或安全营销文案: ${emptyStateText}`);
+        }
         await browserPane.locator('button[data-browser-preset="http://127.0.0.1:3000"]').waitFor({
           state: "visible",
           timeout: 3_000
@@ -5142,7 +5146,16 @@ async function main() {
         await page.locator('[data-testid="takeover-fallback-view"]').waitFor({ state: "visible", timeout: 5_000 });
         const guidanceText = (await page.locator('[data-testid="takeover-fallback-guidance"]').textContent())?.trim() || "";
         if (!guidanceText.includes("验证码")) {
-          throw new Error(`无 VNC 退路缺少中文验证码操作引导: ${guidanceText}`);
+          throw new Error(`无 VNC 退路缺少中文验证码原因: ${guidanceText}`);
+        }
+        if (guidanceText.includes("请按以下步骤接管") || guidanceText.includes("我已完成，交还 Agent")) {
+          throw new Error(`人工接管回退卡片仍重复教学或按钮文案: ${guidanceText}`);
+        }
+        if (
+          (await page.locator('[data-testid="inspector-takeover-alert"]').count()) > 0 ||
+          (await page.locator('[data-testid="inspector-reopen-takeover-btn"]').count()) > 0
+        ) {
+          throw new Error("接管面板已打开时，右侧检查器不得再渲染重复接管提示或重开按钮");
         }
 
         // 2. 验证「浏览器画面」与「沙箱桌面」选项卡切换对等
@@ -5178,12 +5191,23 @@ async function main() {
         await page.locator('button[title="切换到浅色主题"]').click();
         await page.waitForTimeout(150);
 
-        // 4. 点击右上角收起面板不得结束接管，并可通过输入框提示重开
+        // 4. 点击右上角收起面板不得结束接管，并可通过输入框提示或右侧检查器单入口重开
         const closeTakeoverPaneBtn = page.locator('[data-testid="takeover-close-pane-btn"]');
         await closeTakeoverPaneBtn.click();
         await browserPane.waitFor({ state: "hidden", timeout: 3_000 });
         if (resumePayloads.length !== 0) {
           throw new Error(`仅收起接管面板不应发送 session.resumeTakeover: ${JSON.stringify(resumePayloads)}`);
+        }
+        const inspectorReopenBtn = page.locator('[data-testid="inspector-reopen-takeover-btn"]');
+        await inspectorReopenBtn.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await inspectorReopenBtn.textContent())?.trim() !== "打开接管画面") {
+          throw new Error(`收起接管面板后检查器重开按钮文案异常: ${await inspectorReopenBtn.textContent()}`);
+        }
+        if (
+          (await page.locator('[data-testid="inspector-takeover-alert"]').count()) > 0 ||
+          (await page.locator('[data-testid="inspector-desktop-takeover-btn"]').count()) > 0
+        ) {
+          throw new Error("收起接管面板后检查器不得再渲染多按钮接管提示卡");
         }
         await page.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 5_000 });
         await page.locator('[data-testid="composer-reopen-takeover-btn"]').click();
@@ -5199,6 +5223,9 @@ async function main() {
           { timeout: 15_000 }
         );
         await browserPane.waitFor({ state: "hidden", timeout: 5_000 });
+        if ((await page.locator('[data-testid="inspector-desktop-takeover-btn"]').count()) > 0) {
+          throw new Error("非接管态恢复空闲后，右侧检查器不得常驻「接手沙箱桌面」按钮");
+        }
         if (resumePayloads.length !== 1 || resumePayloads[0]?.resolution !== "resumed") {
           throw new Error(`交还 Agent 参数异常: ${JSON.stringify(resumePayloads)}`);
         }
@@ -6659,6 +6686,19 @@ async function main() {
 
         await sendPrompt(page, "[slow-tool:4800] 远程跨设备接管与纠偏测试");
 
+        // #204：校验设备 A 右侧检查器健康态不显示「本窗口控制中/就绪」与「允许远程接管」
+        if (!(await page.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+          await page.locator('button[title="展开右侧检查器"]').click();
+          await page.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+        if ((await page.locator('[data-testid="environment-control-holder"]').count()) > 0) {
+          throw new Error("10d 设备 A 健康运行态不得常驻 environment-control-holder 徽章");
+        }
+        const deviceALocText = (await page.locator('[data-testid="environment-execution-location"]').textContent()) ?? "";
+        if (deviceALocText.includes("本窗口") || deviceALocText.includes("允许远程接管")) {
+          throw new Error(`10d 设备 A 健康态出现窗口或策略旁白: ${deviceALocText}`);
+        }
+
         // 等待运行中会话出现在活跃列表中，获取其 sessionId
         let runningSessionId = "";
         const discoverDeadline = Date.now() + 8_000;
@@ -6688,6 +6728,14 @@ async function main() {
         await runningItemB.click();
 
         await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 8_000 });
+        if (!(await pageB.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+          await pageB.locator('button[title="展开右侧检查器"]').click();
+          await pageB.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+        const observerHolderText = (await pageB.getByTestId("environment-control-holder").textContent())?.trim() ?? "";
+        if (observerHolderText !== "正在其他设备运行") {
+          throw new Error(`10d 观察者检查器控制权异常: ${observerHolderText}`);
+        }
         const observerTelemetry = await collectDomTelemetry(pageB);
         if (observerTelemetry.horizontalOverflowPx > 0 || observerTelemetry.unlabeledVisibleButtonsCount > 0) {
           throw new Error(`10d 观察者模式布局/无障碍遥测异常: ${JSON.stringify(observerTelemetry)}`);
@@ -6701,6 +6749,13 @@ async function main() {
 
         await page.getByTestId("remote-control-taken-over-banner").waitFor({ state: "visible", timeout: 8_000 });
         await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "hidden", timeout: 8_000 });
+        const deviceAHolderText = (await page.getByTestId("environment-control-holder").textContent())?.trim() ?? "";
+        if (deviceAHolderText !== "已在其他设备被接管") {
+          throw new Error(`10d 设备 A 被接管检查器异常: ${deviceAHolderText}`);
+        }
+        if ((await pageB.locator('[data-testid="environment-control-holder"]').count()) > 0) {
+          throw new Error("10d 设备 B 接管成功成为控制端后，检查器控制权徽章应隐藏");
+        }
 
         const deviceAReadonlyTelemetry = await collectDomTelemetry(page);
         const deviceAReadonlyShot = await snap(page, "10d-remote-takeover-device-a-readonly.png");
@@ -7016,40 +7071,42 @@ async function main() {
         await page.setViewportSize({ width: 1440, height: 900 });
         const sidebar = await expandSidebarIfNeeded();
 
-        const syncBar = sidebar.getByTestId("sidebar-cloud-sync-bar");
-        await sidebar
-          .locator('[data-testid="sidebar-cloud-sync-bar"][data-sync-status="synced"]')
-          .waitFor({ state: "visible", timeout: 15_000 });
-        const syncBarText = (await syncBar.textContent()) ?? "";
-        if (!syncBarText.includes("已同步")) {
-          throw new Error(`10i 侧栏云端同步条应展示「已同步」，实际为: ${syncBarText}`);
-        }
-
         const firstRow = sidebar.locator("[data-session-id]").first();
         await firstRow.waitFor({ state: "visible", timeout: 8_000 });
-        const firstSyncMeta = (await firstRow.getByTestId("session-sync-meta").textContent()) ?? "";
+        // #195：云端同步正常（synced）时，侧栏同步条与正常会话行 sync-meta 不应常驻展示
+        if ((await sidebar.getByTestId("sidebar-cloud-sync-bar").count()) > 0) {
+          throw new Error("10i 云端同步正常时不应常驻显示 sidebar-cloud-sync-bar");
+        }
+        if ((await firstRow.getByTestId("session-sync-meta").count()) > 0) {
+          throw new Error("10i 云端同步正常时会话行不应常驻显示 session-sync-meta");
+        }
         const firstBtnTitle = (await firstRow.locator("button").first().getAttribute("title")) ?? "";
-        if (!firstSyncMeta.includes("云端 · ") || !firstBtnTitle.includes("来源：云端")) {
+        if (!firstBtnTitle.includes("来源：云端")) {
           throw new Error(
-            `10i 会话行缺少云端来源或完整 title 提示: meta=${firstSyncMeta}, title=${firstBtnTitle}`
+            `10i 会话行悬停 title 缺少云端来源详情: title=${firstBtnTitle}`
           );
         }
 
-        // 新建草稿空会话页应显示「继续最近会话」恢复引导
+        // #196：新建草稿空会话页不应显示「最近云端会话」或「尚无可恢复的云端会话」续会卡片，可从侧栏点击进入已有会话
         await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
-        const resumeCard = page.getByTestId("cloud-resume-guidance-card");
-        await resumeCard.waitFor({ state: "visible", timeout: 5_000 });
+        await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 5_000 });
+        if (
+          (await page.getByTestId("cloud-resume-guidance-card").count()) > 0 ||
+          (await page.getByTestId("cloud-resume-empty-card").count()) > 0
+        ) {
+          throw new Error("10i 空会话首屏不应渲染云端续会引导卡片");
+        }
         const lightTelemetry = await collectDomTelemetry(page);
         const lightScreenshot = await snap(page, "10i-cloud-sync-resume-light.png");
 
-        await page.getByTestId("cloud-resume-latest-btn").click();
+        await firstRow.locator("button").first().click();
         await page.waitForFunction(
-          () => document.querySelector('[data-testid="cloud-resume-guidance-card"]') === null,
+          () => !document.querySelector('[data-draft-new-session="true"]'),
           undefined,
           { timeout: 8_000 }
         );
 
-        // 模拟工作区暂无可恢复云端会话时的明确空态说明
+        // 模拟工作区暂无可恢复云端会话时的极简空态（不展示「尚无可恢复的云端会话」）
         emptyListInterceptActive = true;
         await page.route("**/rpc", async (route) => {
           const req = route.request();
@@ -7069,16 +7126,28 @@ async function main() {
           }
           await route.continue();
         });
-        await sidebar.getByTestId("sidebar-cloud-sync-refresh-btn").click();
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await page.waitForFunction(
+          () => {
+            const aside = document.querySelector('aside[aria-label="左侧导航栏"]');
+            return Boolean(aside && aside.querySelectorAll("[data-session-id]").length === 0 && (aside.textContent || "").includes("暂无对话记录"));
+          },
+          undefined,
+          { timeout: 10_000 }
+        );
         await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
-        await sidebar.getByTestId("sidebar-cloud-empty-hint").waitFor({ state: "visible", timeout: 8_000 });
-        await page.getByTestId("cloud-resume-empty-card").waitFor({ state: "visible", timeout: 8_000 });
+        if (
+          (await sidebar.getByTestId("sidebar-cloud-empty-hint").count()) > 0 ||
+          (await page.getByTestId("cloud-resume-empty-card").count()) > 0
+        ) {
+          throw new Error("10i 空会话列表时不应再显示「尚无可恢复的云端会话」引导");
+        }
         emptyListInterceptActive = false;
         await page.unroute("**/rpc");
-        await sidebar.getByTestId("sidebar-cloud-sync-refresh-btn").click();
-        await sidebar.locator("[data-session-id]").first().waitFor({ state: "visible", timeout: 8_000 });
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await sidebar.locator("[data-session-id]").first().waitFor({ state: "visible", timeout: 10_000 });
 
-        // 模拟同步失败，验证错误横幅与「重试同步」「在本机继续」「稍后查看」
+        // 模拟同步失败，验证错误横幅与「重试同步」「在本机继续」「稍后查看」，以及异常态侧栏同步条
         syncFailInterceptActive = true;
         await page.route("**/rpc", async (route) => {
           const req = route.request();
@@ -7122,22 +7191,31 @@ async function main() {
         await page.unroute("**/rpc");
         await page.getByTestId("sync-banner-retry-btn").click();
         await errBanner.waitFor({ state: "hidden", timeout: 8_000 });
-        await sidebar
-          .locator('[data-testid="sidebar-cloud-sync-bar"][data-sync-status="synced"]')
-          .waitFor({ state: "visible", timeout: 8_000 });
+        await page.waitForFunction(
+          () => document.querySelector('[data-testid="sidebar-cloud-sync-bar"]') === null,
+          undefined,
+          { timeout: 8_000 }
+        );
 
-        // 离线只读与「在本机继续」
+        // 离线只读与「在本机继续」，验证异常态侧栏同步条显示与重试按钮存在
         await page.evaluate(() => window.dispatchEvent(new Event("offline")));
         await errBanner.waitFor({ state: "visible", timeout: 5_000 });
         if ((await errBanner.getAttribute("data-sync-kind")) !== "offline") {
           throw new Error(`10i 离线横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
         }
+        await sidebar
+          .locator('[data-testid="sidebar-cloud-sync-bar"][data-sync-status="offline"]')
+          .waitFor({ state: "visible", timeout: 5_000 });
         await page.getByTestId("composer-offline-readonly-guard").waitFor({ state: "visible", timeout: 5_000 });
         await page.getByTestId("sync-banner-continue-local-btn").click();
         await errBanner.waitFor({ state: "hidden", timeout: 5_000 });
         await page.getByTestId("composer-offline-readonly-guard").waitFor({ state: "hidden", timeout: 5_000 });
         await page.evaluate(() => window.dispatchEvent(new Event("online")));
-        await page.waitForTimeout(200);
+        await page.waitForFunction(
+          () => document.querySelector('[data-testid="sidebar-cloud-sync-bar"]') === null,
+          undefined,
+          { timeout: 8_000 }
+        );
 
         return {
           lightScreenshot,

@@ -65,7 +65,9 @@ import {
   resolveArtifactWorkspacePath
 } from "../utils/artifact-export.js";
 import { arrayBufferToBase64 } from "../utils/file-encoding.js";
-import { formatSessionTitleForDisplay } from "../utils/labels.js";
+import { formatSessionTitleForDisplay, getTakeoverNextStepHint } from "../utils/labels.js";
+import { WorktreePreferencesSection } from "../components/WorktreePreferencesSection.js";
+import { ProviderKeySourceField } from "../components/ProviderKeySourceField.js";
 import { readScopedActiveSessionId } from "../utils/preferences.js";
 import {
   computeCodeChallengeS256,
@@ -4535,7 +4537,11 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     expect(viewport.style.colorScheme).toBe("dark");
 
     // 2. 空态默认不向 example.com 发起请求，且刷新/返回空态按钮带可访问标签并处于禁用态
-    expect(screen.getByTestId("browser-empty-state")).toBeTruthy();
+    const emptyStateEl = screen.getByTestId("browser-empty-state");
+    expect(emptyStateEl).toBeTruthy();
+    expect(emptyStateEl.textContent).not.toContain("在上方地址栏输入");
+    expect(emptyStateEl.textContent).not.toContain("隔离沙箱预览");
+    expect(emptyStateEl.textContent).not.toContain("已保护宿主会话与 Cookie");
     expect(screen.queryByTitle("内置浏览器")).toBeNull();
     expect(container.querySelector('iframe[src*="example.com"]')).toBeNull();
 
@@ -18541,11 +18547,15 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
 
     render(<BuiltInBrowserPane platformBridge={bridge} />);
 
-    // 无 vncUrl 时不回退为普通预览空态，必须展示截图与下一步操作指引
+    // 无 vncUrl 时不回退为普通预览空态，必须展示截图与简短原因（不包含教学式按钮重复文案）
     expect(screen.queryByTestId("browser-empty-state")).toBeNull();
     expect(screen.getByTestId("takeover-reason-badge").textContent).toBe("二次验证");
     expect(screen.getByTestId("takeover-fallback-view")).toBeTruthy();
-    expect(screen.getByTestId("takeover-fallback-guidance").textContent).toContain("二次验证");
+    const guidanceText = screen.getByTestId("takeover-fallback-guidance").textContent ?? "";
+    expect(guidanceText).toContain("二次验证");
+    expect(guidanceText).not.toContain("请按以下步骤接管");
+    expect(guidanceText).not.toContain("我已完成，交还 Agent");
+    expect(guidanceText).not.toContain("取消接管");
     const shotImg = screen.getByTestId("takeover-screenshot") as HTMLImageElement;
     expect(shotImg.getAttribute("src")).toContain("data:image/png;base64,");
 
@@ -18572,7 +18582,7 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
     });
   });
 
-  it("非接管态下 RightInspector 与 BuiltInBrowserPane 提供对等的沙箱桌面接手入口", async () => {
+  it("非接管态下 RightInspector 不常驻接手沙箱桌面按钮，可从 BuiltInBrowserPane 沙箱桌面视图连接 noVNC (#206)", async () => {
     const createWsTicket = vi.fn(async () => ({ ticket: "desktop-only-ticket" }));
     const renderTakeoverViewport = vi.fn(({ vncUrl }: { vncUrl: string }) => (
       <div data-testid="desktop-mode-viewport">{vncUrl}</div>
@@ -18586,7 +18596,8 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
         getAccessToken: () => "cc-token",
         createWsTicket
       } as never,
-      openPanels: [],
+      openPanels: ["browser"],
+      browserPaneMode: "preview",
       environment: {
         hostLabel: "Cloud Sandbox",
         mode: "sandbox",
@@ -18610,11 +18621,17 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
       </div>
     );
 
-    // RightInspector 展示「接手沙箱桌面」按钮，点击后切换到桌面视图
-    fireEvent.click(screen.getByTestId("inspector-desktop-takeover-btn"));
-    expect(useHarnessStore.getState().openPanels).toContain("browser");
+    // 非接管态下 RightInspector 不再常驻「接手沙箱桌面」或重复接管卡片
+    expect(screen.queryByTestId("inspector-desktop-takeover-btn")).toBeNull();
+    expect(screen.queryByTestId("inspector-takeover-alert")).toBeNull();
+    expect(screen.queryByTestId("inspector-reopen-takeover-btn")).toBeNull();
+
+    // 通过 BuiltInBrowserPane 顶部切换到沙箱桌面视图并连接 noVNC，空态不再渲染原理说明段
+    fireEvent.click(screen.getByTestId("browser-mode-desktop-tab"));
     expect(useHarnessStore.getState().browserPaneMode).toBe("desktop");
-    expect(screen.getByTestId("sandbox-desktop-panel")).toBeTruthy();
+    const desktopPanel = screen.getByTestId("sandbox-desktop-panel");
+    expect(desktopPanel).toBeTruthy();
+    expect(desktopPanel.textContent).not.toContain("需要人工操作沙箱内图形界面");
 
     fireEvent.click(screen.getByTestId("connect-sandbox-desktop-btn"));
     await waitFor(() => {
@@ -20017,22 +20034,21 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       const { rerender } = render(<WorkbenchLayout platformBridge={bridge} />);
       const sidebar = screen.getByLabelText("左侧导航栏");
 
-      const syncBar = within(sidebar).getByTestId("sidebar-cloud-sync-bar");
-      expect(syncBar.textContent).toContain("已同步");
-      expect(syncBar.getAttribute("data-sync-status")).toBe("synced");
+      // #195：云端同步正常（synced）时，侧栏同步条与正常会话行 sync-meta 均不常驻展示，仅悬停 title 保留来源详情
+      expect(within(sidebar).queryByTestId("sidebar-cloud-sync-bar")).toBeNull();
 
       const latestRowBtn = within(sidebar).getByRole("button", {
         name: formatSessionTitleForDisplay(longCloudTitle)
       });
       expect(latestRowBtn.getAttribute("title")).toContain(longCloudTitle);
       expect(latestRowBtn.getAttribute("title")).toContain("来源：云端");
-      expect(within(sidebar).getByText("云端 · 已同步")).toBeTruthy();
+      expect(within(sidebar).queryByText("云端 · 已同步")).toBeNull();
       expect(within(sidebar).getByText("其他设备 · 存在冲突")).toBeTruthy();
 
-      // 首屏草稿展示「继续最近会话」并能一键进入最近云端会话
-      const resumeCard = screen.getByTestId("cloud-resume-guidance-card");
-      expect(resumeCard.textContent).toContain("最近云端会话");
-      fireEvent.click(screen.getByTestId("cloud-resume-latest-btn"));
+      // #196：空会话首屏不再渲染「最近云端会话」或「尚无可恢复的云端会话」引导卡片，直接通过侧栏续用会话
+      expect(screen.queryByTestId("cloud-resume-guidance-card")).toBeNull();
+      expect(screen.queryByTestId("cloud-resume-empty-card")).toBeNull();
+      fireEvent.click(latestRowBtn);
       await waitFor(() => {
         expect(useHarnessStore.getState().activeSessionId).toBe(sLatest.id);
       });
@@ -20048,13 +20064,16 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
         expect(screen.queryByTestId("session-sync-banner")).toBeNull();
       });
 
-      // 切换回无冲突会话后测试离线只读拦截发送，点击「在本机继续」后解锁编辑
+      // 切换回无冲突会话后测试离线只读拦截发送，点击「在本机继续」后解锁编辑，离线异常态侧栏同步条可见
       await useHarnessStore.getState().selectSession(sLatest.id, true);
       act(() => {
         window.dispatchEvent(new Event("offline"));
       });
       const offlineBanner = await screen.findByTestId("session-sync-banner");
       expect(offlineBanner.getAttribute("data-sync-kind")).toBe("offline");
+      const offlineSyncBar = within(sidebar).getByTestId("sidebar-cloud-sync-bar");
+      expect(offlineSyncBar.getAttribute("data-sync-status")).toBe("offline");
+      expect(within(offlineSyncBar).getByTestId("sidebar-cloud-sync-refresh-btn")).toBeTruthy();
       expect(screen.getByTestId("composer-offline-readonly-guard")).toBeTruthy();
       const sendBlocked = await useHarnessStore.getState().sendMessage("offline blocked");
       expect(sendBlocked).toBe(false);
@@ -20066,7 +20085,7 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       });
       expect(within(sidebar).getByText("本机 · 离线只读")).toBeTruthy();
 
-      // activeSessionId === null 时同步失败重试不得请求 __workspace__，且随后派发 offline 不会被同步覆盖
+      // activeSessionId === null 时同步失败侧栏同步条展示并可点击重试，重试恢复 synced 后自动隐藏，且不请求 __workspace__
       act(() => {
         useHarnessStore.setState({
           activeSessionId: null,
@@ -20079,10 +20098,13 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       });
       const errBanner = await screen.findByTestId("session-sync-banner");
       expect(errBanner.getAttribute("data-sync-kind")).toBe("error");
-      fireEvent.click(screen.getByTestId("sync-banner-retry-btn"));
+      const errSyncBar = within(sidebar).getByTestId("sidebar-cloud-sync-bar");
+      expect(errSyncBar.getAttribute("data-sync-status")).toBe("error");
+      fireEvent.click(within(errSyncBar).getByTestId("sidebar-cloud-sync-refresh-btn"));
       await waitFor(() => {
         expect(useHarnessStore.getState().cloudSyncStatus).toBe("synced");
       });
+      expect(within(sidebar).queryByTestId("sidebar-cloud-sync-bar")).toBeNull();
       expect(calledGetIds).not.toContain("__workspace__");
 
       act(() => {
@@ -20091,7 +20113,7 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       const offlineAfterRetry = await screen.findByTestId("session-sync-banner");
       expect(offlineAfterRetry.getAttribute("data-sync-kind")).toBe("offline");
 
-      // 恢复在线并校验无云端会话时的精确空态提示
+      // #196：恢复在线并校验无云端会话时仅展示简洁「暂无对话记录」，不出现「尚无可恢复的云端会话」
       act(() => {
         useHarnessStore.setState({
           sessions: [],
@@ -20104,12 +20126,8 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
         });
       });
       expect(within(sidebar).getByText("暂无对话记录")).toBeTruthy();
-      expect(within(sidebar).getByTestId("sidebar-cloud-empty-hint").textContent).toContain(
-        "尚无可恢复的云端会话"
-      );
-      expect(screen.getByTestId("cloud-resume-empty-card").textContent).toContain(
-        "尚无可恢复的云端会话"
-      );
+      expect(within(sidebar).queryByTestId("sidebar-cloud-empty-hint")).toBeNull();
+      expect(screen.queryByTestId("cloud-resume-empty-card")).toBeNull();
     } finally {
       useHarnessStore.setState({ init: origInit });
     }
@@ -22383,5 +22401,234 @@ describe("Issue #174: Human Takeover 一次性 VNC 票据失效重签、仅关�
       mimeType: "text/markdown"
     });
     expect("sessionId" in (uploadFile.mock.calls[1]?.[0] ?? {})).toBe(false);
+  });
+});
+
+describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204 #206)", () => {
+  const initialStoreSnapshotUx = useHarnessStore.getState();
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState(initialStoreSnapshotUx, true);
+  });
+
+  it("getTakeoverNextStepHint 仅返回简短原因，不重复按钮教学文案 (#201)", () => {
+    for (const reason of ["captcha", "login", "mfa", "manual"] as const) {
+      const hint = getTakeoverNextStepHint(reason, "browser");
+      expect(hint.length).toBeGreaterThan(0);
+      expect(hint).not.toContain("我已完成，交还 Agent");
+      expect(hint).not.toContain("取消接管");
+    }
+    const desktopHint = getTakeoverNextStepHint("manual", "desktop");
+    expect(desktopHint).toContain("未连接沙箱桌面实时画面");
+    expect(desktopHint).not.toContain("我已完成，交还 Agent");
+  });
+
+  it("接管面板打开时 RightInspector 不渲染重复提示；收起后仅提供单个重开入口 (#206)", () => {
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    useHarnessStore.setState({
+      activeSessionId: "sess-ux-206",
+      activeSessionStatus: "awaiting_takeover",
+      rightInspectorOpen: true,
+      openPanels: ["browser"],
+      environment: {
+        hostLabel: "Cloud Sandbox",
+        mode: "sandbox",
+        platform: "linux-container",
+        workspaceRoots: ["/workspace"],
+        activeRoot: "/workspace",
+        vncAvailable: true
+      },
+      pendingInterrupt: {
+        kind: "takeover",
+        interruptId: "int-ux-206",
+        reason: "captcha",
+        target: "browser",
+        url: "https://example.com/verify",
+        message: "需要完成验证码"
+      }
+    });
+
+    const { rerender } = render(<RightInspector platformBridge={bridge} />);
+    expect(screen.queryByTestId("inspector-takeover-alert")).toBeNull();
+    expect(screen.queryByTestId("inspector-reopen-takeover-btn")).toBeNull();
+    expect(screen.queryByTestId("inspector-browser-takeover-btn")).toBeNull();
+    expect(screen.queryByTestId("inspector-desktop-takeover-btn")).toBeNull();
+
+    // 收起接管面板后，仅显示单个「打开接管画面」入口
+    act(() => {
+      useHarnessStore.setState({ openPanels: [] });
+    });
+    rerender(<RightInspector platformBridge={bridge} />);
+    expect(screen.queryByTestId("inspector-takeover-alert")).toBeNull();
+    const reopenBtn = screen.getByTestId("inspector-reopen-takeover-btn");
+    expect(reopenBtn.textContent).toBe("打开接管画面");
+    expect(screen.queryByTestId("inspector-browser-takeover-btn")).toBeNull();
+    expect(screen.queryByTestId("inspector-desktop-takeover-btn")).toBeNull();
+
+    fireEvent.click(reopenBtn);
+    expect(useHarnessStore.getState().openPanels).toContain("browser");
+  });
+
+  it("RightInspector 在健康态隐藏控制权徽章与策略旁白，异常态统一使用「设备」文案 (#204)", () => {
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const baseControl = {
+      controllerClientId: "client-self-204",
+      controllerDeviceLabel: "当前设备",
+      controlledAt: "2026-11-30T00:00:00.000Z",
+      controlEpoch: 1,
+      allowRemoteControl: true
+    };
+
+    useHarnessStore.setState({
+      clientId: "client-self-204",
+      activeSessionId: "sess-ux-204",
+      activeSessionStatus: "idle",
+      rightInspectorOpen: true,
+      environment: {
+        hostLabel: "Cloud Sandbox",
+        mode: "sandbox",
+        platform: "linux-container",
+        workspaceRoots: ["/workspace"],
+        activeRoot: "/workspace",
+        vncAvailable: true
+      }
+    });
+
+    const { rerender } = render(<RightInspector platformBridge={bridge} />);
+    const locBox = screen.getByTestId("environment-execution-location");
+    expect(screen.queryByTestId("environment-control-holder")).toBeNull();
+    expect(locBox.textContent).toContain("云端沙箱");
+    expect(locBox.textContent).not.toContain("本窗口");
+    expect(locBox.textContent).not.toContain("允许远程接管");
+
+    // 本设备运行中：仍属于健康态，不出现「本窗口控制中」和策略旁白
+    act(() => {
+      useHarnessStore.setState({
+        activeSessionStatus: "running",
+        activeSessionControl: baseControl
+      });
+    });
+    rerender(<RightInspector platformBridge={bridge} />);
+    expect(screen.queryByTestId("environment-control-holder")).toBeNull();
+    expect(screen.getByTestId("environment-execution-location").textContent).not.toContain("本窗口控制中");
+    expect(screen.getByTestId("environment-execution-location").textContent).not.toContain("允许远程接管");
+
+    // 观察者态：展示「正在其他设备运行」，不含「窗口」
+    act(() => {
+      useHarnessStore.setState({
+        activeSessionControl: {
+          ...baseControl,
+          controllerClientId: "client-other",
+          controllerDeviceLabel: "MacBook Pro"
+        }
+      });
+    });
+    rerender(<RightInspector platformBridge={bridge} />);
+    const observerHolder = screen.getByTestId("environment-control-holder");
+    expect(observerHolder.textContent).toBe("正在其他设备运行");
+    expect(observerHolder.getAttribute("title")).toContain("MacBook Pro");
+    expect(screen.getByTestId("environment-execution-location").textContent).not.toContain("窗口");
+
+    // 被接管态：展示「已在其他设备被接管」，不含「窗口」
+    act(() => {
+      useHarnessStore.setState({
+        sessionControlTakenOverBy: {
+          clientId: "client-other",
+          deviceLabel: "iPad Safari",
+          takenOverAt: "2026-11-30T00:00:01.000Z"
+        }
+      });
+    });
+    rerender(<RightInspector platformBridge={bridge} />);
+    const takenOverHolder = screen.getByTestId("environment-control-holder");
+    expect(takenOverHolder.textContent).toBe("已在其他设备被接管");
+    expect(takenOverHolder.getAttribute("title")).toContain("iPad Safari");
+    expect(screen.getByTestId("environment-execution-location").textContent).not.toContain("窗口");
+  });
+
+  it("设置与分组表单精简已能从控件看出的说明文案 (#203)", () => {
+    useHarnessStore.setState({
+      settingsModalOpen: true,
+      leftSidebarOpen: true,
+      themePreference: "system",
+      theme: "light",
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        toolPermissionRules: { allow: [], ask: [], deny: [] },
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local",
+        gateways: []
+      } as HarnessSettings,
+      sessionGroups: [
+        {
+          id: "grp-ux-203",
+          name: "架构设计",
+          sortOrder: 0,
+          createdAt: "2026-11-30T00:00:00.000Z",
+          updatedAt: "2026-11-30T00:00:00.000Z"
+        }
+      ]
+    });
+
+    const { container: appearanceContainer } = render(<AppearancePreferencesSection embedded />);
+    expect(appearanceContainer.textContent).not.toContain(
+      "跟随系统会在操作系统切换浅色/深色模式时自动同步界面主题"
+    );
+    expect(appearanceContainer.textContent).not.toContain("同步缩放助手正文");
+    expect(screen.getByTestId("theme-system-resolved").textContent).toContain("当前：");
+    cleanup();
+
+    const { container: worktreeContainer } = render(<WorktreePreferencesSection embedded />);
+    expect(worktreeContainer.textContent).not.toContain(
+      "配置在 Git 仓库下新建对话时的独立分支前缀"
+    );
+    expect(worktreeContainer.textContent).not.toContain(
+      "开启后，运行中的会话可从其他设备或窗口查看状态并确认接管"
+    );
+    cleanup();
+
+    const { container: keySourceContainer } = render(
+      <ProviderKeySourceField
+        providerType="openai"
+        keySource="env"
+        onKeySourceChange={vi.fn()}
+        apiKey=""
+        onApiKeyChange={vi.fn()}
+        showApiKey={false}
+        onToggleShowApiKey={vi.fn()}
+        apiKeyEnv=""
+        onApiKeyEnvChange={vi.fn()}
+        apiKeyAriaLabel="API Key"
+        apiKeyEnvAriaLabel="环境变量名"
+      />
+    );
+    expect(keySourceContainer.textContent).not.toContain("不会将明文密钥写入本地 SQLite");
+    expect(keySourceContainer.textContent).not.toContain("process.env.");
+    expect(
+      (screen.getByLabelText("环境变量名") as HTMLInputElement).getAttribute("placeholder")
+    ).toBe("OPENAI_API_KEY");
+    cleanup();
+
+    render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+    fireEvent.click(screen.getByRole("button", { name: "分组设置：架构设计" }));
+    const groupForm = screen.getByTestId("session-group-dialog-form");
+    expect(groupForm.textContent).not.toContain("系统提示词注入顺序");
+    expect(
+      within(groupForm).getByLabelText("分组专属指令").getAttribute("placeholder")
+    ).toBe("可选，仅对该分组会话生效");
   });
 });

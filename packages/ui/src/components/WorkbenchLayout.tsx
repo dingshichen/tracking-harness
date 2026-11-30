@@ -523,13 +523,39 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         setToastAnchorStyle(null);
         return;
       }
-      const maxWidth = Math.max(180, Math.min(Math.floor(rect.width - 24), 512));
-      const rawCenter = Math.round(rect.left + rect.width / 2);
+      let leftBound = Math.max(8, rect.left);
+      let rightBound = Math.min(window.innerWidth - 8, rect.right);
+
+      if (!renderLeftSidebarInline && leftSidebarVisibleAnywhere) {
+        const leftDrawer = document.querySelector('aside[aria-label="左侧导航栏"]');
+        const leftRect = leftDrawer?.getBoundingClientRect();
+        if (leftRect && leftRect.width > 0) {
+          leftBound = Math.max(leftBound, leftRect.right + 8);
+        }
+      }
+      if (compactWorkspace && (sideChatOpen || rightInspectorOpen)) {
+        const rightDrawer = document.querySelector(
+          'aside[aria-label="侧边对话抽屉"], aside[aria-label="右侧检查器"]'
+        );
+        const rightRect = rightDrawer?.getBoundingClientRect();
+        if (rightRect && rightRect.width > 0) {
+          rightBound = Math.min(rightBound, rightRect.left - 8);
+        }
+      }
+
+      const hasSafeSpan = rightBound - leftBound >= 140;
+      const effectiveLeft = hasSafeSpan ? leftBound : Math.max(8, rect.left);
+      const effectiveRight = hasSafeSpan ? rightBound : Math.min(window.innerWidth - 8, rect.right);
+      const effectiveSpan = Math.max(120, effectiveRight - effectiveLeft);
+      const maxWidth = Math.max(120, Math.min(Math.floor(effectiveSpan - 16), 512));
+      const rawCenter = Math.round(effectiveLeft + effectiveSpan / 2);
       const halfLimit = Math.ceil(maxWidth / 2) + 8;
       const clampedLeft =
-        window.innerWidth > halfLimit * 2
-          ? Math.max(halfLimit, Math.min(rawCenter, window.innerWidth - halfLimit))
-          : Math.round(window.innerWidth / 2);
+        effectiveSpan >= maxWidth + 16
+          ? rawCenter
+          : window.innerWidth > halfLimit * 2
+            ? Math.max(halfLimit, Math.min(rawCenter, window.innerWidth - halfLimit))
+            : Math.round(window.innerWidth / 2);
       setToastAnchorStyle({ left: clampedLeft, maxWidth });
     };
     updateToastAnchor();
@@ -539,10 +565,17 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     toastMessage,
     hasOpenModal,
     showArtifact,
+    activeArtifactId,
     showDiff,
     showBrowser,
+    showTrace,
     renderLeftSidebarInline,
+    leftSidebarVisibleAnywhere,
+    leftSidebarOpen,
+    deferredLeftOverlayOpen,
+    compactWorkspace,
     rightInspectorVisible,
+    rightInspectorOpen,
     sideChatOpen,
     renderFilesPane,
     viewportWidth
