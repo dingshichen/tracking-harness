@@ -8,36 +8,183 @@ import { app, BrowserWindow, dialog, ipcMain, Notification, powerSaveBlocker, sh
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let mainWindow: BrowserWindow | null = null;
 let daemonProc: ChildProcess | null = null;
+let inFlightEnsureDaemon: Promise<{ ok: boolean; url: string; error?: string }> | null = null;
 let activePowerSaveBlockerId: number | null = null;
 const DAEMON_PORT = Number(process.env.HARNESS_SERVER_PORT || 14310);
 const DAEMON_URL = `http://127.0.0.1:${DAEMON_PORT}`;
 
-async function isDaemonHealthy(): Promise<boolean> {
+async function isFileExists(filePath: string): Promise<boolean> {
   try {
-    const res = await fetch(`${DAEMON_URL}/health`);
-    return res.ok;
+    const stat = await fs.stat(filePath);
+    return stat.isFile();
   } catch {
     return false;
   }
 }
 
-async function ensureLocalDaemon(): Promise<void> {
-  if (await isDaemonHealthy()) return;
+async function resolveDaemonScript(): Promise<string | null> {
+  const explicit = process.env.HARNESS_DAEMON_SCRIPT?.trim();
+  if (explicit && (await isFileExists(explicit))) {
+    return explicit;
+  }
 
-  const repoServerBin = path.resolve(
-    __dirname,
-    "../../../packages/harness-server/dist/bin/daemon.js"
-  );
-  const exists = await fs
-    .access(repoServerBin)
-    .then(() => true)
-    .catch(() => false);
-  if (!exists) return;
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resourcesPath) {
+    for (const candidate of [
+      path.join(resourcesPath, "daemon", "daemon.js"),
+      path.join(resourcesPath, "packages", "harness-server", "dist", "bin", "daemon.js"),
+      path.join(resourcesPath, "daemon.js")
+    ]) {
+      if (await isFileExists(candidate)) {
+        return candidate;
+      }
+    }
+  }
 
-  daemonProc = spawn(process.execPath, [repoServerBin, "--port", String(DAEMON_PORT)], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-    stdio: "ignore"
+  for (const startDir of [__dirname, process.cwd()]) {
+    let current = path.resolve(startDir);
+    for (let depth = 0; depth < 8; depth += 1) {
+      const candidate = path.join(current, "packages", "harness-server", "dist", "bin", "daemon.js");
+      if (await isFileExists(candidate)) {
+        return candidate;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  }
+  return null;
+}
+
+function resolveElectronWorkspaceRoot(scriptPath: string): string | null {
+  const explicit = process.env.HARNESS_WORKSPACE_ROOT?.trim();
+  if (explicit) return explicit;
+  const cwd = path.resolve(process.cwd());
+  const baseName = path.basename(cwd).toLowerCase();
+  if (baseName !== "desktop" && baseName !== "dist-electron" && baseName !== "electron") {
+    return cwd;
+  }
+  const suffix = path.join("packages", "harness-server", "dist", "bin", "daemon.js");
+  if (scriptPath.endsWith(suffix)) {
+    return path.resolve(path.dirname(scriptPath), "../../../..");
+  }
+  return null;
+}
+
+async function isDaemonHealthy(): Promise<boolean> {
+  try {
+    const res = await fetch(`${DAEMON_URL}/health`, {
+      signal: AbortSignal.timeout(800)
+    });
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => null)) as { ok?: unknown } | null;
+    return data?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureLocalDaemon(): Promise<{ ok: boolean; url: string; error?: string }> {
+  if (inFlightEnsureDaemon) {
+    return inFlightEnsureDaemon;
+  }
+
+  const run = (async (): Promise<{ ok: boolean; url: string; error?: string }> => {
+    if (await isDaemonHealthy()) {
+      return { ok: true, url: DAEMON_URL };
+    }
+
+    let stderrTail = "";
+    let earlyExitError: string | null = null;
+    let detachListeners: (() => void) | null = null;
+
+    if (!daemonProc || daemonProc.exitCode !== null || daemonProc.killed) {
+      const script = await resolveDaemonScript();
+      if (!script) {
+        return {
+          ok: false,
+          url: DAEMON_URL,
+          error:
+            "未找到本地守护进程入口（packages/harness-server/dist/bin/daemon.js），请先在仓库根目录执行 pnpm build。"
+        };
+      }
+
+      const args = [script, "--port", String(DAEMON_PORT)];
+      if (!process.env.HARNESS_DB_PATH?.trim()) {
+        const userDataDir = app.getPath("userData");
+        await fs.mkdir(userDataDir, { recursive: true }).catch(() => {});
+        args.push("--db", path.join(userDataDir, "harness.db"));
+      }
+      const workspaceRoot = resolveElectronWorkspaceRoot(script);
+      if (workspaceRoot) {
+        args.push("--workspace", workspaceRoot);
+      }
+
+      const proc = spawn(process.execPath, args, {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        stdio: ["ignore", "ignore", "pipe"]
+      });
+      daemonProc = proc;
+
+      const onStderr = (chunk: Buffer) => {
+        stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4096);
+      };
+      const onError = (err: Error) => {
+        earlyExitError = `启动本地守护进程失败：${err.message}`;
+      };
+      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        if (daemonProc === proc) {
+          daemonProc = null;
+        }
+        const detail = stderrTail.trim();
+        const reason = signal ? `信号 ${signal}` : `退出码 ${code ?? "未知"}`;
+        earlyExitError = detail
+          ? `本地守护进程启动后异常退出（${reason}）：${detail.slice(-500)}`
+          : `本地守护进程启动后异常退出（${reason}）`;
+      };
+
+      proc.stderr?.on("data", onStderr);
+      proc.once("error", onError);
+      proc.once("exit", onExit);
+      detachListeners = () => {
+        proc.stderr?.off("data", onStderr);
+        proc.off("error", onError);
+        proc.off("exit", onExit);
+        proc.stderr?.resume();
+      };
+    }
+
+    try {
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        if (await isDaemonHealthy()) {
+          return { ok: true, url: DAEMON_URL };
+        }
+        if (earlyExitError) {
+          return { ok: false, url: DAEMON_URL, error: earlyExitError };
+        }
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+
+      const detail = stderrTail.trim();
+      return {
+        ok: false,
+        url: DAEMON_URL,
+        error: detail
+          ? `等待本地守护进程就绪超时（${DAEMON_URL}）：${detail.slice(-500)}`
+          : `等待本地守护进程就绪超时（${DAEMON_URL}）`
+      };
+    } finally {
+      detachListeners?.();
+    }
+  })();
+
+  inFlightEnsureDaemon = run.finally(() => {
+    if (inFlightEnsureDaemon === run) {
+      inFlightEnsureDaemon = null;
+    }
   });
+  return inFlightEnsureDaemon;
 }
 
 function createWindow(): void {
@@ -86,6 +233,7 @@ ipcMain.handle("window:close", () => {
 });
 
 ipcMain.handle("daemon:url", () => DAEMON_URL);
+ipcMain.handle("daemon:ensure", async () => ensureLocalDaemon());
 
 function readCliFlagValue(flagName: string): string | null {
   const prefix = `${flagName}=`;
@@ -456,7 +604,7 @@ ipcMain.handle(
 );
 
 app.whenReady().then(async () => {
-  await ensureLocalDaemon();
+  void ensureLocalDaemon();
   createWindow();
 
   app.on("activate", () => {

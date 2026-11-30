@@ -3,6 +3,7 @@ import { inferMimeTypeFromFilename } from "@tracking-harness/protocol";
 import {
   createBrowserPlatformBridge,
   VncTakeoverViewport,
+  type EnsureLocalDaemonResult,
   type IPlatformBridge,
   type PersistedAuthSession,
   type PlatformKind
@@ -76,6 +77,12 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       defaultControlCenterUrl: configuredCcUrl?.trim() || defaultControlCenterUrl,
       defaultControlCenterPortalUrl: configuredPortalUrl?.trim() || defaultControlCenterPortalUrl,
       requireControlCenterAuth: true,
+      ensureLocalDaemon: async () =>
+        invoke<EnsureLocalDaemonResult>("ensure_local_daemon").catch((err) => ({
+          ok: false,
+          url: daemonUrl,
+          error: err instanceof Error ? err.message : String(err)
+        })),
       openExternalUrl: async (url: string) => {
         await invoke("open_external_url", { url });
       },
@@ -162,6 +169,14 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       defaultControlCenterUrl: configuredCcUrl?.trim() || defaultControlCenterUrl,
       defaultControlCenterPortalUrl: configuredPortalUrl?.trim() || defaultControlCenterPortalUrl,
       requireControlCenterAuth: true,
+      ensureLocalDaemon: api.ensureLocalDaemon
+        ? async () =>
+            api.ensureLocalDaemon!().catch((err) => ({
+              ok: false,
+              url: daemonUrl,
+              error: err instanceof Error ? err.message : String(err)
+            }))
+        : undefined,
       loadAuthSession: api.loadAuthSession,
       saveAuthSession: api.saveAuthSession,
       minimizeWindow: api.minimizeWindow,

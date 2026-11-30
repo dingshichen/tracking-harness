@@ -20085,6 +20085,364 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       useHarnessStore.setState({ init: origInit });
     }
   });
+
+  describe("Desktop 本地守护进程就绪探测、切回重连与中文断线提示", () => {
+    afterEach(() => {
+      cleanup();
+    });
+
+    it("桌面端启动与从云端切回本机时先调用 ensureLocalDaemon 再同步上下文并初始化 RPC", async () => {
+      const cloudUrl = "http://127.0.0.1:17721";
+      const localUrl = "http://127.0.0.1:14310";
+      const localS1 = createSessionSummary({
+        id: "local-daemon-s1",
+        title: "本地守护会话",
+        workspaceRoot: "D:/local-repo"
+      });
+      const cloudS1 = createSessionSummary({
+        id: "cloud-daemon-s1",
+        title: "云端会话",
+        workspaceRoot: "/workspace"
+      });
+
+      const callOrder: string[] = [];
+
+      installCloudFetchRouter({
+        cloudUrl,
+        localUrl,
+        localSessions: [localS1],
+        localDetails: {
+          [localS1.id]: {
+            detail: {
+              session: localS1,
+              events: [],
+              todos: [],
+              diffs: [],
+              artifacts: [],
+              environment: {
+                hostLabel: "This computer",
+                mode: "local",
+                platform: "win32",
+                workspaceRoots: ["D:/local-repo"],
+                activeRoot: "D:/local-repo"
+              }
+            }
+          }
+        },
+        workspaces: [
+          {
+            id: "ws-desktop-switch",
+            name: "云端沙箱",
+            lastActiveSessionId: cloudS1.id,
+            sessions: [cloudS1],
+            details: {
+              [cloudS1.id]: {
+                detail: {
+                  session: cloudS1,
+                  events: [],
+                  todos: [],
+                  diffs: [],
+                  artifacts: [],
+                  environment: {
+                    hostLabel: "Cloud Sandbox",
+                    mode: "sandbox",
+                    platform: "linux",
+                    sandboxId: "sb-switch",
+                    workspaceRoots: ["/workspace"],
+                    activeRoot: "/workspace"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      });
+
+      // 在 installCloudFetchRouter 之后再包一层记录顺序，确保能同时拦截两者
+      const routedFetch = globalThis.fetch;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.startsWith(`${localUrl}/internal/runtime-context`)) {
+          callOrder.push("sync-runtime-context");
+        } else if (url.startsWith(`${localUrl}/rpc`)) {
+          const body = init?.body ? (JSON.parse(String(init.body)) as { method?: string }) : {};
+          callOrder.push(`local-rpc:${body.method ?? ""}`);
+        }
+        return routedFetch(input, init);
+      });
+
+      const ccClient = new ControlCenterClient(cloudUrl);
+      ccClient.setTokens("access-daemon-ok", "refresh-daemon-ok");
+      vi.spyOn(ccClient, "refreshWithToken").mockResolvedValue({
+        accessToken: "access-daemon-ok",
+        refreshToken: "refresh-daemon-ok",
+        expiresInSec: 900,
+        user: {
+          id: "user-1",
+          email: "alice@example.com",
+          displayName: "Alice",
+          platformRole: "user",
+          status: "active",
+          createdAt: new Date().toISOString()
+        },
+        activeOrg: {
+          id: "org-1",
+          slug: "acme",
+          name: "Acme",
+          status: "active",
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["ask", "plan", "code", "auto"],
+          maxSandboxes: 5,
+          maxRunningSandboxes: 5,
+          sandboxImage: "img",
+          systemInstructionsPrefix: "",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        },
+        orgRole: "member",
+        organizations: []
+      });
+
+      const ensureLocalDaemon = vi.fn(async () => {
+        callOrder.push("ensure-local-daemon");
+        return { ok: true, url: localUrl };
+      });
+
+      useHarnessStore.setState({ controlCenterClient: ccClient });
+      const bridge = createBrowserPlatformBridge({
+        platform: "windows",
+        isDesktop: true,
+        runtimeMode: "local-daemon",
+        supportsCloudSessions: true,
+        defaultServerUrl: localUrl,
+        localDaemonUrl: localUrl,
+        defaultControlCenterUrl: cloudUrl,
+        requireControlCenterAuth: true,
+        ensureLocalDaemon
+      });
+      await bridge.saveAuthSession?.({
+        controlCenterUrl: cloudUrl,
+        refreshToken: "refresh-daemon-ok"
+      });
+
+      await useHarnessStore.getState().bootstrapControlCenter(bridge);
+      expect(ensureLocalDaemon).toHaveBeenCalledTimes(1);
+      expect(callOrder[0]).toBe("ensure-local-daemon");
+      const firstSyncIdx = callOrder.indexOf("sync-runtime-context");
+      const firstRpcIdx = callOrder.findIndex((item) => item.startsWith("local-rpc:"));
+      expect(firstSyncIdx).toBeGreaterThan(0);
+      expect(firstRpcIdx).toBeGreaterThan(firstSyncIdx);
+      expect(useHarnessStore.getState().connected).toBe(true);
+
+      // 切到云端不触发 ensureLocalDaemon，再切回本机时再次触发且成功建连
+      callOrder.length = 0;
+      await useHarnessStore.getState().switchExecutionMode("cloud");
+      expect(ensureLocalDaemon).toHaveBeenCalledTimes(1);
+      expect(useHarnessStore.getState().executionMode).toBe("cloud");
+
+      await useHarnessStore.getState().switchExecutionMode("local-daemon");
+      expect(ensureLocalDaemon).toHaveBeenCalledTimes(2);
+      expect(callOrder[0]).toBe("ensure-local-daemon");
+      expect(callOrder.indexOf("sync-runtime-context")).toBeGreaterThan(0);
+      expect(useHarnessStore.getState().executionMode).toBe("local-daemon");
+      expect(useHarnessStore.getState().connected).toBe(true);
+      expect(useHarnessStore.getState().connectionError).toBeNull();
+    });
+
+    it("ensureLocalDaemon 首次失败后展示中文错误，点击顶栏重试后拉起守护进程并恢复连接", async () => {
+      const cloudUrl = "http://127.0.0.1:17721";
+      const localUrl = "http://127.0.0.1:14310";
+      const localS1 = createSessionSummary({
+        id: "local-retry-s1",
+        title: "重试恢复会话",
+        workspaceRoot: "D:/local-repo"
+      });
+      const cloudS1 = createSessionSummary({
+        id: "cloud-retry-s1",
+        title: "云端初始会话",
+        workspaceRoot: "/workspace"
+      });
+
+      installCloudFetchRouter({
+        cloudUrl,
+        localUrl,
+        localSessions: [localS1],
+        localDetails: {
+          [localS1.id]: {
+            detail: {
+              session: localS1,
+              events: [],
+              todos: [],
+              diffs: [],
+              artifacts: [],
+              environment: {
+                hostLabel: "This computer",
+                mode: "local",
+                platform: "win32",
+                workspaceRoots: ["D:/local-repo"],
+                activeRoot: "D:/local-repo"
+              }
+            }
+          }
+        },
+        workspaces: [
+          {
+            id: "ws-retry",
+            name: "云端沙箱",
+            lastActiveSessionId: cloudS1.id,
+            sessions: [cloudS1],
+            details: {
+              [cloudS1.id]: {
+                detail: {
+                  session: cloudS1,
+                  events: [],
+                  todos: [],
+                  diffs: [],
+                  artifacts: [],
+                  environment: {
+                    hostLabel: "Cloud Sandbox",
+                    mode: "sandbox",
+                    platform: "linux",
+                    sandboxId: "sb-retry",
+                    workspaceRoots: ["/workspace"],
+                    activeRoot: "/workspace"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      });
+
+      const routedFetch = globalThis.fetch;
+      let runtimeSyncCount = 0;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.startsWith(`${localUrl}/internal/runtime-context`)) {
+          runtimeSyncCount += 1;
+        }
+        return routedFetch(input, init);
+      });
+
+      const ccClient = new ControlCenterClient(cloudUrl);
+      ccClient.setTokens("access-retry", "refresh-retry");
+      vi.spyOn(ccClient, "refreshWithToken").mockResolvedValue({
+        accessToken: "access-retry",
+        refreshToken: "refresh-retry",
+        expiresInSec: 900,
+        user: {
+          id: "user-1",
+          email: "alice@example.com",
+          displayName: "Alice",
+          platformRole: "user",
+          status: "active",
+          createdAt: new Date().toISOString()
+        },
+        activeOrg: {
+          id: "org-1",
+          slug: "acme",
+          name: "Acme",
+          status: "active",
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["ask", "plan", "code", "auto"],
+          maxSandboxes: 5,
+          maxRunningSandboxes: 5,
+          sandboxImage: "img",
+          systemInstructionsPrefix: "",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        },
+        orgRole: "member",
+        organizations: []
+      });
+
+      const ensureLocalDaemon = vi
+        .fn<() => Promise<{ ok: boolean; url?: string; error?: string }>>()
+        .mockResolvedValueOnce({ ok: true, url: localUrl })
+        .mockResolvedValueOnce({
+          ok: false,
+          url: localUrl,
+          error: "未找到本地守护进程入口，请先执行 pnpm build"
+        })
+        .mockResolvedValueOnce({ ok: true, url: localUrl });
+
+      useHarnessStore.setState({ controlCenterClient: ccClient });
+      const bridge = createBrowserPlatformBridge({
+        platform: "windows",
+        isDesktop: true,
+        runtimeMode: "local-daemon",
+        supportsCloudSessions: true,
+        defaultServerUrl: localUrl,
+        localDaemonUrl: localUrl,
+        defaultControlCenterUrl: cloudUrl,
+        requireControlCenterAuth: true,
+        ensureLocalDaemon
+      });
+      await bridge.saveAuthSession?.({ controlCenterUrl: cloudUrl, refreshToken: "refresh-retry" });
+
+      await useHarnessStore.getState().bootstrapControlCenter(bridge);
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      // 先切到云端，再模拟切回本地时守护进程启动失败
+      await act(async () => {
+        await useHarnessStore.getState().switchExecutionMode("cloud");
+      });
+      useHarnessStore.setState({ managedTokenExpiresAt: null });
+      runtimeSyncCount = 0;
+
+      await act(async () => {
+        await useHarnessStore.getState().switchExecutionMode("local-daemon");
+      });
+
+      expect(useHarnessStore.getState().connected).toBe(false);
+      expect(useHarnessStore.getState().connectionError).toBe(
+        "未找到本地守护进程入口，请先执行 pnpm build"
+      );
+      expect(screen.getByText("已断开（未找到本地守护进程入口，请先执行 pnpm build）")).toBeTruthy();
+      expect(runtimeSyncCount).toBe(0);
+      expect(ensureLocalDaemon).toHaveBeenCalledTimes(2);
+
+      // 点击顶栏「重试」，再次触发 ensureLocalDaemon 并补做上下文同步后恢复连接
+      fireEvent.click(screen.getByText("重试"));
+      expect(ensureLocalDaemon).toHaveBeenCalledTimes(3);
+      await waitFor(() => {
+        expect(useHarnessStore.getState().connectionError).toBeNull();
+        expect(useHarnessStore.getState().connected).toBe(true);
+      });
+      expect(ensureLocalDaemon).toHaveBeenCalledTimes(3);
+      expect(runtimeSyncCount).toBe(1);
+      expect(useHarnessStore.getState().connectionError).toBeNull();
+    });
+
+    it("无 ensureLocalDaemon 的本地模式遇到 Failed to fetch 时映射为中文断线提示", async () => {
+      const localUrl = "http://127.0.0.1:14310";
+      vi.spyOn(HarnessRpcClient.prototype, "call").mockRejectedValue(
+        new TypeError("Failed to fetch")
+      );
+
+      const bridge = createBrowserPlatformBridge({
+        platform: "windows",
+        isDesktop: true,
+        runtimeMode: "local-daemon",
+        defaultServerUrl: localUrl,
+        localDaemonUrl: localUrl
+      });
+
+      useHarnessStore.setState({
+        platformBridge: bridge,
+        executionMode: "local-daemon",
+        authStatus: "authenticated"
+      });
+
+      await useHarnessStore.getState().init(localUrl);
+      expect(useHarnessStore.getState().connected).toBe(false);
+      expect(useHarnessStore.getState().connectionError).toBe(
+        `无法连接本地守护进程（${localUrl}），请确认本地服务已启动`
+      );
+    });
+  });
 });
 
 describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥夺权与 Desktop 云端切换", () => {

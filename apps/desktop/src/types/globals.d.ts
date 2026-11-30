@@ -9,6 +9,7 @@ interface ElectronBridgeApi {
   pickFolder: () => Promise<string | null>;
   pickFiles: () => Promise<Array<{ name: string; path: string; mimeType?: string; contentBase64: string }>>;
   getDaemonUrl: () => Promise<string>;
+  ensureLocalDaemon?: () => Promise<{ ok: boolean; url?: string; error?: string }>;
   getControlCenterUrl?: () => Promise<string | null>;
   getControlCenterPortalUrl?: () => Promise<string | null>;
   openExternalUrl: (url: string) => Promise<void>;

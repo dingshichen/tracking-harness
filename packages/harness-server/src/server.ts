@@ -83,6 +83,12 @@ export async function createHarnessServer(
 
   const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 });
   await app.register(cors, { origin: true });
+  // 兼容 Chromium/WebView2 Private Network Access 预检（如 https/tauri 源访问 127.0.0.1）
+  app.addHook("onSend", async (request, reply) => {
+    if (request.headers["access-control-request-private-network"] === "true") {
+      reply.header("Access-Control-Allow-Private-Network", "true");
+    }
+  });
   await app.register(websocket);
 
   const expectedInternalToken = options.internalToken?.trim() || "";

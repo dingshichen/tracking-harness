@@ -2851,4 +2851,31 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       abortedToolEv?.event.type === "tool.completed" ? abortedToolEv.event.result : ""
     ).toContain("takeover_aborted");
   }, 25_000);
+
+  it("returns Access-Control-Allow-Private-Network header on PNA preflight requests", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-pna-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const preflightRes = await fetch(`${baseUrl}/rpc`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://tauri.localhost",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Private-Network": "true"
+      }
+    });
+    expect(preflightRes.ok).toBe(true);
+    expect(preflightRes.headers.get("access-control-allow-private-network")).toBe("true");
+  });
 });

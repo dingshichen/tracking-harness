@@ -14,6 +14,12 @@ export interface PersistedAuthSession {
   refreshToken: string;
 }
 
+export interface EnsureLocalDaemonResult {
+  ok: boolean;
+  url?: string;
+  error?: string;
+}
+
 export type BridgeRuntimeMode = "cloud" | "local-daemon";
 
 export interface SsoLoopbackStartResult {
@@ -46,6 +52,7 @@ export interface IPlatformBridge {
   readonly defaultControlCenterPortalUrl?: string;
   readonly localDaemonUrl?: string;
   readonly requireControlCenterAuth?: boolean;
+  ensureLocalDaemon?: () => Promise<EnsureLocalDaemonResult>;
   minimizeWindow?: () => Promise<void>;
   toggleMaximizeWindow?: () => Promise<void>;
   closeWindow?: () => Promise<void>;
