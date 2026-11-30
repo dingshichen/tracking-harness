@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -682,25 +682,89 @@ fn save_auth_session(
     }
 }
 
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+fn find_local_daemon_script() -> Option<(PathBuf, Option<PathBuf>)> {
+    let rel = PathBuf::from("packages/harness-server/dist/bin/daemon.js");
+    let mut candidates: Vec<PathBuf> = vec![
+        PathBuf::from("../../../packages/harness-server/dist/bin/daemon.js"),
+        PathBuf::from("../../packages/harness-server/dist/bin/daemon.js"),
+        PathBuf::from("../packages/harness-server/dist/bin/daemon.js"),
+        rel.clone(),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../packages/harness-server/dist/bin/daemon.js"),
+    ];
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir_opt = exe.parent();
+        for _ in 0..8 {
+            if let Some(dir) = dir_opt {
+                candidates.push(dir.join(&rel));
+                dir_opt = dir.parent();
+            } else {
+                break;
+            }
+        }
+    }
+
+    let script = candidates.into_iter().find(|p| p.exists())?;
+    let canonical = strip_windows_verbatim_prefix(std::fs::canonicalize(&script).unwrap_or(script));
+    let repo_root = canonical
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .map(PathBuf::from)
+        .filter(|root| root.join("package.json").exists());
+    Some((canonical, repo_root))
+}
+
 fn spawn_local_daemon_if_needed() -> Option<Child> {
     let port = daemon_port();
     if TcpStream::connect(("127.0.0.1", port)).is_ok() {
         return None;
     }
 
-    let candidates = [
-        PathBuf::from("../../packages/harness-server/dist/bin/daemon.js"),
-        PathBuf::from("../packages/harness-server/dist/bin/daemon.js"),
-        PathBuf::from("packages/harness-server/dist/bin/daemon.js")
-    ];
-
-    let script = candidates.into_iter().find(|p| p.exists())?;
-    Command::new("node")
-        .arg(script)
+    let (script, repo_root) = find_local_daemon_script()?;
+    let mut cmd = Command::new("node");
+    cmd.arg(script)
         .arg("--port")
         .arg(port.to_string())
-        .spawn()
-        .ok()
+        .stdin(Stdio::null());
+    if let Some(root) = repo_root {
+        cmd.current_dir(root);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd.spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_millis(2000);
+    while Instant::now() < deadline {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Some(child)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

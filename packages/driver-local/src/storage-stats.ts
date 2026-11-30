@@ -60,5 +60,6 @@ export function isPathSameOrInside(rootPath: string, candidatePath: string): boo
   const candResolved = path.resolve(candidatePath);
   const rootNorm = process.platform === "win32" ? rootResolved.toLowerCase() : rootResolved;
   const candNorm = process.platform === "win32" ? candResolved.toLowerCase() : candResolved;
-  return candNorm === rootNorm || candNorm.startsWith(`${rootNorm}${path.sep}`);
+  const rootPrefix = rootNorm.endsWith(path.sep) ? rootNorm : `${rootNorm}${path.sep}`;
+  return candNorm === rootNorm || candNorm.startsWith(rootPrefix);
 }

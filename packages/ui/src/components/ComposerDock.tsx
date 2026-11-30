@@ -1079,6 +1079,10 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   const handlePickFolder = async () => {
     closePlusMenu();
+    if (isRunning) {
+      showToast("任务运行中暂不支持切换工作目录。");
+      return;
+    }
     if (
       platformBridge.pickFolder &&
       (environment?.mode === "local" ||
@@ -1091,7 +1095,17 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           showToast(`已挂载文件夹：${dir}`);
         }
       } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
+        const reason =
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+              ? err
+              : typeof err === "object" &&
+                  err !== null &&
+                  "message" in err &&
+                  typeof (err as { message?: unknown }).message === "string"
+                ? (err as { message: string }).message
+                : String(err);
         showToast(`挂载文件夹失败：${reason || "未知错误"}`);
       }
       return;

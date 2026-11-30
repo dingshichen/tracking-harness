@@ -45,7 +45,8 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
 
     const rootNorm = process.platform === "win32" ? this.rootPath.toLowerCase() : this.rootPath;
     const candNorm = process.platform === "win32" ? candidate.toLowerCase() : candidate;
-    if (candNorm !== rootNorm && !candNorm.startsWith(`${rootNorm}${path.sep}`)) {
+    const rootPrefix = rootNorm.endsWith(path.sep) ? rootNorm : `${rootNorm}${path.sep}`;
+    if (candNorm !== rootNorm && !candNorm.startsWith(rootPrefix)) {
       throw new Error(`Sandbox path traversal denied: ${targetPath}`);
     }
     const rel = path.relative(this.rootPath, candidate).replaceAll("\\", "/");

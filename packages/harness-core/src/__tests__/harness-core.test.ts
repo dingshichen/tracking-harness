@@ -3206,6 +3206,16 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     expect(preview.totalTokens).toBeGreaterThan(0);
   });
 
+  it("mounts workspace gracefully when provided sessionId does not exist in persistence", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    const env = await engine.mountWorkspace("sess-missing-id", "/workspace/fallback-dir");
+    expect(env.activeRoot).toBe("/workspace/fallback-dir");
+    expect(driver.fs.getRootPath()).toBe("/workspace/fallback-dir");
+  });
+
   it("isolates parallel Code Worktree sessions across FS, diffs, fork, and safe cleanup (#105)", async () => {
     const baseDriver = createInMemoryDriver();
     const filesByRoot = new Map<string, Map<string, string>>([

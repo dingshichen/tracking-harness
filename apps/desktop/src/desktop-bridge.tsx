@@ -104,7 +104,9 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       closeWindow: () => win.close(),
       pickFolder: async () => {
         const selected = await open({ directory: true, multiple: false });
-        return typeof selected === "string" ? selected : null;
+        const raw = Array.isArray(selected) ? selected[0] : selected;
+        const trimmed = typeof raw === "string" ? raw.trim() : "";
+        return trimmed || null;
       },
       pickFiles: async () => {
         const selected = await open({ directory: false, multiple: true });

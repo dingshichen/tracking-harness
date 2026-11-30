@@ -10,7 +10,9 @@ import {
   createLocalDriver,
   detectGitContext,
   inspectGitWorktree,
+  isPathSameOrInside,
   listGitBranches,
+  LocalFileSystemDriver,
   normalizeSkillText,
   parseSkillFrontmatter,
   removeGitWorktree
@@ -1601,5 +1603,19 @@ describe("driver-local", () => {
     } finally {
       await driver.close();
     }
+  });
+
+  it("handles drive/filesystem root paths without double-separator boundary false negatives", async () => {
+    const fsRoot = path.parse(process.cwd()).root;
+    const childPath = path.join(fsRoot, "sample-project", "README.md");
+
+    expect(isPathSameOrInside(fsRoot, fsRoot)).toBe(true);
+    expect(isPathSameOrInside(fsRoot, childPath)).toBe(true);
+
+    const fsDriver = new LocalFileSystemDriver(fsRoot);
+    expect(fsDriver.getRootPath()).toBe(path.resolve(fsRoot));
+    // 根目录挂载后列举与探测子路径不应因双分隔符误判 Path traversal denied
+    await expect(fsDriver.lsInfo("/")).resolves.toEqual(expect.any(Array));
+    await expect(fsDriver.exists("/__non_existent_probe__")).resolves.toBe(false);
   });
 });

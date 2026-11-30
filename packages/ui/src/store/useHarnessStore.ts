@@ -115,6 +115,7 @@ import {
   dispatchPlatformNotification,
   isWorkbenchWindowFocused,
   mergeRecentWorkspaceRoots,
+  normalizeWorkspacePathKey,
   parseInitialUiPrefs,
   readScopedActiveSessionId,
   readStoredUiPrefs,
@@ -6054,6 +6055,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               ...item,
               status: detail.session.status,
               title: detail.session.title,
+              workspaceRoot: detail.session.workspaceRoot,
               updatedAt: detail.session.updatedAt,
               ...(detail.session.control ? { control: detail.session.control } : {}),
               isUnread: wasUnread ? false : item.isUnread,
@@ -7402,25 +7404,58 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       "workspace.mount",
       activeSessionId ? { sessionId: activeSessionId, rootPath } : { rootPath }
     );
-    const [tree, skills, memories] = await Promise.all([
-      client.call("workspace.tree", { maxDepth: 3 }),
-      client.call("skills.list"),
-      client.call("memories.list")
+    const [treeRes, skillsRes, memoriesRes] = await Promise.all([
+      client
+        .call(
+          "workspace.tree",
+          activeSessionId ? { sessionId: activeSessionId, maxDepth: 3 } : { maxDepth: 3 }
+        )
+        .catch(() => null),
+      client.call("skills.list").catch(() => null),
+      client.call("memories.list").catch(() => null)
     ]);
     const mountedRoot = env.gitRepoRoot || env.activeRoot || rootPath;
+    const nextWorkspaceRoot = env.activeRoot || rootPath;
+    const nextWorkspaceKey = normalizeWorkspacePathKey(nextWorkspaceRoot);
     set((s) => ({
+      connected: true,
+      connectionError: null,
       environment: env,
-      workspaceTree: tree,
-      skills,
-      memories,
+      workspaceTree: Array.isArray(treeRes) ? treeRes : s.workspaceTree,
+      skills: Array.isArray(skillsRes) ? skillsRes : s.skills,
+      memories: Array.isArray(memoriesRes) ? memoriesRes : s.memories,
       recentWorkspaceRoots: mergeRecentWorkspaceRoots(
         s.recentWorkspaceRoots,
         mountedRoot ? [mountedRoot] : []
       ),
       activePresetId: null,
+      ...(activeSessionId
+        ? {
+            sessions: s.sessions.map((item) => {
+              if (item.id !== activeSessionId) return item;
+              const keepWorktree =
+                Boolean(item.worktree) &&
+                Boolean(nextWorkspaceKey) &&
+                normalizeWorkspacePathKey(item.worktree!.path) === nextWorkspaceKey;
+              return {
+                ...item,
+                workspaceRoot: nextWorkspaceRoot,
+                worktree: keepWorktree ? item.worktree : undefined
+              };
+            }),
+            ...(s.activeEphemeralSession?.id === activeSessionId
+              ? {
+                  activeEphemeralSession: {
+                    ...s.activeEphemeralSession,
+                    workspaceRoot: nextWorkspaceRoot
+                  }
+                }
+              : {})
+          }
+        : {}),
       ...(s.activeSessionId === null
         ? {
-            pendingSessionWorkspaceRoot: env.activeRoot || rootPath,
+            pendingSessionWorkspaceRoot: nextWorkspaceRoot,
             pendingSessionUseWorktree: isEnvironmentGitRepo(env)
               ? Boolean(s.settings?.worktreePreferences?.defaultUseWorktree)
               : false

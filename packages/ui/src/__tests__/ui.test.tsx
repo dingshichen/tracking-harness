@@ -17538,6 +17538,163 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
     expect(screen.queryByTestId("composer-worktree-toggle")).toBeNull();
   });
 
+  it("本地对话模式下带 Worktree 会话切目录后同步更新会话根目录与底栏显示，且次要刷新异常不误报挂载失败", async () => {
+    const now = "2026-11-30T08:00:00.000Z";
+    const wtSession: SessionSummary = {
+      id: "sess-local-wt",
+      title: "本地 Worktree 会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "D:/work/worktrees/wt-1",
+      worktree: {
+        path: "D:/work/worktrees/wt-1",
+        branch: "th/demo",
+        repoRoot: "D:/work/repo-alpha",
+        baseBranch: "main"
+      },
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const nextEnv: EnvironmentInfo = {
+      hostLabel: "本机",
+      mode: "local",
+      platform: "win32 (x64)",
+      workspaceRoots: ["D:/work/picked-folder"],
+      activeRoot: "D:/work/picked-folder",
+      isGitRepo: false,
+      vncAvailable: false
+    };
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "workspace.mount") {
+        expect(params).toEqual({ sessionId: wtSession.id, rootPath: "D:/work/picked-folder" });
+        return nextEnv;
+      }
+      if (method === "workspace.tree") {
+        throw new Error("Tree load timeout");
+      }
+      if (method === "skills.list") {
+        throw new Error("Skills list unavailable");
+      }
+      if (method === "memories.list") return [];
+      if (method === "workspace.contextPreview") return null;
+      if (method === "session.get") {
+        return {
+          session: { ...wtSession, workspaceRoot: "D:/work/picked-folder", worktree: undefined },
+          events: [],
+          artifacts: [],
+          diffs: [],
+          todos: [],
+          environment: nextEnv
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: false,
+      executionMode: "local-daemon",
+      sessions: [wtSession],
+      activeSessionId: wtSession.id,
+      activeSessionStatus: "idle",
+      environment: {
+        hostLabel: "本机",
+        mode: "local",
+        platform: "win32 (x64)",
+        workspaceRoots: ["D:/work/worktrees/wt-1"],
+        activeRoot: "D:/work/worktrees/wt-1",
+        isGitRepo: true,
+        gitRepoRoot: "D:/work/repo-alpha",
+        gitBranch: "th/demo",
+        vncAvailable: false
+      }
+    });
+
+    const pickFolderMock = vi.fn(async () => "D:/work/picked-folder");
+    const bridge = createBrowserPlatformBridge({
+      isDesktop: true,
+      runtimeMode: "local-daemon",
+      platform: "windows"
+    });
+    render(<WorkbenchLayout platformBridge={{ ...bridge, pickFolder: pickFolderMock }} />);
+
+    // 初始展示原 Worktree 主仓库名
+    expect(screen.getByTestId("composer-workspace-btn").textContent).toContain("repo-alpha");
+
+    // 点击工作目录 -> 打开文件夹...
+    fireEvent.click(screen.getByTestId("composer-workspace-btn"));
+    const popover = await screen.findByTestId("composer-workspace-popover");
+    await act(async () => {
+      fireEvent.click(within(popover).getByTestId("workspace-open-folder-btn"));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("composer-workspace-btn").textContent).toContain("picked-folder");
+    });
+    const updatedSession = useHarnessStore
+      .getState()
+      .sessions.find((s) => s.id === wtSession.id);
+    expect(updatedSession?.workspaceRoot).toBe("D:/work/picked-folder");
+    expect(updatedSession?.worktree).toBeUndefined();
+    expect(useHarnessStore.getState().connected).toBe(true);
+    expect(useHarnessStore.getState().toastMessage?.text).toContain("已挂载文件夹");
+    expect(call).toHaveBeenCalledWith("workspace.tree", {
+      sessionId: wtSession.id,
+      maxDepth: 3
+    });
+  });
+
+  it("任务运行中点击打开文件夹不触发 pickFolder 并给出中文提示", async () => {
+    const now = "2026-11-30T08:05:00.000Z";
+    const runningSession: SessionSummary = {
+      id: "sess-running-pick",
+      title: "运行中会话",
+      status: "running",
+      permissionMode: "auto",
+      workspaceRoot: "D:/work/repo-alpha",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const pickFolderMock = vi.fn(async () => "D:/work/other");
+
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async () => ({})),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      executionMode: "local-daemon",
+      sessions: [runningSession],
+      activeSessionId: runningSession.id,
+      activeSessionStatus: "running"
+    });
+
+    const bridge = createBrowserPlatformBridge({
+      isDesktop: true,
+      runtimeMode: "local-daemon",
+      platform: "windows"
+    });
+    render(<WorkbenchLayout platformBridge={{ ...bridge, pickFolder: pickFolderMock }} />);
+
+    fireEvent.click(screen.getByTestId("composer-workspace-btn"));
+    const popover = await screen.findByTestId("composer-workspace-popover");
+    fireEvent.click(within(popover).getByTestId("workspace-open-folder-btn"));
+
+    expect(pickFolderMock).not.toHaveBeenCalled();
+    expect(useHarnessStore.getState().toastMessage?.text).toContain("任务运行中暂不支持切换工作目录");
+  });
+
   it("发送消息后 0ms 乐观渲染单行动态过程栏，随思考与工具调用实时跳变且交错渲染不刷屏", async () => {
     const now = "2026-11-28T06:09:59.000Z";
     const sess: SessionSummary = {

@@ -1979,12 +1979,23 @@ export class HarnessEngine {
     const resolvedRoot = this.driver.fs.getRootPath();
     if (sessionId) {
       const existing = await this.driver.persistence.sessions.get(sessionId);
-      const keepWorktree = existing?.worktree && existing.worktree.path === resolvedRoot;
-      await this.driver.persistence.sessions.update(sessionId, {
-        workspaceRoot: resolvedRoot,
-        ...(existing?.worktree && !keepWorktree ? { worktree: null } : {}),
-        updatedAt: nowIso()
-      });
+      if (existing) {
+        const normalizedResolved = path.resolve(resolvedRoot);
+        const normalizedWorktree = existing.worktree?.path
+          ? path.resolve(existing.worktree.path)
+          : "";
+        const keepWorktree = Boolean(
+          normalizedWorktree &&
+            (process.platform === "win32"
+              ? normalizedWorktree.toLowerCase() === normalizedResolved.toLowerCase()
+              : normalizedWorktree === normalizedResolved)
+        );
+        await this.driver.persistence.sessions.update(sessionId, {
+          workspaceRoot: resolvedRoot,
+          ...(existing.worktree && !keepWorktree ? { worktree: null } : {}),
+          updatedAt: nowIso()
+        });
+      }
       this.activeAgents.delete(sessionId);
     }
     return this.driver.env.getEnvironmentInfo(resolvedRoot);
