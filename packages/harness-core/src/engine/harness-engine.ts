@@ -29,6 +29,7 @@ import {
   assertValidSessionTransition,
   evaluateMcpSandboxPolicy,
   DEFAULT_ALLOW_REMOTE_CONTROL,
+  extractLeadingSlashSkillToken,
   extractSearchDocsFromSessionEvents,
   formatSessionExport,
   getEnabledModels,
@@ -36,7 +37,9 @@ import {
   normalizeAutoArchiveDays,
   normalizeHarnessSettings,
   normalizeToolPermissionRules,
+  normalizeToolRulePatternList,
   normalizeTracePolicy,
+  parseSkillFrontmatterAllowedTools,
   redactMcpServerConfig,
   resolveEffectiveModelConfig,
   resolveEffectiveTraceLevel,
@@ -186,6 +189,7 @@ interface PendingInterruptInfo {
   kind: "approval" | "clarification" | "takeover";
   hitlToolCount?: number;
   traceRunId?: string;
+  activeSkillId?: string;
 }
 
 interface ResolvedModelExecutionTarget {
@@ -825,7 +829,7 @@ export class HarnessEngine {
   async readSkillFile(input: {
     id?: string;
     path?: string;
-  }): Promise<{ id: string; path: string; content: string }> {
+  }): Promise<{ id: string; path: string; content: string; allowedTools?: string[] }> {
     if (!this.driver.env.readSkillFile) {
       throw new Error("Reading skill files is not supported by the active driver.");
     }
@@ -846,10 +850,16 @@ export class HarnessEngine {
     if (content === null) {
       throw new Error(`Skill file not found: ${virtualPath}`);
     }
+    const isSkillManifest =
+      segments.length === 1 || segments[segments.length - 1] === "SKILL.md";
+    const allowedTools = isSkillManifest
+      ? parseSkillFrontmatterAllowedTools(content)
+      : undefined;
     return {
       id: skillId,
       path: virtualPath,
-      content
+      content,
+      ...(allowedTools && allowedTools.length > 0 ? { allowedTools } : {})
     };
   }
 
@@ -1403,6 +1413,15 @@ export class HarnessEngine {
     }
 
     const events = await this.driver.persistence.events.readAfter(sessionId, 0);
+    const effectiveEvents = resolveEffectiveEvents(events);
+    let restoredSkillId: string | undefined;
+    for (let k = effectiveEvents.length - 1; k >= 0; k -= 1) {
+      const prev = effectiveEvents[k]!.event;
+      if (prev.type === "message.user") {
+        restoredSkillId = prev.skillId;
+        break;
+      }
+    }
     for (let i = events.length - 1; i >= 0; i -= 1) {
       const ev = events[i]!.event;
       if (
@@ -1420,7 +1439,8 @@ export class HarnessEngine {
         const restored: PendingInterruptInfo = {
           interruptId: ev.interruptId,
           kind: "approval",
-          hitlToolCount: 1
+          hitlToolCount: 1,
+          ...(restoredSkillId ? { activeSkillId: restoredSkillId } : {})
         };
         this.pendingInterrupts.set(sessionId, restored);
         return restored;
@@ -1432,7 +1452,8 @@ export class HarnessEngine {
       ) {
         const restored: PendingInterruptInfo = {
           interruptId: ev.interruptId,
-          kind: "clarification"
+          kind: "clarification",
+          ...(restoredSkillId ? { activeSkillId: restoredSkillId } : {})
         };
         this.pendingInterrupts.set(sessionId, restored);
         return restored;
@@ -1444,7 +1465,8 @@ export class HarnessEngine {
       ) {
         const restored: PendingInterruptInfo = {
           interruptId: ev.interruptId,
-          kind: "takeover"
+          kind: "takeover",
+          ...(restoredSkillId ? { activeSkillId: restoredSkillId } : {})
         };
         this.pendingInterrupts.set(sessionId, restored);
         return restored;
@@ -2242,6 +2264,42 @@ export class HarnessEngine {
       : new HumanMessage({ id: messageId, content: fullPromptText });
   }
 
+  /**
+   * 解析本轮是否显式选用了某个已启用技能：优先使用显式 `skillId` 参数，否则检查消息开头 `/<skillId>`。
+   * 未显式选中时返回 `null`；若显式传入不存在或已停用的 `skillId` 则抛出错误。
+   * @author ding.shichen
+   */
+  private async resolveExplicitSkillForTurn(
+    workspaceRoot: string,
+    settings: HarnessSettings,
+    content: string,
+    explicitSkillId?: string
+  ): Promise<SkillSummary | null> {
+    const trimmedId = explicitSkillId?.trim();
+    const allSkills = await this.driver.env.listSkills(workspaceRoot);
+    const disabledSet = new Set(settings.disabledSkillIds ?? []);
+
+    if (trimmedId) {
+      const found = allSkills.find((sk) => sk.id === trimmedId);
+      if (!found) {
+        throw new Error(`未找到技能「${trimmedId}」。`);
+      }
+      if (found.enabled === false || disabledSet.has(found.id)) {
+        throw new Error(`技能「${trimmedId}」当前未启用，请先在设置中启用后再使用。`);
+      }
+      return found;
+    }
+
+    const slashToken = extractLeadingSlashSkillToken(content);
+    if (!slashToken) {
+      return null;
+    }
+    const matched = allSkills.find(
+      (sk) => sk.id === slashToken && sk.enabled !== false && !disabledSet.has(sk.id)
+    );
+    return matched ?? null;
+  }
+
   async sendMessage(input: {
     sessionId: string;
     content: string;
@@ -2249,6 +2307,7 @@ export class HarnessEngine {
     modelId?: string;
     permissionMode?: PermissionMode;
     reasoningEffort?: ReasoningEffort | null;
+    skillId?: string;
     clientId?: string;
     deviceLabel?: string;
   }): Promise<{ runId: string; accepted: boolean }> {
@@ -2257,6 +2316,12 @@ export class HarnessEngine {
     this.startingRuns.add(input.sessionId);
     try {
       const settings = await this.getRawSettings();
+      const explicitSkill = await this.resolveExplicitSkillForTurn(
+        session.workspaceRoot,
+        settings,
+        input.content,
+        input.skillId
+      );
       const modelConfig = this.resolveModelConfig(
         settings,
         input.modelId || session.modelId,
@@ -2308,7 +2373,8 @@ export class HarnessEngine {
         type: "message.user",
         messageId,
         content: input.content,
-        attachments
+        attachments,
+        ...(explicitSkill ? { skillId: explicitSkill.id } : {})
       });
 
       // 返回前先切换到 running，避免调用方或监听方观察到过时的 idle 状态
@@ -2319,7 +2385,11 @@ export class HarnessEngine {
         input.sessionId,
         runId,
         { messages: [humanMessage] },
-        { userMessageId: messageId, userPromptPreview: input.content }
+        {
+          userMessageId: messageId,
+          userPromptPreview: input.content,
+          activeSkillId: explicitSkill?.id
+        }
       );
 
       return { runId, accepted: true };
@@ -2413,7 +2483,10 @@ export class HarnessEngine {
     });
 
     await this.transitionStatus(input.sessionId, runId, "running", "Approval resolved");
-    void this.executeAgentGraph(input.sessionId, runId, command, { reuseTracer: true });
+    void this.executeAgentGraph(input.sessionId, runId, command, {
+      reuseTracer: true,
+      activeSkillId: pending.activeSkillId
+    });
     return { resumed: true };
   }
 
@@ -2444,7 +2517,7 @@ export class HarnessEngine {
       input.sessionId,
       runId,
       new Command({ resume: input.answers }),
-      { reuseTracer: true }
+      { reuseTracer: true, activeSkillId: pending.activeSkillId }
     );
     return { resumed: true };
   }
@@ -2492,7 +2565,7 @@ export class HarnessEngine {
           note: input.note
         }
       }),
-      { reuseTracer: true }
+      { reuseTracer: true, activeSkillId: pending.activeSkillId }
     );
     return { resumed: true };
   }
@@ -2740,6 +2813,11 @@ export class HarnessEngine {
     this.startingRuns.add(input.sessionId);
     try {
       const settings = await this.getSettings();
+      const explicitSkill = await this.resolveExplicitSkillForTurn(
+        session.workspaceRoot,
+        settings,
+        input.content
+      );
       const modelConfig = this.resolveModelConfig(settings, session.modelId, false);
       await this.syncPreSessionUploadsToSessionWorkspace(session.workspaceRoot, attachments);
       const newMessageId = createId("msg_user");
@@ -2802,7 +2880,8 @@ export class HarnessEngine {
         type: "message.user",
         messageId: newMessageId,
         content: input.content,
-        attachments
+        attachments,
+        ...(explicitSkill ? { skillId: explicitSkill.id } : {})
       });
       await this.transitionStatus(input.sessionId, runId, "running");
       await this.flushEmits(input.sessionId);
@@ -2812,7 +2891,11 @@ export class HarnessEngine {
         input.sessionId,
         runId,
         { messages: [humanMessage] },
-        { userMessageId: newMessageId, userPromptPreview: input.content }
+        {
+          userMessageId: newMessageId,
+          userPromptPreview: input.content,
+          activeSkillId: explicitSkill?.id
+        }
       );
 
       return { runId, accepted: true, restoredFiles, detail };
@@ -2854,6 +2937,15 @@ export class HarnessEngine {
     this.startingRuns.add(input.sessionId);
     try {
       const settings = await this.getSettings();
+      const activeSkillId =
+        userEnv.event.skillId ??
+        (
+          await this.resolveExplicitSkillForTurn(
+            session.workspaceRoot,
+            settings,
+            userEnv.event.content
+          )
+        )?.id;
       const modelConfig = this.resolveModelConfig(settings, session.modelId, false);
       const attachments = userEnv.event.attachments ?? [];
       const runId = createId("run");
@@ -2902,7 +2994,11 @@ export class HarnessEngine {
         input.sessionId,
         runId,
         { messages: [humanMessage] },
-        { userMessageId: userEnv.event.messageId, userPromptPreview: userEnv.event.content }
+        {
+          userMessageId: userEnv.event.messageId,
+          userPromptPreview: userEnv.event.content,
+          activeSkillId
+        }
       );
 
       return { runId, accepted: true, restoredFiles, detail };
@@ -3248,7 +3344,12 @@ export class HarnessEngine {
     sessionId: string,
     runId: string,
     input: { messages: BaseMessage[] } | Command,
-    meta?: { userMessageId?: string; reuseTracer?: boolean; userPromptPreview?: string }
+    meta?: {
+      userMessageId?: string;
+      reuseTracer?: boolean;
+      userPromptPreview?: string;
+      activeSkillId?: string;
+    }
   ): Promise<void> {
     const session = await this.driver.persistence.sessions.get(sessionId);
     if (!session) return;
@@ -3305,7 +3406,7 @@ export class HarnessEngine {
         session,
         settings,
         modelTarget,
-        { runId: tracer.runId }
+        { runId: tracer.runId, activeSkillId: meta?.activeSkillId }
       );
       const turnUserMessageId =
         meta?.userMessageId ?? findLastUserMessageId(resolveEffectiveEvents(existingEvents));
@@ -3640,7 +3741,12 @@ export class HarnessEngine {
 
             if (isInterrupted(updatesObj)) {
               sawInterrupt = true;
-              await this.handleLangGraphInterrupt(sessionId, runId, updatesObj.__interrupt__);
+              await this.handleLangGraphInterrupt(
+                sessionId,
+                runId,
+                updatesObj.__interrupt__,
+                meta?.activeSkillId
+              );
             }
           }
         }
@@ -3755,7 +3861,8 @@ export class HarnessEngine {
   private async handleLangGraphInterrupt(
     sessionId: string,
     runId: string,
-    interruptList: unknown
+    interruptList: unknown,
+    activeSkillId?: string
   ): Promise<void> {
     const items = Array.isArray(interruptList) ? interruptList : [interruptList];
     const first = items[0] as { id?: string; value?: unknown } | undefined;
@@ -3767,7 +3874,12 @@ export class HarnessEngine {
 
     if (val && val.kind === "clarification") {
       const payload = val as unknown as ClarificationInterruptPayload;
-      this.pendingInterrupts.set(sessionId, { interruptId, kind: "clarification", traceRunId });
+      this.pendingInterrupts.set(sessionId, {
+        interruptId,
+        kind: "clarification",
+        traceRunId,
+        ...(activeSkillId ? { activeSkillId } : {})
+      });
       activeTracer?.markInterruptStarted(interruptId, "clarification", payload.title);
       await this.transitionStatus(sessionId, runId, "awaiting_clarification", payload.title);
       await this.emitEvent(sessionId, runId, {
@@ -3782,7 +3894,12 @@ export class HarnessEngine {
 
     if (val && val.kind === "takeover") {
       const payload = val as unknown as TakeoverInterruptPayload;
-      this.pendingInterrupts.set(sessionId, { interruptId, kind: "takeover", traceRunId });
+      this.pendingInterrupts.set(sessionId, {
+        interruptId,
+        kind: "takeover",
+        traceRunId,
+        ...(activeSkillId ? { activeSkillId } : {})
+      });
       activeTracer?.markInterruptStarted(interruptId, "takeover", payload.reason);
       await this.transitionStatus(sessionId, runId, "awaiting_takeover", payload.message);
       await this.emitEvent(sessionId, runId, {
@@ -3806,7 +3923,8 @@ export class HarnessEngine {
       interruptId,
       kind: "approval",
       hitlToolCount: hitlCount,
-      traceRunId
+      traceRunId,
+      ...(activeSkillId ? { activeSkillId } : {})
     });
     activeTracer?.markInterruptStarted(interruptId, "approval", firstAction?.name);
     await this.transitionStatus(
@@ -3863,7 +3981,7 @@ export class HarnessEngine {
     session: SessionSummary,
     settings: HarnessSettings,
     primaryTarget: ResolvedModelExecutionTarget,
-    options?: { runId?: string }
+    options?: { runId?: string; activeSkillId?: string }
   ): Promise<{
     agent: DeepAgent;
     model: ReturnType<typeof createChatModel>;
@@ -3973,7 +4091,29 @@ export class HarnessEngine {
       (this.driver.persistence.checkpointer as BaseCheckpointSaver | undefined) ??
       this.fallbackCheckpointer;
 
-    const systemPrompt = this.buildSystemPrompt(settings, groupCtx, { includeReferences: true });
+    const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
+    const selectedSkill = options?.activeSkillId
+      ? skills.find((s) => s.id === options.activeSkillId)
+      : undefined;
+    const skillAllowedTools =
+      selectedSkill?.allowedTools && selectedSkill.allowedTools.length > 0
+        ? normalizeToolRulePatternList(selectedSkill.allowedTools)
+        : undefined;
+    let selectedSkillPromptBlock = "";
+    if (selectedSkill) {
+      const skillBody = readSkillFile
+        ? await readSkillFile(session.workspaceRoot, selectedSkill.path).catch(() => null)
+        : null;
+      const allowedLine =
+        skillAllowedTools && skillAllowedTools.length > 0
+          ? `\nAllowed tools for this turn: ${skillAllowedTools.join(", ")}`
+          : "";
+      selectedSkillPromptBlock = `\n\n[Explicitly Selected Skill: ${selectedSkill.id}]\nPath: ${selectedSkill.path}${allowedLine}${
+        skillBody ? `\n\n${skillBody}` : ""
+      }`;
+    }
+
+    const systemPrompt = `${this.buildSystemPrompt(settings, groupCtx, { includeReferences: true })}${selectedSkillPromptBlock}`;
     const telemetrySystemPromptText = this.buildSystemPrompt(settings, groupCtx, {
       includeReferences: false
     });
@@ -3996,7 +4136,8 @@ export class HarnessEngine {
       ...mcpToolset.tools.map((t) => t.name),
       ...normalizedRules.allow.filter((p) => !p.includes("*")),
       ...normalizedRules.ask.filter((p) => !p.includes("*")),
-      ...normalizedRules.deny.filter((p) => !p.includes("*"))
+      ...normalizedRules.deny.filter((p) => !p.includes("*")),
+      ...(skillAllowedTools ?? []).filter((p) => !p.includes("*"))
     ]);
     const interruptOnMap: Record<string, boolean | InterruptOnConfig> = {};
     for (const toolName of candidateToolNames) {
@@ -4004,7 +4145,8 @@ export class HarnessEngine {
         toolName,
         session.permissionMode,
         normalizedRules,
-        orgDeniedTools
+        orgDeniedTools,
+        skillAllowedTools
       );
       if (decision === "ask") {
         interruptOnMap[toolName] = true;
@@ -4055,7 +4197,6 @@ export class HarnessEngine {
     const activeSkillIds = new Set(skills.map((s) => s.id));
     const activeMemoryPaths = new Set(memoryFiles.map((m) => m.path));
     const listSkillEntries = this.driver.env.listSkillEntries?.bind(this.driver.env);
-    const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
     const readMemoryFile = this.driver.env.readMemoryFile?.bind(this.driver.env);
     const writeMemoryFile = this.driver.env.writeMemoryFile?.bind(this.driver.env);
 
@@ -4140,7 +4281,9 @@ export class HarnessEngine {
       createToolPermissionMiddleware({
         permissionMode: session.permissionMode,
         rules: normalizedRules,
-        orgDeniedTools
+        orgDeniedTools,
+        skillAllowedTools,
+        activeSkillName: selectedSkill?.id
       }),
       createWebToolsMiddleware({
         webTools: this.managedContext?.managed ? this.managedContext.webTools : undefined,

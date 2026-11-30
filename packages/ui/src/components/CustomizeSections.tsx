@@ -76,7 +76,9 @@ export const CustomizeSkillsSection: React.FC<{
   const { skills, toggleSkill, readSkillContent } = useHarnessStore();
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
   const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
-  const [previewCache, setPreviewCache] = useState<Record<string, string>>({});
+  const [previewCache, setPreviewCache] = useState<
+    Record<string, { content: string; allowedTools?: string[] }>
+  >({});
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [skillError, setSkillError] = useState<string | null>(null);
 
@@ -122,7 +124,10 @@ export const CustomizeSkillsSection: React.FC<{
     setPreviewLoadingId(skill.id);
     try {
       const res = await readSkillContent({ id: skill.id, path: skill.path });
-      setPreviewCache((prev) => ({ ...prev, [skill.id]: res.content }));
+      setPreviewCache((prev) => ({
+        ...prev,
+        [skill.id]: { content: res.content, allowedTools: res.allowedTools }
+      }));
     } catch (err) {
       setSkillError(
         `读取「${skill.name}」的 SKILL.md 失败：${
@@ -153,6 +158,7 @@ export const CustomizeSkillsSection: React.FC<{
             const isExpanded = expandedSkillId === sk.id;
             const isLoadingPreview = previewLoadingId === sk.id;
             const isBusy = Boolean(busyIds[sk.id]);
+            const effectiveAllowedTools = previewCache[sk.id]?.allowedTools ?? sk.allowedTools;
             return (
               <div
                 key={sk.id}
@@ -174,6 +180,22 @@ export const CustomizeSkillsSection: React.FC<{
                     <div className="mt-1 break-words text-[11px] text-fg-secondary">
                       {sk.description}
                     </div>
+                    {effectiveAllowedTools && effectiveAllowedTools.length > 0 && (
+                      <div
+                        data-testid={`skill-allowed-tools-${sk.id}`}
+                        className="mt-1.5 flex flex-wrap items-center gap-1"
+                      >
+                        <span className="text-[10px] text-fg-muted">允许工具：</span>
+                        {effectiveAllowedTools.map((toolName) => (
+                          <span
+                            key={toolName}
+                            className="font-code rounded-md border border-subtle bg-elevated px-1.5 py-0.5 text-[10px] text-fg-secondary"
+                          >
+                            {toolName}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
@@ -215,7 +237,7 @@ export const CustomizeSkillsSection: React.FC<{
                       <pre
                         className="font-code slim-scroll max-h-56 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-fg"
                       >
-                        {previewCache[sk.id] ?? ""}
+                        {previewCache[sk.id]?.content ?? ""}
                       </pre>
                     )}
                   </div>

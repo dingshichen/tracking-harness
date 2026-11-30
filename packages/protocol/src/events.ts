@@ -304,7 +304,8 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     type: z.literal("message.user"),
     messageId: z.string(),
     content: z.string(),
-    attachments: z.array(AttachmentRefSchema).default([])
+    attachments: z.array(AttachmentRefSchema).default([]),
+    skillId: z.string().trim().min(1).optional()
   }),
   z.object({
     type: z.literal("token.delta"),

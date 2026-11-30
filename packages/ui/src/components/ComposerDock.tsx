@@ -28,6 +28,7 @@ import {
   X
 } from "lucide-react";
 import {
+  BUILTIN_SLASH_COMMAND_NAMES,
   getEnabledModels,
   type ContextSnapshot,
   type ModelConfig,
@@ -380,6 +381,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     createNewSession,
     setModalOpen,
     openSettings,
+    skills,
     sendSideChat,
     pendingComposerInsertion,
     clearPendingComposerInsertion,
@@ -516,6 +518,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const plusPortalRef = useRef<HTMLDivElement>(null);
   const mainMenuRef = useRef<HTMLDivElement>(null);
   const subMenuRef = useRef<HTMLDivElement>(null);
+  const slashMenuRef = useRef<HTMLDivElement>(null);
   const connectorsBtnRef = useRef<HTMLButtonElement>(null);
   const pluginsBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -595,7 +598,40 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     return allPaths.filter((p) => p.toLowerCase().includes(q)).slice(0, 8);
   }, [atMatch, allPaths]);
 
-  const slashItems = slashMode ? SLASH_COMMANDS.filter((c) => c.cmd.startsWith(inputValue)) : [];
+  type SlashPaletteItem =
+    | { kind: "command"; key: string; cmd: string; desc: string }
+    | { kind: "skill"; key: string; skillId: string; cmd: string; desc: string };
+
+  const slashItems = useMemo<SlashPaletteItem[]>(() => {
+    if (!slashMode) return [];
+    const builtinItems: SlashPaletteItem[] = SLASH_COMMANDS.filter((c) =>
+      c.cmd.startsWith(inputValue)
+    ).map((c) => ({
+      kind: "command" as const,
+      key: `cmd:${c.cmd}`,
+      cmd: c.cmd,
+      desc: c.desc
+    }));
+    if (/\s/.test(inputValue)) {
+      return builtinItems;
+    }
+    const query = inputValue.slice(1).toLowerCase();
+    const skillItems: SlashPaletteItem[] = skills
+      .filter(
+        (sk) =>
+          sk.enabled !== false &&
+          !BUILTIN_SLASH_COMMAND_NAMES.has(sk.id.toLowerCase()) &&
+          (sk.id.toLowerCase().includes(query) || sk.name.toLowerCase().includes(query))
+      )
+      .map((sk) => ({
+        kind: "skill" as const,
+        key: `skill:${sk.id}`,
+        skillId: sk.id,
+        cmd: `/${sk.id}`,
+        desc: sk.description
+      }));
+    return [...builtinItems, ...skillItems];
+  }, [slashMode, inputValue, skills]);
   // 键盘可导航的浮层：+ 菜单优先，其次 @ 补全，再次 / 命令面板；无条目则不接管按键
   const activeMenu: "plus" | "at" | "slash" | null = plusMenuOpen
     ? "plus"
@@ -793,12 +829,18 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     };
   }, [plusMenuOpen, updatePlusMenuPositions]);
 
-  // 子菜单键盘导航时确保当前高亮项滚入可视区
+  // 子菜单与斜杠面板键盘导航时确保当前高亮项滚入可视区
   useEffect(() => {
     if (!plusMenuOpen || !subMenu || !subMenuFocused) return;
     const items = subMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]');
     items?.[safeSubHl]?.scrollIntoView?.({ block: "nearest" });
   }, [plusMenuOpen, subMenu, subMenuFocused, safeSubHl]);
+
+  useEffect(() => {
+    if (activeMenu !== "slash") return;
+    const items = slashMenuRef.current?.querySelectorAll<HTMLElement>("button");
+    items?.[hl]?.scrollIntoView?.({ block: "nearest" });
+  }, [activeMenu, hl]);
 
   // 打开目录挂载条时自动聚焦输入框
   useEffect(() => {
@@ -1040,9 +1082,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     return false;
   };
 
-  const handleSlashExecute = (cmd: string) => {
+  const handleSlashExecute = (item: SlashPaletteItem) => {
     closePlusMenu();
-    executeSlashCommand(cmd, true);
+    if (item.kind === "skill") {
+      setComposerText(`/${item.skillId} `);
+      focusComposerInput(true);
+      return;
+    }
+    executeSlashCommand(item.cmd, true);
   };
 
   /**
@@ -1186,7 +1233,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${p} `));
       focusComposerInput(true);
     } else if (activeMenu === "slash") {
-      void handleSlashExecute(slashItems[index]!.cmd);
+      void handleSlashExecute(slashItems[index]!);
     }
   };
 
@@ -2018,21 +2065,44 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         {/* / Slash Command Palette */}
         {activeMenu === "slash" && (
           <div
-            className="absolute bottom-16 left-10 z-30 w-80 rounded-xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
+            ref={slashMenuRef}
+            aria-label="斜杠命令面板"
+            data-testid="composer-slash-palette"
+            className="slim-scroll absolute bottom-16 left-10 z-30 max-h-72 w-96 max-w-[calc(100%-2.5rem)] overflow-y-auto rounded-xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
           >
-            {slashItems.map((c, i) => (
-              <button
-                key={c.cmd}
-                type="button"
-                onClick={() => void handleSlashExecute(c.cmd)}
-                className={itemCls("slash", i, "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5")}
-              >
-                <span className="font-code font-medium">{c.cmd}</span>
-                <span className="text-[11px] text-fg-muted">
-                  {c.desc}
-                </span>
-              </button>
-            ))}
+            {slashItems.map((c, i) => {
+              const isFirstSkill =
+                c.kind === "skill" && (i === 0 || slashItems[i - 1]?.kind !== "skill");
+              return (
+                <React.Fragment key={c.key}>
+                  {isFirstSkill && (
+                    <>
+                      {i > 0 && <div className="my-1 border-t border-subtle" />}
+                      <div className="px-2.5 py-1 text-[10px] font-medium text-fg-muted">
+                        技能
+                      </div>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    data-testid={c.kind === "skill" ? `slash-skill-item-${c.skillId}` : undefined}
+                    onClick={() => void handleSlashExecute(c)}
+                    className={itemCls(
+                      "slash",
+                      i,
+                      "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left"
+                    )}
+                  >
+                    <span className="font-code shrink-0 truncate font-medium max-w-[48%]">
+                      {c.cmd}
+                    </span>
+                    <span className="min-w-0 truncate text-[11px] text-fg-muted">
+                      {c.desc}
+                    </span>
+                  </button>
+                </React.Fragment>
+              );
+            })}
           </div>
         )}
 

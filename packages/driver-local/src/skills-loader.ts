@@ -6,11 +6,18 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { AssetScope, FileEntryInfo, SkillSummary } from "@tracking-harness/protocol";
+import {
+  normalizeSkillMarkdownText,
+  parseSkillFrontmatterAllowedTools,
+  type AssetScope,
+  type FileEntryInfo,
+  type SkillSummary
+} from "@tracking-harness/protocol";
 
 export interface ParsedSkillFrontmatter {
   name?: string;
   description?: string;
+  allowedTools?: string[];
 }
 
 export interface ResolveSkillDirsOptions {
@@ -42,7 +49,7 @@ function unquoteYamlScalar(value: string): string {
  * @author ding.shichen
  */
 export function normalizeSkillText(content: string): string {
-  return content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  return normalizeSkillMarkdownText(content);
 }
 
 /**
@@ -145,6 +152,11 @@ export function parseSkillFrontmatter(content: string): ParsedSkillFrontmatter {
     }
   }
 
+  const allowedTools = parseSkillFrontmatterAllowedTools(normalized);
+  if (allowedTools && allowedTools.length > 0) {
+    result.allowedTools = allowedTools;
+  }
+
   return result;
 }
 
@@ -234,7 +246,10 @@ export async function collectSkillsFromDirectories(
         path: `/skills/${entry.name}/SKILL.md`,
         scope,
         enabled: true,
-        tokensEstimate: Math.ceil(content.length / 4)
+        tokensEstimate: Math.ceil(content.length / 4),
+        ...(meta.allowedTools && meta.allowedTools.length > 0
+          ? { allowedTools: meta.allowedTools }
+          : {})
       });
     }
   }

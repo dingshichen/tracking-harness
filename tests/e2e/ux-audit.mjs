@@ -15164,6 +15164,318 @@ async function main() {
       }
     });
 
+    // 21. Issue #207：解析并执行 SKILL.md 的 allowed-tools，显式选用技能时限制本轮工具
+    await runScenario(scenarios, "21-skill-allowed-tools-enforcement", async () => {
+      const rpcLocal21 = async (method, params, tag) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`21 ${method} failed: ${json.error.message}`);
+        return json.result;
+      };
+
+      const tempWs21 = fs.mkdtempSync(path.join(os.tmpdir(), "th-e2e-207-"));
+      let origEnv21 = null;
+      let origSettings21 = null;
+      let settingsPatched21 = false;
+      let desktopCtx21 = null;
+      let sessionId21 = null;
+
+      try {
+        await fs.promises.mkdir(path.join(tempWs21, ".agents", "skills", "e2e-readonly-skill"), {
+          recursive: true
+        });
+        await fs.promises.mkdir(path.join(tempWs21, ".agents", "skills", "e2e-open-skill"), {
+          recursive: true
+        });
+        await fs.promises.writeFile(
+          path.join(tempWs21, ".agents", "skills", "e2e-readonly-skill", "SKILL.md"),
+          [
+            "---",
+            "name: e2e-readonly-skill",
+            "description: 仅允许使用 read_file 读取工作区文件的只读技能",
+            "allowed-tools:",
+            "  - read_file",
+            "---",
+            "",
+            "# E2E Readonly Skill",
+            "Only call read_file."
+          ].join("\n"),
+          "utf8"
+        );
+        await fs.promises.writeFile(
+          path.join(tempWs21, ".agents", "skills", "e2e-open-skill", "SKILL.md"),
+          [
+            "---",
+            "name: e2e-open-skill",
+            "description: 未声明工具白名单的通用技能",
+            "---",
+            "",
+            "# E2E Open Skill",
+            "All permitted workspace tools remain available."
+          ].join("\n"),
+          "utf8"
+        );
+        await fs.promises.writeFile(
+          path.join(tempWs21, "e2e-skill-target.txt"),
+          "E2E_SKILL_207_READ_OK\n",
+          "utf8"
+        );
+
+        origEnv21 = await rpcLocal21("workspace.env", {}, "21-env");
+        origSettings21 = await rpcLocal21("settings.get", {}, "21-get-settings");
+
+        await rpcLocal21(
+          "settings.update",
+          {
+            permissionMode: "auto",
+            activeModelId: "prov-mock-207::echo-agent",
+            providers: [{ id: "prov-mock-207", name: "Mock", type: "mock", enabled: true }],
+            models: [
+              {
+                id: "prov-mock-207::echo-agent",
+                providerId: "prov-mock-207",
+                provider: "mock",
+                model: "mock-echo-agent",
+                label: "Mock 207",
+                enabled: true,
+                supportsVision: false,
+                supportsReasoning: false,
+                supportedReasoningEfforts: [],
+                reasoningEffort: "off",
+                contextWindowTokens: 128000,
+                maxOutputTokens: 4096,
+                temperature: 0.2,
+                fallbackModels: []
+              }
+            ],
+            disabledSkillIds: []
+          },
+          "21-patch-settings"
+        );
+        settingsPatched21 = true;
+        await rpcLocal21("workspace.mount", { rootPath: tempWs21 }, "21-mount-ws");
+
+        const skillsList21 = await rpcLocal21("skills.list", {}, "21-skills-list");
+        const readonlySkill = skillsList21.find((s) => s.id === "e2e-readonly-skill");
+        const openSkill = skillsList21.find((s) => s.id === "e2e-open-skill");
+        if (!readonlySkill || JSON.stringify(readonlySkill.allowedTools) !== JSON.stringify(["read_file"])) {
+          throw new Error(`21 skills.list allowedTools 异常: ${JSON.stringify(readonlySkill)}`);
+        }
+        if (!openSkill || openSkill.allowedTools !== undefined) {
+          throw new Error(`21 skills.list 未声明 allowed-tools 技能应省略字段: ${JSON.stringify(openSkill)}`);
+        }
+
+        const readSkill21 = await rpcLocal21("skills.read", { id: "e2e-readonly-skill" }, "21-skills-read");
+        if (JSON.stringify(readSkill21.allowedTools) !== JSON.stringify(["read_file"])) {
+          throw new Error(`21 skills.read allowedTools 异常: ${JSON.stringify(readSkill21)}`);
+        }
+
+        desktopCtx21 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await desktopCtx21.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
+        await desktopCtx21.addInitScript((daemonUrl) => {
+          const storageKey = "desktop-e2e-cc-auth-207";
+          window.electronAPI = {
+            platform: "win32",
+            minimizeWindow: async () => {},
+            toggleMaximizeWindow: async () => {},
+            closeWindow: async () => {},
+            pickFolder: async () => null,
+            pickFiles: async () => [],
+            getDaemonUrl: async () => daemonUrl,
+            openExternalUrl: async () => {},
+            sendNotification: async () => {},
+            setPreventSleep: async () => {},
+            loadAuthSession: async () => {
+              try {
+                const raw = window.localStorage.getItem(storageKey);
+                return raw ? JSON.parse(raw) : null;
+              } catch {
+                return null;
+              }
+            },
+            saveAuthSession: async (session) => {
+              if (!session) window.localStorage.removeItem(storageKey);
+              else window.localStorage.setItem(storageKey, JSON.stringify(session));
+            }
+          };
+        }, serverUrl);
+
+        const dPage21 = await desktopCtx21.newPage();
+        attachListeners(dPage21, "desktop-21-skill-allowed-tools");
+        await dPage21.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await dPage21.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [dPopup21] = await Promise.all([
+          desktopCtx21.waitForEvent("page", { timeout: 15_000 }),
+          dPage21.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await dPopup21.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await dPopup21.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await dPopup21.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await dPopup21.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await dPopup21.locator('button[type="submit"]').click();
+        await dPage21.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        // 确保使用已挂载的 tempWs21 与最新技能列表
+        await rpcLocal21("workspace.mount", { rootPath: tempWs21 }, "21-remount-ws");
+        await dPage21.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await dPage21.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 15_000 });
+        await dPage21.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="context-ring-gauge"]')
+              ?.getAttribute("aria-label")
+              ?.startsWith("上下文："),
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const bodyText21 = await dPage21.evaluate(() => document.body.innerText);
+        if (bodyText21.includes("请选择技能")) {
+          throw new Error("21 对话首屏或输入框不应常驻「请选择技能」引导");
+        }
+
+        // 1) Customize 弹窗技能详情克制展示 allowedTools
+        await dPage21.locator('aside[aria-label="左侧导航栏"] button:has-text("自定义")').first().click();
+        const allowedBadge = dPage21.locator('[data-testid="skill-allowed-tools-e2e-readonly-skill"]');
+        await allowedBadge.waitFor({ state: "visible", timeout: 8_000 });
+        await allowedBadge.scrollIntoViewIfNeeded().catch(() => {});
+        const allowedBadgeText = (await allowedBadge.innerText()).trim();
+        if (!allowedBadgeText.includes("read_file")) {
+          throw new Error(`21 技能详情未展示允许工具 read_file: ${allowedBadgeText}`);
+        }
+        if ((await dPage21.locator('[data-testid="skill-allowed-tools-e2e-open-skill"]').count()) !== 0) {
+          throw new Error("21 未声明 allowed-tools 的技能不应展示允许工具列表");
+        }
+        const detailShot = await snap(dPage21, "21a-skill-allowed-tools-detail.png");
+        await closeAnyModal(dPage21);
+
+        // 2) 通过 / 斜杠面板选用技能并发送：越权工具不执行，允许工具正常执行
+        await dPage21.getByRole("button", { name: "新建对话" }).click();
+        await dPage21.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        const composer21 = dPage21.locator('[data-testid="composer-input"]');
+        await composer21.click();
+        await composer21.fill("/");
+        const slashPalette = dPage21.locator('[data-testid="composer-slash-palette"]');
+        await slashPalette.waitFor({ state: "visible", timeout: 5_000 });
+        const readonlySlashBtn = slashPalette.locator('[data-testid="slash-skill-item-e2e-readonly-skill"]');
+        await readonlySlashBtn.waitFor({ state: "visible", timeout: 5_000 });
+        await slashPalette.locator('[data-testid="slash-skill-item-e2e-open-skill"]').waitFor({ state: "visible", timeout: 5_000 });
+        const paletteShot = await snap(dPage21, "21b-skill-slash-palette.png");
+
+        await readonlySlashBtn.click();
+        await slashPalette.waitFor({ state: "hidden", timeout: 5_000 });
+        const prefilledVal = await composer21.inputValue();
+        if (prefilledVal !== "/e2e-readonly-skill ") {
+          throw new Error(`21 点击斜杠技能项后未填入预期前缀: ${JSON.stringify(prefilledVal)}`);
+        }
+
+        const beforeIds21 = new Set(
+          ((await rpcLocal21("session.list", {}, "21-list-before")) || []).map((s) => s.id)
+        );
+        const waitForIdleAfterTurn = async (expectedUserMsgsCount, label) => {
+          for (let deadline = Date.now() + 20_000; Date.now() < deadline; ) {
+            if (!sessionId21) {
+              const listNow = await rpcLocal21("session.list", {}, `21-list-${label}`);
+              const candidate = (listNow || []).find((s) => !beforeIds21.has(s.id));
+              if (candidate) sessionId21 = candidate.id;
+            }
+            if (sessionId21) {
+              const det = await rpcLocal21("session.get", { sessionId: sessionId21 }, `21-get-${label}`);
+              const userMsgs = (det.events || []).filter((e) => e.event?.type === "message.user");
+              const completedMsgs = (det.events || []).filter((e) => e.event?.type === "message.completed");
+              if (
+                det.session?.status === "idle" &&
+                userMsgs.length >= expectedUserMsgsCount &&
+                completedMsgs.length >= expectedUserMsgsCount
+              ) {
+                return det;
+              }
+            }
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          throw new Error(`21 等待回合 ${label} 完成超时`);
+        };
+
+        // 回合 1：选用只读技能时尝试写入，不得落盘
+        await composer21.fill("/e2e-readonly-skill [write:/e2e-blocked-by-skill.txt] 尝试越权写入");
+        await dPage21.locator('button[aria-label="发送消息"]').click();
+        await waitForIdleAfterTurn(1, "blocked-write");
+        if (fs.existsSync(path.join(tempWs21, "e2e-blocked-by-skill.txt"))) {
+          throw new Error("21 显式选用只读技能时 write_file 不应写入文件");
+        }
+
+        // 回合 2：选用只读技能执行允许列表内的 read_file，正常读取
+        await sendPrompt(dPage21, "/e2e-readonly-skill [read:/e2e-skill-target.txt] 读取目标文件");
+        const det2 = await waitForIdleAfterTurn(2, "allowed-read");
+        const readEv2 = (det2.events || []).find(
+          (e) =>
+            e.event?.type === "tool.completed" &&
+            e.event?.toolName === "read_file" &&
+            String(e.event?.result || "").includes("E2E_SKILL_207_READ_OK")
+        );
+        if (!readEv2) {
+          throw new Error("21 显式选用只读技能调用列表内 read_file 失败");
+        }
+
+        // 回合 3：普通消息（不选技能）恢复完整工具集，可正常写入
+        await sendPrompt(dPage21, "[write:/e2e-normal-allowed.txt] 普通消息写入");
+        await waitForIdleAfterTurn(3, "normal-write");
+        if (!fs.existsSync(path.join(tempWs21, "e2e-normal-allowed.txt"))) {
+          throw new Error("21 未选用技能的普通消息应允许正常写入文件");
+        }
+
+        // 回合 4：选用未声明 allowed-tools 的技能，工具集不缩减，可正常写入
+        await sendPrompt(dPage21, "/e2e-open-skill [write:/e2e-open-skill-allowed.txt] 无限制技能写入");
+        await waitForIdleAfterTurn(4, "open-skill-write");
+        if (!fs.existsSync(path.join(tempWs21, "e2e-open-skill-allowed.txt"))) {
+          throw new Error("21 未声明 allowed-tools 的技能应允许正常写入文件");
+        }
+        if (fs.existsSync(path.join(tempWs21, "e2e-blocked-by-skill.txt"))) {
+          throw new Error("21 禁止文件不应在后续回合被意外创建");
+        }
+
+        if ((await dPage21.locator('[data-testid="session-error-card"]').count()) !== 0) {
+          throw new Error("21 技能执行约束闭环不应产生错误卡片");
+        }
+        const telemetry = await collectDomTelemetry(dPage21);
+        if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`21 工作台遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+        const screenshot = await snap(dPage21, "21c-skill-allowed-tools-after.png");
+
+        return { detailShot, paletteShot, screenshot, telemetry, sessionId21 };
+      } finally {
+        if (desktopCtx21) await desktopCtx21.close().catch(() => {});
+        if (sessionId21) {
+          await rpcLocal21("session.delete", { sessionId: sessionId21 }, "21-del-sess").catch(() => {});
+        }
+        if (settingsPatched21 && origSettings21) {
+          await rpcLocal21(
+            "settings.update",
+            {
+              permissionMode: origSettings21.permissionMode ?? "auto",
+              activeModelId: origSettings21.activeModelId ?? "",
+              providers: origSettings21.providers ?? [],
+              models: origSettings21.models ?? [],
+              disabledSkillIds: origSettings21.disabledSkillIds ?? []
+            },
+            "21-restore-settings"
+          ).catch(() => {});
+        }
+        if (origEnv21?.activeRoot) {
+          await rpcLocal21("workspace.mount", { rootPath: origEnv21.activeRoot }, "21-restore-root").catch(() => {});
+        }
+        if (fs.existsSync(tempWs21)) {
+          fs.rmSync(tempWs21, { recursive: true, force: true });
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };

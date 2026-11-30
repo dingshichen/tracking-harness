@@ -22631,4 +22631,165 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
       within(groupForm).getByLabelText("分组专属指令").getAttribute("placeholder")
     ).toBe("可选，仅对该分组会话生效");
   });
+
+  it("displays skill allowedTools in Customize and allows selecting enabled skills via / palette (#207)", async () => {
+    const skillsFixture: SkillSummary[] = [
+      {
+        id: "safe-audit",
+        name: "safe-audit",
+        description: "仅允许读取与检索代码的只读审查技能",
+        path: "/skills/safe-audit/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: 42,
+        allowedTools: ["read_file", "grep"]
+      },
+      {
+        id: "open-helper",
+        name: "open-helper",
+        description: "未限制工具集的通用技能",
+        path: "/skills/open-helper/SKILL.md",
+        scope: "global",
+        enabled: true,
+        tokensEstimate: 28
+      },
+      {
+        id: "disabled-skill",
+        name: "disabled-skill",
+        description: "已停用技能不应出现在斜杠菜单",
+        path: "/skills/disabled-skill/SKILL.md",
+        scope: "project",
+        enabled: false,
+        tokensEstimate: 15,
+        allowedTools: ["ls"]
+      }
+    ];
+
+    const call = vi.fn(async (method: string) => {
+      if (method === "skills.list") return skillsFixture;
+      if (method === "skills.read") {
+        return {
+          id: "safe-audit",
+          path: "/skills/safe-audit/SKILL.md",
+          content: "---\nname: safe-audit\nallowed-tools:\n  - read_file\n  - grep\n---\n# Safe Audit",
+          allowedTools: ["read_file", "grep"]
+        };
+      }
+      if (method === "session.send") return { runId: "run-207", accepted: true };
+      if (method === "session.list") return useHarnessStore.getState().sessions;
+      return {};
+    });
+
+    const settings: HarnessSettings = {
+      activeModelId: "p1::mock-echo-agent",
+      providers: [{ id: "p1", name: "Mock", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "p1::mock-echo-agent",
+          providerId: "p1",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock Agent",
+          enabled: true,
+          reasoningEffort: "off",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 16_384,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: ["disabled-skill"],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        setBaseUrl: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310",
+        getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s207"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      settings,
+      skills: skillsFixture,
+      memories: [],
+      customizeModalOpen: true,
+      settingsModalOpen: false,
+      sessions: [
+        {
+          id: "sess-207",
+          title: "Skill 207",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/ws",
+          lastSeq: 0,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z"
+        }
+      ],
+      activeSessionId: "sess-207",
+      activeSessionStatus: "idle",
+      pendingAttachments: []
+    });
+
+    // 1. Customize 详情区克制展示 allowedTools，未声明技能不渲染该区块
+    render(<CustomizeModal />);
+    const allowedBox = screen.getByTestId("skill-allowed-tools-safe-audit");
+    expect(allowedBox.textContent).toContain("read_file");
+    expect(allowedBox.textContent).toContain("grep");
+    expect(screen.queryByTestId("skill-allowed-tools-open-helper")).toBeNull();
+    cleanup();
+
+    // 2. 工作台默认无「请选择技能」常驻引导；输入 / 后展示已启用技能，选中并发送时携带 skillId
+    useHarnessStore.setState({ customizeModalOpen: false });
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    expect(document.body.textContent).not.toContain("请选择技能");
+
+    const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+    fireEvent.change(composerInput, { target: { value: "/" } });
+    const slashPalette = await screen.findByTestId("composer-slash-palette");
+    expect(within(slashPalette).getByTestId("slash-skill-item-safe-audit")).toBeTruthy();
+    expect(within(slashPalette).getByTestId("slash-skill-item-open-helper")).toBeTruthy();
+    expect(within(slashPalette).queryByTestId("slash-skill-item-disabled-skill")).toBeNull();
+
+    // 选中 /safe-audit 后填入前缀并关闭面板，续写正文发送
+    fireEvent.click(within(slashPalette).getByTestId("slash-skill-item-safe-audit"));
+    expect(composerInput.value).toBe("/safe-audit ");
+    expect(screen.queryByTestId("composer-slash-palette")).toBeNull();
+
+    fireEvent.change(composerInput, { target: { value: "/safe-audit 检查代码" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.send", {
+        sessionId: "sess-207",
+        content: "/safe-audit 检查代码",
+        attachments: [],
+        skillId: "safe-audit"
+      });
+    });
+
+    // 3. 普通发送不携带 skillId 字段
+    call.mockClear();
+    fireEvent.change(composerInput, { target: { value: "普通消息不选用技能" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.send", {
+        sessionId: "sess-207",
+        content: "普通消息不选用技能",
+        attachments: []
+      });
+    });
+  });
 });

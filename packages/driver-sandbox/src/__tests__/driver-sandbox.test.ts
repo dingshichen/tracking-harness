@@ -106,7 +106,7 @@ describe("driver-sandbox", () => {
     await fs.mkdir(path.join(ws, ".agents", "skills", "ws-sandbox-skill"), { recursive: true });
     await fs.writeFile(
       path.join(ws, ".agents", "skills", "ws-sandbox-skill", "SKILL.md"),
-      "---\ndescription: Sandbox workspace agent skill\n---\n# WS Sandbox\n",
+      "---\ndescription: Sandbox workspace agent skill\nallowed-tools:\n  - read_file\n  - grep\n---\n# WS Sandbox\n",
       "utf8"
     );
 
@@ -137,8 +137,10 @@ describe("driver-sandbox", () => {
       const byId = new Map(skills.map((s) => [s.id, s]));
       expect(byId.get("ws-sandbox-skill")?.description).toBe("Sandbox workspace agent skill");
       expect(byId.get("ws-sandbox-skill")?.scope).toBe("project");
+      expect(byId.get("ws-sandbox-skill")?.allowedTools).toEqual(["read_file", "grep"]);
       expect(byId.get("home-sandbox-skill")?.description).toBe("Home sandbox agent skill description");
       expect(byId.get("home-sandbox-skill")?.scope).toBe("global");
+      expect(byId.get("home-sandbox-skill")?.allowedTools).toBeUndefined();
 
       const body = await driver.env.readSkillFile?.(ws, "/skills/home-sandbox-skill/SKILL.md");
       expect(body).toContain("# Home Sandbox");

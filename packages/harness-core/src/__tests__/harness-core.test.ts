@@ -4771,4 +4771,316 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       await fs.rm(tmpBase, { recursive: true, force: true });
     }
   }, 25_000);
+
+  it("exposes skill allowedTools and restricts tools only on explicit skill turns while honoring org deniedTools (#207)", async () => {
+    const driver = createInMemoryDriver();
+    const skillFiles = new Map<string, string>([
+      [
+        "/skills/strict-writer/SKILL.md",
+        [
+          "---",
+          "name: strict-writer",
+          "description: Only read_file and write_file are permitted",
+          "allowed-tools:",
+          "  - read_file",
+          "  - write_file",
+          "---",
+          "",
+          "# Strict Writer",
+          "Use read_file or write_file only."
+        ].join("\n")
+      ],
+      [
+        "/skills/open-helper/SKILL.md",
+        [
+          "---",
+          "name: open-helper",
+          "description: No allowed-tools restriction",
+          "---",
+          "",
+          "# Open Helper",
+          "Unrestricted tools."
+        ].join("\n")
+      ],
+      [
+        "/skills/disabled-only/SKILL.md",
+        [
+          "---",
+          "name: disabled-only",
+          "description: Disabled skill",
+          "allowed-tools: [ls]",
+          "---",
+          "",
+          "# Disabled"
+        ].join("\n")
+      ]
+    ]);
+    const skillSummaries: SkillSummary[] = [
+      {
+        id: "strict-writer",
+        name: "strict-writer",
+        description: "Only read_file and write_file are permitted",
+        path: "/skills/strict-writer/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: 48,
+        allowedTools: ["read_file", "write_file"]
+      },
+      {
+        id: "open-helper",
+        name: "open-helper",
+        description: "No allowed-tools restriction",
+        path: "/skills/open-helper/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: 30
+      },
+      {
+        id: "disabled-only",
+        name: "disabled-only",
+        description: "Disabled skill",
+        path: "/skills/disabled-only/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: 20,
+        allowedTools: ["ls"]
+      }
+    ];
+    driver.env.listSkills = async () => skillSummaries;
+    driver.env.readSkillFile = async (_ws, relPath) => skillFiles.get(relPath) ?? null;
+
+    const capturedBoundTools: string[][] = [];
+    const origBind = DeterministicMockChatModel.prototype.bindTools;
+    const bindSpy = vi.spyOn(DeterministicMockChatModel.prototype, "bindTools");
+    bindSpy.mockImplementation(function (this: DeterministicMockChatModel, tools, kwargs) {
+      capturedBoundTools.push(
+        tools
+          .map((t) =>
+            typeof t === "object" && t !== null && "name" in t && typeof t.name === "string"
+              ? t.name
+              : ""
+          )
+          .filter(Boolean)
+      );
+      return origBind.call(this, tools, kwargs);
+    });
+
+    const engine = new HarnessEngine({ driver, allowLocalCustomProviders: false });
+    engine.setManagedContext({
+      managed: true,
+      allowLocalCustomProviders: false,
+      llmGatewayBaseUrl: "http://127.0.0.1:17721/llm",
+      llmToken: "tok-207",
+      models: [
+        {
+          id: "mdl-org-mock",
+          providerId: "prov-org-mock",
+          providerName: "Org Mock",
+          providerType: "mock",
+          scope: "org",
+          modelKey: "mock-echo-agent",
+          label: "Org Mock Agent",
+          enabled: true,
+          supportsReasoning: false,
+          supportedReasoningEfforts: [],
+          reasoningEffort: "off",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 16_384,
+          temperature: 0.2,
+          fallbackModelIds: []
+        }
+      ],
+      defaultModelId: "mdl-org-mock",
+      policy: {
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["ask", "code", "auto"],
+        deniedTools: ["delete"],
+        systemInstructionsPrefix: ""
+      }
+    });
+    await engine.updateSettings({ disabledSkillIds: ["disabled-only"] });
+
+    try {
+      // 1. skills.list 与 skills.read 正确暴露/省略 allowedTools
+      const listed = await engine.listSkills();
+      expect(listed.find((s) => s.id === "strict-writer")?.allowedTools).toEqual([
+        "read_file",
+        "write_file"
+      ]);
+      expect(listed.find((s) => s.id === "open-helper")?.allowedTools).toBeUndefined();
+
+      const readStrict = await engine.readSkillFile({ id: "strict-writer" });
+      expect(readStrict.allowedTools).toEqual(["read_file", "write_file"]);
+      const readOpen = await engine.readSkillFile({ id: "open-helper" });
+      expect(readOpen.allowedTools).toBeUndefined();
+
+      // 显式传入不存在或停用技能应拒绝
+      await expect(
+        engine.sendMessage({
+          sessionId: (await engine.createSession({ permissionMode: "auto" })).id,
+          content: "hello",
+          skillId: "missing-skill"
+        })
+      ).rejects.toThrow(/未找到技能/);
+
+      const sessDisabled = await engine.createSession({ permissionMode: "auto" });
+      await expect(
+        engine.sendMessage({
+          sessionId: sessDisabled.id,
+          content: "hello",
+          skillId: "disabled-only"
+        })
+      ).rejects.toThrow(/未启用/);
+
+      // 2. 显式选用带 allowed-tools 的技能：模型仅绑定允许工具，强行调用列表外工具（execute）被中文提示拒绝
+      const origStream = DeterministicMockChatModel.prototype._streamResponseChunks;
+      const streamSpy = vi
+        .spyOn(DeterministicMockChatModel.prototype, "_streamResponseChunks")
+        .mockImplementation(async function* (
+          this: DeterministicMockChatModel,
+          messages,
+          options,
+          runManager
+        ) {
+          const last = messages[messages.length - 1];
+          const text = typeof last?.content === "string" ? last.content : "";
+          if (last?.getType?.() === "human" && text.includes("FORCE_OUT_OF_SCOPE_EXEC")) {
+            const forced = new DeterministicMockChatModel({
+              scriptedResponses: [
+                {
+                  content: "",
+                  toolCalls: [
+                    {
+                      id: "tc_skill_blocked_exec",
+                      name: "execute",
+                      args: { command: "echo forbidden" }
+                    }
+                  ]
+                }
+              ]
+            });
+            yield* origStream.call(forced, messages, options, runManager);
+            return;
+          }
+          yield* origStream.call(this, messages, options, runManager);
+        });
+
+      try {
+        capturedBoundTools.length = 0;
+        const sess = await engine.createSession({ permissionMode: "auto" });
+        await engine.sendMessage({
+          sessionId: sess.id,
+          content: "/strict-writer FORCE_OUT_OF_SCOPE_EXEC"
+        });
+        await waitForStatus(engine, sess.id, "idle");
+
+        expect(capturedBoundTools.length).toBeGreaterThan(0);
+        expect(new Set(capturedBoundTools[0])).toEqual(new Set(["read_file", "write_file"]));
+
+        const detail1 = await engine.getSessionDetail(sess.id);
+        const blockedExec = detail1.events.find(
+          (e) => e.event.type === "tool.completed" && e.event.toolCallId === "tc_skill_blocked_exec"
+        );
+        expect(blockedExec?.event.type === "tool.completed" && blockedExec.event.isError).toBe(true);
+        expect(blockedExec?.event.type === "tool.completed" ? blockedExec.event.result : "").toContain(
+          "不在技能「strict-writer」的允许工具列表内"
+        );
+
+        // 3. 下一轮不选技能发送：恢复完整工具集并允许正常调用其他工具
+        capturedBoundTools.length = 0;
+        await engine.sendMessage({
+          sessionId: sess.id,
+          content: "[write:/normal-after-skill.txt] unrestricted"
+        });
+        await waitForStatus(engine, sess.id, "idle");
+        expect(capturedBoundTools[0]?.length).toBeGreaterThan(2);
+        expect(capturedBoundTools[0]).toContain("execute");
+        expect(capturedBoundTools[0]).not.toContain("delete"); // 组织黑名单仍生效
+        expect(driver.files.get("/normal-after-skill.txt")).toContain("[write:/normal-after-skill.txt]");
+
+        // 4. 选用未声明 allowed-tools 的技能：不缩减工具集
+        capturedBoundTools.length = 0;
+        await engine.sendMessage({
+          sessionId: sess.id,
+          content: "/open-helper [write:/open-skill-write.txt] ok"
+        });
+        await waitForStatus(engine, sess.id, "idle");
+        expect(capturedBoundTools[0]?.length).toBeGreaterThan(2);
+        expect(capturedBoundTools[0]).toContain("execute");
+        expect(driver.files.get("/open-skill-write.txt")).toContain("open-skill-write.txt");
+
+        // 5. ask 模式下列表内工具（write_file）仍按权限模式触发审批，批准恢复后本轮约束不丢失且成功写入
+        const askSess = await engine.createSession({ permissionMode: "ask" });
+        await engine.sendMessage({
+          sessionId: askSess.id,
+          content: "[write:/skill-ask-allowed.txt] need approval",
+          skillId: "strict-writer"
+        });
+        await waitForStatus(engine, askSess.id, "awaiting_approval");
+        const askDetail = await engine.getSessionDetail(askSess.id);
+        const approvalEv = askDetail.events.find((e) => e.event.type === "approval.requested");
+        expect(approvalEv?.event.type === "approval.requested" && approvalEv.event.toolName).toBe(
+          "write_file"
+        );
+        capturedBoundTools.length = 0;
+        if (approvalEv?.event.type === "approval.requested") {
+          await engine.resumeApproval({
+            sessionId: askSess.id,
+            interruptId: approvalEv.event.interruptId,
+            decision: "approve"
+          });
+        }
+        await waitForStatus(engine, askSess.id, "idle");
+        expect(new Set(capturedBoundTools[0])).toEqual(new Set(["read_file", "write_file"]));
+        expect(driver.files.get("/skill-ask-allowed.txt")).toContain("need approval");
+      } finally {
+        streamSpy.mockRestore();
+      }
+
+      // 6. 组织黑名单中的工具即使写在技能 allowed-tools 里也不得放行
+      engine.setManagedContext({
+        managed: true,
+        allowLocalCustomProviders: false,
+        llmGatewayBaseUrl: "http://127.0.0.1:17721/llm",
+        llmToken: "tok-207",
+        models: [
+          {
+            id: "mdl-org-mock",
+            providerId: "prov-org-mock",
+            providerName: "Org Mock",
+            providerType: "mock",
+            scope: "org",
+            modelKey: "mock-echo-agent",
+            label: "Org Mock Agent",
+            enabled: true,
+            supportsReasoning: false,
+            supportedReasoningEfforts: [],
+            reasoningEffort: "off",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 16_384,
+            temperature: 0.2,
+            fallbackModelIds: []
+          }
+        ],
+        defaultModelId: "mdl-org-mock",
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["ask", "code", "auto"],
+          deniedTools: ["write_file", "delete"],
+          systemInstructionsPrefix: ""
+        }
+      });
+      capturedBoundTools.length = 0;
+      const orgBlockSess = await engine.createSession({ permissionMode: "auto" });
+      await engine.sendMessage({
+        sessionId: orgBlockSess.id,
+        content: "try write while org denied",
+        skillId: "strict-writer"
+      });
+      await waitForStatus(engine, orgBlockSess.id, "idle");
+      expect(new Set(capturedBoundTools[0])).toEqual(new Set(["read_file"]));
+    } finally {
+      bindSpy.mockRestore();
+    }
+  }, 25_000);
 });

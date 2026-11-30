@@ -4,6 +4,7 @@ import {
   AuthMeResponseSchema,
   AuthStatusResponseSchema,
   BUILTIN_MCP_TEMPLATES,
+  BUILTIN_SLASH_COMMAND_NAMES,
   DEFAULT_ALLOW_REMOTE_CONTROL,
   DEFAULT_WORKTREE_BRANCH_PREFIX,
   EnvironmentInfoSchema,
@@ -11,6 +12,7 @@ import {
   ChangeMyPasswordInputSchema,
   DEFAULT_MCP_SECURITY_POLICY,
   evaluateMcpSandboxPolicy,
+  extractLeadingSlashSkillToken,
   getEnabledModels,
   HarnessEventEnvelopeSchema,
   HarnessSettingsPatchSchema,
@@ -26,6 +28,8 @@ import {
   normalizeHarnessSettings,
   normalizeToolPermissionRules,
   OrgMcpCatalogUpsertInputSchema,
+  parseSkillAllowedToolsScalar,
+  parseSkillFrontmatterAllowedTools,
   ProviderConfigSchema,
   ReasoningEffortSchema,
   redactMcpServerConfig,
@@ -1658,5 +1662,184 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
 
     expect(inferMimeTypeFromFilename("bundle.zip")).toBe("application/zip");
     expect(inferMimeTypeFromFilename("archive.bin")).toBe("application/octet-stream");
+  });
+
+  it("parses SKILL.md allowed-tools frontmatter, validates RPC/event schemas, and enforces permission precedence (#207)", () => {
+    // 1. YAML 块列表、内联数组、逗号/空格字符串、引号、块标量、空值与正文隔离
+    expect(
+      parseSkillFrontmatterAllowedTools(
+        [
+          "---",
+          "name: safe-reader",
+          "description: Read only helper",
+          "allowed-tools:",
+          "  - read_file # inline comment",
+          '  - "grep"',
+          "  - 'ls'",
+          "  - read_file",
+          "---",
+          "# Body",
+          "allowed-tools: execute, delete"
+        ].join("\n")
+      )
+    ).toEqual(["read_file", "grep", "ls"]);
+
+    expect(
+      parseSkillFrontmatterAllowedTools(
+        [
+          "---",
+          "name: inline-skill",
+          'allowed-tools: ["read_file", "browser_*", grep]',
+          "---",
+          "Body"
+        ].join("\n")
+      )
+    ).toEqual(["read_file", "browser_*", "grep"]);
+
+    expect(
+      parseSkillFrontmatterAllowedTools(
+        [
+          "---",
+          "name: scalar-skill",
+          'allowed-tools: "read_file, write_file grep"',
+          "---",
+          "Body"
+        ].join("\n")
+      )
+    ).toEqual(["read_file", "write_file", "grep"]);
+
+    expect(
+      parseSkillFrontmatterAllowedTools(
+        [
+          "---",
+          "name: block-scalar-skill",
+          "allowed-tools: >-",
+          "  read_file, grep",
+          "  glob",
+          "---",
+          "Body"
+        ].join("\n")
+      )
+    ).toEqual(["read_file", "grep", "glob"]);
+
+    expect(
+      parseSkillFrontmatterAllowedTools(
+        ["---", "name: empty-skill", "allowed-tools: []", "---", "Body"].join("\n")
+      )
+    ).toBeUndefined();
+    expect(
+      parseSkillFrontmatterAllowedTools(
+        ["---", "name: null-skill", "allowed-tools: null", "---", "Body"].join("\n")
+      )
+    ).toBeUndefined();
+    expect(parseSkillFrontmatterAllowedTools("allowed-tools: execute")).toBeUndefined();
+    expect(parseSkillAllowedToolsScalar('"read_file" "grep", ls')).toEqual([
+      "read_file",
+      "grep",
+      "ls"
+    ]);
+
+    // 2. 前缀 /<skillId> 提取与内置斜杠命令隔离
+    expect(BUILTIN_SLASH_COMMAND_NAMES.has("compact")).toBe(true);
+    expect(extractLeadingSlashSkillToken("/safe-reader 请检查日志")).toBe("safe-reader");
+    expect(extractLeadingSlashSkillToken("  /safe-reader")).toBe("safe-reader");
+    expect(extractLeadingSlashSkillToken("/compact 保留关键结论")).toBeNull();
+    expect(extractLeadingSlashSkillToken("/etc/hosts 检查文件")).toBeNull();
+    expect(extractLeadingSlashSkillToken("普通文本 /safe-reader")).toBeNull();
+
+    // 3. Schema 校验
+    const skillWithTools = SkillSummarySchema.parse({
+      id: "safe-reader",
+      name: "safe-reader",
+      description: "Read only",
+      path: "/skills/safe-reader/SKILL.md",
+      allowedTools: ["read_file", "grep"]
+    });
+    expect(skillWithTools.allowedTools).toEqual(["read_file", "grep"]);
+    expect(
+      SkillSummarySchema.parse({
+        id: "open-skill",
+        name: "open-skill",
+        description: "Open",
+        path: "/skills/open-skill/SKILL.md"
+      }).allowedTools
+    ).toBeUndefined();
+
+    expect(
+      RpcMethodSchemas["skills.read"].result.parse({
+        id: "safe-reader",
+        path: "/skills/safe-reader/SKILL.md",
+        content: "# Body",
+        allowedTools: ["read_file"]
+      }).allowedTools
+    ).toEqual(["read_file"]);
+
+    expect(
+      RpcMethodSchemas["session.send"].params.parse({
+        sessionId: "sess-1",
+        content: "/safe-reader check",
+        skillId: "safe-reader"
+      }).skillId
+    ).toBe("safe-reader");
+
+    const userEnv = HarnessEventEnvelopeSchema.parse({
+      seq: 1,
+      sessionId: "sess-1",
+      runId: "run-1",
+      timestamp: new Date().toISOString(),
+      event: {
+        type: "message.user",
+        messageId: "m1",
+        content: "/safe-reader check",
+        attachments: [],
+        skillId: "safe-reader"
+      }
+    });
+    expect(userEnv.event.type === "message.user" && userEnv.event.skillId).toBe("safe-reader");
+
+    // 4. 权限裁决优先级：组织黑名单 > 用户拒绝 > 技能允许白名单 > 用户审批/允许/模式默认
+    expect(
+      resolveToolPermissionDecision(
+        "write_file",
+        "auto",
+        { allow: ["*"], ask: [], deny: [] },
+        ["write_file"],
+        ["read_file", "write_file"]
+      )
+    ).toEqual({ decision: "deny", source: "organization" });
+
+    expect(
+      resolveToolPermissionDecision(
+        "read_file",
+        "auto",
+        { allow: ["*"], ask: [], deny: ["read_file"] },
+        [],
+        ["read_file", "grep"]
+      )
+    ).toEqual({ decision: "deny", source: "user-deny" });
+
+    expect(
+      resolveToolPermissionDecision(
+        "execute",
+        "auto",
+        { allow: ["*", "execute"], ask: [], deny: [] },
+        [],
+        ["read_file", "browser_*"]
+      )
+    ).toEqual({ decision: "deny", source: "skill-allowed-tools" });
+
+    expect(
+      resolveToolPermissionDecision("browser_click", "ask", null, [], ["read_file", "browser_*"])
+    ).toEqual({ decision: "ask", source: "mode-default" });
+
+    expect(
+      resolveToolPermissionDecision("read_file", "ask", null, [], ["read_file", "browser_*"])
+    ).toEqual({ decision: "allow", source: "mode-default" });
+
+    // 空或未传 skillAllowedTools 时保持现有行为不变
+    expect(resolveToolPermissionDecision("execute", "auto", { allow: [], ask: [], deny: [] }, [], [])).toEqual({
+      decision: "allow",
+      source: "mode-default"
+    });
   });
 });

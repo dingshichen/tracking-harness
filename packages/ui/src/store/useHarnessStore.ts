@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import {
   DEFAULT_WORKTREE_BRANCH_PREFIX,
+  extractLeadingSlashSkillToken,
   formatSessionExport,
   getEnabledModels,
   type ActiveCloudSessionItem,
@@ -910,7 +911,7 @@ export interface HarnessUiState {
 
   addPendingAttachment: (att: AttachmentRef, targetSessionId?: string | null) => void;
   removePendingAttachment: (id: string) => void;
-  sendMessage: (content: string) => Promise<boolean>;
+  sendMessage: (content: string, options?: { skillId?: string }) => Promise<boolean>;
   editAndResendMessage: (input: {
     messageId: string;
     content: string;
@@ -958,6 +959,7 @@ export interface HarnessUiState {
     id: string;
     path: string;
     content: string;
+    allowedTools?: string[];
   }>;
   toggleMemoryFile: (path: string, enabled: boolean) => Promise<MemoryFileSummary>;
   readMemoryFile: (path: string) => Promise<{
@@ -6782,7 +6784,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       };
     }),
 
-  sendMessage: async (content: string) => {
+  sendMessage: async (content: string, options?: { skillId?: string }) => {
     const preState = get();
     const syncKey = preState.activeSessionId ?? "__workspace__";
     const offlineLocked =
@@ -6908,10 +6910,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         set({ sessionError: null });
       }
 
+      const trimmedExplicitId = options?.skillId?.trim();
+      const leadingToken = trimmedExplicitId ? null : extractLeadingSlashSkillToken(content);
+      const matchedSkillId =
+        trimmedExplicitId ||
+        (leadingToken &&
+        get().skills.some((sk) => sk.id === leadingToken && sk.enabled !== false)
+          ? leadingToken
+          : undefined);
+
       await client.call("session.send", {
         sessionId: activeSessionId,
         content,
-        attachments: attachmentsToSend
+        attachments: attachmentsToSend,
+        ...(matchedSkillId ? { skillId: matchedSkillId } : {})
       });
       if (inFlightOptimisticTurn === optimisticHandle) {
         inFlightOptimisticTurn = null;
