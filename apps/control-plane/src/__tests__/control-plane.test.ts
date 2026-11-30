@@ -3579,6 +3579,240 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(afterDelWorkspaces.find((w) => w.id === aliceWs1)?.lastActiveSessionId).toBeNull();
   }, 20_000);
 
+  it("covers #172 lastActiveSessionId clear, malformed/cross-user deep-link authz without leakage, and suspended session resolution", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-resume-172-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Resume Gate 172 Org",
+        email: "admin@gate172.test",
+        displayName: "Admin 172",
+        password: "Password123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const adminAuth = (await bootRes.json()) as AuthTokensResponse;
+
+    const provRes = await fetch(`${baseUrl}/api/admin/providers`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ name: "Gate 172 Mock", type: "mock", enabled: true })
+    });
+    expect(provRes.status).toBe(201);
+    const prov = (await provRes.json()) as ControlProviderSummary;
+
+    const modelRes = await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: prov.id,
+        modelKey: "mock-echo-agent",
+        label: "Mock Gate 172 Agent",
+        enabled: true,
+        supportsReasoning: true,
+        isDefault: true
+      })
+    });
+    expect(modelRes.status).toBe(200);
+
+    for (const [email, displayName] of [
+      ["alice@gate172.test", "Alice 172"],
+      ["bob@gate172.test", "Bob 172"]
+    ] as const) {
+      const res = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          email,
+          displayName,
+          password: "UserPass123!",
+          orgRole: "member"
+        })
+      });
+      expect(res.status).toBe(201);
+    }
+
+    const loginAs = async (email: string) => {
+      const res = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password: "UserPass123!" })
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as AuthTokensResponse;
+    };
+    const aliceAuth = await loginAs("alice@gate172.test");
+    const bobAuth = await loginAs("bob@gate172.test");
+
+    // Alice 创建隔离工作区「机密研发区-172」
+    const secretWsRes = await fetch(`${baseUrl}/api/me/workspaces`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${aliceAuth.accessToken}`
+      },
+      body: JSON.stringify({ name: "机密研发区-172" })
+    });
+    expect(secretWsRes.status).toBe(201);
+    const aliceSecretWs = (await secretWsRes.json()) as WorkspaceSummary;
+
+    const aliceRpc = async (method: string, params: Record<string, unknown>, id: string) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${aliceAuth.accessToken}`,
+          "X-Workspace-Id": aliceSecretWs.id
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+      });
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as JsonRpcResponse;
+      expect(json.error).toBeUndefined();
+      return json.result;
+    };
+
+    // 1. 创建 ask 模式会话并触发 awaiting_approval 挂起态
+    const createdApproval = (await aliceRpc(
+      "session.create",
+      { title: "SecretApproval172", permissionMode: "ask" },
+      "172-create-approval"
+    )) as { id: string };
+    await aliceRpc(
+      "session.send",
+      {
+        sessionId: createdApproval.id,
+        content: "[write:/secret-172.md] ConfidentialToken172 payload"
+      },
+      "172-send-approval"
+    );
+
+    const approvalDeadline = Date.now() + 10_000;
+    let approvalStatus = "";
+    while (Date.now() < approvalDeadline) {
+      const detail = (await aliceRpc(
+        "session.get",
+        { sessionId: createdApproval.id },
+        "172-poll-approval"
+      )) as { session: { status: string } };
+      approvalStatus = detail.session.status;
+      if (approvalStatus === "awaiting_approval") break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    expect(approvalStatus).toBe("awaiting_approval");
+
+    // 2. PATCH /api/me/workspaces/:id/preferences 支持写入与置 null 清空 lastActiveSessionId
+    const setPrefRes = await fetch(`${baseUrl}/api/me/workspaces/${aliceSecretWs.id}/preferences`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${aliceAuth.accessToken}`
+      },
+      body: JSON.stringify({ lastActiveSessionId: createdApproval.id })
+    });
+    expect(setPrefRes.status).toBe(200);
+    expect(((await setPrefRes.json()) as WorkspaceSummary).lastActiveSessionId).toBe(createdApproval.id);
+
+    const clearPrefRes = await fetch(`${baseUrl}/api/me/workspaces/${aliceSecretWs.id}/preferences`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${aliceAuth.accessToken}`
+      },
+      body: JSON.stringify({ lastActiveSessionId: null })
+    });
+    expect(clearPrefRes.status).toBe(200);
+    const clearedWs = (await clearPrefRes.json()) as WorkspaceSummary;
+    expect(clearedWs.lastActiveSessionId).toBeNull();
+    expect(clearedWs.lastSessionUpdatedAt).toBeNull();
+
+    // 3. 合法深链解析挂起态会话应保留 awaiting_approval（不得降级成 idle）
+    const resolveApprovalRes = await fetch(
+      `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(createdApproval.id)}`,
+      { headers: { Authorization: `Bearer ${aliceAuth.accessToken}` } }
+    );
+    expect(resolveApprovalRes.status).toBe(200);
+    const resolvedApproval = (await resolveApprovalRes.json()) as {
+      workspaceId: string;
+      sessionId: string;
+      status: string;
+    };
+    expect(resolvedApproval.workspaceId).toBe(aliceSecretWs.id);
+    expect(resolvedApproval.sessionId).toBe(createdApproval.id);
+    expect(resolvedApproval.status).toBe("awaiting_approval");
+
+    // 4. 非法 / 路径遍历深链 ID 返回 400 与简体中文提示
+    for (const badId of ["../escape-172", "   "]) {
+      const badRes = await fetch(
+        `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(badId)}`,
+        { headers: { Authorization: `Bearer ${aliceAuth.accessToken}` } }
+      );
+      expect(badRes.status).toBe(400);
+      const badJson = (await badRes.json()) as { error: string; code: string };
+      expect(badJson.code).toBe("INVALID_SESSION_ID");
+      expect(badJson.error).toBe("无效的会话标识。");
+    }
+
+    // 5. Bob 越权访问 Alice 的会话（含工作区 / 不含工作区）均返回中文错误且不泄露任何敏感字段，并写审计
+    const bobWithWsRes = await fetch(
+      `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(createdApproval.id)}&workspaceId=${encodeURIComponent(aliceSecretWs.id)}`,
+      { headers: { Authorization: `Bearer ${bobAuth.accessToken}` } }
+    );
+    expect(bobWithWsRes.status).toBe(403);
+    const bobWithWsText = await bobWithWsRes.text();
+    expect(bobWithWsText).toContain("会话不存在或当前账号无权访问");
+    expect(bobWithWsText).not.toContain("机密研发区-172");
+    expect(bobWithWsText).not.toContain("SecretApproval172");
+    expect(bobWithWsText).not.toContain("ConfidentialToken172");
+
+    const bobNoWsRes = await fetch(
+      `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(createdApproval.id)}`,
+      { headers: { Authorization: `Bearer ${bobAuth.accessToken}` } }
+    );
+    expect(bobNoWsRes.status).toBe(404);
+    const bobNoWsText = await bobNoWsRes.text();
+    expect(bobNoWsText).toContain("会话不存在或当前账号无权访问");
+    expect(bobNoWsText).not.toContain("机密研发区-172");
+    expect(bobNoWsText).not.toContain("SecretApproval172");
+    expect(bobNoWsText).not.toContain("ConfidentialToken172");
+
+    const auditRes = await fetch(
+      `${baseUrl}/api/admin/audit-logs?action=cloud_session.deeplink.denied&limit=20`,
+      { headers: { Authorization: `Bearer ${adminAuth.accessToken}` } }
+    );
+    expect(auditRes.status).toBe(200);
+    const auditBody = (await auditRes.json()) as {
+      items: Array<{ action: string; targetId?: string; detailJson?: { sessionId?: string } }>;
+    };
+    expect(
+      auditBody.items.some(
+        (item) =>
+          item.action === "cloud_session.deeplink.denied" &&
+          item.targetId === aliceSecretWs.id &&
+          item.detailJson?.sessionId === createdApproval.id
+      )
+    ).toBe(true);
+  }, 25_000);
+
   it("discovers active cloud sessions without waking stopped sandboxes, enforces single-user remote takeover with audit log, and blocks cross-user access with 403", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-remote-takeover-"));
     const innerManager = new LocalProcessSandboxLifecycleManager(tmpDir);

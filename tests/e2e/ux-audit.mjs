@@ -11990,6 +11990,876 @@ async function main() {
     });
     await rbacCtx.close();
 
+    // 17. Issue #172：云端会话跨设备续用（双浏览器上下文、空本机偏好从侧栏打开、挂起/运行态保留、深链与越权防泄漏）
+    await runScenario(scenarios, "17-cloud-session-cross-device-resume", async () => {
+      const rpcCloud17 = async (method, params, id, extraHeaders = {}) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId,
+            ...extraHeaders
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const expandSidebarIfNeeded = async (targetPage) => {
+        const sidebar = targetPage.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          const openBtn = targetPage.locator('button[aria-label="展开左侧导航栏"]');
+          if (await openBtn.isVisible().catch(() => false)) {
+            await openBtn.click();
+            await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+          }
+        }
+        return sidebar;
+      };
+
+      const loginWebViaSso = async (targetCtx, targetPage, creds, targetUrl) => {
+        await targetPage.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await targetPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup] = await Promise.all([
+          targetCtx.waitForEvent("page", { timeout: 15_000 }),
+          targetPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup.locator('input[aria-label="邮箱"]').fill(creds.email);
+        await popup.locator('input[aria-label="密码"]').fill(creds.password);
+        await popup.locator('button[type="submit"]').click();
+        await targetPage
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 });
+        return expandSidebarIfNeeded(targetPage);
+      };
+
+      const pollSessionStatus = async (sessionId, targetStatus, label) => {
+        const deadline = Date.now() + 15_000;
+        let lastDetail = null;
+        while (Date.now() < deadline) {
+          lastDetail = await rpcCloud17("session.get", { sessionId }, `17-poll-${label}`);
+          if (lastDetail?.session?.status === targetStatus) {
+            return lastDetail;
+          }
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        throw new Error(
+          `17 ${label} (${sessionId}) 未进入 ${targetStatus}，实际为: ${lastDetail?.session?.status}`
+        );
+      };
+
+      const origSettings = await rpcCloud17("settings.get", {}, "17-orig-settings");
+      const mockModel = (origSettings?.models ?? []).find(
+        (m) => m.enabled !== false && (m.provider === "mock" || String(m.model).includes("mock"))
+      );
+      let settingsModified = false;
+
+      const createdSessionIds = [];
+      let contextA = null;
+      let contextB = null;
+      let coldDeepLinkCtx = null;
+      let unauthMemberCtx = null;
+      let sRunningId = "";
+
+      try {
+        const needsModelSwitch = Boolean(mockModel && origSettings?.activeModelId !== mockModel.id);
+        const origAllowRules = origSettings?.toolPermissionRules?.allow ?? [];
+        const needsPermFix = origAllowRules.includes("write_file");
+        if (needsModelSwitch || needsPermFix) {
+          await rpcCloud17(
+            "settings.update",
+            {
+              ...(needsModelSwitch ? { activeModelId: mockModel.id } : {}),
+              ...(needsPermFix
+                ? {
+                    toolPermissionRules: {
+                      allow: origAllowRules.filter((r) => r !== "write_file"),
+                      ask: origSettings?.toolPermissionRules?.ask ?? [],
+                      deny: origSettings?.toolPermissionRules?.deny ?? []
+                    }
+                  }
+                : {})
+            },
+            "17-prep-settings"
+          );
+          settingsModified = true;
+        }
+
+        // 1) 上下文 A 登录，在云端创建含产物历史会话 S_history、多个挂起态会话，以及最后创建的 S_other 后关闭上下文 A
+        contextA = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await contextA.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+        const pageA = await contextA.newPage();
+        attachListeners(pageA, "web-17-device-a");
+
+        const sidebarA = await loginWebViaSso(contextA, pageA, e2eCredentials, webUrl);
+        const beforeIds = new Set((await rpcCloud17("session.list", {}, "17-list-0")).map((s) => s.id));
+
+        await sidebarA.getByRole("button", { name: "新建对话", exact: true }).click();
+        await pageA.waitForFunction(
+          () => document.querySelectorAll('[data-message-role="user"]').length === 0,
+          undefined,
+          { timeout: 8_000 }
+        );
+        await sendPrompt(pageA, "[artifact] CrossDeviceSecret172 cloud handoff history");
+        await pageA.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 15_000 });
+        await pageA.locator('button[aria-label="发送消息"]').waitFor({ state: "visible", timeout: 15_000 });
+
+        const listAfterHistory = await rpcCloud17("session.list", {}, "17-list-history");
+        const sHistory = listAfterHistory.find((s) => !beforeIds.has(s.id));
+        if (!sHistory) {
+          throw new Error("17 未定位到上下文 A 创建的历史云端会话 S_history");
+        }
+        const sHistoryId = sHistory.id;
+        createdSessionIds.push(sHistoryId);
+        const persistedHistoryDetail = await pollSessionStatus(sHistoryId, "idle", "history-idle");
+        const persistedCompletedEv = [...(persistedHistoryDetail.events ?? [])]
+          .reverse()
+          .find((e) => e.event?.type === "message.completed");
+        const persistedAssistantText =
+          persistedCompletedEv?.event?.content?.trim() || "";
+        const persistedArtifactTitle = persistedHistoryDetail.artifacts?.[0]?.title ?? "";
+        if (!persistedAssistantText || !persistedArtifactTitle) {
+          throw new Error(
+            `17 沙箱持久化历史消息或产物为空: ${JSON.stringify({
+              persistedAssistantText,
+              artifactsCount: persistedHistoryDetail.artifacts?.length ?? 0
+            })}`
+          );
+        }
+
+        // 创建 awaiting_approval / awaiting_clarification / awaiting_takeover 三种挂起态云端会话
+        const sApproval = await rpcCloud17(
+          "session.create",
+          { title: "Approval Gate 172", permissionMode: "ask" },
+          "17-create-approval"
+        );
+        const sApprovalId = sApproval.id;
+        createdSessionIds.push(sApprovalId);
+        await rpcCloud17(
+          "session.send",
+          { sessionId: sApprovalId, content: "[write:/guarded-172.txt] Cross-device approval gate" },
+          "17-send-approval"
+        );
+        await pollSessionStatus(sApprovalId, "awaiting_approval", "approval");
+
+        const sClarify = await rpcCloud17(
+          "session.create",
+          { title: "Clarify Gate 172" },
+          "17-create-clarify"
+        );
+        const sClarifyId = sClarify.id;
+        createdSessionIds.push(sClarifyId);
+        await rpcCloud17(
+          "session.send",
+          { sessionId: sClarifyId, content: "[clarify] Cross-device clarify gate" },
+          "17-send-clarify"
+        );
+        await pollSessionStatus(sClarifyId, "awaiting_clarification", "clarify");
+
+        const sTakeover = await rpcCloud17(
+          "session.create",
+          { title: "Takeover Gate 172" },
+          "17-create-takeover"
+        );
+        const sTakeoverId = sTakeover.id;
+        createdSessionIds.push(sTakeoverId);
+        await rpcCloud17(
+          "session.send",
+          { sessionId: sTakeoverId, content: "[takeover] Cross-device takeover gate" },
+          "17-send-takeover"
+        );
+        await pollSessionStatus(sTakeoverId, "awaiting_takeover", "takeover");
+
+        // 最后再创建 S_other 并使其成为工作区最后活跃会话，强迫上下文 B 必须从侧栏会话列表主动找到并打开 S_history
+        await sidebarA.getByRole("button", { name: "新建对话", exact: true }).click();
+        await pageA.waitForFunction(
+          () => document.querySelectorAll('[data-message-role="user"]').length === 0,
+          undefined,
+          { timeout: 8_000 }
+        );
+        await sendPrompt(pageA, "CrossDeviceOther172 latest session");
+        await pageA
+          .locator('[data-message-role="assistant"]')
+          .filter({ hasText: "CrossDeviceOther172 latest session" })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await pageA.locator('button[aria-label="发送消息"]').waitFor({ state: "visible", timeout: 15_000 });
+
+        const listAfterOther = await rpcCloud17("session.list", {}, "17-list-other");
+        const knownIds = new Set([...beforeIds, ...createdSessionIds]);
+        const sOther = listAfterOther.find((s) => !knownIds.has(s.id));
+        if (!sOther) {
+          throw new Error("17 未定位到上下文 A 最后创建的会话 S_other");
+        }
+        const sOtherId = sOther.id;
+        createdSessionIds.push(sOtherId);
+        await pollSessionStatus(sOtherId, "idle", "other-idle");
+
+        await fetch(
+          `${controlPlaneUrl}/api/me/workspaces/${encodeURIComponent(e2eAuth.workspaceId)}/preferences`,
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${e2eAuth.accessToken}`
+            },
+            body: JSON.stringify({ lastActiveSessionId: sOtherId })
+          }
+        );
+
+        // 彻底关闭设备 A 上下文
+        await contextA.close();
+        contextA = null;
+
+        // 2) 全新上下文 B（空的本机 localStorage 偏好）登录同一账号，从侧栏找到并打开 S_history
+        contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await contextB.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+        const pageB = await contextB.newPage();
+        attachListeners(pageB, "web-17-device-b");
+
+        await pageB.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await pageB.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const emptyPrefsBeforeLogin = await pageB.evaluate(() =>
+          window.localStorage.getItem("tracking-harness:ui-prefs")
+        );
+        if (emptyPrefsBeforeLogin !== null) {
+          throw new Error(`17 上下文 B 登录前应为空本机偏好，实际为: ${emptyPrefsBeforeLogin}`);
+        }
+
+        const sidebarB = await loginWebViaSso(contextB, pageB, e2eCredentials, webUrl);
+        const sHistoryRowB = sidebarB.locator(`[data-session-id="${sHistoryId}"] button`).first();
+        await sHistoryRowB.waitFor({ state: "visible", timeout: 12_000 });
+        await sHistoryRowB.scrollIntoViewIfNeeded();
+        await sHistoryRowB.click();
+
+        await pageB.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 15_000 });
+        await pageB.locator('button[aria-label="发送消息"]').waitFor({ state: "visible", timeout: 10_000 });
+
+        const historyConvoTextB =
+          (await pageB.locator('[data-testid="main-conversation-column"]').textContent()) ?? "";
+        const normalizedConvoB = historyConvoTextB.replace(/\s+/g, " ");
+        const expectedAssistantSnippet = persistedAssistantText
+          .replace(/`+/g, "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 40);
+        const artifactTextB =
+          (await pageB.locator('section[aria-label="产物预览"]').textContent()) ?? "";
+        const sandboxHistoryNow = await rpcCloud17("session.get", { sessionId: sHistoryId }, "17-verify-history");
+        if (
+          !normalizedConvoB.includes("CrossDeviceSecret172 cloud handoff history") ||
+          !normalizedConvoB.includes(expectedAssistantSnippet) ||
+          !artifactTextB.includes(persistedArtifactTitle) ||
+          sandboxHistoryNow?.session?.status !== "idle"
+        ) {
+          throw new Error(
+            `17 上下文 B 从侧栏打开 S_history 后状态或数据与沙箱不一致: ${JSON.stringify({
+              status: sandboxHistoryNow?.session?.status,
+              persistedArtifactTitle,
+              expectedAssistantSnippet,
+              hasUserPrompt: normalizedConvoB.includes("CrossDeviceSecret172 cloud handoff history"),
+              hasAssistantSnippet: normalizedConvoB.includes(expectedAssistantSnippet),
+              hasArtifactTitle: artifactTextB.includes(persistedArtifactTitle)
+            })}`
+          );
+        }
+        const historyTelemetry = await collectDomTelemetry(pageB);
+        if (historyTelemetry.horizontalOverflowPx > 0 || historyTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`17 上下文 B 历史恢复界面遥测异常: ${JSON.stringify(historyTelemetry)}`);
+        }
+        const historyShot = await snap(pageB, "17a-cross-device-resume-history.png");
+
+        // 3) 上下文 B 从侧栏依次打开 awaiting_approval / awaiting_clarification / awaiting_takeover / running，断言均不退化为 idle
+        const sApprovalRowB = sidebarB.locator(`[data-session-id="${sApprovalId}"] button`).first();
+        await sApprovalRowB.scrollIntoViewIfNeeded();
+        await sApprovalRowB.click();
+        await pageB.getByText("需要工具审批：write_file").waitFor({ state: "visible", timeout: 12_000 });
+        await pageB.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.getByRole("button", { name: "批准执行" }).waitFor({ state: "visible", timeout: 8_000 });
+        const sandboxApprovalNow = await rpcCloud17("session.get", { sessionId: sApprovalId }, "17-verify-approval");
+        if (sandboxApprovalNow?.session?.status !== "awaiting_approval") {
+          throw new Error(
+            `17 awaiting_approval 恢复后状态退化: ${sandboxApprovalNow?.session?.status}`
+          );
+        }
+        const approvalTelemetry = await collectDomTelemetry(pageB);
+        if (approvalTelemetry.horizontalOverflowPx > 0 || approvalTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`17 上下文 B 审批挂起恢复界面遥测异常: ${JSON.stringify(approvalTelemetry)}`);
+        }
+        const approvalShot = await snap(pageB, "17b-cross-device-resume-approval.png");
+
+        const sClarifyRowB = sidebarB.locator(`[data-session-id="${sClarifyId}"] button`).first();
+        await sClarifyRowB.scrollIntoViewIfNeeded();
+        await sClarifyRowB.click();
+        await pageB.getByText("Clarify task scope").waitFor({ state: "visible", timeout: 12_000 });
+        await pageB.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 8_000 });
+        const clarifyCapsuleStatus = await pageB
+          .locator('[data-tool-name="request_clarification"]')
+          .last()
+          .getAttribute("data-tool-status");
+        const sandboxClarifyNow = await rpcCloud17("session.get", { sessionId: sClarifyId }, "17-verify-clarify");
+        if (
+          clarifyCapsuleStatus !== "awaiting-input" ||
+          sandboxClarifyNow?.session?.status !== "awaiting_clarification"
+        ) {
+          throw new Error(
+            `17 awaiting_clarification 恢复异常: capsule=${clarifyCapsuleStatus}, status=${sandboxClarifyNow?.session?.status}`
+          );
+        }
+
+        const sTakeoverRowB = sidebarB.locator(`[data-session-id="${sTakeoverId}"] button`).first();
+        await sTakeoverRowB.scrollIntoViewIfNeeded();
+        await sTakeoverRowB.click();
+        await pageB
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 12_000 });
+        const sandboxTakeoverNow = await rpcCloud17("session.get", { sessionId: sTakeoverId }, "17-verify-takeover");
+        if (sandboxTakeoverNow?.session?.status !== "awaiting_takeover") {
+          throw new Error(
+            `17 awaiting_takeover 恢复异常: ${sandboxTakeoverNow?.session?.status}`
+          );
+        }
+
+        // 发起由远端设备控制的 running 会话，验证上下文 B 从侧栏打开后维持 running 态
+        const sRunningCreated = await rpcCloud17(
+          "session.create",
+          { title: "Running Gate 172" },
+          "17-create-running",
+          {
+            "X-Harness-Client-Id": "e2e-172-device-a",
+            "X-Harness-Device-Label": encodeURIComponent("设备 A")
+          }
+        );
+        sRunningId = sRunningCreated.id;
+        createdSessionIds.push(sRunningId);
+        await rpcCloud17(
+          "session.send",
+          { sessionId: sRunningId, content: "[slow-tool:4800] Cross-device running gate" },
+          "17-send-running",
+          {
+            "X-Harness-Client-Id": "e2e-172-device-a",
+            "X-Harness-Device-Label": encodeURIComponent("设备 A")
+          }
+        );
+        await pollSessionStatus(sRunningId, "running", "running");
+
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const runningItemB = pageB.getByTestId(`sidebar-running-item-${sRunningId}`);
+        await runningItemB.waitFor({ state: "visible", timeout: 10_000 });
+        await runningItemB.click();
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 10_000 });
+        const sandboxRunningNow = await rpcCloud17("session.get", { sessionId: sRunningId }, "17-verify-running");
+        if (sandboxRunningNow?.session?.status !== "running") {
+          throw new Error(`17 running 会话恢复后状态退化: ${sandboxRunningNow?.session?.status}`);
+        }
+        await rpcCloud17("session.abort", { sessionId: sRunningId }, "17-abort-running").catch(() => {});
+
+        // 4) 合法 ?session= 深链：已登录直达 + 未登录冷启经 SSO 登录直达
+        await pageB.goto(`${webUrl}/?session=${encodeURIComponent(sClarifyId)}`, {
+          waitUntil: "domcontentloaded",
+          timeout: 20_000
+        });
+        await pageB.getByText("Clarify task scope").waitFor({ state: "visible", timeout: 15_000 });
+        await pageB.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        coldDeepLinkCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const coldPage = await coldDeepLinkCtx.newPage();
+        attachListeners(coldPage, "web-17-cold-deeplink");
+        await loginWebViaSso(
+          coldDeepLinkCtx,
+          coldPage,
+          e2eCredentials,
+          `${webUrl}/?session=${encodeURIComponent(sHistoryId)}`
+        );
+        await coldPage.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 15_000 });
+        const coldText =
+          (await coldPage.locator('[data-testid="main-conversation-column"]').textContent()) ?? "";
+        if (!coldText.includes("CrossDeviceSecret172 cloud handoff history")) {
+          throw new Error("17 未登录深链经 SSO 登录后未直达目标云端会话 S_history");
+        }
+        await coldDeepLinkCtx.close();
+        coldDeepLinkCtx = null;
+
+        // 5) 越权与无效 ?session= 深链对抗测试：真浏览器访问 + 零内容泄漏 + 简体中文错误 + 审计留痕
+        const unauthEmail = "e2e-unauth-172@tracking-harness.dev";
+        const unauthPass = "UnauthPass172!";
+        const createUnauthRes = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            email: unauthEmail,
+            displayName: "E2E Unauth 172",
+            password: unauthPass,
+            orgRole: "member"
+          })
+        });
+        if (!createUnauthRes.ok && createUnauthRes.status !== 409) {
+          throw new Error(`17 创建越权验证成员失败: HTTP ${createUnauthRes.status}`);
+        }
+
+        unauthMemberCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const unauthPage = await unauthMemberCtx.newPage();
+        const unauthPageErrors = [];
+        const unauthUnexpectedConsoleErrors = [];
+        unauthPage.on("pageerror", (err) => unauthPageErrors.push(err.message));
+        unauthPage.on("console", (msg) => {
+          if (msg.type() === "error") {
+            const text = msg.text();
+            if (/Failed to load resource: the server responded with a status of (400|403|404)/i.test(text)) {
+              return;
+            }
+            unauthUnexpectedConsoleErrors.push(text);
+          }
+        });
+
+        await loginWebViaSso(
+          unauthMemberCtx,
+          unauthPage,
+          { email: unauthEmail, password: unauthPass },
+          webUrl
+        );
+
+        const sensitiveLeaks = [
+          "CrossDeviceSecret172",
+          "Architecture Summary",
+          "CrossDeviceOther172",
+          "Approval Gate 172",
+          sHistoryId
+        ];
+        let unauthErrorShot = "";
+        let unauthTelemetry = null;
+        const deepLinkProbes = [
+          {
+            label: "cross-user-with-workspace",
+            url: `${webUrl}/?session=${encodeURIComponent(sHistoryId)}&workspace=${encodeURIComponent(e2eAuth.workspaceId)}`,
+            expectedStatus: 403,
+            expectedMsg: "会话不存在或当前账号无权访问",
+            captureShot: true
+          },
+          {
+            label: "cross-user-no-workspace",
+            url: `${webUrl}/?session=${encodeURIComponent(sHistoryId)}`,
+            expectedStatus: 404,
+            expectedMsg: "会话不存在或当前账号无权访问",
+            captureShot: false
+          },
+          {
+            label: "nonexistent-session",
+            url: `${webUrl}/?session=nonexistent_session_172`,
+            expectedStatus: 404,
+            expectedMsg: "会话不存在或当前账号无权访问",
+            captureShot: false
+          },
+          {
+            label: "malformed-traversal-session",
+            url: `${webUrl}/?session=${encodeURIComponent("../bad/session_172")}`,
+            expectedStatus: 400,
+            expectedMsg: "无效的会话标识",
+            captureShot: false
+          }
+        ];
+
+        for (const probe of deepLinkProbes) {
+          const [resolveRes] = await Promise.all([
+            unauthPage.waitForResponse(
+              (r) => r.url().includes("/api/me/cloud-sessions/resolve"),
+              { timeout: 15_000 }
+            ),
+            unauthPage.goto(probe.url, { waitUntil: "domcontentloaded", timeout: 20_000 })
+          ]);
+          const status = resolveRes.status();
+          const resBody = await resolveRes.text().catch(() => "");
+          if (status !== probe.expectedStatus) {
+            throw new Error(
+              `17 深链对抗 ${probe.label} 状态码异常: 期望 ${probe.expectedStatus}，实际 ${status} (${resBody})`
+            );
+          }
+          for (const leak of sensitiveLeaks) {
+            if (resBody.includes(leak)) {
+              throw new Error(`17 深链对抗 ${probe.label} HTTP 响应泄露敏感信息 (${leak})`);
+            }
+          }
+          const errBanner = unauthPage.locator('[data-testid="session-deeplink-error"]');
+          await errBanner.waitFor({ state: "visible", timeout: 15_000 });
+          const bannerText = (await errBanner.textContent()) ?? "";
+          if (!bannerText.includes(probe.expectedMsg)) {
+            throw new Error(
+              `17 深链对抗 ${probe.label} 中文错误提示异常: 期望含「${probe.expectedMsg}」，实际「${bannerText}」`
+            );
+          }
+          const bodyText = (await unauthPage.evaluate(() => document.body.textContent || "")) ?? "";
+          for (const leak of sensitiveLeaks) {
+            if (bodyText.includes(leak)) {
+              throw new Error(`17 深链对抗 ${probe.label} 页面 DOM 泄露敏感信息 (${leak})`);
+            }
+          }
+          if (probe.captureShot) {
+            unauthTelemetry = await collectDomTelemetry(unauthPage);
+            if (
+              unauthTelemetry.horizontalOverflowPx > 0 ||
+              unauthTelemetry.unlabeledVisibleButtonsCount > 0
+            ) {
+              throw new Error(`17 越权深链错误页遥测异常: ${JSON.stringify(unauthTelemetry)}`);
+            }
+            unauthErrorShot = await snap(unauthPage, "17c-deeplink-unauthorized-error.png");
+          }
+        }
+
+        if (unauthPageErrors.length > 0 || unauthUnexpectedConsoleErrors.length > 0) {
+          throw new Error(
+            `17 越权探针页出现未预期运行时错误: pageErrors=${JSON.stringify(unauthPageErrors)}, consoleErrors=${JSON.stringify(unauthUnexpectedConsoleErrors)}`
+          );
+        }
+
+        const auditRes = await fetch(
+          `${controlPlaneUrl}/api/admin/audit-logs?action=cloud_session.deeplink.denied&limit=50`,
+          { headers: { Authorization: `Bearer ${e2eAuth.accessToken}` } }
+        );
+        const auditJson = await auditRes.json();
+        const hasAudit = (auditJson.items ?? []).some(
+          (item) =>
+            item.action === "cloud_session.deeplink.denied" &&
+            item.targetId === e2eAuth.workspaceId &&
+            item.detailJson?.sessionId === sHistoryId
+        );
+        if (!hasAudit) {
+          throw new Error("17 越权深链未记录 cloud_session.deeplink.denied 审计日志");
+        }
+
+        return {
+          screenshot: historyShot,
+          historyShot,
+          approvalShot,
+          unauthErrorShot,
+          telemetry: historyTelemetry,
+          approvalTelemetry,
+          unauthTelemetry,
+          sHistoryId,
+          sApprovalId,
+          sClarifyId,
+          sTakeoverId,
+          sRunningId
+        };
+      } finally {
+        if (contextA) await contextA.close().catch(() => {});
+        if (contextB) await contextB.close().catch(() => {});
+        if (coldDeepLinkCtx) await coldDeepLinkCtx.close().catch(() => {});
+        if (unauthMemberCtx) await unauthMemberCtx.close().catch(() => {});
+        if (sRunningId) {
+          await rpcCloud17("session.abort", { sessionId: sRunningId }, "17-final-abort").catch(() => {});
+        }
+        for (const sid of createdSessionIds) {
+          await rpcCloud17("session.delete", { sessionId: sid }, `17-del-${sid}`).catch(() => {});
+        }
+        if (settingsModified) {
+          await rpcCloud17(
+            "settings.update",
+            {
+              ...(origSettings?.activeModelId ? { activeModelId: origSettings.activeModelId } : {}),
+              ...(origSettings?.toolPermissionRules
+                ? { toolPermissionRules: origSettings.toolPermissionRules }
+                : {})
+            },
+            "17-restore-settings"
+          ).catch(() => {});
+        }
+      }
+    });
+
+    // 17b. Issue #172：Desktop 本机与云端两套会话列表与本地偏好严格隔离门禁
+    await runScenario(scenarios, "17b-desktop-cloud-local-list-isolation", async () => {
+      const rpcLocal17b = async (method, params, id) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`Local RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+      const rpcCloud17b = async (method, params, id) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const origLocalSettings = await rpcLocal17b("settings.get", {}, "17b-orig-local-settings");
+      const origCloudSettings = await rpcCloud17b("settings.get", {}, "17b-orig-cloud-settings");
+      let localSettingsPatched = false;
+      let cloudSettingsPatched = false;
+      let localSessionId = "";
+      let cloudSessionId = "";
+      let desktopIsoCtx = null;
+
+      try {
+        const localMock = (origLocalSettings?.models ?? []).find(
+          (m) => m.enabled !== false && (m.provider === "mock" || String(m.model).includes("mock"))
+        );
+        if (!localMock) {
+          await rpcLocal17b(
+            "settings.update",
+            {
+              activeModelId: "prov-mock-172::mock-echo-agent",
+              providers: [
+                ...(origLocalSettings?.providers ?? []).filter((p) => p.id !== "prov-mock-172"),
+                { id: "prov-mock-172", name: "Mock Isolation 172", type: "mock", enabled: true }
+              ],
+              models: [
+                ...(origLocalSettings?.models ?? []).filter(
+                  (m) => m.id !== "prov-mock-172::mock-echo-agent"
+                ),
+                {
+                  id: "prov-mock-172::mock-echo-agent",
+                  providerId: "prov-mock-172",
+                  provider: "mock",
+                  model: "mock-echo-agent",
+                  label: "Mock Isolation 172",
+                  enabled: true,
+                  supportsReasoning: true,
+                  reasoningEffort: "medium",
+                  contextWindowTokens: 128000,
+                  maxOutputTokens: 4096,
+                  temperature: 0.2,
+                  fallbackModels: []
+                }
+              ]
+            },
+            "17b-patch-local-model"
+          );
+          localSettingsPatched = true;
+        } else if (origLocalSettings?.activeModelId !== localMock.id) {
+          await rpcLocal17b("settings.update", { activeModelId: localMock.id }, "17b-select-local-mock");
+          localSettingsPatched = true;
+        }
+
+        const cloudMock = (origCloudSettings?.models ?? []).find(
+          (m) => m.enabled !== false && (m.provider === "mock" || String(m.model).includes("mock"))
+        );
+        if (cloudMock && origCloudSettings?.activeModelId !== cloudMock.id) {
+          await rpcCloud17b("settings.update", { activeModelId: cloudMock.id }, "17b-select-cloud-mock");
+          cloudSettingsPatched = true;
+        }
+
+        const createdLocal = await rpcLocal17b(
+          "session.create",
+          { title: "LocalOnly172 本机独立会话" },
+          "17b-create-local"
+        );
+        localSessionId = createdLocal.id;
+        await rpcLocal17b(
+          "session.send",
+          { sessionId: localSessionId, content: "LocalOnly172 marker message" },
+          "17b-send-local"
+        );
+        for (let deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+          const det = await rpcLocal17b("session.get", { sessionId: localSessionId }, "17b-poll-local");
+          if (det?.session?.status === "idle") break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+
+        const createdCloud = await rpcCloud17b(
+          "session.create",
+          { title: "CloudOnly172 云端独立会话" },
+          "17b-create-cloud"
+        );
+        cloudSessionId = createdCloud.id;
+        await rpcCloud17b(
+          "session.send",
+          { sessionId: cloudSessionId, content: "CloudOnly172 marker message" },
+          "17b-send-cloud"
+        );
+        for (let deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+          const det = await rpcCloud17b("session.get", { sessionId: cloudSessionId }, "17b-poll-cloud");
+          if (det?.session?.status === "idle") break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+
+        desktopIsoCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await desktopIsoCtx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
+        await desktopIsoCtx.addInitScript((daemonUrl) => {
+          const storageKey = "desktop-e2e-cc-auth-172";
+          window.electronAPI = {
+            platform: "win32",
+            minimizeWindow: async () => {},
+            toggleMaximizeWindow: async () => {},
+            closeWindow: async () => {},
+            pickFolder: async () => null,
+            pickFiles: async () => [],
+            getDaemonUrl: async () => daemonUrl,
+            openExternalUrl: async () => {},
+            sendNotification: async () => {},
+            setPreventSleep: async () => {},
+            loadAuthSession: async () => {
+              try {
+                const raw = window.localStorage.getItem(storageKey);
+                return raw ? JSON.parse(raw) : null;
+              } catch {
+                return null;
+              }
+            },
+            saveAuthSession: async (session) => {
+              if (!session) window.localStorage.removeItem(storageKey);
+              else window.localStorage.setItem(storageKey, JSON.stringify(session));
+            }
+          };
+        }, serverUrl);
+
+        const isoPage = await desktopIsoCtx.newPage();
+        attachListeners(isoPage, "desktop-17b-isolation");
+        await isoPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await isoPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [isoPopup] = await Promise.all([
+          desktopIsoCtx.waitForEvent("page", { timeout: 15_000 }),
+          isoPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await isoPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await isoPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await isoPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await isoPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await isoPopup.locator('button[type="submit"]').click();
+
+        const sidebar = isoPage.locator('aside[aria-label="左侧导航栏"]');
+        await sidebar.waitFor({ state: "visible", timeout: 20_000 });
+        await isoPage.locator('[data-testid="desktop-session-source-switch"]').waitFor({ state: "visible", timeout: 8_000 });
+        if ((await isoPage.locator('[data-testid="session-source-local-btn"]').getAttribute("aria-selected")) !== "true") {
+          throw new Error("17b Desktop 登录后默认应处于「本机」会话来源");
+        }
+
+        const localBtn = sidebar.locator(`[data-session-id="${localSessionId}"] button`).first();
+        await localBtn.waitFor({ state: "visible", timeout: 12_000 });
+        if ((await sidebar.locator(`[data-session-id="${cloudSessionId}"]`).count()) !== 0) {
+          throw new Error("17b 本机会话列表中混入了云端会话");
+        }
+        await localBtn.scrollIntoViewIfNeeded();
+        await localBtn.click();
+        await isoPage
+          .locator('[data-testid="main-conversation-column"]')
+          .getByText("LocalOnly172 marker message")
+          .first()
+          .waitFor({ state: "visible", timeout: 12_000 });
+
+        // 切入云端列表：展示 C_172、不含 L_172，且不覆盖本机 localActiveSessionId
+        await isoPage.locator('[data-testid="session-source-cloud-btn"]').click();
+        await isoPage.locator('[data-testid="desktop-cloud-workspace-bar"]').waitFor({ state: "visible", timeout: 15_000 });
+        await isoPage.waitForFunction(
+          () => document.querySelector('[data-testid="environment-host-label"]')?.textContent?.trim() === "云端沙箱",
+          undefined,
+          { timeout: 12_000 }
+        );
+        const cloudBtn = sidebar.locator(`[data-session-id="${cloudSessionId}"] button`).first();
+        await cloudBtn.waitFor({ state: "visible", timeout: 12_000 });
+        if ((await sidebar.locator(`[data-session-id="${localSessionId}"]`).count()) !== 0) {
+          throw new Error("17b 云端会话列表中混入了本机会话");
+        }
+        await cloudBtn.scrollIntoViewIfNeeded();
+        await cloudBtn.click();
+        await isoPage
+          .locator('[data-testid="main-conversation-column"]')
+          .getByText("CloudOnly172 marker message")
+          .first()
+          .waitFor({ state: "visible", timeout: 12_000 });
+
+        const prefsInCloud = await isoPage.evaluate(() =>
+          JSON.parse(window.localStorage.getItem("tracking-harness:ui-prefs") || "{}")
+        );
+        if (prefsInCloud.localActiveSessionId !== localSessionId) {
+          throw new Error(
+            `17b 切入云端后覆盖了本机 localActiveSessionId: 期望 ${localSessionId}，实际 ${prefsInCloud.localActiveSessionId}`
+          );
+        }
+        const localServerSessionsNow = await rpcLocal17b("session.list", {}, "17b-check-local-list");
+        if (localServerSessionsNow.some((s) => s.id === cloudSessionId)) {
+          throw new Error("17b 本机守护进程持久化列表被云端会话污染");
+        }
+        const cloudIsolationTelemetry = await collectDomTelemetry(isoPage);
+        if (cloudIsolationTelemetry.horizontalOverflowPx > 0 || cloudIsolationTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`17b 云端隔离界面遥测异常: ${JSON.stringify(cloudIsolationTelemetry)}`);
+        }
+        const desktopCloudShot = await snap(isoPage, "17d-desktop-cloud-isolation.png");
+
+        // 切回本机：恢复 L_172 且不含 C_172，同时核对云端持久化列表不被本机会话污染
+        await isoPage.locator('[data-testid="session-source-local-btn"]').click();
+        await isoPage.waitForFunction(
+          () => document.querySelector('[data-testid="environment-host-label"]')?.textContent?.trim() === "本机",
+          undefined,
+          { timeout: 12_000 }
+        );
+        await isoPage.locator('[data-testid="desktop-cloud-workspace-bar"]').waitFor({ state: "detached", timeout: 8_000 });
+        await sidebar.locator(`[data-session-id="${localSessionId}"]`).waitFor({ state: "visible", timeout: 12_000 });
+        if ((await sidebar.locator(`[data-session-id="${cloudSessionId}"]`).count()) !== 0) {
+          throw new Error("17b 切回本机后列表混入了云端会话");
+        }
+        await isoPage
+          .locator('[data-testid="main-conversation-column"]')
+          .getByText("LocalOnly172 marker message")
+          .first()
+          .waitFor({ state: "visible", timeout: 12_000 });
+        const cloudServerSessionsNow = await rpcCloud17b("session.list", {}, "17b-check-cloud-list");
+        if (cloudServerSessionsNow.some((s) => s.id === localSessionId)) {
+          throw new Error("17b 云端沙箱持久化列表被本机会话污染");
+        }
+        const localIsolationTelemetry = await collectDomTelemetry(isoPage);
+        if (localIsolationTelemetry.horizontalOverflowPx > 0 || localIsolationTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`17b 本机隔离界面遥测异常: ${JSON.stringify(localIsolationTelemetry)}`);
+        }
+        const desktopLocalShot = await snap(isoPage, "17e-desktop-local-isolation.png");
+
+        return {
+          screenshot: desktopCloudShot,
+          desktopCloudShot,
+          desktopLocalShot,
+          telemetry: localIsolationTelemetry,
+          cloudIsolationTelemetry,
+          localSessionId,
+          cloudSessionId
+        };
+      } finally {
+        if (desktopIsoCtx) await desktopIsoCtx.close().catch(() => {});
+        if (localSessionId) {
+          await rpcLocal17b("session.delete", { sessionId: localSessionId }, "17b-del-local").catch(() => {});
+        }
+        if (cloudSessionId) {
+          await rpcCloud17b("session.delete", { sessionId: cloudSessionId }, "17b-del-cloud").catch(() => {});
+        }
+        if (localSettingsPatched && origLocalSettings) {
+          await rpcLocal17b(
+            "settings.update",
+            {
+              activeModelId: origLocalSettings.activeModelId ?? "",
+              providers: origLocalSettings.providers ?? [],
+              models: origLocalSettings.models ?? []
+            },
+            "17b-restore-local-settings"
+          ).catch(() => {});
+        }
+        if (cloudSettingsPatched && origCloudSettings?.activeModelId) {
+          await rpcCloud17b(
+            "settings.update",
+            { activeModelId: origCloudSettings.activeModelId },
+            "17b-restore-cloud-settings"
+          ).catch(() => {});
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };
