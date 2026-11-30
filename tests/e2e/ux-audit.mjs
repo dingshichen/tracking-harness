@@ -52,6 +52,21 @@ function loadPlaywright(repoRoot) {
   throw new Error("无法从 packages/driver-local 加载 playwright 依赖");
 }
 
+function loadWs(repoRoot) {
+  const candidates = [
+    path.join(repoRoot, "apps", "control-plane", "package.json"),
+    path.join(DEFAULT_REPO_ROOT, "apps", "control-plane", "package.json")
+  ];
+  for (const pkgPath of candidates) {
+    if (fs.existsSync(pkgPath)) {
+      const req = createRequire(pkgPath);
+      const mod = req("ws");
+      return mod.WebSocket || mod;
+    }
+  }
+  throw new Error("无法从 apps/control-plane 加载 ws 依赖");
+}
+
 async function collectDomTelemetry(page) {
   return page.evaluate(() => {
     const doc = document.documentElement;
@@ -13929,6 +13944,648 @@ async function main() {
             },
             "19-restore-settings"
           ).catch(() => {});
+        }
+      }
+    });
+
+    // 19-human-takeover-cross-device-resolve. Issue #174：一次性 VNC 票据失效/重签安全闭环、仅关面板/刷新不结束与 Web/Desktop 跨设备 takeover.resolved 同步
+    await runScenario(scenarios, "19-human-takeover-cross-device-resolve", async () => {
+      const WsClient = loadWs(repoRoot);
+      const rpcCloud19 = async (method, params, tag, extraHeaders = {}) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId,
+            ...extraHeaders
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const text = await res.text();
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = null;
+        }
+        if (!json || json.error) {
+          throw new Error(`19-takeover RPC ${method} 失败 (HTTP ${res.status}): ${text}`);
+        }
+        return { result: json.result, rawText: text };
+      };
+
+      const expandSidebarIfNeeded = async (targetPage) => {
+        await targetPage
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 });
+        const sidebar = targetPage.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          await targetPage.locator('button[aria-label="展开左侧导航栏"]').click();
+          await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return sidebar;
+      };
+
+      const ssoLoginWebPage = async (ctx, targetPage) => {
+        await targetPage.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await targetPage
+          .locator('[data-testid="control-center-login-view"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const [popup] = await Promise.all([
+          ctx.waitForEvent("page", { timeout: 15_000 }),
+          targetPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup
+          .locator('[data-testid="admin-login-sso-banner"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await popup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup.locator('button[type="submit"]').click();
+        await expandSidebarIfNeeded(targetPage);
+      };
+
+      const issueWsTicket19 = async (purpose, workspaceId = e2eAuth.workspaceId) => {
+        const res = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ purpose, workspaceId })
+        });
+        const body = await res.json();
+        if (res.status !== 200 || !body.ticket) {
+          throw new Error(`19-takeover 签发 ${purpose} 票据失败: HTTP ${res.status} ${JSON.stringify(body)}`);
+        }
+        return body.ticket;
+      };
+
+      const expectWsVncReject = (wsUrl) =>
+        new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error(`19-takeover VNC 拒绝超时: ${wsUrl}`)), 5_000);
+          const ws = new WsClient(wsUrl);
+          ws.once("error", () => {});
+          ws.once("unexpected-response", (_req, res) => {
+            const chunks = [];
+            res.on("data", (c) => chunks.push(c));
+            res.on("end", () => {
+              clearTimeout(timer);
+              const text = Buffer.concat(chunks).toString("utf8");
+              let parsed = null;
+              try {
+                parsed = JSON.parse(text);
+              } catch {
+                parsed = null;
+              }
+              ws.terminate();
+              resolve({ statusCode: res.statusCode ?? 0, text, json: parsed });
+            });
+          });
+          ws.once("open", () => {
+            clearTimeout(timer);
+            ws.close();
+            reject(new Error(`19-takeover 预期 VNC 握手被拒却建连成功: ${wsUrl}`));
+          });
+        });
+
+      const expectWsVncUpgradeAndClose = (wsUrl) =>
+        new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error(`19-takeover VNC 握手超时: ${wsUrl}`)), 5_000);
+          const ws = new WsClient(wsUrl);
+          ws.once("open", () => {
+            clearTimeout(timer);
+            ws.close();
+            resolve(true);
+          });
+          ws.once("unexpected-response", (_req, res) => {
+            clearTimeout(timer);
+            res.resume();
+            const status = res.statusCode ?? 0;
+            ws.terminate();
+            reject(new Error(`19-takeover 合法 VNC 票据建连被拒: HTTP ${status}`));
+          });
+          ws.once("error", (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+        });
+
+      const assertTakeoverFooterCopy = async (targetPage, label) => {
+        const footer = targetPage.locator('[data-testid="takeover-action-footer"]');
+        await footer.waitFor({ state: "visible", timeout: 10_000 });
+        const completeText = (await footer.locator('[data-testid="takeover-complete-btn"]').textContent())?.trim() ?? "";
+        const cancelText = (await footer.locator('[data-testid="takeover-cancel-btn"]').textContent())?.trim() ?? "";
+        if (!completeText.includes("我已完成，交还 Agent")) {
+          throw new Error(`${label} 交还按钮文案不符合 #166: ${completeText}`);
+        }
+        if (!cancelText.includes("取消接管")) {
+          throw new Error(`${label} 取消按钮文案不符合 #166: ${cancelText}`);
+        }
+        if (
+          (await footer.getByRole("button", { name: "继续", exact: true }).count()) !== 0 ||
+          (await footer.getByRole("button", { name: "中止", exact: true }).count()) !== 0
+        ) {
+          throw new Error(`${label} 不应出现「继续 / 中止」旧文案按钮`);
+        }
+      };
+
+      const pollSessionUntilIdle = async (sessionId, tag) => {
+        const deadline = Date.now() + 15_000;
+        let lastDetail = null;
+        while (Date.now() < deadline) {
+          const { result } = await rpcCloud19("session.get", { sessionId }, tag);
+          lastDetail = result;
+          if (result?.session?.status === "idle") return result;
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        throw new Error(`19-takeover 会话 ${sessionId} 未恢复为 idle: ${lastDetail?.session?.status}`);
+      };
+
+      const assertResolvedSequence = (events, afterSeq, expectedResolution, label) => {
+        const tail = (events || []).filter((e) => e.seq > afterSeq);
+        const resolvedEv = tail.find(
+          (e) => e.event?.type === "takeover.resolved" && e.event?.resolution === expectedResolution
+        );
+        if (!resolvedEv) {
+          throw new Error(`${label} 缺少 takeover.resolved(${expectedResolution}): ${JSON.stringify(tail.map((e) => e.event?.type))}`);
+        }
+        const runningEv = tail.find(
+          (e) => e.seq > resolvedEv.seq && e.event?.type === "session.status" && e.event?.status === "running"
+        );
+        const idleEv = tail.find(
+          (e) => e.seq > resolvedEv.seq && e.event?.type === "session.status" && e.event?.status === "idle"
+        );
+        if (!runningEv || !idleEv || runningEv.seq >= idleEv.seq) {
+          throw new Error(
+            `${label} 交还/取消后状态序列异常（需 takeover.resolved -> running -> idle）: ${JSON.stringify(tail.map((e) => ({ seq: e.seq, type: e.event?.type, status: e.event?.status })))}`
+          );
+        }
+        if (expectedResolution === "aborted") {
+          const toolEv = tail.find(
+            (e) =>
+              e.seq > resolvedEv.seq &&
+              e.event?.type === "tool.completed" &&
+              e.event?.toolName === "browser_request_takeover"
+          );
+          if (!toolEv || !String(toolEv.event?.result ?? "").includes("takeover_aborted")) {
+            throw new Error(`${label} aborted 后缺少 takeover_aborted 工具完成记录`);
+          }
+        }
+        return idleEv.seq;
+      };
+
+      let secondaryWsId = "";
+      let ctxA = null;
+      let ctxB = null;
+      let ctxDesktop = null;
+      const createdSessionIds = [];
+      const resumeRequestsA = [];
+      const resumeRequestsB = [];
+      const resumeRequestsDesktop = [];
+
+      try {
+        // A. 中控 /vnc/:workspaceId 一次性票据安全闭环（Node 侧 WebSocket，不触发浏览器控制台报错）
+        const createWs2Res = await fetch(`${controlPlaneUrl}/api/me/workspaces`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ name: "E2E VNC Isolation WS2 174" })
+        });
+        if (createWs2Res.status !== 201) {
+          throw new Error(`19-takeover 创建对比工作区失败: HTTP ${createWs2Res.status}`);
+        }
+        secondaryWsId = (await createWs2Res.json()).id;
+
+        const baseWsControlUrl = controlPlaneUrl.replace(/^http/, "ws");
+        const missingRes = await expectWsVncReject(`${baseWsControlUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}`);
+        if (missingRes.statusCode !== 401 || missingRes.json?.code !== "MISSING_WS_TICKET") {
+          throw new Error(`19-takeover 缺票应返回 401 MISSING_WS_TICKET: ${JSON.stringify(missingRes)}`);
+        }
+
+        const wsPurposeTicket = await issueWsTicket19("ws", e2eAuth.workspaceId);
+        const wrongPurposeRes = await expectWsVncReject(
+          `${baseWsControlUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}?ticket=${encodeURIComponent(wsPurposeTicket)}`
+        );
+        if (wrongPurposeRes.statusCode !== 403 || wrongPurposeRes.json?.code !== "TICKET_PURPOSE_MISMATCH") {
+          throw new Error(`19-takeover 错 purpose 票据应返回 403 TICKET_PURPOSE_MISMATCH: ${JSON.stringify(wrongPurposeRes)}`);
+        }
+
+        const ws1Ticket = await issueWsTicket19("vnc", e2eAuth.workspaceId);
+        const wrongWsRes = await expectWsVncReject(
+          `${baseWsControlUrl}/vnc/${encodeURIComponent(secondaryWsId)}?ticket=${encodeURIComponent(ws1Ticket)}`
+        );
+        if (wrongWsRes.statusCode !== 403 || wrongWsRes.json?.code !== "TICKET_WORKSPACE_MISMATCH") {
+          throw new Error(`19-takeover 跨工作区票据应返回 403 TICKET_WORKSPACE_MISMATCH: ${JSON.stringify(wrongWsRes)}`);
+        }
+
+        const vncTicket1 = await issueWsTicket19("vnc", e2eAuth.workspaceId);
+        await expectWsVncUpgradeAndClose(
+          `${baseWsControlUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}?ticket=${encodeURIComponent(vncTicket1)}`
+        );
+
+        const replayRes = await expectWsVncReject(
+          `${baseWsControlUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}?ticket=${encodeURIComponent(vncTicket1)}`
+        );
+        if (replayRes.statusCode !== 401 || replayRes.json?.code !== "INVALID_WS_TICKET") {
+          throw new Error(`19-takeover 已消费 VNC 票据重放应被 401 拦截: ${JSON.stringify(replayRes)}`);
+        }
+
+        const vncTicket2 = await issueWsTicket19("vnc", e2eAuth.workspaceId);
+        await expectWsVncUpgradeAndClose(
+          `${baseWsControlUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}?ticket=${encodeURIComponent(vncTicket2)}`
+        );
+
+        // B. 启动两个独立 Web 上下文（设备 A 与设备 B）
+        ctxA = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        ctxB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await ctxA.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+        await ctxB.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+
+        const pageA = await ctxA.newPage();
+        const pageB = await ctxB.newPage();
+        attachListeners(pageA, "web-19-takeover-a");
+        attachListeners(pageB, "web-19-takeover-b");
+
+        const trackResumeRpc = (targetPage, bucket) => {
+          targetPage.on("request", (req) => {
+            if (req.url().endsWith("/rpc") && req.postData()?.includes("session.resumeTakeover")) {
+              try {
+                bucket.push(JSON.parse(req.postData() || "{}").params ?? null);
+              } catch {
+                // ignore
+              }
+            }
+          });
+        };
+        trackResumeRpc(pageA, resumeRequestsA);
+        trackResumeRpc(pageB, resumeRequestsB);
+
+        await Promise.all([ssoLoginWebPage(ctxA, pageA), ssoLoginWebPage(ctxB, pageB)]);
+
+        // 设备 A 发起会话并触发验证码接管
+        const beforeIds = new Set((await rpcCloud19("session.list", {}, "19-before-list")).result.map((s) => s.id));
+        await pageA
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await pageA.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        await sendPrompt(pageA, "[takeover] 跨设备票据与同步门禁 #174");
+        await pageA
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+
+        const afterList = (await rpcCloud19("session.list", {}, "19-after-list")).result;
+        const takeoverSess = afterList.find((s) => !beforeIds.has(s.id));
+        if (!takeoverSess) {
+          throw new Error("19-takeover 未找到设备 A 创建的接管会话");
+        }
+        createdSessionIds.push(takeoverSess.id);
+
+        const initialDetail = await rpcCloud19("session.get", { sessionId: takeoverSess.id }, "19-init-detail");
+        if (
+          initialDetail.rawText.includes("127.0.0.1:6080") ||
+          initialDetail.rawText.includes("localhost:6080") ||
+          initialDetail.rawText.includes("websockify")
+        ) {
+          throw new Error(`19-takeover session.get 泄露内网 VNC 地址: ${initialDetail.rawText.slice(0, 400)}`);
+        }
+
+        // 设备 B 接手打开该会话并校验 #166 文案
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const rowB = pageB.getByTestId(`sidebar-running-item-${takeoverSess.id}`);
+        await rowB.waitFor({ state: "visible", timeout: 10_000 });
+        await rowB.click();
+        await pageB
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 10_000 });
+        await assertTakeoverFooterCopy(pageB, "19-takeover Web 设备 B");
+
+        // AC3：仅关闭面板不得发送 session.resumeTakeover，后端维持 awaiting_takeover，设备 A 保持接管态
+        await pageB.locator('[data-testid="takeover-close-pane-btn"]').click();
+        await pageB.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 5_000 });
+        await pageB.waitForTimeout(350);
+        if (resumeRequestsA.length !== 0 || resumeRequestsB.length !== 0) {
+          throw new Error(`19-takeover 仅收起面板不应发起 resumeTakeover: A=${JSON.stringify(resumeRequestsA)} B=${JSON.stringify(resumeRequestsB)}`);
+        }
+        const afterCloseDetail = (await rpcCloud19("session.get", { sessionId: takeoverSess.id }, "19-after-close")).result;
+        if (
+          afterCloseDetail?.session?.status !== "awaiting_takeover" ||
+          (afterCloseDetail?.events ?? []).some((e) => e.event?.type === "takeover.resolved")
+        ) {
+          throw new Error(`19-takeover 仅收起面板后会话状态异常: ${afterCloseDetail?.session?.status}`);
+        }
+        if (
+          !(await pageA
+            .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+            .isVisible())
+        ) {
+          throw new Error("19-takeover 设备 B 仅关闭面板时，设备 A 不得收起接管态");
+        }
+
+        // AC3：设备 B 刷新页面不得结束 awaiting_takeover，设备 A 保持接管态，且设备 B 仍可重开完成
+        await pageB.reload({ waitUntil: "domcontentloaded", timeout: 20_000 });
+        await expandSidebarIfNeeded(pageB);
+        await pageB.waitForTimeout(400);
+        if (resumeRequestsA.length !== 0 || resumeRequestsB.length !== 0) {
+          throw new Error(`19-takeover 刷新页面不应发起 resumeTakeover: B=${JSON.stringify(resumeRequestsB)}`);
+        }
+        const afterReloadDetail = (await rpcCloud19("session.get", { sessionId: takeoverSess.id }, "19-after-reload")).result;
+        if (
+          afterReloadDetail?.session?.status !== "awaiting_takeover" ||
+          (afterReloadDetail?.events ?? []).some((e) => e.event?.type === "takeover.resolved")
+        ) {
+          throw new Error(`19-takeover 刷新页面后会话状态异常: ${afterReloadDetail?.session?.status}`);
+        }
+        if (
+          !(await pageA
+            .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+            .isVisible())
+        ) {
+          throw new Error("19-takeover 设备 B 刷新页面时，设备 A 不得收起接管态");
+        }
+
+        const paneVisibleAfterReload = await pageB
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .isVisible()
+          .catch(() => false);
+        if (!paneVisibleAfterReload) {
+          const reopenVisible = await pageB
+            .locator('[data-testid="composer-reopen-takeover-btn"]')
+            .isVisible()
+            .catch(() => false);
+          if (reopenVisible) {
+            await pageB.locator('[data-testid="composer-reopen-takeover-btn"]').click();
+          } else {
+            await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+            const reloadRowB = pageB.getByTestId(`sidebar-running-item-${takeoverSess.id}`);
+            await reloadRowB.waitFor({ state: "visible", timeout: 10_000 });
+            await reloadRowB.click();
+          }
+          await pageB
+            .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+            .waitFor({ state: "visible", timeout: 10_000 });
+        }
+
+        const telemetryB = await collectDomTelemetry(pageB);
+        if (telemetryB.horizontalOverflowPx > 0 || telemetryB.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`19-takeover 设备 B 接管画面遥测异常: ${JSON.stringify(telemetryB)}`);
+        }
+        const deviceBShot = await snap(pageB, "19-human-takeover-cross-device-b.png");
+
+        // AC2：设备 B 点击「我已完成，交还 Agent」-> resumed，两端同步收起并经历 takeover.resolved -> running -> idle
+        await pageB.locator('[data-testid="takeover-complete-btn"]').click();
+        await Promise.all([
+          pageB.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 }),
+          pageA.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 })
+        ]);
+        await pageA
+          .locator('[data-testid="composer-interrupt-guard"]')
+          .waitFor({ state: "detached", timeout: 10_000 });
+
+        const resumedDetail = await pollSessionUntilIdle(takeoverSess.id, "19-poll-resumed-idle");
+        const turn1EndSeq = assertResolvedSequence(
+          resumedDetail.events,
+          0,
+          "resumed",
+          "19-takeover Web Turn 1"
+        );
+        if (resumeRequestsB.length !== 1 || resumeRequestsB[0]?.resolution !== "resumed") {
+          throw new Error(`19-takeover 设备 B 交还请求参数异常: ${JSON.stringify(resumeRequestsB)}`);
+        }
+
+        const deviceASyncedTelemetry = await collectDomTelemetry(pageA);
+        if (deviceASyncedTelemetry.horizontalOverflowPx > 0 || deviceASyncedTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`19-takeover 设备 A 同步后遥测异常: ${JSON.stringify(deviceASyncedTelemetry)}`);
+        }
+        const deviceASyncedShot = await snap(pageA, "19-human-takeover-cross-device-a-synced.png");
+
+        // AC2：同一会话设备 B 再触发登录接管并点击「取消接管」(aborted)，设备 A 同步收起
+        await pageB.waitForFunction(
+          () => {
+            const ta = document.querySelector("textarea");
+            const stopBtn = document.querySelector('button[aria-label="停止生成"]');
+            return Boolean(ta && !ta.disabled && !stopBtn && !ta.placeholder.includes("其他设备"));
+          },
+          undefined,
+          { timeout: 10_000 }
+        );
+        await sendPrompt(pageB, "[takeover:login] 跨设备登录取消门禁 #174");
+        await Promise.all([
+          pageB
+            .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+            .waitFor({ state: "visible", timeout: 15_000 }),
+          pageA
+            .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+            .waitFor({ state: "visible", timeout: 15_000 })
+        ]);
+
+        await pageB.locator('[data-testid="takeover-cancel-btn"]').click();
+        await Promise.all([
+          pageB.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 }),
+          pageA.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 })
+        ]);
+        const abortedDetail = await pollSessionUntilIdle(takeoverSess.id, "19-poll-aborted-idle");
+        assertResolvedSequence(abortedDetail.events, turn1EndSeq, "aborted", "19-takeover Web Turn 2");
+        if (resumeRequestsB.length !== 2 || resumeRequestsB[1]?.resolution !== "aborted") {
+          throw new Error(`19-takeover 设备 B 取消接管参数异常: ${JSON.stringify(resumeRequestsB)}`);
+        }
+
+        // C. Desktop 云端会话入口接管闭环（注入 renderTakeoverViewport，验证仅关面板不结束 + resumed + aborted 与 pageA 同步）
+        ctxDesktop = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await ctxDesktop.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
+        await ctxDesktop.addInitScript((daemonUrl) => {
+          const storageKey = "desktop-e2e-cc-auth-174";
+          window.electronAPI = {
+            platform: "win32",
+            minimizeWindow: async () => {},
+            toggleMaximizeWindow: async () => {},
+            closeWindow: async () => {},
+            pickFolder: async () => null,
+            pickFiles: async () => [],
+            getDaemonUrl: async () => daemonUrl,
+            openExternalUrl: async () => {},
+            sendNotification: async () => {},
+            setPreventSleep: async () => {},
+            loadAuthSession: async () => {
+              try {
+                const raw = window.localStorage.getItem(storageKey);
+                return raw ? JSON.parse(raw) : null;
+              } catch {
+                return null;
+              }
+            },
+            saveAuthSession: async (session) => {
+              if (!session) window.localStorage.removeItem(storageKey);
+              else window.localStorage.setItem(storageKey, JSON.stringify(session));
+            }
+          };
+        }, serverUrl);
+
+        const dPage = await ctxDesktop.newPage();
+        attachListeners(dPage, "desktop-19-takeover");
+        trackResumeRpc(dPage, resumeRequestsDesktop);
+
+        await dPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await dPage
+          .locator('[data-testid="control-center-login-view"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const [dPopup] = await Promise.all([
+          ctxDesktop.waitForEvent("page", { timeout: 15_000 }),
+          dPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await dPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await dPopup
+          .locator('[data-testid="admin-login-sso-banner"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await dPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await dPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await dPopup.locator('button[type="submit"]').click();
+        await expandSidebarIfNeeded(dPage);
+        await dPage
+          .locator('[data-testid="desktop-session-source-switch"]')
+          .waitFor({ state: "visible", timeout: 10_000 });
+
+        // Web 设备 A 新建云端会话并触发 MFA 接管
+        const beforeDesktopIds = new Set(
+          (await rpcCloud19("session.list", {}, "19-before-desktop-list")).result.map((s) => s.id)
+        );
+        await pageA
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await pageA.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        await sendPrompt(pageA, "[takeover:mfa] 桌面端云端接管同步门禁 #174");
+        await pageA
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+
+        const afterDesktopList = (await rpcCloud19("session.list", {}, "19-after-desktop-list")).result;
+        const desktopTakeoverSess = afterDesktopList.find((s) => !beforeDesktopIds.has(s.id));
+        if (!desktopTakeoverSess) {
+          throw new Error("19-takeover 未找到 Desktop 云端验证会话");
+        }
+        createdSessionIds.push(desktopTakeoverSess.id);
+
+        await dPage.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const cloudRowDesktop = dPage.getByTestId(`sidebar-running-cloud-${desktopTakeoverSess.id}`);
+        await cloudRowDesktop.waitFor({ state: "visible", timeout: 10_000 });
+        await cloudRowDesktop.click();
+        await dPage
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await assertTakeoverFooterCopy(dPage, "19-takeover Desktop 云端接管");
+
+        // Desktop 仅收起面板不得结束接管
+        await dPage.locator('[data-testid="takeover-close-pane-btn"]').click();
+        await dPage.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 5_000 });
+        await dPage.waitForTimeout(350);
+        if (resumeRequestsDesktop.length !== 0) {
+          throw new Error(`19-takeover Desktop 仅收起面板不应触发 resumeTakeover: ${JSON.stringify(resumeRequestsDesktop)}`);
+        }
+        const desktopAfterClose = (
+          await rpcCloud19("session.get", { sessionId: desktopTakeoverSess.id }, "19-desktop-after-close")
+        ).result;
+        if (desktopAfterClose?.session?.status !== "awaiting_takeover") {
+          throw new Error(`19-takeover Desktop 仅收起面板后会话状态异常: ${desktopAfterClose?.session?.status}`);
+        }
+        if (
+          !(await pageA
+            .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+            .isVisible())
+        ) {
+          throw new Error("19-takeover Desktop 仅关闭面板时，Web 设备 A 不得收起接管态");
+        }
+
+        await dPage.locator('[data-testid="composer-reopen-takeover-btn"]').click();
+        await dPage
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 5_000 });
+
+        const desktopTelemetry = await collectDomTelemetry(dPage);
+        if (desktopTelemetry.horizontalOverflowPx > 0 || desktopTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`19-takeover Desktop 接管画面遥测异常: ${JSON.stringify(desktopTelemetry)}`);
+        }
+        const desktopTakeoverShot = await snap(dPage, "19-human-takeover-desktop-cloud.png");
+
+        // Desktop 点击「我已完成，交还 Agent」-> resumed，Desktop 与 Web 设备 A 同步收起
+        await dPage.locator('[data-testid="takeover-complete-btn"]').click();
+        await Promise.all([
+          dPage.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 }),
+          pageA.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 })
+        ]);
+        const desktopResumedDetail = await pollSessionUntilIdle(
+          desktopTakeoverSess.id,
+          "19-desktop-poll-resumed"
+        );
+        const desktopTurn1EndSeq = assertResolvedSequence(
+          desktopResumedDetail.events,
+          0,
+          "resumed",
+          "19-takeover Desktop Turn 1"
+        );
+
+        // Desktop 再次触发登录墙并点击「取消接管」(aborted)，验证 Desktop 与 Web 设备 A 同步收起
+        await dPage.waitForFunction(
+          () => {
+            const ta = document.querySelector("textarea");
+            const stopBtn = document.querySelector('button[aria-label="停止生成"]');
+            return Boolean(ta && !ta.disabled && !stopBtn && !ta.placeholder.includes("其他设备"));
+          },
+          undefined,
+          { timeout: 10_000 }
+        );
+        await sendPrompt(dPage, "[takeover:login] 桌面端云端取消同步门禁 #174");
+        await Promise.all([
+          dPage
+            .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+            .waitFor({ state: "visible", timeout: 15_000 }),
+          pageA
+            .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+            .waitFor({ state: "visible", timeout: 15_000 })
+        ]);
+        await dPage.locator('[data-testid="takeover-cancel-btn"]').click();
+        await Promise.all([
+          dPage.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 }),
+          pageA.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 })
+        ]);
+        const desktopAbortedDetail = await pollSessionUntilIdle(
+          desktopTakeoverSess.id,
+          "19-desktop-poll-aborted"
+        );
+        assertResolvedSequence(
+          desktopAbortedDetail.events,
+          desktopTurn1EndSeq,
+          "aborted",
+          "19-takeover Desktop Turn 2"
+        );
+
+        return {
+          screenshot: deviceBShot,
+          deviceASyncedShot,
+          desktopTakeoverShot,
+          telemetry: deviceASyncedTelemetry,
+          telemetryB,
+          desktopTelemetry,
+          takeoverSessionId: takeoverSess.id,
+          desktopSessionId: desktopTakeoverSess.id
+        };
+      } finally {
+        if (ctxDesktop) await ctxDesktop.close().catch(() => {});
+        if (ctxB) await ctxB.close().catch(() => {});
+        if (ctxA) await ctxA.close().catch(() => {});
+        for (const sid of createdSessionIds) {
+          await rpcCloud19("session.delete", { sessionId: sid }, `19-del-${sid}`).catch(() => {});
+        }
+        if (secondaryWsId) {
+          await fetch(`${controlPlaneUrl}/api/me/workspaces/${encodeURIComponent(secondaryWsId)}`, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+          }).catch(() => {});
         }
       }
     });

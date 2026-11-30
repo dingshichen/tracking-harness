@@ -8,7 +8,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { createLocalDriver } from "@tracking-harness/driver-local";
 import { HarnessEngine } from "@tracking-harness/harness-core";
-import type { HarnessEventEnvelope, JsonRpcResponse, PtyHandle } from "@tracking-harness/protocol";
+import type {
+  HarnessEventEnvelope,
+  IBrowserDriver,
+  JsonRpcResponse,
+  PtyHandle
+} from "@tracking-harness/protocol";
 import { createHarnessServer } from "../index.js";
 
 const execFileAsync = promisify(execFile);
@@ -2517,4 +2522,333 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     const pdfAtt = (await pdfRes.json()) as { kind: string; mimeType?: string };
     expect(pdfAtt.kind).toBe("file");
   });
+
+  it("broadcasts takeover.resolved across dual WS/SSE clients on resumed and aborted while keeping awaiting_takeover on client disconnect (#174)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-takeover-sync-174-"));
+    const baseDriver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false,
+      hostLabel: "Cloud Sandbox (174)",
+      environmentMode: "sandbox",
+      sandboxId: "sbx-174"
+    });
+    const guiBrowser: IBrowserDriver = {
+      isGuiCapable: true,
+      getVncEndpoint: () => "ws://127.0.0.1:6080/websockify",
+      navigate: async (url) => ({ url, title: "Mock", textSummary: "Mock" }),
+      click: async (selector) => ({ url: "about:blank", textSummary: selector }),
+      type: async (selector) => ({ url: "about:blank", textSummary: selector }),
+      screenshot: async () => ({ base64: "", url: "about:blank" }),
+      snapshot: async () => ({
+        url: "about:blank",
+        title: "Mock",
+        content: "",
+        blocker: { blocked: false, url: "about:blank" }
+      }),
+      detectBlocker: async () => ({ blocked: false, url: "about:blank" }),
+      close: async () => {}
+    };
+    const driver = { ...baseDriver, browser: guiBrowser };
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    const wsClients: WebSocket[] = [];
+    const sseControllers: AbortController[] = [];
+    const sseTasks: Array<Promise<void>> = [];
+
+    cleanups.push(async () => {
+      for (const ac of sseControllers) {
+        ac.abort();
+      }
+      await Promise.allSettled(sseTasks);
+      for (const ws of wsClients) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const rpc = async (
+      method: string,
+      params: unknown,
+      headers: Record<string, string> = {},
+      id = 1
+    ) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    const clientAHeaders = {
+      "X-Harness-Client-Id": "srv-174-a",
+      "X-Harness-Device-Label": encodeURIComponent("设备 A")
+    };
+    const clientBHeaders = {
+      "X-Harness-Client-Id": "srv-174-b",
+      "X-Harness-Device-Label": encodeURIComponent("设备 B")
+    };
+
+    await rpc(
+      "settings.update",
+      {
+        providers: [{ id: "prov-mock-174", name: "Mock 174", type: "mock", enabled: true }],
+        activeModelId: "prov-mock-174::mock-echo-agent",
+        models: [
+          {
+            id: "prov-mock-174::mock-echo-agent",
+            providerId: "prov-mock-174",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock 174 Agent",
+            enabled: true
+          }
+        ]
+      },
+      clientAHeaders
+    );
+
+    const openWsSub = async (sessionId: string, headers: Record<string, string>) => {
+      const ws = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/ws`, { headers });
+      wsClients.push(ws);
+      const events: HarnessEventEnvelope[] = [];
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("WS subscribe timeout")), 5_000);
+        ws.once("open", () => {
+          ws.send(JSON.stringify({ type: "subscribe", sessionId, afterSeq: 0 }));
+        });
+        ws.on("message", (buf) => {
+          const msg = JSON.parse(buf.toString()) as {
+            type?: string;
+            envelope?: HarnessEventEnvelope;
+          };
+          if (msg.type === "subscribed") {
+            clearTimeout(timer);
+            resolve();
+          } else if (msg.type === "event" && msg.envelope) {
+            events.push(msg.envelope);
+          }
+        });
+        ws.once("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      return { ws, events };
+    };
+
+    const openSseSub = async (sessionId: string, afterSeq: number, headers: Record<string, string>) => {
+      const ac = new AbortController();
+      sseControllers.push(ac);
+      const res = await fetch(`${baseUrl}/events/${encodeURIComponent(sessionId)}?afterSeq=${afterSeq}`, {
+        headers,
+        signal: ac.signal
+      });
+      expect(res.status).toBe(200);
+      const events: HarnessEventEnvelope[] = [];
+      const reader = res.body!.getReader();
+      const task = (async () => {
+        const decoder = new TextDecoder();
+        let buf = "";
+        try {
+          while (!ac.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            let boundaryIdx = buf.indexOf("\n\n");
+            while (boundaryIdx >= 0) {
+              const rawFrame = buf.slice(0, boundaryIdx);
+              buf = buf.slice(boundaryIdx + 2);
+              boundaryIdx = buf.indexOf("\n\n");
+              const dataLines = rawFrame
+                .split(/\r?\n/)
+                .filter((line) => line.startsWith("data:"))
+                .map((line) => line.slice(5).trim());
+              if (dataLines.length === 0) continue;
+              try {
+                const parsed = JSON.parse(dataLines.join("\n")) as HarnessEventEnvelope;
+                if (parsed && typeof parsed.seq === "number" && parsed.event) {
+                  events.push(parsed);
+                }
+              } catch {
+                // ignore malformed frames
+              }
+            }
+          }
+        } catch {
+          // abort normal close
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+      })();
+      sseTasks.push(task);
+      return { events, abort: () => ac.abort() };
+    };
+
+    const waitUntil = async (cond: () => boolean | Promise<boolean>, label: string, timeoutMs = 8_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await cond()) return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`Timed out waiting for: ${label}`);
+    };
+
+    const sess = (await rpc("session.create", { title: "Takeover Sync 174" }, clientAHeaders)).result as {
+      id: string;
+    };
+    const wsA = await openWsSub(sess.id, clientAHeaders);
+    const sseA = await openSseSub(sess.id, 0, clientAHeaders);
+
+    await rpc(
+      "session.send",
+      { sessionId: sess.id, content: "[takeover] 服务端双端同步门禁" },
+      clientAHeaders
+    );
+
+    await waitUntil(
+      () =>
+        wsA.events.some((e) => e.event.type === "takeover.requested") &&
+        sseA.events.some((e) => e.event.type === "takeover.requested"),
+      "client A WS and SSE receive takeover.requested"
+    );
+
+    // Client B 建立 WS + SSE 后直接断开连接（模拟关面板/退视窗/刷新），不得结束 awaiting_takeover
+    const wsB1 = await openWsSub(sess.id, clientBHeaders);
+    const sseB1 = await openSseSub(sess.id, 0, clientBHeaders);
+    await waitUntil(
+      () =>
+        wsB1.events.some((e) => e.event.type === "takeover.requested") &&
+        sseB1.events.some((e) => e.event.type === "takeover.requested"),
+      "client B receives initial takeover.requested"
+    );
+    const req1 = wsB1.events.find((e) => e.event.type === "takeover.requested");
+    const interrupt1Id = req1?.event.type === "takeover.requested" ? req1.event.interruptId : "";
+    expect(interrupt1Id).toBeTruthy();
+
+    wsB1.ws.close();
+    sseB1.abort();
+    await new Promise((r) => setTimeout(r, 250));
+
+    const detailAfterDisconnect = (
+      await rpc("session.get", { sessionId: sess.id }, clientAHeaders)
+    ).result as { session: { status: string } };
+    expect(detailAfterDisconnect.session.status).toBe("awaiting_takeover");
+    expect(wsA.events.some((e) => e.event.type === "takeover.resolved")).toBe(false);
+    expect(sseA.events.some((e) => e.event.type === "takeover.resolved")).toBe(false);
+
+    // Client B 重连并点击「我已完成，交还 Agent」（resumed）
+    const wsB2 = await openWsSub(sess.id, clientBHeaders);
+    const resume1 = await rpc(
+      "session.resumeTakeover",
+      { sessionId: sess.id, interruptId: interrupt1Id, resolution: "resumed" },
+      clientBHeaders
+    );
+    expect(resume1.error).toBeUndefined();
+
+    await waitUntil(
+      () =>
+        wsA.events.some(
+          (e) =>
+            e.event.type === "takeover.resolved" &&
+            e.event.interruptId === interrupt1Id &&
+            e.event.resolution === "resumed"
+        ) &&
+        sseA.events.some(
+          (e) =>
+            e.event.type === "takeover.resolved" &&
+            e.event.interruptId === interrupt1Id &&
+            e.event.resolution === "resumed"
+        ) &&
+        wsA.events.some((e) => e.event.type === "session.status" && e.event.status === "idle") &&
+        sseA.events.some((e) => e.event.type === "session.status" && e.event.status === "idle"),
+      "client A WS and SSE receive takeover.resolved(resumed) -> idle"
+    );
+
+    for (const stream of [wsA.events, sseA.events]) {
+      const resolved = stream.find(
+        (e) => e.event.type === "takeover.resolved" && e.event.interruptId === interrupt1Id
+      )!;
+      const runningAfter = stream.find(
+        (e) => e.seq > resolved.seq && e.event.type === "session.status" && e.event.status === "running"
+      );
+      const idleAfter = stream.find(
+        (e) => e.seq > resolved.seq && e.event.type === "session.status" && e.event.status === "idle"
+      );
+      expect(runningAfter).toBeDefined();
+      expect(idleAfter).toBeDefined();
+      expect(runningAfter!.seq).toBeLessThan(idleAfter!.seq);
+      expect(
+        stream.some(
+          (e) =>
+            e.event.type === "control.transferred" &&
+            e.event.controllerClientId === "srv-174-b"
+        )
+      ).toBe(true);
+    }
+
+    // 第二轮：触发登录接管 -> Client B 提交 aborted -> 双端 WS + SSE 同步收到 takeover.resolved(aborted) -> running -> idle
+    const turn2StartSeq = Math.max(...wsA.events.map((e) => e.seq));
+    await rpc(
+      "session.send",
+      { sessionId: sess.id, content: "[takeover:login] 服务端登录接管取消同步" },
+      clientAHeaders
+    );
+    await waitUntil(
+      () => wsB2.events.some((e) => e.seq > turn2StartSeq && e.event.type === "takeover.requested"),
+      "client B receives second takeover.requested"
+    );
+    const req2 = wsB2.events.find(
+      (e) => e.seq > turn2StartSeq && e.event.type === "takeover.requested"
+    );
+    const interrupt2Id = req2?.event.type === "takeover.requested" ? req2.event.interruptId : "";
+    expect(interrupt2Id).toBeTruthy();
+
+    const abort2 = await rpc(
+      "session.resumeTakeover",
+      { sessionId: sess.id, interruptId: interrupt2Id, resolution: "aborted" },
+      clientBHeaders
+    );
+    expect(abort2.error).toBeUndefined();
+
+    await waitUntil(
+      () =>
+        wsA.events.some(
+          (e) =>
+            e.event.type === "takeover.resolved" &&
+            e.event.interruptId === interrupt2Id &&
+            e.event.resolution === "aborted"
+        ) &&
+        sseA.events.some(
+          (e) =>
+            e.event.type === "takeover.resolved" &&
+            e.event.interruptId === interrupt2Id &&
+            e.event.resolution === "aborted"
+        ) &&
+        wsA.events.some(
+          (e) => e.seq > (req2?.seq ?? 0) && e.event.type === "session.status" && e.event.status === "idle"
+        ) &&
+        sseA.events.some(
+          (e) => e.seq > (req2?.seq ?? 0) && e.event.type === "session.status" && e.event.status === "idle"
+        ),
+      "client A WS and SSE receive takeover.resolved(aborted) -> idle"
+    );
+
+    const abortedToolEv = wsA.events.find(
+      (e) =>
+        e.seq > (req2?.seq ?? 0) &&
+        e.event.type === "tool.completed" &&
+        e.event.toolName === "browser_request_takeover"
+    );
+    expect(
+      abortedToolEv?.event.type === "tool.completed" ? abortedToolEv.event.result : ""
+    ).toContain("takeover_aborted");
+  }, 25_000);
 });
