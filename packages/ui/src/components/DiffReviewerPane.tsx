@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { MessageSquare, MessageSquarePlus, Send, Trash2, X } from "lucide-react";
 import type { InlineDiffComment } from "@tracking-harness/protocol";
+import { Button, Select } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { formatDiffSideLabel } from "../utils/labels.js";
 import {
@@ -301,27 +302,30 @@ export const DiffReviewerPane: React.FC = () => {
               aria-label="Diff 视图模式"
               className="flex shrink-0 items-center whitespace-nowrap rounded-lg p-0.5 text-[11px] bg-hover"
             >
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="xs"
                 aria-pressed={viewMode === "inline"}
                 onClick={() => setViewMode("inline")}
-                className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 transition ${viewMode === "inline" ? "bg-elevated" : "bg-transparent"} ${viewMode === "inline" ? "text-fg" : "text-fg-secondary"}`}
+                className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 font-normal ${viewMode === "inline" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"}`}
               >
                 内联
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
                 aria-pressed={viewMode === "split"}
                 onClick={() => setViewMode("split")}
-                className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 transition ${viewMode === "split" ? "bg-elevated" : "bg-transparent"} ${viewMode === "split" ? "text-fg" : "text-fg-secondary"}`}
+                className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 font-normal ${viewMode === "split" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"}`}
               >
                 并排
-              </button>
+              </Button>
             </div>
 
             {inlineComments.length > 0 && (
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="xs"
                 disabled={activeSessionStatus !== "idle"}
                 data-testid="submit-inline-comments"
                 title={
@@ -330,7 +334,7 @@ export const DiffReviewerPane: React.FC = () => {
                     : `提交 ${inlineComments.length} 条批注`
                 }
                 onClick={() => void submitInlineComments()}
-                className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium text-on-solid disabled:cursor-not-allowed disabled:opacity-50 bg-accent"
+                className="shrink-0 gap-1 whitespace-nowrap px-2.5"
               >
                 <Send className="h-3 w-3 shrink-0" />
                 <span>
@@ -338,36 +342,38 @@ export const DiffReviewerPane: React.FC = () => {
                     ? "回合结束后可提交"
                     : `提交 ${inlineComments.length} 条批注`}
                 </span>
-              </button>
+              </Button>
             )}
           </div>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="iconXs"
             title="关闭 Diff 审查"
             aria-label="关闭 Diff 审查"
             onClick={() => togglePanel("diff")}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-hover"
+            className="h-6 w-6 shrink-0 rounded text-fg"
           >
             <X className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         </div>
 
         {diffs.length > 0 && (
           <div className="flex min-w-0 items-center">
-            <select
+            <Select
               aria-label="选择变更文件"
               title={active?.filePath}
+              surface="sidebar"
+              controlSize="xs"
+              fullWidth
               value={active?.diffId ?? ""}
-              onChange={(e) => openDiff(e.target.value)}
-              className="font-code w-full min-w-[140px] truncate rounded-md px-2 py-1 text-[11px] outline-none bg-sidebar border border-subtle text-fg"
-            >
-              {diffs.map((d) => (
-                <option key={d.diffId} value={d.diffId}>
-                  {d.filePath} (+{d.additions} -{d.deletions})
-                </option>
-              ))}
-            </select>
+              onValueChange={(val) => openDiff(val)}
+              className="font-code min-w-[140px] rounded-md"
+              options={diffs.map((d) => ({
+                value: d.diffId,
+                label: `${d.filePath} (+${d.additions} -${d.deletions})`
+              }))}
+            />
           </div>
         )}
       </header>

@@ -12,6 +12,7 @@ import type {
   WorkspaceSummary
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { Button, Select } from "@tracking-harness/ui/primitives";
 import {
   formatBillingSourceLabel,
   formatLlmLogStatusLabel,
@@ -216,33 +217,31 @@ export const QuotasUsageView: React.FC<{
         </div>
         <div className="flex items-center gap-2">
           {(["today", "7d", "30d"] as const).map((r) => (
-            <button
+            <Button
               key={r}
-              type="button"
+              variant={range === r ? "soft" : "secondary"}
+              size="md"
               aria-pressed={range === r}
               onClick={() => {
                 setRange(r);
                 void load(r, billingFilter);
               }}
-              className={`rounded-xl px-3 py-1.5 text-xs font-medium ${
-                range === r
-                  ? "bg-accent-soft text-accent"
-                  : "bg-elevated text-fg-secondary hover:bg-hover"
-              } border border-subtle`}
+              className="border border-subtle px-3 py-1.5"
             >
               {r === "today" ? "今日" : r === "7d" ? "近 7 天" : "近 30 天"}
-            </button>
+            </Button>
           ))}
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="md"
             title="刷新"
             aria-label="刷新配额与用量"
             onClick={() => void load()}
-            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
+            className="px-3 py-1.5 font-normal"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -291,17 +290,21 @@ export const QuotasUsageView: React.FC<{
               >
                 目标维度
               </label>
-              <select
+              <Select
                 id="quota-target-type"
+                surface="composer"
+                controlSize="md"
+                fullWidth
                 value={targetType}
-                onChange={(e) => handleTargetTypeChange(e.target.value as QuotaTargetType)}
-                className="w-full rounded-xl px-2.5 py-2 text-xs outline-none bg-composer border border-subtle"
-              >
-                <option value="org">组织</option>
-                <option value="user">成员</option>
-                <option value="workspace">工作区</option>
-                <option value="model">模型</option>
-              </select>
+                onValueChange={(val) => handleTargetTypeChange(val as QuotaTargetType)}
+                className="px-2.5"
+                options={[
+                  { value: "org", label: "组织" },
+                  { value: "user", label: "成员" },
+                  { value: "workspace", label: "工作区" },
+                  { value: "model", label: "模型" }
+                ]}
+              />
             </div>
 
             <div className="space-y-1 md:col-span-6">
@@ -326,27 +329,26 @@ export const QuotasUsageView: React.FC<{
                 )}
               </div>
               {targetOptions.length > 0 && !customTargetMode ? (
-                <select
+                <Select
                   id="quota-target-id"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
                   value={targetId}
-                  onChange={(e) => {
-                    if (e.target.value === "__custom__") {
+                  onValueChange={(val) => {
+                    if (val === "__custom__") {
                       setCustomTargetMode(true);
                       setTargetId("");
                     } else {
-                      setTargetId(e.target.value);
+                      setTargetId(val);
                     }
                   }}
-                  required
-                  className="w-full rounded-xl px-2.5 py-2 text-xs outline-none bg-composer border border-subtle"
-                >
-                  {targetOptions.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                  {targetType !== "org" && <option value="__custom__">手动输入 ID...</option>}
-                </select>
+                  className="px-2.5"
+                  options={[
+                    ...targetOptions,
+                    ...(targetType !== "org" ? [{ value: "__custom__", label: "手动输入 ID..." }] : [])
+                  ]}
+                />
               ) : (
                 <input
                   id="quota-target-id"
@@ -367,15 +369,19 @@ export const QuotasUsageView: React.FC<{
               >
                 周期
               </label>
-              <select
+              <Select
                 id="quota-period"
+                surface="composer"
+                controlSize="md"
+                fullWidth
                 value={period}
-                onChange={(e) => setPeriod(e.target.value as QuotaPeriod)}
-                className="w-full rounded-xl px-2.5 py-2 text-xs outline-none bg-composer border border-subtle"
-              >
-                <option value="monthly">每月</option>
-                <option value="daily">每日</option>
-              </select>
+                onValueChange={(val) => setPeriod(val as QuotaPeriod)}
+                className="px-2.5"
+                options={[
+                  { value: "monthly", label: "每月" },
+                  { value: "daily", label: "每日" }
+                ]}
+              />
             </div>
 
             <div className="space-y-1 md:col-span-4">
@@ -435,14 +441,17 @@ export const QuotasUsageView: React.FC<{
             </div>
 
             <div className="md:col-span-3">
-              <button
+              <Button
                 type="submit"
+                variant="primary"
+                size="md"
+                fullWidth
                 disabled={saving}
-                className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-accent px-3 py-2 text-xs font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
+                className="gap-1 whitespace-nowrap px-3"
               >
                 <Plus className="h-3.5 w-3.5 shrink-0" />
                 <span>新增配额</span>
-              </button>
+              </Button>
             </div>
           </form>
         )}
@@ -499,20 +508,24 @@ export const QuotasUsageView: React.FC<{
       <PanelCard
         title={`近期网关调用流水 (${logs.length})`}
         actions={
-          <select
+          <Select
             aria-label="按计费来源筛选"
+            surface="sidebar"
+            controlSize="sm"
+            alignWidth="content"
             value={billingFilter}
-            onChange={(e) => {
-              const val = e.target.value as "" | BillingSource;
-              setBillingFilter(val);
-              void load(range, val);
+            onValueChange={(val) => {
+              const next = val as "" | BillingSource;
+              setBillingFilter(next);
+              void load(range, next);
             }}
-            className="rounded-lg px-2.5 py-1 text-xs outline-none bg-sidebar border border-subtle"
-          >
-            <option value="">全部计费来源</option>
-            <option value="org">仅组织模型</option>
-            <option value="personal_byok">仅个人 BYOK</option>
-          </select>
+            className="py-1"
+            options={[
+              { value: "", label: "全部计费来源" },
+              { value: "org", label: "仅组织模型" },
+              { value: "personal_byok", label: "仅个人 BYOK" }
+            ]}
+          />
         }
       >
         {logs.length === 0 ? (

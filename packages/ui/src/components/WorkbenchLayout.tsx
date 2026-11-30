@@ -13,6 +13,7 @@ import {
   X
 } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
+import { Button, DropdownButton } from "../primitives/index.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 import {
   resolveActiveSession,
@@ -402,31 +403,10 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         ? formatSessionTitleForDisplay(activeSession.title)
         : "新对话";
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const exportMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setExportMenuOpen(false);
   }, [activeSessionId]);
-
-  useEffect(() => {
-    if (!exportMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
-        setExportMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setExportMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [exportMenuOpen]);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const conversationColumnRef = useRef<HTMLDivElement>(null);
@@ -661,8 +641,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         >
           <div className="flex items-center gap-2">
             {!leftSidebarVisibleAnywhere && (
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="icon"
                 title="展开左侧导航栏"
                 aria-label="展开左侧导航栏"
                 onClick={() => {
@@ -672,10 +653,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     toggleLeftSidebar();
                   }
                 }}
-                className="rounded-lg p-1.5 hover:bg-hover"
               >
                 <PanelLeftOpen className="h-4 w-4" />
-              </button>
+              </Button>
             )}
             <span
               data-testid="workbench-header-title"
@@ -694,121 +674,114 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               </span>
             )}
             {activeEphemeralSession && (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="xs"
+                pill
                 data-testid="close-ephemeral-session-btn"
                 title="结束临时会话"
                 onClick={() => void closeEphemeralSession()}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition hover:bg-hover border border-subtle text-fg-secondary"
+                className="shrink-0 gap-1 px-2 py-0.5 text-fg-secondary"
               >
                 <X className="h-3 w-3" />
                 <span>结束临时会话</span>
-              </button>
+              </Button>
             )}
             {!connected && connectionError && (
               <span className="flex items-center gap-1 rounded-full bg-danger/15 py-0.5 pl-2 pr-1 text-[11px] text-danger">
                 <span>已断开（{connectionError}）</span>
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  pill
                   onClick={() => void init(client.getBaseUrl())}
-                  className="rounded-full px-1.5 py-0.5 font-medium hover:bg-danger/15"
+                  className="px-1.5 py-0.5 text-danger hover:bg-danger/15 hover:text-danger"
                 >
                   重试
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  pill
                   onClick={() => setModalOpen("settings", true)}
-                  className="rounded-full px-1.5 py-0.5 font-medium hover:bg-danger/15"
+                  className="px-1.5 py-0.5 text-danger hover:bg-danger/15 hover:text-danger"
                 >
                   设置
-                </button>
+                </Button>
               </span>
             )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
             {activeSessionId && (
-              <div ref={exportMenuRef} className="relative">
-                <button
-                  type="button"
-                  data-testid="workbench-export-btn"
-                  aria-haspopup="menu"
-                  aria-expanded={exportMenuOpen}
-                  title="导出"
-                  onClick={() => setExportMenuOpen((v) => !v)}
-                  className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover text-fg-secondary ${exportMenuOpen ? "bg-hover" : "bg-transparent"}`}
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>导出</span>
-                </button>
-                {exportMenuOpen && (
-                  <div
-                    role="menu"
-                    data-testid="workbench-export-menu"
-                    aria-label="选择会话导出格式"
-                    className="absolute right-0 top-full z-40 mt-1 min-w-[164px] rounded-xl p-1 bg-elevated border border-strong shadow-popover"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="export-session-markdown-btn"
-                      onClick={() => {
-                        setExportMenuOpen(false);
-                        void exportSession(activeSessionId, "markdown");
-                      }}
-                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-hover text-fg"
-                    >
-                      导出为 Markdown
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="export-session-json-btn"
-                      onClick={() => {
-                        setExportMenuOpen(false);
-                        void exportSession(activeSessionId, "json");
-                      }}
-                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-hover text-fg"
-                    >
-                      导出为 JSON
-                    </button>
-                  </div>
-                )}
-              </div>
+              <DropdownButton
+                data-testid="workbench-export-btn"
+                menuTestId="workbench-export-menu"
+                menuAriaLabel="选择会话导出格式"
+                title="导出"
+                variant="ghost"
+                size="xs"
+                pill
+                hideChevron
+                open={exportMenuOpen}
+                onOpenChange={setExportMenuOpen}
+                placement="bottom-end"
+                icon={<Download className="h-3.5 w-3.5" />}
+                label="导出"
+                triggerClassName="px-2.5 py-1 font-normal"
+                items={[
+                  {
+                    id: "export-markdown",
+                    label: "导出为 Markdown",
+                    testId: "export-session-markdown-btn",
+                    onSelect: () => void exportSession(activeSessionId, "markdown")
+                  },
+                  {
+                    id: "export-json",
+                    label: "导出为 JSON",
+                    testId: "export-session-json-btn",
+                    onSelect: () => void exportSession(activeSessionId, "json")
+                  }
+                ]}
+              />
             )}
             {authStatus === "authenticated" && activeSessionId && !isEphemeralActive && (
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="xs"
+                pill
                 data-testid="header-share-session-btn"
                 title="分享"
                 onClick={() => openShareModal("session")}
-                className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover text-fg-secondary"
+                className="px-2.5 py-1 font-normal"
               >
                 <Share2 className="h-3.5 w-3.5" />
                 <span>分享</span>
-              </button>
+              </Button>
             )}
 
-            <button
-              type="button"
+            <Button
+              variant={sideChatOpen ? "soft" : "ghost"}
+              size="xs"
+              pill
               title="打开侧边对话 (Ctrl+;)"
               onClick={() => setModalOpen("sideChat", !sideChatOpen)}
-              className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover ${sideChatOpen ? "bg-accent-soft" : "bg-transparent"} ${sideChatOpen ? "text-accent" : "text-fg-secondary"}`}
+              className="px-2.5 py-1 font-normal"
             >
               <MessageSquareDashed className="h-3.5 w-3.5" />
               <span>侧边对话</span>
-            </button>
+            </Button>
 
             {!rightInspectorVisible && (
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="icon"
                 title="展开右侧检查器"
                 aria-label="展开右侧检查器"
                 onClick={toggleRightInspector}
-                className="rounded-lg p-1.5 hover:bg-hover"
               >
                 <PanelRightOpen className="h-4 w-4" />
-              </button>
+              </Button>
             )}
 
             {!sideChatOpen && !rightInspectorOpen && platformBridge.isDesktop && (

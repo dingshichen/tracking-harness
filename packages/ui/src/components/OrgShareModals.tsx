@@ -18,6 +18,7 @@ import type {
   OrgShareSnapshotPayload,
   OrgShareSummary
 } from "@tracking-harness/protocol";
+import { Button, Input, Select } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { ModalBackdrop } from "./Modals.js";
@@ -269,18 +270,19 @@ export const OrgShareModal: React.FC = () => {
             </label>
             <label className="block">
               <span className="mb-1 block text-xs font-medium">有效期</span>
-              <select
+              <Select
                 aria-label="分享有效期"
+                surface="elevated"
+                controlSize="sm"
+                fullWidth
                 value={expiryValue}
-                onChange={(e) => setExpiryValue(e.target.value)}
-                className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none bg-elevated border border-strong"
-              >
-                {EXPIRY_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                onValueChange={(val) => setExpiryValue(val)}
+                className="border-strong"
+                options={EXPIRY_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label
+                }))}
+              />
             </label>
           </div>
 
@@ -306,16 +308,17 @@ export const OrgShareModal: React.FC = () => {
                 ? `目标产物：${targetArtifact.title}`
                 : `包含 ${messages.length} 条消息、${artifacts.length} 个产物快照`}
             </div>
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="sm"
               data-testid="create-org-share-btn"
               disabled={!canCreate || creating}
               onClick={() => void handleCreate()}
-              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50 bg-accent text-on-solid"
+              className="px-3"
             >
               {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />}
               <span>生成只读链接</span>
-            </button>
+            </Button>
           </div>
 
           {latestCreatedId && (
@@ -325,23 +328,25 @@ export const OrgShareModal: React.FC = () => {
             >
               <span className="font-code min-w-0 truncate">{buildShareLink(latestCreatedId)}</span>
               <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="xs"
                   onClick={() => void handleCopyLink(latestCreatedId)}
-                  className="rounded px-2 py-1 text-[11px] hover:bg-hover"
+                  className="font-normal text-fg"
                 >
                   {copiedId === latestCreatedId ? "已复制" : "复制"}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
                   onClick={() => {
                     closeShareModal();
                     void openSharedPreview(latestCreatedId);
                   }}
-                  className="rounded px-2 py-1 text-[11px] hover:bg-hover"
+                  className="font-normal text-fg"
                 >
                   打开预览
-                </button>
+                </Button>
               </div>
             </div>
           )}

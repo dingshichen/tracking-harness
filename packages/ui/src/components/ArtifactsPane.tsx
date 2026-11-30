@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Code, Copy, Download, Eye, FolderDown, Loader2, MoreHorizontal, Share2, X } from "lucide-react";
+import { Button, DropdownButton, Select } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { buildArtifactExportFileName } from "../utils/artifact-export.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
@@ -25,7 +26,6 @@ export const ArtifactsPane: React.FC = () => {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const ctxMenu = useOptionalContextMenu();
   const paneRef = useRef<HTMLElement>(null);
-  const moreMenuRef = useRef<HTMLDivElement>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const savedTimerRef = useRef<number | null>(null);
 
@@ -84,28 +84,6 @@ export const ArtifactsPane: React.FC = () => {
   useEffect(() => {
     setMoreMenuOpen(false);
   }, [active?.artifactId, isCompactHeader]);
-
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
-        setMoreMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setMoreMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [moreMenuOpen]);
 
   if (!active || !activeArtifactId) return null;
 
@@ -238,18 +216,19 @@ export const ArtifactsPane: React.FC = () => {
             {active.title}
           </span>
           {versions.length > 1 && (
-            <select
+            <Select
               aria-label="产物版本"
+              controlSize="xs"
+              surface="sidebar"
+              alignWidth="content"
               value={active.artifactId}
-              onChange={(e) => openArtifact(e.target.value)}
-              className="shrink-0 rounded px-1.5 py-0.5 text-xs bg-hover"
-            >
-              {versions.map((v) => (
-                <option key={v.artifactId} value={v.artifactId}>
-                  {formatVersionLabel(v)}
-                </option>
-              ))}
-            </select>
+              onValueChange={(val) => openArtifact(val)}
+              className="shrink-0 py-0.5"
+              options={versions.map((v) => ({
+                value: v.artifactId,
+                label: formatVersionLabel(v)
+              }))}
+            />
           )}
         </div>
 
@@ -257,119 +236,101 @@ export const ArtifactsPane: React.FC = () => {
           <div
             className="mr-0.5 flex shrink-0 rounded-lg p-0.5 text-[11px] bg-hover"
           >
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="xs"
               aria-pressed={tab === "preview"}
               onClick={() => setTab("preview")}
-              className={`flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 ${
-                tab === "preview" ? "bg-elevated" : "bg-transparent"
+              className={`gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-normal ${
+                tab === "preview" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"
               }`}
             >
               <Eye className="hidden h-3 w-3 2xl:inline" />
               <span>预览</span>
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
               aria-pressed={tab === "code"}
               onClick={() => setTab("code")}
-              className={`flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 ${
-                tab === "code" ? "bg-elevated" : "bg-transparent"
+              className={`gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-normal ${
+                tab === "code" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"
               }`}
             >
               <Code className="hidden h-3 w-3 2xl:inline" />
               <span>代码</span>
-            </button>
+            </Button>
           </div>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="iconXs"
             title="复制产物"
             aria-label="复制产物"
             onClick={() => void handleCopy()}
-            className="rounded-lg p-1 hover:bg-hover"
+            className="text-fg"
           >
             {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-          </button>
+          </Button>
           {isCompactHeader ? (
-            <div ref={moreMenuRef} className="relative">
-              <button
-                type="button"
-                data-testid="artifact-more-actions-btn"
-                title="更多产物操作"
-                aria-label="更多产物操作"
-                aria-haspopup="menu"
-                aria-expanded={moreMenuOpen}
-                onClick={() => setMoreMenuOpen((v) => !v)}
-                className={`rounded-lg p-1 hover:bg-hover ${moreMenuOpen ? "bg-hover" : ""}`}
-              >
-                <MoreHorizontal className="h-3.5 w-3.5" />
-              </button>
-              {moreMenuOpen && (
-                <div
-                  role="menu"
-                  data-testid="artifact-more-actions-menu"
-                  aria-label="更多产物操作"
-                  className="absolute right-0 top-full z-40 mt-1 min-w-[164px] rounded-xl p-1 bg-elevated border border-strong shadow-popover"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="artifact-menu-save-workspace-btn"
-                    disabled={savingWorkspace}
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      void handleSaveToWorkspace();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-hover text-fg disabled:opacity-50"
-                  >
-                    {savingWorkspace ? (
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                    ) : savedWorkspace ? (
-                      <Check className="h-3.5 w-3.5 shrink-0" />
-                    ) : (
-                      <FolderDown className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                    <span>{savingWorkspace ? "保存中..." : "保存到工作区"}</span>
-                  </button>
-                  {authStatus === "authenticated" && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="artifact-menu-share-btn"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        openShareModal("artifact", active.artifactId);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-hover text-fg"
-                    >
-                      <Share2 className="h-3.5 w-3.5 shrink-0" />
-                      <span>组织内只读分享</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="artifact-menu-export-btn"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      handleDownload();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-hover text-fg"
-                  >
-                    <Download className="h-3.5 w-3.5 shrink-0" />
-                    <span>导出产物</span>
-                  </button>
-                </div>
-              )}
-            </div>
+            <DropdownButton
+              data-testid="artifact-more-actions-btn"
+              menuTestId="artifact-more-actions-menu"
+              menuAriaLabel="更多产物操作"
+              title="更多产物操作"
+              aria-label="更多产物操作"
+              variant="ghost"
+              size="iconXs"
+              hideChevron
+              open={moreMenuOpen}
+              onOpenChange={setMoreMenuOpen}
+              placement="bottom-end"
+              triggerClassName="text-fg"
+              icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+              items={[
+                {
+                  id: "artifact-save-workspace",
+                  label: savingWorkspace ? "保存中..." : "保存到工作区",
+                  testId: "artifact-menu-save-workspace-btn",
+                  disabled: savingWorkspace,
+                  icon: savingWorkspace ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : savedWorkspace ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <FolderDown className="h-3.5 w-3.5" />
+                  ),
+                  onSelect: () => void handleSaveToWorkspace()
+                },
+                ...(authStatus === "authenticated"
+                  ? [
+                      {
+                        id: "artifact-share",
+                        label: "组织内只读分享",
+                        testId: "artifact-menu-share-btn",
+                        icon: <Share2 className="h-3.5 w-3.5" />,
+                        onSelect: () => openShareModal("artifact", active.artifactId)
+                      }
+                    ]
+                  : []),
+                {
+                  id: "artifact-export",
+                  label: "导出产物",
+                  testId: "artifact-menu-export-btn",
+                  icon: <Download className="h-3.5 w-3.5" />,
+                  onSelect: handleDownload
+                }
+              ]}
+            />
           ) : (
             <>
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="iconXs"
                 title="保存到工作区"
                 aria-label="保存到工作区"
                 disabled={savingWorkspace}
                 onClick={() => void handleSaveToWorkspace()}
-                className="rounded-lg p-1 hover:bg-hover disabled:opacity-50"
+                className="text-fg"
               >
                 {savingWorkspace ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -378,39 +339,42 @@ export const ArtifactsPane: React.FC = () => {
                 ) : (
                   <FolderDown className="h-3.5 w-3.5" />
                 )}
-              </button>
+              </Button>
               {authStatus === "authenticated" && (
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="iconXs"
                   data-testid="artifact-share-btn"
                   title="分享"
                   aria-label="分享产物"
                   onClick={() => openShareModal("artifact", active.artifactId)}
-                  className="rounded-lg p-1 hover:bg-hover"
+                  className="text-fg"
                 >
                   <Share2 className="h-3.5 w-3.5" />
-                </button>
+                </Button>
               )}
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="iconXs"
                 title="导出产物"
                 aria-label="导出产物"
                 onClick={handleDownload}
-                className="rounded-lg p-1 hover:bg-hover"
+                className="text-fg"
               >
                 <Download className="h-3.5 w-3.5" />
-              </button>
+              </Button>
             </>
           )}
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="iconXs"
             title="关闭产物面板"
             aria-label="关闭产物面板"
             onClick={() => openArtifact(null)}
-            className="rounded-lg p-1 hover:bg-hover"
+            className="text-fg"
           >
             <X className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         </div>
       </header>
 

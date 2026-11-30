@@ -33,6 +33,7 @@ import {
   type OrgMcpCatalogItem,
   type PluginConfig
 } from "@tracking-harness/protocol";
+import { Button, Select } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 
 type McpTransport = McpServerConfig["transport"];
@@ -1108,21 +1109,21 @@ export const SettingsMcpSection: React.FC<{
               >
                 传输方式
               </label>
-              <select
+              <Select
                 aria-label="MCP 传输方式"
+                surface="elevated"
+                controlSize="sm"
+                fullWidth
                 value={mcpTransport}
-                onChange={(e) => {
-                  setMcpTransport(e.target.value as McpTransport);
+                onValueChange={(val) => {
+                  setMcpTransport(val as McpTransport);
                   if (mcpFormError) setMcpFormError(null);
                 }}
-                className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated text-fg border border-subtle"
-              >
-                {(Object.keys(MCP_TRANSPORT_META) as McpTransport[]).map((key) => (
-                  <option key={key} value={key}>
-                    {MCP_TRANSPORT_META[key].label}
-                  </option>
-                ))}
-              </select>
+                options={(Object.keys(MCP_TRANSPORT_META) as McpTransport[]).map((key) => ({
+                  value: key,
+                  label: MCP_TRANSPORT_META[key].label
+                }))}
+              />
             </div>
           </div>
 

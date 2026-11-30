@@ -221,8 +221,9 @@ export const TraceInspectorPane: React.FC = () => {
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="iconXs"
             aria-label="刷新执行分析"
             title="刷新"
             onClick={() => {
@@ -233,21 +234,20 @@ export const TraceInspectorPane: React.FC = () => {
                 }
               }
             }}
-            className="rounded-lg p-1 text-fg-secondary transition hover:bg-hover hover:text-fg"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${traceLoadingRunId ? "animate-spin" : ""}`}
             />
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="ghost"
+            size="iconXs"
             aria-label="关闭执行分析面板"
             title="关闭"
             onClick={() => togglePanel("trace")}
-            className="rounded-lg p-1 text-fg-secondary transition hover:bg-hover hover:text-fg"
           >
             <X className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         </div>
       </header>
 

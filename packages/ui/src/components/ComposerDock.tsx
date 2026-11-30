@@ -36,6 +36,7 @@ import {
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
+import { Button, Select } from "../primitives/index.js";
 import {
   isAwaitingInterruptStatus,
   isEnvironmentGitRepo,
@@ -168,179 +169,6 @@ export function computePlusSubMenuPosition(
   const top = Math.max(margin, Math.min(baseTop, maxTop));
   return { left, top, maxHeight };
 }
-
-interface StatusMenuOption {
-  value: string;
-  label: string;
-  disabled?: boolean;
-}
-
-interface StatusMenuGroup {
-  label?: string;
-  options: StatusMenuOption[];
-}
-
-/**
- * 输入框底栏的模型 / 推理强度 / 权限模式选择器。
- * 选项层复用工作台菜单样式，避免原生 select 弹出层脱离主题。
- * @author ding.shichen
- */
-const ComposerStatusMenu: React.FC<{
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  ariaLabel: string;
-  testId?: string;
-  value: string;
-  triggerLabel: string;
-  triggerClassName: string;
-  groups: StatusMenuGroup[];
-  onSelect: (value: string) => void;
-}> = ({
-  open,
-  onOpenChange,
-  ariaLabel,
-  testId,
-  value,
-  triggerLabel,
-  triggerClassName,
-  groups,
-  onSelect
-}) => {
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const portalRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const [coords, setCoords] = useState({ left: 8, top: 8 });
-
-  useEffect(() => {
-    if (!open) return;
-    const onMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (
-        target &&
-        (triggerRef.current?.contains(target) || portalRef.current?.contains(target))
-      ) {
-        return;
-      }
-      onOpenChange(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
-      onOpenChange(false);
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [open, onOpenChange]);
-
-  const updatePosition = useCallback(() => {
-    const anchor = triggerRef.current;
-    const menu = menuRef.current;
-    if (!anchor || !menu) return;
-    const next = computePlusMenuPosition(
-      anchor.getBoundingClientRect(),
-      { width: menu.getBoundingClientRect().width, height: menu.getBoundingClientRect().height },
-      { width: window.innerWidth, height: window.innerHeight }
-    );
-    setCoords((prev) => (prev.left === next.left && prev.top === next.top ? prev : next));
-  }, []);
-
-  useLayoutEffect(() => {
-    if (open) updatePosition();
-  }, [open, updatePosition, groups]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onRelayout = () => updatePosition();
-    window.addEventListener("resize", onRelayout);
-    window.addEventListener("scroll", onRelayout, true);
-    return () => {
-      window.removeEventListener("resize", onRelayout);
-      window.removeEventListener("scroll", onRelayout, true);
-    };
-  }, [open, updatePosition]);
-
-  return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        aria-label={ariaLabel}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        data-testid={testId}
-        data-value={value}
-        onClick={() => onOpenChange(!open)}
-        className={triggerClassName}
-      >
-        {triggerLabel}
-      </button>
-      {open &&
-        createPortal(
-          <div ref={portalRef}>
-            <div
-              ref={menuRef}
-              role="listbox"
-              aria-label={`${ariaLabel}列表`}
-              className="slim-scroll max-h-64 w-max min-w-44 max-w-72 overflow-y-auto rounded-2xl border border-strong bg-elevated p-1.5 text-xs text-fg shadow-popover"
-              style={{
-                position: "fixed",
-                left: coords.left,
-                top: coords.top,
-                zIndex: 45,
-                maxWidth: "calc(100vw - 16px)"
-              }}
-            >
-              {groups.map((group, gi) => (
-                <div key={group.label ?? `group-${gi}`}>
-                  {gi > 0 && <div className="my-1 border-t border-subtle" />}
-                  {group.label && (
-                    <div className="px-2.5 py-1 text-[10.5px] font-medium text-fg-muted">
-                      {group.label}
-                    </div>
-                  )}
-                  <div className="space-y-0.5">
-                    {group.options.map((opt) => {
-                      const selected = opt.value === value;
-                      return (
-                        <button
-                          key={`${gi}-${opt.value}`}
-                          type="button"
-                          role="option"
-                          aria-selected={selected}
-                          disabled={opt.disabled}
-                          onClick={() => {
-                            if (opt.disabled) return;
-                            onSelect(opt.value);
-                            onOpenChange(false);
-                          }}
-                          className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition ${
-                            opt.disabled
-                              ? "cursor-not-allowed text-fg-muted opacity-60"
-                              : "text-fg hover:bg-hover"
-                          } ${selected && !opt.disabled ? "bg-hover" : ""}`}
-                        >
-                          <span className="min-w-0 truncate">{opt.label}</span>
-                          {selected && !opt.disabled && (
-                            <Check className="h-3.5 w-3.5 shrink-0 text-accent" />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>,
-          document.body
-        )}
-    </>
-  );
-};
 
 function modelMenuLabel(model: ModelConfig): string {
   return model.supportsReasoning !== false
@@ -1793,8 +1621,9 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           {remoteTakeoverClosed ? (
             <span className="shrink-0 text-[11px] text-fg-muted">未开放远程接管</span>
           ) : !takeoverConfirmOpen ? (
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="xs"
               data-testid={
                 controlRole === "taken_over"
                   ? "remote-control-reclaim-btn"
@@ -1802,18 +1631,19 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
               }
               disabled={takingOverControl}
               onClick={() => setTakeoverConfirmOpen(true)}
-              className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium bg-accent text-on-solid transition hover:bg-accent-hover disabled:opacity-50"
+              className="shrink-0 px-2.5"
             >
               {controlRole === "taken_over" ? "重新接管此会话" : "接管此会话"}
-            </button>
+            </Button>
           ) : (
             <div
               data-testid="remote-control-confirm-bar"
               className="flex shrink-0 items-center gap-1.5"
             >
               <span className="text-[11px] text-fg-muted">接管后原设备将变为只读</span>
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="xs"
                 data-testid="remote-control-confirm-btn"
                 disabled={takingOverControl}
                 onClick={() => {
@@ -1821,19 +1651,20 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     if (ok) setTakeoverConfirmOpen(false);
                   });
                 }}
-                className="rounded-lg px-2.5 py-1 text-[11px] font-medium bg-accent text-on-solid transition hover:bg-accent-hover disabled:opacity-50"
+                className="px-2.5"
               >
                 {takingOverControl ? "接管中..." : "确认接管"}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
                 data-testid="remote-control-cancel-btn"
                 disabled={takingOverControl}
                 onClick={() => setTakeoverConfirmOpen(false)}
-                className="rounded-lg px-2 py-1 text-[11px] text-fg-secondary transition hover:bg-hover disabled:opacity-50"
+                className="font-normal"
               >
                 取消
-              </button>
+              </Button>
             </div>
           )}
         </div>
@@ -1844,14 +1675,15 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         <div
           className="mb-2 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-xs bg-sidebar border border-strong"
         >
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="xs"
             onClick={() => void abortRun()}
-            className="flex items-center gap-1 rounded-lg px-2 py-1 font-medium bg-accent text-on-solid"
+            className="gap-1 text-xs"
           >
             <Square className="h-3 w-3 fill-current" />
             <span>停止</span>
-          </button>
+          </Button>
           <input
             type="text"
             aria-label="向运行中的助手发送补充指令"
@@ -2280,22 +2112,26 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] outline-none text-fg"
           />
 
-          <button
-            type="button"
-            aria-label="发送消息"
-            title={
-              isAwaitingInterrupt && !canRunSlashWhileAwaiting
-                ? "请先处理上方的待确认提示后再继续"
-                : sendShortcut === "ctrl_enter"
-                  ? "发送消息 (Ctrl+Enter)"
-                  : "发送消息 (Enter)"
-            }
-            disabled={sendDisabled}
-            onClick={handleSendButtonClick}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-on-solid transition disabled:cursor-not-allowed disabled:opacity-35 bg-accent"
-          >
-            <ArrowUp className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              variant="primary"
+              size="xs"
+              pill
+              aria-label="发送消息"
+              title={
+                isAwaitingInterrupt && !canRunSlashWhileAwaiting
+                  ? "请先处理上方的待确认提示后再继续"
+                  : sendShortcut === "ctrl_enter"
+                    ? "发送消息 (Ctrl+Enter)"
+                    : "发送消息 (Enter)"
+              }
+              disabled={sendDisabled}
+              onClick={handleSendButtonClick}
+              className="h-8 w-8 shrink-0 p-0 disabled:opacity-35"
+            >
+              <ArrowUp className="h-4 w-4" />
+            </Button>
+          </div>
         </ComposerPrimitive.Root>
       </div>
 
@@ -2373,24 +2209,29 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           )}
         </div>
         {enabledModels.length === 0 ? (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="xs"
             aria-label="前往设置配置模型"
             onClick={() => openSettings("providers")}
-            className="rounded-md px-1.5 py-0.5 transition hover:bg-hover text-accent"
+            className="rounded-md px-1.5 py-0.5 font-normal text-accent hover:text-accent"
           >
             前往设置配置模型
-          </button>
+          </Button>
         ) : (
-          <ComposerStatusMenu
+          <Select
+            variant="ghost"
+            hideChevron
+            placement="top-start"
+            alignWidth="content"
             open={statusMenu === "model"}
             onOpenChange={(next) =>
               setStatusMenu((cur) => (next ? "model" : cur === "model" ? null : cur))
             }
-            ariaLabel="当前模型"
+            aria-label="当前模型"
             value={activeModel?.id ?? ""}
-            triggerLabel={activeModel ? modelMenuLabel(activeModel) : "选择模型"}
-            triggerClassName="cursor-pointer bg-transparent outline-none hover:text-fg"
+            renderTriggerLabel={() => (activeModel ? modelMenuLabel(activeModel) : "选择模型")}
+            className="px-0 py-0 text-[11px] font-normal hover:bg-transparent"
             groups={
               modelGroups.length > 1
                 ? modelGroups.map((group) => ({
@@ -2409,68 +2250,63 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     }
                   ]
             }
-            onSelect={(id) => void setActiveModel(id)}
+            onValueChange={(id) => void setActiveModel(id)}
           />
         )}
 
         {activeModel && activeModel.supportsReasoning !== false && (
-          <ComposerStatusMenu
+          <Select
+            variant={sessionEffort === "off" ? "soft" : "subtle"}
+            hideChevron
+            placement="top-start"
+            alignWidth="content"
             open={statusMenu === "effort"}
             onOpenChange={(next) =>
               setStatusMenu((cur) => (next ? "effort" : cur === "effort" ? null : cur))
             }
-            ariaLabel="会话推理深度"
-            testId="session-reasoning-select"
+            aria-label="会话推理深度"
+            data-testid="session-reasoning-select"
             value={sessionEffort}
-            triggerLabel={effortMenuLabel(sessionEffort, activeModel.reasoningEffort)}
-            triggerClassName={`cursor-pointer rounded-md px-1.5 py-0.5 outline-none transition hover:text-fg ${
-              sessionEffort === "off"
-                ? "bg-accent-soft text-accent"
-                : "bg-sidebar text-fg-secondary"
-            }`}
-            groups={[
-              {
-                options: [
-                  { value: "", label: effortMenuLabel("", activeModel.reasoningEffort) },
-                  { value: "off", label: "关闭（快速）" },
-                  ...(activeModel.supportedReasoningEfforts?.length
-                    ? activeModel.supportedReasoningEfforts
-                    : (["low", "medium", "high", "xhigh"] as ReasoningEffort[])
-                  )
-                    .filter((effort) => effort !== "off")
-                    .map((effort) => ({
-                      value: effort,
-                      label: effortMenuLabel(effort, activeModel.reasoningEffort)
-                    }))
-                ]
-              }
+            renderTriggerLabel={() => effortMenuLabel(sessionEffort, activeModel.reasoningEffort)}
+            className="text-[11px] font-normal"
+            options={[
+              { value: "", label: effortMenuLabel("", activeModel.reasoningEffort) },
+              { value: "off", label: "关闭（快速）" },
+              ...(activeModel.supportedReasoningEfforts?.length
+                ? activeModel.supportedReasoningEfforts
+                : (["low", "medium", "high", "xhigh"] as ReasoningEffort[])
+              )
+                .filter((effort) => effort !== "off")
+                .map((effort) => ({
+                  value: effort,
+                  label: effortMenuLabel(effort, activeModel.reasoningEffort)
+                }))
             ]}
-            onSelect={(val) => void setSessionReasoningEffort(val ? (val as ReasoningEffort) : null)}
+            onValueChange={(val) => void setSessionReasoningEffort(val ? (val as ReasoningEffort) : null)}
           />
         )}
 
-        <ComposerStatusMenu
+        <Select
+          variant="subtle"
+          hideChevron
+          placement="top-start"
+          alignWidth="content"
           open={statusMenu === "permission"}
           onOpenChange={(next) =>
             setStatusMenu((cur) => (next ? "permission" : cur === "permission" ? null : cur))
           }
-          ariaLabel="执行权限模式"
+          aria-label="执行权限模式"
           value={sessionPermissionMode}
-          triggerLabel={permissionMenuLabel(
-            sessionPermissionMode,
-            permissionLocked(sessionPermissionMode)
-          )}
-          triggerClassName="cursor-pointer rounded-md bg-sidebar px-1.5 py-0.5 text-fg-secondary outline-none"
-          groups={[
-            {
-              options: (["auto", "ask", "plan", "code"] as PermissionMode[]).map((mode) => ({
-                value: mode,
-                label: permissionMenuLabel(mode, permissionLocked(mode)),
-                disabled: permissionLocked(mode)
-              }))
-            }
-          ]}
-          onSelect={(mode) => void setPermissionMode(mode as PermissionMode)}
+          renderTriggerLabel={() =>
+            permissionMenuLabel(sessionPermissionMode, permissionLocked(sessionPermissionMode))
+          }
+          className="text-[11px] font-normal"
+          options={(["auto", "ask", "plan", "code"] as PermissionMode[]).map((mode) => ({
+            value: mode,
+            label: permissionMenuLabel(mode, permissionLocked(mode)),
+            disabled: permissionLocked(mode)
+          }))}
+          onValueChange={(mode) => void setPermissionMode(mode as PermissionMode)}
         />
 
         <ContextRingGauge

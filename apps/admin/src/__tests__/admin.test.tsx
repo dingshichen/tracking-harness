@@ -33,6 +33,50 @@ import { MyUsageView } from "../components/MyUsageView.js";
 import { QuotasUsageView } from "../components/QuotasUsageView.js";
 import { RuntimeView } from "../components/RuntimeView.js";
 
+function getCustomSelectListbox(trigger: HTMLElement): HTMLElement {
+  const listboxId = trigger.getAttribute("aria-controls");
+  const listbox = listboxId ? document.getElementById(listboxId) : screen.getByRole("listbox");
+  if (!listbox) {
+    throw new Error(`未找到自定义下拉列表: ${trigger.getAttribute("aria-label") ?? ""}`);
+  }
+  return listbox;
+}
+
+function selectCustomSelectOption(trigger: HTMLElement, value: string): void {
+  if (trigger.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(trigger);
+  }
+  const listbox = getCustomSelectListbox(trigger);
+  const option = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
+    (el) => el.dataset.value === value
+  );
+  if (!option) {
+    throw new Error(`未找到下拉选项 data-value="${value}"`);
+  }
+  fireEvent.click(option);
+}
+
+function readCustomSelectOptions(
+  trigger: HTMLElement
+): Array<{ value: string; text: string; disabled: boolean }> {
+  const wasOpen = trigger.getAttribute("aria-expanded") === "true";
+  if (!wasOpen) {
+    fireEvent.click(trigger);
+  }
+  const listbox = getCustomSelectListbox(trigger);
+  const items = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')).map(
+    (el) => ({
+      value: el.dataset.value ?? "",
+      text: el.textContent?.trim() ?? "",
+      disabled: el.disabled
+    })
+  );
+  if (!wasOpen) {
+    fireEvent.click(trigger);
+  }
+  return items;
+}
+
 const now = "2026-11-23T08:00:00.000Z";
 
 function makeOrg(): OrganizationSummary {
@@ -1133,9 +1177,10 @@ describe("apps/admin Control Center Console", () => {
     fireEvent.change(within(addForm).getByLabelText("为 prov-org-1 添加模型 ID"), {
       target: { value: "my-proxy/claude-custom" }
     });
-    fireEvent.change(within(addForm).getByLabelText("选择关联知名模型"), {
-      target: { value: "anthropic/claude-sonnet-4-5" }
-    });
+    selectCustomSelectOption(
+      within(addForm).getByLabelText("选择关联知名模型"),
+      "anthropic/claude-sonnet-4-5"
+    );
 
     const visionCheckbox = within(addForm).getByLabelText("支持读图") as HTMLInputElement;
     const ctxInput = within(addForm).getByLabelText("最大上下文长度") as HTMLInputElement;
@@ -1216,24 +1261,24 @@ describe("apps/admin Control Center Console", () => {
     });
 
     const quotaForm = screen.getByTestId("quota-create-form");
-    const targetTypeSelect = within(quotaForm).getByLabelText("目标维度") as HTMLSelectElement;
-    const targetIdSelect = within(quotaForm).getByLabelText("目标对象") as HTMLSelectElement;
+    const targetTypeSelect = within(quotaForm).getByLabelText("目标维度") as HTMLButtonElement;
+    const targetIdSelect = within(quotaForm).getByLabelText("目标对象") as HTMLButtonElement;
     expect(within(quotaForm).getByLabelText("周期")).toBeTruthy();
     expect(within(quotaForm).getByLabelText("费用上限 (USD)")).toBeTruthy();
     expect(within(quotaForm).getByLabelText("Token 上限")).toBeTruthy();
     expect(within(quotaForm).getByText("USD")).toBeTruthy();
-    expect(targetIdSelect.options[0]?.textContent).toContain("Acme Corp");
+    expect(readCustomSelectOptions(targetIdSelect)[0]?.text).toContain("Acme Corp");
     expect(within(screen.getByTestId("admin-quotas-usage-view")).getByText("Acme Corp")).toBeTruthy();
 
     // 切换为 user 与 model 维度时自动提供可读下拉选项并提交正确 ID
-    fireEvent.change(targetTypeSelect, { target: { value: "user" } });
-    const userTargetSelect = within(quotaForm).getByLabelText("目标对象") as HTMLSelectElement;
-    expect(Array.from(userTargetSelect.options).some((o) => o.textContent?.includes("Alice Admin"))).toBe(true);
+    selectCustomSelectOption(targetTypeSelect, "user");
+    const userTargetSelect = within(quotaForm).getByLabelText("目标对象") as HTMLButtonElement;
+    expect(readCustomSelectOptions(userTargetSelect).some((o) => o.text.includes("Alice Admin"))).toBe(true);
 
-    fireEvent.change(targetTypeSelect, { target: { value: "model" } });
-    const modelTargetSelect = within(quotaForm).getByLabelText("目标对象") as HTMLSelectElement;
-    expect(Array.from(modelTargetSelect.options).some((o) => o.textContent?.includes("GPT-4o Enterprise"))).toBe(true);
-    fireEvent.change(modelTargetSelect, { target: { value: "m-1" } });
+    selectCustomSelectOption(targetTypeSelect, "model");
+    const modelTargetSelect = within(quotaForm).getByLabelText("目标对象") as HTMLButtonElement;
+    expect(readCustomSelectOptions(modelTargetSelect).some((o) => o.text.includes("GPT-4o Enterprise"))).toBe(true);
+    selectCustomSelectOption(modelTargetSelect, "m-1");
     fireEvent.click(within(quotaForm).getByRole("button", { name: "新增配额" }));
 
     await waitFor(() => {
@@ -1351,8 +1396,8 @@ describe("apps/admin Control Center Console", () => {
     if (!reasoningToggle.checked) {
       fireEvent.click(reasoningToggle);
     }
-    const effortSelect = within(addForm).getByLabelText("默认推理强度") as HTMLSelectElement;
-    expect(Array.from(effortSelect.options).some((o) => o.value === "off")).toBe(true);
+    const effortSelect = within(addForm).getByLabelText("默认推理强度") as HTMLButtonElement;
+    expect(readCustomSelectOptions(effortSelect).some((o) => o.value === "off")).toBe(true);
   });
 });
 
@@ -2004,13 +2049,15 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
     });
 
     // 组织切换挂起锁定与报错显示 role="alert"
-    const orgSelect = screen.getByLabelText("当前激活组织") as HTMLSelectElement;
-    fireEvent.change(orgSelect, { target: { value: "org-2" } });
-    fireEvent.change(orgSelect, { target: { value: "org-2" } });
+    const orgSelect = screen.getByLabelText("当前激活组织") as HTMLButtonElement;
+    selectCustomSelectOption(orgSelect, "org-2");
     expect(refreshWithTokenSpy).toHaveBeenCalledTimes(2);
     await waitFor(() => {
       expect(orgSelect.disabled).toBe(true);
     });
+    // 挂起期间再次点击触发器不会重复提交
+    fireEvent.click(orgSelect);
+    expect(refreshWithTokenSpy).toHaveBeenCalledTimes(2);
     switchDef.reject(new Error("Switch organization forbidden"));
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain("Switch organization forbidden");
@@ -2143,13 +2190,13 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(saveBtn.disabled).toBe(true);
 
     // 3. 取消勾选当前默认模式 auto，验证默认权限模式下拉框仅剩允许项并自动联动切换
-    const defaultSelect = within(policyView).getByLabelText("默认权限模式") as HTMLSelectElement;
-    expect(Array.from(defaultSelect.options).map((o) => o.value)).toEqual(["ask", "plan", "auto"]);
-    expect(defaultSelect.value).toBe("auto");
+    const defaultSelect = within(policyView).getByLabelText("默认权限模式") as HTMLButtonElement;
+    expect(readCustomSelectOptions(defaultSelect).map((o) => o.value)).toEqual(["ask", "plan", "auto"]);
+    expect(defaultSelect.getAttribute("data-value")).toBe("auto");
 
     fireEvent.click(within(policyView).getByRole("button", { name: "✓ 自动" }));
-    expect(Array.from(defaultSelect.options).map((o) => o.value)).toEqual(["ask", "plan"]);
-    expect(defaultSelect.value).toBe("ask");
+    expect(readCustomSelectOptions(defaultSelect).map((o) => o.value)).toEqual(["ask", "plan"]);
+    expect(defaultSelect.getAttribute("data-value")).toBe("ask");
 
     // 4. 修改 MCP 策略并保存，验证成功提示出现且脏态归零
     fireEvent.change(within(policyView).getByLabelText("Stdio 允许命令白名单"), {
@@ -3083,8 +3130,9 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(form.textContent).not.toContain("Search & Fetch");
 
     // 3. 三种凭据来源均具可见 <label> 与 aria-label，独立密钥保持 password 且不含白皮书式加密长文
-    const linkedSelect = within(form).getByLabelText("关联组织模型供应商") as HTMLSelectElement;
-    expect(linkedSelect.tagName).toBe("SELECT");
+    const linkedSelect = within(form).getByLabelText("关联组织模型供应商") as HTMLButtonElement;
+    expect(linkedSelect.getAttribute("data-select-trigger")).toBe("true");
+    expect(linkedSelect.getAttribute("aria-haspopup")).toBe("listbox");
 
     fireEvent.click(within(form).getByRole("button", { name: "服务端环境变量" }));
     const envInput = within(form).getByLabelText("服务端环境变量名") as HTMLInputElement;
@@ -3231,5 +3279,99 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     fireEvent.click(within(nav).getByText("工作区与沙箱"));
     const workspacesView = await screen.findByTestId("admin-workspaces-view");
     expect(workspacesView.textContent).not.toContain("内部隔离网络鉴权");
+  });
+
+  it("supports multi-select granted users via DropdownButton without closing on pick", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-dropdown"
+    });
+    let currentModels: ControlModelSummary[] = [
+      {
+        id: "m-1",
+        providerId: "prov-org-1",
+        orgId: "org-1",
+        ownerUserId: null,
+        scope: "org",
+        providerType: "openai",
+        providerName: "Enterprise OpenAI",
+        modelKey: "gpt-4o",
+        label: "GPT-4o Enterprise",
+        enabled: true,
+        reasoningEffort: "high",
+        contextWindowTokens: 128000,
+        maxOutputTokens: 16384,
+        temperature: 0.2,
+        fallbackModelIds: [],
+        inputPricePerMtok: 2.5,
+        outputPricePerMtok: 10,
+        currency: "USD",
+        visibility: "org_all",
+        grantedUserIds: [],
+        createdAt: "2026-04-01T00:00:00.000Z",
+        updatedAt: "2026-04-01T00:00:00.000Z"
+      }
+    ];
+    const upsertModelSpy = vi.fn(async (input: { visibility?: "org_all" | "selected_users"; grantedUserIds?: string[] }) => {
+      currentModels = [
+        {
+          ...currentModels[0]!,
+          visibility: input.visibility ?? currentModels[0]!.visibility,
+          grantedUserIds: input.grantedUserIds ?? currentModels[0]!.grantedUserIds ?? []
+        }
+      ];
+      return currentModels[0]!;
+    });
+
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listModels: vi.fn(async () => currentModels),
+      upsertModel: upsertModelSpy as AdminControlCenterClient["upsertModel"]
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const nav = screen.getByLabelText("中控台导航");
+    fireEvent.click(within(nav).getByText("供应商与模型"));
+    const providersView = await screen.findByTestId("admin-providers-view");
+
+    const visibilitySelect = within(providersView).getByLabelText("gpt-4o 可见范围");
+    selectCustomSelectOption(visibilitySelect, "selected_users");
+
+    const membersTrigger = await within(providersView).findByRole("button", {
+      name: "gpt-4o 授权成员"
+    });
+    expect(membersTrigger.textContent).toContain("选择授权成员");
+
+    fireEvent.click(membersTrigger);
+    const membersMenu = screen.getByRole("menu", { name: "gpt-4o 授权成员列表" });
+    fireEvent.click(within(membersMenu).getByRole("menuitemcheckbox", { name: "org_admin@acme.dev" }));
+
+    await waitFor(() => {
+      expect(upsertModelSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          visibility: "selected_users",
+          grantedUserIds: ["u-org_admin"]
+        })
+      );
+      expect(membersTrigger.textContent).toContain("已授权 1 人");
+    });
+
+    // 多选模式下菜单保持展开，可连续勾选第二位成员
+    const openMenu = screen.getByRole("menu", { name: "gpt-4o 授权成员列表" });
+    fireEvent.click(within(openMenu).getByRole("menuitemcheckbox", { name: "member@acme.dev" }));
+
+    await waitFor(() => {
+      expect(upsertModelSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          visibility: "selected_users",
+          grantedUserIds: ["u-org_admin", "u-member"]
+        })
+      );
+      expect(membersTrigger.textContent).toContain("已授权 2 人");
+    });
   });
 });

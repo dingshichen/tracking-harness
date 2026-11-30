@@ -130,7 +130,11 @@ function syncModalBackgroundIsolation(): void {
   for (const child of Array.from(document.body.children)) {
     if (!(child instanceof HTMLElement)) continue;
     if (IGNORED_BODY_TAGS.has(child.tagName)) continue;
-    if (child === topModal || child.hasAttribute("data-context-menu-portal")) {
+    if (
+      child === topModal ||
+      child.hasAttribute("data-context-menu-portal") ||
+      child.hasAttribute("data-floating-portal")
+    ) {
       restoreBackgroundElementState(child);
       continue;
     }
@@ -285,7 +289,7 @@ export const ModalBackdrop: React.FC<{
         if (dialog.contains(target)) return;
         if (
           target instanceof Element &&
-          target.closest('[data-context-menu-portal="true"]')
+          target.closest('[data-context-menu-portal="true"], [data-floating-portal="true"]')
         ) {
           return;
         }

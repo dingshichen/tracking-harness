@@ -73,6 +73,50 @@ import {
   resolveControlCenterPortalUrl
 } from "../utils/sso-pkce.js";
 
+function getCustomSelectListbox(trigger: HTMLElement): HTMLElement {
+  const listboxId = trigger.getAttribute("aria-controls");
+  const listbox = listboxId ? document.getElementById(listboxId) : screen.getByRole("listbox");
+  if (!listbox) {
+    throw new Error(`未找到自定义下拉列表: ${trigger.getAttribute("aria-label") ?? ""}`);
+  }
+  return listbox;
+}
+
+function selectCustomSelectOption(trigger: HTMLElement, value: string): void {
+  if (trigger.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(trigger);
+  }
+  const listbox = getCustomSelectListbox(trigger);
+  const option = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
+    (el) => el.dataset.value === value
+  );
+  if (!option) {
+    throw new Error(`未找到下拉选项 data-value="${value}"`);
+  }
+  fireEvent.click(option);
+}
+
+function readCustomSelectOptions(
+  trigger: HTMLElement
+): Array<{ value: string; text: string; disabled: boolean }> {
+  const wasOpen = trigger.getAttribute("aria-expanded") === "true";
+  if (!wasOpen) {
+    fireEvent.click(trigger);
+  }
+  const listbox = getCustomSelectListbox(trigger);
+  const items = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')).map(
+    (el) => ({
+      value: el.dataset.value ?? "",
+      text: el.textContent?.trim() ?? "",
+      disabled: el.disabled
+    })
+  );
+  if (!wasOpen) {
+    fireEvent.click(trigger);
+  }
+  return items;
+}
+
 const terminalMocks = vi.hoisted(() => ({
   terminals: [] as Array<{
     options: { theme?: { background?: string; foreground?: string }; screenReaderMode?: boolean };
@@ -3105,9 +3149,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     ]);
 
     // 6. 切换到 /src/demo.ts 并切到 Split 并排视图，分别验证删除行 (oldLine: 11, side: before) 与新增行 (newLine: 11, side: after)
-    fireEvent.change(within(pane).getByLabelText("选择变更文件"), {
-      target: { value: "diff-edit-2" }
-    });
+    selectCustomSelectOption(within(pane).getByLabelText("选择变更文件"), "diff-edit-2");
     const splitBtn = within(pane).getByRole("button", { name: "并排" });
     fireEvent.click(splitBtn);
     expect(splitBtn.getAttribute("aria-pressed")).toBe("true");
@@ -3276,7 +3318,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     const { rerender } = render(<DiffReviewerPane />);
     const pane = screen.getByLabelText("Diff 审查");
     const header = pane.querySelector("header")!;
-    const fileSelect = within(header).getByLabelText("选择变更文件") as HTMLSelectElement;
+    const fileSelect = within(header).getByLabelText("选择变更文件") as HTMLButtonElement;
     const submitBtn = within(header).getByTestId("submit-inline-comments");
 
     // 1. 文件选择器位于独立整行，不与 Submit 按钮并排挤压，且附带完整路径 title tooltip
@@ -3287,9 +3329,9 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(fileSelect.parentElement?.contains(submitBtn)).toBe(false);
 
     // 2. 切换文件后 title 同步更新，且面板主界面文案统一为英文
-    fireEvent.change(fileSelect, { target: { value: "diff-beta-38" } });
+    selectCustomSelectOption(fileSelect, "diff-beta-38");
     expect(fileSelect.getAttribute("title")).toBe("/packages/ui/src/components/VeryLongComponentName.tsx");
-    fireEvent.change(fileSelect, { target: { value: "diff-alpha-38" } });
+    selectCustomSelectOption(fileSelect, "diff-alpha-38");
     expect(pane.textContent).toContain("提交 2 条批注");
     expect(pane.textContent).toContain("当前文件");
     expect(pane.textContent).not.toContain("Wait for turn to finish");
@@ -5498,9 +5540,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     expect(call).not.toHaveBeenCalled();
 
     // streamable_http 缺 URL / 非 http(s):// 拦截
-    fireEvent.change(screen.getByLabelText("MCP 传输方式"), {
-      target: { value: "streamable_http" }
-    });
+    selectCustomSelectOption(screen.getByLabelText("MCP 传输方式"), "streamable_http");
     fireEvent.click(screen.getByRole("button", { name: "保存连接器" }));
     expect(screen.getByTestId("mcp-form-error").textContent).toBe(
       "HTTP / SSE 传输方式必须填写服务器 URL。"
@@ -5592,9 +5632,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
       target: { value: "Remote Docs" }
     });
-    fireEvent.change(within(dialog).getByLabelText("MCP 传输方式"), {
-      target: { value: "streamable_http" }
-    });
+    selectCustomSelectOption(within(dialog).getByLabelText("MCP 传输方式"), "streamable_http");
     const httpHeadersEditor = within(dialog).getByTestId("mcp-headers-editor");
     expect(httpHeadersEditor.textContent).toContain("HTTP 请求头");
     expect(httpHeadersEditor.textContent).not.toContain("HTTP 请求头（headers）");
@@ -5611,9 +5649,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
       target: { value: "Remote Docs SSE" }
     });
-    fireEvent.change(within(dialog).getByLabelText("MCP 传输方式"), {
-      target: { value: "sse" }
-    });
+    selectCustomSelectOption(within(dialog).getByLabelText("MCP 传输方式"), "sse");
     fireEvent.change(within(dialog).getByLabelText("MCP 服务器 URL"), {
       target: { value: "https://mcp.example.com/sse" }
     });
@@ -5757,9 +5793,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
       fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
         target: { value: "Remote Docs" }
       });
-      fireEvent.change(within(dialog).getByLabelText("MCP 传输方式"), {
-        target: { value: "streamable_http" }
-      });
+      selectCustomSelectOption(within(dialog).getByLabelText("MCP 传输方式"), "streamable_http");
       fireEvent.change(within(dialog).getByLabelText("MCP 服务器 URL"), {
         target: { value: "https://mcp.example.com/mcp" }
       });
@@ -5775,9 +5809,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
       fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
         target: { value: "Remote Docs SSE" }
       });
-      fireEvent.change(within(dialog).getByLabelText("MCP 传输方式"), {
-        target: { value: "sse" }
-      });
+      selectCustomSelectOption(within(dialog).getByLabelText("MCP 传输方式"), "sse");
       fireEvent.change(within(dialog).getByLabelText("MCP 服务器 URL"), {
         target: { value: "https://mcp.example.com/sse" }
       });
@@ -9222,9 +9254,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     expect(within(desktopSection).getByTestId("local-custom-providers-section")).toBeTruthy();
 
     fireEvent.click(within(desktopSection).getByRole("button", { name: "添加自定义供应商" }));
-    fireEvent.change(within(desktopSection).getByLabelText("自定义供应商协议类型"), {
-      target: { value: "deepseek" }
-    });
+    selectCustomSelectOption(within(desktopSection).getByLabelText("自定义供应商协议类型"), "deepseek");
     fireEvent.change(within(desktopSection).getByLabelText("自定义供应商名称"), {
       target: { value: "My Local DeepSeek" }
     });
@@ -10464,24 +10494,24 @@ describe("packages/ui Artifact 跨回合版本递增与切换回溯 (#75)", () =
     expect(pills).toEqual(["Architecture Summary (v1)", "Architecture Summary (v2)"]);
 
     // 2. Artifacts 顶栏下拉框默认选中最新版本 v2，且选项互不重复
-    const versionSelect = screen.getByLabelText("产物版本") as HTMLSelectElement;
-    const optionTexts = Array.from(versionSelect.options).map((o) => o.textContent?.trim());
+    const versionSelect = screen.getByLabelText("产物版本") as HTMLButtonElement;
+    const optionTexts = readCustomSelectOptions(versionSelect).map((o) => o.text);
     expect(optionTexts).toEqual(["v1", "v2"]);
-    expect(versionSelect.value).toBe("art-v2-75");
+    expect(versionSelect.getAttribute("data-value")).toBe("art-v2-75");
 
     const previewBody = screen.getByTestId("artifacts-preview-body");
     expect(previewBody.textContent).toContain("updated v2 content");
 
     // 3. 切回 v1 后 Preview 与 Code 视图同步切回第 1 版内容
-    fireEvent.change(versionSelect, { target: { value: "art-v1-75" } });
-    expect(versionSelect.value).toBe("art-v1-75");
+    selectCustomSelectOption(versionSelect, "art-v1-75");
+    expect(versionSelect.getAttribute("data-value")).toBe("art-v1-75");
     expect(previewBody.textContent).toContain("first draft content");
 
     fireEvent.click(screen.getByRole("button", { name: "代码" }));
     expect(previewBody.textContent).toContain("- Version: first draft content");
 
     // 切回 v2 的 Code 视图也同步更新
-    fireEvent.change(versionSelect, { target: { value: "art-v2-75" } });
+    selectCustomSelectOption(versionSelect, "art-v2-75");
     expect(previewBody.textContent).toContain("- Version: updated v2 content");
   });
 
@@ -10509,8 +10539,8 @@ describe("packages/ui Artifact 跨回合版本递增与切换回溯 (#75)", () =
     });
 
     render(<ArtifactsPane />);
-    const versionSelect = screen.getByLabelText("产物版本") as HTMLSelectElement;
-    const labels = Array.from(versionSelect.options).map((o) => o.textContent?.trim());
+    const versionSelect = screen.getByLabelText("产物版本") as HTMLButtonElement;
+    const labels = readCustomSelectOptions(versionSelect).map((o) => o.text);
     expect(labels).toEqual(["v1 (markdown)", "v1 (html)"]);
   });
 });
@@ -11193,8 +11223,8 @@ describe("模型目录关联填充、动态推理强度与读图拦截", () => {
     });
     fireEvent.click(screen.getByTestId("settings-nav-providers"));
     expect(screen.queryByLabelText("Reasoning effort for deepseek-chat")).toBeNull();
-    const gpt4oEffortSelect = screen.getByLabelText("gpt-4o 推理深度") as HTMLSelectElement;
-    const effortOptionValues = Array.from(gpt4oEffortSelect.options).map((o) => o.value);
+    const gpt4oEffortSelect = screen.getByLabelText("gpt-4o 推理深度") as HTMLButtonElement;
+    const effortOptionValues = readCustomSelectOptions(gpt4oEffortSelect).map((o) => o.value);
     expect(effortOptionValues).toEqual(["low", "high"]);
 
     // 4. 在新增自定义模型处输入模型 ID 并关联知名模型 + 手动修改上下文后保存
@@ -11202,9 +11232,10 @@ describe("模型目录关联填充、动态推理强度与读图拦截", () => {
     fireEvent.change(screen.getByLabelText("为 My Proxy 添加自定义模型"), {
       target: { value: "relay/sonnet-custom" }
     });
-    fireEvent.change(screen.getByLabelText("为 My Proxy 关联已知模型"), {
-      target: { value: "anthropic/claude-sonnet-4-5" }
-    });
+    selectCustomSelectOption(
+      screen.getByLabelText("为 My Proxy 关联已知模型"),
+      "anthropic/claude-sonnet-4-5"
+    );
     const ctxInput = screen.getByLabelText("最大上下文 Token 数") as HTMLInputElement;
     expect(ctxInput.value).toBe("200000");
     fireEvent.change(ctxInput, { target: { value: "256000" } });
@@ -13221,9 +13252,10 @@ describe("Customize Skills & Memory (#98)", () => {
     // 组织禁止 auto / plan，只允许 ask / code
     const defaultSelect = within(section).getByTestId(
       "settings-default-permission-mode"
-    ) as HTMLSelectElement;
-    const autoOpt = Array.from(defaultSelect.options).find((o) => o.value === "auto");
-    const codeOpt = Array.from(defaultSelect.options).find((o) => o.value === "code");
+    ) as HTMLButtonElement;
+    const defaultOpts = readCustomSelectOptions(defaultSelect);
+    const autoOpt = defaultOpts.find((o) => o.value === "auto");
+    const codeOpt = defaultOpts.find((o) => o.value === "code");
     expect(autoOpt?.disabled).toBe(true);
     expect(codeOpt?.disabled).toBe(false);
 
@@ -14001,7 +14033,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
 
     // 3. 通过左侧栏 New 下拉入口按预设 Beta Env 进入草稿态（暂不落库创建会话）
     fireEvent.click(within(leftSidebar).getByRole("button", { name: "从环境预设新建对话" }));
-    const presetMenu = within(leftSidebar).getByRole("menu", { name: "新建对话预设列表" });
+    const presetMenu = screen.getByRole("menu", { name: "新建对话预设列表" });
     fireEvent.click(within(presetMenu).getByRole("menuitem", { name: "使用预设 Beta Env 新建对话" }));
 
     await waitFor(() => {
@@ -14828,7 +14860,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
 
     // 4. 切回「账户与安全」切换组织调用 refreshWithToken(..., "org-2")
     fireEvent.click(within(dialog).getByTestId("settings-nav-account"));
-    fireEvent.change(within(dialog).getByLabelText("当前组织"), { target: { value: "org-2" } });
+    selectCustomSelectOption(within(dialog).getByLabelText("当前组织"), "org-2");
     await waitFor(() => {
       expect(refreshSpy).toHaveBeenCalledWith("rt-initial-secret", "org-2");
     });
@@ -16565,9 +16597,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     fireEvent.change(within(dialogForm).getByLabelText("分组专属指令"), {
       target: { value: "必须标注代码文件路径与行号。" }
     });
-    fireEvent.change(within(dialogForm).getByLabelText("从工作区选择参考资料"), {
-      target: { value: "docs/spec.md" }
-    });
+    selectCustomSelectOption(within(dialogForm).getByLabelText("从工作区选择参考资料"), "docs/spec.md");
     fireEvent.click(within(dialogForm).getByRole("button", { name: "保存配置" }));
 
     await waitFor(() => {
@@ -16860,9 +16890,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       fireEvent.change(screen.getByLabelText("MCP 连接器名称"), {
         target: { value: "Linear Remote" }
       });
-      fireEvent.change(screen.getByLabelText("MCP 传输方式"), {
-        target: { value: "streamable_http" }
-      });
+      selectCustomSelectOption(screen.getByLabelText("MCP 传输方式"), "streamable_http");
       fireEvent.change(screen.getByLabelText("MCP 服务器 URL"), {
         target: { value: "https://mcp.linear.app/mcp" }
       });

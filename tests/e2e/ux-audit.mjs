@@ -67,6 +67,51 @@ function loadWs(repoRoot) {
   throw new Error("无法从 apps/control-plane 加载 ws 依赖");
 }
 
+/**
+ * 选中自定义 Select 组件的指定 option value（基于 FloatingMenuPortal listbox）。
+ * @author ding.shichen
+ */
+async function selectCustomOption(page, triggerLocator, value) {
+  if ((await triggerLocator.getAttribute("aria-expanded")) !== "true") {
+    await triggerLocator.click();
+  }
+  const listboxId = await triggerLocator.getAttribute("aria-controls");
+  const listbox = listboxId
+    ? page.locator(`#${listboxId}`)
+    : page.locator('[data-floating-portal="true"] [role="listbox"]').last();
+  await listbox.waitFor({ state: "visible", timeout: 5_000 });
+  const option = listbox.locator(`[role="option"][data-value="${value}"]`);
+  await option.waitFor({ state: "visible", timeout: 5_000 });
+  await option.click();
+}
+
+/**
+ * 读取自定义 Select 组件当前的所有选项（{ value, label, disabled }）。
+ * @author ding.shichen
+ */
+async function readCustomOptions(page, triggerLocator) {
+  const wasOpen = (await triggerLocator.getAttribute("aria-expanded")) === "true";
+  if (!wasOpen) {
+    await triggerLocator.click();
+  }
+  const listboxId = await triggerLocator.getAttribute("aria-controls");
+  const listbox = listboxId
+    ? page.locator(`#${listboxId}`)
+    : page.locator('[data-floating-portal="true"] [role="listbox"]').last();
+  await listbox.waitFor({ state: "visible", timeout: 5_000 });
+  const options = await listbox.locator('[role="option"]').evaluateAll((els) =>
+    els.map((el) => ({
+      value: el.getAttribute("data-value") || "",
+      label: (el.textContent || "").trim(),
+      disabled: Boolean(el.disabled)
+    }))
+  );
+  if (!wasOpen) {
+    await triggerLocator.click();
+  }
+  return options;
+}
+
 async function collectDomTelemetry(page) {
   return page.evaluate(() => {
     const doc = document.documentElement;
@@ -213,8 +258,8 @@ async function assertToastSafeArea(page, contextLabel) {
     const toastEl = document.querySelector('[data-testid="workbench-toast"]');
     const headerEl = document.querySelector("main > header");
     const composerDock = document.querySelector('[data-testid="composer-dock"]');
-    const activeModelSelect = document.querySelector('select[aria-label="当前模型"]');
-    const permSelect = document.querySelector('select[aria-label="执行权限模式"]');
+    const activeModelSelect = document.querySelector('[data-select-trigger="true"][aria-label="当前模型"]');
+    const permSelect = document.querySelector('[data-select-trigger="true"][aria-label="执行权限模式"]');
     const contextRing = document.querySelector('[data-testid="context-ring-gauge"]');
     const terminal = document.querySelector('section[aria-label="终端"]');
     const leftSidebar = document.querySelector('aside[aria-label="左侧导航栏"]');
@@ -1007,7 +1052,7 @@ async function main() {
       const screenshot = await snap(page, "03-settings-provider-mock.png");
 
       await closeAnyModal(page);
-      await page.locator('select[aria-label="当前模型"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('[data-select-trigger="true"][aria-label="当前模型"]').waitFor({ state: "visible", timeout: 5_000 });
       await page.locator("[data-welcome-model-setup]").waitFor({ state: "hidden", timeout: 5_000 });
 
       // 欢迎页不再渲染示例问题快捷卡片
@@ -1089,7 +1134,11 @@ async function main() {
         };
         page.on("request", onRpcReq);
         try {
-          await dialog.locator('select[aria-label="MCP 传输方式"]').selectOption("streamable_http");
+          await selectCustomOption(
+            page,
+            dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
+            "streamable_http"
+          );
           await nameInput.fill("Invalid URL Probe");
           await dialog.locator('input[aria-label="MCP 服务器 URL"]').fill("ftp://invalid.local/mcp");
           await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
@@ -1107,7 +1156,11 @@ async function main() {
         }
 
         // 4) 新增 stdio 与 streamable_http，并将后者编辑为 sse
-        await dialog.locator('select[aria-label="MCP 传输方式"]').selectOption("stdio");
+        await selectCustomOption(
+          page,
+          dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
+          "stdio"
+        );
         await nameInput.fill("Context7 E2E");
         await dialog.locator('input[aria-label="MCP 描述"]').fill("Docs lookup MCP");
         await dialog.locator('input[aria-label="MCP 启动命令"]').fill("npx");
@@ -1118,7 +1171,11 @@ async function main() {
 
         await dialog.getByRole("button", { name: "添加连接器", exact: true }).click();
         await nameInput.fill("Remote Docs");
-        await dialog.locator('select[aria-label="MCP 传输方式"]').selectOption("streamable_http");
+        await selectCustomOption(
+          page,
+          dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
+          "streamable_http"
+        );
         await dialog.locator('input[aria-label="MCP 服务器 URL"]').fill("https://mcp.example.com/mcp");
         await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
         const remoteCard = dialog.locator('[data-testid="mcp-item-remote-docs"]');
@@ -1126,7 +1183,11 @@ async function main() {
 
         await dialog.locator('button[aria-label="编辑连接器 Remote Docs"]').click();
         await nameInput.fill("Remote Docs SSE");
-        await dialog.locator('select[aria-label="MCP 传输方式"]').selectOption("sse");
+        await selectCustomOption(
+          page,
+          dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
+          "sse"
+        );
         await dialog.locator('input[aria-label="MCP 服务器 URL"]').fill("https://mcp.example.com/sse");
         await dialog.getByRole("button", { name: "更新连接器", exact: true }).click();
         await remoteCard.getByText("Remote Docs SSE", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
@@ -1155,7 +1216,7 @@ async function main() {
         });
         await page.waitForTimeout(200);
         const darkControls = await dialog.evaluate(() => {
-          const select = document.querySelector('select[aria-label="MCP 传输方式"]');
+          const select = document.querySelector('[data-select-trigger="true"][aria-label="MCP 传输方式"]');
           const input = document.querySelector('input[aria-label="MCP 连接器名称"]');
           return {
             dark: document.documentElement.classList.contains("dark"),
@@ -1341,7 +1402,11 @@ async function main() {
           }
 
           // 切换 HTTP 连接器 + 添加敏感与普通 headers + 实时连通测试
-          await dialog.locator('select[aria-label="MCP 传输方式"]').selectOption("streamable_http");
+          await selectCustomOption(
+            page,
+            dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
+            "streamable_http"
+          );
           await nameInput.fill("Stub Live E2E");
           await dialog.locator('input[aria-label="MCP 服务器 URL"]').fill(`http://127.0.0.1:${stubPort}/mcp`);
           await dialog.locator('button[aria-label="添加 MCP 请求头"]').click();
@@ -3254,7 +3319,7 @@ async function main() {
 
       const assertHeaderAndStickyInline = async (contextLabel, { expectedTitle, expectStickyScrolled = true, expectedSubmitText = null, expectCurrentFileBadge = false } = {}) => {
         const result = await diffPane.evaluate((pane, opts) => {
-          const select = pane.querySelector('select[aria-label="选择变更文件"]');
+          const select = pane.querySelector('[data-select-trigger="true"][aria-label="选择变更文件"]');
           const selectRect = select ? select.getBoundingClientRect() : null;
           const submitBtn = pane.querySelector('button[data-testid="submit-inline-comments"]');
           const activeGroup = pane.querySelector('[data-comment-group][data-comment-group-active="true"]');
@@ -3601,7 +3666,11 @@ async function main() {
       // 生成第二个文件 beta 的 diff（mock write_file），等待选择器出现两个文件
       await sendPrompt(page, "[write:/autopilot-e2e-beta.md] Generate second file for cross-file comment probe");
       await page.waitForFunction(
-        () => document.querySelectorAll('section[aria-label="Diff 审查"] select[aria-label="选择变更文件"] option').length >= 2,
+        () =>
+          document
+            .querySelector('section[aria-label="Diff 审查"] [data-select-trigger="true"][aria-label="选择变更文件"]')
+            ?.getAttribute("title")
+            ?.includes("/autopilot-e2e-beta.md"),
         undefined,
         { timeout: 20_000 }
       );
@@ -3609,15 +3678,16 @@ async function main() {
       while ((await diffPane.locator('button[title="删除行内批注"]').count()) > 0) {
         await diffPane.locator('button[title="删除行内批注"]').first().click();
       }
-      const fileSelect = diffPane.locator('select[aria-label="选择变更文件"]');
-      const betaOptionValue = await fileSelect.locator('option:has-text("/autopilot-e2e-beta.md")').getAttribute("value");
-      const alphaOptionValue = await fileSelect.locator('option:has-text("/autopilot-e2e-note.md")').getAttribute("value");
+      const fileSelect = diffPane.locator('[data-select-trigger="true"][aria-label="选择变更文件"]');
+      const fileOptions = await readCustomOptions(page, fileSelect);
+      const betaOptionValue = fileOptions.find((o) => o.label.includes("/autopilot-e2e-beta.md"))?.value;
+      const alphaOptionValue = fileOptions.find((o) => o.label.includes("/autopilot-e2e-note.md"))?.value;
       if (!betaOptionValue || !alphaOptionValue) throw new Error("跨文件批注探测缺少 alpha/beta diff 选项");
 
       // probe5 顺序：先给 beta 加 KEEP，再切回 alpha 加 DELETE；alpha 组必须置顶带归属
-      await fileSelect.selectOption(betaOptionValue);
+      await selectCustomOption(page, fileSelect, betaOptionValue);
       await addFirstLineComment("KEEP: beta note must survive");
-      await fileSelect.selectOption(alphaOptionValue);
+      await selectCustomOption(page, fileSelect, alphaOptionValue);
       await addFirstLineComment("DELETE: alpha note should be removed");
       await readLongLineScroll("inline");
       const crossFileHeaderAndSticky = await assertHeaderAndStickyInline("07c-cross-file-groups", {
@@ -3651,11 +3721,11 @@ async function main() {
 
       // probe1 镜像顺序：清空后先 alpha KEEP 再 beta DELETE，查看 alpha 时删除 beta 那条
       await diffPane.locator('button[title="删除行内批注"]').first().click();
-      await fileSelect.selectOption(alphaOptionValue);
+      await selectCustomOption(page, fileSelect, alphaOptionValue);
       await addFirstLineComment("KEEP: alpha note must survive");
-      await fileSelect.selectOption(betaOptionValue);
+      await selectCustomOption(page, fileSelect, betaOptionValue);
       await addFirstLineComment("DELETE: beta note should be removed");
-      await fileSelect.selectOption(alphaOptionValue);
+      await selectCustomOption(page, fileSelect, alphaOptionValue);
       await diffPane.locator('button[aria-label="删除 /autopilot-e2e-beta.md:1（变更后）的行内批注"]').click();
       const crossFileMirror = await readCommentGroups();
       if (
@@ -3690,7 +3760,7 @@ async function main() {
       while ((await diffPane.locator('button[title="删除行内批注"]').count()) > 0) {
         await diffPane.locator('button[title="删除行内批注"]').first().click();
       }
-      await fileSelect.selectOption(alphaOptionValue);
+      await selectCustomOption(page, fileSelect, alphaOptionValue);
       await page.waitForTimeout(200);
       const crossFileChecks = { crossFileBefore, crossFileAfter, crossFileMirror, wrappedNote };
 
@@ -7598,7 +7668,11 @@ async function main() {
           .getByRole("button", { name: "新建对话", exact: true })
           .click();
         await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
-        await page.locator('select[aria-label="执行权限模式"]').selectOption("ask");
+        await selectCustomOption(
+          page,
+          page.locator('[data-select-trigger="true"][aria-label="执行权限模式"]'),
+          "ask"
+        );
         await sendPrompt(page, "[write:/remote-approval-173.md] 跨设备审批门禁验证");
 
         const sApproval = await pollSessionUntil(
@@ -7674,9 +7748,9 @@ async function main() {
           .getByRole("button", { name: "新建对话", exact: true })
           .click();
         await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
-        const permSelectA = page.locator('select[aria-label="执行权限模式"]');
-        if ((await permSelectA.inputValue()) !== "auto") {
-          await permSelectA.selectOption("auto");
+        const permSelectA = page.locator('[data-select-trigger="true"][aria-label="执行权限模式"]');
+        if ((await permSelectA.getAttribute("data-value")) !== "auto") {
+          await selectCustomOption(page, permSelectA, "auto");
         }
         await sendPrompt(page, "[clarify] 跨设备澄清门禁验证");
 
@@ -8917,21 +8991,17 @@ async function main() {
         undefined,
         { timeout: 10_000 }
       );
-      const versionCheck = await desktopPage.evaluate(() => {
+      const versionSelect = artifactPane.locator('[data-select-trigger="true"][aria-label="产物版本"]');
+      const versionOptions = await readCustomOptions(desktopPage, versionSelect);
+      const versionCheck = await desktopPage.evaluate((options) => {
         const pillTexts = Array.from(document.querySelectorAll('[data-pill-kind="artifact"]')).map((el) =>
           (el.textContent || "").trim()
         );
-        const sel = document.querySelector('select[aria-label="产物版本"]');
-        const options = sel
-          ? Array.from(sel.querySelectorAll("option")).map((o) => ({
-              value: o.value,
-              label: (o.textContent || "").trim()
-            }))
-          : [];
-        const selectedOption = sel && sel instanceof HTMLSelectElement ? sel.selectedOptions[0]?.textContent?.trim() : null;
+        const sel = document.querySelector('[data-select-trigger="true"][aria-label="产物版本"]');
+        const selectedOption = sel ? (sel.textContent || "").trim() : null;
         const bodyText = document.querySelector('[data-testid="artifacts-preview-body"]')?.textContent || "";
         return { pillTexts, options, selectedOption, bodyText };
-      });
+      }, versionOptions);
       if (
         !versionCheck.pillTexts.includes("Architecture Summary (v1)") ||
         !versionCheck.pillTexts.includes("Architecture Summary (v2)")
@@ -8949,8 +9019,7 @@ async function main() {
       }
 
       // 切换回 v1 检查 Preview 与 Code 视图内容同步切换，随后切回 v2
-      const versionSelect = artifactPane.locator('select[aria-label="产物版本"]');
-      await versionSelect.selectOption(versionCheck.options[0].value);
+      await selectCustomOption(desktopPage, versionSelect, versionCheck.options[0].value);
       await desktopPage.waitForFunction(
         () =>
           (document.querySelector('[data-testid="artifacts-preview-body"]')?.textContent || "").includes(
@@ -8965,7 +9034,7 @@ async function main() {
         throw new Error(`切回 v1 后 Code 视图内容应为首版内容，实际: ${v1CodeText}`);
       }
       await artifactPane.getByRole("button", { name: "预览", exact: true }).click();
-      await versionSelect.selectOption(versionCheck.options[1].value);
+      await selectCustomOption(desktopPage, versionSelect, versionCheck.options[1].value);
       await desktopPage.waitForFunction(
         () =>
           (document.querySelector('[data-testid="artifacts-preview-body"]')?.textContent || "").includes(
@@ -9044,9 +9113,9 @@ async function main() {
         .click();
       await artifactPane.waitFor({ state: "visible", timeout: 8_000 });
       await browserPane.waitFor({ state: "hidden", timeout: 5_000 });
-      const replayVersionLabels = await artifactPane
-        .locator('select[aria-label="产物版本"] option')
-        .allTextContents();
+      const replayVersionLabels = (
+        await readCustomOptions(desktopPage, artifactPane.locator('[data-select-trigger="true"][aria-label="产物版本"]'))
+      ).map((o) => o.label);
       if (replayVersionLabels.map((s) => s.trim()).join(",") !== "v1,v2") {
         throw new Error(`selectSession 回放后 Artifact Version 下拉项应仍为 v1,v2，实际: ${JSON.stringify(replayVersionLabels)}`);
       }
@@ -9391,7 +9460,11 @@ async function main() {
         await dialog.locator('[data-testid="local-custom-providers-section"]').waitFor({ state: "visible", timeout: 5_000 });
 
         await dialog.locator('button:has-text("添加自定义供应商")').click();
-        await dialog.locator('select[aria-label="自定义供应商协议类型"]').selectOption("openai");
+        await selectCustomOption(
+          desktopPage,
+          dialog.locator('[data-select-trigger="true"][aria-label="自定义供应商协议类型"]'),
+          "openai"
+        );
         await dialog.locator('input[aria-label="自定义供应商名称"]').fill("Local Direct Stub");
         await dialog.locator('input[aria-label="自定义供应商 Base URL"]').fill(directBaseUrl);
         await dialog.locator('input[aria-label="自定义供应商 API Key"]').fill("sk-desktop-direct-123");
@@ -9412,7 +9485,11 @@ async function main() {
 
         // 2) 配置仅引用环境变量 apiKeyEnv 的本地自定义供应商（不落盘明文密钥）
         await dialog.locator('button:has-text("添加自定义供应商")').click();
-        await dialog.locator('select[aria-label="自定义供应商协议类型"]').selectOption("openai");
+        await selectCustomOption(
+          desktopPage,
+          dialog.locator('[data-select-trigger="true"][aria-label="自定义供应商协议类型"]'),
+          "openai"
+        );
         await dialog.locator('input[aria-label="自定义供应商名称"]').fill("Local Env Stub");
         await dialog.locator('input[aria-label="自定义供应商 Base URL"]').fill(directBaseUrl);
         await dialog.getByRole("radio", { name: /环境变量/ }).click();
@@ -9640,8 +9717,8 @@ async function main() {
         await applyFrontendBtn.waitFor({ state: "visible", timeout: 5_000 });
 
         // 3) 切换权限模式为 plan 并关闭 Preset Docs，再保存第二个预设 "Strict Audit"
-        const permSelect = desktopPage.locator('select[aria-label="执行权限模式"]');
-        await permSelect.selectOption("plan");
+        const permSelect = desktopPage.locator('[data-select-trigger="true"][aria-label="执行权限模式"]');
+        await selectCustomOption(desktopPage, permSelect, "plan");
         const mcpToggle = rightSidebar.getByTestId("inspector-mcp-toggle");
         if ((await mcpToggle.getAttribute("aria-expanded")) !== "true") {
           await mcpToggle.click();
@@ -9663,8 +9740,8 @@ async function main() {
               .querySelector('[data-testid="context-ring-gauge"]')
               ?.getAttribute("aria-label")
               ?.startsWith("上下文：");
-            const sel = document.querySelector('select[aria-label="执行权限模式"]');
-            return Boolean(ctxReady && sel && sel.value === "plan");
+            const sel = document.querySelector('[data-select-trigger="true"][aria-label="执行权限模式"]');
+            return Boolean(ctxReady && sel && sel.getAttribute("data-value") === "plan");
           },
           undefined,
           { timeout: 15_000 }
@@ -9680,8 +9757,8 @@ async function main() {
         await applyFrontendBtn.click();
         await desktopPage.waitForFunction(
           () => {
-            const sel = document.querySelector('select[aria-label="执行权限模式"]');
-            return sel && sel.value === "auto";
+            const sel = document.querySelector('[data-select-trigger="true"][aria-label="执行权限模式"]');
+            return sel && sel.getAttribute("data-value") === "auto";
           },
           undefined,
           { timeout: 8_000 }
@@ -9707,15 +9784,15 @@ async function main() {
         const applyRenamedBtn = presetsList.getByRole("button", { name: "应用预设 Frontend Renamed", exact: true });
         await applyRenamedBtn.waitFor({ state: "visible", timeout: 5_000 });
 
-        await permSelect.selectOption("plan");
+        await selectCustomOption(desktopPage, permSelect, "plan");
         await presetsList.getByRole("button", { name: "更新预设 Frontend Renamed", exact: true }).click();
         await desktopPage.waitForTimeout(200);
-        await permSelect.selectOption("auto");
+        await selectCustomOption(desktopPage, permSelect, "auto");
         await applyRenamedBtn.click();
         await desktopPage.waitForFunction(
           () => {
-            const sel = document.querySelector('select[aria-label="执行权限模式"]');
-            return sel && sel.value === "plan";
+            const sel = document.querySelector('[data-select-trigger="true"][aria-label="执行权限模式"]');
+            return sel && sel.getAttribute("data-value") === "plan";
           },
           undefined,
           { timeout: 8_000 }
@@ -9724,14 +9801,14 @@ async function main() {
         const leftSidebar15d = desktopPage.locator('aside[aria-label="左侧导航栏"]');
         const beforeSessionCount15d = await leftSidebar15d.locator("[data-session-id]").count();
         await leftSidebar15d.getByRole("button", { name: "从环境预设新建对话", exact: true }).click();
-        const newPresetMenu = leftSidebar15d.getByRole("menu", { name: "新建对话预设列表" });
+        const newPresetMenu = desktopPage.getByRole("menu", { name: "新建对话预设列表" });
         await newPresetMenu.waitFor({ state: "visible", timeout: 5_000 });
         await newPresetMenu.getByRole("menuitem", { name: "使用预设 Frontend Renamed 新建对话", exact: true }).click();
         await desktopPage.waitForFunction(
           (expected) => {
             const count = document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]').length;
-            const sel = document.querySelector('select[aria-label="执行权限模式"]');
-            return count === expected && sel && sel.value === "plan";
+            const sel = document.querySelector('[data-select-trigger="true"][aria-label="执行权限模式"]');
+            return count === expected && sel && sel.getAttribute("data-value") === "plan";
           },
           beforeSessionCount15d,
           { timeout: 10_000 }
@@ -10576,11 +10653,8 @@ async function main() {
           { timeout: 15_000 }
         );
         await ensureTheme("light");
-        await desktopPage.waitForFunction(
-          (id) => Boolean(document.querySelector(`select[aria-label="当前模型"] option[value="${id}"]`)),
-          mockModelId,
-          { timeout: 10_000 }
-        );
+        const activeModelSelect = desktopPage.locator('[data-select-trigger="true"][aria-label="当前模型"]');
+        await activeModelSelect.waitFor({ state: "visible", timeout: 10_000 });
 
         // 1) 会话 A：通过 ComposerDock 底部微控栏切到 off 快速模式，全局模型设置不得被改动
         const newBtn = desktopPage.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true });
@@ -10591,13 +10665,12 @@ async function main() {
           { timeout: 10_000 }
         );
 
-        const activeModelSelect = desktopPage.locator('select[aria-label="当前模型"]');
-        await activeModelSelect.selectOption(mockModelId);
+        await selectCustomOption(desktopPage, activeModelSelect, mockModelId);
         const reasoningSelect = desktopPage.getByTestId("session-reasoning-select");
         await reasoningSelect.waitFor({ state: "visible", timeout: 8_000 });
-        await reasoningSelect.selectOption("off");
+        await selectCustomOption(desktopPage, reasoningSelect, "off");
         await desktopPage.waitForFunction(
-          () => document.querySelector('[data-testid="session-reasoning-select"]')?.value === "off",
+          () => document.querySelector('[data-testid="session-reasoning-select"]')?.getAttribute("data-value") === "off",
           undefined,
           { timeout: 8_000 }
         );
@@ -10648,7 +10721,7 @@ async function main() {
         await desktopPage.waitForFunction(
           () =>
             document.querySelectorAll('[data-message-role="user"]').length === 0 &&
-            document.querySelector('[data-testid="session-reasoning-select"]')?.value === "",
+            document.querySelector('[data-testid="session-reasoning-select"]')?.getAttribute("data-value") === "",
           undefined,
           { timeout: 10_000 }
         );
@@ -11697,8 +11770,8 @@ async function main() {
           const labels = Array.from(form.querySelectorAll("label")).map((l) => l.textContent?.trim() ?? "");
           const targetSelect = document.getElementById("quota-target-id");
           const selectedTargetLabel =
-            targetSelect instanceof HTMLSelectElement
-              ? targetSelect.options[targetSelect.selectedIndex]?.textContent?.trim() ?? ""
+            targetSelect instanceof HTMLElement
+              ? targetSelect.textContent?.trim() ?? ""
               : "";
           return {
             found: true,
@@ -11768,8 +11841,8 @@ async function main() {
         if (!stickySaveBox || stickySaveBox.y < 0 || stickySaveBox.y + stickySaveBox.height > 900) {
           throw new Error(`安全策略页滚动后粘性保存栏未保持在视口内 (#135): ${JSON.stringify(stickySaveBox)}`);
         }
-        const defaultModeSelect = adminPage.locator('select[aria-label="默认权限模式"]');
-        const initialDefaultMode = await defaultModeSelect.inputValue();
+        const defaultModeSelect = adminPage.locator('[data-select-trigger="true"][aria-label="默认权限模式"]');
+        const initialDefaultMode = await defaultModeSelect.getAttribute("data-value");
         const modeLabelMap = { auto: "自动", ask: "询问", plan: "规划", code: "编码" };
         const initialDefaultModeLabel = modeLabelMap[initialDefaultMode] ?? initialDefaultMode;
         const activeModeBtn = adminPage
@@ -11777,13 +11850,16 @@ async function main() {
           .getByRole("button", { name: `✓ ${initialDefaultModeLabel}`, exact: true });
         await activeModeBtn.click();
         await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
-        const linkedOptions = await defaultModeSelect.locator("option").allTextContents();
-        if (linkedOptions.includes(initialDefaultModeLabel) || (await defaultModeSelect.inputValue()) === initialDefaultMode) {
+        const linkedOptions = (await readCustomOptions(adminPage, defaultModeSelect)).map((o) => o.label);
+        if (
+          linkedOptions.includes(initialDefaultModeLabel) ||
+          (await defaultModeSelect.getAttribute("data-value")) === initialDefaultMode
+        ) {
           throw new Error(`取消允许当前默认模式后下拉框未联动切换 (#135): options=${JSON.stringify(linkedOptions)}`);
         }
         await adminPage.locator('[data-testid="policy-discard-btn"]').click();
         await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
-        if ((await defaultModeSelect.inputValue()) !== initialDefaultMode) {
+        if ((await defaultModeSelect.getAttribute("data-value")) !== initialDefaultMode) {
           throw new Error("点击「放弃修改」后未恢复默认权限模式 (#135)");
         }
         await adminPage.locator("main").evaluate((el) => {
@@ -11948,7 +12024,7 @@ async function main() {
               return rect.width > 0 && rect.height > 0 && cs.visibility !== "hidden" && cs.display !== "none";
             };
 
-            const selects = Array.from(root.querySelectorAll("select")).filter(isVisible);
+            const selects = Array.from(root.querySelectorAll('select, [data-select-trigger="true"]')).filter(isVisible);
             const inputs = Array.from(root.querySelectorAll("input")).filter(
               (el) => el.type !== "checkbox" && isVisible(el)
             );

@@ -42,6 +42,7 @@ import {
   THEME_PREFERENCE_OPTIONS,
   type ThemePreference
 } from "@tracking-harness/ui/theme";
+import { Button } from "@tracking-harness/ui/primitives";
 import { AdminLoginView } from "./components/AdminLoginView.js";
 import { StatusBadge } from "./components/AdminPrimitives.js";
 import { AuditLogsView } from "./components/AuditLogsView.js";
@@ -361,16 +362,17 @@ export const App: React.FC<{
           <p className="text-xs leading-relaxed text-fg-secondary">
             {ssoParsed.parseError}
           </p>
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="md"
             onClick={() => {
               window.history.replaceState({}, "", "/");
               window.location.reload();
             }}
-            className="rounded-xl bg-accent px-4 py-2 text-xs font-medium text-on-solid hover:bg-accent-hover"
+            className="px-4"
           >
             前往中控中心首页
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -457,20 +459,20 @@ export const App: React.FC<{
     const Icon = item.icon;
     const active = currentTab === item.id;
     return (
-      <button
+      <Button
         key={item.id}
-        type="button"
+        variant="ghost"
+        size="md"
+        fullWidth
+        active={active}
+        disableTransition
         aria-current={active ? "page" : undefined}
         onClick={() => setActiveTab(item.id)}
-        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium ${
-          active
-            ? "bg-active text-fg"
-            : "bg-transparent text-fg-secondary hover:bg-hover hover:text-fg"
-        }`}
+        className="justify-start gap-2.5 px-3"
       >
         <Icon className="h-4 w-4 shrink-0" />
         <span className="truncate">{item.label}</span>
-      </button>
+      </Button>
     );
   };
 
@@ -567,30 +569,31 @@ export const App: React.FC<{
                 const selected = themePreference === id;
                 const Icon = id === "light" ? Sun : id === "dark" ? Moon : Monitor;
                 return (
-                  <button
+                  <Button
                     key={id}
-                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    active={selected}
                     aria-label={label}
                     title={label}
                     aria-pressed={selected}
                     onClick={() => setThemePreference(id)}
-                    className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
-                      selected ? "bg-active text-fg" : "text-fg-secondary hover:bg-hover"
-                    }`}
+                    className={`h-7 w-7 p-0 ${selected ? "bg-active text-fg hover:bg-active" : ""}`}
                   >
                     <Icon className="h-3.5 w-3.5" />
-                  </button>
+                  </Button>
                 );
               })}
             </div>
-            <button
-              type="button"
+            <Button
+              variant="danger"
+              size="md"
               onClick={() => void handleLogout()}
-              className="flex items-center justify-center gap-1 rounded-xl bg-danger/10 px-3 py-1.5 text-xs text-danger hover:bg-danger/20"
+              className="gap-1 px-3 py-1.5 font-normal"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span>退出</span>
-            </button>
+            </Button>
           </div>
         </div>
       </aside>

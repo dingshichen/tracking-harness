@@ -57,7 +57,7 @@ const RULE_BUCKETS: RuleBucketMeta[] = [
 
 export interface PermissionSettingsSectionProps {
   sectionRef?: React.RefObject<HTMLElement | null>;
-  permissionModeSelectRef?: React.RefObject<HTMLSelectElement | null>;
+  permissionModeSelectRef?: React.RefObject<HTMLButtonElement | null>;
   embedded?: boolean;
   highlightedAnchor?: string | null;
 }

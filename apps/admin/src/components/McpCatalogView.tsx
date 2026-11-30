@@ -9,6 +9,7 @@ import {
   type OrgMcpCatalogItem
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { Button, Select } from "@tracking-harness/ui/primitives";
 import { formatMcpCategoryLabel, formatMcpTransportLabel } from "../utils/labels.js";
 import { InlineConfirmAction, PanelCard, StatusBadge, useBusyGuard } from "./AdminPrimitives.js";
 
@@ -282,23 +283,25 @@ export const McpCatalogView: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="font-editorial text-xl font-semibold">组织 MCP 目录</h1>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="md"
             onClick={() => void load()}
-            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
+            className="px-3 py-1.5 font-normal"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
-          </button>
+          </Button>
           {canWrite && (
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="md"
               onClick={openCreateForm}
-              className="flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-1.5 text-xs font-medium text-on-solid hover:bg-accent-hover"
+              className="py-1.5"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>发布推荐 MCP</span>
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -320,14 +323,15 @@ export const McpCatalogView: React.FC<{
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {BUILTIN_MCP_TEMPLATES.map((tpl) => (
-                    <button
+                    <Button
                       key={tpl.id}
-                      type="button"
+                      variant="secondary"
+                      size="xs"
                       onClick={() => applyTemplate(tpl)}
-                      className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] font-medium hover:bg-hover border border-subtle"
+                      className="px-2.5"
                     >
                       {tpl.name}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               </div>
@@ -352,35 +356,35 @@ export const McpCatalogView: React.FC<{
                 <label className="mb-1 block font-medium text-fg-secondary">
                   分类
                 </label>
-                <select
+                <Select
                   aria-label="MCP 目录分类"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
                   value={category}
-                  onChange={(e) => setCategory(e.target.value as McpCatalogCategory)}
-                  className="w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
-                >
-                  {CATEGORIES.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
+                  onValueChange={(val) => setCategory(val as McpCatalogCategory)}
+                  options={CATEGORIES.map((c) => ({ value: c.id, label: c.label }))}
+                />
               </div>
               <div>
                 <label className="mb-1 block font-medium text-fg-secondary">
                   传输协议
                 </label>
-                <select
+                <Select
                   aria-label="MCP 目录传输协议"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
                   value={transport}
-                  onChange={(e) =>
-                    setTransport(e.target.value as "stdio" | "streamable_http" | "sse")
+                  onValueChange={(val) =>
+                    setTransport(val as "stdio" | "streamable_http" | "sse")
                   }
-                  className="w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
-                >
-                  <option value="stdio">Stdio（本地子进程）</option>
-                  <option value="streamable_http">Streamable HTTP</option>
-                  <option value="sse">SSE</option>
-                </select>
+                  options={[
+                    { value: "stdio", label: "Stdio（本地子进程）" },
+                    { value: "streamable_http", label: "Streamable HTTP" },
+                    { value: "sse", label: "SSE" }
+                  ]}
+                />
               </div>
             </div>
 
@@ -552,20 +556,12 @@ export const McpCatalogView: React.FC<{
             </label>
 
             <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={resetForm}
-                className="rounded-xl bg-elevated px-3.5 py-1.5 hover:bg-hover border border-subtle"
-              >
+              <Button variant="secondary" size="md" onClick={resetForm} className="py-1.5 font-normal">
                 取消
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="rounded-xl bg-accent px-4 py-1.5 font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
-              >
+              </Button>
+              <Button type="submit" variant="primary" size="md" disabled={saving} className="px-4 py-1.5">
                 {saving ? "保存中..." : editingId ? "更新目录项" : "发布目录项"}
-              </button>
+              </Button>
             </div>
           </form>
         </PanelCard>
