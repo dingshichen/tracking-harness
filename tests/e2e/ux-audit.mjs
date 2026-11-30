@@ -7307,6 +7307,599 @@ async function main() {
       }
     });
 
+    // 18. Issue #173：第二客户端登录发现运行中会话、实时增量跟随、接管纠偏/中止、审批/澄清恢复、互斥与越权拦截
+    await runScenario(scenarios, "18-remote-takeover-second-client-steer", async () => {
+      const rpc18Raw = async (method, params, id, extraHeaders = {}, token = e2eAuth.accessToken, workspaceId = e2eAuth.workspaceId) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+            "X-Workspace-Id": workspaceId,
+            ...extraHeaders
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const text = await res.text();
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = null;
+        }
+        return { status: res.status, text, json };
+      };
+
+      const rpc18 = async (method, params, id, extraHeaders = {}) => {
+        const res = await rpc18Raw(method, params, id, extraHeaders);
+        if (!res.json || res.json.error) {
+          throw new Error(`RPC ${method} 失败 (HTTP ${res.status}): ${res.text}`);
+        }
+        return res.json.result;
+      };
+
+      const expandSidebarIfNeeded = async (targetPage) => {
+        await targetPage
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 });
+        const sidebar = targetPage.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          await targetPage.locator('button[aria-label="展开左侧导航栏"]').click();
+          await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return sidebar;
+      };
+
+      const pollSessionUntil = async (predicate, label, timeoutMs = 12_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const list = await rpc18("session.list", {}, `18-poll-${Date.now()}`);
+          const hit = Array.isArray(list) ? list.find(predicate) : null;
+          if (hit) return hit;
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        throw new Error(`18 轮询会话超时: ${label}`);
+      };
+
+      const origSettings = await rpc18("settings.get", {}, "18-orig-settings");
+      const mockModel = (origSettings?.models ?? []).find(
+        (m) => m.enabled && (m.provider === "mock" || String(m.model).includes("mock"))
+      );
+      let switchedModel = false;
+      const createdSessionIds = [];
+      const contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await contextB.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+      const pageB = await contextB.newPage();
+      attachListeners(pageB, "web-device-b-18");
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expandSidebarIfNeeded(page);
+
+        if (mockModel && origSettings?.activeModelId !== mockModel.id) {
+          await rpc18("settings.update", { activeModelId: mockModel.id }, "18-set-mock-model");
+          switchedModel = true;
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+          await expandSidebarIfNeeded(page);
+        }
+
+        // 前置：设备 B 独立浏览器上下文完成同账号 SSO 登录并就绪
+        await pageB.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await pageB.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popupB] = await Promise.all([
+          contextB.waitForEvent("page", { timeout: 15_000 }),
+          pageB.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popupB.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popupB.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popupB.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popupB.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popupB.locator('button[type="submit"]').click();
+        await expandSidebarIfNeeded(pageB);
+
+        // 阶段 A：第二客户端发现 running 会话、实时流式增量跟随（非静态历史）、接管并中止 + 原设备失权互斥
+        const knownBeforeAbort = new Set((await rpc18("session.list", {}, "18a-before-list")).map((s) => s.id));
+        await page
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        await sendPrompt(page, "[slow:5000] 远程跨设备实时跟随与中止门禁");
+
+        const sAbort = await pollSessionUntil(
+          (s) => !knownBeforeAbort.has(s.id) && s.status === "running",
+          "sAbort running"
+        );
+        const sAbortId = sAbort.id;
+        const origControllerA = sAbort.control?.controllerClientId ?? "";
+        createdSessionIds.push(sAbortId);
+        if (!origControllerA) {
+          throw new Error("18a 设备 A 发起会话后缺少 control.controllerClientId");
+        }
+
+        const activeAbortRes = await fetch(
+          `${controlPlaneUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
+          { headers: { Authorization: `Bearer ${e2eAuth.accessToken}` } }
+        );
+        const activeAbortRows = await activeAbortRes.json();
+        if (!Array.isArray(activeAbortRows) || !activeAbortRows.some((r) => r?.session?.id === sAbortId)) {
+          throw new Error(`18a /api/me/active-sessions 未包含运行中会话 ${sAbortId}`);
+        }
+
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const abortItemB = pageB.getByTestId(`sidebar-running-item-${sAbortId}`);
+        await abortItemB.waitFor({ state: "visible", timeout: 8_000 });
+        await abortItemB.click();
+
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 8_000 });
+        if (
+          (await pageB.locator('input[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
+          (await pageB.locator('button:has-text("停止")').count()) !== 0
+        ) {
+          throw new Error("18a 观察者未接管前不应显示纠偏输入框或停止按钮");
+        }
+
+        // 验证设备 B 实时增量接收流式文本，而不是只渲染打开时的静态历史
+        const initialStreamLen = await pageB.evaluate(() => {
+          const blocks = document.querySelectorAll('[data-message-role="assistant"] [data-testid="editorial-prose-block"]');
+          const last = blocks[blocks.length - 1];
+          return (last?.textContent || "").length;
+        });
+        await pageB.waitForFunction(
+          (prevLen) => {
+            const blocks = document.querySelectorAll('[data-message-role="assistant"] [data-testid="editorial-prose-block"]');
+            const last = blocks[blocks.length - 1];
+            return Boolean(last && (last.textContent || "").length > prevLen);
+          },
+          initialStreamLen,
+          { timeout: 6_000 }
+        );
+
+        // 紧接着在 5s 窗口内接管并点击「停止」中止任务
+        await pageB.getByTestId("remote-control-takeover-btn").click();
+        await pageB.getByTestId("remote-control-confirm-bar").waitFor({ state: "visible", timeout: 5_000 });
+        await pageB.getByTestId("remote-control-confirm-btn").click();
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "hidden", timeout: 8_000 });
+
+        const stopBtnB = pageB.locator('button:has-text("停止")');
+        await stopBtnB.waitFor({ state: "visible", timeout: 5_000 });
+        await stopBtnB.click();
+        await stopBtnB.waitFor({ state: "hidden", timeout: 10_000 });
+        await pageB.locator('button[aria-label="发送消息"]').waitFor({ state: "visible", timeout: 10_000 });
+
+        const detailAfterAbort = await rpc18("session.get", { sessionId: sAbortId }, "18a-detail-aborted");
+        if (detailAfterAbort?.session?.status !== "paused") {
+          throw new Error(`18a 设备 B 中止后会话状态应为 paused，实际: ${detailAfterAbort?.session?.status}`);
+        }
+
+        // 断言设备 A 已失权并进入「已在其他设备被接管」只读态
+        const takenOverBannerA = page.getByTestId("remote-control-taken-over-banner");
+        await takenOverBannerA.waitFor({ state: "visible", timeout: 8_000 });
+        const bannerAText = (await takenOverBannerA.textContent()) ?? "";
+        if (!bannerAText.includes("已在其他设备")) {
+          throw new Error(`18a 设备 A 横幅未展示「已在其他设备被接管」: ${bannerAText}`);
+        }
+        if (
+          (await page.locator('input[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
+          (await page.locator('button:has-text("停止")').count()) !== 0
+        ) {
+          throw new Error("18a 设备 A 被接管并中止后不应保留运行控制条");
+        }
+        const composerA = page.getByTestId("composer-input");
+        await composerA.fill("被接管后不可发送的普通消息");
+        if (!(await page.locator('button[aria-label="发送消息"]').isDisabled())) {
+          throw new Error("18a 设备 A 被接管后普通消息发送按钮未禁用");
+        }
+        await composerA.fill("");
+
+        const staleSteerOnAbort = await rpc18Raw(
+          "session.steer",
+          { sessionId: sAbortId, content: "stale-steer" },
+          "18a-stale-steer",
+          { "X-Harness-Client-Id": origControllerA }
+        );
+        if (!staleSteerOnAbort.json?.error) {
+          throw new Error("18a 原设备 clientId 在失权后仍被允许调用 session.steer");
+        }
+
+        const abortTelemetry = await collectDomTelemetry(page);
+        if (abortTelemetry.horizontalOverflowPx > 0 || abortTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`18a 设备 A 只读被接管态遥测异常: ${JSON.stringify(abortTelemetry)}`);
+        }
+        const abortDeviceAShot = await snap(page, "18a-remote-takeover-abort-device-a-readonly.png");
+
+        // 阶段 B：第二客户端接管 running 会话并发送 mid-flight steering + 原设备失权 + 双端同步完成
+        const knownBeforeSteer = new Set((await rpc18("session.list", {}, "18b-before-list")).map((s) => s.id));
+        await page
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        await sendPrompt(page, "[slow-tool:4800] 远程接管实时纠偏门禁");
+
+        const sSteer = await pollSessionUntil(
+          (s) => !knownBeforeSteer.has(s.id) && s.status === "running",
+          "sSteer running"
+        );
+        const sSteerId = sSteer.id;
+        const steerControllerA = sSteer.control?.controllerClientId ?? origControllerA;
+        createdSessionIds.push(sSteerId);
+
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const steerItemB = pageB.getByTestId(`sidebar-running-item-${sSteerId}`);
+        await steerItemB.waitFor({ state: "visible", timeout: 8_000 });
+        await steerItemB.click();
+
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.getByTestId("remote-control-takeover-btn").click();
+        await pageB.getByTestId("remote-control-confirm-bar").waitFor({ state: "visible", timeout: 5_000 });
+        await pageB.getByTestId("remote-control-confirm-btn").click();
+
+        await page.getByTestId("remote-control-taken-over-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "hidden", timeout: 8_000 });
+
+        const staleSteerBPhase = await rpc18Raw(
+          "session.steer",
+          { sessionId: sSteerId, content: "stale-a-steer" },
+          "18b-stale-steer",
+          { "X-Harness-Client-Id": steerControllerA }
+        );
+        if (!staleSteerBPhase.json?.error) {
+          throw new Error("18b 原设备在被接管后仍能发送 session.steer");
+        }
+
+        const steerInputB = pageB.locator('input[aria-label="向运行中的助手发送补充指令"]');
+        await steerInputB.waitFor({ state: "visible", timeout: 8_000 });
+        await steerInputB.fill("门禁173跨端纠偏生效");
+        await pageB.locator('button[aria-label="发送补充指令"]').click();
+
+        await pageB
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "门禁173跨端纠偏生效" })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await page
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "门禁173跨端纠偏生效" })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await pageB
+          .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
+          .last()
+          .waitFor({ state: "attached", timeout: 10_000 });
+
+        const steerTelemetry = await collectDomTelemetry(pageB);
+        if (steerTelemetry.horizontalOverflowPx > 0 || steerTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`18b 纠偏同步后遥测异常: ${JSON.stringify(steerTelemetry)}`);
+        }
+        const steerSyncedShot = await snap(pageB, "18b-remote-takeover-steer-synced.png");
+
+        // 阶段 C-1：awaiting_approval 跨设备接管与批准恢复
+        const knownBeforeApproval = new Set((await rpc18("session.list", {}, "18c1-before-list")).map((s) => s.id));
+        await page
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        await page.locator('select[aria-label="执行权限模式"]').selectOption("ask");
+        await sendPrompt(page, "[write:/remote-approval-173.md] 跨设备审批门禁验证");
+
+        const sApproval = await pollSessionUntil(
+          (s) => !knownBeforeApproval.has(s.id) && s.status === "awaiting_approval",
+          "sApproval awaiting_approval"
+        );
+        const sApprovalId = sApproval.id;
+        createdSessionIds.push(sApprovalId);
+        await page.locator("text=需要工具审批：write_file").waitFor({ state: "visible", timeout: 10_000 });
+
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const approvalItemB = pageB.getByTestId(`sidebar-running-item-${sApprovalId}`);
+        await approvalItemB.waitFor({ state: "visible", timeout: 8_000 });
+        await approvalItemB.click();
+
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.getByTestId("interrupt-remote-readonly-notice").waitFor({ state: "visible", timeout: 8_000 });
+        if (!(await pageB.locator('button:has-text("批准执行")').isDisabled())) {
+          throw new Error("18c1 设备 B 未接管前「批准执行」按钮应为禁用态");
+        }
+
+        await pageB.getByTestId("remote-control-takeover-btn").click();
+        await pageB.getByTestId("remote-control-confirm-btn").click();
+
+        await page.getByTestId("remote-control-taken-over-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await page.getByTestId("interrupt-remote-readonly-notice").waitFor({ state: "visible", timeout: 8_000 });
+        if (!(await page.locator('button:has-text("批准执行")').isDisabled())) {
+          throw new Error("18c1 设备 A 被接管后「批准执行」按钮应转为禁用态");
+        }
+        await pageB.getByTestId("interrupt-remote-readonly-notice").waitFor({ state: "hidden", timeout: 8_000 });
+        const approveBtnB = pageB.locator('button:has-text("批准执行")');
+        if (await approveBtnB.isDisabled()) {
+          throw new Error("18c1 设备 B 接管后「批准执行」按钮仍被禁用");
+        }
+
+        const approvalTelemetry = await collectDomTelemetry(pageB);
+        if (approvalTelemetry.horizontalOverflowPx > 0 || approvalTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`18c1 审批接管界面遥测异常: ${JSON.stringify(approvalTelemetry)}`);
+        }
+        const approvalDeviceBShot = await snap(pageB, "18c-remote-takeover-approval-device-b.png");
+
+        await approveBtnB.click();
+        await pageB.locator("text=需要工具审批：write_file").waitFor({ state: "hidden", timeout: 15_000 });
+        await page.locator("text=需要工具审批：write_file").waitFor({ state: "hidden", timeout: 15_000 });
+        await pageB
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "write_file" })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await page
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "write_file" })
+          .waitFor({ state: "visible", timeout: 15_000 });
+
+        const detailAfterApproval = await rpc18("session.get", { sessionId: sApprovalId }, "18c1-after-detail");
+        if (detailAfterApproval?.session?.status !== "idle") {
+          throw new Error(`18c1 审批恢复后会话状态应为 idle，实际: ${detailAfterApproval?.session?.status}`);
+        }
+        const writtenApprovalFile = await rpc18(
+          "workspace.readFile",
+          { sessionId: sApprovalId, path: "/remote-approval-173.md" },
+          "18c1-read-file"
+        );
+        if (!String(writtenApprovalFile?.content ?? "").includes("跨设备审批门禁验证")) {
+          throw new Error("18c1 批准执行后工作区文件未落盘预期内容");
+        }
+
+        // 阶段 C-2：awaiting_clarification 跨设备接管与澄清恢复
+        const knownBeforeClarify = new Set((await rpc18("session.list", {}, "18c2-before-list")).map((s) => s.id));
+        await page
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        const permSelectA = page.locator('select[aria-label="执行权限模式"]');
+        if ((await permSelectA.inputValue()) !== "auto") {
+          await permSelectA.selectOption("auto");
+        }
+        await sendPrompt(page, "[clarify] 跨设备澄清门禁验证");
+
+        const sClarify = await pollSessionUntil(
+          (s) => !knownBeforeClarify.has(s.id) && s.status === "awaiting_clarification",
+          "sClarify awaiting_clarification"
+        );
+        const sClarifyId = sClarify.id;
+        createdSessionIds.push(sClarifyId);
+
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const clarifyItemB = pageB.getByTestId(`sidebar-running-item-${sClarifyId}`);
+        await clarifyItemB.waitFor({ state: "visible", timeout: 8_000 });
+        await clarifyItemB.click();
+
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.getByTestId("interrupt-remote-readonly-notice").waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.locator('button[role="radio"]:has-text("Markdown Report")').click();
+        if (!(await pageB.locator('button:has-text("继续")').isDisabled())) {
+          throw new Error("18c2 设备 B 未接管前澄清卡片「继续」按钮应保持禁用");
+        }
+
+        await pageB.getByTestId("remote-control-takeover-btn").click();
+        await pageB.getByTestId("remote-control-confirm-btn").click();
+
+        await page.getByTestId("remote-control-taken-over-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await page.getByTestId("interrupt-remote-readonly-notice").waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.getByTestId("interrupt-remote-readonly-notice").waitFor({ state: "hidden", timeout: 8_000 });
+
+        const continueClarifyB = pageB.locator('button:has-text("继续")');
+        if (await continueClarifyB.isDisabled()) {
+          throw new Error("18c2 设备 B 接管后澄清卡片「继续」按钮仍被禁用");
+        }
+        await continueClarifyB.click();
+
+        await pageB.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
+        await page.locator("text=Clarify task scope").waitFor({ state: "hidden", timeout: 15_000 });
+        await pageB
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "request_clarification" })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await page
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "request_clarification" })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const detailAfterClarify = await rpc18("session.get", { sessionId: sClarifyId }, "18c2-after-detail");
+        if (detailAfterClarify?.session?.status !== "idle") {
+          throw new Error(`18c2 澄清恢复后会话状态应为 idle，实际: ${detailAfterClarify?.session?.status}`);
+        }
+
+        // 阶段 D：无权限用户越权订阅/操控拦截与零内容泄漏（通过 Node fetch 执行，避免污染浏览器 httpErrors）
+        const unauthEmail = "remote-unauth-173@tracking-harness.dev";
+        const unauthPass = "UnauthPass123!";
+        await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            email: unauthEmail,
+            displayName: "Unauth Member 173",
+            password: unauthPass,
+            orgRole: "member"
+          })
+        });
+        const unauthLoginRes = await fetch(`${controlPlaneUrl}/api/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: unauthEmail, password: unauthPass, deviceLabel: "E2E 173 Unauth" })
+        });
+        if (!unauthLoginRes.ok) {
+          throw new Error(`18d 无权限对照账号登录失败: HTTP ${unauthLoginRes.status}`);
+        }
+        const unauthTokens = await unauthLoginRes.json();
+        const unauthToken = unauthTokens.accessToken;
+        const unauthWsRes = await fetch(`${controlPlaneUrl}/api/me/workspaces`, {
+          headers: { Authorization: `Bearer ${unauthToken}` }
+        });
+        const unauthWsList = await unauthWsRes.json();
+        const unauthWsId = unauthWsList[0]?.id ?? "";
+
+        const sensitiveNeedles = [
+          "门禁173跨端纠偏生效",
+          "跨设备审批门禁验证",
+          "远程跨设备实时跟随与中止门禁",
+          sSteerId,
+          sApprovalId
+        ];
+        const assertNoLeak = (rawText, label) => {
+          for (const needle of sensitiveNeedles) {
+            if (rawText.includes(needle)) {
+              throw new Error(`18d 越权响应 (${label}) 泄漏了目标工作区会话内容: ${needle}`);
+            }
+          }
+        };
+
+        const unauthActiveRes = await fetch(
+          `${controlPlaneUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
+          { headers: { Authorization: `Bearer ${unauthToken}` } }
+        );
+        const unauthActiveText = await unauthActiveRes.text();
+        if (unauthActiveRes.status !== 403) {
+          throw new Error(`18d 越权 active-sessions 应返回 403，实际: ${unauthActiveRes.status}`);
+        }
+        assertNoLeak(unauthActiveText, "active-sessions");
+
+        for (const [method, params] of [
+          ["session.list", {}],
+          ["session.get", { sessionId: sSteerId }],
+          ["session.takeoverControl", { sessionId: sSteerId, clientId: "unauth-173" }],
+          ["session.steer", { sessionId: sSteerId, content: "hijack" }],
+          ["session.abort", { sessionId: sSteerId }],
+          ["session.resumeApproval", { sessionId: sApprovalId, interruptId: "int-1", decision: "approve" }],
+          ["session.resumeClarification", { sessionId: sClarifyId, interruptId: "int-2", answers: {} }]
+        ]) {
+          const forbiddenRpc = await rpc18Raw(
+            method,
+            params,
+            `18d-${method}`,
+            { "X-Harness-Client-Id": "unauth-173" },
+            unauthToken,
+            e2eAuth.workspaceId
+          );
+          if (forbiddenRpc.status !== 403) {
+            throw new Error(`18d 越权 RPC ${method} 应返回 403，实际: ${forbiddenRpc.status}`);
+          }
+          assertNoLeak(forbiddenRpc.text, `rpc:${method}`);
+        }
+
+        for (const purpose of ["ws", "sse"]) {
+          const ticketRes = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${unauthToken}`
+            },
+            body: JSON.stringify({ purpose, workspaceId: e2eAuth.workspaceId })
+          });
+          if (ticketRes.status !== 403) {
+            throw new Error(`18d 越权申请 ${purpose} 票据应返回 403，实际: ${ticketRes.status}`);
+          }
+        }
+
+        for (const [url, headers, label] of [
+          [
+            `${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}?workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
+            { Authorization: `Bearer ${unauthToken}` },
+            "sse-query-ws"
+          ],
+          [
+            `${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}`,
+            { Authorization: `Bearer ${unauthToken}`, "X-Workspace-Id": e2eAuth.workspaceId },
+            "sse-header-ws"
+          ]
+        ]) {
+          const sseForbidden = await fetch(url, { headers });
+          const bodyText = await sseForbidden.text();
+          if (sseForbidden.status !== 403) {
+            throw new Error(`18d 越权 ${label} 应返回 403，实际: ${sseForbidden.status}`);
+          }
+          assertNoLeak(bodyText, label);
+        }
+
+        const unauthNoHeaderSse = await fetch(`${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}`);
+        await unauthNoHeaderSse.body?.cancel().catch(() => {});
+        if (unauthNoHeaderSse.status !== 401) {
+          throw new Error(`18d 无鉴权访问 /events 应返回 401，实际: ${unauthNoHeaderSse.status}`);
+        }
+
+        const ownActiveRes = await fetch(`${controlPlaneUrl}/api/me/active-sessions`, {
+          headers: { Authorization: `Bearer ${unauthToken}` }
+        });
+        const ownActiveText = await ownActiveRes.text();
+        assertNoLeak(ownActiveText, "own-active-sessions");
+
+        if (unauthWsId) {
+          const ownSseTicketRes = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${unauthToken}`
+            },
+            body: JSON.stringify({ purpose: "sse", workspaceId: unauthWsId })
+          });
+          const ownSseTicketJson = await ownSseTicketRes.json();
+          if (ownSseTicketJson?.ticket) {
+            const ac = new AbortController();
+            const ownSseRes = await fetch(
+              `${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}?ticket=${encodeURIComponent(ownSseTicketJson.ticket)}&afterSeq=0`,
+              { signal: ac.signal }
+            );
+            const reader = ownSseRes.body?.getReader();
+            let leakedChunk = "";
+            if (reader) {
+              const dec = new TextDecoder();
+              const timer = setTimeout(() => ac.abort(), 300);
+              try {
+                while (true) {
+                  const { value, done } = await reader.read();
+                  if (done) break;
+                  leakedChunk += dec.decode(value, { stream: true });
+                }
+              } catch {
+                // abort expected
+              } finally {
+                clearTimeout(timer);
+                await reader.cancel().catch(() => {});
+              }
+            }
+            assertNoLeak(leakedChunk, "own-ticket-cross-session-sse");
+          }
+        }
+
+        return {
+          abortDeviceAShot,
+          steerSyncedShot,
+          approvalDeviceBShot,
+          telemetry: steerTelemetry,
+          abortTelemetry,
+          approvalTelemetry,
+          unauthBlocked: true,
+          sessionIds: { sAbortId, sSteerId, sApprovalId, sClarifyId }
+        };
+      } finally {
+        await contextB.close().catch(() => {});
+        for (const sid of createdSessionIds) {
+          await rpc18Raw("session.delete", { sessionId: sid }, `18-del-${sid}`).catch(() => {});
+        }
+        if (switchedModel && origSettings?.activeModelId) {
+          await rpc18Raw("settings.update", { activeModelId: origSettings.activeModelId }, "18-restore-model").catch(() => {});
+        }
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）
