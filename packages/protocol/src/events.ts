@@ -499,6 +499,19 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     reason: z.enum(["session_started", "remote_takeover", "manual_reclaim"]).default("remote_takeover")
   }),
   z.object({
+    type: z.literal("mcp.warning"),
+    failures: z
+      .array(
+        z.object({
+          serverId: z.string(),
+          serverName: z.string(),
+          transport: z.enum(["stdio", "sse", "streamable_http"]).optional(),
+          error: z.string()
+        })
+      )
+      .min(1)
+  }),
+  z.object({
     type: z.literal("error"),
     code: z.string(),
     message: z.string(),

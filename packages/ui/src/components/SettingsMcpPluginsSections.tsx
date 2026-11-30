@@ -1603,6 +1603,14 @@ export const SettingsMcpSection: React.FC<{
                         {srv.toolCount} 个工具
                       </span>
                     )}
+                    {srv.lastTestStatus === "error" && (
+                      <span
+                        data-testid={`mcp-status-error-${srv.id}`}
+                        className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-danger-bg text-status-danger-fg"
+                      >
+                        连接失败
+                      </span>
+                    )}
                     {envCount > 0 && (
                       <span
                         className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-muted"
@@ -1648,6 +1656,15 @@ export const SettingsMcpSection: React.FC<{
                       className="font-code mt-0.5 truncate pl-6 text-[11px] text-fg-muted"
                     >
                       {detailLine}
+                    </div>
+                  )}
+                  {srv.lastTestStatus === "error" && srv.lastTestError && (
+                    <div
+                      data-testid={`mcp-last-error-${srv.id}`}
+                      title={srv.lastTestError}
+                      className="mt-1 truncate pl-6 text-[11px] text-status-danger-fg"
+                    >
+                      {srv.lastTestError}
                     </div>
                   )}
                   {authStatus === "authenticated" &&

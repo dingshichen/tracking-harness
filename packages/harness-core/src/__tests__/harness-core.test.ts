@@ -4327,4 +4327,115 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       await fs.rm(tmpBase, { recursive: true, force: true });
     }
   }, 20_000);
+  it("isolates failing MCP servers, redacts secrets, persists error status, and emits mcp.warning only on failure (#180)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-mcp-180-"));
+    const stubPath = path.join(tmpDir, "mcp-stub.mjs");
+    await fs.writeFile(
+      stubPath,
+      [
+        'import readline from "node:readline";',
+        'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });',
+        'rl.on("line", (line) => {',
+        '  if (!line.trim()) return;',
+        '  const msg = JSON.parse(line);',
+        '  if (msg.method === "initialize") {',
+        '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "stub", version: "1.0.0" } } }) + "\\n");',
+        '  } else if (msg.method === "tools/list") {',
+        '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "stub_ping", description: "Ping tool", inputSchema: { type: "object", properties: {} } }] } }) + "\\n");',
+        '  } else if (msg.id !== undefined) {',
+        '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");',
+        '  }',
+        '});'
+      ].join("\n"),
+      "utf8"
+    );
+
+    const healthySrv: McpServerConfig = {
+      id: "mcp-healthy",
+      name: "可用连接器",
+      transport: "stdio",
+      command: process.execPath,
+      args: [stubPath],
+      enabled: true,
+      toolCount: 0
+    };
+    const brokenSrv: McpServerConfig = {
+      id: "mcp-broken",
+      name: "故障连接器",
+      transport: "streamable_http",
+      url: "http://127.0.0.1:1/mcp?token=query-secret-xyz-180",
+      headers: {
+        Authorization: "Bearer header-secret-abc-180"
+      },
+      enabled: true,
+      toolCount: 3
+    };
+
+    try {
+      const mgr = new HarnessMcpManager();
+      const loaded = await mgr.loadEnabledTools([healthySrv, brokenSrv], {
+        timeoutMs: 5000,
+        resolveOAuthHeader: async (srv) =>
+          srv.id === "mcp-broken" ? "Bearer oauth-secret-999-180" : null
+      });
+      try {
+        // 可用连接器工具必须保留，不得因另一个失败而返回空工具集
+        expect(loaded.succeededServerIds).toEqual(["mcp-healthy"]);
+        expect(loaded.tools.some((t) => t.name.includes("stub_ping"))).toBe(true);
+        expect(loaded.serverToolCounts["mcp-healthy"]).toBe(1);
+        expect(loaded.failures).toHaveLength(1);
+        expect(loaded.failures[0]?.serverId).toBe("mcp-broken");
+        expect(loaded.failures[0]?.error).not.toContain("query-secret-xyz-180");
+        expect(loaded.failures[0]?.error).not.toContain("header-secret-abc-180");
+        expect(loaded.failures[0]?.error).not.toContain("oauth-secret-999-180");
+      } finally {
+        await loaded.close();
+      }
+
+      // 端到端通过 HarnessEngine 校验：失败时发射 mcp.warning 且写回设置；全成功时不发射 mcp.warning
+      const driver = createInMemoryDriver();
+      const engine = new HarnessEngine({ driver });
+      await enableMockProviderAndModel(engine);
+      await engine.updateSettings({
+        mcpServers: [healthySrv, brokenSrv]
+      });
+
+      const sess1 = await engine.createSession({ title: "MCP Failure Visibility" });
+      await engine.sendMessage({ sessionId: sess1.id, content: "检查 MCP 工具状态" });
+      await waitForStatus(engine, sess1.id, "idle");
+
+      const det1 = await engine.getSessionDetail(sess1.id, 0);
+      const warnings = det1.events.filter((e) => e.event.type === "mcp.warning");
+      expect(warnings).toHaveLength(1);
+      const warnEvent = warnings[0]!.event;
+      if (warnEvent.type === "mcp.warning") {
+        expect(warnEvent.failures).toHaveLength(1);
+        expect(warnEvent.failures[0]?.serverId).toBe("mcp-broken");
+        expect(warnEvent.failures[0]?.serverName).toBe("故障连接器");
+        expect(warnEvent.failures[0]?.error).not.toContain("query-secret-xyz-180");
+        expect(warnEvent.failures[0]?.error).not.toContain("header-secret-abc-180");
+      }
+
+      const persisted = await engine.getSettings();
+      const persistedBroken = persisted.mcpServers.find((s) => s.id === "mcp-broken");
+      const persistedHealthy = persisted.mcpServers.find((s) => s.id === "mcp-healthy");
+      expect(persistedBroken?.lastTestStatus).toBe("error");
+      expect(persistedBroken?.lastTestError).toBeTruthy();
+      expect(persistedBroken?.lastTestError).not.toContain("query-secret-xyz-180");
+      expect(persistedBroken?.toolCount).toBe(0);
+      expect(persistedHealthy?.toolCount).toBe(1);
+
+      // 仅保留可用连接器后再次发送，绝不发射 mcp.warning
+      await engine.updateSettings({
+        mcpServers: [healthySrv]
+      });
+      const sess2 = await engine.createSession({ title: "MCP All Healthy" });
+      await engine.sendMessage({ sessionId: sess2.id, content: "正常对话" });
+      await waitForStatus(engine, sess2.id, "idle");
+      const det2 = await engine.getSessionDetail(sess2.id, 0);
+      expect(det2.events.some((e) => e.event.type === "mcp.warning")).toBe(false);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  }, 25_000);
 });

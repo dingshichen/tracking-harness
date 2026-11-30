@@ -224,6 +224,18 @@ export interface SessionErrorState {
   timestamp?: string;
 }
 
+/**
+ * 会话装载阶段单个 MCP 连接器不可用提醒条目。
+ * @author ding.shichen
+ */
+export interface McpRuntimeWarningItem {
+  serverId: string;
+  serverName: string;
+  transport?: "stdio" | "sse" | "streamable_http";
+  error: string;
+  timestamp?: string;
+}
+
 export type PendingInterruptState =
   | {
       kind: "clarification";
@@ -654,6 +666,7 @@ export interface HarnessUiState {
   interruptSubmitting: boolean;
   interruptError: string | null;
   sessionError: SessionErrorState | null;
+  mcpWarnings: McpRuntimeWarningItem[];
   activeSessionControl: SessionControlState | null;
   sessionControlTakenOverBy: TakenOverByInfo | null;
   takingOverControl: boolean;
@@ -868,6 +881,7 @@ export interface HarnessUiState {
   }) => Promise<boolean>;
   compactSession: (focus?: string) => Promise<boolean>;
   clearSessionError: () => void;
+  clearMcpWarnings: () => void;
   steerRun: (content: string) => Promise<void>;
   abortRun: () => Promise<void>;
 
@@ -1101,6 +1115,7 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   takeoverVncDisconnected: false,
   takeoverVncError: null as string | null,
   sessionError: null as SessionErrorState | null,
+  mcpWarnings: [] as McpRuntimeWarningItem[],
   activeSessionControl: null as SessionControlState | null,
   sessionControlTakenOverBy: null as TakenOverByInfo | null,
   takingOverControl: false,
@@ -1654,6 +1669,7 @@ function buildMessagesFromEvents(
   compactions: UiCompactionRecord[];
   pendingInterrupt: PendingInterruptState | null;
   sessionError: SessionErrorState | null;
+  mcpWarnings: McpRuntimeWarningItem[];
   sessionUsage: SessionUsageSummary;
   latestControl: SessionControlState | null;
   lastSeq: number;
@@ -1668,6 +1684,7 @@ function buildMessagesFromEvents(
   const compactions: UiCompactionRecord[] = [];
   let pendingInterrupt: PendingInterruptState | null = null;
   let sessionError: SessionErrorState | null = null;
+  let mcpWarnings: McpRuntimeWarningItem[] = [];
   let sessionUsage = createEmptySessionUsage();
   let latestControl: SessionControlState | null = null;
   let lastSeq = rawLastSeq;
@@ -1728,6 +1745,7 @@ function buildMessagesFromEvents(
     switch (ev.type) {
       case "message.user":
         sessionError = null;
+        mcpWarnings = [];
         messages.push({
           id: ev.messageId,
           role: "user",
@@ -1956,6 +1974,12 @@ function buildMessagesFromEvents(
           allowRemoteControl: ev.allowRemoteControl ?? true
         };
         break;
+      case "mcp.warning":
+        mcpWarnings = ev.failures.map((f) => ({
+          ...f,
+          timestamp: env.timestamp
+        }));
+        break;
       case "error":
         messages = settleMessagesOnTerminate(messages, true);
         sessionError = {
@@ -2006,6 +2030,7 @@ function buildMessagesFromEvents(
     compactions,
     pendingInterrupt,
     sessionError,
+    mcpWarnings,
     sessionUsage,
     latestControl,
     lastSeq
@@ -2796,6 +2821,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   interruptSubmitting: false,
   interruptError: null,
   sessionError: null,
+  mcpWarnings: [],
   activeSessionControl: null,
   sessionControlTakenOverBy: null,
   takingOverControl: false,
@@ -5745,6 +5771,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         desktopVncConnecting: isSameSession ? s.desktopVncConnecting : false,
         desktopVncError: isSameSession ? s.desktopVncError : null,
         sessionError: built.sessionError,
+        mcpWarnings: built.mcpWarnings,
         activeSessionControl: detail.session.control ?? built.latestControl ?? null,
         sessionControlTakenOverBy: null,
         takingOverControl: false,
@@ -6497,7 +6524,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         optUserMsg,
         optAstMsg
       ],
-      sessionError: null
+      sessionError: null,
+      mcpWarnings: []
     }));
 
     const clearOptimisticPlaceholders = () => {
@@ -6690,6 +6718,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           compactions: built.compactions,
           pendingInterrupt: built.pendingInterrupt,
           sessionError: built.sessionError,
+          mcpWarnings: built.mcpWarnings,
           lastSeenSeq: Math.max(res.detail.session.lastSeq, built.lastSeq),
           activeArtifactId:
             s.activeArtifactId &&
@@ -6762,6 +6791,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           compactions: built.compactions,
           pendingInterrupt: built.pendingInterrupt,
           sessionError: built.sessionError,
+          mcpWarnings: built.mcpWarnings,
           lastSeenSeq: Math.max(res.detail.session.lastSeq, built.lastSeq),
           activeArtifactId:
             s.activeArtifactId &&
@@ -6857,6 +6887,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           compactions: built.compactions,
           pendingInterrupt: built.pendingInterrupt,
           sessionError: built.sessionError,
+          mcpWarnings: built.mcpWarnings,
           lastSeenSeq: Math.max(res.detail.session.lastSeq, built.lastSeq),
           activeArtifactId:
             s.activeArtifactId &&
@@ -6954,6 +6985,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   clearSessionError: () => set({ sessionError: null }),
+  clearMcpWarnings: () => set({ mcpWarnings: [] }),
 
   steerRun: async (content: string) => {
     const state = get();
@@ -7989,6 +8021,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             interruptSubmitting: false,
             interruptError: null,
             sessionError: null,
+            mcpWarnings: built.mcpWarnings,
             activeSessionStatus: "idle",
             activeArtifactId:
               s.activeArtifactId &&
@@ -8019,6 +8052,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           interruptSubmitting: false,
           interruptError: null,
           sessionError: null,
+          mcpWarnings: [],
           activeSessionStatus: "idle"
         };
       });
@@ -8144,6 +8178,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       let nextTakeoverVncError = s.takeoverVncError;
       let nextDesktopVncUrl = s.desktopVncUrl;
       let nextSessionError = s.sessionError;
+      let nextMcpWarnings = s.mcpWarnings;
+      let nextSettings = s.settings;
       let nextSessionUsage = s.sessionUsage;
       let nextOpenPanels = s.openPanels;
       let nextActiveArtifactId = s.activeArtifactId;
@@ -8273,6 +8309,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           break;
         case "message.user": {
           nextSessionError = null;
+          nextMcpWarnings = [];
           if (inFlightOptimisticTurn?.targetSessionId === env.sessionId) {
             inFlightOptimisticTurn = null;
           }
@@ -8629,6 +8666,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           }
           break;
         }
+        case "mcp.warning": {
+          nextMcpWarnings = ev.failures.map((f) => ({
+            ...f,
+            timestamp: env.timestamp
+          }));
+          if (s.settings) {
+            const failureMap = new Map(ev.failures.map((f) => [f.serverId, f]));
+            nextSettings = {
+              ...s.settings,
+              mcpServers: s.settings.mcpServers.map((srv) => {
+                const failure = failureMap.get(srv.id);
+                if (!failure) return srv;
+                return {
+                  ...srv,
+                  toolCount: 0,
+                  lastTestedAt: env.timestamp,
+                  lastTestStatus: "error" as const,
+                  lastTestError: failure.error
+                };
+              })
+            };
+          }
+          break;
+        }
         case "error":
           nextMsgs = settleMessagesOnTerminate(nextMsgs, true);
           nextSessionError = {
@@ -8664,6 +8725,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         takeoverVncError: nextTakeoverVncError,
         desktopVncUrl: nextDesktopVncUrl,
         sessionError: nextSessionError,
+        mcpWarnings: nextMcpWarnings,
+        ...(nextSettings !== s.settings ? { settings: nextSettings } : {}),
         sessionUsage: nextSessionUsage,
         openPanels: nextOpenPanels,
         activeArtifactId: nextActiveArtifactId,
