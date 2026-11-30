@@ -381,15 +381,16 @@ export const WebToolsView: React.FC<{
           <Globe className="h-5 w-5 text-accent" />
           <span>联网工具配置</span>
         </h1>
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="md"
           onClick={() => void loadAll()}
           disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
+          className="border border-subtle px-3 py-1.5 font-normal text-fg"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>
-        </button>
+        </Button>
       </div>
 
       {error && (
@@ -906,39 +907,41 @@ export const WebToolsView: React.FC<{
               <div className="text-xs font-semibold">
                 {editingId ? "编辑联网供应商" : "添加联网供应商"}
               </div>
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="iconXs"
                 onClick={resetProviderForm}
                 aria-label="关闭表单"
                 title="关闭表单"
-                className="rounded-lg p-1 hover:bg-hover"
+                className="text-fg"
               >
                 <X className="h-3.5 w-3.5" />
-              </button>
+              </Button>
             </div>
 
             <div className="grid gap-3 md:grid-cols-3">
               <label className="space-y-1 text-xs">
                 <span className="font-medium">供应商适配器类型</span>
-                <select
+                <Select
+                  aria-label="供应商适配器类型"
+                  surface="elevated"
+                  controlSize="md"
+                  fullWidth
                   value={pType}
-                  onChange={(e) => {
-                    const nextType = e.target.value as WebToolsProviderType;
+                  onValueChange={(val) => {
+                    const nextType = val as WebToolsProviderType;
                     const meta = WEB_TOOLS_PROVIDER_CATALOG.find((c) => c.type === nextType);
                     setPType(nextType);
                     if (meta?.defaultBaseUrl) {
                       setPBaseUrl(meta.defaultBaseUrl);
                     }
                   }}
-                  className="w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
-                >
-                  {WEB_TOOLS_PROVIDER_CATALOG.map((item) => (
-                    <option key={item.type} value={item.type} disabled={!item.implemented}>
-                      {item.label}
-                      {item.implemented ? "" : "（即将支持）"}
-                    </option>
-                  ))}
-                </select>
+                  options={WEB_TOOLS_PROVIDER_CATALOG.map((item) => ({
+                    value: item.type,
+                    label: `${item.label}${item.implemented ? "" : "（即将支持）"}`,
+                    disabled: !item.implemented
+                  }))}
+                />
               </label>
 
               <label className="space-y-1 text-xs">
@@ -1005,20 +1008,25 @@ export const WebToolsView: React.FC<{
                   >
                     关联组织模型供应商
                   </label>
-                  <select
+                  <Select
                     id="web-tool-linked-llm-provider"
                     aria-label="关联组织模型供应商"
+                    surface="elevated"
+                    controlSize="md"
+                    fullWidth
                     value={pLinkedId}
-                    onChange={(e) => setPLinkedId(e.target.value)}
-                    className="w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
-                  >
-                    <option value="">请选择已配置的组织 {formatWebToolProviderTypeLabel(pType)} 供应商</option>
-                    {linkableLlmProviders.map((lp) => (
-                      <option key={lp.id} value={lp.id}>
-                        {lp.name}（{lp.apiKeyMasked ?? lp.apiKeyEnv ?? "已配置"}）
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={(val) => setPLinkedId(val)}
+                    options={[
+                      {
+                        value: "",
+                        label: `请选择已配置的组织 ${formatWebToolProviderTypeLabel(pType)} 供应商`
+                      },
+                      ...linkableLlmProviders.map((lp) => ({
+                        value: lp.id,
+                        label: `${lp.name}（${lp.apiKeyMasked ?? lp.apiKeyEnv ?? "已配置"}）`
+                      }))
+                    ]}
+                  />
                   {linkableLlmProviders.length === 0 && (
                     <p className="text-[11px] text-status-warn-fg">
                       当前组织尚未添加已启用的 {formatWebToolProviderTypeLabel(pType)} 模型供应商，可切换为「独立托管密钥」直接填写 API Key。

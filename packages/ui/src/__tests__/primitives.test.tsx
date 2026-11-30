@@ -1,24 +1,26 @@
 // @vitest-environment happy-dom
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   Badge,
   Button,
   Card,
+  DropdownButton,
   Input,
   Select,
   Textarea
 } from "../primitives/index.js";
+import { ModalBackdrop } from "../components/Modals.js";
 
 afterEach(cleanup);
 
 describe("UI primitives", () => {
-  it("renders Button variants, loading aria-busy, disabled guard, and forwarded ref", () => {
+  it("renders Button variants, active, pill, fullWidth, loading aria-busy, disabled guard, and forwarded ref", () => {
     const onClick = vi.fn();
     const ref = React.createRef<HTMLButtonElement>();
     const { rerender } = render(
-      <Button ref={ref} variant="primary" size="md" onClick={onClick}>
+      <Button ref={ref} variant="primary" size="md" pill fullWidth onClick={onClick}>
         保存配置
       </Button>
     );
@@ -28,10 +30,21 @@ describe("UI primitives", () => {
     expect(btn.getAttribute("type")).toBe("button");
     expect(btn.className).toContain("bg-accent");
     expect(btn.className).toContain("text-on-solid");
+    expect(btn.className).toContain("rounded-full");
+    expect(btn.className).toContain("w-full");
     expect(btn.style.backgroundColor).toBe("");
 
     fireEvent.click(btn);
     expect(onClick).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <Button variant="ghost" size="iconXs" active>
+        图标按钮
+      </Button>
+    );
+    const activeIconBtn = screen.getByRole("button", { name: "图标按钮" });
+    expect(activeIconBtn.className).toContain("bg-hover");
+    expect(activeIconBtn.className).toContain("p-1");
 
     rerender(
       <Button variant="danger" loading onClick={onClick}>
@@ -46,18 +59,27 @@ describe("UI primitives", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it("renders Input, Textarea, and Select with surface classes and refs", () => {
+  it("renders Input, Textarea, and custom themed Select with surface classes, keyboard navigation, and refs", () => {
     const inputRef = React.createRef<HTMLInputElement>();
     const textareaRef = React.createRef<HTMLTextAreaElement>();
-    const selectRef = React.createRef<HTMLSelectElement>();
+    const selectRef = React.createRef<HTMLButtonElement>();
+    const onValueChange = vi.fn();
 
     render(
       <div>
         <Input ref={inputRef} aria-label="名称输入" surface="composer" fullWidth />
         <Textarea ref={textareaRef} aria-label="描述输入" surface="sidebar" />
-        <Select ref={selectRef} aria-label="选项选择" defaultValue="b">
-          <option value="a">A</option>
-          <option value="b">B</option>
+        <Select
+          ref={selectRef}
+          aria-label="选项选择"
+          defaultValue="b"
+          onValueChange={onValueChange}
+        >
+          <option value="a">选项 A</option>
+          <option value="b">选项 B</option>
+          <option value="c" disabled>
+            选项 C
+          </option>
         </Select>
       </div>
     );
@@ -66,8 +88,99 @@ describe("UI primitives", () => {
     expect(inputRef.current?.className).toContain("w-full");
     expect(inputRef.current?.style.backgroundColor).toBe("");
     expect(textareaRef.current?.className).toContain("bg-sidebar");
-    expect(selectRef.current?.value).toBe("b");
+    expect(selectRef.current?.getAttribute("data-value")).toBe("b");
+    expect(selectRef.current?.textContent).toContain("选项 B");
     expect(selectRef.current?.className).toContain("bg-elevated");
+    expect(selectRef.current?.getAttribute("aria-expanded")).toBe("false");
+
+    // 点击打开统一样式的浮层菜单并切换选项
+    fireEvent.click(selectRef.current!);
+    expect(selectRef.current?.getAttribute("aria-expanded")).toBe("true");
+    const listbox = screen.getByRole("listbox", { name: "选项选择列表" });
+    expect(listbox.className).toContain("rounded-2xl");
+    expect(listbox.className).toContain("bg-elevated");
+    expect(listbox.className).toContain("border-strong");
+    expect(listbox.className).toContain("shadow-popover");
+
+    const disabledOpt = within(listbox).getByRole("option", { name: "选项 C" }) as HTMLButtonElement;
+    expect(disabledOpt.disabled).toBe(true);
+    fireEvent.click(disabledOpt);
+    expect(onValueChange).not.toHaveBeenCalled();
+
+    fireEvent.click(within(listbox).getByRole("option", { name: "选项 A" }));
+    expect(onValueChange).toHaveBeenCalledWith("a");
+    expect(selectRef.current?.getAttribute("data-value")).toBe("a");
+    expect(screen.queryByRole("listbox", { name: "选项选择列表" })).toBeNull();
+
+    // 支持键盘 ArrowDown / Enter 打开并选择下一个可用选项
+    fireEvent.keyDown(selectRef.current!, { key: "ArrowDown" });
+    const reopened = screen.getByRole("listbox", { name: "选项选择列表" });
+    expect(reopened).toBeTruthy();
+    fireEvent.keyDown(selectRef.current!, { key: "ArrowDown" });
+    fireEvent.keyDown(selectRef.current!, { key: "Enter" });
+    expect(onValueChange).toHaveBeenLastCalledWith("b");
+    expect(screen.queryByRole("listbox", { name: "选项选择列表" })).toBeNull();
+  });
+
+  it("renders DropdownButton with menu items, multi-select mode, and Escape isolation inside ModalBackdrop", () => {
+    const onExport = vi.fn();
+    const onToggleMember = vi.fn();
+    const onCloseModal = vi.fn();
+
+    render(
+      <ModalBackdrop title="测试弹窗" onClose={onCloseModal}>
+        <div className="flex items-center gap-2">
+          <DropdownButton
+            label="导出"
+            menuAriaLabel="导出菜单"
+            items={[
+              { id: "md", label: "导出为 Markdown", onSelect: () => onExport("md") },
+              { id: "del", label: "删除", tone: "danger", onSelect: () => onExport("del") }
+            ]}
+          />
+          <DropdownButton
+            aria-label="授权成员"
+            menuAriaLabel="授权成员列表"
+            label="已授权 1 人"
+            closeOnSelect={false}
+            items={[
+              { id: "u1", label: "alice@acme.dev", selected: true, onSelect: () => onToggleMember("u1") },
+              { id: "u2", label: "bob@acme.dev", selected: false, onSelect: () => onToggleMember("u2") }
+            ]}
+          />
+        </div>
+      </ModalBackdrop>
+    );
+
+    const exportBtn = screen.getByRole("button", { name: "导出" });
+    fireEvent.click(exportBtn);
+    const exportMenu = screen.getByRole("menu", { name: "导出菜单" });
+    expect(exportMenu.closest('[data-floating-portal="true"]')).toBeTruthy();
+
+    // 按 Escape 仅关闭浮层菜单，不得关闭底层 ModalBackdrop
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "导出菜单" })).toBeNull();
+    expect(onCloseModal).not.toHaveBeenCalled();
+
+    // 再次打开并执行菜单项
+    fireEvent.click(exportBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "导出为 Markdown" }));
+    expect(onExport).toHaveBeenCalledWith("md");
+    expect(screen.queryByRole("menu", { name: "导出菜单" })).toBeNull();
+
+    // closeOnSelect=false 保持菜单展开便于多选勾选
+    fireEvent.click(screen.getByRole("button", { name: "授权成员" }));
+    const membersMenu = screen.getByRole("menu", { name: "授权成员列表" });
+    fireEvent.click(within(membersMenu).getByRole("menuitemcheckbox", { name: "bob@acme.dev" }));
+    expect(onToggleMember).toHaveBeenCalledWith("u2");
+    expect(screen.getByRole("menu", { name: "授权成员列表" })).toBeTruthy();
+
+    // 再按一次 Escape 关闭菜单，再按一次才关闭弹窗
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "授权成员列表" })).toBeNull();
+    expect(onCloseModal).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCloseModal).toHaveBeenCalledTimes(1);
   });
 
   it("renders Badge tones, pill, mono, and Card variants", () => {

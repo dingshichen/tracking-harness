@@ -8,7 +8,7 @@ import type {
   OrgRole
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Input } from "@tracking-harness/ui/primitives";
+import { Button, Input, Select } from "@tracking-harness/ui/primitives";
 import { formatOrgRoleLabel, formatPlatformRoleLabel, formatUserStatusLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge, formatDateTime, useBusyGuard } from "./AdminPrimitives.js";
 
@@ -215,19 +215,19 @@ export const MyProfileView: React.FC<{
               当前激活组织
             </label>
             {organizations.length > 1 ? (
-              <select
+              <Select
                 id="profile-active-org"
+                surface="composer"
+                controlSize="md"
+                fullWidth
                 disabled={switchingOrg}
                 value={activeOrg.id}
-                onChange={(e) => void handleOrganizationChange(e.target.value)}
-                className="w-full rounded-xl px-3 py-2 text-xs outline-none disabled:opacity-50 bg-composer border border-subtle"
-              >
-                {organizations.map((o) => (
-                  <option key={o.orgId} value={o.orgId}>
-                    {o.orgName}（{formatOrgRoleLabel(o.role)}）
-                  </option>
-                ))}
-              </select>
+                onValueChange={(val) => void handleOrganizationChange(val)}
+                options={organizations.map((o) => ({
+                  value: o.orgId,
+                  label: `${o.orgName}（${formatOrgRoleLabel(o.role)}）`
+                }))}
+              />
             ) : (
               <div
                 className="rounded-xl px-3 py-2 text-xs font-medium bg-sidebar border border-subtle"

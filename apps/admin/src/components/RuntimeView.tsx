@@ -6,6 +6,7 @@ import type {
   WorkspaceSummary
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { Button, Select } from "@tracking-harness/ui/primitives";
 import {
   formatHealthStatusLabel,
   formatRuntimeModeLabel,
@@ -161,30 +162,32 @@ export const RuntimeView: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="font-editorial text-xl font-semibold">运行数据巡检</h1>
         <div className="flex items-center gap-2">
-          <select
+          <Select
             aria-label="选择要巡检的工作区"
+            surface="elevated"
+            controlSize="md"
+            alignWidth="content"
             value={selectedWsId}
-            onChange={(e) => {
-              setSelectedWsId(e.target.value);
-              void inspectWorkspace(e.target.value);
+            onValueChange={(val) => {
+              setSelectedWsId(val);
+              void inspectWorkspace(val);
             }}
-            className="rounded-xl px-3 py-1.5 text-xs outline-none bg-elevated border border-subtle"
-          >
-            {workspaces.map((ws) => (
-              <option key={ws.id} value={ws.id}>
-                {ws.name} ({ws.ownerEmail || ws.ownerUserId})
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
+            className="py-1.5"
+            options={workspaces.map((ws) => ({
+              value: ws.id,
+              label: `${ws.name} (${ws.ownerEmail || ws.ownerUserId})`
+            }))}
+          />
+          <Button
+            variant="secondary"
+            size="md"
             disabled={loading || !selectedWsId}
             onClick={() => void inspectWorkspace(selectedWsId)}
-            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover disabled:opacity-50 border border-subtle"
+            className="px-3 py-1.5 font-normal"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>实时拉取</span>
-          </button>
+          </Button>
         </div>
       </div>
 

@@ -6,6 +6,7 @@ import type {
   UsageLogRecord
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { Button } from "@tracking-harness/ui/primitives";
 import { formatLlmLogStatusLabel } from "../utils/labels.js";
 import {
   PanelCard,
@@ -64,33 +65,31 @@ export const MyUsageView: React.FC<{
         </div>
         <div className="flex items-center gap-2">
           {(["today", "7d", "30d"] as const).map((r) => (
-            <button
+            <Button
               key={r}
-              type="button"
+              variant={range === r ? "soft" : "secondary"}
+              size="md"
               aria-pressed={range === r}
               onClick={() => {
                 setRange(r);
                 void load(r);
               }}
-              className={`rounded-xl px-3 py-1.5 text-xs font-medium ${
-                range === r
-                  ? "bg-accent-soft text-accent"
-                  : "bg-elevated text-fg-secondary hover:bg-hover"
-              } border border-subtle`}
+              className="border border-subtle px-3 py-1.5"
             >
               {r === "today" ? "今日" : r === "7d" ? "近 7 天" : "近 30 天"}
-            </button>
+            </Button>
           ))}
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="md"
             title="刷新"
             aria-label="刷新个人用量"
             onClick={() => void load()}
-            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
+            className="px-3 py-1.5 font-normal"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
-          </button>
+          </Button>
         </div>
       </div>
 

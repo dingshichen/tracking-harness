@@ -36,6 +36,7 @@ import type {
   WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import { canSwitchCloudExecutionMode } from "../bridge/platform-bridge.js";
+import { Button, DropdownButton, Input, Select } from "../primitives/index.js";
 import {
   isEnvironmentGitRepo,
   isSessionActiveOrAwaiting,
@@ -248,33 +249,6 @@ export const LeftSidebar: React.FC = () => {
   const [groupInstructionsInput, setGroupInstructionsInput] = useState("");
   const [groupRefsInput, setGroupRefsInput] = useState<SessionGroupReference[]>([]);
   const [groupRefPathDraft, setGroupRefPathDraft] = useState("");
-  const gatewayRef = useRef<HTMLDivElement>(null);
-  const newPresetRef = useRef<HTMLDivElement>(null);
-
-  // Switch Gateway 与新建预设菜单：外部点击或 Esc 收起
-  useEffect(() => {
-    if (!gatewayOpen && !newPresetMenuOpen) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (gatewayOpen && !gatewayRef.current?.contains(e.target as Node)) {
-        setGatewayOpen(false);
-      }
-      if (newPresetMenuOpen && !newPresetRef.current?.contains(e.target as Node)) {
-        setNewPresetMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setGatewayOpen(false);
-        setNewPresetMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [gatewayOpen, newPresetMenuOpen]);
 
   const validGroupIds = useMemo(
     () => new Set(sessionGroups.map((g) => g.id)),
@@ -751,59 +725,63 @@ export const LeftSidebar: React.FC = () => {
         className="flex h-11 items-center justify-between px-3 pt-1"
       >
         <div className="flex items-center gap-0.5">
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
             title="收起左侧导航栏"
             onClick={toggleLeftSidebar}
-            className="rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
           >
             <PanelLeftClose className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
             title="打开/关闭右侧检查器"
             onClick={toggleRightInspector}
-            className="rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="ghost"
+            size="iconXs"
             title="后退"
             disabled={navCursor <= 0}
             onClick={() => void navigateBack()}
-            className="rounded-lg p-1 transition hover:bg-hover disabled:opacity-30 text-fg-secondary"
+            className="disabled:opacity-30"
           >
             <ChevronLeft className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="ghost"
+            size="iconXs"
             title="前进"
             disabled={navCursor >= navHistory.length - 1}
             onClick={() => void navigateForward()}
-            className="rounded-lg p-1 transition hover:bg-hover disabled:opacity-30 text-fg-secondary"
+            className="disabled:opacity-30"
           >
             <ChevronRight className="h-4 w-4" />
-          </button>
+          </Button>
         </div>
       </div>
 
       {/* 2. Primary Actions */}
       <nav className="mt-2 space-y-0.5 px-2.5">
-        <div ref={newPresetRef} className="relative flex items-center gap-1">
-          <button
-            type="button"
+        <div className="relative flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => {
               setNewPresetMenuOpen(false);
               void createNewSession();
             }}
-            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition hover:bg-hover text-fg"
+            className="min-w-0 flex-1 justify-start gap-2.5 px-2.5 py-1.5 text-sm text-fg"
           >
             <Plus className="h-4 w-4 shrink-0 text-accent" />
             <span className="truncate">新建对话</span>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
             data-testid="sidebar-new-ephemeral-session-btn"
             aria-label="新建临时会话"
             title="新建临时会话"
@@ -811,26 +789,43 @@ export const LeftSidebar: React.FC = () => {
               setNewPresetMenuOpen(false);
               void createNewSession({ isEphemeral: true });
             }}
-            className="shrink-0 rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
+            className="shrink-0"
           >
             <EyeOff className="h-3.5 w-3.5" />
-          </button>
+          </Button>
           {presets.length > 0 && (
-            <button
-              type="button"
+            <DropdownButton
               aria-label="从环境预设新建对话"
-              aria-expanded={newPresetMenuOpen}
-              aria-haspopup="menu"
+              menuAriaLabel="新建对话预设列表"
               title="从预设新建"
-              onClick={() => setNewPresetMenuOpen((v) => !v)}
-              className="shrink-0 rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
-            >
-              <ChevronDown className="h-3.5 w-3.5" />
-            </button>
+              variant="ghost"
+              size="icon"
+              hideChevron
+              open={newPresetMenuOpen}
+              onOpenChange={setNewPresetMenuOpen}
+              placement="bottom-end"
+              triggerClassName="shrink-0"
+              menuClassName="w-60"
+              icon={<ChevronDown className="h-3.5 w-3.5" />}
+              groups={[
+                {
+                  id: "presets",
+                  label: "选择预设发起对话",
+                  items: presets.map((preset) => ({
+                    id: preset.id,
+                    label: preset.name,
+                    description: `${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP`,
+                    ariaLabel: `使用预设 ${preset.name} 新建对话`,
+                    onSelect: () => startSessionWithPreset(preset.id)
+                  }))
+                }
+              ]}
+            />
           )}
           {canUseWorktree && (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon"
               data-testid="sidebar-new-worktree-session-btn"
               aria-label="新建 Worktree 对话"
               title="新建 Worktree 对话"
@@ -838,72 +833,43 @@ export const LeftSidebar: React.FC = () => {
                 setNewPresetMenuOpen(false);
                 void createNewSession({ useWorktree: true });
               }}
-              className="shrink-0 rounded-lg p-1.5 transition hover:bg-hover text-accent"
+              className="shrink-0 text-accent hover:text-accent"
             >
               <GitBranch className="h-3.5 w-3.5" />
-            </button>
-          )}
-          {newPresetMenuOpen && presets.length > 0 && (
-            <div
-              role="menu"
-              aria-label="新建对话预设列表"
-              className="absolute top-full left-0 right-0 z-30 mt-1 rounded-xl p-1.5 bg-elevated border border-strong shadow-popover"
-            >
-              <div
-                className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-fg-muted"
-              >
-                选择预设发起对话
-              </div>
-              <div className="slim-scroll max-h-52 space-y-0.5 overflow-y-auto">
-                {presets.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    role="menuitem"
-                    aria-label={`使用预设 ${preset.name} 新建对话`}
-                    onClick={() => {
-                      setNewPresetMenuOpen(false);
-                      startSessionWithPreset(preset.id);
-                    }}
-                    className="flex w-full flex-col rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-hover"
-                  >
-                    <span className="truncate font-medium text-fg">
-                      {preset.name}
-                    </span>
-                    <span className="font-code truncate text-[10px] text-fg-muted">
-                      {formatPermissionModeLabel(preset.permissionMode)} · {preset.connectorIds.length} MCP
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            </Button>
           )}
         </div>
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="sm"
+          fullWidth
           title="搜索对话 (Ctrl+K)"
           onClick={() => setModalOpen("search", true)}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition hover:bg-hover text-fg-secondary"
+          className="justify-start gap-2.5 px-2.5 py-1.5 text-sm font-normal"
         >
           <Search className="h-4 w-4" />
           <span>搜索</span>
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          fullWidth
           onClick={() => setModalOpen("customize", true)}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition hover:bg-hover text-fg-secondary"
+          className="justify-start gap-2.5 px-2.5 py-1.5 text-sm font-normal"
         >
           <SlidersHorizontal className="h-4 w-4" />
           <span>自定义</span>
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          fullWidth
           onClick={() => setModalOpen("routines", true)}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition hover:bg-hover text-fg-secondary"
+          className="justify-start gap-2.5 px-2.5 py-1.5 text-sm font-normal"
         >
           <Clock className="h-4 w-4" />
           <span>例行任务</span>
-        </button>
+        </Button>
       </nav>
 
       {canSwitchCloudMode && (
@@ -1340,54 +1306,22 @@ export const LeftSidebar: React.FC = () => {
       </div>
 
       {/* 4. Sticky Account & Gateway Footer */}
-      <div
-        ref={gatewayRef}
-        className="relative flex items-center justify-between gap-1 px-2.5 py-2 border-t border-subtle"
-      >
-        <button
-          type="button"
+      <div className="relative flex items-center justify-between gap-1 px-2.5 py-2 border-t border-subtle">
+        <DropdownButton
           data-testid="sidebar-account-trigger"
           title={accountTriggerTitle}
           aria-label={accountTriggerAriaLabel}
-          aria-expanded={gatewayOpen}
-          aria-haspopup="menu"
-          onClick={() => setGatewayOpen((v) => !v)}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition hover:bg-hover"
-        >
-          <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-          <span
-            data-testid="sidebar-account-name"
-            className="min-w-0 flex-1 truncate text-xs font-medium text-fg"
-          >
-            {accountDisplayName}
-          </span>
-          <ChevronDown className="h-3 w-3 shrink-0 text-fg-muted" />
-        </button>
-
-        <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            title={theme === "light" ? "切换到深色主题" : "切换到浅色主题"}
-            onClick={toggleTheme}
-            className="rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
-          >
-            {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-          </button>
-          <button
-            type="button"
-            title="设置"
-            onClick={() => setModalOpen("settings", true)}
-            className="rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
-          >
-            <Settings className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        {gatewayOpen && (
-          <div
-            className="absolute bottom-full left-2.5 z-30 mb-1.5 w-68 rounded-xl p-2 bg-elevated border border-strong shadow-popover"
-          >
-            {currentUser ? (
+          menuAriaLabel="账户与工作区菜单"
+          variant="ghost"
+          size="sm"
+          hideChevron
+          open={gatewayOpen}
+          onOpenChange={setGatewayOpen}
+          placement="top-start"
+          triggerClassName="min-w-0 flex-1 justify-start gap-2 px-1.5 py-1.5 text-left text-fg"
+          menuClassName="w-68 p-2"
+          renderMenu={({ close }) =>
+            currentUser ? (
               <div className="space-y-2 text-xs">
                 <div className="px-2 py-1 border-b border-subtle">
                   <div className="truncate font-semibold text-fg">
@@ -1411,7 +1345,7 @@ export const LeftSidebar: React.FC = () => {
                           key={ws.id}
                           type="button"
                           onClick={() => {
-                            setGatewayOpen(false);
+                            close();
                             void selectWorkspace(ws.id);
                           }}
                           className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition hover:bg-hover ${ws.id === activeWorkspaceId ? "bg-active" : "bg-transparent"}`}
@@ -1431,24 +1365,23 @@ export const LeftSidebar: React.FC = () => {
                         if (!newWorkspaceName.trim()) return;
                         const name = newWorkspaceName.trim();
                         setNewWorkspaceName("");
-                        setGatewayOpen(false);
+                        close();
                         void createWorkspace(name);
                       }}
                       className="mt-1.5 flex gap-1 px-1"
                     >
-                      <input
+                      <Input
                         type="text"
                         placeholder="新工作区名称..."
                         value={newWorkspaceName}
                         onChange={(e) => setNewWorkspaceName(e.target.value)}
-                        className="min-w-0 flex-1 rounded-lg px-2 py-1 text-[11px] outline-none bg-composer border border-subtle"
+                        surface="composer"
+                        controlSize="xs"
+                        className="min-w-0 flex-1"
                       />
-                      <button
-                        type="submit"
-                        className="rounded-lg px-2 py-1 text-[11px] font-medium text-on-solid bg-accent"
-                      >
+                      <Button type="submit" variant="primary" size="xs">
                         新建
-                      </button>
+                      </Button>
                     </form>
                   </div>
                 )}
@@ -1465,7 +1398,7 @@ export const LeftSidebar: React.FC = () => {
                           type="button"
                           data-testid={`sidebar-cloud-workspace-${ws.id}`}
                           onClick={() => {
-                            setGatewayOpen(false);
+                            close();
                             void switchToCloudWorkspace(ws.id);
                           }}
                           className="flex w-full items-center justify-between rounded-lg bg-transparent px-2 py-1.5 text-left transition hover:bg-hover"
@@ -1486,7 +1419,7 @@ export const LeftSidebar: React.FC = () => {
                       type="button"
                       data-testid="sidebar-switch-local-daemon-btn"
                       onClick={() => {
-                        setGatewayOpen(false);
+                        close();
                         void switchToLocalDaemon();
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover text-fg"
@@ -1499,7 +1432,7 @@ export const LeftSidebar: React.FC = () => {
                     type="button"
                     data-testid="sidebar-account-usage-btn"
                     onClick={() => {
-                      setGatewayOpen(false);
+                      close();
                       openSettings("account");
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover text-fg"
@@ -1510,7 +1443,7 @@ export const LeftSidebar: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      setGatewayOpen(false);
+                      close();
                       void openControlCenterPortal();
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover text-fg"
@@ -1521,7 +1454,7 @@ export const LeftSidebar: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      setGatewayOpen(false);
+                      close();
                       void logoutFromControlCenter();
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-danger transition hover:bg-danger/10"
@@ -1543,7 +1476,7 @@ export const LeftSidebar: React.FC = () => {
                     key={gw.id}
                     type="button"
                     onClick={() => {
-                      setGatewayOpen(false);
+                      close();
                       if (gw.url) void setServerUrl(gw.url);
                     }}
                     className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-hover"
@@ -1555,9 +1488,37 @@ export const LeftSidebar: React.FC = () => {
                   </button>
                 ))}
               </>
-            )}
-          </div>
-        )}
+            )
+          }
+        >
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+          <span
+            data-testid="sidebar-account-name"
+            className="min-w-0 flex-1 truncate text-xs font-medium text-fg"
+          >
+            {accountDisplayName}
+          </span>
+          <ChevronDown className="h-3 w-3 shrink-0 text-fg-muted" />
+        </DropdownButton>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Button
+            variant="ghost"
+            size="icon"
+            title={theme === "light" ? "切换到深色主题" : "切换到浅色主题"}
+            onClick={toggleTheme}
+          >
+            {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            title="设置"
+            onClick={() => setModalOpen("settings", true)}
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </Button>
+        </div>
       </div>
 
       {/* 新建 / 重命名 / 配置轻量 Project 分组弹窗 */}
@@ -1672,37 +1633,39 @@ export const LeftSidebar: React.FC = () => {
                       placeholder="例如：docs/architecture.md"
                       className="font-code min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs outline-none bg-composer border border-subtle"
                     />
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       disabled={!groupRefPathDraft.trim()}
                       onClick={() => addGroupReferencePath(groupRefPathDraft)}
-                      className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium transition bg-elevated border border-subtle hover:bg-hover disabled:opacity-40"
+                      className="shrink-0 rounded-xl px-3"
                     >
                       添加路径
-                    </button>
+                    </Button>
                   </div>
 
                   {workspaceFilePaths.length > 0 && (
-                    <select
+                    <Select
                       aria-label="从工作区选择参考资料"
+                      surface="composer"
+                      controlSize="sm"
+                      fullWidth
                       value=""
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          addGroupReferencePath(e.target.value);
+                      placeholder="从当前工作区文件中快速选择..."
+                      onValueChange={(val) => {
+                        if (val) {
+                          addGroupReferencePath(val);
                         }
                       }}
-                      className="w-full rounded-xl px-3 py-1.5 text-xs outline-none bg-composer border border-subtle text-fg-secondary"
-                    >
-                      <option value="">从当前工作区文件中快速选择...</option>
-                      {workspaceFilePaths
+                      className="rounded-xl px-3"
+                      options={workspaceFilePaths
                         .filter((p) => !groupRefsInput.some((r) => r.path === p))
                         .slice(0, 100)
-                        .map((filePath) => (
-                          <option key={filePath} value={filePath}>
-                            {filePath}
-                          </option>
-                        ))}
-                    </select>
+                        .map((filePath) => ({
+                          value: filePath,
+                          label: filePath
+                        }))}
+                    />
                   )}
 
                   {groupRefsInput.length > 0 && (
@@ -1740,20 +1703,12 @@ export const LeftSidebar: React.FC = () => {
             )}
 
             <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setGroupDialog(null)}
-                className="rounded-lg px-3 py-1.5 text-xs hover:bg-hover"
-              >
+              <Button variant="ghost" size="sm" onClick={() => setGroupDialog(null)} className="px-3">
                 取消
-              </button>
-              <button
-                type="submit"
-                disabled={!groupNameInput.trim()}
-                className="rounded-lg px-3.5 py-1.5 text-xs font-medium text-on-solid disabled:opacity-40 bg-accent"
-              >
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={!groupNameInput.trim()} className="px-3.5">
                 {groupDialog.kind === "settings" ? "保存配置" : "确定"}
-              </button>
+              </Button>
             </div>
           </form>
         </ModalBackdrop>

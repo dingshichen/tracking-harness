@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, MessageSquareDashed, PanelRightClose, Trash2 } from "lucide-react";
 import { getEnabledModels } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
+import { Button } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import {
   buildEditableContextMenuItems,
@@ -183,29 +184,31 @@ export const SideChatDrawer: React.FC<{
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {sideChatMessages.length > 0 && (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="iconXs"
               title="清空侧边对话"
               aria-label="清空侧边对话"
               onClick={() => {
                 clearSideChat();
                 inputRef.current?.focus();
               }}
-              className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary transition hover:bg-hover hover:text-fg"
+              className="h-6 w-6 rounded"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="iconXs"
             title="收起侧边对话 (Esc)"
             aria-label="收起侧边对话"
             data-icon="panel-right-close"
             onClick={() => setModalOpen("sideChat", false)}
-            className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary transition hover:bg-hover hover:text-fg"
+            className="h-6 w-6 rounded"
           >
             <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
+          </Button>
           {platformBridge?.isDesktop && (
             <>
               <span
@@ -306,13 +309,14 @@ export const SideChatDrawer: React.FC<{
               ? "当前暂未分配可用的组织模型，请联系管理员发布模型或打开设置查看。"
               : "暂未配置已启用的模型，请先在设置中添加供应商并启用模型。"}
           </span>
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="xs"
             onClick={() => openSettings("providers")}
-            className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-on-solid transition hover:opacity-90 bg-accent"
+            className="shrink-0 px-2.5 text-xs"
           >
             打开设置
-          </button>
+          </Button>
         </div>
       )}
 
@@ -359,18 +363,21 @@ export const SideChatDrawer: React.FC<{
           placeholder="输入侧边追问..."
           className="min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs outline-none placeholder:text-fg-muted bg-composer text-fg"
         />
-        <button
+        <Button
           type="submit"
+          variant="primary"
+          size="icon"
+          pill
           title="发送侧边追问"
           aria-label="发送侧边追问"
           disabled={!prompt.trim() || sideChatLoading}
           onClick={() => {
             blockedSubmitUntilRef.current = 0;
           }}
-          className="rounded-full p-1.5 text-on-solid disabled:opacity-40 bg-accent"
+          className="disabled:opacity-40"
         >
           <ArrowUp className="h-3.5 w-3.5" />
-        </button>
+        </Button>
       </form>
     </aside>
   );

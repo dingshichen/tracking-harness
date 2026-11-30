@@ -6,6 +6,7 @@ import type {
   OrgRole
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { Button, Select } from "@tracking-harness/ui/primitives";
 import {
   formatOrgRoleLabel,
   formatPlatformRoleLabel,
@@ -155,23 +156,25 @@ export const UsersView: React.FC<{
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="md"
             onClick={() => void load()}
-            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
+            className="px-3 py-1.5 font-normal"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
-          </button>
+          </Button>
           {canWrite && (
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="md"
               onClick={() => setCreateOpen((v) => !v)}
-              className="flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-on-solid hover:bg-accent-hover"
+              className="px-3 py-1.5"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新建用户</span>
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -214,23 +217,22 @@ export const UsersView: React.FC<{
               className="rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
             />
             <div className="flex gap-2">
-              <select
+              <Select
                 aria-label="新用户组织角色"
+                surface="composer"
+                controlSize="md"
                 value={orgRole}
-                onChange={(e) => setOrgRole(e.target.value as OrgRole)}
-                className="flex-1 rounded-xl px-2.5 py-2 text-xs outline-none bg-composer border border-subtle"
-              >
-                <option value="member">普通成员</option>
-                <option value="auditor">审计员（只读）</option>
-                <option value="org_admin">组织管理员</option>
-              </select>
-              <button
-                type="submit"
-                disabled={saving}
-                className="rounded-xl bg-accent px-4 py-2 text-xs font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
-              >
+                onValueChange={(val) => setOrgRole(val as OrgRole)}
+                className="flex-1 px-2.5"
+                options={[
+                  { value: "member", label: "普通成员" },
+                  { value: "auditor", label: "审计员（只读）" },
+                  { value: "org_admin", label: "组织管理员" }
+                ]}
+              />
+              <Button type="submit" variant="primary" size="md" disabled={saving} className="px-4">
                 {saving ? "创建中..." : "确认创建"}
-              </button>
+              </Button>
             </div>
           </form>
         </PanelCard>
@@ -266,17 +268,21 @@ export const UsersView: React.FC<{
                     </td>
                     <td className="py-2.5 pr-3">
                       {canWrite ? (
-                        <select
+                        <Select
                           aria-label={`${u.email} 组织角色`}
+                          surface="sidebar"
+                          controlSize="xs"
+                          alignWidth="content"
                           disabled={rowBusy}
                           value={u.orgRole}
-                          onChange={(e) => void handleRoleChange(u, e.target.value as OrgRole)}
-                          className="rounded-lg px-2 py-1 text-xs outline-none disabled:opacity-50 bg-sidebar border border-subtle"
-                        >
-                          <option value="member">普通成员</option>
-                          <option value="auditor">审计员（只读）</option>
-                          <option value="org_admin">组织管理员</option>
-                        </select>
+                          onValueChange={(val) => void handleRoleChange(u, val as OrgRole)}
+                          className="text-xs"
+                          options={[
+                            { value: "member", label: "普通成员" },
+                            { value: "auditor", label: "审计员（只读）" },
+                            { value: "org_admin", label: "组织管理员" }
+                          ]}
+                        />
                       ) : (
                         <StatusBadge tone="accent" label={formatOrgRoleLabel(u.orgRole)} />
                       )}
@@ -298,13 +304,14 @@ export const UsersView: React.FC<{
                     </td>
                     <td className="py-2.5">
                       <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
+                        <Button
+                          variant="ghost"
+                          size="xs"
                           onClick={() => void openSessions(u)}
-                          className="rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover"
+                          className="bg-sidebar px-2.5 font-normal text-fg"
                         >
                           在线会话
-                        </button>
+                        </Button>
                         {canWrite && (
                           u.userStatus === "active" ? (
                             <InlineConfirmAction
@@ -323,16 +330,17 @@ export const UsersView: React.FC<{
                               onCancel={() => setConfirmDisableUserId(null)}
                             />
                           ) : (
-                            <button
-                              type="button"
+                            <Button
+                              variant="ghost"
+                              size="xs"
                               disabled={rowBusy}
                               aria-label={`启用成员 ${u.displayName}`}
                               onClick={() => void handleToggleStatus(u)}
-                              className="flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50 bg-sidebar text-status-success-fg"
+                              className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-status-success-fg hover:text-status-success-fg"
                             >
                               <UserCheck className="h-3 w-3" />
                               <span>启用</span>
-                            </button>
+                            </Button>
                           )
                         )}
                       </div>

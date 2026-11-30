@@ -13,6 +13,7 @@ import type {
   ProviderCheckResult
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { Button, DropdownButton, Select } from "@tracking-harness/ui/primitives";
 import {
   formatCatalogSyncStatusLabel,
   formatModelVisibilityLabel,
@@ -366,36 +367,39 @@ export const ProvidersModelsView: React.FC<{
             </span>
           </div>
           {canWrite && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="md"
               disabled={syncingCatalog}
               onClick={() => void handleSyncCatalog()}
-              className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover disabled:opacity-50 border border-subtle"
+              className="px-3 py-1.5 font-normal"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncingCatalog ? "animate-spin" : ""}`} />
               <span>{syncingCatalog ? "同步中..." : "同步模型库"}</span>
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="md"
             onClick={() => void load()}
-            className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
+            className="px-3 py-1.5 font-normal"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
-          </button>
+          </Button>
           {canWrite && (
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="md"
               data-testid="admin-providers-add-btn"
               aria-expanded={formOpen}
               aria-controls="admin-create-provider-form"
               onClick={() => setFormOpen((v) => !v)}
-              className="flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-on-solid hover:bg-accent-hover"
+              className="px-3 py-1.5"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新增组织供应商</span>
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -443,18 +447,15 @@ export const ProvidersModelsView: React.FC<{
               <label className="mb-1 block text-[11px] text-fg-secondary">
                 协议类型
               </label>
-              <select
+              <Select
                 aria-label="组织供应商协议类型"
+                surface="composer"
+                controlSize="md"
+                fullWidth
                 value={pType}
-                onChange={(e) => setPType(e.target.value as LlmProviderId)}
-                className="w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
-              >
-                {PROVIDER_TYPES.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
+                onValueChange={(val) => setPType(val as LlmProviderId)}
+                options={PROVIDER_TYPES.map((t) => ({ value: t.id, label: t.label }))}
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11px] text-fg-secondary">
@@ -733,58 +734,78 @@ export const ProvidersModelsView: React.FC<{
                               <div className="flex flex-wrap items-center gap-2">
                                 {canWrite && (
                                   <>
-                                    <button
-                                      type="button"
+                                    <Button
+                                      variant="secondary"
+                                      size="xs"
                                       disabled={modBusy}
                                       onClick={() => setEditingModelId(isEditing ? null : m.id)}
-                                      className="flex items-center gap-1 rounded-lg bg-elevated px-2 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                                      className="gap-1 border-0 font-normal"
                                     >
                                       <Pencil className="h-3 w-3" />
                                       <span>{isEditing ? "收起编辑" : "编辑参数"}</span>
-                                    </button>
-                                    <select
+                                    </Button>
+                                    <Select
                                       aria-label={`${m.modelKey} 可见范围`}
+                                      surface="elevated"
+                                      controlSize="xs"
+                                      alignWidth="content"
                                       disabled={modBusy}
                                       value={m.visibility}
-                                      onChange={(e) =>
-                                        void handleUpdateModelVisibility(m, e.target.value as ModelVisibility)
+                                      onValueChange={(val) =>
+                                        void handleUpdateModelVisibility(m, val as ModelVisibility)
                                       }
-                                      className="rounded-lg px-2 py-1 text-[11px] outline-none disabled:opacity-50 bg-elevated"
-                                    >
-                                      <option value="org_all">全员可见</option>
-                                      <option value="selected_users">指定成员可见</option>
-                                    </select>
+                                      className="border-0"
+                                      options={[
+                                        { value: "org_all", label: "全员可见" },
+                                        { value: "selected_users", label: "指定成员可见" }
+                                      ]}
+                                    />
 
                                     {m.visibility === "selected_users" && (
-                                      <select
-                                        multiple
+                                      <DropdownButton
                                         aria-label={`${m.modelKey} 授权成员`}
-                                        disabled={modBusy}
-                                        value={m.grantedUserIds ?? []}
-                                        onChange={(e) => {
-                                          const selected = Array.from(e.target.selectedOptions).map(
-                                            (opt) => opt.value
-                                          );
-                                          void handleUpdateModelVisibility(m, "selected_users", selected);
-                                        }}
-                                        className="h-14 rounded-lg px-2 py-1 text-[11px] outline-none disabled:opacity-50 bg-elevated"
-                                      >
-                                        {members.map((mem) => (
-                                          <option key={mem.userId} value={mem.userId}>
-                                            {mem.email}
-                                          </option>
-                                        ))}
-                                      </select>
+                                        menuAriaLabel={`${m.modelKey} 授权成员列表`}
+                                        variant="secondary"
+                                        size="xs"
+                                        closeOnSelect={false}
+                                        label={
+                                          (m.grantedUserIds?.length ?? 0) > 0
+                                            ? `已授权 ${m.grantedUserIds!.length} 人`
+                                            : "选择授权成员"
+                                        }
+                                        triggerClassName="border-0 font-normal"
+                                        items={members.map((mem) => {
+                                          const granted = m.grantedUserIds ?? [];
+                                          const isGranted = granted.includes(mem.userId);
+                                          return {
+                                            id: mem.userId,
+                                            label: mem.email,
+                                            selected: isGranted,
+                                            disabled: modBusy,
+                                            onSelect: () => {
+                                              const next = isGranted
+                                                ? granted.filter((id) => id !== mem.userId)
+                                                : [...granted, mem.userId];
+                                              void handleUpdateModelVisibility(
+                                                m,
+                                                "selected_users",
+                                                next
+                                              );
+                                            }
+                                          };
+                                        })}
+                                      />
                                     )}
 
-                                    <button
-                                      type="button"
+                                    <Button
+                                      variant="secondary"
+                                      size="xs"
                                       disabled={modBusy}
                                       onClick={() => void handleToggleModelEnabled(m)}
-                                      className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                                      className="border-0 px-2.5 font-normal"
                                     >
                                       {m.enabled ? "停用" : "启用"}
-                                    </button>
+                                    </Button>
                                     <InlineConfirmAction
                                       confirming={confirmDeleteModelId === m.id}
                                       busy={modBusy}

@@ -16,6 +16,7 @@ import type {
   ProviderConfig,
   ReasoningEffort
 } from "@tracking-harness/protocol";
+import { Button, Select } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import {
   CustomModelEditorForm,
@@ -462,18 +463,18 @@ export const ControlCenterProvidersSection: React.FC<{
                   <label className="mb-1 block text-[11px] text-fg-secondary">
                     协议类型
                   </label>
-                  <select
+                  <Select
                     aria-label="自定义供应商协议类型"
+                    surface="elevated"
+                    controlSize="sm"
+                    fullWidth
                     value={providerType}
-                    onChange={(e) => setProviderType(e.target.value as LlmProviderId)}
-                    className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
-                  >
-                    {(Object.keys(PROVIDER_TYPE_META) as LlmProviderId[]).map((key) => (
-                      <option key={key} value={key}>
-                        {PROVIDER_TYPE_META[key].label}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={(val) => setProviderType(val as LlmProviderId)}
+                    options={(Object.keys(PROVIDER_TYPE_META) as LlmProviderId[]).map((key) => ({
+                      value: key,
+                      label: PROVIDER_TYPE_META[key].label
+                    }))}
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] text-fg-secondary">
@@ -713,26 +714,27 @@ export const ControlCenterProvidersSection: React.FC<{
                                     {isEnabled && (
                                       <>
                                         {m.supportsReasoning && (
-                                          <select
+                                          <Select
                                             aria-label={`${m.model} 推理深度`}
+                                            surface="sidebar"
+                                            controlSize="xs"
+                                            alignWidth="content"
                                             value={
                                               effortOptions.includes(m.reasoningEffort)
                                                 ? m.reasoningEffort
                                                 : effortOptions[effortOptions.length - 1]
                                             }
-                                            onChange={(e) =>
+                                            onValueChange={(val) =>
                                               void updateModelConfig(m.id, {
-                                                reasoningEffort: e.target.value as ReasoningEffort
+                                                reasoningEffort: val as ReasoningEffort
                                               })
                                             }
-                                            className="rounded px-1.5 py-0.5 text-[11px] outline-none bg-sidebar"
-                                          >
-                                            {effortOptions.map((eff) => (
-                                              <option key={eff} value={eff}>
-                                                {formatReasoningEffortLabel(eff)}
-                                              </option>
-                                            ))}
-                                          </select>
+                                            className="py-0.5"
+                                            options={effortOptions.map((eff) => ({
+                                              value: eff,
+                                              label: formatReasoningEffortLabel(eff)
+                                            }))}
+                                          />
                                         )}
                                         {isActive ? (
                                           <span
@@ -741,13 +743,14 @@ export const ControlCenterProvidersSection: React.FC<{
                                             使用中
                                           </span>
                                         ) : (
-                                          <button
-                                            type="button"
+                                          <Button
+                                            variant="ghost"
+                                            size="xs"
                                             onClick={() => void setActiveModel(m.id)}
-                                            className="rounded px-1.5 py-0.5 text-[10px] hover:bg-hover"
+                                            className="px-1.5 py-0.5 text-[10px] font-normal"
                                           >
                                             使用
-                                          </button>
+                                          </Button>
                                         )}
                                       </>
                                     )}

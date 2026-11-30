@@ -8,6 +8,7 @@ import {
   type PermissionMode
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { Button, Select } from "@tracking-harness/ui/primitives";
 import { formatPermissionModeLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
 
@@ -395,23 +396,23 @@ export const PolicyView: React.FC<{
                   >
                     默认权限模式
                   </label>
-                  <select
+                  <Select
                     id="org-policy-default-mode"
                     aria-label="默认权限模式"
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     disabled={!canWrite}
                     value={effectiveDefaultMode}
-                    onChange={(e) => {
+                    onValueChange={(val) => {
                       setSavedNotice(false);
-                      setDefaultMode(e.target.value as PermissionMode);
+                      setDefaultMode(val as PermissionMode);
                     }}
-                    className="w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
-                  >
-                    {visibleAllowedModes.map((m) => (
-                      <option key={m} value={m}>
-                        {formatPermissionModeLabel(m)}
-                      </option>
-                    ))}
-                  </select>
+                    options={visibleAllowedModes.map((m) => ({
+                      value: m,
+                      label: formatPermissionModeLabel(m)
+                    }))}
+                  />
                 </div>
               </div>
 

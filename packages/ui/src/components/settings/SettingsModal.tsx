@@ -70,7 +70,7 @@ export const SettingsModal: React.FC = () => {
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const permissionsSectionRef = useRef<HTMLElement>(null);
-  const permissionModeSelectRef = useRef<HTMLSelectElement>(null);
+  const permissionModeSelectRef = useRef<HTMLButtonElement>(null);
   const compactionSectionRef = useRef<HTMLElement>(null);
   const thresholdSliderRef = useRef<HTMLInputElement>(null);
   const worktreeSectionRef = useRef<HTMLElement>(null);

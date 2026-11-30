@@ -17,6 +17,7 @@ import type {
   ModelConfig,
   ReasoningEffort
 } from "@tracking-harness/protocol";
+import { Button, Select } from "../primitives/index.js";
 import { formatReasoningEffortLabel } from "../utils/labels.js";
 
 const ALL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh"];
@@ -417,19 +418,18 @@ export const CustomModelEditorForm: React.FC<{
       {(advancedOpen || mode === "edit") && (
         <div className="space-y-2 pt-1 border-t border-subtle">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <select
+            <Select
               aria-label="按厂商筛选目录"
+              surface="sidebar"
+              controlSize="xs"
+              fullWidth
               value={vendorFilter}
-              onChange={(e) => setVendorFilter(e.target.value)}
-              className="rounded-lg px-2 py-1 outline-none bg-sidebar"
-            >
-              <option value="">全部厂商（{catalog.length}）</option>
-              {vendors.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.name}
-                </option>
-              ))}
-            </select>
+              onValueChange={(val) => setVendorFilter(val)}
+              options={[
+                { value: "", label: `全部厂商（${catalog.length}）` },
+                ...vendors.map((v) => ({ value: v.id, label: v.name }))
+              ]}
+            />
             <input
               type="text"
               aria-label="搜索已知模型"
@@ -438,11 +438,13 @@ export const CustomModelEditorForm: React.FC<{
               onChange={(e) => setCatalogSearch(e.target.value)}
               className="rounded-lg px-2 py-1 outline-none bg-sidebar"
             />
-            <select
+            <Select
               aria-label={`为 ${providerName} 关联已知模型`}
+              surface="sidebar"
+              controlSize="xs"
+              fullWidth
               value={catalogModelId ?? ""}
-              onChange={(e) => {
-                const id = e.target.value;
+              onValueChange={(id) => {
                 if (!id) {
                   setCatalogModelId(null);
                   return;
@@ -450,17 +452,16 @@ export const CustomModelEditorForm: React.FC<{
                 const found = catalog.find((c) => c.id === id);
                 if (found) applyCatalogPreset(found);
               }}
-              className="rounded-lg px-2 py-1 outline-none bg-sidebar"
-            >
-              <option value="">不关联已知模型（自定义）</option>
-              {filteredCatalog.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.vendorName} / {item.name}（{Math.round(item.contextWindowTokens / 1000)}K
-                  {item.supportsVision ? " · 支持读图" : ""}
-                  {item.supportsReasoning ? " · 支持推理" : ""}）
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: "", label: "不关联已知模型（自定义）" },
+                ...filteredCatalog.map((item) => ({
+                  value: item.id,
+                  label: `${item.vendorName} / ${item.name}（${Math.round(item.contextWindowTokens / 1000)}K${
+                    item.supportsVision ? " · 支持读图" : ""
+                  }${item.supportsReasoning ? " · 支持推理" : ""}）`
+                }))
+              ]}
+            />
           </div>
 
           {linkedCatalogEntry && (
@@ -587,18 +588,19 @@ export const CustomModelEditorForm: React.FC<{
               </div>
               <div className="flex items-center gap-1">
                 <span className="text-fg-muted">默认：</span>
-                <select
+                <Select
                   aria-label="默认推理深度"
+                  surface="elevated"
+                  controlSize="xs"
+                  alignWidth="content"
                   value={reasoningEffort}
-                  onChange={(e) => setReasoningEffort(e.target.value as ReasoningEffort)}
-                  className="rounded px-1.5 py-0.5 outline-none bg-elevated"
-                >
-                  {(supportedEfforts.length > 0 ? supportedEfforts : ALL_EFFORTS).map((eff) => (
-                    <option key={eff} value={eff}>
-                      {formatReasoningEffortLabel(eff)}
-                    </option>
-                  ))}
-                </select>
+                  onValueChange={(val) => setReasoningEffort(val as ReasoningEffort)}
+                  className="py-0.5"
+                  options={(supportedEfforts.length > 0 ? supportedEfforts : ALL_EFFORTS).map((eff) => ({
+                    value: eff,
+                    label: formatReasoningEffortLabel(eff)
+                  }))}
+                />
               </div>
             </div>
           )}

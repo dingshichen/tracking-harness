@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Cpu, Play, Plus, RefreshCw, Shield, Square, Trash2 } from "lucide-react";
 import type { EffectiveCatalogResponse, WorkspaceSummary } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
+import { Button, Input } from "@tracking-harness/ui/primitives";
 import {
   formatPermissionModeLabel,
   formatReasoningEffortLabel,
@@ -87,14 +88,15 @@ export const MyResourcesView: React.FC<{
             管理您名下的云端沙箱工作区，并查看当前组织为您授权的托管模型与安全策略。
           </p>
         </div>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="md"
           onClick={() => void load()}
-          className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
+          className="px-3 py-1.5 font-normal"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>
-        </button>
+        </Button>
       </div>
 
       {error && (
@@ -105,22 +107,26 @@ export const MyResourcesView: React.FC<{
 
       <PanelCard title={`我的云端工作区 (${workspaces.length})`}>
         <form onSubmit={(e) => void handleCreate(e)} className="mb-3 flex gap-2">
-          <input
+          <Input
             type="text"
             aria-label="新工作区名称"
             placeholder="输入新工作区名称..."
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            className="flex-1 rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
+            surface="composer"
+            controlSize="md"
+            className="flex-1"
           />
-          <button
+          <Button
             type="submit"
+            variant="primary"
+            size="md"
             disabled={creating || !newName.trim()}
-            className="flex items-center gap-1 rounded-xl bg-accent px-3.5 py-2 text-xs font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
+            className="gap-1"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>新建工作区</span>
-          </button>
+          </Button>
         </form>
 
         {workspaces.length === 0 ? (
@@ -155,25 +161,27 @@ export const MyResourcesView: React.FC<{
                   </div>
                   <div className="flex items-center gap-1.5">
                     {ws.sandboxStatus !== "running" ? (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         disabled={busy}
                         onClick={() => void act(ws.id, () => client.wakeMyWorkspace(ws.id))}
-                        className="flex items-center gap-1 rounded-lg bg-elevated px-2.5 py-1 text-[11px] text-success hover:bg-success/10"
+                        className="gap-1 border-0 px-2.5 font-normal text-success hover:bg-success/10"
                       >
                         <Play className="h-3 w-3" />
                         <span>唤醒</span>
-                      </button>
+                      </Button>
                     ) : (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         disabled={busy}
                         onClick={() => void act(ws.id, () => client.stopMyWorkspace(ws.id))}
-                        className="flex items-center gap-1 rounded-lg bg-elevated px-2.5 py-1 text-[11px] text-warn hover:bg-warn/10"
+                        className="gap-1 border-0 px-2.5 font-normal text-warn hover:bg-warn/10"
                       >
                         <Square className="h-3 w-3" />
                         <span>停止</span>
-                      </button>
+                      </Button>
                     )}
                     <InlineConfirmAction
                       confirming={confirmDeleteId === ws.id}

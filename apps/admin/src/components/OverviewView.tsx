@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { AdminOverviewStats } from "@tracking-harness/protocol";
+import { Button } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
   formatProviderTypeLabel,
@@ -45,15 +46,16 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
             实时汇总组织成员、沙箱容器状态、模型网关健康度与额度消耗预警。
           </p>
         </div>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="md"
           onClick={() => void load()}
           disabled={loading}
-          className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs font-medium hover:bg-hover disabled:opacity-50 border border-subtle"
+          className="px-3 py-1.5"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>
-        </button>
+        </Button>
       </div>
 
       {error && (

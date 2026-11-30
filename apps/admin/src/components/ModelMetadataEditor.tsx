@@ -6,6 +6,7 @@ import type {
   ModelCatalogEntry,
   ReasoningEffort
 } from "@tracking-harness/protocol";
+import { Button, Select } from "@tracking-harness/ui/primitives";
 import { formatReasoningEffortLabel } from "../utils/labels.js";
 
 const ALL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh"];
@@ -309,30 +310,31 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
               检测到匹配模型：<strong>{recommendedMatch.name}</strong> ({recommendedMatch.vendorName} ·{" "}
               {Math.round(recommendedMatch.contextWindowTokens / 1000)}K 上下文)
             </span>
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="xs"
               onClick={() => applyCatalogPreset(recommendedMatch)}
-              className="rounded bg-accent px-2 py-0.5 font-medium text-on-solid hover:bg-accent-hover"
+              className="rounded py-0.5"
             >
               一键关联填充
-            </button>
+            </Button>
           </div>
         )}
 
         <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-          <select
+          <Select
             aria-label="筛选知名模型厂商"
+            surface="composer"
+            controlSize="xs"
+            fullWidth
             value={vendorFilter}
-            onChange={(e) => setVendorFilter(e.target.value)}
-            className="rounded-lg px-2 py-1.5 text-[11px] outline-none bg-composer border border-subtle"
-          >
-            <option value="">全部厂商 ({catalog.length})</option>
-            {vendors.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.name}
-              </option>
-            ))}
-          </select>
+            onValueChange={(val) => setVendorFilter(val)}
+            className="py-1.5"
+            options={[
+              { value: "", label: `全部厂商 (${catalog.length})` },
+              ...vendors.map((v) => ({ value: v.id, label: v.name }))
+            ]}
+          />
           <input
             type="text"
             aria-label="搜索知名模型"
@@ -341,11 +343,13 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             onChange={(e) => setCatalogSearch(e.target.value)}
             className="rounded-lg px-2.5 py-1.5 text-[11px] outline-none bg-composer border border-subtle"
           />
-          <select
+          <Select
             aria-label="选择关联知名模型"
+            surface="composer"
+            controlSize="xs"
+            fullWidth
             value={catalogModelId ?? ""}
-            onChange={(e) => {
-              const id = e.target.value;
+            onValueChange={(id) => {
               if (!id) {
                 setCatalogModelId(null);
                 return;
@@ -353,17 +357,17 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
               const found = catalog.find((c) => c.id === id);
               if (found) applyCatalogPreset(found);
             }}
-            className="rounded-lg px-2 py-1.5 text-[11px] outline-none bg-composer border border-subtle"
-          >
-            <option value="">不关联（完全自定义）</option>
-            {filteredCatalog.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.vendorName} / {item.name} ({Math.round(item.contextWindowTokens / 1000)}K
-                {item.supportsVision ? " · 读图" : ""}
-                {item.supportsReasoning ? " · 推理" : ""})
-              </option>
-            ))}
-          </select>
+            className="py-1.5"
+            options={[
+              { value: "", label: "不关联（完全自定义）" },
+              ...filteredCatalog.map((item) => ({
+                value: item.id,
+                label: `${item.vendorName} / ${item.name} (${Math.round(item.contextWindowTokens / 1000)}K${
+                  item.supportsVision ? " · 读图" : ""
+                }${item.supportsReasoning ? " · 推理" : ""})`
+              }))
+            ]}
+          />
         </div>
       </div>
 
@@ -489,41 +493,41 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             <span className="text-[11px] text-fg-secondary">
               默认档位：
             </span>
-            <select
+            <Select
               aria-label="默认推理强度"
+              surface="elevated"
+              controlSize="xs"
+              alignWidth="content"
               value={reasoningEffort}
-              onChange={(e) => setReasoningEffort(e.target.value as ReasoningEffort)}
-              className="rounded px-2 py-0.5 text-[11px] outline-none bg-elevated"
-            >
-              <option value="off">关闭（快速）</option>
-              {(supportedEfforts.length > 0 ? supportedEfforts : ALL_EFFORTS).map((eff) => (
-                <option key={eff} value={eff}>
-                  {formatReasoningEffortLabel(eff)}
-                </option>
-              ))}
-            </select>
+              onValueChange={(val) => setReasoningEffort(val as ReasoningEffort)}
+              className="py-0.5"
+              options={[
+                { value: "off", label: "关闭（快速）" },
+                ...(supportedEfforts.length > 0 ? supportedEfforts : ALL_EFFORTS).map((eff) => ({
+                  value: eff,
+                  label: formatReasoningEffortLabel(eff)
+                }))
+              ]}
+            />
           </div>
         </div>
       )}
 
       <div className="flex justify-end gap-2 pt-1">
         {onCancel && (
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-lg px-3 py-1.5 text-xs hover:bg-hover"
-          >
+          <Button variant="ghost" size="sm" onClick={onCancel} className="px-3 font-normal text-fg">
             取消
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
+        <Button
+          variant="primary"
+          size="sm"
           onClick={() => void submitMetadata()}
           disabled={saving || !modelKey.trim()}
-          className="rounded-lg bg-accent px-3 py-1.5 font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
+          className="px-3"
         >
           {saving ? "保存中..." : submitLabel ?? (mode === "edit" ? "保存参数" : "添加模型")}
-        </button>
+        </Button>
       </div>
     </form>
   );

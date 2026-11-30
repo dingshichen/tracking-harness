@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check, Copy, GitBranch, Loader2, Terminal } from "lucide-react";
 import type { SessionSummary, SessionWorktreeStatus } from "@tracking-harness/protocol";
+import { Button } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { ModalBackdrop } from "./Modals.js";
@@ -278,15 +279,16 @@ export const WorktreeCleanupDialog: React.FC<WorktreeCleanupDialogProps> = ({
                     <Terminal className="h-3 w-3 text-accent" />
                     <span>合并到主分支引导</span>
                   </span>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="xs"
                     aria-label="复制合并命令"
                     onClick={() => void handleCopyMerge()}
-                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10.5px] font-medium transition hover:bg-hover bg-elevated ${copiedMerge ? "text-accent" : "text-fg-secondary"}`}
+                    className={`gap-1 border-0 py-0.5 text-[10.5px] ${copiedMerge ? "text-accent" : "text-fg-secondary"}`}
                   >
                     {copiedMerge ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                     <span>{copiedMerge ? "已复制" : "复制命令"}</span>
-                  </button>
+                  </Button>
                 </div>
                 <pre
                   className="font-code slim-scroll overflow-x-auto rounded-lg px-2.5 py-1.5 text-[10.5px] bg-elevated text-fg"
@@ -357,23 +359,19 @@ export const WorktreeCleanupDialog: React.FC<WorktreeCleanupDialogProps> = ({
         )}
 
         <div className="flex justify-end gap-2 pt-1">
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={onClose}
-            className="rounded-lg px-3 py-1.5 text-xs hover:bg-hover disabled:opacity-50"
-          >
+          <Button variant="ghost" size="sm" disabled={submitting} onClick={onClose} className="px-3 font-normal text-fg">
             取消
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant={mode === "delete" || needsForceConfirm ? "dangerSolid" : "primary"}
+            size="sm"
             data-testid="worktree-cleanup-confirm-btn"
             disabled={confirmDisabled}
             onClick={() => void handleConfirm()}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-medium text-on-solid transition disabled:cursor-not-allowed disabled:opacity-45 ${mode === "delete" || needsForceConfirm ? "bg-danger-solid" : "bg-accent"}`}
+            className="px-3.5"
           >
             {confirmButtonText}
-          </button>
+          </Button>
         </div>
       </div>
     </ModalBackdrop>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Activity, Play, RefreshCw, RotateCcw, Square, Trash2 } from "lucide-react";
 import type { WorkspaceSummary } from "@tracking-harness/protocol";
+import { Button } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { formatSandboxStatusLabel } from "../utils/labels.js";
 import {
@@ -63,14 +64,15 @@ export const WorkspacesView: React.FC<{
     <div className="space-y-4" data-testid="admin-workspaces-view">
       <div className="flex items-center justify-between">
         <h1 className="font-editorial text-xl font-semibold">工作区与沙箱</h1>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="md"
           onClick={() => void load()}
-          className="flex items-center gap-1.5 rounded-xl bg-elevated px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
+          className="px-3 py-1.5 font-normal"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>
-        </button>
+        </Button>
       </div>
 
       {error && (
@@ -136,47 +138,51 @@ export const WorkspacesView: React.FC<{
                       </td>
                       <td className="py-2.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="xs"
                             onClick={() => onInspectRuntime(ws.id)}
-                            className="flex items-center gap-1 rounded-lg bg-sidebar px-2 py-1 text-[11px] hover:bg-hover"
+                            className="gap-1 bg-sidebar font-normal text-fg"
                           >
                             <Activity className="h-3 w-3" />
                             <span>运行数据</span>
-                          </button>
+                          </Button>
                           {canWrite && (
                             <>
                               {ws.sandboxStatus !== "running" && (
-                                <button
-                                  type="button"
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
                                   disabled={busy}
                                   onClick={() => void act(ws.id, () => client.wakeWorkspace(ws.id))}
-                                  className="flex items-center gap-1 rounded-lg bg-sidebar px-2 py-1 text-[11px] text-success hover:bg-success/10 disabled:opacity-50"
+                                  className="gap-1 bg-sidebar font-normal text-success hover:bg-success/10 hover:text-success"
                                 >
                                   <Play className="h-3 w-3" />
                                   <span>唤醒</span>
-                                </button>
+                                </Button>
                               )}
                               {ws.sandboxStatus === "running" && (
-                                <button
-                                  type="button"
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
                                   disabled={busy}
                                   onClick={() => void act(ws.id, () => client.stopWorkspace(ws.id))}
-                                  className="flex items-center gap-1 rounded-lg bg-sidebar px-2 py-1 text-[11px] text-warn hover:bg-warn/10 disabled:opacity-50"
+                                  className="gap-1 bg-sidebar font-normal text-warn hover:bg-warn/10 hover:text-warn"
                                 >
                                   <Square className="h-3 w-3" />
                                   <span>停止</span>
-                                </button>
+                                </Button>
                               )}
-                              <button
-                                type="button"
+                              <Button
+                                variant="ghost"
+                                size="xs"
                                 disabled={busy}
                                 onClick={() => void act(ws.id, () => client.restartWorkspace(ws.id))}
-                                className="flex items-center gap-1 rounded-lg bg-sidebar px-2 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                                className="gap-1 bg-sidebar font-normal text-fg"
                               >
                                 <RotateCcw className="h-3 w-3" />
                                 <span>重启</span>
-                              </button>
+                              </Button>
                               <InlineConfirmAction
                                 confirming={confirmDeleteId === ws.id}
                                 busy={busy}
