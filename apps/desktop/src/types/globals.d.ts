@@ -7,7 +7,7 @@ interface ElectronBridgeApi {
   toggleMaximizeWindow: () => Promise<void>;
   closeWindow: () => Promise<void>;
   pickFolder: () => Promise<string | null>;
-  pickFiles: () => Promise<Array<{ name: string; path: string; contentBase64: string }>>;
+  pickFiles: () => Promise<Array<{ name: string; path: string; mimeType?: string; contentBase64: string }>>;
   getDaemonUrl: () => Promise<string>;
   getControlCenterUrl?: () => Promise<string | null>;
   getControlCenterPortalUrl?: () => Promise<string | null>;

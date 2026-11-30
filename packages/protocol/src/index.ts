@@ -10,3 +10,4 @@ export * from "./rpc.js";
 export * from "./driver.js";
 export * from "./control-center.js";
 export * from "./web-tools.js";
+export * from "./mime.js";

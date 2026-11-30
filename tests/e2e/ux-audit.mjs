@@ -13453,6 +13453,257 @@ async function main() {
       }
     });
 
+    // 18. Issue #176：Desktop 原生选择器补齐 mimeType，且服务端按扩展名推断 image 供视觉模型使用
+    await runScenario(scenarios, "18-desktop-picker-image-mime", async () => {
+      const tinyPngB64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      const fakeJpgB64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString("base64");
+
+      // 1) 服务端 /upload 在缺失或非图片 mimeType 下自动识别 .png / .jpg 为 image
+      const rawPngUpload = await fetch(`${serverUrl}/upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "server-probe.png", contentBase64: tinyPngB64 })
+      });
+      if (!rawPngUpload.ok) {
+        throw new Error(`18 /upload PNG 探测失败: HTTP ${rawPngUpload.status}`);
+      }
+      const rawPngAtt = await rawPngUpload.json();
+      if (rawPngAtt.kind !== "image" || rawPngAtt.mimeType !== "image/png") {
+        throw new Error(`18 /upload PNG 推断异常: ${JSON.stringify(rawPngAtt)}`);
+      }
+
+      const rawJpgUpload = await fetch(`${serverUrl}/upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "server-probe.jpg",
+          contentBase64: fakeJpgB64,
+          mimeType: "application/octet-stream"
+        })
+      });
+      if (!rawJpgUpload.ok) {
+        throw new Error(`18 /upload JPG 探测失败: HTTP ${rawJpgUpload.status}`);
+      }
+      const rawJpgAtt = await rawJpgUpload.json();
+      if (rawJpgAtt.kind !== "image" || rawJpgAtt.mimeType !== "image/jpeg") {
+        throw new Error(`18 /upload JPG 推断异常: ${JSON.stringify(rawJpgAtt)}`);
+      }
+
+      const rpcLocal18 = async (method, params, tag) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`18 ${method} failed: ${json.error.message}`);
+        return json.result;
+      };
+
+      const origSettings = await rpcLocal18("settings.get", {}, "18-get-settings");
+      let settingsPatched = false;
+      let desktop18Ctx = null;
+      let createdSessionId = null;
+
+      try {
+        await rpcLocal18(
+          "settings.update",
+          {
+            activeModelId: "prov-mock-176::vision-agent",
+            providers: [{ id: "prov-mock-176", name: "Mock", type: "mock", enabled: true }],
+            models: [
+              {
+                id: "prov-mock-176::vision-agent",
+                providerId: "prov-mock-176",
+                provider: "mock",
+                model: "mock-echo-agent",
+                label: "Mock Vision Agent",
+                enabled: true,
+                supportsVision: true,
+                supportsReasoning: false,
+                supportedReasoningEfforts: [],
+                reasoningEffort: "low",
+                contextWindowTokens: 128000,
+                maxOutputTokens: 4096,
+                temperature: 0.2,
+                fallbackModels: []
+              }
+            ]
+          },
+          "18-enable-vision-model"
+        );
+        settingsPatched = true;
+
+        desktop18Ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await desktop18Ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
+        await desktop18Ctx.addInitScript(
+          ({ daemonUrl, pngB64 }) => {
+            const storageKey = "desktop-e2e-cc-auth-176";
+            window.electronAPI = {
+              platform: "win32",
+              minimizeWindow: async () => {},
+              toggleMaximizeWindow: async () => {},
+              closeWindow: async () => {},
+              pickFolder: async () => null,
+              // 故意不返回 mimeType，验证 desktop-bridge Electron 包装层与服务端联动补齐
+              pickFiles: async () => [
+                {
+                  name: "desktop-vision-sample.png",
+                  path: "C:\\tmp\\desktop-vision-sample.png",
+                  contentBase64: pngB64
+                }
+              ],
+              getDaemonUrl: async () => daemonUrl,
+              openExternalUrl: async () => {},
+              sendNotification: async () => {},
+              setPreventSleep: async () => {},
+              loadAuthSession: async () => {
+                try {
+                  const raw = window.localStorage.getItem(storageKey);
+                  return raw ? JSON.parse(raw) : null;
+                } catch {
+                  return null;
+                }
+              },
+              saveAuthSession: async (session) => {
+                if (!session) window.localStorage.removeItem(storageKey);
+                else window.localStorage.setItem(storageKey, JSON.stringify(session));
+              }
+            };
+          },
+          { daemonUrl: serverUrl, pngB64: tinyPngB64 }
+        );
+
+        const dPage = await desktop18Ctx.newPage();
+        attachListeners(dPage, "desktop-18-mime");
+        await dPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await dPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup] = await Promise.all([
+          desktop18Ctx.waitForEvent("page", { timeout: 15_000 }),
+          dPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup.locator('button[type="submit"]').click();
+
+        await dPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+        await dPage.getByRole("button", { name: "新建对话" }).click();
+        await dPage.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        const modeTrigger = dPage.locator('[data-testid="permission-mode-trigger"]');
+        if (await modeTrigger.isVisible().catch(() => false)) {
+          const modeText = (await modeTrigger.textContent()) || "";
+          if (!modeText.includes("自动")) {
+            await modeTrigger.click();
+            await dPage.getByRole("menuitem", { name: /自动/ }).click();
+          }
+        }
+
+        const beforeSessions = await rpcLocal18("session.list", {}, "18-list-before");
+        const beforeIds = new Set(beforeSessions.map((s) => s.id));
+
+        await dPage.locator('button[aria-label="添加上下文"]').click();
+        const uploadPromise = dPage.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 15_000 }
+        );
+        await dPage.getByRole("menuitem", { name: /添加文件或图片/ }).click();
+        const uploadRes = await uploadPromise;
+        if (uploadRes.status() !== 200) {
+          throw new Error(`18 Desktop pickFiles 上传失败: HTTP ${uploadRes.status()}`);
+        }
+        const uploadReqJson = uploadRes.request().postDataJSON();
+        const uploadResJson = await uploadRes.json();
+        if (uploadReqJson?.mimeType !== "image/png") {
+          throw new Error(`18 Desktop bridge 未补齐请求 mimeType: ${JSON.stringify(uploadReqJson)}`);
+        }
+        if (uploadResJson?.kind !== "image" || uploadResJson?.mimeType !== "image/png") {
+          throw new Error(`18 上传返回 AttachmentRef 异常: ${JSON.stringify(uploadResJson)}`);
+        }
+
+        const attachBar = dPage.locator('[data-testid="composer-attachments-bar"]');
+        await attachBar.getByText("desktop-vision-sample.png", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 8_000
+        });
+
+        await sendPrompt(dPage, "请查看 Desktop 选择器附带的图片");
+        await dPage
+          .locator('[data-testid="main-conversation-column"]')
+          .getByText("desktop-vision-sample.png")
+          .first()
+          .waitFor({ state: "visible", timeout: 12_000 });
+
+        let completedOk = false;
+        let lastEventTypes = [];
+        for (let deadline = Date.now() + 20_000; Date.now() < deadline; ) {
+          if (!createdSessionId) {
+            const afterSessions = await rpcLocal18("session.list", {}, "18-list-after");
+            const created = afterSessions.find((s) => !beforeIds.has(s.id));
+            createdSessionId = created?.id ?? null;
+          }
+          if (createdSessionId) {
+            const det = await rpcLocal18("session.get", { sessionId: createdSessionId }, "18-poll-sess");
+            const evTypes = (det.events || []).map((e) => e.event?.type);
+            lastEventTypes = evTypes;
+            if (det?.session?.status === "error" || evTypes.includes("error")) {
+              throw new Error(`18 会话执行报错: ${JSON.stringify(evTypes)}`);
+            }
+            if (det?.session?.status === "idle" && evTypes.includes("message.completed")) {
+              completedOk = true;
+              break;
+            }
+          }
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        if (!createdSessionId) {
+          throw new Error("18 未创建新会话");
+        }
+        if (!completedOk) {
+          throw new Error(`18 会话未在超时前完成回复: ${JSON.stringify(lastEventTypes)}`);
+        }
+        await dPage
+          .locator('[data-message-role="assistant"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 10_000 });
+        if ((await dPage.locator('[data-testid="session-error-card"]').count()) !== 0) {
+          throw new Error("18 发送图片附件后不应出现错误提示卡片");
+        }
+
+        const telemetry = await collectDomTelemetry(dPage);
+        if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`18 Desktop 界面遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+        const screenshot = await snap(dPage, "18-desktop-picker-image-mime.png");
+        return {
+          screenshot,
+          telemetry,
+          uploadReqMimeType: uploadReqJson.mimeType,
+          uploadResKind: uploadResJson.kind,
+          uploadResMimeType: uploadResJson.mimeType
+        };
+      } finally {
+        if (desktop18Ctx) await desktop18Ctx.close().catch(() => {});
+        if (createdSessionId) {
+          await rpcLocal18("session.delete", { sessionId: createdSessionId }, "18-del-sess").catch(() => {});
+        }
+        if (settingsPatched && origSettings) {
+          await rpcLocal18(
+            "settings.update",
+            {
+              activeModelId: origSettings.activeModelId ?? "",
+              providers: origSettings.providers ?? [],
+              models: origSettings.models ?? []
+            },
+            "18-restore-settings"
+          ).catch(() => {});
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };

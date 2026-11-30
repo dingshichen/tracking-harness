@@ -2431,4 +2431,90 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     const writtenContent = await driver.fs.read("/server-remote-approval-173.md");
     expect(writtenContent).toContain("协议层审批接管门禁");
   }, 25_000);
+
+  it("infers image kind and mimeType on POST /upload when client omits mimeType (#176)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-upload-176-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const tinyPngB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const fakeJpgB64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString("base64");
+
+    // 1) 省略 mimeType 上传 .png
+    const pngRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "desktop-shot.PNG", contentBase64: tinyPngB64 })
+    });
+    expect(pngRes.status).toBe(200);
+    const pngAtt = (await pngRes.json()) as {
+      kind: string;
+      mimeType?: string;
+      path: string;
+    };
+    expect(pngAtt.kind).toBe("image");
+    expect(pngAtt.mimeType).toBe("image/png");
+    const savedPng = await driver.fs.read(pngAtt.path);
+    expect(savedPng).toContain("[base64:image/png]");
+
+    // 2) 传非图片占位 mimeType (application/octet-stream) 上传 .jpg
+    const jpgRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "photo.jpg",
+        contentBase64: fakeJpgB64,
+        mimeType: "application/octet-stream"
+      })
+    });
+    expect(jpgRes.status).toBe(200);
+    const jpgAtt = (await jpgRes.json()) as {
+      kind: string;
+      mimeType?: string;
+      path: string;
+    };
+    expect(jpgAtt.kind).toBe("image");
+    expect(jpgAtt.mimeType).toBe("image/jpeg");
+    const savedJpg = await driver.fs.read(jpgAtt.path);
+    expect(savedJpg).toContain("[base64:image/jpeg]");
+
+    // 3) Web 正常携带 file.type 时不得回退
+    const webRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "web-clip.webp",
+        contentBase64: tinyPngB64,
+        mimeType: "image/webp"
+      })
+    });
+    expect(webRes.status).toBe(200);
+    const webAtt = (await webRes.json()) as { kind: string; mimeType?: string };
+    expect(webAtt.kind).toBe("image");
+    expect(webAtt.mimeType).toBe("image/webp");
+
+    // 4) 非图片文件保持 kind = "file"
+    const pdfRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "manual.pdf",
+        contentBase64: Buffer.from("%PDF-1.4").toString("base64")
+      })
+    });
+    expect(pdfRes.status).toBe(200);
+    const pdfAtt = (await pdfRes.json()) as { kind: string; mimeType?: string };
+    expect(pdfAtt.kind).toBe("file");
+  });
 });

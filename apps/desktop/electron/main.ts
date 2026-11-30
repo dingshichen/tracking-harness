@@ -160,6 +160,43 @@ ipcMain.handle("dialog:pickFolder", async () => {
   return res.canceled ? null : (res.filePaths[0] ?? null);
 });
 
+const ELECTRON_PICKER_MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  avif: "image/avif",
+  svg: "image/svg+xml",
+  pdf: "application/pdf",
+  md: "text/markdown",
+  markdown: "text/markdown",
+  txt: "text/plain",
+  log: "text/plain",
+  csv: "text/csv",
+  json: "application/json",
+  html: "text/html",
+  htm: "text/html",
+  xml: "application/xml",
+  yaml: "application/yaml",
+  yml: "application/yaml",
+  ts: "text/plain",
+  tsx: "text/plain",
+  js: "text/plain",
+  jsx: "text/plain",
+  py: "text/plain"
+};
+
+/**
+ * 根据本地文件路径扩展名推断 MIME 类型，确保 Electron 原生选择器返回图片 MIME。
+ * @author ding.shichen
+ */
+function inferElectronPickedMimeType(filePath: string): string {
+  const ext = path.extname(filePath).replace(/^\./, "").toLowerCase();
+  return (ext && ELECTRON_PICKER_MIME_BY_EXT[ext]) || "application/octet-stream";
+}
+
 ipcMain.handle("dialog:pickFiles", async () => {
   if (!mainWindow) return [];
   const res = await dialog.showOpenDialog(mainWindow, {
@@ -172,6 +209,7 @@ ipcMain.handle("dialog:pickFiles", async () => {
     items.push({
       name: path.basename(filePath),
       path: filePath,
+      mimeType: inferElectronPickedMimeType(filePath),
       contentBase64: buf.toString("base64")
     });
   }

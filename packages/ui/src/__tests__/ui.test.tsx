@@ -6539,6 +6539,70 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
       process.off("unhandledRejection", onUnhandled);
     }
   });
+
+  it("桌面端 pickFiles 返回图片 mimeType 时原样透传给 uploadFile 并生成 image 附件胶囊 (#176)", async () => {
+    const uploadFile = vi.fn(
+      async (input: { name: string; contentBase64: string; mimeType?: string }) => ({
+        id: "att-desktop-img-176",
+        kind: "image" as const,
+        name: input.name,
+        path: `/.tracking-harness/uploads/${input.name}`,
+        mimeType: input.mimeType,
+        sizeBytes: 12
+      })
+    );
+
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async () => ({})),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [
+        {
+          id: "sess-desktop-176",
+          title: "Desktop Picker MIME",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      activeSessionId: "sess-desktop-176"
+    });
+
+    const bridge = {
+      ...createBrowserPlatformBridge({ isDesktop: true, platform: "windows" }),
+      pickFiles: vi.fn(async () => [
+        {
+          name: "snapshot.png",
+          path: "C:\\temp\\snapshot.png",
+          mimeType: "image/png",
+          contentBase64: "iVBORw0KGgo="
+        }
+      ])
+    };
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /添加文件或图片/ }));
+
+    await waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledTimes(1);
+    });
+    expect(uploadFile).toHaveBeenCalledWith({
+      name: "snapshot.png",
+      contentBase64: "iVBORw0KGgo=",
+      mimeType: "image/png"
+    });
+
+    const bar = await screen.findByTestId("composer-attachments-bar");
+    expect(bar.textContent).toContain("snapshot.png");
+  });
 });
 
 describe("packages/ui 会话切换 Diff 批注与待发附件草稿隔离 (#51)", () => {

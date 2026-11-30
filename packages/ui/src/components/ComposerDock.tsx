@@ -845,7 +845,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
           async (f) => ({
             name: f.name,
             contentBase64: f.contentBase64,
-            mimeType: f.mimeType
+            mimeType: f.mimeType?.trim() || undefined
           }),
           (f) => f.name,
           originSessionId

@@ -2048,7 +2048,7 @@ export class HarnessEngine {
         if (!b64) continue;
         const approxBytes = Math.floor((b64.length * 3) / 4);
         if (approxBytes > MAX_IMAGE_BYTES) {
-          throw new Error(`Image attachment "${att.name}" exceeds the 10MB vision limit.`);
+          throw new Error(`图片附件“${att.name}”超过 10MB 视觉模型限制。`);
         }
         imageParts.push({
           type: "image_url",

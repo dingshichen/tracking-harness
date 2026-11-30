@@ -1,4 +1,5 @@
 import React from "react";
+import { inferMimeTypeFromFilename } from "@tracking-harness/protocol";
 import {
   createBrowserPlatformBridge,
   VncTakeoverViewport,
@@ -112,7 +113,12 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
         for (const p of paths) {
           const b64 = await invoke<string>("read_file_base64", { path: p });
           const name = p.split(/[\\/]/).pop() ?? "file";
-          results.push({ name, path: p, contentBase64: b64 });
+          results.push({
+            name,
+            path: p,
+            mimeType: inferMimeTypeFromFilename(name),
+            contentBase64: b64
+          });
         }
         return results;
       },
@@ -160,7 +166,13 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       toggleMaximizeWindow: api.toggleMaximizeWindow,
       closeWindow: api.closeWindow,
       pickFolder: api.pickFolder,
-      pickFiles: api.pickFiles,
+      pickFiles: async () => {
+        const items = await api.pickFiles();
+        return items.map((item) => ({
+          ...item,
+          mimeType: item.mimeType?.trim() || inferMimeTypeFromFilename(item.name)
+        }));
+      },
       openExternalUrl: api.openExternalUrl,
       sendNotification: api.sendNotification,
       setPreventSleep: api.setPreventSleep,
