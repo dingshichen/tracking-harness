@@ -4551,4 +4551,527 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     subA.ws.close();
     subB.ws.close();
   }, 35_000);
+
+  it("supports cross-device SSE afterSeq streaming, takeover resolution for awaiting_approval/awaiting_clarification, and rejects cross-user access without leaking content (#173)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-remote-gate-173-"));
+    const innerManager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: innerManager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    const openSockets: WebSocket[] = [];
+    const sseControllers: AbortController[] = [];
+    const sseTasks: Array<Promise<void>> = [];
+
+    cleanups.push(async () => {
+      for (const ac of sseControllers) {
+        ac.abort();
+      }
+      await Promise.allSettled(sseTasks);
+      for (const ws of openSockets) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Remote Gate Org",
+        email: "admin@gate173.test",
+        displayName: "Org Admin",
+        password: "Password123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const adminAuth = (await bootRes.json()) as AuthTokensResponse;
+
+    const provRes = await fetch(`${baseUrl}/api/admin/providers`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ name: "Gate Mock", type: "mock", enabled: true })
+    });
+    expect(provRes.status).toBe(201);
+    const prov = (await provRes.json()) as ControlProviderSummary;
+
+    const modelRes = await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: prov.id,
+        modelKey: "mock-echo-agent",
+        label: "Mock Gate Agent",
+        enabled: true,
+        supportsReasoning: true,
+        isDefault: true
+      })
+    });
+    expect(modelRes.status).toBe(200);
+
+    for (const [email, displayName] of [
+      ["alice@gate173.test", "Alice"],
+      ["bob@gate173.test", "Bob"]
+    ] as const) {
+      const userRes = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          email,
+          displayName,
+          password: "Password123!",
+          orgRole: "member"
+        })
+      });
+      expect(userRes.status).toBe(201);
+    }
+
+    const loginAs = async (email: string) => {
+      const res = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password: "Password123!" })
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as AuthTokensResponse;
+    };
+
+    const aliceDevA = await loginAs("alice@gate173.test");
+    const aliceDevB = await loginAs("alice@gate173.test");
+    const bobAuth = await loginAs("bob@gate173.test");
+
+    const getFirstWorkspaceId = async (token: string) => {
+      const res = await fetch(`${baseUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const rows = (await res.json()) as WorkspaceSummary[];
+      return rows[0]!.id;
+    };
+    const aliceWsId = await getFirstWorkspaceId(aliceDevA.accessToken);
+    const bobWsId = await getFirstWorkspaceId(bobAuth.accessToken);
+
+    const callRpc = async (
+      token: string,
+      workspaceId: string,
+      method: string,
+      params: unknown,
+      headers: Record<string, string> = {},
+      id = 1
+    ) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "X-Workspace-Id": workspaceId,
+          ...headers
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+      });
+      const text = await res.text();
+      let json: (JsonRpcResponse & { error?: { message: string } }) | null = null;
+      try {
+        json = JSON.parse(text) as JsonRpcResponse & { error?: { message: string } };
+      } catch {
+        json = null;
+      }
+      return { status: res.status, text, json };
+    };
+
+    const issueTicket = async (
+      token: string,
+      purpose: "ws" | "sse",
+      workspaceId: string
+    ) => {
+      const res = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ purpose, workspaceId })
+      });
+      return {
+        status: res.status,
+        body: (await res.json()) as { ticket?: string }
+      };
+    };
+
+    const openWsSub = async (
+      token: string,
+      workspaceId: string,
+      sessionId: string,
+      headers: Record<string, string>
+    ) => {
+      const t = await issueTicket(token, "ws", workspaceId);
+      expect(t.status).toBe(200);
+      const ws = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/ws?ticket=${t.body.ticket}`, {
+        headers
+      });
+      openSockets.push(ws);
+      const events: HarnessEventEnvelope[] = [];
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("ws subscribe timeout")), 5_000);
+        ws.once("open", () => {
+          ws.send(JSON.stringify({ type: "subscribe", sessionId, afterSeq: 0 }));
+        });
+        ws.on("message", (buf) => {
+          const msg = JSON.parse(buf.toString()) as { type?: string; envelope?: HarnessEventEnvelope };
+          if (msg.type === "subscribed") {
+            clearTimeout(timer);
+            resolve();
+          } else if (msg.type === "event" && msg.envelope) {
+            events.push(msg.envelope);
+          }
+        });
+        ws.once("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      return { ws, events };
+    };
+
+    const openSseSub = async (
+      token: string,
+      workspaceId: string,
+      sessionId: string,
+      afterSeq: number
+    ) => {
+      const t = await issueTicket(token, "sse", workspaceId);
+      expect(t.status).toBe(200);
+      const ac = new AbortController();
+      sseControllers.push(ac);
+      const res = await fetch(
+        `${baseUrl}/events/${encodeURIComponent(sessionId)}?ticket=${encodeURIComponent(t.body.ticket!)}&afterSeq=${afterSeq}`,
+        { signal: ac.signal }
+      );
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      const events: HarnessEventEnvelope[] = [];
+      let rawText = "";
+
+      const task = (async () => {
+        try {
+          while (!ac.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            const chunk = decoder.decode(value, { stream: true });
+            rawText += chunk;
+            buf += chunk;
+            let boundaryIdx = buf.indexOf("\n\n");
+            while (boundaryIdx >= 0) {
+              const rawFrame = buf.slice(0, boundaryIdx);
+              buf = buf.slice(boundaryIdx + 2);
+              boundaryIdx = buf.indexOf("\n\n");
+              const dataLines = rawFrame
+                .split(/\r?\n/)
+                .filter((line) => line.startsWith("data:"))
+                .map((line) => line.slice(5).trim());
+              if (dataLines.length === 0) continue;
+              try {
+                const parsed = JSON.parse(dataLines.join("\n")) as HarnessEventEnvelope;
+                if (parsed && typeof parsed.seq === "number" && parsed.event) {
+                  events.push(parsed);
+                }
+              } catch {
+                // ignore heartbeat/non-JSON
+              }
+            }
+          }
+        } catch {
+          // abort
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+      })();
+      sseTasks.push(task);
+
+      return { events, getRawText: () => rawText, abort: () => ac.abort() };
+    };
+
+    const waitUntil = async (cond: () => boolean | Promise<boolean>, label: string, timeoutMs = 10_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await cond()) return;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      throw new Error(`Timed out waiting for: ${label}`);
+    };
+
+    const devAHeaders = {
+      "X-Harness-Client-Id": "alice-gate-a",
+      "X-Harness-Device-Label": encodeURIComponent("设备 A")
+    };
+    const devBHeaders = {
+      "X-Harness-Client-Id": "alice-gate-b",
+      "X-Harness-Device-Label": encodeURIComponent("设备 B")
+    };
+
+    // 1. awaiting_approval 跨设备接管、一次性 SSE 票据 afterSeq 增量跟随与审批恢复
+    const createdApproval = await callRpc(
+      aliceDevA.accessToken,
+      aliceWsId,
+      "session.create",
+      { title: "CP Approval Handoff", permissionMode: "ask" },
+      devAHeaders,
+      1
+    );
+    expect(createdApproval.status).toBe(200);
+    const approvalSessionId = (createdApproval.json!.result as { id: string }).id;
+    const wsA = await openWsSub(aliceDevA.accessToken, aliceWsId, approvalSessionId, devAHeaders);
+
+    await callRpc(
+      aliceDevA.accessToken,
+      aliceWsId,
+      "session.send",
+      { sessionId: approvalSessionId, content: "[write:/cp-remote-approval-173.md] 中控审批接管验证" },
+      devAHeaders,
+      2
+    );
+
+    await waitUntil(async () => {
+      const res = await fetch(`${baseUrl}/api/me/active-sessions`, {
+        headers: { Authorization: `Bearer ${aliceDevB.accessToken}` }
+      });
+      const rows = (await res.json()) as ActiveCloudSessionItem[];
+      return rows.some(
+        (r) =>
+          r.workspaceId === aliceWsId &&
+          r.session.id === approvalSessionId &&
+          r.session.status === "awaiting_approval"
+      );
+    }, "approvalSessionId awaiting_approval in active-sessions");
+
+    const detailApprovalB = await callRpc(
+      aliceDevB.accessToken,
+      aliceWsId,
+      "session.get",
+      { sessionId: approvalSessionId },
+      devBHeaders,
+      3
+    );
+    const approvalEventsB = (detailApprovalB.json!.result as { events: HarnessEventEnvelope[] }).events;
+    const approvalBaseSeq = approvalEventsB[approvalEventsB.length - 1]?.seq ?? 0;
+    const approvalReq = approvalEventsB.find((e) => e.event.type === "approval.requested");
+    expect(approvalReq).toBeTruthy();
+    const approvalInterruptId =
+      approvalReq?.event.type === "approval.requested" ? approvalReq.event.interruptId : "";
+
+    const sseB = await openSseSub(
+      aliceDevB.accessToken,
+      aliceWsId,
+      approvalSessionId,
+      approvalBaseSeq
+    );
+
+    const rejectedApproveB = await callRpc(
+      aliceDevB.accessToken,
+      aliceWsId,
+      "session.resumeApproval",
+      { sessionId: approvalSessionId, interruptId: approvalInterruptId, decision: "approve" },
+      devBHeaders,
+      4
+    );
+    expect(rejectedApproveB.json?.error?.message).toMatch(/由其他设备控制|接管此会话/);
+
+    const takeoverApprovalRes = await callRpc(
+      aliceDevB.accessToken,
+      aliceWsId,
+      "session.takeoverControl",
+      { sessionId: approvalSessionId, clientId: "alice-gate-b", deviceLabel: "设备 B" },
+      devBHeaders,
+      5
+    );
+    expect(takeoverApprovalRes.status).toBe(200);
+    expect(takeoverApprovalRes.json?.error).toBeUndefined();
+
+    await waitUntil(
+      () =>
+        sseB.events.some(
+          (e) => e.event.type === "control.transferred" && e.event.controllerClientId === "alice-gate-b"
+        ) &&
+        wsA.events.some(
+          (e) => e.event.type === "control.transferred" && e.event.controllerClientId === "alice-gate-b"
+        ),
+      "approval takeover control.transferred synced via SSE and WS"
+    );
+
+    const staleApproveA = await callRpc(
+      aliceDevA.accessToken,
+      aliceWsId,
+      "session.resumeApproval",
+      { sessionId: approvalSessionId, interruptId: approvalInterruptId, decision: "approve" },
+      devAHeaders,
+      6
+    );
+    expect(staleApproveA.json?.error?.message).toMatch(/由其他设备控制|接管此会话/);
+
+    const approveBRes = await callRpc(
+      aliceDevB.accessToken,
+      aliceWsId,
+      "session.resumeApproval",
+      { sessionId: approvalSessionId, interruptId: approvalInterruptId, decision: "approve" },
+      devBHeaders,
+      7
+    );
+    expect(approveBRes.status).toBe(200);
+    expect(approveBRes.json?.error).toBeUndefined();
+
+    await waitUntil(
+      () =>
+        sseB.events.some((e) => e.event.type === "session.status" && e.event.status === "idle") &&
+        wsA.events.some((e) => e.event.type === "session.status" && e.event.status === "idle"),
+      "approvalSessionId idle on both devices"
+    );
+    expect(sseB.events.every((e) => e.seq > approvalBaseSeq)).toBe(true);
+    sseB.abort();
+
+    const readApprovedFile = await callRpc(
+      aliceDevB.accessToken,
+      aliceWsId,
+      "workspace.readFile",
+      { sessionId: approvalSessionId, path: "/cp-remote-approval-173.md" },
+      devBHeaders,
+      8
+    );
+    expect((readApprovedFile.json?.result as { content?: string })?.content).toContain("中控审批接管验证");
+
+    // 2. awaiting_clarification 跨设备接管与澄清恢复
+    const createdClarify = await callRpc(
+      aliceDevA.accessToken,
+      aliceWsId,
+      "session.create",
+      { title: "CP Clarify Handoff" },
+      devAHeaders,
+      9
+    );
+    const clarifySessionId = (createdClarify.json!.result as { id: string }).id;
+    await callRpc(
+      aliceDevA.accessToken,
+      aliceWsId,
+      "session.send",
+      { sessionId: clarifySessionId, content: "[clarify] 中控澄清接管验证" },
+      devAHeaders,
+      10
+    );
+
+    await waitUntil(async () => {
+      const res = await fetch(`${baseUrl}/api/me/active-sessions`, {
+        headers: { Authorization: `Bearer ${aliceDevB.accessToken}` }
+      });
+      const rows = (await res.json()) as ActiveCloudSessionItem[];
+      return rows.some(
+        (r) => r.session.id === clarifySessionId && r.session.status === "awaiting_clarification"
+      );
+    }, "clarifySessionId awaiting_clarification");
+
+    const detailClarifyB = await callRpc(
+      aliceDevB.accessToken,
+      aliceWsId,
+      "session.get",
+      { sessionId: clarifySessionId },
+      devBHeaders,
+      11
+    );
+    const clarifyEvents = (detailClarifyB.json!.result as { events: HarnessEventEnvelope[] }).events;
+    const clarifyReq = clarifyEvents.find((e) => e.event.type === "clarification.requested");
+    const clarifyInterruptId =
+      clarifyReq?.event.type === "clarification.requested" ? clarifyReq.event.interruptId : "";
+    expect(clarifyInterruptId).toBeTruthy();
+
+    const rejectedClarifyB = await callRpc(
+      aliceDevB.accessToken,
+      aliceWsId,
+      "session.resumeClarification",
+      { sessionId: clarifySessionId, interruptId: clarifyInterruptId, answers: { output_format: "md" } },
+      devBHeaders,
+      12
+    );
+    expect(rejectedClarifyB.json?.error?.message).toMatch(/由其他设备控制|接管此会话/);
+
+    await callRpc(
+      aliceDevB.accessToken,
+      aliceWsId,
+      "session.takeoverControl",
+      { sessionId: clarifySessionId, clientId: "alice-gate-b", deviceLabel: "设备 B" },
+      devBHeaders,
+      13
+    );
+
+    const staleClarifyA = await callRpc(
+      aliceDevA.accessToken,
+      aliceWsId,
+      "session.resumeClarification",
+      { sessionId: clarifySessionId, interruptId: clarifyInterruptId, answers: { output_format: "md" } },
+      devAHeaders,
+      14
+    );
+    expect(staleClarifyA.json?.error?.message).toMatch(/由其他设备控制|接管此会话/);
+
+    const okClarifyB = await callRpc(
+      aliceDevB.accessToken,
+      aliceWsId,
+      "session.resumeClarification",
+      { sessionId: clarifySessionId, interruptId: clarifyInterruptId, answers: { output_format: "md" } },
+      devBHeaders,
+      15
+    );
+    expect(okClarifyB.status).toBe(200);
+    expect(okClarifyB.json?.error).toBeUndefined();
+
+    await waitUntil(async () => {
+      const detail = await callRpc(
+        aliceDevB.accessToken,
+        aliceWsId,
+        "session.get",
+        { sessionId: clarifySessionId },
+        devBHeaders,
+        16
+      );
+      return (detail.json?.result as { session?: { status?: string } })?.session?.status === "idle";
+    }, "clarifySessionId restored to idle");
+
+    // 3. 越权访问边界：Bob 访问 Alice 工作区任意 RPC/SSE 均被 403 拦截且零内容泄漏
+    for (const [method, params] of [
+      ["session.get", { sessionId: approvalSessionId }],
+      ["session.resumeApproval", { sessionId: approvalSessionId, interruptId: approvalInterruptId, decision: "approve" }],
+      ["session.resumeClarification", { sessionId: clarifySessionId, interruptId: clarifyInterruptId, answers: { output_format: "md" } }]
+    ] as const) {
+      const forbidden = await callRpc(
+        bobAuth.accessToken,
+        aliceWsId,
+        method,
+        params,
+        { "X-Harness-Client-Id": "bob-intruder" },
+        99
+      );
+      expect(forbidden.status).toBe(403);
+      expect(forbidden.text).not.toContain("中控审批接管验证");
+      expect(forbidden.text).not.toContain("中控澄清接管验证");
+    }
+
+    // Bob 用自己工作区的合法 SSE 票据尝试订阅 Alice 的 sessionId 也不得收到任何 Alice 事件或内容
+    const bobOwnSse = await openSseSub(bobAuth.accessToken, bobWsId, approvalSessionId, 0);
+    await new Promise((r) => setTimeout(r, 250));
+    bobOwnSse.abort();
+    expect(bobOwnSse.events).toHaveLength(0);
+    expect(bobOwnSse.getRawText()).not.toContain("中控审批接管验证");
+    expect(bobOwnSse.getRawText()).not.toContain("CP Approval Handoff");
+  }, 35_000);
 });

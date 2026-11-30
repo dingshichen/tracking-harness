@@ -19411,6 +19411,139 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     expect((screen.getByRole("button", { name: "继续" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("非控制端拦截 steerRun/abortRun 并禁用 ApprovalCard 审批按钮；接管控制权后解锁并可提交审批 (#173)", async () => {
+    const now = "2026-11-30T00:00:00.000Z";
+    const remoteControl = {
+      controllerClientId: "client-device-a",
+      controllerDeviceLabel: "设备 A · Safari",
+      controlledAt: now,
+      controlEpoch: 1,
+      allowRemoteControl: true
+    };
+    const approvalSession: SessionSummary = {
+      id: "sess-173-approval",
+      title: "Approval Handoff",
+      status: "awaiting_approval",
+      permissionMode: "ask",
+      workspaceRoot: "/workspace",
+      lastSeq: 4,
+      createdAt: now,
+      updatedAt: now,
+      control: remoteControl
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.takeoverControl") {
+        return {
+          sessionId: String(params?.sessionId ?? approvalSession.id),
+          takenOver: true,
+          control: {
+            controllerClientId: "client-self",
+            controllerDeviceLabel: "设备 B · Chrome",
+            controlledAt: now,
+            controlEpoch: 2,
+            allowRemoteControl: true
+          },
+          previousController: remoteControl,
+          session: {
+            ...approvalSession,
+            control: {
+              controllerClientId: "client-self",
+              controllerDeviceLabel: "设备 B · Chrome",
+              controlledAt: now,
+              controlEpoch: 2,
+              allowRemoteControl: true
+            }
+          }
+        };
+      }
+      if (method === "session.resumeApproval") {
+        return { resumed: true };
+      }
+      if (method === "session.steer") {
+        return { steerId: "steer-1", queued: true };
+      }
+      if (method === "session.abort") {
+        return { aborted: true };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      authStatus: "authenticated",
+      connected: true,
+      clientId: "client-self",
+      deviceLabel: "设备 B · Chrome",
+      client: { call, subscribe: () => () => {} } as never,
+      sessions: [approvalSession],
+      activeSessionId: approvalSession.id,
+      activeSessionStatus: "awaiting_approval",
+      activeSessionControl: remoteControl,
+      sessionControlTakenOverBy: null,
+      takingOverControl: false,
+      pendingInterrupt: {
+        kind: "approval",
+        interruptId: "int-appr-173",
+        toolName: "write_file",
+        args: { file_path: "/demo-173.md", content: "hi" },
+        description: "Approve writing /demo-173.md"
+      }
+    });
+
+    // 非控制端调用 steerRun / abortRun 必须被门店守卫拦截
+    await act(async () => {
+      await useHarnessStore.getState().steerRun("未接管不应发出的纠偏");
+      await useHarnessStore.getState().abortRun();
+    });
+    expect(call).not.toHaveBeenCalledWith("session.steer", expect.anything());
+    expect(call).not.toHaveBeenCalledWith("session.abort", expect.anything());
+    expect(useHarnessStore.getState().toastMessage?.text).toContain("当前会话正由其他设备控制");
+
+    // 非控制端渲染 ApprovalCard 必须展示只读提示并禁用「批准执行」「拒绝」
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<PendingInterruptCard platformBridge={bridge} />);
+    expect(screen.getByTestId("interrupt-remote-readonly-notice")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "批准执行" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "拒绝" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // 接管控制权后解锁审批卡片并成功提交 session.resumeApproval
+    await act(async () => {
+      const ok = await useHarnessStore.getState().takeoverSessionControl(approvalSession.id);
+      expect(ok).toBe(true);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("interrupt-remote-readonly-notice")).toBeNull();
+    });
+    const approveBtn = screen.getByRole("button", { name: "批准执行" }) as HTMLButtonElement;
+    expect(approveBtn.disabled).toBe(false);
+    fireEvent.click(approveBtn);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.resumeApproval", {
+        sessionId: approvalSession.id,
+        interruptId: "int-appr-173",
+        decision: "approve"
+      });
+    });
+
+    // 成为控制端后允许在运行态调用 steerRun 与 abortRun
+    act(() => {
+      useHarnessStore.setState({ activeSessionStatus: "running", pendingInterrupt: null });
+    });
+    await act(async () => {
+      await useHarnessStore.getState().steerRun("接管后合法纠偏");
+      await useHarnessStore.getState().abortRun();
+    });
+    expect(call).toHaveBeenCalledWith("session.steer", {
+      sessionId: approvalSession.id,
+      content: "接管后合法纠偏"
+    });
+    expect(call).toHaveBeenCalledWith("session.abort", {
+      sessionId: approvalSession.id
+    });
+  });
+
   it("Desktop 支持从 LeftSidebar 发现运行中云端会话与云端工作区并一键切回 Local Daemon", () => {
     const now = "2026-11-29T00:00:00.000Z";
     const switchToCloudWorkspace = vi.fn(async () => {});
