@@ -1518,4 +1518,88 @@ describe("driver-local", () => {
     await fs.writeFile(path.join(repoDir, "README.md"), "# Uncommitted conflict\n", "utf8");
     await expect(driver.env.checkoutGitBranch!(repoDir, "feat/demo")).rejects.toThrow("切换分支");
   }, 20_000);
+
+  it("lists and reads skill ancillary directories/files while blocking traversal and symlink escapes (#177)", async () => {
+    const wsDir = await makeTempWorkspace();
+    const homeDir = await makeTempWorkspace();
+    const outsideDir = await makeTempWorkspace();
+
+    const skillDir = path.join(wsDir, ".agents", "skills", "audit-kit");
+    await fs.mkdir(path.join(skillDir, "references"), { recursive: true });
+    await fs.mkdir(path.join(skillDir, "templates"), { recursive: true });
+    await fs.mkdir(path.join(skillDir, "scripts"), { recursive: true });
+
+    await fs.writeFile(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: audit-kit\ndescription: Audit kit with ancillary files\n---\n# Audit Kit\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(skillDir, "references", "checklist.md"),
+      "# Checklist\n- Verify RBAC\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(skillDir, "templates", "report.json"),
+      '{"ok":true,"section":"summary"}\n',
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(skillDir, "scripts", "check.sh"),
+      "#!/usr/bin/env bash\necho ok\n",
+      "utf8"
+    );
+
+    // 在外部目录放一个敏感文件，并尝试在技能目录内建符号链接逃逸（若系统禁止创建则跳过符号链接子断言）
+    const outsideSecret = path.join(outsideDir, "host-secret.txt");
+    await fs.writeFile(outsideSecret, "TOP_SECRET_OUTSIDE\n", "utf8");
+    let symlinkCreated = false;
+    try {
+      await fs.symlink(outsideSecret, path.join(skillDir, "references", "leak.txt"), "file");
+      symlinkCreated = true;
+    } catch {
+      symlinkCreated = false;
+    }
+
+    const driver = createTrackedDriver({
+      workspaceRoot: wsDir,
+      dbPath: ":memory:",
+      homeDir,
+      enableBrowser: false
+    });
+
+    try {
+      const rootEntries = await driver.env.listSkillEntries?.(wsDir, "/skills/audit-kit");
+      expect(rootEntries?.map((e) => e.path)).toEqual([
+        "/audit-kit/references/",
+        "/audit-kit/scripts/",
+        "/audit-kit/templates/",
+        "/audit-kit/SKILL.md"
+      ]);
+      expect(rootEntries?.find((e) => e.name === "references")?.isDir).toBe(true);
+
+      const refEntries = await driver.env.listSkillEntries?.(wsDir, "/skills/audit-kit/references");
+      expect(refEntries?.map((e) => e.path)).toEqual(["/audit-kit/references/checklist.md"]);
+      if (symlinkCreated) {
+        expect(refEntries?.some((e) => e.name === "leak.txt")).toBe(false);
+        expect(
+          await driver.env.readSkillFile?.(wsDir, "/skills/audit-kit/references/leak.txt")
+        ).toBeNull();
+      }
+
+      const tplBody = await driver.env.readSkillFile?.(wsDir, "/skills/audit-kit/templates/report.json");
+      expect(tplBody).toBe('{"ok":true,"section":"summary"}\n');
+
+      const scriptBody = await driver.env.readSkillFile?.(wsDir, "/skills/audit-kit/scripts/check.sh");
+      expect(scriptBody).toContain("echo ok");
+
+      // 路径穿越与不存在技能均返回 null
+      expect(await driver.env.listSkillEntries?.(wsDir, "/skills/audit-kit/..")).toBeNull();
+      expect(await driver.env.listSkillEntries?.(wsDir, "/skills/audit-kit/../..")).toBeNull();
+      expect(await driver.env.readSkillFile?.(wsDir, "/skills/audit-kit/../../secret.txt")).toBeNull();
+      expect(await driver.env.listSkillEntries?.(wsDir, "/skills/missing-skill")).toBeNull();
+    } finally {
+      await driver.close();
+    }
+  });
 });

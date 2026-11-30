@@ -3,6 +3,7 @@ import path from "node:path";
 import type {
   CreateGitWorktreeOptions,
   EnvironmentInfo,
+  FileEntryInfo,
   GitBranchList,
   IEnvMetadataDriver,
   MemoryFileSummary,
@@ -30,6 +31,7 @@ import {
 } from "./memory-loader.js";
 import {
   collectSkillsFromDirectories,
+  listSkillEntriesFromDirectories,
   readSkillFileFromDirectories,
   resolveScopedSkillDirectories
 } from "./skills-loader.js";
@@ -142,6 +144,14 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
       homeDir: this.homeDir
     });
     return collectSkillsFromDirectories(dirs, "Local workspace skill");
+  }
+
+  async listSkillEntries(workspaceRoot: string, relativePath: string): Promise<FileEntryInfo[] | null> {
+    const dirs = resolveScopedSkillDirectories({
+      workspaceRoot,
+      homeDir: this.homeDir
+    });
+    return listSkillEntriesFromDirectories(dirs, relativePath);
   }
 
   async readSkillFile(workspaceRoot: string, relativePath: string): Promise<string | null> {

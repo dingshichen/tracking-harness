@@ -1,4 +1,7 @@
+import fs from "node:fs/promises";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { MemorySaver } from "@langchain/langgraph";
 import type {
@@ -4089,4 +4092,239 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       "已发起读取操作，稍后继续写入。\n\n全部步骤已执行完毕。"
     );
   });
+
+  it("exposes skill ancillary files via ls/glob/grep/read/downloadFiles and blocks disabled skills and traversal (#177)", async () => {
+    const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), "th-core-skill-177-"));
+    const wsDir = path.join(tmpBase, "ws");
+    const homeDir = path.join(tmpBase, "home");
+
+    const enabledDir = path.join(wsDir, ".agents", "skills", "fixture-audit");
+    await fs.mkdir(path.join(enabledDir, "references"), { recursive: true });
+    await fs.mkdir(path.join(enabledDir, "templates"), { recursive: true });
+    await fs.mkdir(path.join(enabledDir, "scripts"), { recursive: true });
+    await fs.writeFile(
+      path.join(enabledDir, "SKILL.md"),
+      "---\nname: fixture-audit\ndescription: Fixture audit skill\n---\n# Fixture Audit\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(enabledDir, "references", "guide.md"),
+      "# Reference Guide\nRULE_REF_177\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(enabledDir, "templates", "report.json"),
+      '{"marker":"TEMPLATE_MARKER_177"}\n',
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(enabledDir, "scripts", "verify.sh"),
+      "#!/bin/sh\necho SCRIPT_OK_177\n",
+      "utf8"
+    );
+
+    const disabledDir = path.join(wsDir, ".agents", "skills", "blocked-skill");
+    await fs.mkdir(path.join(disabledDir, "references"), { recursive: true });
+    await fs.writeFile(
+      path.join(disabledDir, "SKILL.md"),
+      "---\nname: blocked-skill\ndescription: Disabled skill\n---\n# Blocked\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(disabledDir, "references", "secret.md"),
+      "DISABLED_SECRET_177\n",
+      "utf8"
+    );
+
+    const readFixtureEntries = async (relPath: string): Promise<FileEntryInfo[] | null> => {
+      if (relPath.includes("..") || relPath.includes("\\") || relPath.includes("\0")) return null;
+      const trimmed = relPath.replace(/^\/+/, "").replace(/^skills\//, "");
+      const segs = trimmed.split("/").filter(Boolean);
+      const skillId = segs[0];
+      if (!skillId) return null;
+      const target = path.resolve(wsDir, ".agents", "skills", ...segs);
+      const root = path.resolve(wsDir, ".agents", "skills", skillId);
+      if (path.relative(root, target).startsWith("..")) return null;
+      const entries = await fs.readdir(target, { withFileTypes: true }).catch(() => null);
+      if (!entries) return null;
+      const mapped: FileEntryInfo[] = [];
+      for (const entry of entries) {
+        const isDir = entry.isDirectory();
+        const st = await fs.stat(path.join(target, entry.name));
+        mapped.push({
+          path: `/${segs.join("/")}/${entry.name}${isDir ? "/" : ""}`,
+          name: entry.name,
+          isDir,
+          size: isDir ? 0 : st.size,
+          modifiedAt: st.mtime.toISOString()
+        });
+      }
+      mapped.sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name)));
+      return mapped;
+    };
+
+    const readFixtureFile = async (relPath: string): Promise<string | null> => {
+      if (relPath.includes("..") || relPath.includes("\\") || relPath.includes("\0")) return null;
+      const trimmed = relPath.replace(/^\/+/, "").replace(/^skills\//, "");
+      const segs = trimmed.split("/").filter(Boolean);
+      const skillId = segs[0];
+      if (!skillId || segs.length < 2) return null;
+      const target = path.resolve(wsDir, ".agents", "skills", ...segs);
+      const root = path.resolve(wsDir, ".agents", "skills", skillId);
+      if (path.relative(root, target).startsWith("..")) return null;
+      return fs.readFile(target, "utf8").catch(() => null);
+    };
+
+    const allSkills: SkillSummary[] = [
+      {
+        id: "fixture-audit",
+        name: "fixture-audit",
+        description: "Fixture audit skill",
+        path: "/skills/fixture-audit/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: 20
+      },
+      {
+        id: "blocked-skill",
+        name: "blocked-skill",
+        description: "Disabled skill",
+        path: "/skills/blocked-skill/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: 10
+      }
+    ];
+    const activeSkills = allSkills.filter((s) => s.id !== "blocked-skill");
+    const activeSet = new Set(activeSkills.map((s) => s.id));
+
+    const backend = new SkillVirtualBackend({
+      listSkills: async () => activeSkills,
+      listSkillEntries: async (relPath) => {
+        const seg = relPath.replace(/^\/+/, "").replace(/^skills\//, "").split("/").filter(Boolean)[0];
+        if (!seg || !activeSet.has(seg)) return null;
+        return readFixtureEntries(relPath);
+      },
+      readSkillFile: async (relPath) => {
+        const seg = relPath.replace(/^\/+/, "").replace(/^skills\//, "").split("/").filter(Boolean)[0];
+        if (!seg || !activeSet.has(seg)) return null;
+        return readFixtureFile(relPath);
+      }
+    });
+
+    try {
+      const rootLs = await backend.ls("/fixture-audit");
+      expect(rootLs.files?.map((f) => f.path)).toEqual([
+        "/fixture-audit/references/",
+        "/fixture-audit/scripts/",
+        "/fixture-audit/templates/",
+        "/fixture-audit/SKILL.md"
+      ]);
+
+      const refLs = await backend.ls("/fixture-audit/references");
+      expect(refLs.files?.map((f) => f.path)).toEqual(["/fixture-audit/references/guide.md"]);
+
+      const globMd = await backend.glob("**/*.md", "/");
+      expect(globMd.files?.map((f) => f.path).sort()).toEqual([
+        "/fixture-audit/SKILL.md",
+        "/fixture-audit/references/guide.md"
+      ]);
+
+      const globJson = await backend.glob("templates/*.json", "/fixture-audit");
+      expect(globJson.files?.map((f) => f.path)).toEqual(["/fixture-audit/templates/report.json"]);
+
+      const grepRes = await backend.grep("TEMPLATE_MARKER_177", "/");
+      expect(grepRes.matches).toEqual([
+        {
+          path: "/fixture-audit/templates/report.json",
+          line: 1,
+          text: '{"marker":"TEMPLATE_MARKER_177"}'
+        }
+      ]);
+
+      const readRef = await backend.read("/fixture-audit/references/guide.md");
+      expect(readRef.content).toContain("RULE_REF_177");
+
+      const readRawTpl = await backend.readRaw("/fixture-audit/templates/report.json");
+      expect(readRawTpl.data?.content).toBe('{"marker":"TEMPLATE_MARKER_177"}\n');
+
+      const dl = await backend.downloadFiles([
+        "/fixture-audit/scripts/verify.sh",
+        "/fixture-audit/../blocked-skill/references/secret.md",
+        "/blocked-skill/references/secret.md"
+      ]);
+      expect(dl[0]?.error).toBeNull();
+      expect(new TextDecoder().decode(dl[0]?.content ?? new Uint8Array())).toContain("SCRIPT_OK_177");
+      expect(dl[1]?.error).toBe("invalid_path");
+      expect(dl[2]?.error).toBe("file_not_found");
+
+      // 禁用技能与路径穿越均不可列出或读取
+      expect((await backend.ls("/blocked-skill")).error).toBeDefined();
+      expect((await backend.glob("**/*", "/blocked-skill")).files).toEqual([]);
+      expect((await backend.grep("DISABLED_SECRET_177", "/")).matches).toEqual([]);
+      expect((await backend.read("/fixture-audit/../blocked-skill/SKILL.md")).error).toBeDefined();
+      expect((await backend.ls("/fixture-audit/..")).error).toBeDefined();
+      expect((await backend.write("/fixture-audit/references/new.md")).error).toBe(
+        "Skills directory is read-only"
+      );
+
+      // 端到端通过 HarnessEngine 装配 Agent 工具并读取附属文件（同时验证禁用技能不可列出）
+      const memDriver = createInMemoryDriver();
+      const driverWithSkills = {
+        ...memDriver,
+        env: {
+          ...memDriver.env,
+          listSkills: async () => allSkills,
+          listSkillEntries: async (_ws: string, relPath: string) => readFixtureEntries(relPath),
+          readSkillFile: async (_ws: string, relPath: string) => readFixtureFile(relPath)
+        }
+      };
+      const scriptedModel = new DeterministicMockChatModel({
+        scriptedResponses: [
+          {
+            content: "",
+            toolCalls: [
+              {
+                id: "tc_ls_skill_177",
+                name: "ls",
+                args: { path: "/skills/fixture-audit" }
+              },
+              {
+                id: "tc_read_skill_ref_177",
+                name: "read_file",
+                args: { file_path: "/skills/fixture-audit/references/guide.md" }
+              },
+              {
+                id: "tc_ls_blocked_177",
+                name: "ls",
+                args: { path: "/skills/blocked-skill" }
+              }
+            ]
+          },
+          {
+            content: "已从技能附属目录读取指引。"
+          }
+        ]
+      });
+      const engine = new HarnessEngine({
+        driver: driverWithSkills,
+        modelFactoryOptions: { mockModelFactory: () => scriptedModel }
+      });
+      await enableMockProviderAndModel(engine);
+      await engine.updateSettings({ disabledSkillIds: ["blocked-skill"] });
+      const sess = await engine.createSession({ title: "Skill Ancillary Files Agent Run" });
+      await engine.sendMessage({ sessionId: sess.id, content: "列出并读取 fixture-audit 的参考文档" });
+      await waitForStatus(engine, sess.id, "idle");
+
+      const detail = await engine.getSessionDetail(sess.id, 0);
+      const toolResults = detail.events
+        .filter((e) => e.event.type === "tool.completed")
+        .map((e) => (e.event.type === "tool.completed" ? e.event.result : ""));
+      expect(toolResults.some((r) => r.includes("/skills/fixture-audit/references/"))).toBe(true);
+      expect(toolResults.some((r) => r.includes("RULE_REF_177"))).toBe(true);
+      expect(toolResults.some((r) => r.includes("Skill directory not found"))).toBe(true);
+    } finally {
+      await fs.rm(tmpBase, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

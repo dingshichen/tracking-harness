@@ -3733,25 +3733,42 @@ export class HarnessEngine {
     const sessionFs = this.resolveFsForRoot(workspaceRoot);
     const activeSkillIds = new Set(skills.map((s) => s.id));
     const activeMemoryPaths = new Set(memoryFiles.map((m) => m.path));
+    const listSkillEntries = this.driver.env.listSkillEntries?.bind(this.driver.env);
     const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
     const readMemoryFile = this.driver.env.readMemoryFile?.bind(this.driver.env);
     const writeMemoryFile = this.driver.env.writeMemoryFile?.bind(this.driver.env);
 
     const resolveActiveSkillIdFromPath = (relativePath: string): string | null => {
-      const normalized = relativePath.replaceAll("\\", "/").replace(/^\/+/, "");
+      if (!relativePath || relativePath.includes("\0") || relativePath.includes("\\")) {
+        return null;
+      }
+      const rawSegments = relativePath.split("/").filter(Boolean);
+      if (rawSegments.some((seg) => seg === "." || seg === "..")) {
+        return null;
+      }
+      const normalized = relativePath.replace(/^\/+/, "");
       const withoutPrefix = normalized.startsWith("skills/")
         ? normalized.slice("skills/".length)
         : normalized;
       const skillId = withoutPrefix.split("/").filter(Boolean)[0];
-      return skillId ?? null;
+      return skillId && activeSkillIds.has(skillId) ? skillId : null;
     };
 
     const skillsSource: SkillsBackendSource | undefined = readSkillFile
       ? {
           listSkills: async () => skills,
+          ...(listSkillEntries
+            ? {
+                listSkillEntries: async (relativePath) => {
+                  if (!resolveActiveSkillIdFromPath(relativePath)) {
+                    return null;
+                  }
+                  return listSkillEntries(workspaceRoot, relativePath);
+                }
+              }
+            : {}),
           readSkillFile: async (relativePath) => {
-            const skillId = resolveActiveSkillIdFromPath(relativePath);
-            if (!skillId || !activeSkillIds.has(skillId)) {
+            if (!resolveActiveSkillIdFromPath(relativePath)) {
               return null;
             }
             return readSkillFile(workspaceRoot, relativePath);

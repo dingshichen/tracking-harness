@@ -6,7 +6,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { AssetScope, SkillSummary } from "@tracking-harness/protocol";
+import type { AssetScope, FileEntryInfo, SkillSummary } from "@tracking-harness/protocol";
 
 export interface ParsedSkillFrontmatter {
   name?: string;
@@ -247,34 +247,29 @@ function isPathInsideRoot(rootPath: string, candidatePath: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-/**
- * 安全读取虚拟路径 `/skills/<skillId>/...` 对应的真实文件内容，防路径穿越，并遵循技能覆盖优先级。
- *
- * @author ding.shichen
- */
-export async function readSkillFileFromDirectories(
-  dirs: ReadonlyArray<string | ScopedSkillDirectory>,
+function parseSkillVirtualSubpath(
   relativePath: string
-): Promise<string | null> {
+): { skillId: string; subSegments: string[] } | null {
   if (!relativePath || relativePath.includes("\0") || relativePath.includes("\\")) {
     return null;
   }
-
   const trimmed = relativePath.replace(/^\/+/, "");
   const withoutPrefix = trimmed.startsWith("skills/") ? trimmed.slice("skills/".length) : trimmed;
   const segments = withoutPrefix.split("/").filter(Boolean);
-  if (segments.length < 2) {
+  if (segments.length < 1 || segments.some((seg) => seg === "." || seg === "..")) {
     return null;
   }
-  if (segments.some((seg) => seg === "." || seg === "..")) {
-    return null;
-  }
-
-  const [skillId, ...fileSegments] = segments;
+  const [skillId, ...subSegments] = segments;
   if (!skillId) {
     return null;
   }
+  return { skillId, subSegments };
+}
 
+async function resolveFirstSkillRoot(
+  dirs: ReadonlyArray<string | ScopedSkillDirectory>,
+  skillId: string
+): Promise<{ skillRoot: string; realSkillRoot: string } | null> {
   for (const { dir: baseDir } of normalizeScopedDirs(dirs)) {
     const skillRoot = path.join(baseDir, skillId);
     const hasSkillMd = await fs.stat(path.join(skillRoot, "SKILL.md")).catch(() => null);
@@ -287,25 +282,118 @@ export async function readSkillFileFromDirectories(
     if (!realBaseDir || !realSkillRoot) {
       return null;
     }
+    return { skillRoot, realSkillRoot };
+  }
+  return null;
+}
 
-    const targetPath = path.resolve(skillRoot, ...fileSegments);
-    if (!isPathInsideRoot(skillRoot, targetPath)) {
-      return null;
-    }
+/**
+ * 安全列举虚拟技能路径 `/skills/<skillId>/...` 下的直接子目录与文件条目，拒绝路径穿越与符号链接逃逸。
+ *
+ * @author ding.shichen
+ */
+export async function listSkillEntriesFromDirectories(
+  dirs: ReadonlyArray<string | ScopedSkillDirectory>,
+  relativePath: string
+): Promise<FileEntryInfo[] | null> {
+  const parsed = parseSkillVirtualSubpath(relativePath);
+  if (!parsed) {
+    return null;
+  }
+  const { skillId, subSegments } = parsed;
+  const resolvedRoot = await resolveFirstSkillRoot(dirs, skillId);
+  if (!resolvedRoot) {
+    return null;
+  }
+  const { skillRoot, realSkillRoot } = resolvedRoot;
 
-    const realTarget = await fs.realpath(targetPath).catch(() => null);
-    if (!realTarget || !isPathInsideRoot(realSkillRoot, realTarget)) {
-      return null;
-    }
-
-    const targetStat = await fs.stat(realTarget).catch(() => null);
-    if (!targetStat?.isFile()) {
-      return null;
-    }
-
-    const content = await fs.readFile(realTarget, "utf8").catch(() => null);
-    return content === null ? null : normalizeSkillText(content);
+  const targetDir = path.resolve(skillRoot, ...subSegments);
+  if (!isPathInsideRoot(skillRoot, targetDir)) {
+    return null;
+  }
+  const realTargetDir = await fs.realpath(targetDir).catch(() => null);
+  if (!realTargetDir || !isPathInsideRoot(realSkillRoot, realTargetDir)) {
+    return null;
+  }
+  const targetStat = await fs.stat(realTargetDir).catch(() => null);
+  if (!targetStat?.isDirectory()) {
+    return null;
   }
 
-  return null;
+  const dirEntries = await fs.readdir(realTargetDir, { withFileTypes: true }).catch(() => null);
+  if (!dirEntries) {
+    return null;
+  }
+
+  const baseVirtualPrefix =
+    subSegments.length > 0 ? `/${skillId}/${subSegments.join("/")}` : `/${skillId}`;
+  const results: FileEntryInfo[] = [];
+
+  for (const entry of dirEntries) {
+    const candidateChild = path.join(realTargetDir, entry.name);
+    const realChild = await fs.realpath(candidateChild).catch(() => null);
+    if (!realChild || !isPathInsideRoot(realSkillRoot, realChild)) {
+      continue;
+    }
+    const childStat = await fs.stat(realChild).catch(() => null);
+    if (!childStat) {
+      continue;
+    }
+    const isDir = childStat.isDirectory();
+    if (!isDir && !childStat.isFile()) {
+      continue;
+    }
+    results.push({
+      path: `${baseVirtualPrefix}/${entry.name}${isDir ? "/" : ""}`,
+      name: entry.name,
+      isDir,
+      size: isDir ? 0 : childStat.size,
+      modifiedAt: childStat.mtime.toISOString()
+    });
+  }
+
+  results.sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  return results;
+}
+
+/**
+ * 安全读取虚拟路径 `/skills/<skillId>/...` 对应的真实文件内容，防路径穿越，并遵循技能覆盖优先级。
+ *
+ * @author ding.shichen
+ */
+export async function readSkillFileFromDirectories(
+  dirs: ReadonlyArray<string | ScopedSkillDirectory>,
+  relativePath: string
+): Promise<string | null> {
+  const parsed = parseSkillVirtualSubpath(relativePath);
+  if (!parsed || parsed.subSegments.length === 0) {
+    return null;
+  }
+  const { skillId, subSegments } = parsed;
+  const resolvedRoot = await resolveFirstSkillRoot(dirs, skillId);
+  if (!resolvedRoot) {
+    return null;
+  }
+  const { skillRoot, realSkillRoot } = resolvedRoot;
+
+  const targetPath = path.resolve(skillRoot, ...subSegments);
+  if (!isPathInsideRoot(skillRoot, targetPath)) {
+    return null;
+  }
+
+  const realTarget = await fs.realpath(targetPath).catch(() => null);
+  if (!realTarget || !isPathInsideRoot(realSkillRoot, realTarget)) {
+    return null;
+  }
+
+  const targetStat = await fs.stat(realTarget).catch(() => null);
+  if (!targetStat?.isFile()) {
+    return null;
+  }
+
+  const content = await fs.readFile(realTarget, "utf8").catch(() => null);
+  return content === null ? null : normalizeSkillText(content);
 }
