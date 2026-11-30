@@ -66,7 +66,10 @@ import {
   validateWorktreeBranchPrefix,
   WorktreePreferencesPatchSchema,
   WorktreePreferencesSchema,
-  WsTicketRequestSchema
+  WsTicketRequestSchema,
+  inferImageMimeTypeFromFilename,
+  inferMimeTypeFromFilename,
+  resolveAttachmentMimeAndKind
 } from "../index.js";
 
 describe("protocol state machine & schemas", () => {
@@ -1592,5 +1595,39 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
       clientId: "cli-device-b"
     });
     expect(releaseParams.clientId).toBe("cli-device-b");
+  });
+
+  it("infers image and file MIME types and resolves attachment kind (#176)", () => {
+    expect(inferImageMimeTypeFromFilename("photo.PNG")).toBe("image/png");
+    expect(inferImageMimeTypeFromFilename("avatar.jpg")).toBe("image/jpeg");
+    expect(inferImageMimeTypeFromFilename("cover.JPEG")).toBe("image/jpeg");
+    expect(inferImageMimeTypeFromFilename("anim.gif")).toBe("image/gif");
+    expect(inferImageMimeTypeFromFilename("hero.webp")).toBe("image/webp");
+    expect(inferImageMimeTypeFromFilename("notes.md")).toBeUndefined();
+
+    expect(inferMimeTypeFromFilename("diagram.png")).toBe("image/png");
+    expect(inferMimeTypeFromFilename("spec.pdf")).toBe("application/pdf");
+    expect(inferMimeTypeFromFilename("readme.md")).toBe("text/markdown");
+    expect(inferMimeTypeFromFilename("archive.bin")).toBe("application/octet-stream");
+
+    expect(resolveAttachmentMimeAndKind("shot.png")).toEqual({
+      kind: "image",
+      mimeType: "image/png"
+    });
+    expect(resolveAttachmentMimeAndKind("shot.JPG", "application/octet-stream")).toEqual({
+      kind: "image",
+      mimeType: "image/jpeg"
+    });
+    expect(resolveAttachmentMimeAndKind("web-custom.png", "image/webp")).toEqual({
+      kind: "image",
+      mimeType: "image/webp"
+    });
+    expect(resolveAttachmentMimeAndKind("report.pdf")).toEqual({
+      kind: "file"
+    });
+    expect(resolveAttachmentMimeAndKind("report.pdf", "application/pdf")).toEqual({
+      kind: "file",
+      mimeType: "application/pdf"
+    });
   });
 });

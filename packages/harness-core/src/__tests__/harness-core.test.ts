@@ -4093,6 +4093,112 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     );
   });
 
+  it("encodes desktop-picked jpeg/png uploaded without client mimeType into vision image_url (#176)", async () => {
+    const driver = createInMemoryDriver();
+    const fakeJpgB64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString("base64");
+    driver.files.set(
+      "/.tracking-harness/uploads/desktop-photo.jpg",
+      `[base64:image/jpeg]\n${fakeJpgB64}`
+    );
+
+    const capturedMessages: unknown[] = [];
+    const origStream = DeterministicMockChatModel.prototype._streamResponseChunks;
+    const streamSpy = vi
+      .spyOn(DeterministicMockChatModel.prototype, "_streamResponseChunks")
+      .mockImplementation(async function* (
+        this: DeterministicMockChatModel,
+        messages,
+        options,
+        runManager
+      ) {
+        capturedMessages.push(messages);
+        yield* origStream.call(this, messages, options, runManager);
+      });
+
+    try {
+      const engine = new HarnessEngine({ driver });
+      await engine.updateSettings({
+        activeModelId: "prov-m::vision-ok",
+        providers: [{ id: "prov-m", name: "Mock", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "prov-m::text-only",
+            providerId: "prov-m",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "纯文本模型",
+            enabled: true,
+            supportsVision: false,
+            supportsReasoning: false,
+            supportedReasoningEfforts: [],
+            reasoningEffort: "low",
+            contextWindowTokens: 32_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          },
+          {
+            id: "prov-m::vision-ok",
+            providerId: "prov-m",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "视觉模型",
+            enabled: true,
+            supportsVision: true,
+            supportsReasoning: false,
+            supportedReasoningEfforts: [],
+            reasoningEffort: "low",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ]
+      });
+
+      const sess = await engine.createSession({ title: "Desktop JPG Vision Test" });
+      const jpgAtt = {
+        id: "att-jpg-176",
+        kind: "image" as const,
+        name: "desktop-photo.jpg",
+        path: "/.tracking-harness/uploads/desktop-photo.jpg",
+        mimeType: "image/jpeg",
+        sizeBytes: 6
+      };
+
+      await expect(
+        engine.sendMessage({
+          sessionId: sess.id,
+          modelId: "prov-m::text-only",
+          content: "请描述这张图片",
+          attachments: [jpgAtt]
+        })
+      ).rejects.toThrow(/不支持读图能力/);
+
+      await engine.sendMessage({
+        sessionId: sess.id,
+        modelId: "prov-m::vision-ok",
+        content: "请描述这张图片",
+        attachments: [jpgAtt]
+      });
+      await waitForStatus(engine, sess.id, "idle");
+
+      const firstTurnMsgs = capturedMessages[0] as Array<{
+        content: unknown;
+        getType?: () => string;
+        _getType?: () => string;
+      }>;
+      const humanMsg = firstTurnMsgs.find(
+        (m) =>
+          (m.getType?.() === "human" || m._getType?.() === "human") &&
+          Array.isArray(m.content)
+      );
+      expect(humanMsg).toBeDefined();
+      expect(JSON.stringify(humanMsg?.content)).toContain(`data:image/jpeg;base64,${fakeJpgB64}`);
+    } finally {
+      streamSpy.mockRestore();
+    }
+  });
   it("isolates failing MCP servers, redacts secrets, persists error status, and emits mcp.warning only on failure (#180)", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-mcp-180-"));
     const stubPath = path.join(tmpDir, "mcp-stub.mjs");

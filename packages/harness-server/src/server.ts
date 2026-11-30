@@ -5,6 +5,7 @@ import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import {
   ManagedRuntimeContextSchema,
+  resolveAttachmentMimeAndKind,
   type AttachmentRef,
   type HarnessEventEnvelope,
   type IHarnessDriver
@@ -148,18 +149,24 @@ export async function createHarnessServer(
     const safeName = path.basename(body.name).replace(/[^a-zA-Z0-9._-]/g, "_");
     const relPath = `/.tracking-harness/uploads/${Date.now()}_${safeName}`;
     const decoded = Buffer.from(body.contentBase64, "base64");
-    const isText = (body.mimeType ?? "").startsWith("text/") || /\.(md|txt|json|ts|tsx|js|py)$/i.test(safeName);
+    const resolved = resolveAttachmentMimeAndKind(safeName, body.mimeType);
+    const effectiveMimeType = resolved.mimeType;
+    const isText =
+      (effectiveMimeType ?? "").startsWith("text/") ||
+      /\.(md|txt|json|ts|tsx|js|py)$/i.test(safeName);
     await targetFs.write(
       relPath,
-      isText ? decoded.toString("utf8") : `[base64:${body.mimeType ?? "application/octet-stream"}]\n${body.contentBase64}`
+      isText
+        ? decoded.toString("utf8")
+        : `[base64:${effectiveMimeType ?? "application/octet-stream"}]\n${body.contentBase64}`
     );
 
     const attachment: AttachmentRef = {
       id: createId("att"),
-      kind: (body.mimeType ?? "").startsWith("image/") ? "image" : "file",
+      kind: resolved.kind,
       name: safeName,
       path: relPath,
-      mimeType: body.mimeType,
+      mimeType: effectiveMimeType,
       sizeBytes: decoded.byteLength
     };
     return attachment;
