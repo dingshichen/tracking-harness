@@ -10,6 +10,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -13699,6 +13700,234 @@ async function main() {
               models: origSettings.models ?? []
             },
             "18-restore-settings"
+          ).catch(() => {});
+        }
+      }
+    });
+
+    // 19. Issue #180：MCP 运行时连接失败对用户可见，设置同步失败态且脱敏，正常连接无常驻提示
+    await runScenario(scenarios, "19-mcp-runtime-failure-visibility", async () => {
+      const rpcLocal19 = async (method, params, tag) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`19 ${method} failed: ${json.error.message}`);
+        return json.result;
+      };
+
+      // 分配一个立即关闭的本地端口，确保连接必然快速失败且不依赖外部网络
+      const closedPort = await new Promise((resolve, reject) => {
+        const srv = net.createServer();
+        srv.once("error", reject);
+        srv.listen(0, "127.0.0.1", () => {
+          const addr = srv.address();
+          const port = typeof addr === "object" && addr ? addr.port : 0;
+          srv.close(() => resolve(port));
+        });
+      });
+
+      const origSettings = await rpcLocal19("settings.get", {}, "19-get-settings");
+      let settingsPatched = false;
+      let desktop19Ctx = null;
+      const createdSessionIds = [];
+
+      try {
+        const failingServerId = "mcp-e2e-broken-180";
+        await rpcLocal19(
+          "settings.update",
+          {
+            activeModelId: "prov-mock-180::echo-agent",
+            providers: [{ id: "prov-mock-180", name: "Mock", type: "mock", enabled: true }],
+            models: [
+              {
+                id: "prov-mock-180::echo-agent",
+                providerId: "prov-mock-180",
+                provider: "mock",
+                model: "mock-echo-agent",
+                label: "Mock Agent",
+                enabled: true,
+                supportsVision: false,
+                supportsReasoning: false,
+                supportedReasoningEfforts: [],
+                reasoningEffort: "low",
+                contextWindowTokens: 128000,
+                maxOutputTokens: 4096,
+                temperature: 0.2,
+                fallbackModels: []
+              }
+            ],
+            mcpServers: [
+              {
+                id: failingServerId,
+                name: "故障测试连接器",
+                transport: "streamable_http",
+                url: `http://127.0.0.1:${closedPort}/mcp?token=e2e-secret-query-180`,
+                headers: {
+                  Authorization: "Bearer e2e-secret-hdr-180"
+                },
+                enabled: true,
+                toolCount: 2
+              }
+            ]
+          },
+          "19-setup-broken-mcp"
+        );
+        settingsPatched = true;
+
+        desktop19Ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await desktop19Ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
+        await desktop19Ctx.addInitScript((daemonUrl) => {
+          const storageKey = "desktop-e2e-cc-auth-180";
+          window.electronAPI = {
+            platform: "win32",
+            minimizeWindow: async () => {},
+            toggleMaximizeWindow: async () => {},
+            closeWindow: async () => {},
+            pickFolder: async () => null,
+            pickFiles: async () => [],
+            getDaemonUrl: async () => daemonUrl,
+            openExternalUrl: async () => {},
+            sendNotification: async () => {},
+            setPreventSleep: async () => {},
+            loadAuthSession: async () => {
+              try {
+                const raw = window.localStorage.getItem(storageKey);
+                return raw ? JSON.parse(raw) : null;
+              } catch {
+                return null;
+              }
+            },
+            saveAuthSession: async (session) => {
+              if (!session) window.localStorage.removeItem(storageKey);
+              else window.localStorage.setItem(storageKey, JSON.stringify(session));
+            }
+          };
+        }, serverUrl);
+
+        const dPage = await desktop19Ctx.newPage();
+        attachListeners(dPage, "desktop-19-mcp");
+        await dPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await dPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup] = await Promise.all([
+          desktop19Ctx.waitForEvent("page", { timeout: 15_000 }),
+          dPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup.locator('button[type="submit"]').click();
+
+        await dPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+        await dPage.getByRole("button", { name: "新建对话" }).click();
+        await dPage.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        // 空会话初始化界面不得有 MCP 提示卡片
+        if ((await dPage.locator('[data-testid="mcp-runtime-warning-card"]').count()) !== 0) {
+          throw new Error("19 空会话初始界面不应展示 mcp-runtime-warning-card");
+        }
+
+        const beforeIds1 = new Set((await rpcLocal19("session.list", {}, "19-list-1")).map((s) => s.id));
+        await sendPrompt(dPage, "测试故障 MCP 连接器可见性");
+
+        const warnCard = dPage.locator('[data-testid="mcp-runtime-warning-card"]');
+        await warnCard.waitFor({ state: "visible", timeout: 15_000 });
+        const warnText = (await warnCard.textContent()) || "";
+        if (!warnText.includes("故障测试连接器") || !warnText.includes("不可用")) {
+          throw new Error(`19 MCP 失败提醒文案异常: ${warnText}`);
+        }
+        if (warnText.includes("e2e-secret-query-180") || warnText.includes("e2e-secret-hdr-180")) {
+          throw new Error(`19 MCP 失败提醒泄露明文密钥: ${warnText}`);
+        }
+
+        // 记录会话 ID 并等待回合结束
+        let sess1Id = null;
+        for (let deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+          if (!sess1Id) {
+            const listNow = await rpcLocal19("session.list", {}, "19-list-1-after");
+            sess1Id = listNow.find((s) => !beforeIds1.has(s.id))?.id ?? null;
+            if (sess1Id) createdSessionIds.push(sess1Id);
+          }
+          if (sess1Id) {
+            const det = await rpcLocal19("session.get", { sessionId: sess1Id }, "19-poll-1");
+            if (det?.session?.status === "idle") break;
+          }
+          await new Promise((r) => setTimeout(r, 150));
+        }
+
+        const warningCardShot = await snap(dPage, "19a-mcp-runtime-warning-card.png");
+
+        // 点击「打开设置」核对连接器状态与脱敏错误信息一致
+        await warnCard.getByRole("button", { name: "打开设置" }).click();
+        const dialog = dPage.locator('div[role="dialog"][aria-label="设置"]');
+        await dialog.waitFor({ state: "visible", timeout: 8_000 });
+        const errBadge = dialog.locator(`[data-testid="mcp-status-error-${failingServerId}"]`);
+        await errBadge.waitFor({ state: "visible", timeout: 8_000 });
+        const errLine = dialog.locator(`[data-testid="mcp-last-error-${failingServerId}"]`);
+        await errLine.waitFor({ state: "visible", timeout: 8_000 });
+        const errLineText = (await errLine.textContent()) || "";
+        if (errLineText.includes("e2e-secret-query-180") || errLineText.includes("e2e-secret-hdr-180")) {
+          throw new Error(`19 设置页连接器错误泄露明文密钥: ${errLineText}`);
+        }
+        const settingsFailureShot = await snap(dPage, "19b-mcp-settings-failure-state.png");
+        await closeAnyModal(dPage);
+
+        // 移除故障连接器，新建正常会话后不得展示任何 MCP 警告或常驻健康提示
+        await rpcLocal19("settings.update", { mcpServers: [] }, "19-clear-mcp");
+        await dPage.getByRole("button", { name: "新建对话" }).click();
+        await dPage.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        const beforeIds2 = new Set((await rpcLocal19("session.list", {}, "19-list-2")).map((s) => s.id));
+        await sendPrompt(dPage, "移除故障连接器后的正常对话");
+        let sess2Id = null;
+        for (let deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+          if (!sess2Id) {
+            const listNow = await rpcLocal19("session.list", {}, "19-list-2-after");
+            sess2Id = listNow.find((s) => !beforeIds2.has(s.id))?.id ?? null;
+            if (sess2Id) createdSessionIds.push(sess2Id);
+          }
+          if (sess2Id) {
+            const det = await rpcLocal19("session.get", { sessionId: sess2Id }, "19-poll-2");
+            if (det?.session?.status === "idle") break;
+          }
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        await dPage
+          .locator('[data-message-role="assistant"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 10_000 });
+        if ((await dPage.locator('[data-testid="mcp-runtime-warning-card"]').count()) !== 0) {
+          throw new Error("19 正常会话不应显示 mcp-runtime-warning-card");
+        }
+
+        const telemetry = await collectDomTelemetry(dPage);
+        if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`19 MCP 提示场景遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+
+        return {
+          screenshot: warningCardShot,
+          settingsFailureShot,
+          telemetry,
+          warnText
+        };
+      } finally {
+        if (desktop19Ctx) await desktop19Ctx.close().catch(() => {});
+        for (const sid of createdSessionIds) {
+          await rpcLocal19("session.delete", { sessionId: sid }, "19-del-sess").catch(() => {});
+        }
+        if (settingsPatched && origSettings) {
+          await rpcLocal19(
+            "settings.update",
+            {
+              activeModelId: origSettings.activeModelId ?? "",
+              providers: origSettings.providers ?? [],
+              models: origSettings.models ?? [],
+              mcpServers: origSettings.mcpServers ?? []
+            },
+            "19-restore-settings"
           ).catch(() => {});
         }
       }

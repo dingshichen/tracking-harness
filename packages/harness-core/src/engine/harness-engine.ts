@@ -3072,7 +3072,8 @@ export class HarnessEngine {
       const { agent, existingEvents, cleanupMcp } = await this.buildAgentForSession(
         session,
         settings,
-        modelTarget
+        modelTarget,
+        { runId }
       );
       const turnUserMessageId =
         meta?.userMessageId ?? findLastUserMessageId(resolveEffectiveEvents(existingEvents));
@@ -3598,7 +3599,8 @@ export class HarnessEngine {
   private async buildAgentForSession(
     session: SessionSummary,
     settings: HarnessSettings,
-    primaryTarget: ResolvedModelExecutionTarget
+    primaryTarget: ResolvedModelExecutionTarget,
+    options?: { runId?: string }
   ): Promise<{
     agent: DeepAgent;
     model: ReturnType<typeof createChatModel>;
@@ -3629,22 +3631,72 @@ export class HarnessEngine {
         this.mcpAssetsCache.set(srv.id, mcpToolset.serverAssets[srv.id]!);
       }
     }
-    const hasToolCountSync = allowedMcpServers.some((srv) => {
-      const counted = mcpToolset.serverToolCounts[srv.id];
-      return counted !== undefined && counted !== srv.toolCount;
+    const failureById = new Map(mcpToolset.failures.map((f) => [f.serverId, f]));
+    const succeededSet = new Set(mcpToolset.succeededServerIds);
+    const hasMcpRuntimeSync = allowedMcpServers.some((srv) => {
+      const failure = failureById.get(srv.id);
+      if (failure) {
+        return (
+          srv.toolCount !== 0 ||
+          srv.lastTestStatus !== "error" ||
+          srv.lastTestError !== failure.error
+        );
+      }
+      if (succeededSet.has(srv.id)) {
+        const counted = mcpToolset.serverToolCounts[srv.id];
+        return (
+          (counted !== undefined && counted !== srv.toolCount) ||
+          srv.lastTestStatus === "error" ||
+          Boolean(srv.lastTestError)
+        );
+      }
+      return false;
     });
-    if (hasToolCountSync) {
+    if (hasMcpRuntimeSync) {
       const savedRaw = await this.driver.persistence.settings.get();
       if (savedRaw) {
         const normalized = normalizeHarnessSettings(savedRaw, this.defaultSettings);
         const syncedMcp = normalized.mcpServers.map((srv) => {
-          const counted = mcpToolset.serverToolCounts[srv.id];
-          return counted !== undefined && counted !== srv.toolCount
-            ? { ...srv, toolCount: counted }
-            : srv;
+          const failure = failureById.get(srv.id);
+          if (failure) {
+            return {
+              ...srv,
+              toolCount: 0,
+              lastTestedAt: failure.testedAt,
+              lastTestStatus: "error" as const,
+              lastTestError: failure.error
+            };
+          }
+          if (succeededSet.has(srv.id)) {
+            const counted = mcpToolset.serverToolCounts[srv.id];
+            const recovered = srv.lastTestStatus === "error" || Boolean(srv.lastTestError);
+            return {
+              ...srv,
+              toolCount: counted ?? srv.toolCount,
+              ...(recovered
+                ? {
+                    lastTestedAt: nowIso(),
+                    lastTestStatus: "ok" as const,
+                    lastTestError: undefined
+                  }
+                : {})
+            };
+          }
+          return srv;
         });
         await this.driver.persistence.settings.save({ ...normalized, mcpServers: syncedMcp });
       }
+    }
+    if (options?.runId && mcpToolset.failures.length > 0) {
+      await this.emitEvent(session.id, options.runId, {
+        type: "mcp.warning",
+        failures: mcpToolset.failures.map((f) => ({
+          serverId: f.serverId,
+          serverName: f.serverName,
+          ...(f.transport ? { transport: f.transport } : {}),
+          error: f.error
+        }))
+      });
     }
     const initialArtifactVersions = buildArtifactVersionMap(existingEvents);
 
