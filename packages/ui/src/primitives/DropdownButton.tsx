@@ -163,17 +163,36 @@ export const DropdownButton = React.forwardRef<HTMLButtonElement, DropdownButton
     );
 
     const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
+    const highlightedIndexRef = useRef<number>(highlightedIndex);
+    highlightedIndexRef.current = highlightedIndex;
+    const wasOpenRef = useRef<boolean>(false);
+
+    // 仅在菜单关闭时清理高亮，避免关闭态下因父组件重建 items 数组反复调度 setState
+    useEffect(() => {
+      if (!isOpen && highlightedIndexRef.current !== -1) {
+        setHighlightedIndex(-1);
+      }
+    }, [isOpen]);
 
     useEffect(() => {
       if (!isOpen) {
-        setHighlightedIndex(-1);
+        wasOpenRef.current = false;
         return;
       }
+      const justOpened = !wasOpenRef.current;
+      wasOpenRef.current = true;
+      const currentIdx = highlightedIndexRef.current;
+      const isCurrentValid =
+        currentIdx >= 0 && currentIdx < flatItems.length && !flatItems[currentIdx]?.disabled;
+      if (!justOpened && isCurrentValid) {
+        return;
+      }
+
       const selectedIdx = flatItems.findIndex((it) => it.selected && !it.disabled);
-      if (selectedIdx >= 0) {
-        setHighlightedIndex(selectedIdx);
-      } else {
-        setHighlightedIndex(flatItems.findIndex((it) => !it.disabled));
+      const nextIdx =
+        selectedIdx >= 0 ? selectedIdx : flatItems.findIndex((it) => !it.disabled);
+      if (currentIdx !== nextIdx) {
+        setHighlightedIndex(nextIdx);
       }
     }, [isOpen, flatItems]);
 

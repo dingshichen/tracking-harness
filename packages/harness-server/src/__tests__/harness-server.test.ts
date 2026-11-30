@@ -2470,8 +2470,10 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     };
     expect(pngAtt.kind).toBe("image");
     expect(pngAtt.mimeType).toBe("image/png");
-    const savedPng = await driver.fs.read(pngAtt.path);
-    expect(savedPng).toContain("[base64:image/png]");
+    const savedPngBytes = await driver.fs.readBinary!(pngAtt.path);
+    expect(Buffer.from(savedPngBytes).equals(Buffer.from(tinyPngB64, "base64"))).toBe(true);
+    const savedPngText = await driver.fs.read(pngAtt.path);
+    expect(savedPngText).not.toContain("[base64:");
 
     // 2) 传非图片占位 mimeType (application/octet-stream) 上传 .jpg
     const jpgRes = await fetch(`${baseUrl}/upload`, {
@@ -2491,8 +2493,8 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     };
     expect(jpgAtt.kind).toBe("image");
     expect(jpgAtt.mimeType).toBe("image/jpeg");
-    const savedJpg = await driver.fs.read(jpgAtt.path);
-    expect(savedJpg).toContain("[base64:image/jpeg]");
+    const savedJpgBytes = await driver.fs.readBinary!(jpgAtt.path);
+    expect(Buffer.from(savedJpgBytes).equals(Buffer.from(fakeJpgB64, "base64"))).toBe(true);
 
     // 3) Web 正常携带 file.type 时不得回退
     const webRes = await fetch(`${baseUrl}/upload`, {
@@ -2878,4 +2880,198 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     expect(preflightRes.ok).toBe(true);
     expect(preflightRes.headers.get("access-control-allow-private-network")).toBe("true");
   });
+
+  it("writes raw bytes to session/worktree workspace on POST /upload and validates errors (#175)", async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-upload-175-"));
+    const repoDir = path.join(baseDir, "repo");
+    const dataDir = path.join(baseDir, "data");
+    await fs.mkdir(repoDir, { recursive: true });
+    await fs.mkdir(dataDir, { recursive: true });
+
+    await execFileAsync("git", ["init"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["config", "user.name", "Test Upload 175"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["config", "user.email", "upload175@example.com"], { cwd: repoDir, windowsHide: true });
+    await fs.writeFile(path.join(repoDir, "README.md"), "# Upload 175 Repo\n", "utf8");
+    await execFileAsync("git", ["add", "README.md"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["branch", "-M", "main"], { cwd: repoDir, windowsHide: true });
+
+    const driver = createLocalDriver({
+      workspaceRoot: repoDir,
+      dbPath: path.join(dataDir, "harness.db"),
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(baseDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
+
+    const rpc = async (method: string, params: unknown) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    await rpc("settings.update", {
+      activeModelId: "prov-m175::vision-mock",
+      providers: [{ id: "prov-m175", name: "Mock", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-m175::vision-mock",
+          providerId: "prov-m175",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock Vision 175",
+          enabled: true,
+          supportsVision: true,
+          supportsReasoning: false,
+          supportedReasoningEfforts: [],
+          reasoningEffort: "low",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 4096,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ],
+      worktreePreferences: { worktreeBranchPrefix: "feat/", defaultUseWorktree: false }
+    });
+
+    const wtRes = await rpc("session.create", {
+      title: "Upload 175 Worktree",
+      useWorktree: true
+    });
+    expect(wtRes.error).toBeUndefined();
+    const wtSession = wtRes.result as {
+      id: string;
+      workspaceRoot: string;
+      worktree?: { path: string; branch: string };
+    };
+    expect(wtSession.worktree).toBeDefined();
+
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64"
+    );
+    const pdfBytes = Buffer.from("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\n%%EOF", "latin1");
+    const mdText = "# Worktree Attachment\n\n原始文本内容 175\n";
+    const jsonText = '{"ok":true,"issue":175}\n';
+
+    const uploadToSession = async (name: string, buf: Buffer, mimeType: string) => {
+      const res = await fetch(`${baseUrl}/upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          mimeType,
+          sessionId: wtSession.id,
+          contentBase64: buf.toString("base64")
+        })
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as {
+        id: string;
+        kind: string;
+        name: string;
+        path: string;
+        mimeType?: string;
+        sizeBytes?: number;
+      };
+    };
+
+    const pngAtt = await uploadToSession("wt-shot.png", pngBytes, "image/png");
+    const pdfAtt = await uploadToSession("wt-manual.pdf", pdfBytes, "application/pdf");
+    const mdAtt = await uploadToSession("wt-notes.md", Buffer.from(mdText, "utf8"), "text/markdown");
+    const jsonAtt = await uploadToSession("wt-config.json", Buffer.from(jsonText, "utf8"), "application/json");
+
+    // 1) 文件仅落在 Worktree 的 /.tracking-harness/uploads/ 下，且内容为原始字节（无 [base64:] 包装）
+    for (const [att, expectedBuf] of [
+      [pngAtt, pngBytes],
+      [pdfAtt, pdfBytes],
+      [mdAtt, Buffer.from(mdText, "utf8")],
+      [jsonAtt, Buffer.from(jsonText, "utf8")]
+    ] as const) {
+      expect(att.path.startsWith("/.tracking-harness/uploads/")).toBe(true);
+      const wtDiskPath = path.join(wtSession.worktree!.path, att.path.replace(/^\/+/, ""));
+      const mainDiskPath = path.join(repoDir, att.path.replace(/^\/+/, ""));
+      const actualBuf = await fs.readFile(wtDiskPath);
+      expect(actualBuf.equals(expectedBuf)).toBe(true);
+      expect(actualBuf.toString("latin1")).not.toContain("[base64:");
+      await expect(fs.access(mainDiskPath)).rejects.toThrow();
+    }
+
+    // 2) 会话内 workspace.readFile 与 Agent read_file 均能读取 worktree 内文件真实内容
+    const readMdRpc = await rpc("workspace.readFile", { sessionId: wtSession.id, path: mdAtt.path });
+    expect((readMdRpc.result as { content: string }).content).toBe(mdText);
+    const readMainErr = await rpc("workspace.readFile", { path: mdAtt.path });
+    expect(readMainErr.error).toBeDefined();
+
+    await rpc("session.send", {
+      sessionId: wtSession.id,
+      content: `[read:${pdfAtt.path}] 请确认 Worktree PDF 附件`,
+      attachments: [pngAtt, pdfAtt, mdAtt, jsonAtt]
+    });
+
+    const deadline = Date.now() + 15_000;
+    type SessionDetailShape = {
+      session: { status: string };
+      events: Array<{ event: { type: string; toolName?: string; result?: string } }>;
+    };
+    let detailResult: SessionDetailShape | undefined;
+    while (Date.now() < deadline) {
+      const detRes = await rpc("session.get", { sessionId: wtSession.id });
+      const det = detRes.result as SessionDetailShape | undefined;
+      if (det?.session.status === "idle") {
+        detailResult = det;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    expect(detailResult?.session.status).toBe("idle");
+    const toolEv = detailResult?.events.find(
+      (e) => e.event.type === "tool.completed" && e.event.toolName === "read_file"
+    );
+    expect(toolEv?.event.result).toContain(`application/pdf，${pdfBytes.byteLength} 字节`);
+
+    // 3) 异常参数与无效 sessionId 返回简体中文错误提示
+    const missingBodyRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "empty.txt" })
+    });
+    expect(missingBodyRes.status).toBe(400);
+    expect(((await missingBodyRes.json()) as { error: string }).error).toContain("上传参数无效");
+
+    const badNameRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "..", contentBase64: "AAAA" })
+    });
+    expect(badNameRes.status).toBe(400);
+    expect(((await badNameRes.json()) as { error: string }).error).toContain("文件名无效");
+
+    const missingSessRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "orphan.txt",
+        contentBase64: Buffer.from("x").toString("base64"),
+        sessionId: "sess_not_exists_175"
+      })
+    });
+    expect(missingSessRes.status).toBe(404);
+    expect(((await missingSessRes.json()) as { error: string }).error).toContain("未找到目标会话");
+
+    await rpc("session.delete", {
+      sessionId: wtSession.id,
+      removeWorktree: true,
+      forceRemoveWorktree: true,
+      deleteWorktreeBranch: true
+    });
+  }, 25_000);
 });

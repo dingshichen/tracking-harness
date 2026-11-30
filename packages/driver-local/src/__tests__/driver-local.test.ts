@@ -1618,4 +1618,36 @@ describe("driver-local", () => {
     await expect(fsDriver.lsInfo("/")).resolves.toEqual(expect.any(Array));
     await expect(fsDriver.exists("/__non_existent_probe__")).resolves.toBe(false);
   });
+
+  it("writes and reads raw binary bytes losslessly with traversal protection and root isolation (#175)", async () => {
+    const baseDir = resources.trackDir(await fs.mkdtemp(path.join(os.tmpdir(), "th-local-bin-175-")));
+    const rootMain = path.join(baseDir, "main");
+    const rootWt = path.join(baseDir, "wt");
+    await fs.mkdir(rootMain, { recursive: true });
+    await fs.mkdir(rootWt, { recursive: true });
+
+    const fsDriver = new LocalFileSystemDriver(rootMain);
+    const pngAndNonUtf8Bytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0xff, 0xfe, 0x80, 0x9f, 0x7f, 0x25, 0x50, 0x44, 0x46
+    ]);
+
+    const writeRes = await fsDriver.writeBinary("/.tracking-harness/uploads/raw.png", pngAndNonUtf8Bytes);
+    expect(writeRes).toEqual({ path: "/.tracking-harness/uploads/raw.png" });
+
+    const readBack = await fsDriver.readBinary("/.tracking-harness/uploads/raw.png");
+    expect(Buffer.from(readBack).equals(Buffer.from(pngAndNonUtf8Bytes))).toBe(true);
+
+    // 路径穿越必须被拦截
+    await expect(fsDriver.readBinary("../../outside.bin")).rejects.toThrow(/traversal denied/);
+    const badWrite = await fsDriver.writeBinary("../../outside.bin", pngAndNonUtf8Bytes);
+    expect(badWrite.error).toMatch(/traversal denied/);
+
+    // withRootPath 隔离写入另一目录
+    const wtFs = fsDriver.withRootPath(rootWt);
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x00, 0xd1]);
+    await wtFs.writeBinary!("/.tracking-harness/uploads/doc.pdf", pdfBytes);
+    expect(await fsDriver.exists("/.tracking-harness/uploads/doc.pdf")).toBe(false);
+    expect(Buffer.from(await wtFs.readBinary!("/.tracking-harness/uploads/doc.pdf")).equals(Buffer.from(pdfBytes))).toBe(true);
+  });
 });

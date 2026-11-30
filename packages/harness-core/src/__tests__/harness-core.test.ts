@@ -44,6 +44,7 @@ import {
   createChatModel,
   createHarnessCompositeBackend,
   DeterministicMockChatModel,
+  DriverSandboxBackend,
   fetchExternalModelCatalog,
   HarnessEngine,
   HarnessMcpManager,
@@ -4552,6 +4553,222 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       expect(det2.events.some((e) => e.event.type === "mcp.warning")).toBe(false);
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  }, 25_000);
+
+  it("supports raw binary read/readRaw/downloadFiles/uploadFiles, vision raw PNG, and worktree upload sync (#175)", async () => {
+    const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), "th-core-bin-175-"));
+    const mainRoot = path.join(tmpBase, "main");
+    const wtRoot = path.join(tmpBase, "worktree");
+    await fs.mkdir(mainRoot, { recursive: true });
+    await fs.mkdir(wtRoot, { recursive: true });
+
+    const createDiskFs = (root: string): IFileSystemDriver => {
+      const resolveTarget = (filePath: string) => {
+        const rel = filePath.replaceAll("\\", "/").replace(/^\/+/, "");
+        const abs = path.resolve(root, rel);
+        const normRoot = path.resolve(root);
+        if (abs !== normRoot && !abs.startsWith(normRoot + path.sep)) {
+          throw new Error(`Path traversal denied: ${filePath}`);
+        }
+        return { abs, relPosix: `/${rel}` };
+      };
+      return {
+        id: `disk-fs:${root}`,
+        getRootPath: () => root,
+        setRootPath: async () => {},
+        withRootPath: (next) => createDiskFs(next),
+        lsInfo: async () => [],
+        read: async (filePath, offset = 0, limit = 500) => {
+          const { abs } = resolveTarget(filePath);
+          const text = await fs.readFile(abs, "utf8");
+          return text.split(/\r?\n/).slice(offset, offset + limit).join("\n");
+        },
+        readRaw: async (filePath) => {
+          const { abs } = resolveTarget(filePath);
+          const [text, st] = await Promise.all([fs.readFile(abs, "utf8"), fs.stat(abs)]);
+          return {
+            content: text.split(/\r?\n/),
+            createdAt: st.birthtime.toISOString(),
+            modifiedAt: st.mtime.toISOString()
+          };
+        },
+        readBinary: async (filePath) => {
+          const { abs } = resolveTarget(filePath);
+          const buf = await fs.readFile(abs);
+          return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        },
+        write: async (filePath, content) => {
+          const { abs, relPosix } = resolveTarget(filePath);
+          await fs.mkdir(path.dirname(abs), { recursive: true });
+          await fs.writeFile(abs, content, "utf8");
+          return { path: relPosix };
+        },
+        writeBinary: async (filePath, content) => {
+          const { abs, relPosix } = resolveTarget(filePath);
+          await fs.mkdir(path.dirname(abs), { recursive: true });
+          await fs.writeFile(abs, content);
+          return { path: relPosix };
+        },
+        edit: async () => ({ error: "not implemented" }),
+        globInfo: async () => [],
+        grepRaw: async () => [],
+        exists: async (filePath) => {
+          try {
+            await fs.access(resolveTarget(filePath).abs);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        tree: async () => []
+      };
+    };
+
+    try {
+      const diskFs = createDiskFs(mainRoot);
+      const baseDriver = createInMemoryDriver();
+      const shell: IShellDriver = {
+        id: "noop-shell",
+        execute: async () => ({ output: "", exitCode: 0, truncated: false })
+      };
+
+      // 1) DriverSandboxBackend 对 PNG / PDF / ZIP 返回原始 Uint8Array；对 .md / .yaml 返回文本
+      const rawPngBytes = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64"
+      );
+      const rawPdfBytes = Buffer.from("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\n%%EOF", "latin1");
+      const rawZipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+      await diskFs.writeBinary!("/.tracking-harness/uploads/shot.png", rawPngBytes);
+      await diskFs.writeBinary!("/.tracking-harness/uploads/manual.pdf", rawPdfBytes);
+      await diskFs.write("/.tracking-harness/uploads/note.md", "# Raw Note\nLine B\n");
+      await diskFs.write("/config.yaml", "key: value\n");
+
+      const backend = new DriverSandboxBackend(diskFs, shell);
+      const pngRead = await backend.read("/.tracking-harness/uploads/shot.png");
+      expect(pngRead.mimeType).toBe("image/png");
+      expect(pngRead.content).toBeInstanceOf(Uint8Array);
+      expect(Buffer.from(pngRead.content as Uint8Array).equals(rawPngBytes)).toBe(true);
+
+      const pdfReadRaw = await backend.readRaw("/.tracking-harness/uploads/manual.pdf");
+      expect(pdfReadRaw.data && "mimeType" in pdfReadRaw.data ? pdfReadRaw.data.mimeType : "").toBe(
+        "application/pdf"
+      );
+      expect(
+        Buffer.from((pdfReadRaw.data?.content ?? new Uint8Array()) as Uint8Array).equals(rawPdfBytes)
+      ).toBe(true);
+
+      const yamlRead = await backend.read("/config.yaml");
+      expect(yamlRead.mimeType).toBe("text/plain");
+      expect(yamlRead.content).toBe("key: value\n");
+
+      const upRes = await backend.uploadFiles([["/.tracking-harness/uploads/bundle.zip", rawZipBytes]]);
+      expect(upRes).toEqual([{ path: "/.tracking-harness/uploads/bundle.zip", error: null }]);
+      const dlRes = await backend.downloadFiles([
+        "/.tracking-harness/uploads/bundle.zip",
+        "/.tracking-harness/uploads/missing.bin"
+      ]);
+      expect(dlRes[0]?.error).toBeNull();
+      expect(Buffer.from(dlRes[0]?.content ?? []).equals(rawZipBytes)).toBe(true);
+      expect(dlRes[1]?.error).toBe("file_not_found");
+
+      // 2) HarnessEngine 视觉模型读取原始 PNG 字节（无 [base64:...] 包装）并支持草稿上传同步到 Worktree
+      const capturedMessages: unknown[] = [];
+      const origStream = DeterministicMockChatModel.prototype._streamResponseChunks;
+      const streamSpy = vi
+        .spyOn(DeterministicMockChatModel.prototype, "_streamResponseChunks")
+        .mockImplementation(async function* (
+          this: DeterministicMockChatModel,
+          messages,
+          options,
+          runManager
+        ) {
+          capturedMessages.push(messages);
+          yield* origStream.call(this, messages, options, runManager);
+        });
+
+      const driver: IHarnessDriver = {
+        ...baseDriver,
+        fs: diskFs,
+        shell,
+        env: {
+          ...baseDriver.env,
+          getEnvironmentInfo: async (activeRoot) => ({
+            hostLabel: "Disk Host",
+            mode: "local",
+            platform: process.platform,
+            workspaceRoots: [mainRoot],
+            activeRoot,
+            isGitRepo: true,
+            gitRepoRoot: mainRoot,
+            gitBranch: "main",
+            vncAvailable: false
+          }),
+          createGitWorktree: async (opts) => ({
+            path: wtRoot,
+            branch: opts.branchName ?? "th/wt-175",
+            repoRoot: opts.workspaceRoot,
+            baseBranch: "main",
+            createdAt: new Date().toISOString()
+          })
+        }
+      };
+
+      try {
+        const engine = new HarnessEngine({ driver });
+        await enableMockProviderAndModel(engine);
+        const wtSess = await engine.createSession({ title: "Raw Binary WT", useWorktree: true });
+        expect(wtSess.workspaceRoot).toBe(wtRoot);
+
+        // 模拟用户先在默认工作区根上传了 PNG（草稿态），再于 Worktree 会话发送
+        const preUploadPath = "/.tracking-harness/uploads/shot.png";
+        const imgAtt = {
+          id: "att-raw-png",
+          kind: "image" as const,
+          name: "shot.png",
+          path: preUploadPath,
+          mimeType: "image/png",
+          sizeBytes: rawPngBytes.byteLength
+        };
+
+        await engine.sendMessage({
+          sessionId: wtSess.id,
+          content: `[read:${preUploadPath}] 请读取原图`,
+          attachments: [imgAtt]
+        });
+        await waitForStatus(engine, wtSess.id, "idle");
+
+        // 同步到 Worktree 目录且字节无损
+        const copiedBytes = await fs.readFile(path.join(wtRoot, preUploadPath));
+        expect(copiedBytes.equals(rawPngBytes)).toBe(true);
+
+        // 视觉模型收到标准 data:image/png;base64,...
+        const firstTurnMsgs = capturedMessages[0] as Array<{
+          content: unknown;
+          getType?: () => string;
+          _getType?: () => string;
+        }>;
+        const humanMsg = firstTurnMsgs.find(
+          (m) => (m.getType?.() === "human" || m._getType?.() === "human") && Array.isArray(m.content)
+        );
+        expect(JSON.stringify(humanMsg?.content)).toContain(
+          `data:image/png;base64,${rawPngBytes.toString("base64")}`
+        );
+
+        // 会话内 read_file 读取到真实二进制文件
+        const det = await engine.getSessionDetail(wtSess.id, 0);
+        const readToolEv = det.events.find(
+          (e) => e.event.type === "tool.completed" && e.event.toolName === "read_file"
+        );
+        expect(readToolEv?.event.type === "tool.completed" ? readToolEv.event.result : "").toContain(
+          `image/png，${rawPngBytes.byteLength} 字节`
+        );
+      } finally {
+        streamSpy.mockRestore();
+      }
+    } finally {
+      await fs.rm(tmpBase, { recursive: true, force: true });
     }
   }, 25_000);
 });

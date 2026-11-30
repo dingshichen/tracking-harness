@@ -8,6 +8,65 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   avif: "image/avif"
 };
 
+const BINARY_MIME_BY_EXT: Record<string, string> = {
+  ...IMAGE_MIME_BY_EXT,
+  heic: "image/heic",
+  heif: "image/heif",
+  ico: "image/x-icon",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  aiff: "audio/aiff",
+  aac: "audio/aac",
+  ogg: "audio/ogg",
+  flac: "audio/flac",
+  m4a: "audio/mp4",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mpeg: "video/mpeg",
+  mpg: "video/mpeg",
+  mov: "video/quicktime",
+  avi: "video/x-msvideo",
+  flv: "video/x-flv",
+  wmv: "video/x-ms-wmv",
+  "3gpp": "video/3gpp",
+  mkv: "video/x-matroska",
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  odt: "application/vnd.oasis.opendocument.text",
+  ods: "application/vnd.oasis.opendocument.spreadsheet",
+  odp: "application/vnd.oasis.opendocument.presentation",
+  epub: "application/epub+zip",
+  zip: "application/zip",
+  gz: "application/gzip",
+  tgz: "application/gzip",
+  tar: "application/x-tar",
+  bz2: "application/x-bzip2",
+  xz: "application/x-xz",
+  "7z": "application/x-7z-compressed",
+  rar: "application/vnd.rar",
+  jar: "application/java-archive",
+  woff: "font/woff",
+  woff2: "font/woff2",
+  ttf: "font/ttf",
+  otf: "font/otf",
+  wasm: "application/wasm",
+  bin: "application/octet-stream",
+  exe: "application/octet-stream",
+  dll: "application/octet-stream",
+  so: "application/octet-stream",
+  dylib: "application/octet-stream",
+  db: "application/octet-stream",
+  sqlite: "application/octet-stream",
+  sqlite3: "application/octet-stream"
+};
+
 const FILE_MIME_BY_EXT: Record<string, string> = {
   svg: "image/svg+xml",
   pdf: "application/pdf",
@@ -39,6 +98,12 @@ const FILE_MIME_BY_EXT: Record<string, string> = {
   toml: "text/plain"
 };
 
+const TEXT_READ_SAFE_MIMES = new Set([
+  "application/json",
+  "application/javascript",
+  "image/svg+xml"
+]);
+
 function extractFileExtension(filename: string): string {
   const base = filename.split(/[\\/]/).pop() ?? "";
   const dotIdx = base.lastIndexOf(".");
@@ -57,15 +122,45 @@ export function inferImageMimeTypeFromFilename(filename: string): string | undef
 }
 
 /**
+ * 仅对已知二进制扩展名返回 MIME 类型，文本与未知扩展名返回 undefined。
+ *
+ * @author ding.shichen
+ */
+export function inferBinaryMimeTypeFromFilename(filename: string): string | undefined {
+  const ext = extractFileExtension(filename);
+  return ext ? BINARY_MIME_BY_EXT[ext] : undefined;
+}
+
+/**
+ * 为 Deep Agents 文件读取返回安全的 MIME 类型：
+ * 已知二进制文件返回精确二进制 MIME（触发原始字节返回），
+ * 其余文本或未知扩展名返回 Deep Agents 认可的文本 MIME（避免源码被误判为二进制）。
+ *
+ * @author ding.shichen
+ */
+export function inferWorkspaceReadMimeType(filename: string): string {
+  const binaryMime = inferBinaryMimeTypeFromFilename(filename);
+  if (binaryMime) return binaryMime;
+  const ext = extractFileExtension(filename);
+  const candidate = ext ? FILE_MIME_BY_EXT[ext] : undefined;
+  if (candidate && (candidate.startsWith("text/") || TEXT_READ_SAFE_MIMES.has(candidate))) {
+    return candidate;
+  }
+  return "text/plain";
+}
+
+/**
  * 根据文件名扩展名推断 MIME 类型（兼容图片、文档、文本与通用二进制兜底）。
  *
  * @author ding.shichen
  */
 export function inferMimeTypeFromFilename(filename: string): string {
-  const imageMime = inferImageMimeTypeFromFilename(filename);
-  if (imageMime) return imageMime;
   const ext = extractFileExtension(filename);
-  return (ext && FILE_MIME_BY_EXT[ext]) || "application/octet-stream";
+  if (ext) {
+    if (BINARY_MIME_BY_EXT[ext]) return BINARY_MIME_BY_EXT[ext]!;
+    if (FILE_MIME_BY_EXT[ext]) return FILE_MIME_BY_EXT[ext]!;
+  }
+  return "application/octet-stream";
 }
 
 /**

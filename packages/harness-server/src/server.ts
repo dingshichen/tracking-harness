@@ -142,36 +142,51 @@ export async function createHarnessServer(
     const body = request.body as
       | { name?: string; contentBase64?: string; mimeType?: string; sessionId?: string }
       | undefined;
-    if (!body?.name || typeof body.contentBase64 !== "string") {
-      return reply.status(400).send({ error: "Expected { name, contentBase64 }" });
+    if (!body || typeof body.name !== "string" || !body.name.trim() || typeof body.contentBase64 !== "string") {
+      return reply.status(400).send({ error: "上传参数无效，缺少文件名或文件内容。" });
     }
+    const rawBaseName = path.basename(body.name.trim());
+    if (!rawBaseName || rawBaseName === "." || rawBaseName === "..") {
+      return reply.status(400).send({ error: "文件名无效，无法上传附件。" });
+    }
+    const safeName = rawBaseName.replace(/[^a-zA-Z0-9._-]/g, "_");
+    if (!safeName || safeName === "." || safeName === "..") {
+      return reply.status(400).send({ error: "文件名无效，无法上传附件。" });
+    }
+
     let targetFs = driver.fs;
-    if (body.sessionId && driver.fs.withRootPath) {
-      const session = await driver.persistence.sessions.get(body.sessionId);
-      if (session && session.workspaceRoot !== driver.fs.getRootPath()) {
+    const requestedSessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+    if (requestedSessionId) {
+      const session = await driver.persistence.sessions.get(requestedSessionId);
+      if (!session) {
+        return reply.status(404).send({ error: "未找到目标会话，无法上传附件。" });
+      }
+      if (session.workspaceRoot !== driver.fs.getRootPath() && driver.fs.withRootPath) {
         targetFs = driver.fs.withRootPath(session.workspaceRoot);
       }
     }
-    const safeName = path.basename(body.name).replace(/[^a-zA-Z0-9._-]/g, "_");
-    const relPath = `/.tracking-harness/uploads/${Date.now()}_${safeName}`;
+
+    const stamp = Date.now();
+    let relPath = `/.tracking-harness/uploads/${stamp}_${safeName}`;
+    if (await targetFs.exists(relPath)) {
+      relPath = `/.tracking-harness/uploads/${stamp}_${createId("u")}_${safeName}`;
+    }
+
     const decoded = Buffer.from(body.contentBase64, "base64");
     const resolved = resolveAttachmentMimeAndKind(safeName, body.mimeType);
     const effectiveMimeType = resolved.mimeType;
-    const isText =
-      (effectiveMimeType ?? "").startsWith("text/") ||
-      /\.(md|txt|json|ts|tsx|js|py)$/i.test(safeName);
-    await targetFs.write(
-      relPath,
-      isText
-        ? decoded.toString("utf8")
-        : `[base64:${effectiveMimeType ?? "application/octet-stream"}]\n${body.contentBase64}`
-    );
+    const writeRes = targetFs.writeBinary
+      ? await targetFs.writeBinary(relPath, decoded)
+      : await targetFs.write(relPath, decoded.toString("utf8"));
+    if (writeRes.error) {
+      return reply.status(500).send({ error: `写入附件失败：${writeRes.error}` });
+    }
 
     const attachment: AttachmentRef = {
       id: createId("att"),
       kind: resolved.kind,
       name: safeName,
-      path: relPath,
+      path: writeRes.path ?? relPath,
       mimeType: effectiveMimeType,
       sizeBytes: decoded.byteLength
     };

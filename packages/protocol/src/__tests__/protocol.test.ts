@@ -67,8 +67,10 @@ import {
   WorktreePreferencesPatchSchema,
   WorktreePreferencesSchema,
   WsTicketRequestSchema,
+  inferBinaryMimeTypeFromFilename,
   inferImageMimeTypeFromFilename,
   inferMimeTypeFromFilename,
+  inferWorkspaceReadMimeType,
   resolveAttachmentMimeAndKind
 } from "../index.js";
 
@@ -1629,5 +1631,32 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
       kind: "file",
       mimeType: "application/pdf"
     });
+  });
+
+  it("classifies binary vs text workspace MIME types safely (#175)", () => {
+    expect(inferBinaryMimeTypeFromFilename("photo.PNG")).toBe("image/png");
+    expect(inferBinaryMimeTypeFromFilename("manual.PDF")).toBe("application/pdf");
+    expect(inferBinaryMimeTypeFromFilename("bundle.zip")).toBe("application/zip");
+    expect(inferBinaryMimeTypeFromFilename("sheet.xlsx")).toBe(
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    expect(inferBinaryMimeTypeFromFilename("clip.mp4")).toBe("video/mp4");
+    expect(inferBinaryMimeTypeFromFilename("voice.mp3")).toBe("audio/mpeg");
+    expect(inferBinaryMimeTypeFromFilename("notes.md")).toBeUndefined();
+    expect(inferBinaryMimeTypeFromFilename("data.json")).toBeUndefined();
+    expect(inferBinaryMimeTypeFromFilename("app.ts")).toBeUndefined();
+    expect(inferBinaryMimeTypeFromFilename("Dockerfile")).toBeUndefined();
+
+    expect(inferWorkspaceReadMimeType("diagram.png")).toBe("image/png");
+    expect(inferWorkspaceReadMimeType("manual.pdf")).toBe("application/pdf");
+    expect(inferWorkspaceReadMimeType("archive.zip")).toBe("application/zip");
+    expect(inferWorkspaceReadMimeType("notes.md")).toBe("text/markdown");
+    expect(inferWorkspaceReadMimeType("data.json")).toBe("application/json");
+    expect(inferWorkspaceReadMimeType("vector.svg")).toBe("image/svg+xml");
+    expect(inferWorkspaceReadMimeType("config.yaml")).toBe("text/plain");
+    expect(inferWorkspaceReadMimeType("Dockerfile")).toBe("text/plain");
+
+    expect(inferMimeTypeFromFilename("bundle.zip")).toBe("application/zip");
+    expect(inferMimeTypeFromFilename("archive.bin")).toBe("application/octet-stream");
   });
 });

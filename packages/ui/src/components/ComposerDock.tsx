@@ -839,7 +839,10 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     for (const item of items) {
       try {
         const payload = await resolvePayload(item);
-        const ref = await client.uploadFile(payload);
+        const ref = await client.uploadFile({
+          ...payload,
+          ...(originSessionId ? { sessionId: originSessionId } : {})
+        });
         addPendingAttachment(ref, originSessionId);
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
@@ -891,6 +894,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   };
 
   const handleBrowserFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const originSessionId = useHarnessStore.getState().activeSessionId;
     const inputEl = e.currentTarget ?? e.target;
     const files = Array.from(inputEl.files ?? []);
     inputEl.value = "";
@@ -901,7 +905,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         contentBase64: arrayBufferToBase64(await file.arrayBuffer()),
         mimeType: file.type
       }),
-      (file) => file.name
+      (file) => file.name,
+      originSessionId
     );
   };
 

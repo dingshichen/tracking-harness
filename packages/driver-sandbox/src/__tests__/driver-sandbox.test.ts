@@ -365,4 +365,33 @@ describe("driver-sandbox", () => {
       await fs.rm(tempBase, { recursive: true, force: true });
     }
   });
+
+  it("writes and reads raw binary bytes losslessly with traversal protection and root isolation (#175)", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-sbx-bin-175-"));
+    tmpDirs.push(base);
+    const wsMain = path.join(base, "ws-main");
+    const wsWt = path.join(base, "ws-wt");
+    await fs.mkdir(wsMain, { recursive: true });
+    await fs.mkdir(wsWt, { recursive: true });
+
+    const fsDriver = new SandboxVolumeFsDriver(wsMain);
+    const rawBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0xff, 0xfe, 0x80, 0x50, 0x4b, 0x03, 0x04
+    ]);
+
+    const writeRes = await fsDriver.writeBinary("/.tracking-harness/uploads/raw.zip", rawBytes);
+    expect(writeRes).toEqual({ path: "/.tracking-harness/uploads/raw.zip" });
+    const readBack = await fsDriver.readBinary("/.tracking-harness/uploads/raw.zip");
+    expect(Buffer.from(readBack).equals(Buffer.from(rawBytes))).toBe(true);
+
+    await expect(fsDriver.readBinary("../../etc/passwd")).rejects.toThrow(/traversal denied/);
+    const badWrite = await fsDriver.writeBinary("../../outside.bin", rawBytes);
+    expect(badWrite.error).toMatch(/traversal denied/);
+
+    const wtFs = fsDriver.withRootPath(wsWt);
+    await wtFs.writeBinary!("/.tracking-harness/uploads/wt.pdf", rawBytes);
+    expect(await fsDriver.exists("/.tracking-harness/uploads/wt.pdf")).toBe(false);
+    expect(Buffer.from(await wtFs.readBinary!("/.tracking-harness/uploads/wt.pdf")).equals(Buffer.from(rawBytes))).toBe(true);
+  });
 });

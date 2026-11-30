@@ -32,6 +32,7 @@ import {
   extractSearchDocsFromSessionEvents,
   formatSessionExport,
   getEnabledModels,
+  inferImageMimeTypeFromFilename,
   normalizeAutoArchiveDays,
   normalizeHarnessSettings,
   normalizeToolPermissionRules,
@@ -2095,6 +2096,101 @@ export class HarnessEngine {
     return session;
   }
 
+  private isSameWorkspaceRoot(left: string, right: string): boolean {
+    const normLeft = path.resolve(left);
+    const normRight = path.resolve(right);
+    return process.platform === "win32"
+      ? normLeft.toLowerCase() === normRight.toLowerCase()
+      : normLeft === normRight;
+  }
+
+  /**
+   * 同步草稿态预上传附件至独立会话工作区（例如发送前开启 Worktree 并在创建会话前先上传文件）。
+   * @author ding.shichen
+   */
+  private async syncPreSessionUploadsToSessionWorkspace(
+    workspaceRoot: string | undefined,
+    attachments: AttachmentRef[]
+  ): Promise<void> {
+    if (!workspaceRoot || attachments.length === 0) return;
+    if (this.isSameWorkspaceRoot(workspaceRoot, this.driver.fs.getRootPath())) return;
+    const sessionFs = this.resolveFsForRoot(workspaceRoot);
+    if (sessionFs === this.driver.fs) return;
+
+    for (const att of attachments) {
+      if (!/^\/\.tracking-harness\/uploads\/[^/]+$/.test(att.path)) continue;
+      if (await sessionFs.exists(att.path).catch(() => false)) continue;
+      if (!(await this.driver.fs.exists(att.path).catch(() => false))) continue;
+
+      if (this.driver.fs.readBinary && sessionFs.writeBinary) {
+        const bytes = await this.driver.fs.readBinary(att.path).catch(() => null);
+        if (bytes) {
+          await sessionFs.writeBinary(att.path, bytes).catch(() => {});
+        }
+      } else {
+        const raw = await this.driver.fs.readRaw(att.path).catch(() => null);
+        if (raw) {
+          await sessionFs.write(att.path, raw.content.join("\n")).catch(() => {});
+        }
+      }
+    }
+  }
+
+  /**
+   * 从工作区驱动读取图片附件字节并编码为多模态 `image_url`，兼容原始字节与历史 `[base64:...]` 文件格式。
+   * @author ding.shichen
+   */
+  private async readImageAttachmentForVision(
+    fsDriver: IFileSystemDriver,
+    att: AttachmentRef
+  ): Promise<{ mimeType: string; b64: string; byteLength: number } | null> {
+    if (fsDriver.readBinary) {
+      const bytes = await fsDriver.readBinary(att.path).catch(() => null);
+      if (!bytes) return null;
+      if (
+        bytes.byteLength >= 10 &&
+        bytes[0] === 0x5b &&
+        Buffer.from(bytes.subarray(0, 8)).toString("ascii") === "[base64:"
+      ) {
+        const legacyText = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8");
+        const matched = legacyText.match(/^\[base64:([^\]]+)\]\r?\n([\s\S]+)$/);
+        if (matched) {
+          const b64 = (matched[2] ?? "").replace(/\s+/g, "");
+          if (!b64) return null;
+          return {
+            mimeType: matched[1]?.trim() || att.mimeType || "image/png",
+            b64,
+            byteLength: Math.floor((b64.length * 3) / 4)
+          };
+        }
+      }
+      if (bytes.byteLength === 0) return null;
+      const mimeType =
+        att.mimeType?.trim() ||
+        inferImageMimeTypeFromFilename(att.name) ||
+        inferImageMimeTypeFromFilename(att.path) ||
+        "image/png";
+      return {
+        mimeType,
+        b64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
+        byteLength: bytes.byteLength
+      };
+    }
+
+    const raw = await fsDriver.readRaw(att.path).catch(() => null);
+    if (!raw) return null;
+    const joined = raw.content.join("\n");
+    const matched = joined.match(/^\[base64:([^\]]+)\]\r?\n([\s\S]+)$/);
+    if (!matched) return null;
+    const b64 = (matched[2] ?? "").replace(/\s+/g, "");
+    if (!b64) return null;
+    return {
+      mimeType: matched[1]?.trim() || att.mimeType || "image/png",
+      b64,
+      byteLength: Math.floor((b64.length * 3) / 4)
+    };
+  }
+
   private async prepareHumanMessageForTurn(
     modelConfig: ModelConfig,
     messageId: string,
@@ -2115,24 +2211,17 @@ export class HarnessEngine {
       const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
       const sessionFs = this.resolveFsForRoot(workspaceRoot);
       for (const att of imageAttachments) {
-        let raw = await sessionFs.readRaw(att.path).catch(() => null);
-        if (!raw && sessionFs !== this.driver.fs) {
-          raw = await this.driver.fs.readRaw(att.path).catch(() => null);
+        let loaded = await this.readImageAttachmentForVision(sessionFs, att);
+        if (!loaded && sessionFs !== this.driver.fs) {
+          loaded = await this.readImageAttachmentForVision(this.driver.fs, att);
         }
-        if (!raw) continue;
-        const joined = raw.content.join("\n");
-        const matched = joined.match(/^\[base64:([^\]]+)\]\r?\n([\s\S]+)$/);
-        if (!matched) continue;
-        const mimeType = matched[1]?.trim() || att.mimeType || "image/png";
-        const b64 = (matched[2] ?? "").replace(/\s+/g, "");
-        if (!b64) continue;
-        const approxBytes = Math.floor((b64.length * 3) / 4);
-        if (approxBytes > MAX_IMAGE_BYTES) {
+        if (!loaded) continue;
+        if (loaded.byteLength > MAX_IMAGE_BYTES) {
           throw new Error(`图片附件“${att.name}”超过 10MB 视觉模型限制。`);
         }
         imageParts.push({
           type: "image_url",
-          image_url: { url: `data:${mimeType};base64,${b64}` }
+          image_url: { url: `data:${loaded.mimeType};base64,${loaded.b64}` }
         });
       }
     }
@@ -2174,6 +2263,7 @@ export class HarnessEngine {
         Boolean(input.modelId)
       );
       const attachments = input.attachments ?? [];
+      await this.syncPreSessionUploadsToSessionWorkspace(session.workspaceRoot, attachments);
       const runId = createId("run");
       const messageId = createId("msg_user");
       const humanMessage = await this.prepareHumanMessageForTurn(
@@ -2651,6 +2741,7 @@ export class HarnessEngine {
     try {
       const settings = await this.getSettings();
       const modelConfig = this.resolveModelConfig(settings, session.modelId, false);
+      await this.syncPreSessionUploadsToSessionWorkspace(session.workspaceRoot, attachments);
       const newMessageId = createId("msg_user");
       const runId = createId("run");
       const humanMessage = await this.prepareHumanMessageForTurn(
@@ -3351,7 +3442,7 @@ export class HarnessEngine {
           toolCallId: callId,
           toolName: toolMsg.name ?? "tool",
           ...(resolvedArgs ? { args: resolvedArgs } : {}),
-          result: extractTextContent(toolMsg.content),
+          result: formatToolMessageResultForEvent(toolMsg.content),
           durationMs: Math.max(1, Date.now() - started),
           isError: toolMsg.status === "error",
           messageId: assistantMessageId,
@@ -4550,6 +4641,8 @@ export class HarnessEngine {
     nextStatus: SessionStatus,
     reason?: string
   ): Promise<void> {
+    // 先等待挂起的事件写入（含 lastSeq 更新）落库，避免并发会话更新覆盖状态字段
+    await this.flushEmits(sessionId);
     const current = await this.driver.persistence.sessions.get(sessionId);
     if (!current) return;
     if (current.status === nextStatus) return;
@@ -5262,6 +5355,27 @@ function reconstructChatHistoryMessages(events: readonly HarnessEventEnvelope[])
     }
   }
   return out;
+}
+
+function formatToolMessageResultForEvent(content: unknown): string {
+  const text = extractTextContent(content);
+  if (text) return text;
+  if (Array.isArray(content)) {
+    const summaries: string[] = [];
+    for (const part of content) {
+      if (!part || typeof part !== "object") continue;
+      const rec = part as Record<string, unknown>;
+      const type = typeof rec.type === "string" ? rec.type : "";
+      if (type === "image" || type === "file" || type === "audio" || type === "video") {
+        const mimeType = typeof rec.mimeType === "string" ? rec.mimeType : "application/octet-stream";
+        const data = typeof rec.data === "string" ? rec.data.replace(/\s+/g, "") : "";
+        const byteCount = data ? Buffer.from(data, "base64").byteLength : 0;
+        summaries.push(`已读取二进制文件（${mimeType}，${byteCount} 字节）`);
+      }
+    }
+    if (summaries.length > 0) return summaries.join("\n");
+  }
+  return "";
 }
 
 function classifyToolCategory(toolName: string): ToolCategory {

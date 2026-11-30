@@ -250,6 +250,10 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       [isOpenControlled, open, onOpenChange]
     );
     const [highlightedIndex, setHighlightedIndex] = useState(-1);
+    const highlightedIndexRef = useRef(highlightedIndex);
+    highlightedIndexRef.current = highlightedIndex;
+    const wasOpenRef = useRef(false);
+    const prevValueRef = useRef(currentValue);
     const listboxId = useId();
 
     useEffect(() => {
@@ -258,18 +262,38 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       }
     }, [disabled, open, setOpen]);
 
+    // 仅在菜单关闭时清理高亮，避免关闭态下因父组件重建选项数组引发无意义的被动状态调度
+    useEffect(() => {
+      if (!open && highlightedIndexRef.current !== -1) {
+        setHighlightedIndex(-1);
+      }
+    }, [open]);
+
     useEffect(() => {
       if (!open) {
-        setHighlightedIndex(-1);
+        wasOpenRef.current = false;
+        prevValueRef.current = currentValue;
         return;
       }
+      const justOpened = !wasOpenRef.current;
+      const valueChanged = prevValueRef.current !== currentValue;
+      wasOpenRef.current = true;
+      prevValueRef.current = currentValue;
+
+      const currentIdx = highlightedIndexRef.current;
+      const isCurrentValid =
+        currentIdx >= 0 && currentIdx < flatOptions.length && !flatOptions[currentIdx]?.disabled;
+      if (!justOpened && !valueChanged && isCurrentValid) {
+        return;
+      }
+
       const selectedIdx = flatOptions.findIndex(
         (opt) => opt.value === currentValue && !opt.disabled
       );
-      if (selectedIdx >= 0) {
-        setHighlightedIndex(selectedIdx);
-      } else {
-        setHighlightedIndex(flatOptions.findIndex((opt) => !opt.disabled));
+      const nextIdx =
+        selectedIdx >= 0 ? selectedIdx : flatOptions.findIndex((opt) => !opt.disabled);
+      if (currentIdx !== nextIdx) {
+        setHighlightedIndex(nextIdx);
       }
     }, [open, flatOptions, currentValue]);
 

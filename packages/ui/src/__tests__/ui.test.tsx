@@ -6641,7 +6641,8 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
     expect(uploadFile).toHaveBeenCalledWith({
       name: "snapshot.png",
       contentBase64: "iVBORw0KGgo=",
-      mimeType: "image/png"
+      mimeType: "image/png",
+      sessionId: "sess-desktop-176"
     });
 
     const bar = await screen.findByTestId("composer-attachments-bar");
@@ -22186,5 +22187,201 @@ describe("Issue #174: Human Takeover 一次性 VNC 票据失效重签、仅关�
 
       rendered.unmount();
     }
+  });
+
+  it("HarnessRpcClient.uploadFile 与 ComposerDock 在激活会话上传时透传 sessionId，草稿态省略且切会话不串号 (#175)", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "att-wt-1",
+            kind: "file",
+            name: "spec.pdf",
+            path: "/.tracking-harness/uploads/1_spec.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 8
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "att-draft-2",
+            kind: "file",
+            name: "draft.md",
+            path: "/.tracking-harness/uploads/2_draft.md",
+            mimeType: "text/markdown",
+            sizeBytes: 5
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    const rpcClient = new HarnessRpcClient("http://127.0.0.1:14310");
+    await rpcClient.uploadFile({
+      name: "spec.pdf",
+      contentBase64: "JVBERi0x",
+      mimeType: "application/pdf",
+      sessionId: "sess-wt-175"
+    });
+    await rpcClient.uploadFile({
+      name: "draft.md",
+      contentBase64: "IyBoaQ==",
+      mimeType: "text/markdown"
+    });
+
+    const firstBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
+    const secondBody = JSON.parse(String(fetchSpy.mock.calls[1]?.[1]?.body));
+    expect(firstBody.sessionId).toBe("sess-wt-175");
+    expect("sessionId" in secondBody).toBe(false);
+    fetchSpy.mockRestore();
+
+    // 验证 ComposerDock 浏览器文件选择与桌面 pickFiles 均绑定触发时刻的 activeSessionId
+    let resolveSlowUpload!: (ref: {
+      id: string;
+      kind: "file";
+      name: string;
+      path: string;
+      mimeType?: string;
+    }) => void;
+    const uploadFile = vi.fn(
+      (input: { name: string; contentBase64: string; mimeType?: string; sessionId?: string }) =>
+        input.name === "slow-wt.pdf"
+          ? new Promise<{
+              id: string;
+              kind: "file";
+              name: string;
+              path: string;
+              mimeType?: string;
+            }>((resolve) => {
+              resolveSlowUpload = resolve;
+            })
+          : Promise.resolve({
+              id: `att-${input.name}`,
+              kind: "file" as const,
+              name: input.name,
+              path: `/.tracking-harness/uploads/${input.name}`,
+              mimeType: input.mimeType
+            })
+    );
+
+    const now = new Date().toISOString();
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async (method: string) => {
+          if (method === "session.get") {
+            return {
+              session: {
+                id: "sess-other-175",
+                title: "Other Session",
+                status: "idle",
+                permissionMode: "auto",
+                workspaceRoot: "/repo",
+                lastSeq: 0,
+                createdAt: now,
+                updatedAt: now
+              },
+              events: [],
+              todos: [],
+              diffs: [],
+              artifacts: [],
+              context: null
+            };
+          }
+          return {};
+        }),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile,
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      pendingAttachments: [],
+      sessionDrafts: {},
+      sessions: [
+        {
+          id: "sess-wt-175",
+          title: "Worktree 175",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/repo/.worktrees/wt-175",
+          worktree: {
+            path: "/repo/.worktrees/wt-175",
+            branch: "feat/175",
+            repoRoot: "/repo",
+            baseBranch: "main",
+            createdAt: now
+          },
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: "sess-other-175",
+          title: "Other Session",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-wt-175"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1) 激活 Worktree 会话上传：携带 sessionId = "sess-wt-175"，且中途切换到其他会话后仍保持原 sessionId
+    const fileInput = screen.getByLabelText("上传文件或图片") as HTMLInputElement;
+    const pdfRaw = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
+    const pdfFile = new File([pdfRaw], "slow-wt.pdf", { type: "application/pdf" });
+    Object.defineProperty(pdfFile, "arrayBuffer", { value: async () => pdfRaw.buffer });
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+
+    await waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledTimes(1);
+    });
+    expect(uploadFile.mock.calls[0]?.[0]).toEqual({
+      name: "slow-wt.pdf",
+      contentBase64: Buffer.from(pdfRaw).toString("base64"),
+      mimeType: "application/pdf",
+      sessionId: "sess-wt-175"
+    });
+
+    await act(async () => {
+      await useHarnessStore.getState().selectSession("sess-other-175", true);
+    });
+    await act(async () => {
+      resolveSlowUpload({
+        id: "att-slow-wt",
+        kind: "file",
+        name: "slow-wt.pdf",
+        path: "/.tracking-harness/uploads/slow-wt.pdf",
+        mimeType: "application/pdf"
+      });
+    });
+
+    // 2) 草稿空会话上传不传 sessionId 字段
+    await act(async () => {
+      useHarnessStore.setState({ activeSessionId: null, pendingAttachments: [] });
+    });
+    const mdRaw = new Uint8Array([0x23, 0x20, 0x68, 0x69]);
+    const mdFile = new File([mdRaw], "draft-note.md", { type: "text/markdown" });
+    Object.defineProperty(mdFile, "arrayBuffer", { value: async () => mdRaw.buffer });
+    fireEvent.change(fileInput, { target: { files: [mdFile] } });
+
+    await waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledTimes(2);
+    });
+    expect(uploadFile.mock.calls[1]?.[0]).toEqual({
+      name: "draft-note.md",
+      contentBase64: Buffer.from(mdRaw).toString("base64"),
+      mimeType: "text/markdown"
+    });
+    expect("sessionId" in (uploadFile.mock.calls[1]?.[0] ?? {})).toBe(false);
   });
 });

@@ -206,35 +206,38 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         return rows.map(rowToSession);
       },
       update: async (sessionId, patch) => {
-        const existing = await this.sessions.get(sessionId);
-        if (!existing) throw new Error(`Session not found: ${sessionId}`);
-        const isEphemeral = Boolean(existing.isEphemeral);
-        const nextGroupId = isEphemeral
-          ? undefined
-          : patch.groupId === null
+        const updateTx = this.db.transaction((): SessionSummary => {
+          const row = this.db
+            .prepare("SELECT * FROM sessions WHERE id = ?")
+            .get(sessionId) as SessionRow | undefined;
+          if (!row) throw new Error(`Session not found: ${sessionId}`);
+          const existing = rowToSession(row);
+          const isEphemeral = Boolean(existing.isEphemeral);
+          const nextGroupId = isEphemeral
             ? undefined
-            : (patch.groupId ?? existing.groupId);
-        const nextReasoningEffort =
-          patch.reasoningEffort === null
+            : patch.groupId === null
+              ? undefined
+              : (patch.groupId ?? existing.groupId);
+          const nextReasoningEffort =
+            patch.reasoningEffort === null
+              ? undefined
+              : (patch.reasoningEffort ?? existing.reasoningEffort);
+          const nextWorktree = isEphemeral
             ? undefined
-            : (patch.reasoningEffort ?? existing.reasoningEffort);
-        const nextWorktree = isEphemeral
-          ? undefined
-          : patch.worktree === null
-            ? undefined
-            : (patch.worktree ?? existing.worktree);
-        const merged: SessionSummary = {
-          ...existing,
-          ...patch,
-          isUnread: patch.isUnread ?? Boolean(existing.isUnread),
-          isPinned: isEphemeral ? false : (patch.isPinned ?? Boolean(existing.isPinned)),
-          isArchived: isEphemeral ? false : (patch.isArchived ?? Boolean(existing.isArchived)),
-          ...(isEphemeral ? { isEphemeral: true } : {}),
-          groupId: nextGroupId,
-          reasoningEffort: nextReasoningEffort,
-          worktree: nextWorktree
-        };
-        const updateTx = this.db.transaction((item: SessionSummary, titleChanged: boolean) => {
+            : patch.worktree === null
+              ? undefined
+              : (patch.worktree ?? existing.worktree);
+          const merged: SessionSummary = {
+            ...existing,
+            ...patch,
+            isUnread: patch.isUnread ?? Boolean(existing.isUnread),
+            isPinned: isEphemeral ? false : (patch.isPinned ?? Boolean(existing.isPinned)),
+            isArchived: isEphemeral ? false : (patch.isArchived ?? Boolean(existing.isArchived)),
+            ...(isEphemeral ? { isEphemeral: true } : {}),
+            groupId: nextGroupId,
+            reasoningEffort: nextReasoningEffort,
+            worktree: nextWorktree
+          };
           this.db
             .prepare(
               `UPDATE sessions
@@ -242,35 +245,35 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
                WHERE id = ?`
             )
             .run(
-              item.title,
-              item.status,
-              item.permissionMode,
-              item.workspaceRoot,
-              item.modelId ?? null,
-              item.reasoningEffort ?? null,
-              item.lastSeq,
-              item.isUnread ? 1 : 0,
-              item.isPinned ? 1 : 0,
-              item.isArchived ? 1 : 0,
-              item.groupId ?? null,
-              item.worktree ? JSON.stringify(item.worktree) : null,
-              item.updatedAt,
+              merged.title,
+              merged.status,
+              merged.permissionMode,
+              merged.workspaceRoot,
+              merged.modelId ?? null,
+              merged.reasoningEffort ?? null,
+              merged.lastSeq,
+              merged.isUnread ? 1 : 0,
+              merged.isPinned ? 1 : 0,
+              merged.isArchived ? 1 : 0,
+              merged.groupId ?? null,
+              merged.worktree ? JSON.stringify(merged.worktree) : null,
+              merged.updatedAt,
               sessionId
             );
-          if (titleChanged && !item.isEphemeral) {
+          if (patch.title !== undefined && !merged.isEphemeral) {
             this.upsertSearchDoc({
               sessionId,
               docKey: "title",
               hitKind: "title",
               seq: 0,
-              titleText: item.title,
+              titleText: merged.title,
               bodyText: "",
-              matchedAt: item.updatedAt
+              matchedAt: merged.updatedAt
             });
           }
+          return merged;
         });
-        updateTx(merged, patch.title !== undefined);
-        return merged;
+        return updateTx();
       },
       delete: async (sessionId) => {
         const deleteTx = this.db.transaction((targetId: string): boolean => {
