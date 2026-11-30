@@ -17997,10 +17997,15 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
       "https://portal.example.com/verify"
     );
     expect(screen.getByTestId("takeover-message").textContent).toContain("请完成验证码校验");
+    expect(screen.getByTestId("takeover-cancel-btn").textContent).toContain("取消接管");
+    expect(screen.getByTestId("takeover-complete-btn").textContent).toContain("我已完成，交还 Agent");
+    expect(screen.queryByText("完成操作后请交还控制权；关闭面板不会结束当前接管。")).toBeNull();
 
-    // 仅点击右上角收起面板，绝不能触发 session.resumeTakeover，且保留自动收起标志
+    // 仅点击右上角收起面板，绝不能触发 session.resumeTakeover，且不弹收起旁白
     fireEvent.click(screen.getByTestId("takeover-close-pane-btn"));
     expect(screen.queryByTestId("browser-takeover-pane")).toBeNull();
+    expect(screen.queryByText("接管画面已收起，会话仍在等待人工接管")).toBeNull();
+    expect(useHarnessStore.getState().toastMessage?.text ?? "").not.toContain("接管画面已收起");
     expect(call).not.toHaveBeenCalledWith("session.resumeTakeover", expect.anything());
     expect(useHarnessStore.getState().pendingInterrupt?.kind).toBe("takeover");
     expect(useHarnessStore.getState().browserAutoOpenedForTakeover).toBe(true);
