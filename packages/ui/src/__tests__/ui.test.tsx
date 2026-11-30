@@ -983,7 +983,9 @@ describe("packages/ui Workbench", () => {
 
     // 1. 初始没有启用模型：聊天对话框不应列出硬编码模型
     expect(screen.queryByLabelText("当前模型")).toBeNull();
-    const configureBtn = screen.getByLabelText("前往设置配置模型");
+    const configureBtn = within(screen.getByTestId("composer-dock")).getByLabelText(
+      "前往设置配置模型"
+    );
     expect(configureBtn).toBeTruthy();
 
     // 2. 打开 Settings 弹窗，添加 provider 并点击 Save & Fetch Models
@@ -1012,10 +1014,19 @@ describe("packages/ui Workbench", () => {
     fireEvent.click(within(dialog).getByLabelText("启用模型 gpt-4o"));
 
     await waitFor(() => {
-      const modelSelect = screen.getByLabelText("当前模型") as HTMLSelectElement;
-      const optionLabels = Array.from(modelSelect.options).map((o) => o.text);
-      expect(optionLabels).toEqual(["GPT-4o · 极高"]);
+      expect(screen.getByLabelText("当前模型")).toBeTruthy();
     });
+    fireEvent.click(screen.getByLabelText("当前模型"));
+    const modelMenu = screen.getByRole("listbox", { name: "当前模型列表" });
+    expect(modelMenu.className).toContain("rounded-2xl");
+    expect(modelMenu.className).toContain("bg-elevated");
+    expect(modelMenu.className).toContain("border-strong");
+    expect(modelMenu.className).toContain("shadow-popover");
+    expect(
+      within(modelMenu)
+        .getAllByRole("option")
+        .map((o) => o.textContent?.trim())
+    ).toEqual(["GPT-4o · 极高"]);
 
     // 5. 禁用 provider 后，其已启用模型会从聊天选择器中移除
     fireEvent.click(within(dialog).getByLabelText("启用供应商 My OpenAI"));
@@ -13116,11 +13127,12 @@ describe("Customize Skills & Memory (#98)", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const select = screen.getByTestId("session-reasoning-select") as HTMLSelectElement;
-    expect(select.value).toBe("");
+    const select = screen.getByTestId("session-reasoning-select");
+    expect(select.getAttribute("data-value")).toBe("");
 
     // 切换当前会话到 off 快速模式：只调用 session.updateMode，不得改动 settings.update
-    fireEvent.change(select, { target: { value: "off" } });
+    fireEvent.click(select);
+    fireEvent.click(screen.getByRole("option", { name: "关闭（快速）" }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("session.updateMode", {
         sessionId: "sess-103-a",
@@ -13133,7 +13145,8 @@ describe("Customize Skills & Memory (#98)", () => {
 
     // 在欢迎态（activeSessionId = null）预设 off 后新建会话并发送消息，应透传至 session.create
     useHarnessStore.setState({ activeSessionId: null, pendingSessionReasoningEffort: null });
-    fireEvent.change(screen.getByTestId("session-reasoning-select"), { target: { value: "off" } });
+    fireEvent.click(screen.getByTestId("session-reasoning-select"));
+    fireEvent.click(screen.getByRole("option", { name: "关闭（快速）" }));
     expect(useHarnessStore.getState().pendingSessionReasoningEffort).toBe("off");
     await useHarnessStore.getState().sendMessage("Fast mode initial prompt");
     expect(call).toHaveBeenCalledWith(
