@@ -169,6 +169,195 @@ export function computePlusSubMenuPosition(
   return { left, top, maxHeight };
 }
 
+interface StatusMenuOption {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}
+
+interface StatusMenuGroup {
+  label?: string;
+  options: StatusMenuOption[];
+}
+
+/**
+ * 输入框底栏的模型 / 推理强度 / 权限模式选择器。
+ * 选项层复用工作台菜单样式，避免原生 select 弹出层脱离主题。
+ * @author ding.shichen
+ */
+const ComposerStatusMenu: React.FC<{
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  ariaLabel: string;
+  testId?: string;
+  value: string;
+  triggerLabel: string;
+  triggerClassName: string;
+  groups: StatusMenuGroup[];
+  onSelect: (value: string) => void;
+}> = ({
+  open,
+  onOpenChange,
+  ariaLabel,
+  testId,
+  value,
+  triggerLabel,
+  triggerClassName,
+  groups,
+  onSelect
+}) => {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const portalRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState({ left: 8, top: 8 });
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        (triggerRef.current?.contains(target) || portalRef.current?.contains(target))
+      ) {
+        return;
+      }
+      onOpenChange(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      onOpenChange(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open, onOpenChange]);
+
+  const updatePosition = useCallback(() => {
+    const anchor = triggerRef.current;
+    const menu = menuRef.current;
+    if (!anchor || !menu) return;
+    const next = computePlusMenuPosition(
+      anchor.getBoundingClientRect(),
+      { width: menu.getBoundingClientRect().width, height: menu.getBoundingClientRect().height },
+      { width: window.innerWidth, height: window.innerHeight }
+    );
+    setCoords((prev) => (prev.left === next.left && prev.top === next.top ? prev : next));
+  }, []);
+
+  useLayoutEffect(() => {
+    if (open) updatePosition();
+  }, [open, updatePosition, groups]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onRelayout = () => updatePosition();
+    window.addEventListener("resize", onRelayout);
+    window.addEventListener("scroll", onRelayout, true);
+    return () => {
+      window.removeEventListener("resize", onRelayout);
+      window.removeEventListener("scroll", onRelayout, true);
+    };
+  }, [open, updatePosition]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        data-testid={testId}
+        data-value={value}
+        onClick={() => onOpenChange(!open)}
+        className={triggerClassName}
+      >
+        {triggerLabel}
+      </button>
+      {open &&
+        createPortal(
+          <div ref={portalRef}>
+            <div
+              ref={menuRef}
+              role="listbox"
+              aria-label={`${ariaLabel}列表`}
+              className="slim-scroll max-h-64 w-max min-w-44 max-w-72 overflow-y-auto rounded-2xl border border-strong bg-elevated p-1.5 text-xs text-fg shadow-popover"
+              style={{
+                position: "fixed",
+                left: coords.left,
+                top: coords.top,
+                zIndex: 45,
+                maxWidth: "calc(100vw - 16px)"
+              }}
+            >
+              {groups.map((group, gi) => (
+                <div key={group.label ?? `group-${gi}`}>
+                  {gi > 0 && <div className="my-1 border-t border-subtle" />}
+                  {group.label && (
+                    <div className="px-2.5 py-1 text-[10.5px] font-medium text-fg-muted">
+                      {group.label}
+                    </div>
+                  )}
+                  <div className="space-y-0.5">
+                    {group.options.map((opt) => {
+                      const selected = opt.value === value;
+                      return (
+                        <button
+                          key={`${gi}-${opt.value}`}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          disabled={opt.disabled}
+                          onClick={() => {
+                            if (opt.disabled) return;
+                            onSelect(opt.value);
+                            onOpenChange(false);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition ${
+                            opt.disabled
+                              ? "cursor-not-allowed text-fg-muted opacity-60"
+                              : "text-fg hover:bg-hover"
+                          } ${selected && !opt.disabled ? "bg-hover" : ""}`}
+                        >
+                          <span className="min-w-0 truncate">{opt.label}</span>
+                          {selected && !opt.disabled && (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-accent" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
+  );
+};
+
+function modelMenuLabel(model: ModelConfig): string {
+  return model.supportsReasoning !== false
+    ? `${model.label} · ${formatReasoningEffortLabel(model.reasoningEffort)}`
+    : model.label;
+}
+
+function effortMenuLabel(effort: string, modelDefault: string): string {
+  if (!effort) return `默认（${formatReasoningEffortLabel(modelDefault)}）`;
+  if (effort === "off") return "关闭（快速）";
+  return formatReasoningEffortLabel(effort);
+}
+
+function permissionMenuLabel(mode: string, locked: boolean): string {
+  return `${formatPermissionModeLabel(mode)}${locked ? "（策略已锁定）" : ""}`;
+}
+
 export const ContextRingGauge: React.FC<{
   percent?: number;
   snapshot?: ContextSnapshot | null;
@@ -374,6 +563,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const aui = useAui();
   const inputValue = useAuiState((s) => (s.composer.isEditing ? s.composer.text : ""));
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [statusMenu, setStatusMenu] = useState<null | "model" | "effort" | "permission">(null);
   const [subMenu, setSubMenu] = useState<"connectors" | "plugins" | null>(null);
   const [subMenuFocused, setSubMenuFocused] = useState(false);
   const [subHighlight, setSubHighlight] = useState(0);
@@ -432,6 +622,17 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       : settings?.activeModelId;
   const activeModel =
     enabledModels.find((m) => m.id === preferredModelId) ?? enabledModels[0];
+  const sessionEffort =
+    (activeSession ? activeSession.reasoningEffort : pendingSessionReasoningEffort) ?? "";
+  const sessionPermissionMode =
+    activeSession?.permissionMode ??
+    pendingSessionPermissionMode ??
+    settings?.permissionMode ??
+    "auto";
+  const permissionLocked = (mode: PermissionMode) => {
+    const allowedModes = effectiveCatalog?.policy?.allowedPermissionModes;
+    return Boolean(allowedModes && !allowedModes.includes(mode));
+  };
   const visionModels = useMemo(() => enabledModels.filter((m) => m.supportsVision), [enabledModels]);
   const visionUnsupported = Boolean(
     activeModel && hasImageAttachment && !activeModel.supportsVision
@@ -2167,88 +2368,96 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             前往设置配置模型
           </button>
         ) : (
-          <select
-            aria-label="当前模型"
+          <ComposerStatusMenu
+            open={statusMenu === "model"}
+            onOpenChange={(next) =>
+              setStatusMenu((cur) => (next ? "model" : cur === "model" ? null : cur))
+            }
+            ariaLabel="当前模型"
             value={activeModel?.id ?? ""}
-            onChange={(e) => void setActiveModel(e.target.value)}
-            className="bg-transparent outline-none hover:text-fg"
-          >
-            {modelGroups.length > 1
-              ? modelGroups.map((group) => (
-                  <optgroup key={group.label} label={group.label}>
-                    {group.models.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                        {m.supportsReasoning !== false ? ` · ${formatReasoningEffortLabel(m.reasoningEffort)}` : ""}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))
-              : enabledModels.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                    {m.supportsReasoning !== false ? ` · ${formatReasoningEffortLabel(m.reasoningEffort)}` : ""}
-                  </option>
-                ))}
-          </select>
+            triggerLabel={activeModel ? modelMenuLabel(activeModel) : "选择模型"}
+            triggerClassName="cursor-pointer bg-transparent outline-none hover:text-fg"
+            groups={
+              modelGroups.length > 1
+                ? modelGroups.map((group) => ({
+                    label: group.label,
+                    options: group.models.map((m) => ({
+                      value: m.id,
+                      label: modelMenuLabel(m)
+                    }))
+                  }))
+                : [
+                    {
+                      options: enabledModels.map((m) => ({
+                        value: m.id,
+                        label: modelMenuLabel(m)
+                      }))
+                    }
+                  ]
+            }
+            onSelect={(id) => void setActiveModel(id)}
+          />
         )}
 
         {activeModel && activeModel.supportsReasoning !== false && (
-          <select
-            aria-label="会话推理深度"
-            data-testid="session-reasoning-select"
-            value={
-              (activeSession
-                ? activeSession.reasoningEffort
-                : pendingSessionReasoningEffort) ?? ""
+          <ComposerStatusMenu
+            open={statusMenu === "effort"}
+            onOpenChange={(next) =>
+              setStatusMenu((cur) => (next ? "effort" : cur === "effort" ? null : cur))
             }
-            onChange={(e) => {
-              const val = e.target.value;
-              void setSessionReasoningEffort(val ? (val as ReasoningEffort) : null);
-            }}
-            className={`rounded-md px-1.5 py-0.5 outline-none transition hover:text-fg ${(activeSession
-                  ? activeSession.reasoningEffort
-                  : pendingSessionReasoningEffort) === "off" ? "bg-accent-soft" : "bg-sidebar"} ${(activeSession
-                  ? activeSession.reasoningEffort
-                  : pendingSessionReasoningEffort) === "off" ? "text-accent" : "text-fg-secondary"}`}
-          >
-            <option value="">默认（{formatReasoningEffortLabel(activeModel.reasoningEffort)}）</option>
-            <option value="off">关闭（快速）</option>
-            {(activeModel.supportedReasoningEfforts?.length
-              ? activeModel.supportedReasoningEfforts
-              : (["low", "medium", "high", "xhigh"] as ReasoningEffort[])
-            )
-              .filter((effort) => effort !== "off")
-              .map((effort) => (
-                <option key={effort} value={effort}>
-                  {formatReasoningEffortLabel(effort)}
-                </option>
-              ))}
-          </select>
+            ariaLabel="会话推理深度"
+            testId="session-reasoning-select"
+            value={sessionEffort}
+            triggerLabel={effortMenuLabel(sessionEffort, activeModel.reasoningEffort)}
+            triggerClassName={`cursor-pointer rounded-md px-1.5 py-0.5 outline-none transition hover:text-fg ${
+              sessionEffort === "off"
+                ? "bg-accent-soft text-accent"
+                : "bg-sidebar text-fg-secondary"
+            }`}
+            groups={[
+              {
+                options: [
+                  { value: "", label: effortMenuLabel("", activeModel.reasoningEffort) },
+                  { value: "off", label: "关闭（快速）" },
+                  ...(activeModel.supportedReasoningEfforts?.length
+                    ? activeModel.supportedReasoningEfforts
+                    : (["low", "medium", "high", "xhigh"] as ReasoningEffort[])
+                  )
+                    .filter((effort) => effort !== "off")
+                    .map((effort) => ({
+                      value: effort,
+                      label: effortMenuLabel(effort, activeModel.reasoningEffort)
+                    }))
+                ]
+              }
+            ]}
+            onSelect={(val) => void setSessionReasoningEffort(val ? (val as ReasoningEffort) : null)}
+          />
         )}
 
-        <select
-          aria-label="执行权限模式"
-          value={
-            activeSession?.permissionMode ??
-            pendingSessionPermissionMode ??
-            settings?.permissionMode ??
-            "auto"
+        <ComposerStatusMenu
+          open={statusMenu === "permission"}
+          onOpenChange={(next) =>
+            setStatusMenu((cur) => (next ? "permission" : cur === "permission" ? null : cur))
           }
-          onChange={(e) => void setPermissionMode(e.target.value as PermissionMode)}
-          className="rounded-md px-1.5 py-0.5 outline-none bg-sidebar text-fg-secondary"
-        >
-          {(["auto", "ask", "plan", "code"] as PermissionMode[]).map((mode) => {
-            const allowedModes = effectiveCatalog?.policy?.allowedPermissionModes;
-            const disabled = Boolean(allowedModes && !allowedModes.includes(mode));
-            return (
-              <option key={mode} value={mode} disabled={disabled}>
-                {formatPermissionModeLabel(mode)}
-                {disabled ? "（策略已锁定）" : ""}
-              </option>
-            );
-          })}
-        </select>
+          ariaLabel="执行权限模式"
+          value={sessionPermissionMode}
+          triggerLabel={permissionMenuLabel(
+            sessionPermissionMode,
+            permissionLocked(sessionPermissionMode)
+          )}
+          triggerClassName="cursor-pointer rounded-md bg-sidebar px-1.5 py-0.5 text-fg-secondary outline-none"
+          groups={[
+            {
+              options: (["auto", "ask", "plan", "code"] as PermissionMode[]).map((mode) => ({
+                value: mode,
+                label: permissionMenuLabel(mode, permissionLocked(mode)),
+                disabled: permissionLocked(mode)
+              }))
+            }
+          ]}
+          onSelect={(mode) => void setPermissionMode(mode as PermissionMode)}
+        />
 
         <ContextRingGauge
           snapshot={contextSnapshot}
