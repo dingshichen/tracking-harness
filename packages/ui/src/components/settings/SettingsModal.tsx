@@ -7,6 +7,7 @@ import { ControlCenterProvidersSection } from "../ControlCenterSettingsSection.j
 import { ModalBackdrop } from "../Modals.js";
 import { PermissionSettingsSection } from "../PermissionSettingsSection.js";
 import { SettingsMcpSection, SettingsPluginsSection } from "../SettingsMcpPluginsSections.js";
+import { TraceSettingsSection } from "../TraceSettingsSection.js";
 import { WorktreePreferencesSection } from "../WorktreePreferencesSection.js";
 import {
   CompactionSettingsPanel,
@@ -76,6 +77,7 @@ export const SettingsModal: React.FC = () => {
   const worktreePrefixInputRef = useRef<HTMLInputElement>(null);
   const autoArchiveSectionRef = useRef<HTMLElement>(null);
   const autoArchiveDaysInputRef = useRef<HTMLInputElement>(null);
+  const traceSectionRef = useRef<HTMLElement>(null);
   const appearanceSectionRef = useRef<HTMLElement>(null);
 
   const triggerAnchorHighlight = (anchorId?: string | null) => {
@@ -134,6 +136,10 @@ export const SettingsModal: React.FC = () => {
       clearSettingsFocusSection();
       autoArchiveSectionRef.current?.scrollIntoView?.({ block: "nearest" });
       autoArchiveDaysInputRef.current?.focus();
+    } else if (settingsFocusSection === "trace") {
+      clearSettingsFocusSection();
+      traceSectionRef.current?.scrollIntoView?.({ block: "center" });
+      traceSectionRef.current?.focus();
     } else if (settingsFocusSection === "worktree") {
       clearSettingsFocusSection();
       worktreeSectionRef.current?.scrollIntoView?.({ block: "nearest" });
@@ -319,6 +325,11 @@ export const SettingsModal: React.FC = () => {
             <AutoArchiveSettingsSection
               sectionRef={autoArchiveSectionRef}
               daysInputRef={autoArchiveDaysInputRef}
+              embedded
+              highlightedAnchor={highlightedAnchor}
+            />
+            <TraceSettingsSection
+              sectionRef={traceSectionRef}
               embedded
               highlightedAnchor={highlightedAnchor}
             />

@@ -15,6 +15,12 @@ import type { HarnessEventEnvelope } from "./events.js";
 import type { WorkspaceTreeNode } from "./rpc.js";
 import type { SessionSearchParams, SessionSearchResponse } from "./session-search.js";
 import type { SessionGroup, SessionStatus, SessionSummary } from "./state-machine.js";
+import type {
+  TraceRunSummary,
+  TraceSpanPayload,
+  TraceSpanSummary,
+  TraceStorageStats
+} from "./trace.js";
 
 /**
  * 文件或目录条目基础信息。
@@ -398,6 +404,37 @@ export interface ISettingsRepository {
 }
 
 /**
+ * 执行追踪仓储接口，负责轮次摘要、步骤跨度与按需懒加载详细载荷的持久化及容量治理。
+ * @author ding.shichen
+ */
+export interface ITraceRepository {
+  /** 新增或更新单轮执行汇总摘要 */
+  upsertRun(run: TraceRunSummary): Promise<void>;
+  /** 新增或更新单个执行跨度，并在开启深度追踪时保存详细载荷与触发 FIFO 容量裁剪 */
+  upsertSpan(
+    span: TraceSpanSummary,
+    payload?: TraceSpanPayload | null,
+    options?: { maxStorageBytes?: number }
+  ): Promise<void>;
+  /** 列出指定会话下的全部执行轮次摘要（按开始时间倒序或正序） */
+  listRunsBySession(sessionId: string): Promise<TraceRunSummary[]>;
+  /** 查询单轮执行汇总及其全部步骤跨度摘要 */
+  getRunDetail(
+    sessionId: string,
+    runId: string
+  ): Promise<{ run: TraceRunSummary; spans: TraceSpanSummary[] } | null>;
+  /** 按需懒加载单个跨度的完整提示词或工具输入输出载荷 */
+  getSpanPayload(sessionId: string, spanId: string): Promise<TraceSpanPayload | null>;
+  /** 统计本地/沙箱追踪存储占用 */
+  getStorageStats(options?: { maxStorageBytes?: number; traceLogPath?: string }): Promise<TraceStorageStats>;
+  /** 按上限裁剪最旧详细载荷，或一键清空全部大体积载荷（保留轻量指标骨架） */
+  prunePayloads(options: {
+    maxBytes?: number;
+    clearAll?: boolean;
+  }): Promise<{ clearedSpans: number; freedBytes: number }>;
+}
+
+/**
  * 持久化驱动聚合接口，统一暴露检查点、键值存储与各类业务仓储。
  * @author ding.shichen
  */
@@ -418,6 +455,8 @@ export interface IPersistenceDriver {
   readonly routines: IRoutineRepository;
   /** 全局设置与预设仓储 */
   readonly settings: ISettingsRepository;
+  /** 可选的执行追踪与性能分析仓储 */
+  readonly traces?: ITraceRepository;
   /** 可选原生全文检索入口（SQLite FTS5 实现）；未提供时引擎回退至事件流检索 */
   searchSessions?(params: SessionSearchParams): Promise<SessionSearchResponse>;
   /** 关闭持久化连接并释放资源 */

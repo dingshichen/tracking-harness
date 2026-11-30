@@ -1,5 +1,11 @@
 import { z } from "zod";
 import { validateCronExpression } from "./cron.js";
+import {
+  normalizeTracePolicy,
+  TracePolicyPatchSchema,
+  TracePolicySchema,
+  type TracePolicy
+} from "./trace-policy.js";
 
 /**
  * 大模型供应商标识枚举 Schema。
@@ -695,7 +701,8 @@ export const HarnessSettingsSchema = z.object({
   activeGatewayId: z.string().default("local-daemon"),
   gateways: z.array(GatewayEndpointSchema).default([]),
   worktreePreferences: WorktreePreferencesSchema.optional(),
-  autoArchivePolicy: AutoArchivePolicySchema.optional()
+  autoArchivePolicy: AutoArchivePolicySchema.optional(),
+  tracePolicy: TracePolicySchema.optional()
 });
 /**
  * Harness 全局配置类型。
@@ -724,7 +731,8 @@ export const HarnessSettingsPatchSchema = z.object({
   activeGatewayId: z.string().optional(),
   gateways: z.array(GatewayEndpointSchema).optional(),
   worktreePreferences: WorktreePreferencesPatchSchema.optional(),
-  autoArchivePolicy: AutoArchivePolicyPatchSchema.optional()
+  autoArchivePolicy: AutoArchivePolicyPatchSchema.optional(),
+  tracePolicy: TracePolicyPatchSchema.optional()
 });
 /**
  * Harness 全局配置部分更新类型。
@@ -894,9 +902,10 @@ export function resolveToolPermissionDecision(
  * @author ding.shichen
  */
 export function normalizeHarnessSettings(
-  raw?: (Omit<Partial<HarnessSettings>, "worktreePreferences"> & {
+  raw?: (Omit<Partial<HarnessSettings>, "worktreePreferences" | "tracePolicy"> & {
     worktreePreferences?: Partial<WorktreePreferences> | null;
     codePreferences?: Partial<WorktreePreferences> | null;
+    tracePolicy?: (Partial<Omit<TracePolicy, "enabledAt">> & { enabledAt?: string | null }) | null;
   }) | null,
   defaults?: Partial<HarnessSettings>
 ): HarnessSettings {
@@ -927,6 +936,12 @@ export function normalizeHarnessSettings(
           skipPinned: rawAutoArchive?.skipPinned ?? defaultAutoArchive?.skipPinned ?? true
         }
       : undefined;
+  const rawTracePolicy = raw?.tracePolicy;
+  const defaultTracePolicy = defaults?.tracePolicy;
+  const mergedTracePolicy: TracePolicy | undefined =
+    rawTracePolicy || defaultTracePolicy
+      ? normalizeTracePolicy(rawTracePolicy, defaultTracePolicy)
+      : undefined;
   return HarnessSettingsSchema.parse({
     ...defaults,
     ...raw,
@@ -943,7 +958,8 @@ export function normalizeHarnessSettings(
     ),
     gateways: raw?.gateways ?? defaults?.gateways ?? [],
     worktreePreferences: mergedWorktreePreferences,
-    ...(mergedAutoArchivePolicy ? { autoArchivePolicy: mergedAutoArchivePolicy } : {})
+    ...(mergedAutoArchivePolicy ? { autoArchivePolicy: mergedAutoArchivePolicy } : {}),
+    ...(mergedTracePolicy ? { tracePolicy: mergedTracePolicy } : {})
   });
 }
 
@@ -1016,3 +1032,56 @@ export const TerminalSessionSummarySchema = z.object({
  * @author ding.shichen
  */
 export type TerminalSessionSummary = z.infer<typeof TerminalSessionSummarySchema>;
+
+/**
+ * 工具所属类别枚举 Schema。
+ * @author ding.shichen
+ */
+export const ToolCategorySchema = z.enum([
+  "filesystem",
+  "shell",
+  "browser",
+  "web",
+  "mcp",
+  "planning",
+  "subagent",
+  "system"
+]);
+/**
+ * 工具所属类别类型。
+ * @author ding.shichen
+ */
+export type ToolCategory = z.infer<typeof ToolCategorySchema>;
+
+/**
+ * 会话或消息 Token 统计来源口径枚举 Schema（组织中控网关 / Desktop 本地直连 / 离线 Mock / 未知）。
+ * @author ding.shichen
+ */
+export const TokenUsageSourceSchema = z.enum(["org_gateway", "local_direct", "mock", "unknown"]);
+/**
+ * 会话或消息 Token 统计来源口径类型。
+ * @author ding.shichen
+ */
+export type TokenUsageSource = z.infer<typeof TokenUsageSourceSchema>;
+
+/**
+ * 单次助手消息或单轮调用的 Token 消耗摘要数据结构 Schema（不含商业定价，仅记录响应 metadata token）。
+ * @author ding.shichen
+ */
+export const TokenUsageSummarySchema = z.object({
+  inputTokens: z.number().int().nonnegative().default(0),
+  outputTokens: z.number().int().nonnegative().default(0),
+  cachedInputTokens: z.number().int().nonnegative().default(0),
+  reasoningTokens: z.number().int().nonnegative().default(0),
+  totalTokens: z.number().int().nonnegative().default(0),
+  source: TokenUsageSourceSchema.default("unknown"),
+  providerType: LlmProviderIdSchema.optional(),
+  modelId: z.string().optional(),
+  modelKey: z.string().optional(),
+  modelLabel: z.string().optional()
+});
+/**
+ * 单次助手消息或单轮调用的 Token 消耗摘要类型。
+ * @author ding.shichen
+ */
+export type TokenUsageSummary = z.infer<typeof TokenUsageSummarySchema>;

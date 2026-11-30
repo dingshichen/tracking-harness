@@ -66,6 +66,10 @@ import {
   type StartMcpOAuthInput,
   type StartMcpOAuthResponse,
   type TodoItem,
+  type TraceRunSummary,
+  type TraceSpanPayload,
+  type TraceSpanSummary,
+  type TraceStorageStats,
   type TurnCheckpoint,
   type TokenUsageSummary,
   type UsageDashboardStats,
@@ -169,6 +173,7 @@ export interface UiChatMessage {
   seq?: number;
   turnUserMessageId?: string;
   checkpointId?: string;
+  runId?: string;
 }
 
 /**
@@ -268,12 +273,12 @@ export interface SideChatMessage {
   text: string;
 }
 
-export type AuxPanelKind = "terminal" | "diff" | "browser" | "files";
+export type AuxPanelKind = "terminal" | "diff" | "browser" | "files" | "trace";
 
-const RIGHT_SPLIT_PANELS: ReadonlySet<AuxPanelKind> = new Set(["diff", "browser"]);
+const RIGHT_SPLIT_PANELS: ReadonlySet<AuxPanelKind> = new Set(["diff", "browser", "trace"]);
 
 /**
- * 移除与 Artifacts 共用右侧主分屏槽位的互斥面板（diff / browser），
+ * 移除与 Artifacts 共用右侧主分屏槽位的互斥面板（diff / browser / trace），
  * 保留独立共存的 files / terminal，保证面板可见态与按钮高亮单一事实来源一致。
  *
  * @author ding.shichen
@@ -288,10 +293,11 @@ export interface RightPaneVisibility {
   showArtifact: boolean;
   showDiff: boolean;
   showBrowser: boolean;
+  showTrace: boolean;
 }
 
 /**
- * 右侧主分屏槽位与辅助面板可见性的单一事实来源：Artifact、Diff 与 Built-in Browser 互斥，
+ * 右侧主分屏槽位与辅助面板可见性的单一事实来源：Artifact、Diff、Built-in Browser 与执行分析互斥，
  * 确保工作区实际渲染与检查器顶栏激活态严格一致。
  *
  * @author ding.shichen
@@ -306,7 +312,8 @@ export function resolveRightPaneVisibility(
     showTerminal: openPanels.includes("terminal"),
     showArtifact,
     showDiff: !showArtifact && openPanels.includes("diff"),
-    showBrowser: !showArtifact && openPanels.includes("browser")
+    showBrowser: !showArtifact && openPanels.includes("browser"),
+    showTrace: !showArtifact && openPanels.includes("trace")
   };
 }
 
@@ -326,6 +333,7 @@ export type SettingsSection =
   | "mcp"
   | "plugins"
   | "compaction"
+  | "trace"
   | "worktree"
   | "autoArchive"
   | "appearance"
@@ -680,6 +688,15 @@ export interface HarnessUiState {
   pendingSearchTarget: PendingSearchLocateState | null;
   highlightedMessageId: string | null;
 
+  // 执行追踪与分析
+  traceRuns: TraceRunSummary[];
+  traceSpansByRunId: Record<string, TraceSpanSummary[]>;
+  tracePayloadsBySpanId: Record<string, TraceSpanPayload | null>;
+  selectedTraceRunId: string | null;
+  traceLoadingRunId: string | null;
+  traceLoadingSpanId: string | null;
+  traceStorageStats: TraceStorageStats | null;
+
   // 操作
   bootstrapControlCenter: (bridge: IPlatformBridge) => Promise<void>;
   setControlCenterUrl: (url: string) => void;
@@ -755,6 +772,12 @@ export interface HarnessUiState {
   disconnectSandboxDesktopVnc: () => void;
   openArtifact: (artifactId: string | null) => void;
   openDiff: (diffId: string | null) => void;
+  openTracePanel: (runId?: string) => Promise<void>;
+  loadTraceRuns: (sessionId?: string) => Promise<void>;
+  selectTraceRun: (runId: string) => Promise<void>;
+  loadTraceSpanPayload: (spanId: string) => Promise<TraceSpanPayload | null>;
+  loadTraceStorageStats: () => Promise<void>;
+  clearTracePayloads: () => Promise<void>;
 
   syncSessionTerminals: (sessionId: string) => Promise<void>;
   createTerminalTab: (sessionId: string, title?: string) => string;
@@ -1689,13 +1712,22 @@ function buildMessagesFromEvents(
   let latestControl: SessionControlState | null = null;
   let lastSeq = rawLastSeq;
 
-  const ensureAssistantMsg = (messageId: string, ts: string, seq: number): UiChatMessage => {
+  const ensureAssistantMsg = (
+    messageId: string,
+    ts: string,
+    seq: number,
+    runId?: string
+  ): UiChatMessage => {
     let found = messages.find((m) => m.id === messageId);
-    if (found) return found;
+    if (found) {
+      if (runId && !found.runId) found.runId = runId;
+      return found;
+    }
     const last = messages[messages.length - 1];
     if (canAdoptAssistantPlaceholder(last)) {
       last!.id = messageId;
       last!.optimistic = false;
+      if (runId && !last!.runId) last!.runId = runId;
       return last!;
     }
     found = {
@@ -1709,18 +1741,27 @@ function buildMessagesFromEvents(
       createdAt: ts,
       isStreaming: true,
       seq,
-      turnUserMessageId: findLatestUserIdInMessages(messages)
+      turnUserMessageId: findLatestUserIdInMessages(messages),
+      ...(runId ? { runId } : {})
     };
     messages.push(found);
     return found;
   };
 
-  const ensureLatestAssistant = (ts: string, seq: number, preferredId?: string): UiChatMessage => {
+  const ensureLatestAssistant = (
+    ts: string,
+    seq: number,
+    preferredId?: string,
+    runId?: string
+  ): UiChatMessage => {
     if (preferredId) {
-      return ensureAssistantMsg(preferredId, ts, seq);
+      return ensureAssistantMsg(preferredId, ts, seq, runId);
     }
     const last = messages[messages.length - 1];
-    if (last && last.role === "assistant") return last;
+    if (last && last.role === "assistant") {
+      if (runId && !last.runId) last.runId = runId;
+      return last;
+    }
     const msg: UiChatMessage = {
       id: `ast_implicit_${ts}_${seq}`,
       role: "assistant",
@@ -1732,7 +1773,8 @@ function buildMessagesFromEvents(
       createdAt: ts,
       isStreaming: true,
       seq,
-      turnUserMessageId: findLatestUserIdInMessages(messages)
+      turnUserMessageId: findLatestUserIdInMessages(messages),
+      ...(runId ? { runId } : {})
     };
     messages.push(msg);
     return msg;
@@ -1760,7 +1802,7 @@ function buildMessagesFromEvents(
         });
         break;
       case "reasoning.delta": {
-        const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq);
+        const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq, env.runId);
         msg.reasoning = (msg.reasoning ?? "") + ev.delta;
         msg.segments = appendReasoningToSegments(
           msg.segments,
@@ -1771,7 +1813,7 @@ function buildMessagesFromEvents(
         break;
       }
       case "token.delta": {
-        const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq);
+        const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq, env.runId);
         msg.text += ev.delta;
         msg.segments = appendTextToSegments(
           msg.segments,
@@ -1782,7 +1824,7 @@ function buildMessagesFromEvents(
         break;
       }
       case "message.completed": {
-        const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq);
+        const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq, env.runId);
         msg.text = ev.content;
         if (ev.reasoning) msg.reasoning = ev.reasoning;
         msg.segments = finalizeSegmentsOnComplete(
@@ -1825,7 +1867,7 @@ function buildMessagesFromEvents(
         break;
       }
       case "tool.started": {
-        const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId);
+        const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId, env.runId);
         const existingTc = msg.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
         if (!existingTc) {
           msg.toolCalls.push({
@@ -2834,6 +2876,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   lastSeenSeq: 0,
   pendingSearchTarget: null,
   highlightedMessageId: null,
+  traceRuns: [],
+  traceSpansByRunId: {},
+  tracePayloadsBySpanId: {},
+  selectedTraceRunId: null,
+  traceLoadingRunId: null,
+  traceLoadingSpanId: null,
+  traceStorageStats: null,
 
   bootstrapControlCenter: async (bridge: IPlatformBridge) => {
     const defaultCcUrl = (
@@ -5115,6 +5164,132 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         : s.openPanels.filter((p) => p !== "diff")
     })),
 
+  openTracePanel: async (runId?: string) => {
+    const activeSessionId = get().activeSessionId;
+    set((s) => ({
+      activeArtifactId: null,
+      openPanels: [...stripRightSplitPanels(s.openPanels), "trace"],
+      ...(runId ? { selectedTraceRunId: runId } : {})
+    }));
+    if (!activeSessionId) return;
+    await get().loadTraceRuns(activeSessionId);
+    const targetRunId = runId ?? get().selectedTraceRunId ?? get().traceRuns[0]?.runId;
+    if (targetRunId) {
+      await get().selectTraceRun(targetRunId);
+    }
+  },
+
+  loadTraceRuns: async (sessionId?: string) => {
+    const targetSessionId = sessionId ?? get().activeSessionId;
+    if (!targetSessionId) return;
+    try {
+      const res = await get().client.call("trace.listRuns", { sessionId: targetSessionId });
+      if (get().activeSessionId !== targetSessionId) return;
+      set((s) => {
+        const merged = [...res.runs];
+        for (const existing of s.traceRuns) {
+          if (existing.sessionId === targetSessionId && !merged.some((r) => r.runId === existing.runId)) {
+            merged.push(existing);
+          }
+        }
+        merged.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+        const nextSelected =
+          s.selectedTraceRunId && merged.some((r) => r.runId === s.selectedTraceRunId)
+            ? s.selectedTraceRunId
+            : (merged[0]?.runId ?? null);
+        return {
+          traceRuns: merged,
+          selectedTraceRunId: nextSelected
+        };
+      });
+    } catch {
+      // 兼容不支持 trace RPC 的旧守护进程或简化测试环境
+    }
+  },
+
+  selectTraceRun: async (runId: string) => {
+    const activeSessionId = get().activeSessionId;
+    set({ selectedTraceRunId: runId });
+    if (!activeSessionId) return;
+    set({ traceLoadingRunId: runId });
+    try {
+      const detail = await get().client.call("trace.getRun", {
+        sessionId: activeSessionId,
+        runId
+      });
+      if (get().activeSessionId !== activeSessionId) return;
+      set((s) => ({
+        traceRuns: [
+          detail.run,
+          ...s.traceRuns.filter((r) => r.runId !== detail.run.runId)
+        ].sort((a, b) => b.startedAt.localeCompare(a.startedAt)),
+        traceSpansByRunId: {
+          ...s.traceSpansByRunId,
+          [detail.run.runId]: detail.spans
+        },
+        traceLoadingRunId: s.traceLoadingRunId === runId ? null : s.traceLoadingRunId
+      }));
+    } catch {
+      set((s) => ({
+        traceLoadingRunId: s.traceLoadingRunId === runId ? null : s.traceLoadingRunId
+      }));
+    }
+  },
+
+  loadTraceSpanPayload: async (spanId: string) => {
+    const cached = get().tracePayloadsBySpanId;
+    if (Object.prototype.hasOwnProperty.call(cached, spanId)) {
+      return cached[spanId] ?? null;
+    }
+    const activeSessionId = get().activeSessionId;
+    if (!activeSessionId) return null;
+    set({ traceLoadingSpanId: spanId });
+    try {
+      const res = await get().client.call("trace.getSpanPayload", {
+        sessionId: activeSessionId,
+        spanId
+      });
+      set((s) => ({
+        tracePayloadsBySpanId: {
+          ...s.tracePayloadsBySpanId,
+          [spanId]: res.payload
+        },
+        traceLoadingSpanId: s.traceLoadingSpanId === spanId ? null : s.traceLoadingSpanId
+      }));
+      return res.payload;
+    } catch {
+      set((s) => ({
+        traceLoadingSpanId: s.traceLoadingSpanId === spanId ? null : s.traceLoadingSpanId
+      }));
+      return null;
+    }
+  },
+
+  loadTraceStorageStats: async () => {
+    try {
+      const stats = await get().client.call("trace.stats", {});
+      set({ traceStorageStats: stats });
+    } catch {
+      // 忽略不支持 trace.stats 的旧守护进程
+    }
+  },
+
+  clearTracePayloads: async () => {
+    const res = await get().client.call("trace.clearPayloads", {});
+    set({ tracePayloadsBySpanId: {} });
+    await get().loadTraceStorageStats();
+    const activeRun = get().selectedTraceRunId;
+    if (activeRun) {
+      await get().selectTraceRun(activeRun);
+    }
+    const clearedMb = (res.freedBytes / (1024 * 1024)).toFixed(2);
+    get().showToast(
+      res.clearedSpans > 0
+        ? `已清理 ${res.clearedSpans} 条详细追踪记录，释放 ${clearedMb} MB 空间`
+        : "当前没有可清理的详细追踪记录"
+    );
+  },
+
   syncSessionTerminals: async (sessionId: string) => {
     if (!sessionId) return;
     const existingTabs = get().terminalTabsBySession[sessionId];
@@ -5797,6 +5972,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         sideChatMessages: [],
         sideChatLoading: false,
         sideChatModelWarning: false,
+        traceRuns: isSameSession ? s.traceRuns : [],
+        traceSpansByRunId: isSameSession ? s.traceSpansByRunId : {},
+        tracePayloadsBySpanId: isSameSession ? s.tracePayloadsBySpanId : {},
+        selectedTraceRunId: isSameSession ? s.selectedTraceRunId : null,
+        traceLoadingRunId: null,
+        traceLoadingSpanId: null,
         navHistory: nextHistory,
         navCursor: nextCursor,
         cloudSyncStatus:
@@ -5861,6 +6042,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (prevWorktreePath !== nextWorktreePath) {
       void get().refreshWorkspaceTree();
     }
+    void get().loadTraceRuns(sessionId);
 
     if (wasUnread) {
       void client.call("session.update", { sessionId, isUnread: false }).catch(() => {});
@@ -8144,6 +8326,41 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return;
     }
 
+    if (ev.type === "trace.run.updated") {
+      set((s) => {
+        const nextRuns = [
+          ev.run,
+          ...s.traceRuns.filter((r) => r.runId !== ev.run.runId)
+        ].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+        return {
+          lastSeenSeq: env.seq,
+          activeEvents: [...s.activeEvents, env],
+          traceRuns: nextRuns,
+          selectedTraceRunId: s.selectedTraceRunId ?? ev.run.runId
+        };
+      });
+      return;
+    }
+
+    if (ev.type === "trace.span.updated") {
+      set((s) => {
+        const prevSpans = s.traceSpansByRunId[ev.span.runId] ?? [];
+        const nextSpans = [
+          ...prevSpans.filter((item) => item.spanId !== ev.span.spanId),
+          ev.span
+        ].sort((a, b) => a.seq - b.seq);
+        return {
+          lastSeenSeq: env.seq,
+          activeEvents: [...s.activeEvents, env],
+          traceSpansByRunId: {
+            ...s.traceSpansByRunId,
+            [ev.span.runId]: nextSpans
+          }
+        };
+      });
+      return;
+    }
+
     if (ev.type === "diff.recorded") {
       set((s) => {
         const nextMsgs = [...s.messages];
@@ -8190,14 +8407,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
       const ensureAst = (msgId: string): number => {
         const idx = nextMsgs.findIndex((m) => m.id === msgId);
-        if (idx >= 0) return idx;
+        if (idx >= 0) {
+          if (env.runId && !nextMsgs[idx]!.runId) {
+            nextMsgs[idx] = { ...nextMsgs[idx]!, runId: env.runId };
+          }
+          return idx;
+        }
         const lastIdx = nextMsgs.length - 1;
         if (lastIdx >= 0 && canAdoptAssistantPlaceholder(nextMsgs[lastIdx])) {
           nextMsgs[lastIdx] = {
             ...nextMsgs[lastIdx]!,
             id: msgId,
             optimistic: false,
-            seq: nextMsgs[lastIdx]!.seq ?? env.seq
+            seq: nextMsgs[lastIdx]!.seq ?? env.seq,
+            ...(env.runId ? { runId: nextMsgs[lastIdx]!.runId ?? env.runId } : {})
           };
           return lastIdx;
         }
@@ -8212,7 +8435,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           createdAt: env.timestamp,
           isStreaming: true,
           seq: env.seq,
-          turnUserMessageId: findLatestUserIdInMessages(nextMsgs)
+          turnUserMessageId: findLatestUserIdInMessages(nextMsgs),
+          ...(env.runId ? { runId: env.runId } : {})
         });
         return nextMsgs.length - 1;
       };

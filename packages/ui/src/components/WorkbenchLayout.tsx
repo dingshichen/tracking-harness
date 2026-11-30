@@ -46,6 +46,7 @@ import { OrgShareModal, OrgSharePreviewModal } from "./OrgShareModals.js";
 import { RightInspector } from "./RightInspector.js";
 import { SideChatDrawer } from "./SideChatDrawer.js";
 import { TerminalPane } from "./TerminalPane.js";
+import { TraceInspectorPane } from "./TraceInspectorPane.js";
 import { WorktreeCleanupDialog } from "./WorktreeCleanupDialog.js";
 
 export const WORKBENCH_LAYOUT_WIDTHS = {
@@ -384,7 +385,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     ]);
   };
 
-  const { showFiles, showDiff, showBrowser, showTerminal, showArtifact } =
+  const { showFiles, showDiff, showBrowser, showTerminal, showArtifact, showTrace } =
     resolveRightPaneVisibility(openPanels, activeArtifactId);
   const activeSession = resolveActiveSession({
     sessions,
@@ -452,7 +453,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   }, [authStatus, requiresCcAuth]);
   const compactWorkspace = viewportWidth <= 1200;
   const rightInspectorVisible = rightInspectorOpen && !sideChatOpen;
-  const hasRightSplit = (showArtifact && artifacts.length > 0) || showDiff || showBrowser;
+  const hasRightSplit =
+    (showArtifact && artifacts.length > 0) || showDiff || showBrowser || showTrace;
   const { renderLeftSidebarInline, renderFilesPane } = resolveWorkspacePaneLayout({
     viewportWidth,
     compactWorkspace,
@@ -965,6 +967,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               {showArtifact && <ArtifactsPane />}
               {showDiff && <DiffReviewerPane />}
               {showBrowser && <BuiltInBrowserPane platformBridge={platformBridge} />}
+              {showTrace && <TraceInspectorPane />}
             </div>
 
             {showTerminal && <TerminalPane />}

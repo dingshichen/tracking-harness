@@ -444,5 +444,23 @@ async function executeRpcMethod(
       const p = (params as { range?: "today" | "7d" | "30d" } | undefined) ?? {};
       return engine.getLocalUsageSummary(p.range ?? "30d");
     }
+    case "trace.listRuns": {
+      const p = params as { sessionId: string };
+      return engine.listTraceRuns(p.sessionId);
+    }
+    case "trace.getRun": {
+      const p = params as { sessionId: string; runId: string };
+      return engine.getTraceRunDetail(p.sessionId, p.runId);
+    }
+    case "trace.getSpanPayload": {
+      const p = params as { sessionId: string; spanId: string };
+      return engine.getTraceSpanPayload(p.sessionId, p.spanId);
+    }
+    case "trace.stats": {
+      return engine.getTraceStorageStats();
+    }
+    case "trace.clearPayloads": {
+      return engine.clearTracePayloads();
+    }
   }
 }

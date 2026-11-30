@@ -244,3 +244,72 @@ export function formatProviderTypeLabel(type: string): string {
       return type;
   }
 }
+
+export function formatTraceLevelLabel(level: string): string {
+  return level === "full" ? "深度追踪" : "轻量摘要";
+}
+
+export function formatTraceRunStatusLabel(status: string): string {
+  switch (status) {
+    case "running":
+      return "运行中";
+    case "completed":
+      return "已完成";
+    case "interrupted":
+      return "等待确认";
+    case "error":
+      return "执行异常";
+    case "aborted":
+      return "已中止";
+    default:
+      return status;
+  }
+}
+
+export function formatTraceSpanKindLabel(kind: string): string {
+  switch (kind) {
+    case "llm":
+      return "模型推理";
+    case "tool":
+      return "工具调用";
+    case "subagent":
+      return "子智能体";
+    case "interrupt":
+      return "人工等待";
+    default:
+      return kind;
+  }
+}
+
+export function formatTraceActorLabel(actor: string): string {
+  switch (actor) {
+    case "root":
+      return "主智能体";
+    case "subagent":
+      return "子智能体";
+    case "compaction":
+      return "摘要压缩";
+    default:
+      return actor;
+  }
+}
+
+export function formatDurationCompact(ms?: number | null): string {
+  if (ms === undefined || ms === null || !Number.isFinite(ms)) return "0ms";
+  const rounded = Math.max(0, Math.round(ms));
+  if (rounded < 1000) return `${rounded}ms`;
+  const sec = rounded / 1000;
+  if (sec < 60) return `${sec.toFixed(sec >= 10 ? 1 : 2)}s`;
+  const mins = Math.floor(sec / 60);
+  const remSec = Math.round(sec % 60);
+  return `${mins}m ${remSec}s`;
+}
+
+export function formatBytesCompact(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
+}

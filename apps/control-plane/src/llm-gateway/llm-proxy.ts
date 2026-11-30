@@ -166,6 +166,11 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       (typeof sessionIdHeader === "string" && sessionIdHeader.trim()) ||
       tokenClaims.sessionId ||
       null;
+    const runIdHeader = req.headers["x-harness-run-id"];
+    const runId =
+      typeof runIdHeader === "string" && /^[a-zA-Z0-9._:-]{1,96}$/.test(runIdHeader.trim())
+        ? runIdHeader.trim()
+        : null;
     const isEphemeral = req.headers["x-harness-session-ephemeral"] === "true";
     const sourceIp = extractClientIp(req);
 
@@ -280,6 +285,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         userId: tokenClaims.userId,
         workspaceId: tokenClaims.workspaceId,
         sessionId,
+        runId,
         providerId: resolved.provider.id,
         modelId: resolved.model.id,
         providerType: protocol,
@@ -289,6 +295,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         inputTokens: 0,
         outputTokens: 0,
         latencyMs,
+        ttftMs: null,
         httpStatus: 502,
         status: "error",
         errorCode: "UPSTREAM_FETCH_ERROR"
@@ -306,6 +313,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             requestId,
             workspaceId: tokenClaims.workspaceId,
             sessionId,
+            runId,
             ephemeral: isEphemeral,
             providerId: resolved.provider.id,
             providerType: protocol,
@@ -346,12 +354,16 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       const accumulator = new SseUsageAccumulator(protocol);
       const reader = upstream.body.getReader();
       let streamFailed = false;
+      let ttftMs: number | null = null;
 
       try {
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
-          if (value) {
+          if (value && value.byteLength > 0) {
+            if (ttftMs === null) {
+              ttftMs = Math.max(1, Date.now() - startedAt);
+            }
             accumulator.feed(value);
             reply.raw.write(Buffer.from(value));
           }
@@ -362,6 +374,20 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         reply.raw.end();
         const usage = accumulator.finish();
         const latencyMs = Math.max(1, Date.now() - startedAt);
+        logGatewayTrace({
+          requestId,
+          sessionId,
+          runId,
+          protocol,
+          modelKey: resolved.model.modelKey,
+          status: streamFailed ? "error" : "ok",
+          httpStatus: upstream.status,
+          latencyMs,
+          ttftMs,
+          inputTokens: usage.inputTokens,
+          cachedInputTokens: usage.cachedInputTokens,
+          outputTokens: usage.outputTokens
+        });
         await deps.quotaUsageService
           .recordUsage({
             requestId,
@@ -369,6 +395,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             userId: tokenClaims.userId,
             workspaceId: tokenClaims.workspaceId,
             sessionId,
+            runId,
             providerId: resolved.provider.id,
             modelId: resolved.model.id,
             providerType: protocol,
@@ -382,6 +409,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             inputPricePerMtok: resolved.model.inputPricePerMtok,
             outputPricePerMtok: resolved.model.outputPricePerMtok,
             latencyMs,
+            ttftMs,
             httpStatus: upstream.status,
             status: streamFailed ? "error" : "ok",
             errorCode: streamFailed ? "STREAM_INTERRUPTED" : null
@@ -400,6 +428,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
               requestId,
               workspaceId: tokenClaims.workspaceId,
               sessionId,
+              runId,
               ephemeral: isEphemeral,
               providerId: resolved.provider.id,
               providerType: protocol,
@@ -409,6 +438,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
               inputTokens: usage.inputTokens,
               outputTokens: usage.outputTokens,
               latencyMs,
+              ttftMs,
               httpStatus: upstream.status,
               ...(streamFailed ? { errorCode: "STREAM_INTERRUPTED" } : {})
             }
@@ -445,6 +475,21 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       }
     }
 
+    logGatewayTrace({
+      requestId,
+      sessionId,
+      runId,
+      protocol,
+      modelKey: resolved.model.modelKey,
+      status: upstream.ok ? "ok" : "error",
+      httpStatus: upstream.status,
+      latencyMs,
+      ttftMs: null,
+      inputTokens: extracted.inputTokens,
+      cachedInputTokens: extracted.cachedInputTokens,
+      outputTokens: extracted.outputTokens
+    });
+
     await deps.quotaUsageService
       .recordUsage({
         requestId,
@@ -452,6 +497,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         userId: tokenClaims.userId,
         workspaceId: tokenClaims.workspaceId,
         sessionId,
+        runId,
         providerId: resolved.provider.id,
         modelId: resolved.model.id,
         providerType: protocol,
@@ -465,6 +511,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         inputPricePerMtok: resolved.model.inputPricePerMtok,
         outputPricePerMtok: resolved.model.outputPricePerMtok,
         latencyMs,
+        ttftMs: null,
         httpStatus: upstream.status,
         status: upstream.ok ? "ok" : "error",
         errorCode: upstream.ok ? null : `UPSTREAM_HTTP_${upstream.status}`
@@ -483,6 +530,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
           requestId,
           workspaceId: tokenClaims.workspaceId,
           sessionId,
+          runId,
           ephemeral: isEphemeral,
           providerId: resolved.provider.id,
           providerType: protocol,
@@ -515,4 +563,45 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
 
   app.all("/llm/:protocol/:modelId/*", handler);
   app.all("/llm/:protocol/:modelId", handler);
+}
+
+function logGatewayTrace(fields: {
+  requestId: string;
+  sessionId: string | null;
+  runId: string | null;
+  protocol: string;
+  modelKey: string;
+  status: string;
+  httpStatus: number;
+  latencyMs: number;
+  ttftMs: number | null;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+}): void {
+  const envLevel = process.env.HARNESS_LOG_LEVEL?.trim().toLowerCase();
+  if (envLevel === "silent" || (process.env.VITEST && envLevel !== "info")) {
+    return;
+  }
+  const ts = new Date().toISOString();
+  const fmt = process.env.HARNESS_LOG_FORMAT?.trim().toLowerCase();
+  if (fmt === "json") {
+    console.log(JSON.stringify({ ts, event: "llm-gateway.invoke", ...fields }));
+    return;
+  }
+  const parts = [
+    `req=${fields.requestId}`,
+    ...(fields.sessionId ? [`session=${fields.sessionId}`] : []),
+    ...(fields.runId ? [`run=${fields.runId}`] : []),
+    `protocol=${fields.protocol}`,
+    `model=${fields.modelKey}`,
+    `status=${fields.status}`,
+    `http=${fields.httpStatus}`,
+    `latencyMs=${fields.latencyMs}`,
+    ...(fields.ttftMs !== null ? [`ttftMs=${fields.ttftMs}`] : []),
+    `inTok=${fields.inputTokens}`,
+    `cachedTok=${fields.cachedInputTokens}`,
+    `outTok=${fields.outputTokens}`
+  ];
+  console.log(`${ts} [llm-gateway] ${parts.join(" ")}`);
 }

@@ -39,6 +39,7 @@ interface UsageLogRow extends Record<string, unknown> {
   user_email?: string;
   workspace_id: string;
   session_id: string | null;
+  run_id?: string | null;
   provider_id: string;
   model_id: string;
   provider_type: LlmProviderId;
@@ -52,6 +53,7 @@ interface UsageLogRow extends Record<string, unknown> {
   total_tokens: number;
   cost_usd: unknown;
   latency_ms: number;
+  ttft_ms?: number | null;
   http_status: number;
   status: "ok" | "error" | "quota_rejected";
   error_code: string | null;
@@ -82,6 +84,7 @@ function mapUsageLogRow(row: UsageLogRow): UsageLogRecord {
     userEmail: row.user_email,
     workspaceId: row.workspace_id,
     sessionId: row.session_id,
+    runId: row.run_id ?? null,
     providerId: row.provider_id,
     modelId: row.model_id,
     providerType: row.provider_type,
@@ -95,6 +98,7 @@ function mapUsageLogRow(row: UsageLogRow): UsageLogRecord {
     totalTokens: Number(row.total_tokens),
     costUsd: toNum(row.cost_usd),
     latencyMs: Number(row.latency_ms),
+    ttftMs: row.ttft_ms !== null && row.ttft_ms !== undefined ? Number(row.ttft_ms) : null,
     httpStatus: Number(row.http_status),
     status: row.status,
     errorCode: row.error_code,
@@ -116,6 +120,7 @@ export interface RecordUsageInput {
   userId: string;
   workspaceId: string;
   sessionId?: string | null;
+  runId?: string | null;
   providerId: string;
   modelId: string;
   providerType: LlmProviderId;
@@ -129,6 +134,7 @@ export interface RecordUsageInput {
   inputPricePerMtok?: number;
   outputPricePerMtok?: number;
   latencyMs: number;
+  ttftMs?: number | null;
   httpStatus: number;
   status: "ok" | "error" | "quota_rejected";
   errorCode?: string | null;
@@ -377,10 +383,10 @@ export class QuotaUsageService {
     const id = newId("ul");
     const res = await this.db.query<UsageLogRow>(
       `INSERT INTO cc_llm_usage_logs
-       (id, request_id, org_id, user_id, workspace_id, session_id, provider_id, model_id,
+       (id, request_id, org_id, user_id, workspace_id, session_id, run_id, provider_id, model_id,
         provider_type, model_key, billing_source, call_source, input_tokens, output_tokens,
-        cached_input_tokens, reasoning_tokens, total_tokens, cost_usd, latency_ms, http_status, status, error_code)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+        cached_input_tokens, reasoning_tokens, total_tokens, cost_usd, latency_ms, ttft_ms, http_status, status, error_code)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
        ON CONFLICT (request_id) DO NOTHING
        RETURNING *`,
       [
@@ -390,6 +396,7 @@ export class QuotaUsageService {
         input.userId,
         input.workspaceId,
         input.sessionId ?? null,
+        input.runId ?? null,
         input.providerId,
         input.modelId,
         input.providerType,
@@ -403,6 +410,7 @@ export class QuotaUsageService {
         totalTokens,
         costUsd,
         Math.max(0, Math.floor(input.latencyMs)),
+        input.ttftMs !== undefined && input.ttftMs !== null ? Math.max(0, Math.floor(input.ttftMs)) : null,
         input.httpStatus,
         input.status,
         input.errorCode ?? null

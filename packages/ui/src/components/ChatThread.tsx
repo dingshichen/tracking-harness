@@ -7,6 +7,7 @@ import {
   type ToolCallMessagePartProps
 } from "@assistant-ui/react";
 import {
+  Activity,
   AlertTriangle,
   Check,
   CheckCircle2,
@@ -44,6 +45,7 @@ import {
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
+  formatDurationCompact,
   formatPermissionModeLabel,
   formatTakeoverReasonLabel,
   formatTakeoverTargetLabel
@@ -1154,6 +1156,8 @@ const AssistantMessageRow: React.FC = () => {
   const highlighted = useHarnessStore((s) => s.highlightedMessageId === message.id);
   const openDiff = useHarnessStore((s) => s.openDiff);
   const openArtifact = useHarnessStore((s) => s.openArtifact);
+  const openTracePanel = useHarnessStore((s) => s.openTracePanel);
+  const traceRuns = useHarnessStore((s) => s.traceRuns);
   const viewDensity = useHarnessStore((s) => s.viewDensity);
   const cycleViewDensity = useHarnessStore((s) => s.cycleViewDensity);
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
@@ -1222,6 +1226,11 @@ const AssistantMessageRow: React.FC = () => {
     () => new Map((storeMsg?.toolCalls ?? []).map((tc) => [tc.toolCallId, tc])),
     [storeMsg?.toolCalls]
   );
+
+  const matchedTraceRun = useMemo(() => {
+    if (!storeMsg?.runId || traceRuns.length === 0) return null;
+    return traceRuns.find((r) => r.runId === storeMsg.runId) ?? null;
+  }, [storeMsg?.runId, traceRuns]);
 
   const renderCapsuleForTool = useCallback(
     (tc: UiToolCallRecord) => {
@@ -1507,6 +1516,23 @@ const AssistantMessageRow: React.FC = () => {
               <span>从此分叉</span>
             </button>
           )}
+        </div>
+      )}
+
+      {matchedTraceRun && (
+        <div className="mt-1.5 flex items-center">
+          <button
+            type="button"
+            data-testid="msg-trace-summary-pill"
+            onClick={() => void openTracePanel(matchedTraceRun.runId)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-subtle bg-sidebar px-2.5 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+          >
+            <Activity className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+            <span className="font-code">
+              {matchedTraceRun.llmCallCount} 次推理 · {matchedTraceRun.toolCallCount} 次工具 ·{" "}
+              {formatDurationCompact(matchedTraceRun.totalDurationMs)}
+            </span>
+          </button>
         </div>
       )}
     </div>

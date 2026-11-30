@@ -1,6 +1,25 @@
 import { z } from "zod";
-import { AttachmentRefSchema, LlmProviderIdSchema } from "./models.js";
+import {
+  AttachmentRefSchema,
+  LlmProviderIdSchema,
+  TokenUsageSourceSchema,
+  TokenUsageSummarySchema,
+  ToolCategorySchema,
+  type TokenUsageSource,
+  type TokenUsageSummary,
+  type ToolCategory
+} from "./models.js";
 import { SessionStatusSchema } from "./state-machine.js";
+import { TraceRunSummarySchema, TraceSpanSummarySchema } from "./trace.js";
+
+export {
+  TokenUsageSourceSchema,
+  TokenUsageSummarySchema,
+  ToolCategorySchema,
+  type TokenUsageSource,
+  type TokenUsageSummary,
+  type ToolCategory
+};
 
 /**
  * 待办任务项数据结构 Schema。
@@ -181,59 +200,6 @@ export const ContextSnapshotSchema = z.object({
  * @author ding.shichen
  */
 export type ContextSnapshot = z.infer<typeof ContextSnapshotSchema>;
-
-/**
- * 工具所属类别枚举 Schema。
- * @author ding.shichen
- */
-export const ToolCategorySchema = z.enum([
-  "filesystem",
-  "shell",
-  "browser",
-  "web",
-  "mcp",
-  "planning",
-  "subagent",
-  "system"
-]);
-/**
- * 工具所属类别类型。
- * @author ding.shichen
- */
-export type ToolCategory = z.infer<typeof ToolCategorySchema>;
-
-/**
- * 会话或消息 Token 统计来源口径枚举 Schema（组织中控网关 / Desktop 本地直连 / 离线 Mock / 未知）。
- * @author ding.shichen
- */
-export const TokenUsageSourceSchema = z.enum(["org_gateway", "local_direct", "mock", "unknown"]);
-/**
- * 会话或消息 Token 统计来源口径类型。
- * @author ding.shichen
- */
-export type TokenUsageSource = z.infer<typeof TokenUsageSourceSchema>;
-
-/**
- * 单次助手消息或单轮调用的 Token 消耗摘要数据结构 Schema（不含商业定价，仅记录响应 metadata token）。
- * @author ding.shichen
- */
-export const TokenUsageSummarySchema = z.object({
-  inputTokens: z.number().int().nonnegative().default(0),
-  outputTokens: z.number().int().nonnegative().default(0),
-  cachedInputTokens: z.number().int().nonnegative().default(0),
-  reasoningTokens: z.number().int().nonnegative().default(0),
-  totalTokens: z.number().int().nonnegative().default(0),
-  source: TokenUsageSourceSchema.default("unknown"),
-  providerType: LlmProviderIdSchema.optional(),
-  modelId: z.string().optional(),
-  modelKey: z.string().optional(),
-  modelLabel: z.string().optional()
-});
-/**
- * 单次助手消息或单轮调用的 Token 消耗摘要类型。
- * @author ding.shichen
- */
-export type TokenUsageSummary = z.infer<typeof TokenUsageSummarySchema>;
 
 /**
  * 按来源口径聚合的 Token 用量小计数据结构 Schema。
@@ -510,6 +476,14 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
         })
       )
       .min(1)
+  }),
+  z.object({
+    type: z.literal("trace.run.updated"),
+    run: TraceRunSummarySchema
+  }),
+  z.object({
+    type: z.literal("trace.span.updated"),
+    span: TraceSpanSummarySchema
   }),
   z.object({
     type: z.literal("error"),

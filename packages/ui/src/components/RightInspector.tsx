@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   Check,
   ChevronRight,
   Copy,
@@ -483,6 +484,7 @@ export const RightInspector: React.FC<{
     showTerminal: terminalActive,
     showDiff: diffActive,
     showBrowser: browserActive,
+    showTrace: traceActive,
     showFiles: filesActive
   } = resolveRightPaneVisibility(openPanels, activeArtifactId);
   const effectiveFilesActive = filesActive && (filesPaneVisible ?? true);
@@ -589,6 +591,8 @@ export const RightInspector: React.FC<{
                   togglePanel("diff");
                 } else if (browserActive) {
                   togglePanel("browser");
+                } else if (traceActive) {
+                  togglePanel("trace");
                 }
                 return;
               }
@@ -597,6 +601,17 @@ export const RightInspector: React.FC<{
             className={`rounded-lg p-1.5 transition hover:bg-hover ${effectiveFilesActive ? "bg-active" : "bg-transparent"} ${effectiveFilesActive ? "text-fg" : "text-fg-secondary"}`}
           >
             <Folder className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            data-testid="inspector-toggle-trace-btn"
+            title="打开/关闭执行分析"
+            aria-label="打开/关闭执行分析"
+            aria-pressed={traceActive}
+            onClick={() => togglePanel("trace")}
+            className={`rounded-lg p-1.5 transition hover:bg-hover ${traceActive ? "bg-active" : "bg-transparent"} ${traceActive ? "text-fg" : "text-fg-secondary"}`}
+          >
+            <Activity className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"

@@ -244,6 +244,8 @@ export function mapFocusSectionToMenu(
       return { menuId: "permissions" };
     case "compaction":
       return { menuId: "session", anchorId: "session-compaction" };
+    case "trace":
+      return { menuId: "session", anchorId: "session-trace" };
     case "autoArchive":
       return { menuId: "session", anchorId: "session-auto-archive" };
     case "worktree":
@@ -420,6 +422,14 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     title: "对话自动归档策略",
     description: "设置超过指定天数无活动时自动归档普通对话并支持跳过置顶对话。",
     keywords: ["archive", "autoarchive", "inactive", "pinned", "归档", "自动归档", "天数", "置顶"]
+  },
+  {
+    id: "session-trace",
+    menuId: "session",
+    anchorId: "session-trace",
+    title: "执行追踪与分析（深度追踪开关）",
+    description: "默认常驻轻量摘要；开启深度追踪后额外捕获完整提示词消息栈与工具输入输出。",
+    keywords: ["trace", "debug", "prompt", "tool", "log", "追踪", "深度追踪", "提示词", "分析", "日志", "耗时"]
   },
   {
     id: "worktree-preferences",

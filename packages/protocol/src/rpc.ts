@@ -50,6 +50,12 @@ import {
   SessionGroupSchema,
   SessionSummarySchema
 } from "./state-machine.js";
+import {
+  TraceRunSummarySchema,
+  TraceSpanPayloadSchema,
+  TraceSpanSummarySchema,
+  TraceStorageStatsSchema
+} from "./trace.js";
 
 /**
  * JSON-RPC 2.0 请求报文数据结构 Schema。
@@ -752,6 +758,44 @@ export const RpcMethodSchemas = {
       })
       .optional(),
     result: LocalUsageSummarySchema
+  },
+  "trace.listRuns": {
+    params: z.object({
+      sessionId: z.string().min(1)
+    }),
+    result: z.object({
+      runs: z.array(TraceRunSummarySchema)
+    })
+  },
+  "trace.getRun": {
+    params: z.object({
+      sessionId: z.string().min(1),
+      runId: z.string().min(1)
+    }),
+    result: z.object({
+      run: TraceRunSummarySchema,
+      spans: z.array(TraceSpanSummarySchema)
+    })
+  },
+  "trace.getSpanPayload": {
+    params: z.object({
+      sessionId: z.string().min(1),
+      spanId: z.string().min(1)
+    }),
+    result: z.object({
+      payload: TraceSpanPayloadSchema.nullable()
+    })
+  },
+  "trace.stats": {
+    params: z.object({}).optional(),
+    result: TraceStorageStatsSchema
+  },
+  "trace.clearPayloads": {
+    params: z.object({}).optional(),
+    result: z.object({
+      clearedSpans: z.number().int().nonnegative(),
+      freedBytes: z.number().int().nonnegative()
+    })
   }
 } as const;
 

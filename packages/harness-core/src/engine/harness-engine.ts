@@ -1,3 +1,4 @@
+import path from "node:path";
 import { AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import {
   copyCheckpoint,
@@ -34,8 +35,10 @@ import {
   normalizeAutoArchiveDays,
   normalizeHarnessSettings,
   normalizeToolPermissionRules,
+  normalizeTracePolicy,
   redactMcpServerConfig,
   resolveEffectiveModelConfig,
+  resolveEffectiveTraceLevel,
   resolveToolPermissionDecision,
   restoreMaskedMcpSecrets,
   shouldAutoArchiveSession,
@@ -90,6 +93,10 @@ import {
   type TokenUsageSummary,
   type ToolCategory,
   type ToolPermissionRules,
+  type TraceRunSummary,
+  type TraceSpanPayload,
+  type TraceSpanSummary,
+  type TraceStorageStats,
   type TurnCheckpoint
 } from "@tracking-harness/protocol";
 import {
@@ -121,9 +128,14 @@ import {
   createContextTelemetryMiddleware
 } from "../middleware/context-telemetry.js";
 import { createDiffTrackerMiddleware } from "../middleware/diff-tracker.js";
+import {
+  createExecutionTracerMiddleware,
+  RunExecutionTracer
+} from "../middleware/execution-tracer.js";
 import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steering.js";
 import { createToolPermissionMiddleware } from "../middleware/tool-permissions.js";
 import { createWebToolsMiddleware } from "../middleware/web-tools.js";
+import { HarnessTraceLogger } from "../trace/trace-logger.js";
 import {
   createChatModel,
   fetchProviderModels,
@@ -164,12 +176,15 @@ export interface HarnessEngineOptions {
   mcpSecurityPolicy?: McpSecurityPolicy;
   /** 可选显式注入的联网工具 fetch 实现（主要用于测试隔离）。 */
   webToolsFetchImpl?: typeof fetch;
+  /** 可选显式注入的追踪双通道日志器。 */
+  traceLogger?: HarnessTraceLogger;
 }
 
 interface PendingInterruptInfo {
   interruptId: string;
   kind: "approval" | "clarification" | "takeover";
   hitlToolCount?: number;
+  traceRunId?: string;
 }
 
 interface ResolvedModelExecutionTarget {
@@ -231,6 +246,8 @@ export class HarnessEngine {
   private readonly allowLocalCustomProviders: boolean;
   private readonly mcpSecurityPolicy?: McpSecurityPolicy;
   private readonly webToolsFetchImpl?: typeof fetch;
+  private readonly traceLogger: HarnessTraceLogger;
+  private readonly activeRunTracers = new Map<string, RunExecutionTracer>();
   private localUsageWriteQueue: Promise<void> = Promise.resolve();
 
   constructor(options: HarnessEngineOptions) {
@@ -239,6 +256,16 @@ export class HarnessEngine {
       options.allowLocalCustomProviders ?? (this.driver.mode === "local");
     this.mcpSecurityPolicy = options.mcpSecurityPolicy;
     this.webToolsFetchImpl = options.webToolsFetchImpl;
+    const persistenceDbPath = (this.driver.persistence as { dbPath?: string }).dbPath;
+    const defaultTraceLogPath =
+      persistenceDbPath && persistenceDbPath !== ":memory:"
+        ? path.join(path.dirname(path.resolve(persistenceDbPath)), "logs", "agent-trace.jsonl")
+        : undefined;
+    this.traceLogger =
+      options.traceLogger ??
+      new HarnessTraceLogger({
+        logFilePath: defaultTraceLogPath
+      });
     this.modelFactoryOptions = options.modelFactoryOptions ?? {};
     this.storeAdapter = new DriverLangGraphStore(this.driver.persistence.kvStore);
     const normalizedDefaults = normalizeHarnessSettings({
@@ -467,7 +494,21 @@ export class HarnessEngine {
   }
 
   async getSettings(): Promise<HarnessSettings> {
-    return this.redactSettingsForClient(await this.getRawSettings());
+    const raw = await this.getRawSettings();
+    if (raw.tracePolicy?.enabled) {
+      const resolved = resolveEffectiveTraceLevel(raw.tracePolicy, process.env.HARNESS_TRACE_LEVEL);
+      if (resolved.expired) {
+        return this.redactSettingsForClient({
+          ...raw,
+          tracePolicy: {
+            ...raw.tracePolicy,
+            enabled: false,
+            enabledAt: undefined
+          }
+        });
+      }
+    }
+    return this.redactSettingsForClient(raw);
   }
 
   async updateSettings(patch: HarnessSettingsPatch): Promise<HarnessSettings> {
@@ -591,6 +632,33 @@ export class HarnessEngine {
           }
         : undefined;
 
+    const mergedTracePolicy =
+      sanitizedPatch.tracePolicy !== undefined || current.tracePolicy !== undefined
+        ? (() => {
+            const nextEnabled =
+              sanitizedPatch.tracePolicy?.enabled ?? current.tracePolicy?.enabled ?? false;
+            const prevEnabled = current.tracePolicy?.enabled ?? false;
+            let nextEnabledAt: string | null | undefined =
+              sanitizedPatch.tracePolicy?.enabledAt !== undefined
+                ? sanitizedPatch.tracePolicy.enabledAt
+                : current.tracePolicy?.enabledAt;
+            if (nextEnabled && (!prevEnabled || !nextEnabledAt)) {
+              nextEnabledAt = nowIso();
+            } else if (!nextEnabled) {
+              nextEnabledAt = null;
+            }
+            return normalizeTracePolicy(
+              {
+                ...current.tracePolicy,
+                ...sanitizedPatch.tracePolicy,
+                enabled: nextEnabled,
+                enabledAt: nextEnabledAt
+              },
+              undefined
+            );
+          })()
+        : undefined;
+
     const merged = normalizeHarnessSettings(
       {
         ...current,
@@ -605,7 +673,8 @@ export class HarnessEngine {
         disabledSkillIds: nextDisabledSkillIds,
         gateways: sanitizedPatch.gateways ?? current.gateways,
         worktreePreferences: mergedWorktreePreferences,
-        autoArchivePolicy: mergedAutoArchivePolicy
+        autoArchivePolicy: mergedAutoArchivePolicy,
+        tracePolicy: mergedTracePolicy
       },
       this.defaultSettings
     );
@@ -2149,7 +2218,7 @@ export class HarnessEngine {
         input.sessionId,
         runId,
         { messages: [humanMessage] },
-        { userMessageId: messageId }
+        { userMessageId: messageId, userPromptPreview: input.content }
       );
 
       return { runId, accepted: true };
@@ -2194,6 +2263,11 @@ export class HarnessEngine {
     if (!controller) return { aborted: false };
     controller.abort();
     this.activeAbortControllers.delete(sessionId);
+    const activeTracer = this.activeRunTracers.get(sessionId);
+    if (activeTracer) {
+      this.activeRunTracers.delete(sessionId);
+      await activeTracer.finish("aborted", { errorMessage: "Aborted by user" }).catch(() => {});
+    }
     await this.transitionStatus(sessionId, "abort", "paused", "Aborted by user");
     return { aborted: true };
   }
@@ -2219,7 +2293,9 @@ export class HarnessEngine {
       });
     }
     this.pendingInterrupts.delete(input.sessionId);
-    const runId = createId("run");
+    const existingTracer = this.activeRunTracers.get(input.sessionId);
+    existingTracer?.markInterruptResolved();
+    const runId = pending.traceRunId ?? existingTracer?.runId ?? createId("run");
 
     const decisionObj =
       input.decision === "approve"
@@ -2236,7 +2312,7 @@ export class HarnessEngine {
     });
 
     await this.transitionStatus(input.sessionId, runId, "running", "Approval resolved");
-    void this.executeAgentGraph(input.sessionId, runId, command);
+    void this.executeAgentGraph(input.sessionId, runId, command, { reuseTracer: true });
     return { resumed: true };
   }
 
@@ -2247,7 +2323,11 @@ export class HarnessEngine {
     clientId?: string;
     deviceLabel?: string;
   }): Promise<{ resumed: boolean }> {
-    await this.ensurePendingInterrupt(input.sessionId, "clarification", input.interruptId);
+    const pending = await this.ensurePendingInterrupt(
+      input.sessionId,
+      "clarification",
+      input.interruptId
+    );
     const session = await this.driver.persistence.sessions.get(input.sessionId);
     if (session) {
       await this.assertAndMaybeClaimControl(session, input.clientId, input.deviceLabel, {
@@ -2255,12 +2335,15 @@ export class HarnessEngine {
       });
     }
     this.pendingInterrupts.delete(input.sessionId);
-    const runId = createId("run");
+    const existingTracer = this.activeRunTracers.get(input.sessionId);
+    existingTracer?.markInterruptResolved();
+    const runId = pending.traceRunId ?? existingTracer?.runId ?? createId("run");
     await this.transitionStatus(input.sessionId, runId, "running", "Clarification answered");
     void this.executeAgentGraph(
       input.sessionId,
       runId,
-      new Command({ resume: input.answers })
+      new Command({ resume: input.answers }),
+      { reuseTracer: true }
     );
     return { resumed: true };
   }
@@ -2273,7 +2356,11 @@ export class HarnessEngine {
     clientId?: string;
     deviceLabel?: string;
   }): Promise<{ resumed: boolean }> {
-    await this.ensurePendingInterrupt(input.sessionId, "takeover", input.interruptId);
+    const pending = await this.ensurePendingInterrupt(
+      input.sessionId,
+      "takeover",
+      input.interruptId
+    );
     const session = await this.driver.persistence.sessions.get(input.sessionId);
     if (session) {
       await this.assertAndMaybeClaimControl(session, input.clientId, input.deviceLabel, {
@@ -2282,7 +2369,9 @@ export class HarnessEngine {
       });
     }
     this.pendingInterrupts.delete(input.sessionId);
-    const runId = createId("run");
+    const existingTracer = this.activeRunTracers.get(input.sessionId);
+    existingTracer?.markInterruptResolved();
+    const runId = pending.traceRunId ?? existingTracer?.runId ?? createId("run");
 
     await this.emitEvent(input.sessionId, runId, {
       type: "takeover.resolved",
@@ -2301,7 +2390,8 @@ export class HarnessEngine {
           resolution: input.resolution,
           note: input.note
         }
-      })
+      }),
+      { reuseTracer: true }
     );
     return { resumed: true };
   }
@@ -2620,7 +2710,7 @@ export class HarnessEngine {
         input.sessionId,
         runId,
         { messages: [humanMessage] },
-        { userMessageId: newMessageId }
+        { userMessageId: newMessageId, userPromptPreview: input.content }
       );
 
       return { runId, accepted: true, restoredFiles, detail };
@@ -2710,7 +2800,7 @@ export class HarnessEngine {
         input.sessionId,
         runId,
         { messages: [humanMessage] },
-        { userMessageId: userEnv.event.messageId }
+        { userMessageId: userEnv.event.messageId, userPromptPreview: userEnv.event.content }
       );
 
       return { runId, accepted: true, restoredFiles, detail };
@@ -3056,24 +3146,64 @@ export class HarnessEngine {
     sessionId: string,
     runId: string,
     input: { messages: BaseMessage[] } | Command,
-    meta?: { userMessageId?: string }
+    meta?: { userMessageId?: string; reuseTracer?: boolean; userPromptPreview?: string }
   ): Promise<void> {
     const session = await this.driver.persistence.sessions.get(sessionId);
     if (!session) return;
 
     const controller = new AbortController();
     this.activeAbortControllers.set(sessionId, controller);
+    let tracer: RunExecutionTracer | undefined;
+    let sawInterrupt = false;
 
     try {
       await this.transitionStatus(sessionId, runId, "running");
 
       const settings = await this.getRawSettings();
       const modelTarget = this.resolveModelExecutionTarget(settings, session.modelId);
+
+      const existingTracer = meta?.reuseTracer ? this.activeRunTracers.get(sessionId) : undefined;
+      if (existingTracer) {
+        tracer = existingTracer;
+      } else {
+        const policy = normalizeTracePolicy(settings.tracePolicy);
+        const resolvedLevel = resolveEffectiveTraceLevel(policy, process.env.HARNESS_TRACE_LEVEL);
+        if (resolvedLevel.expired && policy.enabled) {
+          void this.updateSettings({
+            tracePolicy: { enabled: false, enabledAt: null }
+          }).catch(() => {});
+        }
+        tracer = new RunExecutionTracer({
+          runId,
+          sessionId,
+          traceLevel: resolvedLevel.level,
+          maxPayloadChars: policy.maxPayloadChars,
+          maxStorageBytes: policy.maxStorageMb * 1024 * 1024,
+          echoDetailToStdout: policy.echoDetailToStdout,
+          userPromptPreview: meta?.userPromptPreview ?? "",
+          modelTarget: {
+            provider: modelTarget.config.provider,
+            modelId: modelTarget.config.id,
+            modelKey: modelTarget.config.model,
+            modelLabel: modelTarget.config.label || modelTarget.config.model,
+            source: this.resolveTokenUsageSource(modelTarget)
+          },
+          tracesRepo: this.driver.persistence.traces,
+          logger: this.traceLogger,
+          emit: (event) => {
+            void this.emitEvent(sessionId, runId, event);
+          },
+          classifyToolCategory
+        });
+        this.activeRunTracers.set(sessionId, tracer);
+        tracer.start();
+      }
+
       const { agent, existingEvents, cleanupMcp } = await this.buildAgentForSession(
         session,
         settings,
         modelTarget,
-        { runId }
+        { runId: tracer.runId }
       );
       const turnUserMessageId =
         meta?.userMessageId ?? findLastUserMessageId(resolveEffectiveEvents(existingEvents));
@@ -3082,6 +3212,7 @@ export class HarnessEngine {
         configurable: { thread_id: sessionId },
         streamMode: ["messages", "updates"],
         subgraphs: true,
+        callbacks: [tracer.callbackHandler],
         signal: controller.signal
       });
 
@@ -3099,7 +3230,6 @@ export class HarnessEngine {
       let currentSegmentIndex = 0;
       let currentSegmentKind: "none" | "activity" | "text" = "none";
       const usageTracker = new TurnUsageTracker();
-      let sawInterrupt = false;
       let emittedAssistantMessage = false;
 
       const resolveSegmentFor = (kind: "activity" | "text"): number => {
@@ -3418,6 +3548,10 @@ export class HarnessEngine {
       }
 
       if (controller.signal.aborted || this.deletedSessionIds.has(sessionId)) {
+        if (tracer && this.activeRunTracers.get(sessionId) === tracer) {
+          this.activeRunTracers.delete(sessionId);
+          await tracer.finish("aborted", { errorMessage: "Aborted" }).catch(() => {});
+        }
         return;
       }
 
@@ -3472,15 +3606,32 @@ export class HarnessEngine {
           });
         }
 
+        if (tracer && this.activeRunTracers.get(sessionId) === tracer) {
+          this.activeRunTracers.delete(sessionId);
+          await tracer.finish("completed", { fallbackUsage: turnUsage }).catch(() => {});
+        }
         await this.flushEmits(sessionId);
         await this.transitionStatus(sessionId, runId, "idle");
       } else if (sawInterrupt) {
+        if (tracer) {
+          await tracer.finish("interrupted").catch(() => {});
+        }
         await this.flushEmits(sessionId);
       }
     } catch (err) {
-      if (controller.signal.aborted || this.deletedSessionIds.has(sessionId)) return;
+      if (controller.signal.aborted || this.deletedSessionIds.has(sessionId)) {
+        if (tracer && this.activeRunTracers.get(sessionId) === tracer) {
+          this.activeRunTracers.delete(sessionId);
+          await tracer.finish("aborted", { errorMessage: "Aborted" }).catch(() => {});
+        }
+        return;
+      }
       this.pendingInterrupts.delete(sessionId);
       const message = err instanceof Error ? err.message : String(err);
+      if (tracer && this.activeRunTracers.get(sessionId) === tracer) {
+        this.activeRunTracers.delete(sessionId);
+        await tracer.finish("error", { errorMessage: message }).catch(() => {});
+      }
       const isQuota =
         /QUOTA_EXCEEDED|quota exceeded|insufficient_quota|402 Payment Required/i.test(message);
       await this.emitEvent(sessionId, runId, {
@@ -3493,6 +3644,7 @@ export class HarnessEngine {
     } finally {
       this.activeAbortControllers.delete(sessionId);
       if (this.deletedSessionIds.has(sessionId)) {
+        this.activeRunTracers.delete(sessionId);
         await this.deleteCheckpointerThread(sessionId).catch(() => {});
       }
     }
@@ -3508,9 +3660,13 @@ export class HarnessEngine {
     const interruptId = first?.id ?? createId("int");
     const val = first?.value as Record<string, unknown> | undefined;
 
+    const activeTracer = this.activeRunTracers.get(sessionId);
+    const traceRunId = activeTracer?.runId ?? runId;
+
     if (val && val.kind === "clarification") {
       const payload = val as unknown as ClarificationInterruptPayload;
-      this.pendingInterrupts.set(sessionId, { interruptId, kind: "clarification" });
+      this.pendingInterrupts.set(sessionId, { interruptId, kind: "clarification", traceRunId });
+      activeTracer?.markInterruptStarted(interruptId, "clarification", payload.title);
       await this.transitionStatus(sessionId, runId, "awaiting_clarification", payload.title);
       await this.emitEvent(sessionId, runId, {
         type: "clarification.requested",
@@ -3524,7 +3680,8 @@ export class HarnessEngine {
 
     if (val && val.kind === "takeover") {
       const payload = val as unknown as TakeoverInterruptPayload;
-      this.pendingInterrupts.set(sessionId, { interruptId, kind: "takeover" });
+      this.pendingInterrupts.set(sessionId, { interruptId, kind: "takeover", traceRunId });
+      activeTracer?.markInterruptStarted(interruptId, "takeover", payload.reason);
       await this.transitionStatus(sessionId, runId, "awaiting_takeover", payload.message);
       await this.emitEvent(sessionId, runId, {
         type: "takeover.requested",
@@ -3546,8 +3703,10 @@ export class HarnessEngine {
     this.pendingInterrupts.set(sessionId, {
       interruptId,
       kind: "approval",
-      hitlToolCount: hitlCount
+      hitlToolCount: hitlCount,
+      traceRunId
     });
+    activeTracer?.markInterruptStarted(interruptId, "approval", firstAction?.name);
     await this.transitionStatus(
       sessionId,
       runId,
@@ -3570,7 +3729,8 @@ export class HarnessEngine {
     target: ResolvedModelExecutionTarget,
     sessionId: string,
     callSource: "interactive" | "routine",
-    isEphemeral = false
+    isEphemeral = false,
+    traceRunId?: string
   ): ModelFactoryOptions {
     if (!target.viaControlPlaneGateway) {
       return this.modelFactoryOptions;
@@ -3581,6 +3741,7 @@ export class HarnessEngine {
         ...this.modelFactoryOptions.extraHeaders,
         "x-harness-session-id": sessionId,
         "x-harness-call-source": callSource,
+        ...(traceRunId ? { "x-harness-run-id": traceRunId } : {}),
         ...(isEphemeral ? { "x-harness-session-ephemeral": "true" } : {})
       }
     };
@@ -3614,7 +3775,13 @@ export class HarnessEngine {
     const modelConfig = this.resolveSessionModelConfig(primaryTarget.config, session);
     const model = createChatModel(
       modelConfig,
-      this.createModelFactoryOptionsForTarget(primaryTarget, session.id, callSource, isEphemeral)
+      this.createModelFactoryOptionsForTarget(
+        primaryTarget,
+        session.id,
+        callSource,
+        isEphemeral,
+        options?.runId
+      )
     );
     await this.flushEmits(session.id);
     const allowedMcpServers = this.getAllowedMcpServers(settings);
@@ -3899,7 +4066,8 @@ export class HarnessEngine {
       createContextTelemetryMiddleware({
         ...telemetryBaseOptions,
         emit: emitForRun
-      })
+      }),
+      createExecutionTracerMiddleware(() => this.activeRunTracers.get(session.id))
     ];
 
     const subagents: SubAgent[] = [
@@ -4876,6 +5044,91 @@ export class HarnessEngine {
       bySource: agg.bySource,
       byModel: agg.byModel
     };
+  }
+
+  /**
+   * 列出指定会话下的全部任务执行追踪轮次摘要。
+   * @author ding.shichen
+   */
+  async listTraceRuns(sessionId: string): Promise<{ runs: TraceRunSummary[] }> {
+    const activeTracer = this.activeRunTracers.get(sessionId);
+    if (activeTracer) {
+      await activeTracer.flush();
+    }
+    const runs = (await this.driver.persistence.traces?.listRunsBySession(sessionId)) ?? [];
+    return { runs };
+  }
+
+  /**
+   * 查询单轮执行汇总及其全部步骤跨度（仅返回摘要，大载荷按需懒加载）。
+   * @author ding.shichen
+   */
+  async getTraceRunDetail(
+    sessionId: string,
+    runId: string
+  ): Promise<{ run: TraceRunSummary; spans: TraceSpanSummary[] }> {
+    const activeTracer = this.activeRunTracers.get(sessionId);
+    if (activeTracer?.runId === runId) {
+      await activeTracer.flush();
+    }
+    const detail = await this.driver.persistence.traces?.getRunDetail(sessionId, runId);
+    if (!detail) {
+      throw new Error(`Trace run not found: ${runId}`);
+    }
+    return detail;
+  }
+
+  /**
+   * 按需懒加载单个追踪跨度节点的完整提示词消息栈或完整工具输入输出载荷。
+   * @author ding.shichen
+   */
+  async getTraceSpanPayload(
+    sessionId: string,
+    spanId: string
+  ): Promise<{ payload: TraceSpanPayload | null }> {
+    const activeTracer = this.activeRunTracers.get(sessionId);
+    if (activeTracer) {
+      await activeTracer.flush();
+    }
+    const payload =
+      (await this.driver.persistence.traces?.getSpanPayload(sessionId, spanId)) ?? null;
+    return { payload };
+  }
+
+  /**
+   * 获取当前详细追踪载荷占用的存储统计与滚动日志文件路径。
+   * @author ding.shichen
+   */
+  async getTraceStorageStats(): Promise<TraceStorageStats> {
+    const rawSettings = await this.getRawSettings();
+    const policy = normalizeTracePolicy(rawSettings.tracePolicy);
+    const maxStorageBytes = policy.maxStorageMb * 1024 * 1024;
+    const traceLogPath = this.traceLogger.getLogFilePath();
+    if (!this.driver.persistence.traces) {
+      return {
+        runCount: 0,
+        spanCount: 0,
+        fullSpanCount: 0,
+        payloadBytes: 0,
+        maxStorageBytes,
+        ...(traceLogPath ? { traceLogPath } : {})
+      };
+    }
+    return this.driver.persistence.traces.getStorageStats({
+      maxStorageBytes,
+      traceLogPath
+    });
+  }
+
+  /**
+   * 手动清空全部历史详细追踪大体积载荷（保留所有耗时、次数与瀑布流骨架）。
+   * @author ding.shichen
+   */
+  async clearTracePayloads(): Promise<{ clearedSpans: number; freedBytes: number }> {
+    if (!this.driver.persistence.traces) {
+      return { clearedSpans: 0, freedBytes: 0 };
+    }
+    return this.driver.persistence.traces.prunePayloads({ clearAll: true });
   }
 }
 
