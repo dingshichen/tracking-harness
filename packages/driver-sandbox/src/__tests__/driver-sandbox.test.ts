@@ -317,4 +317,52 @@ describe("driver-sandbox", () => {
     expect(crossLeakB.total).toBe(0);
     expect(crossLeakB.items).toEqual([]);
   });
+
+  it("lists and reads sandbox skill ancillary directories/files while blocking traversal (#177)", async () => {
+    const tempBase = await fs.mkdtemp(path.join(path.dirname(path.resolve(".")), "th-sbx-skill-177-"));
+    const ws = path.join(tempBase, "ws");
+    const data = path.join(tempBase, "data");
+    const home = path.join(tempBase, "home");
+
+    await fs.mkdir(path.join(data, "skills", "sbx-sec-audit", "references"), { recursive: true });
+    await fs.mkdir(path.join(data, "skills", "sbx-sec-audit", "templates"), { recursive: true });
+    await fs.writeFile(
+      path.join(data, "skills", "sbx-sec-audit", "SKILL.md"),
+      "---\ndescription: Sandbox skill with refs\n---\n# Sandbox Skill\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(data, "skills", "sbx-sec-audit", "references", "policy.md"),
+      "# Sandbox Policy\nDeny all leaks.\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(data, "skills", "sbx-sec-audit", "templates", "card.json"),
+      '{"template":"card"}\n',
+      "utf8"
+    );
+
+    const driver = createSandboxDriver({
+      sandboxId: "sb-skills-177",
+      workspaceRoot: ws,
+      dataDir: data,
+      dbPath: ":memory:",
+      homeDir: home
+    });
+
+    try {
+      const entries = await driver.env.listSkillEntries?.(ws, "/skills/sbx-sec-audit");
+      expect(entries?.map((e) => e.path)).toEqual([
+        "/sbx-sec-audit/references/",
+        "/sbx-sec-audit/templates/",
+        "/sbx-sec-audit/SKILL.md"
+      ]);
+      const policy = await driver.env.readSkillFile?.(ws, "/skills/sbx-sec-audit/references/policy.md");
+      expect(policy).toContain("Deny all leaks.");
+      expect(await driver.env.listSkillEntries?.(ws, "/skills/sbx-sec-audit/..")).toBeNull();
+    } finally {
+      await driver.close();
+      await fs.rm(tempBase, { recursive: true, force: true });
+    }
+  });
 });

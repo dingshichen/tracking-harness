@@ -467,6 +467,8 @@ export interface IEnvMetadataDriver {
   removeGitWorktree?(options: RemoveGitWorktreeOptions): Promise<RemoveGitWorktreeResult>;
   /** 扫描并列出工作区内的可用技能（Skill） */
   listSkills(workspaceRoot: string): Promise<SkillSummary[]>;
+  /** 列出指定虚拟技能路径下的直接子目录与文件条目 */
+  listSkillEntries?(workspaceRoot: string, relativePath: string): Promise<FileEntryInfo[] | null>;
   /** 读取指定虚拟技能路径下的文件内容 */
   readSkillFile?(workspaceRoot: string, relativePath: string): Promise<string | null>;
   /** 扫描并列出工作区内的记忆文件 */

@@ -8,6 +8,7 @@ import {
   detectGitContext,
   inspectGitWorktree as inspectLocalGitWorktree,
   listGitBranches as listLocalGitBranches,
+  listSkillEntriesFromDirectories,
   measureDirStats,
   measureSqliteDbBytes,
   readMemoryFileFromCandidates,
@@ -21,6 +22,7 @@ import {
 import type {
   CreateGitWorktreeOptions,
   EnvironmentInfo,
+  FileEntryInfo,
   GitBranchList,
   IEnvMetadataDriver,
   MemoryFileSummary,
@@ -123,6 +125,10 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
 
   async listSkills(workspaceRoot: string): Promise<SkillSummary[]> {
     return collectSkillsFromDirectories(this.getSkillDirs(workspaceRoot), "Sandbox skill");
+  }
+
+  async listSkillEntries(workspaceRoot: string, relativePath: string): Promise<FileEntryInfo[] | null> {
+    return listSkillEntriesFromDirectories(this.getSkillDirs(workspaceRoot), relativePath);
   }
 
   async readSkillFile(workspaceRoot: string, relativePath: string): Promise<string | null> {

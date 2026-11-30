@@ -19,6 +19,7 @@ import {
 } from "deepagents/browser";
 import type { BaseStore } from "@langchain/langgraph-checkpoint";
 import type {
+  FileEntryInfo,
   IFileSystemDriver,
   IShellDriver,
   MemoryFileSummary,
@@ -167,6 +168,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
 
 export interface SkillsBackendSource {
   listSkills: () => Promise<SkillSummary[]>;
+  listSkillEntries?: (relativePath: string) => Promise<FileEntryInfo[] | null>;
   readSkillFile: (relativePath: string) => Promise<string | null>;
 }
 
@@ -179,18 +181,34 @@ function normalizeSkillContent(content: string): string {
   return content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 }
 
+function hasUnsafeVirtualPath(rawPath: string): boolean {
+  if (rawPath.includes("\0") || rawPath.includes("\\")) {
+    return true;
+  }
+  return rawPath.split("/").some((segment) => segment === "..");
+}
+
+function inferSkillMimeType(filePath: string): string {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "text/markdown";
+  if (lower.endsWith(".json")) return "application/json";
+  return "text/plain";
+}
+
 function globToRegExp(pattern: string): RegExp {
   const escaped = pattern
     .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*\//g, "__DOUBLE_STAR_SLASH__")
     .replace(/\*\*/g, "__DOUBLE_STAR__")
     .replace(/\*/g, "[^/]*")
     .replace(/\?/g, "[^/]")
+    .replace(/__DOUBLE_STAR_SLASH__/g, "(?:.*/)?")
     .replace(/__DOUBLE_STAR__/g, ".*");
   return new RegExp(`^/?${escaped.replace(/^\/+/, "")}$`);
 }
 
 /**
- * 虚拟只读 /skills/ 后端，将工作区与用户目录中聚合发现的技能以虚拟路径暴露给 Deep Agents。
+ * 虚拟只读 /skills/ 后端，将工作区与用户目录中聚合发现的技能及附属目录以虚拟路径暴露给 Deep Agents。
  *
  * @author ding.shichen
  */
@@ -199,8 +217,73 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
 
   constructor(private readonly source: SkillsBackendSource) {}
 
+  private async collectSkillFiles(
+    skills: readonly SkillSummary[],
+    filterSkillId?: string
+  ): Promise<FileInfo[]> {
+    const collected: FileInfo[] = [];
+    const maxFiles = 1000;
+    const maxDepth = 12;
+
+    for (const skill of skills) {
+      if (filterSkillId && skill.id !== filterSkillId) continue;
+      if (!this.source.listSkillEntries) {
+        collected.push({
+          path: `/${skill.id}/SKILL.md`,
+          is_dir: false,
+          size: Math.max(1, skill.tokensEstimate * 4)
+        });
+        continue;
+      }
+
+      const visited = new Set<string>();
+      const queue: Array<{ dirPath: string; depth: number }> = [
+        { dirPath: `/${skill.id}`, depth: 0 }
+      ];
+
+      while (queue.length > 0 && collected.length < maxFiles) {
+        const current = queue.shift()!;
+        if (visited.has(current.dirPath)) continue;
+        visited.add(current.dirPath);
+
+        const entries = await this.source.listSkillEntries(current.dirPath);
+        if (!entries) {
+          if (current.depth === 0) {
+            collected.push({
+              path: `/${skill.id}/SKILL.md`,
+              is_dir: false,
+              size: Math.max(1, skill.tokensEstimate * 4)
+            });
+          }
+          continue;
+        }
+
+        for (const entry of entries) {
+          if (entry.isDir) {
+            if (current.depth + 1 <= maxDepth) {
+              queue.push({ dirPath: entry.path.replace(/\/+$/, ""), depth: current.depth + 1 });
+            }
+          } else {
+            collected.push({
+              path: entry.path,
+              is_dir: false,
+              size: entry.size,
+              modified_at: entry.modifiedAt
+            });
+            if (collected.length >= maxFiles) break;
+          }
+        }
+      }
+    }
+
+    return collected;
+  }
+
   async ls(dirPath: string): Promise<LsResult> {
     try {
+      if (hasUnsafeVirtualPath(dirPath)) {
+        return { error: `Invalid skill path: ${dirPath}` };
+      }
       const normalized = normalizePosixPath(dirPath);
       const skills = await this.source.listSkills();
 
@@ -216,6 +299,21 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
       const skill = skills.find((s) => s.id === segments[0]);
       if (!skill) {
         return { error: `Skill directory not found: ${normalized}` };
+      }
+
+      if (this.source.listSkillEntries) {
+        const entries = await this.source.listSkillEntries(normalized);
+        if (!entries) {
+          return { error: `Skill directory not found: ${normalized}` };
+        }
+        return {
+          files: entries.map((e) => ({
+            path: e.path,
+            is_dir: e.isDir,
+            size: e.size,
+            modified_at: e.modifiedAt
+          }))
+        };
       }
 
       if (segments.length === 1) {
@@ -238,6 +336,9 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
 
   async read(filePath: string, offset = 0, limit = 500): Promise<ReadResult> {
     try {
+      if (hasUnsafeVirtualPath(filePath)) {
+        return { error: `Invalid skill path: ${filePath}` };
+      }
       const normalized = normalizePosixPath(filePath);
       const rawText = await this.source.readSkillFile(normalized);
       if (rawText === null) {
@@ -248,7 +349,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
       const sliced = allLines.slice(offset, offset + limit);
       return {
         content: sliced.join("\n"),
-        mimeType: "text/markdown",
+        mimeType: inferSkillMimeType(normalized),
         startLine: offset + 1,
         endLine: offset + sliced.length
       };
@@ -259,6 +360,9 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
 
   async readRaw(filePath: string): Promise<ReadRawResult> {
     try {
+      if (hasUnsafeVirtualPath(filePath)) {
+        return { error: `Invalid skill path: ${filePath}` };
+      }
       const normalized = normalizePosixPath(filePath);
       const rawText = await this.source.readSkillFile(normalized);
       if (rawText === null) {
@@ -268,7 +372,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
       const now = new Date().toISOString();
       const data: FileData = {
         content: text,
-        mimeType: "text/markdown",
+        mimeType: inferSkillMimeType(normalized),
         created_at: now,
         modified_at: now
       };
@@ -282,6 +386,9 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
     return Promise.all(
       paths.map(async (rawPath): Promise<FileDownloadResponse> => {
         try {
+          if (hasUnsafeVirtualPath(rawPath)) {
+            return { path: rawPath, content: null, error: "invalid_path" };
+          }
           const normalized = normalizePosixPath(rawPath);
           const rawText = await this.source.readSkillFile(normalized);
           if (rawText === null) {
@@ -324,17 +431,34 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
     maxCount?: number | null
   ): Promise<GrepResult> {
     try {
+      if (targetPath && hasUnsafeVirtualPath(targetPath)) {
+        return { error: `Invalid skill path: ${targetPath}` };
+      }
       const skills = await this.source.listSkills();
-      const normalizedTarget = targetPath ? normalizePosixPath(targetPath) : "/";
+      const normalizedTarget = targetPath
+        ? normalizePosixPath(targetPath).replace(/\/+$/, "") || "/"
+        : "/";
       const targetSeg = normalizedTarget.split("/").filter(Boolean)[0];
+      if (targetSeg && !skills.some((s) => s.id === targetSeg)) {
+        return { matches: [] };
+      }
+
       const regex = new RegExp(pattern, "i");
       const globRegex = glob ? globToRegExp(glob) : null;
       const matches: GrepMatch[] = [];
+      const candidateFiles = await this.collectSkillFiles(skills, targetSeg);
 
-      for (const skill of skills) {
-        if (targetSeg && skill.id !== targetSeg) continue;
-        const virtualPath = `/${skill.id}/SKILL.md`;
-        if (globRegex && !globRegex.test(virtualPath)) continue;
+      for (const file of candidateFiles) {
+        const virtualPath = file.path;
+        if (
+          normalizedTarget !== "/" &&
+          virtualPath !== normalizedTarget &&
+          !virtualPath.startsWith(`${normalizedTarget}/`)
+        ) {
+          continue;
+        }
+        const rel = normalizedTarget !== "/" ? virtualPath.slice(normalizedTarget.length) : virtualPath;
+        if (globRegex && !globRegex.test(virtualPath) && !globRegex.test(rel)) continue;
         const rawContent = await this.source.readSkillFile(virtualPath);
         if (!rawContent) continue;
         const content = normalizeSkillContent(rawContent);
@@ -363,23 +487,32 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
 
   async glob(pattern: string, targetPath = "/"): Promise<GlobResult> {
     try {
+      if (hasUnsafeVirtualPath(targetPath)) {
+        return { error: `Invalid skill path: ${targetPath}` };
+      }
       const skills = await this.source.listSkills();
       const normalizedBase = normalizePosixPath(targetPath).replace(/\/+$/, "");
+      const baseSeg = normalizedBase.split("/").filter(Boolean)[0];
+      if (baseSeg && !skills.some((s) => s.id === baseSeg)) {
+        return { files: [] };
+      }
+
       const regex = globToRegExp(pattern);
+      const candidateFiles = await this.collectSkillFiles(skills, baseSeg);
       const files: FileInfo[] = [];
 
-      for (const skill of skills) {
-        const virtualPath = `/${skill.id}/SKILL.md`;
-        if (normalizedBase && !virtualPath.startsWith(`${normalizedBase}/`) && virtualPath !== normalizedBase) {
+      for (const file of candidateFiles) {
+        const virtualPath = file.path;
+        if (
+          normalizedBase &&
+          !virtualPath.startsWith(`${normalizedBase}/`) &&
+          virtualPath !== normalizedBase
+        ) {
           continue;
         }
         const rel = normalizedBase ? virtualPath.slice(normalizedBase.length) : virtualPath;
         if (regex.test(virtualPath) || regex.test(rel)) {
-          files.push({
-            path: virtualPath,
-            is_dir: false,
-            size: Math.max(1, skill.tokensEstimate * 4)
-          });
+          files.push(file);
         }
       }
 
