@@ -9,11 +9,21 @@ import type {
 import { nowIso } from "../utils/id.js";
 import { estimateTextTokens } from "../utils/tokens.js";
 
+export interface McpRuntimeServerFailure {
+  serverId: string;
+  serverName: string;
+  transport?: McpServerConfig["transport"];
+  error: string;
+  testedAt: string;
+}
+
 export interface LoadedMcpToolset {
   tools: StructuredToolInterface[];
   assets: ContextAssetItem[];
   serverAssets: Record<string, ContextAssetItem[]>;
   serverToolCounts: Record<string, number>;
+  succeededServerIds: string[];
+  failures: McpRuntimeServerFailure[];
   close: () => Promise<void>;
 }
 
@@ -31,6 +41,8 @@ function cleanRecordEntries(record?: Record<string, string>): Record<string, str
 export interface McpRuntimeResolutionOptions {
   /** 动态解析远程 MCP 的 OAuth Authorization 头（如 `Bearer xxx`），仅在内存中注入连接，不落盘不回传前端。 */
   resolveOAuthHeader?: (server: McpServerConfig) => Promise<string | null>;
+  /** 单个 MCP 连接器装载超时时间（毫秒，默认 15000）。 */
+  timeoutMs?: number;
 }
 
 function buildMcpConnection(
@@ -85,6 +97,17 @@ function sanitizeMcpErrorMessage(
       msg = msg.replaceAll(stripped, "[REDACTED]");
     }
   }
+  msg = msg
+    .replace(/(https?:\/\/)([^:@\s/]+:[^@\s/]+@)/gi, "$1[REDACTED]@")
+    .replace(
+      /([?&](?:token|api[_-]?key|apikey|key|secret|access[_-]?token|auth|password|passwd)=)([^&\s'"]+)/gi,
+      "$1[REDACTED]"
+    )
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi, "$1 [REDACTED]")
+    .replace(
+      /\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|gho_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|ctx7sk-[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_-]{12,})\b/g,
+      "[REDACTED]"
+    );
   return msg;
 }
 
@@ -166,72 +189,135 @@ export class HarnessMcpManager {
         assets: [],
         serverAssets: {},
         serverToolCounts: {},
+        succeededServerIds: [],
+        failures: [],
         close: async () => {}
       };
     }
 
-    const connections: Record<string, Connection> = {};
-    for (const srv of enabled) {
-      const dynamicAuth = options?.resolveOAuthHeader
-        ? await options.resolveOAuthHeader(srv).catch(() => null)
-        : null;
-      const conn = buildMcpConnection(srv, dynamicAuth);
-      if (conn) {
-        connections[srv.id] = conn;
+    const timeoutMs = options?.timeoutMs ?? 15_000;
+    const tools: StructuredToolInterface[] = [];
+    const assets: ContextAssetItem[] = [];
+    const serverAssets: Record<string, ContextAssetItem[]> = {};
+    const serverToolCounts: Record<string, number> = {};
+    const succeededServerIds: string[] = [];
+    const failures: McpRuntimeServerFailure[] = [];
+    const activeAdapters: MCPAdapter[] = [];
+
+    const results = await Promise.all(
+      enabled.map(async (srv) => {
+        const testedAt = nowIso();
+        let dynamicAuth: string | null = null;
+        if (options?.resolveOAuthHeader) {
+          try {
+            dynamicAuth = await options.resolveOAuthHeader(srv);
+          } catch (err) {
+            return {
+              ok: false as const,
+              failure: {
+                serverId: srv.id,
+                serverName: srv.name,
+                transport: srv.transport,
+                error: sanitizeMcpErrorMessage(err, srv),
+                testedAt
+              }
+            };
+          }
+        }
+
+        const conn = buildMcpConnection(srv, dynamicAuth);
+        if (!conn) {
+          const reason =
+            srv.transport === "stdio"
+              ? "Stdio 连接器缺少启动命令。"
+              : "HTTP / SSE 连接器缺少有效服务器 URL。";
+          return {
+            ok: false as const,
+            failure: {
+              serverId: srv.id,
+              serverName: srv.name,
+              transport: srv.transport,
+              error: reason,
+              testedAt
+            }
+          };
+        }
+
+        const adapter = new MCPAdapter({
+          servers: { [srv.id]: conn },
+          onConnectionError: "throw",
+          prefixToolNameWithServerName: true
+        });
+
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let settled = false;
+        try {
+          const timeoutPromise = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+              settled = true;
+              reject(new Error(`连接超时（${timeoutMs}ms）。`));
+            }, timeoutMs);
+          });
+          const srvTools = (await Promise.race([
+            adapter.listTools(),
+            timeoutPromise
+          ])) as unknown as StructuredToolInterface[];
+          settled = true;
+          const built = buildMcpAssetList(srvTools, srv.id, [srv.id]);
+          return {
+            ok: true as const,
+            serverId: srv.id,
+            adapter,
+            tools: srvTools,
+            assets: built.assets,
+            serverAssets: built.serverAssets[srv.id] ?? [],
+            toolCount: srvTools.length
+          };
+        } catch (err) {
+          if (settled) {
+            void adapter.close().catch(() => {});
+          }
+          await adapter.close().catch(() => {});
+          return {
+            ok: false as const,
+            failure: {
+              serverId: srv.id,
+              serverName: srv.name,
+              transport: srv.transport,
+              error: sanitizeMcpErrorMessage(err, srv, [dynamicAuth]),
+              testedAt
+            }
+          };
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      })
+    );
+
+    for (const item of results) {
+      if (item.ok) {
+        activeAdapters.push(item.adapter);
+        tools.push(...item.tools);
+        assets.push(...item.assets);
+        serverAssets[item.serverId] = item.serverAssets;
+        serverToolCounts[item.serverId] = item.toolCount;
+        succeededServerIds.push(item.serverId);
+      } else {
+        failures.push(item.failure);
       }
     }
 
-    if (Object.keys(connections).length === 0) {
-      return {
-        tools: [],
-        assets: [],
-        serverAssets: {},
-        serverToolCounts: {},
-        close: async () => {}
-      };
-    }
-
-    const adapter = new MCPAdapter({
-      servers: connections,
-      onConnectionError: "ignore",
-      prefixToolNameWithServerName: true
-    });
-
-    try {
-      const tools = (await adapter.listTools()) as unknown as StructuredToolInterface[];
-      const { assets, serverAssets, serverToolCounts } = buildMcpAssetList(
-        tools,
-        "mcp",
-        Object.keys(connections)
-      );
-      for (const srvId of Object.keys(connections)) {
-        if (serverToolCounts[srvId] === undefined) {
-          serverToolCounts[srvId] = 0;
-        }
-        if (serverAssets[srvId] === undefined) {
-          serverAssets[srvId] = [];
-        }
+    return {
+      tools,
+      assets,
+      serverAssets,
+      serverToolCounts,
+      succeededServerIds,
+      failures,
+      close: async () => {
+        await Promise.all(activeAdapters.map((adapter) => adapter.close().catch(() => {})));
       }
-
-      return {
-        tools,
-        assets,
-        serverAssets,
-        serverToolCounts,
-        close: async () => {
-          await adapter.close();
-        }
-      };
-    } catch {
-      await adapter.close().catch(() => {});
-      return {
-        tools: [],
-        assets: [],
-        serverAssets: {},
-        serverToolCounts: {},
-        close: async () => {}
-      };
-    }
+    };
   }
 
   /**
