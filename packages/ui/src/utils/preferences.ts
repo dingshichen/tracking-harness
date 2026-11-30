@@ -67,8 +67,10 @@ export function readScopedActiveSessionId(
   stored: StoredUiPrefsRecord = readStoredUiPrefs()
 ): string | null {
   if (scope === "local-daemon") {
-    if (typeof stored.localActiveSessionId === "string" && stored.localActiveSessionId.trim()) {
-      return stored.localActiveSessionId;
+    if (Object.prototype.hasOwnProperty.call(stored, "localActiveSessionId")) {
+      return typeof stored.localActiveSessionId === "string" && stored.localActiveSessionId.trim()
+        ? stored.localActiveSessionId
+        : null;
     }
     return typeof stored.activeSessionId === "string" && stored.activeSessionId.trim()
       ? stored.activeSessionId

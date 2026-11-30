@@ -65,6 +65,7 @@ import {
 } from "../utils/artifact-export.js";
 import { arrayBufferToBase64 } from "../utils/file-encoding.js";
 import { formatSessionTitleForDisplay } from "../utils/labels.js";
+import { readScopedActiveSessionId } from "../utils/preferences.js";
 import {
   computeCodeChallengeS256,
   generateCodeVerifier,
@@ -18264,6 +18265,7 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       sessions: SessionSummary[];
       details: Record<string, { detail: unknown }>;
     }>;
+    deniedWorkspaceIds?: string[];
     localSessions?: SessionSummary[];
     localDetails?: Record<string, { detail: unknown }>;
     onPreferencePatch?: (workspaceId: string, lastActiveSessionId: string | null) => void;
@@ -18328,6 +18330,12 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
         const parsedUrl = new URL(url);
         const targetSid = parsedUrl.searchParams.get("sessionId") ?? "";
         const targetWsId = parsedUrl.searchParams.get("workspaceId");
+        if (targetWsId && params.deniedWorkspaceIds?.includes(targetWsId)) {
+          return new Response(JSON.stringify({ error: "会话不存在或当前账号无权访问。" }), {
+            status: 403,
+            headers: { "Content-Type": "application/json" }
+          });
+        }
         const candidates = targetWsId
           ? params.workspaces.filter((w) => w.id === targetWsId)
           : params.workspaces;
@@ -18995,6 +19003,473 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
     expect(within(leftSidebar).queryByTestId("desktop-cloud-workspace-bar")).toBeNull();
     expect(within(leftSidebar).getByText("本机代码调试")).toBeTruthy();
     expect(within(leftSidebar).queryByText("云端同步会话")).toBeNull();
+  });
+
+  describe("#172 云端会话跨设备续用、深链越权与桌面列表隔离回归", () => {
+    it("空 localStorage 登录后仅通过侧栏会话列表点击打开历史、运行与各类挂起会话并完整还原状态", async () => {
+      window.localStorage.clear();
+      const cloudUrl = "http://127.0.0.1:17721";
+      const sLatest = createSessionSummary({ id: "sess-172-latest", title: "设备A最新会话" });
+      const sHistory = createSessionSummary({ id: "sess-172-history", title: "历史含产物会话" });
+      const sApproval = createSessionSummary({
+        id: "sess-172-approval",
+        title: "审批挂起会话",
+        status: "awaiting_approval"
+      });
+      const sClarify = createSessionSummary({
+        id: "sess-172-clarify",
+        title: "澄清挂起会话",
+        status: "awaiting_clarification"
+      });
+      const sTakeover = createSessionSummary({
+        id: "sess-172-takeover",
+        title: "接管挂起会话",
+        status: "awaiting_takeover"
+      });
+      const sRunning = createSessionSummary({
+        id: "sess-172-running",
+        title: "运行中远控会话",
+        status: "running",
+        control: {
+          controllerClientId: "device-a-172",
+          controllerDeviceLabel: "设备 A",
+          controlledAt: new Date().toISOString(),
+          controlEpoch: 1,
+          allowRemoteControl: true
+        }
+      });
+
+      const now = new Date().toISOString();
+      installCloudFetchRouter({
+        cloudUrl,
+        workspaces: [
+          {
+            id: "ws-172-main",
+            name: "研发主工作区",
+            lastActiveSessionId: sLatest.id,
+            sessions: [sLatest, sHistory, sApproval, sClarify, sTakeover, sRunning],
+            details: {
+              [sLatest.id]: {
+                detail: { session: sLatest, events: [], todos: [], diffs: [], artifacts: [] }
+              },
+              [sHistory.id]: {
+                detail: {
+                  session: sHistory,
+                  events: [
+                    {
+                      seq: 1,
+                      sessionId: sHistory.id,
+                      runId: "run-h",
+                      timestamp: now,
+                      event: { type: "message.user", messageId: "u-h", content: "CrossDeviceHistory172" }
+                    },
+                    {
+                      seq: 2,
+                      sessionId: sHistory.id,
+                      runId: "run-h",
+                      timestamp: now,
+                      event: {
+                        type: "message.completed",
+                        messageId: "a-h",
+                        content: "CrossDeviceAssistantDone172"
+                      }
+                    }
+                  ],
+                  todos: [],
+                  diffs: [],
+                  artifacts: [
+                    {
+                      artifactId: "art-172",
+                      title: "HandoffArtifact172",
+                      kind: "markdown",
+                      content: "# 172"
+                    }
+                  ]
+                }
+              },
+              [sApproval.id]: {
+                detail: {
+                  session: sApproval,
+                  events: [
+                    {
+                      seq: 1,
+                      sessionId: sApproval.id,
+                      runId: "run-a",
+                      timestamp: now,
+                      event: { type: "message.user", messageId: "u-a", content: "Run write" }
+                    },
+                    {
+                      seq: 2,
+                      sessionId: sApproval.id,
+                      runId: "run-a",
+                      timestamp: now,
+                      event: {
+                        type: "session.status",
+                        status: "awaiting_approval",
+                        reason: "Approval required"
+                      }
+                    },
+                    {
+                      seq: 3,
+                      sessionId: sApproval.id,
+                      runId: "run-a",
+                      timestamp: now,
+                      event: {
+                        type: "approval.requested",
+                        interruptId: "int-app-172",
+                        toolName: "write_file",
+                        args: { file_path: "/guarded.txt" },
+                        description: "需要审批写文件",
+                        allowedDecisions: ["approve", "edit", "reject"]
+                      }
+                    }
+                  ],
+                  todos: [],
+                  diffs: [],
+                  artifacts: []
+                }
+              },
+              [sClarify.id]: {
+                detail: {
+                  session: sClarify,
+                  events: [
+                    {
+                      seq: 1,
+                      sessionId: sClarify.id,
+                      runId: "run-c",
+                      timestamp: now,
+                      event: { type: "message.user", messageId: "u-c", content: "Need clarify" }
+                    },
+                    {
+                      seq: 2,
+                      sessionId: sClarify.id,
+                      runId: "run-c",
+                      timestamp: now,
+                      event: {
+                        type: "session.status",
+                        status: "awaiting_clarification",
+                        reason: "Clarify scope"
+                      }
+                    },
+                    {
+                      seq: 3,
+                      sessionId: sClarify.id,
+                      runId: "run-c",
+                      timestamp: now,
+                      event: {
+                        type: "clarification.requested",
+                        interruptId: "int-cla-172",
+                        title: "Clarify172Title",
+                        questions: [
+                          {
+                            id: "q1",
+                            question: "Mode",
+                            multiSelect: false,
+                            allowFreeText: false,
+                            options: [{ id: "fast", label: "Fast" }]
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  todos: [],
+                  diffs: [],
+                  artifacts: []
+                }
+              },
+              [sTakeover.id]: {
+                detail: {
+                  session: sTakeover,
+                  events: [
+                    {
+                      seq: 1,
+                      sessionId: sTakeover.id,
+                      runId: "run-t",
+                      timestamp: now,
+                      event: { type: "message.user", messageId: "u-t", content: "Login portal" }
+                    },
+                    {
+                      seq: 2,
+                      sessionId: sTakeover.id,
+                      runId: "run-t",
+                      timestamp: now,
+                      event: {
+                        type: "session.status",
+                        status: "awaiting_takeover",
+                        reason: "需要登录"
+                      }
+                    },
+                    {
+                      seq: 3,
+                      sessionId: sTakeover.id,
+                      runId: "run-t",
+                      timestamp: now,
+                      event: {
+                        type: "takeover.requested",
+                        interruptId: "int-tak-172",
+                        reason: "login",
+                        url: "https://example.com/login",
+                        vncUrl: "ws://127.0.0.1:17721/vnc/ws-172-main",
+                        message: "请完成页面登录"
+                      }
+                    }
+                  ],
+                  todos: [],
+                  diffs: [],
+                  artifacts: []
+                }
+              },
+              [sRunning.id]: {
+                detail: {
+                  session: sRunning,
+                  events: [
+                    {
+                      seq: 1,
+                      sessionId: sRunning.id,
+                      runId: "run-r",
+                      timestamp: now,
+                      event: { type: "message.user", messageId: "u-r", content: "Running172Task" }
+                    },
+                    {
+                      seq: 2,
+                      sessionId: sRunning.id,
+                      runId: "run-r",
+                      timestamp: now,
+                      event: { type: "session.status", status: "running" }
+                    }
+                  ],
+                  todos: [],
+                  diffs: [],
+                  artifacts: []
+                }
+              }
+            }
+          }
+        ]
+      });
+
+      const ccClient = new ControlCenterClient(cloudUrl);
+      ccClient.setTokens("access-172", "refresh-172");
+      vi.spyOn(ccClient, "refreshWithToken").mockResolvedValue({
+        accessToken: "access-172",
+        refreshToken: "refresh-172",
+        expiresInSec: 900,
+        user: {
+          id: "user-1",
+          email: "alice@example.com",
+          displayName: "Alice",
+          platformRole: "user",
+          status: "active",
+          createdAt: now
+        },
+        activeOrg: {
+          id: "org-1",
+          slug: "acme",
+          name: "Acme",
+          status: "active",
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["ask", "plan", "code", "auto"],
+          maxSandboxes: 5,
+          maxRunningSandboxes: 5,
+          sandboxImage: "img",
+          systemInstructionsPrefix: "",
+          createdAt: now,
+          updatedAt: now
+        },
+        orgRole: "member",
+        organizations: []
+      });
+
+      useHarnessStore.setState({ controlCenterClient: ccClient, leftSidebarOpen: true });
+      const bridge = createBrowserPlatformBridge({
+        platform: "web",
+        isDesktop: false,
+        runtimeMode: "cloud",
+        defaultServerUrl: cloudUrl,
+        defaultControlCenterUrl: cloudUrl,
+        requireControlCenterAuth: true
+      });
+      await bridge.saveAuthSession?.({ controlCenterUrl: cloudUrl, refreshToken: "refresh-172" });
+      await useHarnessStore.getState().bootstrapControlCenter(bridge);
+
+      render(<WorkbenchLayout platformBridge={bridge} />);
+      const sidebar = screen.getByLabelText("左侧导航栏");
+
+      // 1) 从侧栏打开 idle 历史会话，验证消息与产物一致
+      fireEvent.click(within(sidebar).getByRole("button", { name: "历史含产物会话" }));
+      await waitFor(() => {
+        expect(useHarnessStore.getState().activeSessionId).toBe(sHistory.id);
+      });
+      expect(useHarnessStore.getState().activeSessionStatus).toBe("idle");
+      expect(screen.getByTestId("main-conversation-column").textContent).toContain(
+        "CrossDeviceHistory172"
+      );
+      expect(screen.getByTestId("main-conversation-column").textContent).toContain(
+        "CrossDeviceAssistantDone172"
+      );
+      expect(useHarnessStore.getState().artifacts[0]?.title).toBe("HandoffArtifact172");
+
+      // 2) 从侧栏打开 awaiting_approval，不得退化为 idle
+      fireEvent.click(within(sidebar).getByRole("button", { name: "审批挂起会话" }));
+      await waitFor(() => {
+        expect(useHarnessStore.getState().activeSessionId).toBe(sApproval.id);
+      });
+      expect(useHarnessStore.getState().activeSessionStatus).toBe("awaiting_approval");
+      expect(screen.getByText("需要工具审批：write_file")).toBeTruthy();
+      expect(screen.getByTestId("composer-interrupt-guard")).toBeTruthy();
+
+      // 3) 从侧栏打开 awaiting_clarification，不得退化为 idle
+      fireEvent.click(within(sidebar).getByRole("button", { name: "澄清挂起会话" }));
+      await waitFor(() => {
+        expect(useHarnessStore.getState().activeSessionId).toBe(sClarify.id);
+      });
+      expect(useHarnessStore.getState().activeSessionStatus).toBe("awaiting_clarification");
+      expect(screen.getByText("Clarify172Title")).toBeTruthy();
+
+      // 4) 从侧栏打开 awaiting_takeover，不得退化为 idle
+      fireEvent.click(within(sidebar).getByRole("button", { name: "接管挂起会话" }));
+      await waitFor(() => {
+        expect(useHarnessStore.getState().activeSessionId).toBe(sTakeover.id);
+      });
+      expect(useHarnessStore.getState().activeSessionStatus).toBe("awaiting_takeover");
+      expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
+
+      // 5) 从侧栏打开 running 远控会话，保持 running 观察者态
+      fireEvent.click(within(sidebar).getByTestId(`sidebar-running-item-${sRunning.id}`));
+      await waitFor(() => {
+        expect(useHarnessStore.getState().activeSessionId).toBe(sRunning.id);
+      });
+      expect(useHarnessStore.getState().activeSessionStatus).toBe("running");
+      expect(screen.getByTestId("remote-control-observer-banner")).toBeTruthy();
+    });
+
+    it("越权与无效 ?session= 深链展示简体中文错误且不泄露其他工作区数据", async () => {
+      const cloudUrl = "http://127.0.0.1:17721";
+      const mySession = createSessionSummary({ id: "sess-own-172", title: "我的正常会话" });
+      const foreignSession = createSessionSummary({
+        id: "sess-foreign-172",
+        title: "他人绝密内容-172"
+      });
+      const now = new Date().toISOString();
+
+      installCloudFetchRouter({
+        cloudUrl,
+        deniedWorkspaceIds: ["ws-foreign-172"],
+        workspaces: [
+          {
+            id: "ws-own-172",
+            name: "我的工作区",
+            lastActiveSessionId: mySession.id,
+            sessions: [mySession],
+            details: {
+              [mySession.id]: {
+                detail: { session: mySession, events: [], todos: [], diffs: [], artifacts: [] }
+              }
+            }
+          },
+          {
+            id: "ws-foreign-172",
+            name: "机密跨用户工作区-172",
+            lastActiveSessionId: foreignSession.id,
+            sessions: [foreignSession],
+            details: {
+              [foreignSession.id]: {
+                detail: { session: foreignSession, events: [], todos: [], diffs: [], artifacts: [] }
+              }
+            }
+          }
+        ]
+      });
+
+      const ccClient = new ControlCenterClient(cloudUrl);
+      ccClient.setTokens("access-172-unauth", "refresh-172-unauth");
+      vi.spyOn(ccClient, "refreshWithToken").mockResolvedValue({
+        accessToken: "access-172-unauth",
+        refreshToken: "refresh-172-unauth",
+        expiresInSec: 900,
+        user: {
+          id: "user-2",
+          email: "bob@example.com",
+          displayName: "Bob",
+          platformRole: "user",
+          status: "active",
+          createdAt: now
+        },
+        activeOrg: {
+          id: "org-1",
+          slug: "acme",
+          name: "Acme",
+          status: "active",
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["ask", "plan", "code", "auto"],
+          maxSandboxes: 5,
+          maxRunningSandboxes: 5,
+          sandboxImage: "img",
+          systemInstructionsPrefix: "",
+          createdAt: now,
+          updatedAt: now
+        },
+        orgRole: "member",
+        organizations: []
+      });
+
+      useHarnessStore.setState({ controlCenterClient: ccClient });
+      const bridge = createBrowserPlatformBridge({
+        platform: "web",
+        isDesktop: false,
+        runtimeMode: "cloud",
+        defaultServerUrl: cloudUrl,
+        defaultControlCenterUrl: cloudUrl,
+        requireControlCenterAuth: true
+      });
+      await bridge.saveAuthSession?.({
+        controlCenterUrl: cloudUrl,
+        refreshToken: "refresh-172-unauth"
+      });
+
+      setTestBrowserUrl(
+        `http://127.0.0.1:17723/?session=${foreignSession.id}&workspace=ws-foreign-172`
+      );
+      await useHarnessStore.getState().bootstrapControlCenter(bridge);
+
+      render(<WorkbenchLayout platformBridge={bridge} />);
+      const banner = await screen.findByTestId("session-deeplink-error");
+      expect(banner.textContent).toContain("会话不存在或当前账号无权访问");
+      expect(document.body.textContent).not.toContain("机密跨用户工作区-172");
+      expect(document.body.textContent).not.toContain("他人绝密内容-172");
+    });
+
+    it("readScopedActiveSessionId 严格隔离本机与云端会话偏好，防止无本机会话时串读云端 activeSessionId", () => {
+      expect(
+        readScopedActiveSessionId("local-daemon", null, {
+          localActiveSessionId: null,
+          activeSessionId: "cloud-sess-999",
+          cloudActiveSessionByWorkspace: { "ws-1": "cloud-sess-999" }
+        })
+      ).toBeNull();
+
+      expect(
+        readScopedActiveSessionId("local-daemon", null, {
+          localActiveSessionId: "local-sess-1",
+          activeSessionId: "cloud-sess-999",
+          cloudActiveSessionByWorkspace: { "ws-1": "cloud-sess-999" }
+        })
+      ).toBe("local-sess-1");
+
+      // 向下兼容无 localActiveSessionId 字段的旧版缓存
+      expect(
+        readScopedActiveSessionId("local-daemon", null, {
+          activeSessionId: "legacy-local-1"
+        })
+      ).toBe("legacy-local-1");
+
+      expect(
+        readScopedActiveSessionId("cloud", "ws-1", {
+          localActiveSessionId: "local-sess-1",
+          cloudActiveSessionByWorkspace: { "ws-1": "cloud-sess-999" }
+        })
+      ).toBe("cloud-sess-999");
+    });
   });
 
   it("展示云端会话来源、同步状态、首屏续会引导与冲突/离线/重试恢复交互 (#167)", async () => {
