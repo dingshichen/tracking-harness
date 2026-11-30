@@ -282,6 +282,31 @@ function stripRightSplitPanels(openPanels: readonly AuxPanelKind[]): AuxPanelKin
   return openPanels.filter((p) => !RIGHT_SPLIT_PANELS.has(p));
 }
 
+/**
+ * 隐藏或切出右侧接管画面时，立即清理已消费的一次性 VNC 票据 URL，
+ * 避免切回接管面板时误复用失效票据，同时保留接管中断与等待人工态。
+ *
+ * @author ding.shichen
+ */
+function clearConsumedCloudVncTicketOnHide(
+  s: Pick<HarnessUiState, "pendingInterrupt" | "desktopVncUrl">
+): Partial<HarnessUiState> {
+  const cleanedInterrupt =
+    s.pendingInterrupt?.kind === "takeover" &&
+    isControlCenterVncUrl(s.pendingInterrupt.vncUrl)
+      ? { ...s.pendingInterrupt, vncUrl: undefined }
+      : s.pendingInterrupt;
+  const cleanedDesktopVnc = isControlCenterVncUrl(s.desktopVncUrl)
+    ? null
+    : s.desktopVncUrl;
+  return {
+    pendingInterrupt: cleanedInterrupt,
+    desktopVncUrl: cleanedDesktopVnc,
+    takeoverVncDisconnected: false,
+    takeoverVncError: null
+  };
+}
+
 export interface RightPaneVisibility {
   showFiles: boolean;
   showTerminal: boolean;
@@ -4858,43 +4883,33 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         // 防御逻辑：即使因外部状态注入导致 activeArtifactId 与 openPanels 并存，单击也应立即清掉 Artifact 并展示目标面板
         const isCurrentlyVisible =
           s.activeArtifactId === null && s.openPanels.includes(panel);
+        const wasBrowserVisible =
+          s.activeArtifactId === null && s.openPanels.includes("browser");
         const isTakeoverState =
           s.pendingInterrupt?.kind === "takeover" ||
           s.activeSessionStatus === "awaiting_takeover";
+        const nextPanels = isCurrentlyVisible
+          ? s.openPanels.filter((p) => p !== panel)
+          : [...stripRightSplitPanels(s.openPanels), panel];
+        const willShowBrowser = nextPanels.includes("browser");
 
-        if (panel === "browser" && isTakeoverState) {
-          if (isCurrentlyVisible) {
-            const cleanedInterrupt =
-              s.pendingInterrupt?.kind === "takeover" &&
-              isControlCenterVncUrl(s.pendingInterrupt.vncUrl)
-                ? { ...s.pendingInterrupt, vncUrl: undefined }
-                : s.pendingInterrupt;
-            const cleanedDesktopVnc = isControlCenterVncUrl(s.desktopVncUrl)
-              ? null
-              : s.desktopVncUrl;
-            return {
-              openPanels: s.openPanels.filter((p) => p !== panel),
-              activeArtifactId: null,
-              pendingInterrupt: cleanedInterrupt,
-              desktopVncUrl: cleanedDesktopVnc,
-              takeoverVncDisconnected: false,
-              takeoverVncError: null
-            };
-          }
-          if (
-            s.pendingInterrupt?.kind === "takeover" &&
-            !hasVncTicketParam(s.pendingInterrupt.vncUrl) &&
-            s.takeoverVncBaseUrl
-          ) {
-            shouldRefreshVncTicket = true;
-          }
+        if (
+          panel === "browser" &&
+          !isCurrentlyVisible &&
+          isTakeoverState &&
+          s.pendingInterrupt?.kind === "takeover" &&
+          !hasVncTicketParam(s.pendingInterrupt.vncUrl) &&
+          s.takeoverVncBaseUrl
+        ) {
+          shouldRefreshVncTicket = true;
         }
 
         return {
-          openPanels: isCurrentlyVisible
-            ? s.openPanels.filter((p) => p !== panel)
-            : [...stripRightSplitPanels(s.openPanels), panel],
+          openPanels: nextPanels,
           activeArtifactId: null,
+          ...(isTakeoverState && wasBrowserVisible && !willShowBrowser
+            ? clearConsumedCloudVncTicketOnHide(s)
+            : {}),
           ...(panel === "browser" && !isTakeoverState
             ? { browserAutoOpenedForTakeover: false }
             : {})
@@ -5102,18 +5117,38 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }),
 
   openArtifact: (artifactId: string | null) =>
-    set((s) => ({
-      activeArtifactId: artifactId,
-      openPanels: artifactId ? stripRightSplitPanels(s.openPanels) : s.openPanels
-    })),
+    set((s) => {
+      const wasBrowserVisible =
+        s.activeArtifactId === null && s.openPanels.includes("browser");
+      const isTakeoverState =
+        s.pendingInterrupt?.kind === "takeover" ||
+        s.activeSessionStatus === "awaiting_takeover";
+      return {
+        activeArtifactId: artifactId,
+        openPanels: artifactId ? stripRightSplitPanels(s.openPanels) : s.openPanels,
+        ...(artifactId && wasBrowserVisible && isTakeoverState
+          ? clearConsumedCloudVncTicketOnHide(s)
+          : {})
+      };
+    }),
   openDiff: (diffId: string | null) =>
-    set((s) => ({
-      activeDiffId: diffId,
-      activeArtifactId: diffId ? null : s.activeArtifactId,
-      openPanels: diffId
-        ? [...stripRightSplitPanels(s.openPanels), "diff"]
-        : s.openPanels.filter((p) => p !== "diff")
-    })),
+    set((s) => {
+      const wasBrowserVisible =
+        s.activeArtifactId === null && s.openPanels.includes("browser");
+      const isTakeoverState =
+        s.pendingInterrupt?.kind === "takeover" ||
+        s.activeSessionStatus === "awaiting_takeover";
+      return {
+        activeDiffId: diffId,
+        activeArtifactId: diffId ? null : s.activeArtifactId,
+        openPanels: diffId
+          ? [...stripRightSplitPanels(s.openPanels), "diff"]
+          : s.openPanels.filter((p) => p !== "diff"),
+        ...(diffId && wasBrowserVisible && isTakeoverState
+          ? clearConsumedCloudVncTicketOnHide(s)
+          : {})
+      };
+    }),
 
   syncSessionTerminals: async (sessionId: string) => {
     if (!sessionId) return;
