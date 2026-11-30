@@ -2271,6 +2271,75 @@ export const SessionErrorCard: React.FC = () => {
 };
 
 /**
+ * MCP 连接器运行时装载失败提醒卡片：仅在存在失败连接器时渲染，展示脱敏原因并引导打开设置。
+ *
+ * @author ding.shichen
+ */
+export const McpRuntimeWarningCard: React.FC = () => {
+  const mcpWarnings = useHarnessStore((s) => s.mcpWarnings);
+  const openSettings = useHarnessStore((s) => s.openSettings);
+  const clearMcpWarnings = useHarnessStore((s) => s.clearMcpWarnings);
+
+  if (mcpWarnings.length === 0) return null;
+
+  const titleText =
+    mcpWarnings.length === 1
+      ? `MCP 连接器「${mcpWarnings[0]!.serverName}」不可用`
+      : `${mcpWarnings.length} 个 MCP 连接器不可用`;
+
+  return (
+    <div
+      role="alert"
+      data-testid="mcp-runtime-warning-card"
+      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl px-4 py-3 text-xs bg-status-warn-bg border border-strong text-fg"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <Plug
+            className="mt-0.5 h-4 w-4 shrink-0 text-status-warn-fg"
+            aria-hidden="true"
+          />
+          <div className="min-w-0 space-y-1.5">
+            <div className="text-[13px] font-semibold text-status-warn-fg">
+              {titleText}
+            </div>
+            <ul className="space-y-1 text-[12px] leading-relaxed text-fg">
+              {mcpWarnings.map((item) => (
+                <li key={item.serverId} className="break-words">
+                  {mcpWarnings.length > 1 && (
+                    <span className="font-medium">{item.serverName}：</span>
+                  )}
+                  <span>{item.error}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="pt-0.5">
+              <button
+                type="button"
+                onClick={() => openSettings("mcp")}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition hover:bg-hover bg-elevated border border-strong text-fg"
+              >
+                <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+                <span>打开设置</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          aria-label="关闭提醒"
+          title="关闭提醒"
+          onClick={clearMcpWarnings}
+          className="shrink-0 rounded-lg p-1 transition hover:bg-hover text-fg-secondary"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+/**
  * 空会话首屏欢迎态：提供克制的标题引导、预设入口与无模型一步直达配置引导。
  * @author ding.shichen
  */
@@ -2938,6 +3007,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 </span>
               </div>
             )}
+            <McpRuntimeWarningCard />
             <PendingInterruptCard platformBridge={platformBridge} />
             <SessionErrorCard />
           </div>

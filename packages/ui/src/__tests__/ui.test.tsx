@@ -6539,6 +6539,196 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
       process.off("unhandledRejection", onUnhandled);
     }
   });
+
+  it("MCP 运行时连接失败展示脱敏中文提示并同步设置失败态，无失败时不渲染提示 (#180)", async () => {
+    const now = new Date().toISOString();
+    const brokenServer = {
+      id: "mcp-broken-180",
+      name: "故障连接器",
+      transport: "streamable_http" as const,
+      url: "https://mcp.example.invalid/mcp",
+      enabled: true,
+      toolCount: 2
+    };
+    const replayDetail = {
+      session: {
+        id: "sess-mcp-replay-180",
+        title: "MCP Failure Replay",
+        status: "idle" as const,
+        permissionMode: "auto" as const,
+        workspaceRoot: "/repo",
+        lastSeq: 4,
+        createdAt: now,
+        updatedAt: now
+      },
+      events: [
+        {
+          seq: 1,
+          sessionId: "sess-mcp-replay-180",
+          runId: "run-180",
+          timestamp: now,
+          event: {
+            type: "message.user" as const,
+            messageId: "msg-u-180",
+            content: "请使用 MCP",
+            attachments: []
+          }
+        },
+        {
+          seq: 2,
+          sessionId: "sess-mcp-replay-180",
+          runId: "run-180",
+          timestamp: now,
+          event: {
+            type: "mcp.warning" as const,
+            failures: [
+              {
+                serverId: "mcp-broken-180",
+                serverName: "故障连接器",
+                transport: "streamable_http" as const,
+                error: "connect ECONNREFUSED 127.0.0.1:19 ([REDACTED])"
+              }
+            ]
+          }
+        },
+        {
+          seq: 3,
+          sessionId: "sess-mcp-replay-180",
+          runId: "run-180",
+          timestamp: now,
+          event: {
+            type: "message.completed" as const,
+            messageId: "msg-a-180",
+            content: "已收到请求。"
+          }
+        },
+        {
+          seq: 4,
+          sessionId: "sess-mcp-replay-180",
+          runId: "run-180",
+          timestamp: now,
+          event: {
+            type: "session.status" as const,
+            status: "idle" as const,
+            previousStatus: "running" as const
+          }
+        }
+      ],
+      todos: [],
+      diffs: [],
+      artifacts: [],
+      checkpoints: []
+    };
+
+    let liveListener: ((env: unknown) => void) | null = null;
+    const realOpenSettings = useHarnessStore.getState().openSettings;
+    const openSettingsSpy = vi.fn((...args: Parameters<typeof realOpenSettings>) =>
+      realOpenSettings(...args)
+    );
+
+    try {
+      useHarnessStore.setState({
+        client: {
+          call: vi.fn(async (method: string) => {
+            if (method === "session.get") return replayDetail;
+            return {};
+          }),
+          subscribe: vi.fn((_sid: string, _afterSeq: number, cb: (env: unknown) => void) => {
+            liveListener = cb;
+            return () => {
+              liveListener = null;
+            };
+          }),
+          uploadFile: vi.fn()
+        } as never,
+        init: vi.fn(async () => {}),
+        connected: true,
+        sessions: [replayDetail.session],
+        activeSessionId: "sess-mcp-replay-180",
+        settings: {
+          activeModelId: "",
+          systemInstructions: "",
+          permissionMode: "auto",
+          activeGatewayId: "local",
+          providers: [],
+          models: [],
+          mcpServers: [brokenServer],
+          plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
+          gateways: [],
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          toolPermissionRules: { allow: [], ask: [], deny: [] },
+          worktreePreferences: {
+            defaultUseWorktree: false,
+            worktreeBranchPrefix: "th/",
+            defaultAllowRemoteControl: true
+          }
+        },
+        openSettings: openSettingsSpy
+      });
+
+      // 1) 初始无失败时绝对不渲染 mcp-runtime-warning-card
+      render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge()} />);
+      expect(screen.queryByTestId("mcp-runtime-warning-card")).toBeNull();
+
+      // 2) 通过回放还原包含 mcp.warning 的会话（即使已结束为 idle 仍保留提醒）
+      await useHarnessStore.getState().selectSession("sess-mcp-replay-180");
+      const replayCard = await screen.findByTestId("mcp-runtime-warning-card");
+      expect(replayCard.textContent).toContain("MCP 连接器「故障连接器」不可用");
+      expect(replayCard.textContent).toContain("connect ECONNREFUSED");
+
+      // 点击关闭提醒后卡片消失
+      fireEvent.click(within(replayCard).getByRole("button", { name: "关闭提醒" }));
+      await waitFor(() => {
+        expect(screen.queryByTestId("mcp-runtime-warning-card")).toBeNull();
+      });
+
+      // 3) 实时事件到达 mcp.warning 时同时渲染卡片并更新 settings.mcpServers 失败态
+      expect(liveListener).not.toBeNull();
+      liveListener!({
+        seq: 5,
+        sessionId: "sess-mcp-replay-180",
+        runId: "run-180-live",
+        timestamp: now,
+        event: {
+          type: "mcp.warning",
+          failures: [
+            {
+              serverId: "mcp-broken-180",
+              serverName: "故障连接器",
+              transport: "streamable_http",
+              error: "连接超时（5000ms）。"
+            }
+          ]
+        }
+      });
+      const liveCard = await screen.findByTestId("mcp-runtime-warning-card");
+      expect(liveCard.textContent).toContain("连接超时（5000ms）。");
+      const updatedServer = useHarnessStore
+        .getState()
+        .settings?.mcpServers.find((s) => s.id === "mcp-broken-180");
+      expect(updatedServer?.lastTestStatus).toBe("error");
+      expect(updatedServer?.lastTestError).toBe("连接超时（5000ms）。");
+      expect(updatedServer?.toolCount).toBe(0);
+
+      // 4) 点击打开设置跳转到 mcp 标签并展示失败状态徽章与脱敏原因
+      fireEvent.click(within(liveCard).getByRole("button", { name: "打开设置" }));
+      expect(openSettingsSpy).toHaveBeenCalledWith("mcp");
+      const errBadge = await screen.findByTestId("mcp-status-error-mcp-broken-180");
+      expect(errBadge.textContent).toContain("连接失败");
+      const errLine = await screen.findByTestId("mcp-last-error-mcp-broken-180");
+      expect(errLine.textContent).toContain("连接超时（5000ms）。");
+    } finally {
+      useHarnessStore.setState({
+        openSettings: realOpenSettings,
+        settingsModalOpen: false,
+        settingsFocusSection: null,
+        mcpWarnings: []
+      });
+    }
+  });
 });
 
 describe("packages/ui 会话切换 Diff 批注与待发附件草稿隔离 (#51)", () => {
