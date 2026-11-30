@@ -10,7 +10,6 @@ import {
   Monitor,
   MonitorPlay,
   RotateCw,
-  ShieldCheck,
   X
 } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
@@ -130,8 +129,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
   const takeoverReason = takeoverInterrupt?.reason ?? "manual";
   const takeoverUrl = takeoverInterrupt?.url ?? "";
   const takeoverMessage =
-    takeoverInterrupt?.message ??
-    "当前任务正在等待人工协助处理，完成后请将控制权交还给 Agent。";
+    takeoverInterrupt?.message ?? "需要人工协助处理";
   const screenshotSrc = resolveTakeoverScreenshotSrc(takeoverInterrupt?.screenshotBase64);
   const supportsSandboxDesktop = Boolean(
     environment?.vncAvailable || environment?.mode === "sandbox"
@@ -628,8 +626,8 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                   )}
                   <span>
                     {takeoverSurface === "desktop"
-                      ? "沙箱桌面接管引导"
-                      : "未连接实时远程画面 · 请按以下步骤接管"}
+                      ? "沙箱桌面"
+                      : "未连接实时画面"}
                   </span>
                 </div>
                 <p className="mt-1.5 text-[11.5px] leading-relaxed text-fg-secondary">
@@ -717,9 +715,6 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                 <Monitor className="h-5 w-5" aria-hidden="true" />
               </div>
               <h2 className="text-sm font-medium text-fg">沙箱桌面接手</h2>
-              <p className="mt-1.5 max-w-[300px] text-xs leading-relaxed text-fg-secondary">
-                需要人工操作沙箱内图形界面、桌面应用或处理系统弹窗时，可连接远程桌面进行接管。
-              </p>
               <div className="mt-4">
                 <Button
                   variant="primary"
@@ -759,10 +754,6 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               <Globe className="h-5 w-5" />
             </div>
             <h2 className="text-sm font-medium text-fg">预览本地服务或网页</h2>
-            <p className="mt-1.5 max-w-[300px] text-xs leading-relaxed text-fg-secondary">
-              在上方地址栏输入 <code className="font-code">http://</code> 或{" "}
-              <code className="font-code">https://</code> 网址并回车，或直接点击下方常用本地服务。
-            </p>
 
             <div className="mt-5 flex w-full max-w-[320px] flex-col gap-2">
               {LOCAL_PREVIEW_PRESETS.map((preset) => (
@@ -783,11 +774,6 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                   <ArrowUpRight className="h-3.5 w-3.5 shrink-0 opacity-50 transition-opacity group-hover:opacity-100 text-fg-secondary" />
                 </button>
               ))}
-            </div>
-
-            <div className="mt-5 flex items-center gap-1.5 text-[11px] text-fg-muted">
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-              <span>隔离沙箱预览 · 已保护宿主会话与 Cookie</span>
             </div>
           </div>
         ) : (

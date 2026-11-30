@@ -129,19 +129,14 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
       </div>
 
       {keySource === "env" ? (
-        <div className="space-y-1">
-          <input
-            type="text"
-            aria-label={apiKeyEnvAriaLabel}
-            placeholder={envPlaceholder}
-            value={apiKeyEnv}
-            onChange={(e) => onApiKeyEnvChange(e.target.value)}
-            className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
-          />
-          <p className="text-[10.5px] text-fg-muted">
-            运行时从本地守护进程的 <code className="font-code">process.env.{apiKeyEnv.trim() || envPlaceholder}</code> 读取，不会将明文密钥写入本地 SQLite。
-          </p>
-        </div>
+        <input
+          type="text"
+          aria-label={apiKeyEnvAriaLabel}
+          placeholder={envPlaceholder}
+          value={apiKeyEnv}
+          onChange={(e) => onApiKeyEnvChange(e.target.value)}
+          className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
+        />
       ) : (
         <div className="flex items-center gap-1.5">
           <input

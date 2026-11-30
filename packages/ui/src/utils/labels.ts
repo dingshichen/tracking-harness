@@ -173,7 +173,7 @@ export function formatTakeoverTargetLabel(target?: "browser" | "desktop"): strin
 }
 
 /**
- * 在缺少实时 noVNC 画面时，按原因与接管目标生成具体的简体中文下一步操作提示。
+ * 在缺少实时 noVNC 画面时，按原因与接管目标返回简短的简体中文状态原因。
  * @author ding.shichen
  */
 export function getTakeoverNextStepHint(
@@ -181,17 +181,17 @@ export function getTakeoverNextStepHint(
   target: "browser" | "desktop" = "browser"
 ): string {
   if (target === "desktop") {
-    return "当前未连接沙箱桌面实时画面。如环境支持 noVNC，可点击下方按钮连接远程桌面；若在本地或静态截图模式下处理，请完成桌面弹窗或登录操作后点击「我已完成，交还 Agent」。";
+    return "未连接沙箱桌面实时画面";
   }
   switch (reason) {
     case "captcha":
-      return "当前页面触发了验证码拦截。请先核对下方页面截图或复制地址在外部完成验证；确认拦截解除后点击「我已完成，交还 Agent」，或点击「取消接管」终止当前步骤。";
+      return "需要完成验证码";
     case "login":
-      return "当前页面需要登录授权。若暂无实时远程画面，请参考下方截图或打开对应地址完成账号登录，再点击「我已完成，交还 Agent」继续任务。";
+      return "需要完成账号登录";
     case "mfa":
-      return "当前账号需要二次验证（如短信、邮箱或动态口令）。完成验证后请点击「我已完成，交还 Agent」，若暂时无法验证可点击「取消接管」。";
+      return "需要完成二次验证";
     default:
-      return "当前步骤需要人工协助处理。若暂无实时远程画面，请依据上方地址与截图信息完成操作，或切换「沙箱桌面」连接远程桌面，完成后点击「我已完成，交还 Agent」。";
+      return "需要人工协助处理";
   }
 }
 

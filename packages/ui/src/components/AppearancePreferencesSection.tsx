@@ -127,7 +127,7 @@ export const AppearancePreferencesSection: React.FC<{
             data-setting-anchor="appearance-theme"
             className={`flex flex-wrap items-center justify-between gap-3 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-theme")}`}
           >
-            <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-medium text-fg">主题模式</span>
                 {themePreference === "system" && (
@@ -139,9 +139,6 @@ export const AppearancePreferencesSection: React.FC<{
                   </span>
                 )}
               </div>
-              <p className="text-[11px] leading-snug text-fg-muted">
-                跟随系统会在操作系统切换浅色/深色模式时自动同步界面主题。
-              </p>
             </div>
             <div
               role="radiogroup"
@@ -177,7 +174,7 @@ export const AppearancePreferencesSection: React.FC<{
             data-setting-anchor="appearance-font-size"
             className={`flex flex-wrap items-center justify-between gap-3 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-font-size")}`}
           >
-            <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <Type className="h-3.5 w-3.5 text-fg-secondary" />
                 <span className="text-xs font-medium text-fg">正文字号大小</span>
@@ -185,9 +182,6 @@ export const AppearancePreferencesSection: React.FC<{
                   {FONT_SIZE_PRESET_META.find((item) => item.id === fontSizePreset)?.pxLabel ?? "14px"}
                 </span>
               </div>
-              <p className="text-[11px] leading-snug text-fg-muted">
-                同步缩放助手正文、用户气泡、侧边对话与 Markdown 产物字号。
-              </p>
             </div>
             <div
               role="radiogroup"

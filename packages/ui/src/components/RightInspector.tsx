@@ -21,7 +21,6 @@ import {
   X
 } from "lucide-react";
 import {
-  DEFAULT_ALLOW_REMOTE_CONTROL,
   type ContextAssetItem,
   type EnvironmentPreset
 } from "@tracking-harness/protocol";
@@ -42,8 +41,7 @@ import {
 } from "../utils/context-metrics.js";
 import {
   formatContextCategoryLabel,
-  formatPermissionModeLabel,
-  formatTakeoverReasonLabel
+  formatPermissionModeLabel
 } from "../utils/labels.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
@@ -268,7 +266,10 @@ export const RightInspector: React.FC<{
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    const isTakeoverAwaiting =
+    pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover";
+
+  return () => window.removeEventListener("keydown", onKeyDown);
   }, [compact, rightInspectorOpen, setRightInspectorOpen]);
 
   if (!rightInspectorOpen) return null;
@@ -328,29 +329,22 @@ export const RightInspector: React.FC<{
     activeSessionControl,
     sessionControlTakenOverBy
   });
-  const isLiveSession =
-    activeSessionStatus === "running" ||
-    Boolean(pendingInterrupt) ||
-    isAwaitingInterruptStatus(activeSessionStatus);
   const executionLocationNodeLabel = isCloudSandbox ? "云端沙箱" : "本地守护进程";
-  const defaultAllowRemoteControl =
-    settings?.worktreePreferences?.defaultAllowRemoteControl ?? DEFAULT_ALLOW_REMOTE_CONTROL;
   const controlStatusText =
     controlRole === "taken_over"
-      ? "已在其他窗口被接管"
+      ? "已在其他设备被接管"
       : controlRole === "observer"
-        ? "其他窗口运行中"
-        : isLiveSession
-          ? "本窗口控制中"
-          : "本窗口就绪";
-  const controlDetailText =
+        ? "正在其他设备运行"
+        : null;
+  const controlStatusTitle =
     controlRole === "taken_over"
-      ? `${executionLocationNodeLabel} · 由 ${sessionControlTakenOverBy?.deviceLabel || "其他窗口"} 接管`
+      ? `由 ${sessionControlTakenOverBy?.deviceLabel || "其他设备"} 接管`
       : controlRole === "observer"
-        ? `${executionLocationNodeLabel} · 正由 ${activeSessionControl?.controllerDeviceLabel || "其他窗口"} 运行`
-        : isLiveSession
-          ? `${executionLocationNodeLabel} · ${activeSessionControl?.allowRemoteControl !== false ? "允许远程接管" : "未开放远程接管"}`
-          : `${executionLocationNodeLabel} · ${defaultAllowRemoteControl ? "默认允许远程接管" : "默认关闭远程接管"}`;
+        ? `正由 ${activeSessionControl?.controllerDeviceLabel || "其他设备"} 运行`
+        : undefined;
+  const controlDetailText = controlStatusTitle
+    ? `${executionLocationNodeLabel} · ${controlStatusTitle}`
+    : executionLocationNodeLabel;
 
   const openPresetEditor = () => {
     setPresetError(null);
@@ -488,6 +482,9 @@ export const RightInspector: React.FC<{
     showFiles: filesActive
   } = resolveRightPaneVisibility(openPanels, activeArtifactId);
   const effectiveFilesActive = filesActive && (filesPaneVisible ?? true);
+
+  const isTakeoverAwaiting =
+    pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover";
 
   return (
     <aside
@@ -701,20 +698,19 @@ export const RightInspector: React.FC<{
                 <Monitor className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span>执行位置</span>
               </span>
-              <span
-                data-testid="environment-control-holder"
-                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                  controlRole === "taken_over"
-                    ? "bg-status-warn-bg text-status-warn-fg"
-                    : controlRole === "observer"
-                      ? "bg-status-accent-bg text-status-accent-fg"
-                      : isLiveSession
-                        ? "bg-accent-soft text-accent"
-                        : "bg-hover text-fg-secondary"
-                }`}
-              >
-                {controlStatusText}
-              </span>
+              {controlStatusText && (
+                <span
+                  data-testid="environment-control-holder"
+                  title={controlStatusTitle}
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                    controlRole === "taken_over"
+                      ? "bg-status-warn-bg text-status-warn-fg"
+                      : "bg-status-accent-bg text-status-accent-fg"
+                  }`}
+                >
+                  {controlStatusText}
+                </span>
+              )}
             </div>
             <div
               className="mt-1 truncate text-[10.5px] text-fg-secondary"
@@ -836,54 +832,24 @@ export const RightInspector: React.FC<{
             </div>
           )}
 
-          {(pendingInterrupt?.kind === "takeover" ||
-            activeSessionStatus === "awaiting_takeover") && (
-            <div
-              data-testid="inspector-takeover-alert"
-              className="mt-2.5 rounded-xl border border-accent bg-accent-soft p-2.5 text-[11px]"
-            >
-              <div className="font-medium text-accent">
-                等待人工接管
-                {pendingInterrupt?.kind === "takeover"
-                  ? ` · ${formatTakeoverReasonLabel(pendingInterrupt.reason)}`
-                  : ""}
-              </div>
-              <div className="mt-2 flex items-center gap-1.5">
-                <button
-                  type="button"
-                  data-testid="inspector-browser-takeover-btn"
-                  onClick={() => openBrowserPanel("browser")}
-                  className="flex-1 rounded-lg bg-elevated px-2 py-1 font-medium text-fg border border-subtle transition hover:bg-hover"
-                >
-                  浏览器画面
-                </button>
-                <button
-                  type="button"
-                  data-testid="inspector-desktop-takeover-btn"
-                  onClick={() => openBrowserPanel("desktop")}
-                  className="flex-1 rounded-lg bg-elevated px-2 py-1 font-medium text-fg border border-subtle transition hover:bg-hover"
-                >
-                  接手沙箱桌面
-                </button>
-              </div>
+          {isTakeoverAwaiting && !browserActive && (
+            <div data-testid="inspector-takeover-reopen" className="mt-2">
+              <button
+                type="button"
+                data-testid="inspector-reopen-takeover-btn"
+                onClick={() =>
+                  openBrowserPanel(
+                    pendingInterrupt?.kind === "takeover" && pendingInterrupt.target === "desktop"
+                      ? "desktop"
+                      : "browser"
+                  )
+                }
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-accent bg-accent-soft px-2.5 py-1.5 text-[11px] font-medium text-accent transition hover:bg-hover"
+              >
+                <span>打开接管画面</span>
+              </button>
             </div>
           )}
-
-          {pendingInterrupt?.kind !== "takeover" &&
-            activeSessionStatus !== "awaiting_takeover" &&
-            (environment?.vncAvailable || environment?.mode === "sandbox") && (
-              <div className="mt-2">
-                <button
-                  type="button"
-                  data-testid="inspector-desktop-takeover-btn"
-                  onClick={() => openBrowserPanel("desktop")}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-subtle bg-elevated px-2.5 py-1.5 text-[11px] font-medium text-fg transition hover:bg-hover"
-                >
-                  <Monitor className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                  <span>接手沙箱桌面</span>
-                </button>
-              </div>
-            )}
 
           {presetEditorOpen && (
             <form
@@ -986,7 +952,10 @@ export const RightInspector: React.FC<{
                     const isRenaming = renamingPresetId === preset.id;
                     const rootTail = formatPresetRootTail(preset.workspaceRoots);
                     const titleText = `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP · ${preset.workspaceRoots[0] || "默认"}`;
-                    return (
+                    const isTakeoverAwaiting =
+    pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover";
+
+  return (
                       <div
                         key={preset.id}
                         data-testid={`env-preset-item-${preset.id}`}

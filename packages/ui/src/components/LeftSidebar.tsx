@@ -50,7 +50,6 @@ import {
 } from "../utils/labels.js";
 import {
   buildSessionRowTooltip,
-  formatRelativeSyncTime,
   formatSessionOriginLabel,
   formatSessionSyncStatusLabel,
   resolveSessionSyncMeta
@@ -505,6 +504,11 @@ export const LeftSidebar: React.FC = () => {
           localContinueSessionIds
         })
       : null;
+    const showSessionSyncMeta =
+      Boolean(syncMeta) &&
+      (syncMeta!.syncStatus === "error" ||
+        syncMeta!.syncStatus === "offline" ||
+        syncMeta!.syncStatus === "conflict");
     const fullRowTitle = buildSessionRowTooltip(
       item.title.trim() || displayTitle,
       syncMeta
@@ -587,7 +591,7 @@ export const LeftSidebar: React.FC = () => {
               )}
               <span className="min-w-0 flex-1 flex flex-col">
                 <span className="truncate">{displayTitle}</span>
-                {syncMeta && (
+                {showSessionSyncMeta && syncMeta && (
                   <span
                     data-testid="session-sync-meta"
                     className={`mt-0.5 flex items-center gap-1 truncate text-[10.5px] leading-tight font-normal ${syncMetaToneClass}`}
@@ -939,7 +943,7 @@ export const LeftSidebar: React.FC = () => {
         </div>
       )}
 
-      {(executionMode === "cloud" || cloudSyncStatus !== "synced") && (
+      {cloudSyncStatus !== "synced" && (
         <div
           data-testid="sidebar-cloud-sync-bar"
           data-sync-status={cloudSyncStatus}
@@ -947,9 +951,7 @@ export const LeftSidebar: React.FC = () => {
           title={
             cloudSyncError
               ? `云端同步：${formatSessionSyncStatusLabel(cloudSyncStatus)}（${cloudSyncError}）`
-              : `云端同步：${formatSessionSyncStatusLabel(cloudSyncStatus)}${
-                  lastCloudSyncedAt ? ` · ${formatRelativeSyncTime(lastCloudSyncedAt)}` : ""
-                }`
+              : `云端同步：${formatSessionSyncStatusLabel(cloudSyncStatus)}`
           }
         >
           <span className="flex min-w-0 items-center gap-1.5">
@@ -957,10 +959,8 @@ export const LeftSidebar: React.FC = () => {
               <RefreshCw className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
             ) : cloudSyncStatus === "error" ? (
               <AlertTriangle className="h-3 w-3 shrink-0 text-status-danger-fg" aria-hidden="true" />
-            ) : cloudSyncStatus === "offline" || cloudSyncStatus === "conflict" ? (
-              <WifiOff className="h-3 w-3 shrink-0 text-status-warn-fg" aria-hidden="true" />
             ) : (
-              <Cloud className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+              <WifiOff className="h-3 w-3 shrink-0 text-status-warn-fg" aria-hidden="true" />
             )}
             <span
               className={`truncate ${
@@ -972,24 +972,22 @@ export const LeftSidebar: React.FC = () => {
               }`}
             >
               {formatSessionSyncStatusLabel(cloudSyncStatus)}
-              {cloudSyncStatus === "synced" && lastCloudSyncedAt
-                ? ` · ${formatRelativeSyncTime(lastCloudSyncedAt)}`
-                : ""}
             </span>
           </span>
           <button
             type="button"
             data-testid="sidebar-cloud-sync-refresh-btn"
-            aria-label="刷新云端会话"
-            title="刷新云端会话"
+            aria-label="重试同步"
+            title="重试同步"
             disabled={cloudSyncStatus === "syncing"}
             onClick={() => void refreshCloudSessions()}
-            className="shrink-0 rounded p-0.5 text-fg-muted transition hover:bg-hover hover:text-fg disabled:opacity-50"
+            className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] font-medium text-fg-muted transition hover:bg-hover hover:text-fg disabled:opacity-50"
           >
             <RefreshCw
               className={`h-3 w-3 ${cloudSyncStatus === "syncing" ? "animate-spin" : ""}`}
               aria-hidden="true"
             />
+            {cloudSyncStatus !== "syncing" && <span>重试</span>}
           </button>
         </div>
       )}
@@ -1081,14 +1079,6 @@ export const LeftSidebar: React.FC = () => {
           (executionMode !== "local-daemon" || activeCloudSessions.length === 0) && (
           <div className="px-2.5 py-6 text-center text-xs text-fg-muted">
             <div>暂无对话记录</div>
-            {executionMode === "cloud" && (
-              <div
-                data-testid="sidebar-cloud-empty-hint"
-                className="mt-1 text-[11px] text-fg-secondary"
-              >
-                尚无可恢复的云端会话
-              </div>
-            )}
           </div>
         )}
 
@@ -1606,12 +1596,9 @@ export const LeftSidebar: React.FC = () => {
                     aria-label="分组专属指令"
                     value={groupInstructionsInput}
                     onChange={(e) => setGroupInstructionsInput(e.target.value)}
-                    placeholder="为此分组下的对话绑定专属约束或输出规范（仅该分组会话生效，移出分组即失效）"
+                    placeholder="可选，仅对该分组会话生效"
                     className="w-full resize-y rounded-xl px-3 py-2 text-xs leading-relaxed outline-none bg-composer border border-subtle"
                   />
-                  <p className="text-[11px] text-fg-muted">
-                    系统提示词注入顺序：组织策略 → 分组专属指令 → 用户全局指令。
-                  </p>
                 </div>
 
                 <div className="space-y-2">
