@@ -8,6 +8,7 @@ import {
   type FileData,
   type FileDownloadResponse,
   type FileInfo,
+  type FileUploadResponse,
   type GlobResult,
   type GrepMatch,
   type GrepResult,
@@ -18,12 +19,14 @@ import {
   type WriteResult
 } from "deepagents/browser";
 import type { BaseStore } from "@langchain/langgraph-checkpoint";
-import type {
-  FileEntryInfo,
-  IFileSystemDriver,
-  IShellDriver,
-  MemoryFileSummary,
-  SkillSummary
+import {
+  inferBinaryMimeTypeFromFilename,
+  inferWorkspaceReadMimeType,
+  type FileEntryInfo,
+  type IFileSystemDriver,
+  type IShellDriver,
+  type MemoryFileSummary,
+  type SkillSummary
 } from "@tracking-harness/protocol";
 import { normalizePosixPath } from "../utils/id.js";
 
@@ -32,6 +35,8 @@ import { normalizePosixPath } from "../utils/id.js";
  */
 export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
   readonly id: string;
+  private readonly textEncoder = new TextEncoder();
+  private readonly textDecoder = new TextDecoder();
 
   constructor(
     private readonly fsDriver: IFileSystemDriver,
@@ -59,11 +64,19 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
   async read(filePath: string, offset = 0, limit = 500): Promise<ReadResult> {
     try {
       const normalized = normalizePosixPath(filePath);
+      const binaryMime = inferBinaryMimeTypeFromFilename(normalized);
+      if (binaryMime && this.fsDriver.readBinary) {
+        const bytes = await this.fsDriver.readBinary(normalized);
+        return {
+          content: bytes,
+          mimeType: binaryMime
+        };
+      }
       const text = await this.fsDriver.read(normalized, offset, limit);
       const lines = text.split("\n");
       return {
         content: text,
-        mimeType: "text/plain",
+        mimeType: inferWorkspaceReadMimeType(normalized),
         startLine: offset + 1,
         endLine: offset + lines.length
       };
@@ -75,10 +88,22 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
   async readRaw(filePath: string): Promise<ReadRawResult> {
     try {
       const normalized = normalizePosixPath(filePath);
+      const binaryMime = inferBinaryMimeTypeFromFilename(normalized);
+      if (binaryMime && this.fsDriver.readBinary) {
+        const bytes = await this.fsDriver.readBinary(normalized);
+        const now = new Date().toISOString();
+        const data: FileData = {
+          content: bytes,
+          mimeType: binaryMime,
+          created_at: now,
+          modified_at: now
+        };
+        return { data };
+      }
       const raw = await this.fsDriver.readRaw(normalized);
       const data: FileData = {
         content: raw.content.join("\n"),
-        mimeType: "text/plain",
+        mimeType: inferWorkspaceReadMimeType(normalized),
         created_at: raw.createdAt,
         modified_at: raw.modifiedAt
       };
@@ -86,6 +111,69 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  /**
+   * 批量读取工作区文件原始字节供 Deep Agents 工具或上传/下载接口使用。
+   * @author ding.shichen
+   */
+  async downloadFiles(paths: string[]): Promise<FileDownloadResponse[]> {
+    return Promise.all(
+      paths.map(async (rawPath): Promise<FileDownloadResponse> => {
+        try {
+          const normalized = normalizePosixPath(rawPath);
+          if (this.fsDriver.readBinary) {
+            const bytes = await this.fsDriver.readBinary(normalized);
+            return { path: rawPath, content: bytes, error: null };
+          }
+          const raw = await this.fsDriver.readRaw(normalized);
+          return {
+            path: rawPath,
+            content: this.textEncoder.encode(raw.content.join("\n")),
+            error: null
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const errorCode =
+            msg.includes("traversal denied") || msg.includes("outside")
+              ? "invalid_path"
+              : "file_not_found";
+          return { path: rawPath, content: null, error: errorCode };
+        }
+      })
+    );
+  }
+
+  /**
+   * 批量写入工作区文件原始字节（无 `writeBinary` 实现时回退 UTF-8 字符串写入）。
+   * @author ding.shichen
+   */
+  async uploadFiles(files: Array<[string, Uint8Array]>): Promise<FileUploadResponse[]> {
+    return Promise.all(
+      files.map(async ([rawPath, bytes]): Promise<FileUploadResponse> => {
+        try {
+          const normalized = normalizePosixPath(rawPath);
+          const res = this.fsDriver.writeBinary
+            ? await this.fsDriver.writeBinary(normalized, bytes)
+            : await this.fsDriver.write(normalized, this.textDecoder.decode(bytes));
+          if (res.error) {
+            const errorCode =
+              res.error.includes("traversal denied") || res.error.includes("outside")
+                ? "invalid_path"
+                : "permission_denied";
+            return { path: rawPath, error: errorCode };
+          }
+          return { path: rawPath, error: null };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const errorCode =
+            msg.includes("traversal denied") || msg.includes("outside")
+              ? "invalid_path"
+              : "permission_denied";
+          return { path: rawPath, error: errorCode };
+        }
+      })
+    );
   }
 
   async write(filePath: string, content: string): Promise<WriteResult> {

@@ -8071,15 +8071,18 @@ async function main() {
       const accountBtn = desktopPage.locator('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
       await accountBtn.waitFor({ state: "visible", timeout: 5_000 });
       await accountBtn.click();
-      const cloudSwitchCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("云端沙箱")').count();
-      const wsHeaderCount = await desktopPage.locator('aside[aria-label="左侧导航栏"]').getByText("工作区", { exact: true }).count();
-      const createWsInputCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] input[placeholder="新工作区名称..."]').count();
-      const localRuntimeCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] >> text=本地运行时').count();
-      const desktopCloudWsCount = await desktopPage.locator('aside[aria-label="左侧导航栏"] [data-testid="sidebar-desktop-cloud-workspaces"]').count();
+      const accountMenu = desktopPage.locator('[role="menu"][aria-label="账户与工作区菜单"]');
+      await accountMenu.waitFor({ state: "visible", timeout: 5_000 });
+      const cloudSwitchCount = await accountMenu.locator('button:has-text("云端沙箱")').count();
+      const wsHeaderCount = await accountMenu.getByText("工作区", { exact: true }).count();
+      const createWsInputCount = await accountMenu.locator('input[placeholder="新工作区名称..."]').count();
+      const localRuntimeCount = await accountMenu.locator('text=本地运行时').count();
+      const desktopCloudWsCount = await accountMenu.locator('[data-testid="sidebar-desktop-cloud-workspaces"]').count();
       if (cloudSwitchCount !== 0 || wsHeaderCount !== 0 || createWsInputCount !== 0 || localRuntimeCount !== 0 || desktopCloudWsCount === 0) {
         throw new Error(`Desktop 端账户菜单校验失败 (#124/#170): ${JSON.stringify({ cloudSwitchCount, wsHeaderCount, createWsInputCount, localRuntimeCount, desktopCloudWsCount })}`);
       }
       await accountBtn.click();
+      await accountMenu.waitFor({ state: "hidden", timeout: 5_000 });
 
       // Desktop 独立连接 Local Daemon（拥有独立的本地 SQLite），需在本地生成含 Todo / Diff / Artifact 的会话
       await sendPrompt(desktopPage, "Plan [todo] for desktop validation");
@@ -14662,6 +14665,423 @@ async function main() {
             method: "DELETE",
             headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
           }).catch(() => {});
+        }
+      }
+    });
+
+    // 20. Issue #175：Web（中控代理）与 Desktop（本地 + Git Worktree）附件原始字节落盘与 sessionId 路由
+    await runScenario(scenarios, "20-raw-binary-upload-session-worktree", async () => {
+      const pngBytes = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64"
+      );
+      const pdfBytes = Buffer.from("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\n%%EOF", "latin1");
+      const mdText = "# Worktree Raw Upload 175\n\n原始 Markdown 内容验证\n";
+      const mdBytes = Buffer.from(mdText, "utf8");
+
+      const rpcCloud20 = async (method, params, tag) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`20 Cloud RPC ${method} 失败: ${json.error.message}`);
+        return json.result;
+      };
+
+      const rpcLocal20 = async (method, params, tag) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`20 Local RPC ${method} 失败: ${json.error.message}`);
+        return json.result;
+      };
+
+      const runGit20 = (cwd, gitArgs) =>
+        execFileSync("git", gitArgs, { cwd, encoding: "utf8", windowsHide: true }).trim();
+
+      const origLocalSettings = await rpcLocal20("settings.get", {}, "20-get-local-settings");
+      const origLocalEnv = await rpcLocal20("workspace.env", {}, "20-get-local-env");
+      const origLocalRoot = origLocalEnv?.activeRoot;
+      const tempGitRepo20 = fs.mkdtempSync(path.join(os.tmpdir(), "th-e2e-upload-175-"));
+
+      let webCtx20 = null;
+      let desktopCtx20 = null;
+      let webSessionId = null;
+      let wtSession = null;
+      let settingsPatched = false;
+
+      try {
+        // A. Web（经中控 /upload 代理）：已建会话经 Composer 上传 PNG / PDF / .md，校验携带 sessionId 且原始字节落盘
+        webCtx20 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await webCtx20.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+        const wPage = await webCtx20.newPage();
+        attachListeners(wPage, "web-20-upload");
+
+        await wPage.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await wPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [webPopup] = await Promise.all([
+          webCtx20.waitForEvent("page", { timeout: 15_000 }),
+          wPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await webPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await webPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await webPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await webPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await webPopup.locator('button[type="submit"]').click();
+        await wPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const createdWebSess = await rpcCloud20(
+          "session.create",
+          { title: "Web Raw Upload 175" },
+          "20-web-create-sess"
+        );
+        webSessionId = createdWebSess.id;
+        await wPage.reload({ waitUntil: "domcontentloaded", timeout: 20_000 });
+        const webSidebar = wPage.locator('aside[aria-label="左侧导航栏"]');
+        await webSidebar.waitFor({ state: "visible", timeout: 15_000 });
+        await webSidebar.locator(`[data-session-id="${webSessionId}"] button`).first().click();
+
+        const webFileInput = wPage.locator('input[aria-label="上传文件或图片"]');
+        const webAttachBar = wPage.locator('[data-testid="composer-attachments-bar"]');
+        const uploadViaWebComposer = async (name, mimeType, buffer) => {
+          const resPromise = wPage.waitForResponse(
+            (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+            { timeout: 15_000 }
+          );
+          await webFileInput.setInputFiles({ name, mimeType, buffer });
+          const res = await resPromise;
+          if (res.status() !== 200) {
+            throw new Error(`20 Web /upload ${name} 失败: HTTP ${res.status()}`);
+          }
+          const reqJson = res.request().postDataJSON();
+          if (reqJson?.sessionId !== webSessionId) {
+            throw new Error(`20 Web /upload ${name} 未透传 sessionId: ${JSON.stringify(reqJson)}`);
+          }
+          await webAttachBar.getByText(name, { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
+          return await res.json();
+        };
+
+        const webPngAtt = await uploadViaWebComposer("web-raw.png", "image/png", pngBytes);
+        const webPdfAtt = await uploadViaWebComposer("web-raw.pdf", "application/pdf", pdfBytes);
+        const webMdAtt = await uploadViaWebComposer("web-raw.md", "text/markdown", mdBytes);
+
+        const cloudEnv = await rpcCloud20("workspace.env", { sessionId: webSessionId }, "20-cloud-env");
+        for (const [att, expected] of [
+          [webPngAtt, pngBytes],
+          [webPdfAtt, pdfBytes],
+          [webMdAtt, mdBytes]
+        ]) {
+          const diskBuf = fs.readFileSync(path.join(cloudEnv.activeRoot, att.path.replace(/^\/+/, "")));
+          if (!diskBuf.equals(expected) || diskBuf.toString("latin1").includes("[base64:")) {
+            throw new Error(`20 Web 磁盘落盘非原始字节: ${att.path}`);
+          }
+        }
+        const webReadMd = await rpcCloud20(
+          "workspace.readFile",
+          { sessionId: webSessionId, path: webMdAtt.path },
+          "20-cloud-read-md"
+        );
+        if (webReadMd.content !== mdText) {
+          throw new Error(`20 Web 读取 Markdown 附件内容不一致: ${webReadMd.content}`);
+        }
+        await rpcCloud20(
+          "session.send",
+          {
+            sessionId: webSessionId,
+            content: `[read:${webPdfAtt.path}] 云端读取 PDF 原文`,
+            attachments: [webPdfAtt, webMdAtt]
+          },
+          "20-cloud-send-pdf"
+        );
+        let webPdfMatched = false;
+        for (let deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+          const det = await rpcCloud20("session.get", { sessionId: webSessionId }, "20-cloud-poll");
+          const toolResults = (det.events || [])
+            .filter((e) => e.event?.type === "tool.completed" && e.event?.toolName === "read_file")
+            .map((e) => String(e.event?.result ?? ""));
+          if (det?.session?.status === "idle" && toolResults.some((r) => r.includes(`application/pdf，${pdfBytes.byteLength} 字节`))) {
+            webPdfMatched = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (!webPdfMatched) {
+          throw new Error("20 Web 云端会话内 read_file 未读取到原始 PDF 附件");
+        }
+
+        // B. Desktop（本地守护进程 + 真实 Git Worktree）：在 Worktree 会话上传 PNG / PDF / .md
+        runGit20(tempGitRepo20, ["init"]);
+        runGit20(tempGitRepo20, ["config", "user.name", "E2E Upload 175"]);
+        runGit20(tempGitRepo20, ["config", "user.email", "e2e-upload175@example.com"]);
+        fs.writeFileSync(path.join(tempGitRepo20, "README.md"), "# E2E Upload 175 Repo\n", "utf8");
+        runGit20(tempGitRepo20, ["add", "README.md"]);
+        runGit20(tempGitRepo20, ["commit", "-m", "chore: initial commit"]);
+        runGit20(tempGitRepo20, ["branch", "-M", "main"]);
+
+        await rpcLocal20(
+          "settings.update",
+          {
+            permissionMode: "auto",
+            activeModelId: "prov-mock-175::vision-agent",
+            providers: [{ id: "prov-mock-175", name: "Mock", type: "mock", enabled: true }],
+            models: [
+              {
+                id: "prov-mock-175::vision-agent",
+                providerId: "prov-mock-175",
+                provider: "mock",
+                model: "mock-echo-agent",
+                label: "Mock Vision 175",
+                enabled: true,
+                supportsVision: true,
+                supportsReasoning: false,
+                supportedReasoningEfforts: [],
+                reasoningEffort: "low",
+                contextWindowTokens: 128000,
+                maxOutputTokens: 4096,
+                temperature: 0.2,
+                fallbackModels: []
+              }
+            ],
+            worktreePreferences: { worktreeBranchPrefix: "feat175/", defaultUseWorktree: false }
+          },
+          "20-patch-local-settings"
+        );
+        settingsPatched = true;
+
+        await rpcLocal20("workspace.mount", { rootPath: tempGitRepo20 }, "20-mount-git-repo");
+        wtSession = await rpcLocal20(
+          "session.create",
+          { title: "Worktree Raw Upload 175", useWorktree: true, workspaceRoot: tempGitRepo20 },
+          "20-create-wt-sess"
+        );
+        if (!wtSession?.worktree?.path) {
+          throw new Error(`20 未能创建 Git Worktree 会话: ${JSON.stringify(wtSession)}`);
+        }
+
+        desktopCtx20 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await desktopCtx20.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
+        await desktopCtx20.addInitScript((daemonUrl) => {
+          const storageKey = "desktop-e2e-cc-auth-175";
+          window.electronAPI = {
+            platform: "win32",
+            minimizeWindow: async () => {},
+            toggleMaximizeWindow: async () => {},
+            closeWindow: async () => {},
+            pickFolder: async () => null,
+            pickFiles: async () => [],
+            getDaemonUrl: async () => daemonUrl,
+            openExternalUrl: async () => {},
+            sendNotification: async () => {},
+            setPreventSleep: async () => {},
+            loadAuthSession: async () => {
+              try {
+                const raw = window.localStorage.getItem(storageKey);
+                return raw ? JSON.parse(raw) : null;
+              } catch {
+                return null;
+              }
+            },
+            saveAuthSession: async (session) => {
+              if (!session) window.localStorage.removeItem(storageKey);
+              else window.localStorage.setItem(storageKey, JSON.stringify(session));
+            }
+          };
+        }, serverUrl);
+
+        const dPage = await desktopCtx20.newPage();
+        attachListeners(dPage, "desktop-20-upload");
+        await dPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await dPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [dPopup] = await Promise.all([
+          desktopCtx20.waitForEvent("page", { timeout: 15_000 }),
+          dPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await dPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await dPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await dPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await dPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await dPopup.locator('button[type="submit"]').click();
+        await dPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        await dPage.locator('aside[aria-label="左侧导航栏"]').locator(`[data-session-id="${wtSession.id}"] button`).first().click();
+        const rightInspector20 = dPage.locator('aside[aria-label="右侧检查器"]');
+        if (!(await rightInspector20.isVisible().catch(() => false))) {
+          await dPage.locator('button[title="展开右侧检查器"]').click();
+        }
+        await dPage.locator('[data-testid="environment-worktree-card"]').waitFor({ state: "visible", timeout: 10_000 });
+
+        const dFileInput = dPage.locator('input[aria-label="上传文件或图片"]');
+        const attachBar20 = dPage.locator('[data-testid="composer-attachments-bar"]');
+        const uploadViaDesktopComposer = async (name, mimeType, buffer) => {
+          const resPromise = dPage.waitForResponse(
+            (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+            { timeout: 15_000 }
+          );
+          await dFileInput.setInputFiles({ name, mimeType, buffer });
+          const res = await resPromise;
+          if (res.status() !== 200) {
+            throw new Error(`20 Desktop /upload ${name} 失败: HTTP ${res.status()}`);
+          }
+          const reqJson = res.request().postDataJSON();
+          if (reqJson?.sessionId !== wtSession.id) {
+            throw new Error(`20 Desktop /upload ${name} 未携带 Worktree sessionId: ${JSON.stringify(reqJson)}`);
+          }
+          await attachBar20.getByText(name, { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
+          return await res.json();
+        };
+
+        const wtPngAtt = await uploadViaDesktopComposer("wt-raw.png", "image/png", pngBytes);
+        const wtPdfAtt = await uploadViaDesktopComposer("wt-raw.pdf", "application/pdf", pdfBytes);
+        const wtMdAtt = await uploadViaDesktopComposer("wt-raw.md", "text/markdown", mdBytes);
+
+        // 校验仅落在 Worktree 下且为原始字节，默认仓库根下无副本
+        for (const [att, expected] of [
+          [wtPngAtt, pngBytes],
+          [wtPdfAtt, pdfBytes],
+          [wtMdAtt, mdBytes]
+        ]) {
+          const rel = att.path.replace(/^\/+/, "");
+          const wtDisk = path.join(wtSession.worktree.path, rel);
+          const mainDisk = path.join(tempGitRepo20, rel);
+          if (!fs.existsSync(wtDisk) || fs.existsSync(mainDisk)) {
+            throw new Error(`20 Worktree 落盘隔离失败: wtExists=${fs.existsSync(wtDisk)}, mainExists=${fs.existsSync(mainDisk)}`);
+          }
+          const actual = fs.readFileSync(wtDisk);
+          if (!actual.equals(expected) || actual.toString("latin1").includes("[base64:")) {
+            throw new Error(`20 Worktree 落盘字节不一致或仍含 [base64:] 包装: ${att.path}`);
+          }
+        }
+
+        // 发送并触发会话内 read_file 读取 .md 与附件，校验完成且无错误卡片
+        await sendPrompt(dPage, `[read:${wtMdAtt.path}] 请校验 Worktree 附件原始落盘`);
+        await dPage.locator('[data-message-role="assistant"]').first().waitFor({ state: "visible", timeout: 15_000 });
+        let mdReadMatched = false;
+        for (let deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+          const det = await rpcLocal20("session.get", { sessionId: wtSession.id }, "20-poll-md");
+          if (det?.session?.status === "idle" && (det.events || []).some((e) => e.event?.type === "message.completed")) {
+            const readMdEv = det.events.find(
+              (e) => e.event?.type === "tool.completed" && e.event?.toolName === "read_file"
+            );
+            if (!readMdEv || !String(readMdEv.event?.result ?? "").includes("原始 Markdown 内容验证")) {
+              throw new Error(`20 会话内 read_file 未读取到 Worktree Markdown 原文: ${JSON.stringify(readMdEv)}`);
+            }
+            mdReadMatched = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (!mdReadMatched) {
+          throw new Error("20 Desktop 会话等待 Markdown read_file 回合完成超时");
+        }
+
+        // 再通过 RPC 验证会话内 read_file 可直接读取原始 PDF 二进制
+        await rpcLocal20(
+          "session.send",
+          { sessionId: wtSession.id, content: `[read:${wtPdfAtt.path}] 读取 PDF 原文` },
+          "20-send-read-pdf"
+        );
+        let pdfReadMatched = false;
+        for (let deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+          const det = await rpcLocal20("session.get", { sessionId: wtSession.id }, "20-poll-pdf");
+          const toolResults = (det.events || [])
+            .filter((e) => e.event?.type === "tool.completed" && e.event?.toolName === "read_file")
+            .map((e) => String(e.event?.result ?? ""));
+          if (det?.session?.status === "idle" && toolResults.some((r) => r.includes(`application/pdf，${pdfBytes.byteLength} 字节`))) {
+            pdfReadMatched = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (!pdfReadMatched) {
+          throw new Error("20 会话内 read_file 未返回 PDF 原始字节读取摘要");
+        }
+
+        // Node 侧探测错误提示中文返回（不污染页面 httpErrors）
+        const badUploadRes = await fetch(`${serverUrl}/upload`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "missing.txt", contentBase64: "QQ==", sessionId: "sess_missing_e2e_175" })
+        });
+        const badUploadJson = await badUploadRes.json();
+        if (badUploadRes.status !== 404 || !String(badUploadJson?.error ?? "").includes("未找到目标会话")) {
+          throw new Error(`20 错误提示校验失败: status=${badUploadRes.status}, body=${JSON.stringify(badUploadJson)}`);
+        }
+
+        await dPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await dPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 15_000 });
+        await dPage.locator('aside[aria-label="左侧导航栏"]').locator(`[data-session-id="${wtSession.id}"] button`).first().click();
+        await dPage.locator('[data-testid="main-conversation-column"]').getByText("wt-raw.png").first().waitFor({
+          state: "visible",
+          timeout: 10_000
+        });
+        if ((await dPage.locator('[data-testid="session-error-card"]').count()) !== 0) {
+          throw new Error("20 Worktree 上传与发送后不应出现错误卡片");
+        }
+
+        const telemetry = await collectDomTelemetry(dPage);
+        if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`20 Worktree 上传工作台遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+        const screenshot = await snap(dPage, "20-raw-binary-upload-session-worktree.png");
+
+        return {
+          screenshot,
+          telemetry,
+          webSessionId,
+          wtSessionId: wtSession.id,
+          wtBranch: wtSession.worktree.branch
+        };
+      } finally {
+        if (desktopCtx20) await desktopCtx20.close().catch(() => {});
+        if (webCtx20) await webCtx20.close().catch(() => {});
+        if (webSessionId) {
+          await rpcCloud20("session.delete", { sessionId: webSessionId }, "20-del-web-sess").catch(() => {});
+        }
+        if (wtSession?.id) {
+          await rpcLocal20(
+            "session.delete",
+            {
+              sessionId: wtSession.id,
+              removeWorktree: true,
+              forceRemoveWorktree: true,
+              deleteWorktreeBranch: true
+            },
+            "20-del-wt-sess"
+          ).catch(() => {});
+        }
+        if (settingsPatched && origLocalSettings) {
+          await rpcLocal20(
+            "settings.update",
+            {
+              permissionMode: origLocalSettings.permissionMode ?? "auto",
+              activeModelId: origLocalSettings.activeModelId ?? "",
+              providers: origLocalSettings.providers ?? [],
+              models: origLocalSettings.models ?? [],
+              worktreePreferences: origLocalSettings.worktreePreferences ?? {
+                worktreeBranchPrefix: "th/",
+                defaultUseWorktree: false
+              }
+            },
+            "20-restore-settings"
+          ).catch(() => {});
+        }
+        if (origLocalRoot) {
+          await rpcLocal20("workspace.mount", { rootPath: origLocalRoot }, "20-restore-root").catch(() => {});
+        }
+        if (wtSession?.worktree?.path && fs.existsSync(wtSession.worktree.path)) {
+          fs.rmSync(wtSession.worktree.path, { recursive: true, force: true });
+        }
+        if (fs.existsSync(tempGitRepo20)) {
+          fs.rmSync(tempGitRepo20, { recursive: true, force: true });
         }
       }
     });

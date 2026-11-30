@@ -288,8 +288,24 @@ export class DeterministicMockChatModel extends BaseChatModel {
     const lastMsg = messages[messages.length - 1];
     // 如果上一条消息已是工具结果，或当前回合已执行过工具且收到了 steering 指令，则汇总完成状态
     if (lastMsg instanceof ToolMessage || lastMsg?.getType() === "tool" || (tailToolMessage && turnSteerDirectives.length > 0)) {
-      const toolOutput = extractTextContent((lastMsg instanceof ToolMessage || lastMsg?.getType() === "tool" ? lastMsg : tailToolMessage!).content).slice(0, 280);
-      const toolName = (lastMsg instanceof ToolMessage || lastMsg?.getType() === "tool" ? lastMsg : tailToolMessage!).name ?? "tool";
+      const targetToolMsg = lastMsg instanceof ToolMessage || lastMsg?.getType() === "tool" ? lastMsg : tailToolMessage!;
+      let toolOutput = extractTextContent(targetToolMsg.content).slice(0, 280);
+      if (!toolOutput && Array.isArray(targetToolMsg.content)) {
+        const binarySummaries = targetToolMsg.content
+          .map((part) => {
+            if (!part || typeof part !== "object") return "";
+            const rec = part as Record<string, unknown>;
+            const t = typeof rec.type === "string" ? rec.type : "";
+            if (t !== "image" && t !== "file" && t !== "audio" && t !== "video") return "";
+            const mimeType = typeof rec.mimeType === "string" ? rec.mimeType : "application/octet-stream";
+            const data = typeof rec.data === "string" ? rec.data.replace(/\s+/g, "") : "";
+            const bytes = data ? Buffer.from(data, "base64").byteLength : 0;
+            return `[binary:${mimeType}:${bytes}B]`;
+          })
+          .filter(Boolean);
+        toolOutput = binarySummaries.join(" ").slice(0, 280);
+      }
+      const toolName = targetToolMsg.name ?? "tool";
       const steerNote =
         turnSteerDirectives.length > 0
           ? ` (incorporating your live steering update: ${turnSteerDirectives.join("; ")})`
@@ -447,6 +463,23 @@ export class DeterministicMockChatModel extends BaseChatModel {
                 { content: "Inspect workspace structure", status: "completed" },
                 { content: "Prepare summary artifact", status: "in_progress" }
               ]
+            }
+          }
+        ]
+      };
+    }
+
+    if (lower.includes("[read:") && this.boundToolNames.includes("read_file")) {
+      const match = prompt.match(/\[read:([^\]]+)\]/i);
+      const filePath = match?.[1]?.trim() || "/mock-note.md";
+      return {
+        reasoning: `Reading requested file at ${filePath}.`,
+        content: "",
+        toolCalls: [
+          {
+            name: "read_file",
+            args: {
+              file_path: filePath
             }
           }
         ]

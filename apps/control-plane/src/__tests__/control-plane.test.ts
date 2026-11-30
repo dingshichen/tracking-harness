@@ -5950,4 +5950,123 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(bobOwnSse.getRawText()).not.toContain("中控审批接管验证");
     expect(bobOwnSse.getRawText()).not.toContain("CP Approval Handoff");
   }, 35_000);
+
+  it("forwards sessionId on POST /upload and persists raw binary bytes to session workspace (#175)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-upload-175-"));
+    const sessionWsDir = path.join(tmpDir, "session-ws");
+    await fs.mkdir(sessionWsDir, { recursive: true });
+
+    const manager = new LocalProcessSandboxLifecycleManager(path.join(tmpDir, "sandboxes"));
+    const cp = await createControlPlaneServer({
+      sandboxManager: manager,
+      jwtSecret: "cp-upload-175-jwt-secret",
+      encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Upload 175 Org",
+        displayName: "Admin 175",
+        email: "admin175@example.com",
+        password: "AdminPassword123!"
+      })
+    });
+    const auth = (await bootRes.json()) as AuthTokensResponse;
+    const wsList = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        headers: { Authorization: `Bearer ${auth.accessToken}` }
+      })
+    ).json()) as Array<{ id: string }>;
+    const wsId = wsList[0]!.id;
+
+    // 获取默认沙箱根路径
+    const defaultEnvRes = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auth.accessToken}`,
+        "X-Workspace-Id": wsId
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "env-default-175", method: "workspace.env", params: {} })
+    });
+    const defaultWsDir = ((await defaultEnvRes.json()) as { result: { activeRoot: string } }).result.activeRoot;
+
+    // 创建一个绑定到独立 sessionWsDir 的会话，验证中控 /upload 完整透传 sessionId
+    const createSessRes = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auth.accessToken}`,
+        "X-Workspace-Id": wsId
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "create-sess-175",
+        method: "session.create",
+        params: {
+          title: "CP Upload 175 Session",
+          workspaceRoot: sessionWsDir
+        }
+      })
+    });
+    expect(createSessRes.status).toBe(200);
+    const createdSess = ((await createSessRes.json()) as { result: { id: string } }).result;
+
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64"
+    );
+    const pdfBytes = Buffer.from("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n%%EOF", "latin1");
+
+    for (const [name, mimeType, bytes] of [
+      ["cp-shot.png", "image/png", pngBytes],
+      ["cp-doc.pdf", "application/pdf", pdfBytes]
+    ] as const) {
+      const uploadRes = await fetch(`${baseUrl}/upload`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${auth.accessToken}`,
+          "X-Workspace-Id": wsId
+        },
+        body: JSON.stringify({
+          name,
+          mimeType,
+          sessionId: createdSess.id,
+          contentBase64: bytes.toString("base64")
+        })
+      });
+      expect(uploadRes.status).toBe(200);
+      const att = (await uploadRes.json()) as { path: string };
+      const savedOnSessionRoot = await fs.readFile(path.join(sessionWsDir, att.path.replace(/^\/+/, "")));
+      expect(savedOnSessionRoot.equals(bytes)).toBe(true);
+      expect(savedOnSessionRoot.toString("latin1")).not.toContain("[base64:");
+      await expect(fs.access(path.join(defaultWsDir, att.path.replace(/^\/+/, "")))).rejects.toThrow();
+    }
+
+    const notFoundUpload = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auth.accessToken}`,
+        "X-Workspace-Id": wsId
+      },
+      body: JSON.stringify({
+        name: "missing-sess.png",
+        mimeType: "image/png",
+        sessionId: "sess_missing_cp_175",
+        contentBase64: pngBytes.toString("base64")
+      })
+    });
+    expect(notFoundUpload.status).toBe(404);
+    expect(((await notFoundUpload.json()) as { error: string }).error).toContain("未找到目标会话");
+  }, 25_000);
 });

@@ -455,7 +455,15 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       headers,
       body: JSON.stringify(req.body)
     });
-    return reply.status(upstream.status).send(await upstream.json());
+    const text = await upstream.text();
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      return reply.status(upstream.status).send(parsed);
+    } catch {
+      return reply.status(upstream.status).send({
+        error: text || `文件上传失败（状态码 ${upstream.status}）`
+      });
+    }
   });
 
   // 代理 SSE 流，支持 Bearer Token 或一次性 ?ticket=...

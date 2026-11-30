@@ -144,8 +144,12 @@ export interface IFileSystemDriver {
   read(filePath: string, offset?: number, limit?: number): Promise<string>;
   /** 读取文件原始行数组及创建/修改时间戳 */
   readRaw(filePath: string): Promise<{ content: string[]; createdAt: string; modifiedAt: string }>;
+  /** 读取文件原始字节内容（用于图片、PDF、压缩包等二进制文件） */
+  readBinary?(filePath: string): Promise<Uint8Array>;
   /** 写入完整文件内容（覆盖或新建） */
   write(filePath: string, content: string): Promise<WriteFileResult>;
+  /** 写入文件原始字节内容（覆盖或新建，自动创建父目录） */
+  writeBinary?(filePath: string, content: Uint8Array): Promise<WriteFileResult>;
   /** 对文件内容执行字符串替换编辑 */
   edit(
     filePath: string,

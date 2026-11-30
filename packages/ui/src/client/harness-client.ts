@@ -138,6 +138,7 @@ export class HarnessRpcClient {
       name: string;
       contentBase64: string;
       mimeType?: string;
+      sessionId?: string;
     },
     allowRefreshRetry = true
   ): Promise<AttachmentRef> {

@@ -112,11 +112,36 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
     };
   }
 
+  /**
+   * 读取工作区内指定文件的原始字节（不经过 UTF-8 解码）。
+   * @author ding.shichen
+   */
+  async readBinary(filePath: string): Promise<Uint8Array> {
+    const { abs } = this.resolveSafe(filePath);
+    const buf = await fs.readFile(abs);
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+
   async write(filePath: string, content: string): Promise<WriteFileResult> {
     try {
       const { abs, relPosix } = this.resolveSafe(filePath);
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, content, "utf8");
+      return { path: relPosix };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
+   * 向工作区内指定路径写入原始字节（自动创建父目录）。
+   * @author ding.shichen
+   */
+  async writeBinary(filePath: string, content: Uint8Array): Promise<WriteFileResult> {
+    try {
+      const { abs, relPosix } = this.resolveSafe(filePath);
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, content);
       return { path: relPosix };
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };

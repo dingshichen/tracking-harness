@@ -204,4 +204,85 @@ describe("UI primitives", () => {
     expect(badge.className).toContain("rounded-full");
     expect(badge.className).toContain("font-code");
   });
+
+  it("does not trigger extra passive re-renders or loop warnings when inline options/items update while closed or streaming", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      let selectRenders = 0;
+      let dropdownRenders = 0;
+
+      const StreamingParent: React.FC<{ tick: number }> = ({ tick }) => (
+        <div>
+          <span data-testid="tick-val">{tick}</span>
+          <React.Profiler
+            id="select-prof"
+            onRender={() => {
+              selectRenders += 1;
+            }}
+          >
+            <Select
+              aria-label="流式选项"
+              value="a"
+              options={[
+                { value: "a", label: "选项 A" },
+                { value: "b", label: "选项 B" }
+              ]}
+            />
+          </React.Profiler>
+          <React.Profiler
+            id="dropdown-prof"
+            onRender={() => {
+              dropdownRenders += 1;
+            }}
+          >
+            <DropdownButton
+              label="流式菜单"
+              menuAriaLabel="流式下拉列表"
+              items={[
+                { id: "x", label: "动作 X", selected: true, onSelect: () => {} },
+                { id: "y", label: "动作 Y", onSelect: () => {} }
+              ]}
+            />
+          </React.Profiler>
+        </div>
+      );
+
+      const { rerender } = render(<StreamingParent tick={0} />);
+
+      // 先打开并关闭一次使 highlightedIndex 从非 -1 回到 -1（在 alternate 上留下曾修改态）
+      const selectTrigger = screen.getByRole("button", { name: "流式选项" });
+      fireEvent.click(selectTrigger);
+      fireEvent.keyDown(selectTrigger, { key: "ArrowDown" });
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      const dropdownTrigger = screen.getByRole("button", { name: "流式菜单" });
+      fireEvent.click(dropdownTrigger);
+      fireEvent.keyDown(dropdownTrigger, { key: "ArrowDown" });
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      const rendersBeforeBurst = { select: selectRenders, dropdown: dropdownRenders };
+      for (let i = 1; i <= 70; i++) {
+        rerender(<StreamingParent tick={i} />);
+      }
+
+      // 每次外部更新只应带来 1 次对应重绘，不得因 useEffect 反复调度 setHighlightedIndex(-1)
+      expect(selectRenders - rendersBeforeBurst.select).toBe(70);
+      expect(dropdownRenders - rendersBeforeBurst.dropdown).toBe(70);
+
+      // 在展开状态下若父组件连续重建 options/items，当前键盘高亮索引也应保持稳定不被重置
+      fireEvent.click(selectTrigger);
+      fireEvent.keyDown(selectTrigger, { key: "ArrowDown" });
+      const listbox = screen.getByRole("listbox", { name: "流式选项列表" });
+      expect(within(listbox).getByRole("option", { name: "选项 B" }).className).toContain("bg-hover");
+      rerender(<StreamingParent tick={71} />);
+      expect(within(screen.getByRole("listbox", { name: "流式选项列表" })).getByRole("option", { name: "选项 B" }).className).toContain("bg-hover");
+
+      const maxDepthErrors = errorSpy.mock.calls.filter((args) =>
+        args.some((arg) => String(arg).includes("Maximum update depth exceeded"))
+      );
+      expect(maxDepthErrors).toEqual([]);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
