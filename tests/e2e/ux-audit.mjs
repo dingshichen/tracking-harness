@@ -8793,6 +8793,198 @@ async function main() {
       }
     });
 
+    // 23a. Issue #223：云端工作区列表与点开对话过渡骨架加载态（含浅/深双主题与失败重试）
+    await runScenario(scenarios, "23a-cloud-session-loading-skeletons", async () => {
+      const rpc23 = async (method, params, id) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`23a RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const ensureSidebar = async () => {
+        await page
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 });
+        const sidebar = page.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          await page.locator('button[aria-label="展开左侧导航栏"]').click();
+          await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return sidebar;
+      };
+
+      const createdIds = [];
+      let delayMode = "none"; // "none" | "slow" | "error_get"
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const origSettings = await rpc23("settings.get", {}, "23a-orig-settings");
+        const mockModel = (origSettings?.models ?? []).find(
+          (m) => m.enabled && (m.provider === "mock" || String(m.model).includes("mock"))
+        );
+        if (mockModel && origSettings?.activeModelId !== mockModel.id) {
+          await rpc23("settings.update", { activeModelId: mockModel.id }, "23a-set-mock");
+        }
+
+        // 确保工作区至少有 2 条带消息的历史会话
+        const s1 = await rpc23("session.create", { title: "云端骨架验证会话 A" }, "23a-c1");
+        const s2 = await rpc23("session.create", { title: "云端骨架验证会话 B" }, "23a-c2");
+        createdIds.push(s1.id, s2.id);
+        await rpc23("session.send", { sessionId: s1.id, content: "云端会话 A 首条消息" }, "23a-s1");
+        await rpc23("session.send", { sessionId: s2.id, content: "云端会话 B 目标消息" }, "23a-s2");
+        const deadline = Date.now() + 10_000;
+        while (Date.now() < deadline) {
+          const d1 = await rpc23("session.get", { sessionId: s1.id }, `23a-p1-${Date.now()}`);
+          const d2 = await rpc23("session.get", { sessionId: s2.id }, `23a-p2-${Date.now()}`);
+          if (d1?.session?.status === "idle" && d2?.session?.status === "idle") break;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        const sidebar = await ensureSidebar();
+        const rowA = sidebar.locator(`[data-session-id="${s1.id}"] button`).first();
+        const rowB = sidebar.locator(`[data-session-id="${s2.id}"] button`).first();
+        await rowA.waitFor({ state: "visible", timeout: 8_000 });
+        await rowB.waitFor({ state: "visible", timeout: 8_000 });
+        await rowA.click();
+        await page
+          .locator('[data-message-role="assistant"]')
+          .filter({ hasText: "云端会话 A 首条消息" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+
+        await page.route("**/rpc", async (route) => {
+          const req = route.request();
+          let parsed = null;
+          try {
+            parsed = req.postDataJSON();
+          } catch {
+            parsed = null;
+          }
+          if (delayMode === "slow" && parsed && (parsed.method === "session.list" || parsed.method === "session.get")) {
+            await new Promise((r) => setTimeout(r, 950));
+            await route.continue();
+            return;
+          }
+          if (delayMode === "error_get" && parsed && parsed.method === "session.get") {
+            await route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id,
+                error: { code: -32000, message: "模拟云端会话详情加载超时 (504)" }
+              })
+            });
+            return;
+          }
+          await route.continue();
+        });
+
+        // 1. 列表慢查询（浅色主题）：触发重查当前工作区，校验列表骨架且不出现「暂无对话记录」
+        delayMode = "slow";
+        await sidebar.getByTestId("sidebar-account-trigger").click();
+        const accountMenu = page.locator('[role="menu"][aria-label="账户与工作区菜单"]');
+        await accountMenu.waitFor({ state: "visible", timeout: 5_000 });
+        await accountMenu.locator("button.bg-active").first().click();
+        const listSkeleton = sidebar.getByTestId("sidebar-sessions-skeleton");
+        await listSkeleton.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await listSkeleton.getAttribute("aria-busy")) !== "true") {
+          throw new Error("23a 列表骨架缺少 aria-busy=true");
+        }
+        if (((await sidebar.textContent()) ?? "").includes("暂无对话记录")) {
+          throw new Error("23a 列表加载期间不应显示「暂无对话记录」");
+        }
+        const cloudListSkeletonShot = await snap(page, "23a-cloud-list-skeleton-light.png");
+
+        // 等待列表与首会话恢复
+        await rowA.waitFor({ state: "visible", timeout: 10_000 });
+        delayMode = "none";
+        await rowA.click();
+        await page
+          .locator('[data-message-role="assistant"]')
+          .filter({ hasText: "云端会话 A 首条消息" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+
+        // 2. 深色主题下点开另一条会话：立即高亮、不闪空欢迎页与旧消息、展示对话骨架并在返回后落入真实消息
+        await page.locator('button[title="切换到深色主题"]').click();
+        await page.waitForTimeout(150);
+        delayMode = "slow";
+        await rowB.click();
+
+        const rowBContainerClass = (await sidebar.locator(`[data-session-id="${s2.id}"]`).getAttribute("class")) ?? "";
+        if (!rowBContainerClass.includes("bg-active")) {
+          throw new Error(`23a 点击会话 B 后未立即呈现选中态: class=${rowBContainerClass}`);
+        }
+        if ((await page.getByTestId("empty-session-welcome-wrapper").count()) !== 0) {
+          throw new Error("23a 点开会话等待期间不应闪出空会话欢迎页");
+        }
+        const chatSkeleton = page.getByTestId("chat-thread-skeleton");
+        await chatSkeleton.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await chatSkeleton.getAttribute("aria-busy")) !== "true") {
+          throw new Error("23a 对话骨架缺少 aria-busy=true");
+        }
+        const cloudChatSkeletonTelemetry = await collectDomTelemetry(page);
+        if (cloudChatSkeletonTelemetry.horizontalOverflowPx > 0) {
+          throw new Error(`23a 深色对话骨架布局溢出: ${JSON.stringify(cloudChatSkeletonTelemetry)}`);
+        }
+        const cloudChatSkeletonDarkShot = await snap(page, "23b-cloud-chat-skeleton-dark.png");
+
+        await chatSkeleton.waitFor({ state: "hidden", timeout: 10_000 });
+        await page
+          .locator('[data-message-role="assistant"]')
+          .filter({ hasText: "云端会话 B 目标消息" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+
+        // 3. session.get 失败展示克制中文错误卡片并支持重试恢复（不含「同步失败」）
+        delayMode = "error_get";
+        await rowA.click();
+        const errCard = page.getByTestId("chat-session-load-error");
+        await errCard.waitFor({ state: "visible", timeout: 8_000 });
+        const errCardText = (await errCard.textContent()) ?? "";
+        if (errCardText.includes("同步失败")) {
+          throw new Error(`23a 会话加载失败卡片不得含「同步失败」: ${errCardText}`);
+        }
+        delayMode = "none";
+        await page.getByTestId("chat-session-load-retry-btn").click();
+        await errCard.waitFor({ state: "hidden", timeout: 8_000 });
+        await page
+          .locator('[data-message-role="assistant"]')
+          .filter({ hasText: "云端会话 A 首条消息" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+
+        return {
+          cloudListSkeletonShot,
+          cloudChatSkeletonDarkShot,
+          cloudChatSkeletonTelemetry
+        };
+      } finally {
+        delayMode = "none";
+        await page.unroute("**/rpc").catch(() => {});
+        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        for (const sid of createdIds) {
+          await rpc23("session.delete", { sessionId: sid }, `23a-del-${sid}`).catch(() => {});
+        }
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
     // 22. Issue #212：被接管后原设备收回控制权的反向互斥与实时同步门禁
     await runScenario(scenarios, "22-remote-control-reclaim-mutex", async () => {
       const rpc22Raw = async (method, params, id, extraHeaders = {}) => {
@@ -12725,6 +12917,191 @@ async function main() {
           await rpcCall("workspace.mount", { rootPath: origRoot }).catch(() => {});
         }
         fs.rmSync(tempGitRepo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
+    // 23b. Issue #223：Desktop 本机模式列表/对话骨架加载态、150ms 快响防闪烁与失败重试
+    await runScenario(scenarios, "23b-local-session-loading-skeletons", async () => {
+      const rpcLocal = async (method, params = {}, id = `23b-${Date.now()}`) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`23b Local RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const createdLocalIds = [];
+      let localDelayMode = "none"; // "none" | "slow" | "error_get"
+      let origSettings = null;
+
+      try {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        origSettings = await rpcLocal("settings.get", {}, "23b-orig-settings");
+        const mockModel = (origSettings?.models ?? []).find(
+          (m) => m.enabled && (m.provider === "mock" || String(m.model).includes("mock"))
+        );
+        if (mockModel && origSettings?.activeModelId !== mockModel.id) {
+          await rpcLocal("settings.update", { activeModelId: mockModel.id }, "23b-set-mock");
+        }
+
+        const l1 = await rpcLocal("session.create", { title: "本机骨架验证会话 A" }, "23b-c1");
+        const l2 = await rpcLocal("session.create", { title: "本机骨架验证会话 B" }, "23b-c2");
+        createdLocalIds.push(l1.id, l2.id);
+        await rpcLocal("session.send", { sessionId: l1.id, content: "本机会话 A 内容" }, "23b-s1");
+        await rpcLocal("session.send", { sessionId: l2.id, content: "本机会话 B 目标内容" }, "23b-s2");
+        const deadline = Date.now() + 10_000;
+        while (Date.now() < deadline) {
+          const d1 = await rpcLocal("session.get", { sessionId: l1.id }, `23b-p1-${Date.now()}`);
+          const d2 = await rpcLocal("session.get", { sessionId: l2.id }, `23b-p2-${Date.now()}`);
+          if (d1?.session?.status === "idle" && d2?.session?.status === "idle") break;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        const sidebar = desktopPage.locator('aside[aria-label="左侧导航栏"]');
+        await sidebar.waitFor({ state: "visible", timeout: 15_000 });
+        const localRowA = sidebar.locator(`[data-session-id="${l1.id}"] button`).first();
+        const localRowB = sidebar.locator(`[data-session-id="${l2.id}"] button`).first();
+        await localRowA.waitFor({ state: "visible", timeout: 8_000 });
+        await localRowB.waitFor({ state: "visible", timeout: 8_000 });
+
+        // 1. 本机正常快响（<150ms）：点击切换不应闪出 chat-thread-skeleton
+        await localRowA.click();
+        await desktopPage
+          .locator('[data-message-role="assistant"]')
+          .filter({ hasText: "本机会话 A 内容" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+        await localRowB.click();
+        await desktopPage
+          .locator('[data-message-role="assistant"]')
+          .filter({ hasText: "本机会话 B 目标内容" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+        if ((await desktopPage.getByTestId("chat-thread-skeleton").count()) !== 0) {
+          throw new Error("23b 本机快响切换不应展示 chat-thread-skeleton");
+        }
+
+        // 2. 注入延迟，验证本机⇄云端切回本机时展示列表骨架（且不出现「暂无对话记录」）
+        await desktopPage.route("**/rpc", async (route) => {
+          const req = route.request();
+          let parsed = null;
+          try {
+            parsed = req.postDataJSON();
+          } catch {
+            parsed = null;
+          }
+          if (localDelayMode === "slow" && parsed && (parsed.method === "session.list" || parsed.method === "session.get")) {
+            await new Promise((r) => setTimeout(r, 950));
+            await route.continue();
+            return;
+          }
+          if (localDelayMode === "error_get" && parsed && parsed.method === "session.get") {
+            await route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id,
+                error: { code: -32000, message: "本机守护进程读取超时" }
+              })
+            });
+            return;
+          }
+          await route.continue();
+        });
+
+        await desktopPage.getByTestId("session-source-cloud-btn").click();
+        await desktopPage.waitForFunction(
+          () =>
+            Boolean(
+              document.querySelector('[data-testid="session-source-local-btn"]') &&
+                !document.querySelector('[data-testid="session-source-local-btn"]')?.hasAttribute("disabled")
+            ),
+          undefined,
+          { timeout: 10_000 }
+        );
+        localDelayMode = "slow";
+        await desktopPage.getByTestId("session-source-local-btn").click();
+        const localListSkeleton = sidebar.getByTestId("sidebar-sessions-skeleton");
+        await localListSkeleton.waitFor({ state: "visible", timeout: 5_000 });
+        if (((await sidebar.textContent()) ?? "").includes("暂无对话记录")) {
+          throw new Error("23b 切回本机加载期间不得闪出「暂无对话记录」");
+        }
+        await localRowA.waitFor({ state: "visible", timeout: 10_000 });
+
+        // 3. 本机慢响应点开会话 B：立即选中、展示对话骨架（浅色）、返回真实内容
+        await desktopPage
+          .locator('[data-message-role="assistant"]')
+          .filter({ hasText: "本机会话 A 内容" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 })
+          .catch(async () => {
+            localDelayMode = "none";
+            await localRowA.click();
+            await desktopPage
+              .locator('[data-message-role="assistant"]')
+              .filter({ hasText: "本机会话 A 内容" })
+              .first()
+              .waitFor({ state: "visible", timeout: 8_000 });
+            localDelayMode = "slow";
+          });
+
+        await localRowB.click();
+        const localChatSkeleton = desktopPage.getByTestId("chat-thread-skeleton");
+        await localChatSkeleton.waitFor({ state: "visible", timeout: 5_000 });
+        const localChatTelemetry = await collectDomTelemetry(desktopPage);
+        if (localChatTelemetry.horizontalOverflowPx > 0) {
+          throw new Error(`23b 本机对话骨架布局溢出: ${JSON.stringify(localChatTelemetry)}`);
+        }
+        const localChatSkeletonShot = await snap(desktopPage, "23c-local-chat-skeleton-light.png");
+        await localChatSkeleton.waitFor({ state: "hidden", timeout: 10_000 });
+        await desktopPage
+          .locator('[data-message-role="assistant"]')
+          .filter({ hasText: "本机会话 B 目标内容" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+
+        // 4. 本机 session.get 失败与重试恢复
+        localDelayMode = "error_get";
+        await localRowA.click();
+        const localErrCard = desktopPage.getByTestId("chat-session-load-error");
+        await localErrCard.waitFor({ state: "visible", timeout: 8_000 });
+        if (((await localErrCard.textContent()) ?? "").includes("同步失败")) {
+          throw new Error("23b 本机加载失败卡片不得含「同步失败」");
+        }
+        localDelayMode = "none";
+        await desktopPage.getByTestId("chat-session-load-retry-btn").click();
+        await localErrCard.waitFor({ state: "hidden", timeout: 8_000 });
+        await desktopPage
+          .locator('[data-message-role="assistant"]')
+          .filter({ hasText: "本机会话 A 内容" })
+          .first()
+          .waitFor({ state: "visible", timeout: 8_000 });
+
+        return {
+          localChatSkeletonShot,
+          localChatTelemetry
+        };
+      } finally {
+        localDelayMode = "none";
+        await desktopPage.unroute("**/rpc").catch(() => {});
+        const localBtn = desktopPage.getByTestId("session-source-local-btn");
+        if (await localBtn.isVisible().catch(() => false)) {
+          await localBtn.click().catch(() => {});
+        }
+        for (const sid of createdLocalIds) {
+          await rpcLocal("session.delete", { sessionId: sid }, `23b-del-${sid}`).catch(() => {});
+        }
+        if (origSettings?.activeModelId) {
+          await rpcLocal("settings.update", { activeModelId: origSettings.activeModelId }, "23b-restore-model").catch(
+            () => {}
+          );
+        }
         await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
       }
     });

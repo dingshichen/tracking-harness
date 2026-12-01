@@ -62,7 +62,13 @@ import { AgentActivityBar } from "./AgentActivityBar.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
-import { Badge, Button } from "../primitives/index.js";
+import {
+  Badge,
+  Button,
+  ChatThreadSkeleton,
+  SKELETON_SHOW_DELAY_MS,
+  useDelayedVisible
+} from "../primitives/index.js";
 import { formatCompactTokens } from "../utils/context-metrics.js";
 import { buildImagePreviewDataUrl, loadWorkspaceFilePreview } from "../utils/file-preview.js";
 
@@ -2683,6 +2689,10 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
 }) => {
   const messages = useHarnessStore((s) => s.messages);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const loadingSessionId = useHarnessStore((s) => s.loadingSessionId);
+  const sessionLoadError = useHarnessStore((s) => s.sessionLoadError);
+  const selectSession = useHarnessStore((s) => s.selectSession);
+  const clearSessionLoadError = useHarnessStore((s) => s.clearSessionLoadError);
   const pendingSearchTarget = useHarnessStore((s) => s.pendingSearchTarget);
   const clearPendingSearchTarget = useHarnessStore((s) => s.clearPendingSearchTarget);
   const highlightMessageTemporarily = useHarnessStore((s) => s.highlightMessageTemporarily);
@@ -2700,14 +2710,23 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const viewportRef = useRef<HTMLDivElement>(null);
   const [actionDialog, setActionDialog] = useState<MessageActionDialogState | null>(null);
   const isEmptyThread = messages.length === 0;
+  const isLoadingSessionDetail = Boolean(
+    loadingSessionId && (loadingSessionId !== activeSessionId || messages.length === 0)
+  );
+  const showThreadSkeleton = useDelayedVisible(isLoadingSessionDetail, SKELETON_SHOW_DELAY_MS);
+  const showSessionLoadError = Boolean(
+    sessionLoadError &&
+      !isLoadingSessionDetail &&
+      (sessionLoadError.sessionId !== activeSessionId || messages.length === 0)
+  );
 
   useEffect(() => {
     setActionDialog(null);
   }, [activeSessionId]);
 
-  // 空会话首次渲染或从已有消息切换至空会话时始终重置到顶部，防止残留滚动位裁切欢迎页图标与标题
+  // 空会话、加载态或错误态重置滚动位到顶部，防止残留滚动位裁切视图
   useLayoutEffect(() => {
-    if (!isEmptyThread) return;
+    if (!isEmptyThread && !isLoadingSessionDetail && !showSessionLoadError) return;
     const resetTop = () => {
       if (viewportRef.current) {
         viewportRef.current.scrollTop = 0;
@@ -2717,7 +2736,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
     if (typeof requestAnimationFrame !== "function") return;
     const rafId = requestAnimationFrame(resetTop);
     return () => cancelAnimationFrame(rafId);
-  }, [isEmptyThread, activeSessionId]);
+  }, [isEmptyThread, isLoadingSessionDetail, showSessionLoadError, activeSessionId, loadingSessionId]);
 
   const openEditConfirm = useCallback(
     ({
@@ -3016,12 +3035,69 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
     >
       <ThreadPrimitive.Viewport
         ref={viewportRef}
-        autoScroll={!isEmptyThread}
-        scrollToBottomOnInitialize={!isEmptyThread}
-        scrollToBottomOnThreadSwitch={!isEmptyThread}
+        autoScroll={!isEmptyThread && !isLoadingSessionDetail && !showSessionLoadError}
+        scrollToBottomOnInitialize={!isEmptyThread && !isLoadingSessionDetail && !showSessionLoadError}
+        scrollToBottomOnThreadSwitch={!isEmptyThread && !isLoadingSessionDetail && !showSessionLoadError}
         className="slim-scroll flex-1 overflow-y-auto px-6 py-6"
       >
-        {isEmptyThread ? (
+        {isLoadingSessionDetail ? (
+          showThreadSkeleton ? (
+            <ChatThreadSkeleton />
+          ) : (
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label="加载中"
+              data-testid="chat-thread-loading-pending"
+              className="mx-auto min-h-full w-full max-w-[740px]"
+            >
+              <span className="sr-only">加载中</span>
+            </div>
+          )
+        ) : showSessionLoadError && sessionLoadError ? (
+          <div className="mx-auto flex min-h-full w-full max-w-[740px] flex-col items-center justify-center py-12">
+            <div
+              role="alert"
+              data-testid="chat-session-load-error"
+              className="w-full max-w-md rounded-2xl border border-subtle bg-elevated px-5 py-4 text-left"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-status-danger-fg"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-medium text-fg">无法加载该会话</div>
+                  <div className="mt-1 break-words text-xs text-fg-secondary">
+                    {sessionLoadError.message}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-3.5 flex items-center justify-end gap-2">
+                {activeSessionId && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => clearSessionLoadError()}
+                  >
+                    返回
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  data-testid="chat-session-load-retry-btn"
+                  onClick={() => void selectSession(sessionLoadError.sessionId, false)}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>重试</span>
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : isEmptyThread ? (
           <div className="mx-auto flex min-h-full w-full max-w-[740px] flex-col">
             <div data-testid="empty-session-welcome-wrapper" className="my-auto w-full">
               <EmptySessionWelcome />

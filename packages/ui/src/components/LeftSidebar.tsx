@@ -36,7 +36,15 @@ import type {
   WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import { canSwitchCloudExecutionMode } from "../bridge/platform-bridge.js";
-import { Button, DropdownButton, Input, Select } from "../primitives/index.js";
+import {
+  Button,
+  DropdownButton,
+  Input,
+  Select,
+  SessionListSkeleton,
+  SKELETON_SHOW_DELAY_MS,
+  useDelayedVisible
+} from "../primitives/index.js";
 import {
   isEnvironmentGitRepo,
   isSessionActiveOrAwaiting,
@@ -174,8 +182,10 @@ export const LeftSidebar: React.FC = () => {
     leftSidebarOpen,
     toggleLeftSidebar,
     sessions,
+    sessionsLoading,
     sessionGroups,
     activeSessionId,
+    loadingSessionId,
     selectSession,
     createNewSession,
     toggleSessionUnread,
@@ -230,6 +240,9 @@ export const LeftSidebar: React.FC = () => {
   } = useHarnessStore();
 
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
+  const effectiveSelectedSessionId = loadingSessionId ?? activeSessionId;
+  const isListLoading = (sessionsLoading || switchingExecutionMode) && sessions.length === 0;
+  const showListSkeleton = useDelayedVisible(isListLoading, SKELETON_SHOW_DELAY_MS);
 
   const { openContextMenu } = useContextMenu();
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
@@ -483,7 +496,7 @@ export const LeftSidebar: React.FC = () => {
   };
 
   const renderSessionRow = (item: SessionSummary) => {
-    const active = item.id === activeSessionId;
+    const active = item.id === effectiveSelectedSessionId;
     const isRenaming = renamingSessionId === item.id;
     const displayTitle = formatSessionTitleForDisplay(item.title);
     const shouldShowSyncMeta =
@@ -1031,7 +1044,7 @@ export const LeftSidebar: React.FC = () => {
                       title={`${titleText} · ${tagText}`}
                       onClick={() => void selectSession(item.id, true)}
                       className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-hover ${
-                        item.id === activeSessionId ? "bg-active text-fg" : "text-fg-secondary"
+                        item.id === effectiveSelectedSessionId ? "bg-active text-fg" : "text-fg-secondary"
                       }`}
                     >
                       <span className="min-w-0 flex-1 truncate">{titleText}</span>
@@ -1071,11 +1084,27 @@ export const LeftSidebar: React.FC = () => {
           );
         })()}
 
-        {sessions.length === 0 &&
+        {isListLoading ? (
+          showListSkeleton ? (
+            <SessionListSkeleton />
+          ) : (
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label="加载中"
+              data-testid="sidebar-sessions-loading-pending"
+              className="px-2.5 py-2"
+            >
+              <span className="sr-only">加载中</span>
+            </div>
+          )
+        ) : (
+          sessions.length === 0 &&
           (executionMode !== "local-daemon" || activeCloudSessions.length === 0) && (
-          <div className="px-2.5 py-6 text-center text-xs text-fg-muted">
-            <div>暂无对话记录</div>
-          </div>
+            <div className="px-2.5 py-6 text-center text-xs text-fg-muted">
+              <div>暂无对话记录</div>
+            </div>
+          )
         )}
 
         {pinnedSessions.length > 0 && (
