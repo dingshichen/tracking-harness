@@ -226,7 +226,6 @@ export const LeftSidebar: React.FC = () => {
     lastCloudSyncedAt,
     sessionSyncById,
     sessionSyncConflict,
-    localContinueSessionIds,
     refreshCloudSessions
   } = useHarnessStore();
 
@@ -491,8 +490,7 @@ export const LeftSidebar: React.FC = () => {
       !item.isEphemeral &&
       (executionMode === "cloud" ||
         Boolean(sessionSyncById[item.id]) ||
-        sessionSyncConflict?.sessionId === item.id ||
-        Boolean(localContinueSessionIds[item.id]));
+        sessionSyncConflict?.sessionId === item.id);
     const syncMeta = shouldShowSyncMeta
       ? resolveSessionSyncMeta(item, {
           executionMode,
@@ -500,8 +498,7 @@ export const LeftSidebar: React.FC = () => {
           cloudSyncError,
           lastCloudSyncedAt,
           sessionSyncById,
-          sessionSyncConflict,
-          localContinueSessionIds
+          sessionSyncConflict
         })
       : null;
     const showSessionSyncMeta =
@@ -945,21 +942,22 @@ export const LeftSidebar: React.FC = () => {
         </div>
       )}
 
-      {cloudSyncStatus !== "synced" && (
+      {executionMode === "cloud" &&
+        (cloudSyncStatus === "error" ||
+          cloudSyncStatus === "offline" ||
+          cloudSyncStatus === "conflict") && (
         <div
           data-testid="sidebar-cloud-sync-bar"
           data-sync-status={cloudSyncStatus}
           className="mt-2.5 mx-2.5 flex items-center justify-between gap-2 rounded-lg border border-subtle bg-elevated/60 px-2.5 py-1 text-[11px] text-fg-secondary"
           title={
             cloudSyncError
-              ? `云端同步：${formatSessionSyncStatusLabel(cloudSyncStatus)}（${cloudSyncError}）`
-              : `云端同步：${formatSessionSyncStatusLabel(cloudSyncStatus)}`
+              ? `${formatSessionSyncStatusLabel(cloudSyncStatus)}（${cloudSyncError}）`
+              : formatSessionSyncStatusLabel(cloudSyncStatus)
           }
         >
           <span className="flex min-w-0 items-center gap-1.5">
-            {cloudSyncStatus === "syncing" ? (
-              <RefreshCw className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
-            ) : cloudSyncStatus === "error" ? (
+            {cloudSyncStatus === "error" ? (
               <AlertTriangle className="h-3 w-3 shrink-0 text-status-danger-fg" aria-hidden="true" />
             ) : (
               <WifiOff className="h-3 w-3 shrink-0 text-status-warn-fg" aria-hidden="true" />
@@ -968,9 +966,7 @@ export const LeftSidebar: React.FC = () => {
               className={`truncate ${
                 cloudSyncStatus === "error"
                   ? "text-status-danger-fg"
-                  : cloudSyncStatus === "offline" || cloudSyncStatus === "conflict"
-                    ? "text-status-warn-fg"
-                    : "text-fg-secondary"
+                  : "text-status-warn-fg"
               }`}
             >
               {formatSessionSyncStatusLabel(cloudSyncStatus)}
@@ -979,17 +975,13 @@ export const LeftSidebar: React.FC = () => {
           <button
             type="button"
             data-testid="sidebar-cloud-sync-refresh-btn"
-            aria-label="重试同步"
-            title="重试同步"
-            disabled={cloudSyncStatus === "syncing"}
+            aria-label="重试连接"
+            title="重试连接"
             onClick={() => void refreshCloudSessions()}
             className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] font-medium text-fg-muted transition hover:bg-hover hover:text-fg disabled:opacity-50"
           >
-            <RefreshCw
-              className={`h-3 w-3 ${cloudSyncStatus === "syncing" ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
-            {cloudSyncStatus !== "syncing" && <span>重试</span>}
+            <RefreshCw className="h-3 w-3" aria-hidden="true" />
+            <span>重试</span>
           </button>
         </div>
       )}

@@ -61,6 +61,11 @@ import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
 import { buildSplitRows, parseUnifiedDiff } from "../utils/unified-diff.js";
 import {
+  buildSessionRowTooltip,
+  formatSessionSyncStatusLabel,
+  resolveSessionSyncMeta
+} from "../utils/cloud-session-sync.js";
+import {
   buildArtifactExportFileName,
   resolveArtifactFileExtension,
   resolveArtifactWorkspacePath
@@ -20068,7 +20073,7 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
     });
   });
 
-  it("展示云端会话来源、同步状态、首屏续会引导与冲突/离线/重试恢复交互 (#167)", async () => {
+  it("云端模式打开即查：正常态不展示同步文案、悬停保留来源、冲突/离线只读不可在本机继续、断线重试恢复 (#167 / #222)", async () => {
     window.localStorage.clear();
     const longCloudTitle =
       "跨设备云端持久化长期追踪任务超长会话标题用于校验完整提示与单行截断效果";
@@ -20152,25 +20157,31 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
           sessionId: sConflict.id,
           deviceLabel: "MacBook Pro"
         },
-        dismissedSyncBannerSessionId: null,
-        localContinueSessionIds: {}
+        dismissedSyncBannerSessionId: null
       });
 
       const { rerender } = render(<WorkbenchLayout platformBridge={bridge} />);
       const sidebar = screen.getByLabelText("左侧导航栏");
 
-      // #195：云端同步正常（synced）时，侧栏同步条与正常会话行 sync-meta 均不常驻展示，仅悬停 title 保留来源详情
+      // #195 + #222：云端查询正常态下，侧栏不常驻提示条，悬停 title 仅保留来源且不得含「已同步/同步中/同步：」
       expect(within(sidebar).queryByTestId("sidebar-cloud-sync-bar")).toBeNull();
+      expect(sidebar.textContent).not.toContain("已同步");
+      expect(sidebar.textContent).not.toContain("同步中");
+      expect(sidebar.textContent).not.toContain("云端同步");
 
       const latestRowBtn = within(sidebar).getByRole("button", {
         name: formatSessionTitleForDisplay(longCloudTitle)
       });
-      expect(latestRowBtn.getAttribute("title")).toContain(longCloudTitle);
-      expect(latestRowBtn.getAttribute("title")).toContain("来源：云端");
+      const latestTooltip = latestRowBtn.getAttribute("title") ?? "";
+      expect(latestTooltip).toContain(longCloudTitle);
+      expect(latestTooltip).toContain("来源：云端");
+      expect(latestTooltip).not.toContain("已同步");
+      expect(latestTooltip).not.toContain("同步中");
+      expect(latestTooltip).not.toContain("同步：");
       expect(within(sidebar).queryByText("云端 · 已同步")).toBeNull();
       expect(within(sidebar).getByText("其他设备 · 存在冲突")).toBeTruthy();
 
-      // #196：空会话首屏不再渲染「最近云端会话」或「尚无可恢复的云端会话」引导卡片，直接通过侧栏续用会话
+      // #196：空会话首屏不再渲染「最近云端会话」或「尚无可恢复的云端会话」引导卡片
       expect(screen.queryByTestId("cloud-resume-guidance-card")).toBeNull();
       expect(screen.queryByTestId("cloud-resume-empty-card")).toBeNull();
       fireEvent.click(latestRowBtn);
@@ -20178,53 +20189,76 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
         expect(useHarnessStore.getState().activeSessionId).toBe(sLatest.id);
       });
 
-      // 多设备冲突横幅 -> 稍后查看
+      // 多设备冲突横幅 -> 不再出现「在本机继续」或「重新同步」 -> 稍后查看
       await useHarnessStore.getState().selectSession(sConflict.id, true);
       rerender(<WorkbenchLayout platformBridge={bridge} />);
       const conflictBanner = screen.getByTestId("session-sync-banner");
       expect(conflictBanner.getAttribute("data-sync-kind")).toBe("conflict");
       expect(conflictBanner.textContent).toContain("MacBook Pro");
+      expect(conflictBanner.textContent).not.toContain("重新同步");
+      expect(screen.queryByTestId("sync-banner-continue-local-btn")).toBeNull();
       fireEvent.click(screen.getByTestId("sync-banner-defer-btn"));
       await waitFor(() => {
         expect(screen.queryByTestId("session-sync-banner")).toBeNull();
       });
 
-      // 切换回无冲突会话后测试离线只读拦截发送，点击「在本机继续」后解锁编辑，离线异常态侧栏同步条可见
+      // 切换回无冲突会话后测试离线只读：无「在本机继续」入口，稍后查看仅收起横幅，输入框维持只读直至恢复在线
       await useHarnessStore.getState().selectSession(sLatest.id, true);
       act(() => {
         window.dispatchEvent(new Event("offline"));
       });
       const offlineBanner = await screen.findByTestId("session-sync-banner");
       expect(offlineBanner.getAttribute("data-sync-kind")).toBe("offline");
+      expect(offlineBanner.textContent).not.toContain("已同步");
+      expect(offlineBanner.textContent).not.toContain("在本机继续");
+      expect(screen.queryByTestId("sync-banner-continue-local-btn")).toBeNull();
+
       const offlineSyncBar = within(sidebar).getByTestId("sidebar-cloud-sync-bar");
       expect(offlineSyncBar.getAttribute("data-sync-status")).toBe("offline");
       expect(within(offlineSyncBar).getByTestId("sidebar-cloud-sync-refresh-btn")).toBeTruthy();
-      expect(screen.getByTestId("composer-offline-readonly-guard")).toBeTruthy();
+      const offlineGuard = screen.getByTestId("composer-offline-readonly-guard");
+      expect(offlineGuard.textContent).not.toContain("在本机继续");
+      expect(screen.getByTestId("composer-offline-retry-btn")).toBeTruthy();
+
       const sendBlocked = await useHarnessStore.getState().sendMessage("offline blocked");
       expect(sendBlocked).toBe(false);
 
-      fireEvent.click(screen.getByTestId("sync-banner-continue-local-btn"));
+      // 点击「稍后查看」仅收起横幅，不得解锁离线只读
+      fireEvent.click(screen.getByTestId("sync-banner-defer-btn"));
       await waitFor(() => {
         expect(screen.queryByTestId("session-sync-banner")).toBeNull();
-        expect(screen.queryByTestId("composer-offline-readonly-guard")).toBeNull();
       });
-      expect(within(sidebar).getByText("本机 · 离线只读")).toBeTruthy();
+      expect(screen.getByTestId("composer-offline-readonly-guard")).toBeTruthy();
+      expect(await useHarnessStore.getState().sendMessage("still blocked while offline")).toBe(false);
 
-      // activeSessionId === null 时同步失败侧栏同步条展示并可点击重试，重试恢复 synced 后自动隐藏，且不请求 __workspace__
+      // 恢复在线自动重新查询云端并解除离线只读
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+      });
+      await waitFor(() => {
+        expect(useHarnessStore.getState().cloudSyncStatus).toBe("synced");
+        expect(screen.queryByTestId("composer-offline-readonly-guard")).toBeNull();
+        expect(within(sidebar).queryByTestId("sidebar-cloud-sync-bar")).toBeNull();
+      });
+
+      // activeSessionId === null 时连接失败提示条不含「同步失败 / 云端同步」，点击重试恢复后隐藏且不请求 __workspace__
       act(() => {
         useHarnessStore.setState({
           activeSessionId: null,
           cloudSyncStatus: "error",
           cloudSyncError: "网关超时 (503)",
           sessionSyncConflict: null,
-          dismissedSyncBannerSessionId: null,
-          localContinueSessionIds: {}
+          dismissedSyncBannerSessionId: null
         });
       });
       const errBanner = await screen.findByTestId("session-sync-banner");
       expect(errBanner.getAttribute("data-sync-kind")).toBe("error");
+      expect(errBanner.textContent).not.toContain("同步失败");
+      expect(errBanner.textContent).not.toContain("重试同步");
       const errSyncBar = within(sidebar).getByTestId("sidebar-cloud-sync-bar");
       expect(errSyncBar.getAttribute("data-sync-status")).toBe("error");
+      expect(errSyncBar.textContent).not.toContain("同步失败");
+      expect(errSyncBar.getAttribute("title") ?? "").not.toContain("云端同步");
       fireEvent.click(within(errSyncBar).getByTestId("sidebar-cloud-sync-refresh-btn"));
       await waitFor(() => {
         expect(useHarnessStore.getState().cloudSyncStatus).toBe("synced");
@@ -20238,7 +20272,7 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       const offlineAfterRetry = await screen.findByTestId("session-sync-banner");
       expect(offlineAfterRetry.getAttribute("data-sync-kind")).toBe("offline");
 
-      // #196：恢复在线并校验无云端会话时仅展示简洁「暂无对话记录」，不出现「尚无可恢复的云端会话」
+      // #196：恢复在线并校验无云端会话时仅展示简洁「暂无对话记录」
       act(() => {
         useHarnessStore.setState({
           sessions: [],
@@ -20246,8 +20280,7 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
           cloudSyncStatus: "synced",
           cloudSyncError: null,
           sessionSyncConflict: null,
-          dismissedSyncBannerSessionId: null,
-          localContinueSessionIds: {}
+          dismissedSyncBannerSessionId: null
         });
       });
       expect(within(sidebar).getByText("暂无对话记录")).toBeTruthy();
@@ -20255,6 +20288,181 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       expect(screen.queryByTestId("cloud-resume-empty-card")).toBeNull();
     } finally {
       useHarnessStore.setState({ init: origInit });
+    }
+  });
+
+  it("cloud-session-sync 纯函数在正常态不输出同步文案且绝不将云端会话改为 local (#222)", () => {
+    expect(formatSessionSyncStatusLabel("synced")).toBe("");
+    expect(formatSessionSyncStatusLabel("syncing")).toBe("加载中");
+    expect(formatSessionSyncStatusLabel("error")).toBe("连接失败");
+    expect(formatSessionSyncStatusLabel("offline")).toBe("已离线");
+
+    const now = "2026-12-01T00:00:00.000Z";
+    const metaSynced = resolveSessionSyncMeta(
+      { id: "s1", updatedAt: now },
+      {
+        executionMode: "cloud",
+        cloudSyncStatus: "synced",
+        cloudSyncError: null,
+        lastCloudSyncedAt: now,
+        sessionSyncById: {},
+        sessionSyncConflict: null
+      }
+    );
+    expect(metaSynced.origin).toBe("cloud");
+    const tooltipSynced = buildSessionRowTooltip("正常云端会话", metaSynced);
+    expect(tooltipSynced).toBe("正常云端会话\n来源：云端");
+    expect(tooltipSynced).not.toContain("已同步");
+    expect(tooltipSynced).not.toContain("同步：");
+
+    const metaError = resolveSessionSyncMeta(
+      { id: "s1", updatedAt: now },
+      {
+        executionMode: "cloud",
+        cloudSyncStatus: "error",
+        cloudSyncError: "网关超时",
+        lastCloudSyncedAt: now,
+        sessionSyncById: {},
+        sessionSyncConflict: null
+      }
+    );
+    const tooltipError = buildSessionRowTooltip("异常云端会话", metaError);
+    expect(tooltipError).toContain("来源：云端 · 状态：连接失败");
+    expect(tooltipError).toContain("网关超时");
+    expect(tooltipError).not.toContain("同步失败");
+  });
+
+  it("云端离线/异常切回本机守护进程清空异常态与离线锁并严格隔离，离线上传与选会话失败不提示同步失败 (#222)", async () => {
+    const cloudSess = createSessionSummary({ id: "sess-cloud-isolated", title: "云端会话" });
+    const localSess = createSessionSummary({ id: "sess-local-isolated", title: "本机会话" });
+    const localCalls: Array<{ method: string; params: unknown }> = [];
+
+    const localClient = {
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      subscribe: vi.fn(() => () => {}),
+      call: vi.fn(async (method: string, params?: unknown) => {
+        localCalls.push({ method, params });
+        if (method === "session.list") return [localSess];
+        if (method === "sessionGroup.list") return [];
+        if (method === "settings.get") return { providers: [], models: [], gateways: [] };
+        if (method === "skills.list") return [];
+        if (method === "memories.list") return [];
+        if (method === "presets.list") return [];
+        if (method === "routines.list") return [];
+        if (method === "workspace.tree") return { root: "/local", entries: [] };
+        if (method === "workspace.env") return { activeRoot: "/local" };
+        if (method === "session.get") {
+          return {
+            session: localSess,
+            events: [],
+            todos: [],
+            diffs: [],
+            artifacts: [],
+            context: null,
+            usage: null
+          };
+        }
+        return {};
+      })
+    };
+    const cloudFailingClient = {
+      getBaseUrl: () => "http://127.0.0.1:17721",
+      subscribe: vi.fn(() => () => {}),
+      call: vi.fn(async (method: string) => {
+        if (method === "session.get") {
+          throw new Error("请求超时");
+        }
+        return [];
+      })
+    };
+
+    const bridge = createBrowserPlatformBridge({
+      platform: "macos",
+      isDesktop: true,
+      runtimeMode: "cloud",
+      localDaemonUrl: "http://127.0.0.1:14310",
+      defaultControlCenterUrl: "http://127.0.0.1:17721",
+      requireControlCenterAuth: false
+    });
+
+    const origInit = useHarnessStore.getState().init;
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+    const origSyncCtx = useHarnessStore.getState().syncLocalDaemonRuntimeContext;
+    const origRefreshActive = useHarnessStore.getState().refreshActiveCloudSessions;
+    try {
+      const initMock = vi.fn(async (url: string) => {
+        if (url === "http://127.0.0.1:14310") {
+          useHarnessStore.setState({
+            connected: true,
+            client: localClient as never,
+            sessions: [localSess],
+            activeSessionId: localSess.id
+          });
+        }
+      });
+      useHarnessStore.setState({
+        ...useHarnessStore.getState(),
+        init: initMock,
+        bootstrapControlCenter: vi.fn(async () => {}),
+        syncLocalDaemonRuntimeContext: vi.fn(async () => {}),
+        refreshActiveCloudSessions: vi.fn(async () => {}),
+        platformBridge: bridge,
+        authStatus: "authenticated",
+        executionMode: "cloud",
+        activeWorkspaceId: "ws-cloud-1",
+        connected: true,
+        client: cloudFailingClient as never,
+        sessions: [cloudSess],
+        activeSessionId: cloudSess.id,
+        cloudSyncStatus: "synced",
+        cloudSyncError: null,
+        sessionSyncById: {}
+      });
+
+      // 1. 云端 selectSession 失败提示不得含「同步失败」
+      await useHarnessStore.getState().selectSession(cloudSess.id, false);
+      expect(useHarnessStore.getState().cloudSyncStatus).toBe("error");
+      expect(useHarnessStore.getState().toastMessage?.text).toBe("无法加载云端会话：请求超时");
+      expect(useHarnessStore.getState().toastMessage?.text).not.toContain("同步失败");
+
+      // 2. 云端离线时上传附件应被拦截且不含「在本机继续」
+      act(() => {
+        useHarnessStore.getState().setCloudSyncOffline(true);
+      });
+      expect(useHarnessStore.getState().cloudSyncError).not.toContain("只读状态");
+      render(<WorkbenchLayout platformBridge={bridge} />);
+      const fileInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement | null;
+      if (fileInput) {
+        const sampleFile = new File(["hello"], "note.txt", { type: "text/plain" });
+        fireEvent.change(fileInput, { target: { files: [sampleFile] } });
+        await waitFor(() => {
+          expect(screen.getByText(/当前网络已离线，恢复连接后再上传附件/)).toBeTruthy();
+        });
+      }
+
+      // 3. 切回本机守护进程：云端异常状态与离线锁被完全清除，不向本地守护进程请求云端会话 ID
+      await act(async () => {
+        await useHarnessStore.getState().switchToLocalDaemon();
+      });
+      const afterLocal = useHarnessStore.getState();
+      expect(initMock).toHaveBeenCalledWith("http://127.0.0.1:14310");
+      expect(afterLocal.executionMode).toBe("local-daemon");
+      expect(afterLocal.cloudSyncStatus).toBe("synced");
+      expect(afterLocal.cloudSyncError).toBeNull();
+      expect(afterLocal.sessionSyncById).toEqual({});
+      expect(afterLocal.sessionSyncConflict).toBeNull();
+      expect(screen.queryByTestId("composer-offline-readonly-guard")).toBeNull();
+      expect(screen.queryByTestId("sidebar-cloud-sync-bar")).toBeNull();
+      expect(
+        localCalls.some((c) => JSON.stringify(c.params ?? {}).includes(cloudSess.id))
+      ).toBe(false);
+    } finally {
+      useHarnessStore.setState({
+        init: origInit,
+        bootstrapControlCenter: origBootstrap,
+        syncLocalDaemonRuntimeContext: origSyncCtx,
+        refreshActiveCloudSessions: origRefreshActive
+      });
     }
   });
 

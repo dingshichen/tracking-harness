@@ -7087,6 +7087,21 @@ async function main() {
             `10i 会话行悬停 title 缺少云端来源详情: title=${firstBtnTitle}`
           );
         }
+        if (
+          firstBtnTitle.includes("已同步") ||
+          firstBtnTitle.includes("同步中") ||
+          firstBtnTitle.includes("同步：")
+        ) {
+          throw new Error(`10i 正常态悬停 title 不得出现同步文案: title=${firstBtnTitle}`);
+        }
+        const sidebarTextNormal = (await sidebar.textContent()) ?? "";
+        if (
+          sidebarTextNormal.includes("已同步") ||
+          sidebarTextNormal.includes("同步中") ||
+          sidebarTextNormal.includes("云端同步")
+        ) {
+          throw new Error(`10i 正常态侧栏不得出现同步文案: ${sidebarTextNormal}`);
+        }
 
         // #196：新建草稿空会话页不应显示「最近云端会话」或「尚无可恢复的云端会话」续会卡片，可从侧栏点击进入已有会话
         await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
@@ -7148,7 +7163,7 @@ async function main() {
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
         await sidebar.locator("[data-session-id]").first().waitFor({ state: "visible", timeout: 10_000 });
 
-        // 模拟同步失败，验证错误横幅与「重试同步」「在本机继续」「稍后查看」，以及异常态侧栏同步条
+        // #222：模拟连接失败，验证错误横幅与「重试连接」「稍后查看」（不含「在本机继续」与「同步失败」）
         syncFailInterceptActive = true;
         await page.route("**/rpc", async (route) => {
           const req = route.request();
@@ -7165,7 +7180,7 @@ async function main() {
               body: JSON.stringify({
                 jsonrpc: "2.0",
                 id: parsed.id,
-                error: { code: -32000, message: "模拟云端同步超时 (503)" }
+                error: { code: -32000, message: "模拟云端连接超时 (503)" }
               })
             });
             return;
@@ -7177,10 +7192,20 @@ async function main() {
         const errBanner = page.getByTestId("session-sync-banner");
         await errBanner.waitFor({ state: "visible", timeout: 8_000 });
         if ((await errBanner.getAttribute("data-sync-kind")) !== "error") {
-          throw new Error(`10i 同步失败横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
+          throw new Error(`10i 失败横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
+        }
+        const errBannerText = (await errBanner.textContent()) ?? "";
+        if (
+          errBannerText.includes("同步失败") ||
+          errBannerText.includes("在本机继续") ||
+          errBannerText.includes("云端同步")
+        ) {
+          throw new Error(`10i 失败横幅残留禁止文案: ${errBannerText}`);
         }
         await page.getByTestId("sync-banner-retry-btn").waitFor({ state: "visible", timeout: 3_000 });
-        await page.getByTestId("sync-banner-continue-local-btn").waitFor({ state: "visible", timeout: 3_000 });
+        if ((await page.getByTestId("sync-banner-continue-local-btn").count()) !== 0) {
+          throw new Error("10i #222 不得再渲染 sync-banner-continue-local-btn");
+        }
         await page.getByTestId("sync-banner-defer-btn").waitFor({ state: "visible", timeout: 3_000 });
 
         await page.locator('button[title="切换到深色主题"]').click();
@@ -7198,20 +7223,38 @@ async function main() {
           { timeout: 8_000 }
         );
 
-        // 离线只读与「在本机继续」，验证异常态侧栏同步条显示与重试按钮存在
+        // #222：离线只读验证（无「在本机继续」、稍后查看不解锁输入、恢复 online 后重新查询解除只读）
         await page.evaluate(() => window.dispatchEvent(new Event("offline")));
         await errBanner.waitFor({ state: "visible", timeout: 5_000 });
         if ((await errBanner.getAttribute("data-sync-kind")) !== "offline") {
           throw new Error(`10i 离线横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
         }
+        const offlineBannerText = (await errBanner.textContent()) ?? "";
+        if (
+          offlineBannerText.includes("已同步") ||
+          offlineBannerText.includes("在本机继续") ||
+          offlineBannerText.includes("重新同步")
+        ) {
+          throw new Error(`10i 离线横幅残留同步或本机继续文案: ${offlineBannerText}`);
+        }
+        if ((await page.getByTestId("sync-banner-continue-local-btn").count()) !== 0) {
+          throw new Error("10i 离线态不得存在「在本机继续」按钮");
+        }
         await sidebar
           .locator('[data-testid="sidebar-cloud-sync-bar"][data-sync-status="offline"]')
           .waitFor({ state: "visible", timeout: 5_000 });
-        await page.getByTestId("composer-offline-readonly-guard").waitFor({ state: "visible", timeout: 5_000 });
-        await page.getByTestId("sync-banner-continue-local-btn").click();
+        const offlineGuard = page.getByTestId("composer-offline-readonly-guard");
+        await offlineGuard.waitFor({ state: "visible", timeout: 5_000 });
+        const offlineGuardText = (await offlineGuard.textContent()) ?? "";
+        if (offlineGuardText.includes("在本机继续")) {
+          throw new Error(`10i 离线输入守卫不得出现「在本机继续」: ${offlineGuardText}`);
+        }
+        await page.getByTestId("sync-banner-defer-btn").click();
         await errBanner.waitFor({ state: "hidden", timeout: 5_000 });
-        await page.getByTestId("composer-offline-readonly-guard").waitFor({ state: "hidden", timeout: 5_000 });
+        await offlineGuard.waitFor({ state: "visible", timeout: 5_000 });
+
         await page.evaluate(() => window.dispatchEvent(new Event("online")));
+        await offlineGuard.waitFor({ state: "hidden", timeout: 8_000 });
         await page.waitForFunction(
           () => document.querySelector('[data-testid="sidebar-cloud-sync-bar"]') === null,
           undefined,

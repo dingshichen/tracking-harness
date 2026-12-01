@@ -364,8 +364,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     executionMode,
     cloudSyncStatus,
     sessionSyncById,
-    localContinueSessionIds,
-    resolveSessionSyncConflict,
+    retrySessionSync,
     effectiveCatalog,
     environment,
     recentWorkspaceRoots,
@@ -495,13 +494,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const visionUnsupported = Boolean(
     activeModel && hasImageAttachment && !activeModel.supportsVision
   );
-  const syncTargetKey = activeSessionId ?? "__workspace__";
   const isCloudOfflineReadOnly =
     executionMode === "cloud" &&
     (cloudSyncStatus === "offline" ||
       (activeSessionId !== null &&
-        sessionSyncById[activeSessionId]?.syncStatus === "offline")) &&
-    !localContinueSessionIds[syncTargetKey];
+        sessionSyncById[activeSessionId]?.syncStatus === "offline"));
   const sendDisabled =
     isRunning ||
     isSendingAttachmentsOnly ||
@@ -533,7 +530,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             ? "正在其他设备运行，未开放远程接管"
             : "正在其他设备运行，请先接管此会话..."
           : isCloudOfflineReadOnly
-            ? "当前离线只读，请先恢复连线或选择「在本机继续」..."
+            ? "当前网络已离线，恢复连接后可继续发送..."
             : isAwaitingInterrupt
               ? "请先处理上方的待确认提示..."
               : "输入 / 查看快捷命令";
@@ -968,7 +965,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
     if (isCloudOfflineReadOnly) {
       if (useHarnessStore.getState().activeSessionId === originSessionId) {
-        setUploadError("当前处于离线只读状态，请先恢复连线或选择「在本机继续」后再上传附件。");
+        setUploadError("当前网络已离线，恢复连接后再上传附件。");
       }
       return;
     }
@@ -1984,14 +1981,15 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         >
           <span className="flex min-w-0 items-center gap-2">
             <WifiOff className="h-3.5 w-3.5 shrink-0 text-status-warn-fg" aria-hidden="true" />
-            <span className="truncate">当前处于离线只读状态，仅可查阅历史记录。</span>
+            <span className="truncate">当前网络已离线，仅可查看已加载内容。</span>
           </span>
           <button
             type="button"
-            onClick={() => void resolveSessionSyncConflict("continue_local", syncTargetKey)}
+            data-testid="composer-offline-retry-btn"
+            onClick={() => void retrySessionSync()}
             className="shrink-0 rounded-lg border border-subtle bg-elevated px-2 py-0.5 text-[11px] font-medium text-fg transition hover:bg-hover"
           >
-            在本机继续
+            重试连接
           </button>
         </div>
       )}
