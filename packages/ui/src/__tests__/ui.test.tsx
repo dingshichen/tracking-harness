@@ -21720,6 +21720,257 @@ describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Deskto
       expect(pi.vncUrl).toBeUndefined();
     }
   });
+
+  it("allowRemoteControl 为 false 时设备 B 仍可在 awaiting_takeover 下交还/取消且关闭面板不误提交，设备 A 同步收起 (#211)", async () => {
+    const createWsTicket = vi.fn(async () => ({
+      ticket: "vnc-ticket-211-1",
+      expiresAt: new Date(Date.now() + 60_000).toISOString()
+    }));
+    const call = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
+      if (method === "session.resumeTakeover") {
+        return { resumed: true };
+      }
+      return {};
+    });
+
+    const now = "2026-12-01T10:00:00.000Z";
+    const remoteClosedTakeoverSession: SessionSummary = {
+      id: "sess-211-closed-takeover",
+      title: "Closed Remote Control Takeover",
+      status: "awaiting_takeover",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 3,
+      createdAt: now,
+      updatedAt: now,
+      control: {
+        controllerClientId: "client-device-a",
+        controllerDeviceLabel: "设备 A",
+        controlledAt: now,
+        controlEpoch: 1,
+        allowRemoteControl: false
+      }
+    };
+
+    const takeoverDetail = {
+      session: remoteClosedTakeoverSession,
+      events: [
+        {
+          sessionId: remoteClosedTakeoverSession.id,
+          runId: "run-211",
+          seq: 1,
+          timestamp: now,
+          event: { type: "session.status", status: "awaiting_takeover", reason: "CAPTCHA" }
+        },
+        {
+          sessionId: remoteClosedTakeoverSession.id,
+          runId: "run-211",
+          seq: 2,
+          timestamp: now,
+          event: {
+            type: "takeover.requested",
+            interruptId: "int-211-resumed",
+            reason: "captcha",
+            target: "browser",
+            url: "https://portal.example.com/captcha",
+            vncUrl: "ws://127.0.0.1:17721/vnc/ws-cloud-211",
+            message: "请完成人机验证后交还 Agent。"
+          }
+        }
+      ],
+      todos: [],
+      diffs: [],
+      artifacts: [],
+      environment: {
+        hostLabel: "Cloud Sandbox",
+        mode: "sandbox" as const,
+        platform: "linux-container",
+        workspaceRoots: ["/workspace"],
+        activeRoot: "/workspace",
+        vncAvailable: true
+      }
+    };
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      leftSidebarOpen: true,
+      authStatus: "authenticated",
+      executionMode: "cloud",
+      activeWorkspaceId: "ws-cloud-211",
+      controlCenterUrl: "http://127.0.0.1:17721",
+      clientId: "client-device-b",
+      deviceLabel: "设备 B",
+      connected: true,
+      sessions: [remoteClosedTakeoverSession],
+      sessionGroups: [],
+      client: {
+        call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+          if (method === "session.get") return takeoverDetail;
+          return call(method, params);
+        }),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as never,
+      controlCenterClient: {
+        getAccessToken: () => "cc-access-token-b",
+        createWsTicket,
+        patchWorkspacePreferences: vi.fn(async () => ({}))
+      } as never
+    });
+
+    const bridge = createBrowserPlatformBridge({
+      isDesktop: false,
+      platform: "web",
+      renderTakeoverViewport: ({ vncUrl }) => <div data-testid="shared-vnc-viewport-211">{vncUrl}</div>
+    });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(remoteClosedTakeoverSession.id, true);
+    });
+
+    // 1. 侧边栏显示「待接管」（不出现「未开放接管」），隐藏观察者拦截条，输入区呈等待人工处理引导态
+    const runningItem = screen.getByTestId(`sidebar-running-item-${remoteClosedTakeoverSession.id}`);
+    const statusBadge = screen.getByTestId(`session-status-badge-${remoteClosedTakeoverSession.id}`);
+    expect(runningItem.textContent).toContain("待接管");
+    expect(runningItem.textContent).not.toContain("未开放接管");
+    expect(statusBadge.textContent).toContain("待接管");
+    expect(statusBadge.textContent).not.toContain("未开放接管");
+    expect(screen.queryByTestId("remote-control-observer-banner")).toBeNull();
+    expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).placeholder).toBe(
+      "请先处理上方的待确认提示..."
+    );
+
+    // 2. 仅收起接管面板不得提交 resumeTakeover，重新展开后仍可点击「我已完成，交还 Agent」
+    await waitFor(() => {
+      expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId("takeover-close-pane-btn"));
+    expect(call).not.toHaveBeenCalledWith("session.resumeTakeover", expect.anything());
+    expect(useHarnessStore.getState().pendingInterrupt?.kind).toBe("takeover");
+
+    fireEvent.click(screen.getByTestId("composer-reopen-takeover-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
+    });
+
+    const completeBtn = screen.getByTestId("takeover-complete-btn") as HTMLButtonElement;
+    const cancelBtn = screen.getByTestId("takeover-cancel-btn") as HTMLButtonElement;
+    expect(completeBtn.textContent).toContain("我已完成，交还 Agent");
+    expect(cancelBtn.textContent).toContain("取消接管");
+    expect(completeBtn.disabled).toBe(false);
+    expect(cancelBtn.disabled).toBe(false);
+
+    fireEvent.click(completeBtn);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.resumeTakeover", {
+        sessionId: remoteClosedTakeoverSession.id,
+        interruptId: "int-211-resumed",
+        resolution: "resumed"
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("browser-takeover-pane")).toBeNull();
+    });
+
+    // 3. 另一中断下直接点击「取消接管」(aborted) 同样提交成功并收起面板
+    act(() => {
+      useHarnessStore.setState({
+        activeSessionStatus: "awaiting_takeover",
+        openPanels: ["browser"],
+        browserAutoOpenedForTakeover: true,
+        takeoverVncBaseUrl: "ws://127.0.0.1:17721/vnc/ws-cloud-211",
+        pendingInterrupt: {
+          kind: "takeover",
+          interruptId: "int-211-aborted",
+          reason: "login",
+          target: "browser",
+          url: "https://portal.example.com/login",
+          vncUrl: "ws://127.0.0.1:17721/vnc/ws-cloud-211?ticket=t-211-abort",
+          message: "请完成登录后交还 Agent。"
+        }
+      });
+    });
+    const cancelBtn2 = screen.getByTestId("takeover-cancel-btn") as HTMLButtonElement;
+    fireEvent.click(cancelBtn2);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.resumeTakeover", {
+        sessionId: remoteClosedTakeoverSession.id,
+        interruptId: "int-211-aborted",
+        resolution: "aborted"
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("browser-takeover-pane")).toBeNull();
+    });
+
+    // 4. 设备 A（allowRemoteControl=false 原控制器）收到 takeover.resolved 广播后同步收起面板并保持原控制权
+    cleanup();
+    useHarnessStore.setState(initialStoreSnapshot, true);
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      authStatus: "authenticated",
+      executionMode: "cloud",
+      activeWorkspaceId: "ws-cloud-211",
+      clientId: "client-device-a",
+      deviceLabel: "设备 A",
+      activeSessionId: remoteClosedTakeoverSession.id,
+      activeSessionStatus: "awaiting_takeover",
+      activeSessionControl: remoteClosedTakeoverSession.control!,
+      sessionControlTakenOverBy: null,
+      openPanels: ["browser"],
+      browserAutoOpenedForTakeover: true,
+      takeoverVncBaseUrl: "ws://127.0.0.1:17721/vnc/ws-cloud-211",
+      pendingInterrupt: {
+        kind: "takeover",
+        interruptId: "int-211-resumed",
+        reason: "captcha",
+        target: "browser",
+        url: "https://portal.example.com/captcha",
+        vncUrl: "ws://127.0.0.1:17721/vnc/ws-cloud-211?ticket=old-211",
+        message: "请完成人机验证后交还 Agent。"
+      }
+    });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
+
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: remoteClosedTakeoverSession.id,
+        runId: "run-211",
+        seq: 10,
+        timestamp: now,
+        event: {
+          type: "takeover.resolved",
+          interruptId: "int-211-resumed",
+          resolution: "resumed"
+        }
+      });
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: remoteClosedTakeoverSession.id,
+        runId: "run-211",
+        seq: 11,
+        timestamp: now,
+        event: {
+          type: "session.status",
+          status: "running",
+          reason: "Takeover resolved"
+        }
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("browser-takeover-pane")).toBeNull();
+    });
+    expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
+    expect(useHarnessStore.getState().takeoverVncBaseUrl).toBeNull();
+    expect(useHarnessStore.getState().activeSessionControl?.controllerClientId).toBe("client-device-a");
+    expect(useHarnessStore.getState().activeSessionControl?.controlEpoch).toBe(1);
+    expect(useHarnessStore.getState().sessionControlTakenOverBy).toBeNull();
+  });
 });
 
 describe("Issue #185: 精简工作台常驻控件 tooltip 与重复 Toast", () => {
