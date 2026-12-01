@@ -66,6 +66,16 @@ import {
   resolveArtifactWorkspacePath
 } from "../utils/artifact-export.js";
 import { arrayBufferToBase64 } from "../utils/file-encoding.js";
+import {
+  MAX_ATTACHMENT_UPLOAD_BYTES,
+  extractFilesFromClipboardData,
+  extractFilesFromDataTransfer,
+  formatUploadFailureReason,
+  hasDraggableFiles,
+  prepareBrowserFileForUpload,
+  resolveBrowserUploadFileName,
+  shouldPreventPasteDefault
+} from "../utils/attachment-upload.js";
 import { formatSessionTitleForDisplay, getTakeoverNextStepHint } from "../utils/labels.js";
 import { WorktreePreferencesSection } from "../components/WorktreePreferencesSection.js";
 import { ProviderKeySourceField } from "../components/ProviderKeySourceField.js";
@@ -22631,6 +22641,571 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
     expect(
       within(groupForm).getByLabelText("分组专属指令").getAttribute("placeholder")
     ).toBe("可选，仅对该分组会话生效");
+  });
+});
+
+describe("工作台粘贴与拖放附件上传 (#178)", () => {
+  const initialStoreSnapshot178 = useHarnessStore.getState();
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState(initialStoreSnapshot178, true);
+  });
+
+  it("附件提取与校验工具函数正确处理命名、混合剪贴板、文件夹与体积超限", async () => {
+    expect(hasDraggableFiles({ types: ["Files"], items: [], files: [] } as unknown as DataTransfer)).toBe(true);
+    expect(hasDraggableFiles({ types: ["text/plain"], items: [], files: [] } as unknown as DataTransfer)).toBe(false);
+    expect(
+      hasDraggableFiles({
+        types: [],
+        items: [{ kind: "file" }],
+        files: []
+      } as unknown as DataTransfer)
+    ).toBe(true);
+
+    expect(resolveBrowserUploadFileName({ name: "clipboard.png", type: "image/png" })).toBe("clipboard.png");
+    expect(resolveBrowserUploadFileName({ name: "README", type: "text/plain" })).toBe("README");
+    expect(
+      resolveBrowserUploadFileName({ name: "", type: "image/png" }, { now: 1700000000000, index: 0 })
+    ).toBe("pasted-image-1700000000000.png");
+    expect(
+      resolveBrowserUploadFileName({ name: "blob", type: "image/webp" }, { now: 1700000000000, index: 2 })
+    ).toBe("pasted-image-1700000000000-2.webp");
+    expect(
+      resolveBrowserUploadFileName({ name: "screenshot", type: "image/jpeg" }, { now: 1700000000000 })
+    ).toBe("screenshot.jpg");
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const clipFile = new File([pngBytes], "clip.png", { type: "image/png" });
+    const clipBatch = extractFilesFromClipboardData({
+      items: [
+        {
+          kind: "file",
+          type: "image/png",
+          getAsFile: () => clipFile
+        },
+        {
+          kind: "string",
+          type: "text/plain",
+          getAsFile: () => null
+        }
+      ],
+      files: [clipFile],
+      getData: () => ""
+    } as unknown as DataTransfer);
+    expect(clipBatch.files).toHaveLength(1);
+    expect(clipBatch.failures).toEqual([]);
+    expect(clipBatch.hasAttachmentPayload).toBe(true);
+
+    // 粘贴纯图片或 Finder 文件名时阻止默认行为；含独立正文时放行正文并同步上传图片
+    expect(
+      shouldPreventPasteDefault({ getData: () => "" } as unknown as DataTransfer, clipBatch, true)
+    ).toBe(true);
+    expect(
+      shouldPreventPasteDefault({ getData: () => "clip.png" } as unknown as DataTransfer, clipBatch, true)
+    ).toBe(true);
+    expect(
+      shouldPreventPasteDefault({ getData: () => "请帮我看下这张图" } as unknown as DataTransfer, clipBatch, true)
+    ).toBe(false);
+    expect(
+      shouldPreventPasteDefault({ getData: () => "请帮我看下这张图" } as unknown as DataTransfer, clipBatch, false)
+    ).toBe(true);
+
+    const dropFile = new File([new Uint8Array([1, 2, 3])], "note.txt", { type: "text/plain" });
+    const dropBatch = extractFilesFromDataTransfer({
+      items: [
+        {
+          kind: "file",
+          type: "",
+          webkitGetAsEntry: () => ({ isDirectory: true, name: "src-dir" }),
+          getAsFile: () => null
+        },
+        {
+          kind: "file",
+          type: "text/plain",
+          webkitGetAsEntry: () => ({ isDirectory: false, name: "note.txt" }),
+          getAsFile: () => dropFile
+        }
+      ],
+      files: [dropFile]
+    } as unknown as DataTransfer);
+    expect(dropBatch.files).toHaveLength(1);
+    expect(dropBatch.files[0]?.name).toBe("note.txt");
+    expect(dropBatch.failures).toHaveLength(1);
+    expect(dropBatch.failures[0]).toContain("src-dir");
+    expect(dropBatch.failures[0]).toContain("暂不支持拖放文件夹作为附件");
+
+    // 体积超限在不调用 arrayBuffer 的情况下快速拦截
+    const oversizedFile = new File([new Uint8Array([1])], "huge.bin", { type: "application/octet-stream" });
+    Object.defineProperty(oversizedFile, "size", { value: MAX_ATTACHMENT_UPLOAD_BYTES + 1 });
+    const readSpy = vi.fn(async () => new ArrayBuffer(1));
+    Object.defineProperty(oversizedFile, "arrayBuffer", { value: readSpy });
+    await expect(prepareBrowserFileForUpload(oversizedFile)).rejects.toThrow("文件体积超过 10 MB 上限");
+    expect(readSpy).not.toHaveBeenCalled();
+
+    // NotReadableError 转换为中文提示，普通异常消息保留
+    const notReadable = new File([new Uint8Array([1])], "locked.png", { type: "image/png" });
+    Object.defineProperty(notReadable, "arrayBuffer", {
+      value: async () => {
+        const err = new Error("permission denied");
+        err.name = "NotReadableError";
+        throw err;
+      }
+    });
+    await expect(prepareBrowserFileForUpload(notReadable)).rejects.toThrow(
+      "无法读取文件内容（permission denied）"
+    );
+
+    expect(formatUploadFailureReason(new TypeError("Failed to fetch"))).toBe("网络异常，无法连接上传服务");
+    expect(formatUploadFailureReason(new Error("Payload Too Large"))).toBe("Payload Too Large");
+  });
+
+  it("在 Composer 粘贴剪贴板图片走统一上传流水线并支持仅附件发送，不误拦截纯文本与其他输入框", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const uploadFile = vi.fn(
+      async (input: { name: string; contentBase64: string; mimeType?: string; sessionId?: string }) => ({
+        id: "att-paste-1",
+        kind: "image" as const,
+        name: input.name,
+        path: `/.tracking-harness/uploads/${input.name}`,
+        mimeType: input.mimeType ?? "image/png",
+        sizeBytes: pngBytes.byteLength
+      })
+    );
+    const call = vi.fn(async (method: string) => {
+      if (method === "session.send") {
+        return { runId: "run-paste-1" };
+      }
+      return {};
+    });
+
+    const now = new Date().toISOString();
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile,
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      pendingAttachments: [],
+      sessionDrafts: {},
+      settings: {
+        permissionMode: "auto",
+        activeModelId: "m-vision",
+        providers: [{ id: "p1", name: "Mock", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "m-vision",
+            providerId: "p1",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Vision Model",
+            enabled: true,
+            supportsVision: true,
+            supportsReasoning: false,
+            supportedReasoningEfforts: [],
+            reasoningEffort: "low",
+            contextWindowTokens: 128000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ]
+      } as unknown as HarnessSettings,
+      sessions: [
+        {
+          id: "sess-paste-1",
+          title: "Paste Session",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-paste-1"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+
+    // 1) 纯文本粘贴不触发上传且不 preventDefault
+    const textOnlyEventNotPrevented = fireEvent.paste(input, {
+      clipboardData: {
+        types: ["text/plain"],
+        items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
+        files: [],
+        getData: (t: string) => (t === "text/plain" ? "纯文本内容" : "")
+      }
+    });
+    expect(textOnlyEventNotPrevented).toBe(true);
+    expect(uploadFile).not.toHaveBeenCalled();
+
+    // 2) 粘贴无名剪贴板图片：preventDefault 触发上传并透传 sessionId
+    const unnamedImg = new File([pngBytes], "", { type: "image/png" });
+    Object.defineProperty(unnamedImg, "arrayBuffer", { value: async () => pngBytes.buffer });
+    const imgPasteNotPrevented = fireEvent.paste(input, {
+      clipboardData: {
+        types: ["Files"],
+        items: [{ kind: "file", type: "image/png", getAsFile: () => unnamedImg }],
+        files: [unnamedImg],
+        getData: () => ""
+      }
+    });
+    expect(imgPasteNotPrevented).toBe(false);
+
+    await waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledTimes(1);
+    });
+    expect(uploadFile.mock.calls[0]?.[0]).toMatchObject({
+      contentBase64: Buffer.from(pngBytes).toString("base64"),
+      mimeType: "image/png",
+      sessionId: "sess-paste-1"
+    });
+    expect(uploadFile.mock.calls[0]?.[0]?.name).toMatch(/^pasted-image-\d+\.png$/);
+
+    const attachBar = await screen.findByTestId("composer-attachments-bar");
+    expect(attachBar.textContent).toContain(uploadFile.mock.calls[0]![0]!.name);
+
+    // 3) 仅附件发送可成功提交 session.send
+    const sendBtn = screen.getByRole("button", { name: "发送消息" });
+    expect((sendBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(sendBtn);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "session.send",
+        expect.objectContaining({
+          sessionId: "sess-paste-1",
+          content: "",
+          attachments: [expect.objectContaining({ id: "att-paste-1", kind: "image" })]
+        })
+      );
+    });
+
+    // 4) 目录挂载输入框内的图片粘贴不被工作台拦截
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "添加文件夹" }));
+    const folderInput = await screen.findByLabelText("工作区目录路径");
+    const folderPasteNotPrevented = fireEvent.paste(folderInput, {
+      clipboardData: {
+        types: ["Files"],
+        items: [{ kind: "file", type: "image/png", getAsFile: () => unnamedImg }],
+        files: [unnamedImg],
+        getData: () => ""
+      }
+    });
+    expect(folderPasteNotPrevented).toBe(true);
+    expect(uploadFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("拖放文件展示目标态浮层并在释放后按会话或草稿态上传，非文件拖拽不触发", async () => {
+    const mdRaw = new Uint8Array([0x23, 0x20, 0x64, 0x72, 0x6f, 0x70]);
+    const uploadFile = vi.fn(
+      async (input: { name: string; contentBase64: string; mimeType?: string; sessionId?: string }) => ({
+        id: `att-drop-${input.name}`,
+        kind: "file" as const,
+        name: input.name,
+        path: `/.tracking-harness/uploads/${input.name}`,
+        mimeType: input.mimeType
+      })
+    );
+
+    const now = new Date().toISOString();
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async () => ({})),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile,
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      pendingAttachments: [],
+      sessionDrafts: {},
+      sessions: [
+        {
+          id: "sess-drop-1",
+          title: "Drop Session",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-drop-1"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const column = screen.getByTestId("main-conversation-column");
+    const composerRoot = screen.getByTestId("composer-capsule").querySelector("form")!;
+
+    // 1) 非文件拖拽不展示投放浮层
+    fireEvent.dragEnter(column, {
+      dataTransfer: { types: ["text/plain"], items: [], files: [], dropEffect: "none" }
+    });
+    expect(screen.queryByTestId("conversation-drop-overlay")).toBeNull();
+    expect(column.getAttribute("data-drag-active")).toBe("false");
+
+    // 2) 文件 dragEnter / dragOver 展示目标态浮层与高亮边框，dragLeave 离开后关闭
+    fireEvent.dragEnter(column, {
+      dataTransfer: { types: ["Files"], items: [{ kind: "file" }], files: [], dropEffect: "none" }
+    });
+    const overlay = await screen.findByTestId("conversation-drop-overlay");
+    expect(overlay.textContent).toContain("释放以添加附件");
+    expect(column.getAttribute("data-drag-active")).toBe("true");
+    expect(composerRoot.getAttribute("data-drag-active")).toBe("true");
+
+    fireEvent.dragLeave(column, { relatedTarget: null });
+    expect(screen.queryByTestId("conversation-drop-overlay")).toBeNull();
+    expect(column.getAttribute("data-drag-active")).toBe("false");
+    expect(composerRoot.getAttribute("data-drag-active")).toBe("false");
+
+    // 3) 激活会话拖放文件上传（携带 sessionId）
+    const mdFile = new File([mdRaw], "dropped.md", { type: "text/markdown" });
+    Object.defineProperty(mdFile, "arrayBuffer", { value: async () => mdRaw.buffer });
+    fireEvent.dragOver(column, {
+      dataTransfer: { types: ["Files"], items: [{ kind: "file" }], files: [mdFile], dropEffect: "none" }
+    });
+    expect(screen.getByTestId("conversation-drop-overlay")).toBeTruthy();
+
+    fireEvent.drop(column, {
+      dataTransfer: {
+        types: ["Files"],
+        items: [{ kind: "file", type: "text/markdown", getAsFile: () => mdFile }],
+        files: [mdFile]
+      }
+    });
+    expect(screen.queryByTestId("conversation-drop-overlay")).toBeNull();
+
+    await waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledTimes(1);
+    });
+    expect(uploadFile.mock.calls[0]?.[0]).toEqual({
+      name: "dropped.md",
+      contentBase64: Buffer.from(mdRaw).toString("base64"),
+      mimeType: "text/markdown",
+      sessionId: "sess-drop-1"
+    });
+    expect((await screen.findByTestId("composer-attachments-bar")).textContent).toContain("dropped.md");
+
+    // 4) 草稿会话拖放文件省略 sessionId
+    await act(async () => {
+      useHarnessStore.setState({ activeSessionId: null, pendingAttachments: [] });
+    });
+    const draftFile = new File([mdRaw], "draft-drop.md", { type: "text/markdown" });
+    Object.defineProperty(draftFile, "arrayBuffer", { value: async () => mdRaw.buffer });
+    fireEvent.drop(column, {
+      dataTransfer: {
+        types: ["Files"],
+        items: [{ kind: "file", type: "text/markdown", getAsFile: () => draftFile }],
+        files: [draftFile]
+      }
+    });
+    await waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledTimes(2);
+    });
+    expect("sessionId" in (uploadFile.mock.calls[1]?.[0] ?? {})).toBe(false);
+  });
+
+  it("混合批量拖放部分失败时保留成功项并展示中文原因，切会话立即清理拖放态与报错", async () => {
+    let resolveSlowDrop!: (ref: {
+      id: string;
+      kind: "file";
+      name: string;
+      path: string;
+      mimeType?: string;
+    }) => void;
+    const uploadFile = vi.fn(
+      (input: { name: string; contentBase64: string; mimeType?: string; sessionId?: string }) => {
+        if (input.name === "server-fail.png") {
+          return Promise.reject(new Error("文件上传失败 (413)：Payload Too Large"));
+        }
+        if (input.name === "slow-drop.txt") {
+          return new Promise<{
+            id: string;
+            kind: "file";
+            name: string;
+            path: string;
+            mimeType?: string;
+          }>((resolve) => {
+            resolveSlowDrop = resolve;
+          });
+        }
+        return Promise.resolve({
+          id: `att-${input.name}`,
+          kind: "file" as const,
+          name: input.name,
+          path: `/.tracking-harness/uploads/${input.name}`,
+          mimeType: input.mimeType
+        });
+      }
+    );
+
+    const now = new Date().toISOString();
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async (method: string) => {
+          if (method === "session.get") {
+            return {
+              session: {
+                id: "sess-b-178",
+                title: "Session B",
+                status: "idle",
+                permissionMode: "auto",
+                workspaceRoot: "/repo",
+                lastSeq: 0,
+                createdAt: now,
+                updatedAt: now
+              },
+              events: [],
+              todos: [],
+              diffs: [],
+              artifacts: [],
+              context: null
+            };
+          }
+          return {};
+        }),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile,
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      pendingAttachments: [],
+      sessionDrafts: {},
+      sessions: [
+        {
+          id: "sess-a-178",
+          title: "Session A",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: "sess-b-178",
+          title: "Session B",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-a-178"
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const column = screen.getByTestId("main-conversation-column");
+    const hugeFile = new File([new Uint8Array([1])], "huge-video.bin", {
+      type: "application/octet-stream"
+    });
+    Object.defineProperty(hugeFile, "size", { value: MAX_ATTACHMENT_UPLOAD_BYTES + 10 });
+
+    const serverFailBytes = new Uint8Array([1, 2, 3]);
+    const serverFailFile = new File([serverFailBytes], "server-fail.png", { type: "image/png" });
+    Object.defineProperty(serverFailFile, "arrayBuffer", {
+      value: async () => serverFailBytes.buffer
+    });
+
+    const okBytes = new Uint8Array([104, 105]);
+    const okFile = new File([okBytes], "ok-note.txt", { type: "text/plain" });
+    Object.defineProperty(okFile, "arrayBuffer", { value: async () => okBytes.buffer });
+
+    // 1) 单次混合拖放：文件夹 + 超限文件 + 服务端报错文件 + 正常文件
+    fireEvent.drop(column, {
+      dataTransfer: {
+        types: ["Files"],
+        items: [
+          {
+            kind: "file",
+            type: "",
+            webkitGetAsEntry: () => ({ isDirectory: true, name: "docs-folder" }),
+            getAsFile: () => null
+          },
+          { kind: "file", type: "application/octet-stream", getAsFile: () => hugeFile },
+          { kind: "file", type: "image/png", getAsFile: () => serverFailFile },
+          { kind: "file", type: "text/plain", getAsFile: () => okFile }
+        ],
+        files: [hugeFile, serverFailFile, okFile]
+      }
+    });
+
+    const errAlert = await screen.findByTestId("composer-upload-error");
+    expect(errAlert.getAttribute("role")).toBe("alert");
+    expect(errAlert.textContent).toContain("docs-folder");
+    expect(errAlert.textContent).toContain("暂不支持拖放文件夹作为附件");
+    expect(errAlert.textContent).toContain("huge-video.bin");
+    expect(errAlert.textContent).toContain("文件体积超过 10 MB 上限");
+    expect(errAlert.textContent).toContain("server-fail.png");
+    expect(errAlert.textContent).toContain("Payload Too Large");
+
+    await waitFor(() => {
+      expect(useHarnessStore.getState().pendingAttachments).toHaveLength(1);
+    });
+    expect(useHarnessStore.getState().pendingAttachments[0]?.name).toBe("ok-note.txt");
+
+    // 2) 在拖拽高亮 + 报错同时可见时切换到另一个会话，状态均立即清空
+    fireEvent.dragEnter(column, {
+      dataTransfer: { types: ["Files"], items: [{ kind: "file" }], files: [], dropEffect: "none" }
+    });
+    expect(screen.getByTestId("conversation-drop-overlay")).toBeTruthy();
+
+    await act(async () => {
+      await useHarnessStore.getState().selectSession("sess-b-178", true);
+    });
+    expect(screen.queryByTestId("conversation-drop-overlay")).toBeNull();
+    expect(screen.queryByTestId("composer-upload-error")).toBeNull();
+    expect(useHarnessStore.getState().pendingAttachments).toHaveLength(0);
+
+    // 3) 异步上传中途切回 Session A 并在上传完成前再切回 Session B，附件留在 Session B 草稿而不串号
+    const slowBytes = new Uint8Array([97, 98]);
+    const slowFile = new File([slowBytes], "slow-drop.txt", { type: "text/plain" });
+    Object.defineProperty(slowFile, "arrayBuffer", { value: async () => slowBytes.buffer });
+    fireEvent.drop(column, {
+      dataTransfer: {
+        types: ["Files"],
+        items: [{ kind: "file", type: "text/plain", getAsFile: () => slowFile }],
+        files: [slowFile]
+      }
+    });
+    await waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "slow-drop.txt", sessionId: "sess-b-178" })
+      );
+    });
+    await act(async () => {
+      await useHarnessStore.getState().selectSession("sess-a-178", true);
+    });
+    await act(async () => {
+      resolveSlowDrop({
+        id: "att-slow-drop",
+        kind: "file",
+        name: "slow-drop.txt",
+        path: "/.tracking-harness/uploads/slow-drop.txt",
+        mimeType: "text/plain"
+      });
+    });
+    expect(useHarnessStore.getState().pendingAttachments.map((a) => a.name)).toEqual(["ok-note.txt"]);
+    expect(
+      useHarnessStore.getState().sessionDrafts["sess-b-178"]?.pendingAttachments.map((a) => a.name)
+    ).toEqual(["slow-drop.txt"]);
   });
 });
 

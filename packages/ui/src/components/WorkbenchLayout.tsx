@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import {
   AlertTriangle,
@@ -9,6 +9,7 @@ import {
   PanelRightOpen,
   RefreshCw,
   Share2,
+  Upload,
   WifiOff,
   X
 } from "lucide-react";
@@ -20,11 +21,17 @@ import {
   resolveRightPaneVisibility,
   useHarnessStore
 } from "../store/useHarnessStore.js";
+import {
+  extractFilesFromClipboardData,
+  extractFilesFromDataTransfer,
+  hasDraggableFiles,
+  shouldPreventPasteDefault
+} from "../utils/attachment-upload.js";
 import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/labels.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
 import { ChatThread } from "./ChatThread.js";
-import { ComposerDock } from "./ComposerDock.js";
+import { ComposerDock, type ComposerAttachmentIngress } from "./ComposerDock.js";
 import {
   buildEditableContextMenuItems,
   ContextMenuProvider,
@@ -50,6 +57,8 @@ import { SideChatDrawer } from "./SideChatDrawer.js";
 import { TerminalPane } from "./TerminalPane.js";
 import { TraceInspectorPane } from "./TraceInspectorPane.js";
 import { WorktreeCleanupDialog } from "./WorktreeCleanupDialog.js";
+
+const handledPasteEvents = new WeakSet<Event>();
 
 export const WORKBENCH_LAYOUT_WIDTHS = {
   leftSidebar: 264,
@@ -412,6 +421,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const conversationColumnRef = useRef<HTMLDivElement>(null);
+  const composerAttachmentIngressRef = useRef<ComposerAttachmentIngress | null>(null);
+  const dragDepthRef = useRef(0);
+  const [isFileDragOver, setIsFileDragOver] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [toastAnchorStyle, setToastAnchorStyle] = useState<{
     left: number;
@@ -608,6 +620,148 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       window.removeEventListener("online", handleOnline);
     };
   }, [executionMode, retrySessionSync, setCloudSyncOffline]);
+
+  const hasOpenModalRef = useRef(hasOpenModal);
+  hasOpenModalRef.current = hasOpenModal;
+
+  // 切换会话或打开弹窗时立即清理残留的拖放目标态
+  useEffect(() => {
+    dragDepthRef.current = 0;
+    setIsFileDragOver(false);
+  }, [activeSessionId, hasOpenModal]);
+
+  // 全局拖放安全兜底：防止落到侧栏/非放置区触发浏览器导航，并在取消/失焦时清理拖放状态
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const resetDragState = () => {
+      dragDepthRef.current = 0;
+      setIsFileDragOver(false);
+    };
+    const onWindowDragOver = (e: DragEvent) => {
+      if (!e.defaultPrevented && hasDraggableFiles(e.dataTransfer)) {
+        e.preventDefault();
+        if (e.dataTransfer) {
+          e.dataTransfer.dropEffect = "none";
+        }
+      }
+    };
+    const onWindowDrop = (e: DragEvent) => {
+      if (!e.defaultPrevented && hasDraggableFiles(e.dataTransfer)) {
+        e.preventDefault();
+      }
+      resetDragState();
+    };
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        resetDragState();
+      }
+    };
+    window.addEventListener("dragover", onWindowDragOver);
+    window.addEventListener("drop", onWindowDrop);
+    window.addEventListener("dragend", resetDragState);
+    window.addEventListener("blur", resetDragState);
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => {
+      window.removeEventListener("dragover", onWindowDragOver);
+      window.removeEventListener("drop", onWindowDrop);
+      window.removeEventListener("dragend", resetDragState);
+      window.removeEventListener("blur", resetDragState);
+      window.removeEventListener("keydown", onWindowKeyDown);
+    };
+  }, []);
+
+  /**
+   * 统一处理工作台主对话区粘贴事件（支持剪贴板图片/文件粘贴上传，同时避免误伤其他输入框与弹窗）。
+   *
+   * @author ding.shichen
+   */
+  const handleWorkbenchPaste = useCallback(
+    (event: ClipboardEvent | React.ClipboardEvent<HTMLDivElement>) => {
+      const nativeEvent = "nativeEvent" in event ? event.nativeEvent : event;
+      if (handledPasteEvents.has(nativeEvent)) return;
+      if (hasOpenModalRef.current || document.querySelector('[data-modal-backdrop="true"]')) return;
+      if (!composerAttachmentIngressRef.current) return;
+
+      const target = event.target;
+      const isComposerInput =
+        target instanceof Element && Boolean(target.closest('[data-testid="composer-input"]'));
+      if (!isComposerInput && isTextEditableElement(target)) {
+        return;
+      }
+      const inConversationColumn =
+        target instanceof Node && Boolean(conversationColumnRef.current?.contains(target));
+      const isDocumentTarget =
+        target === document.body || target === document.documentElement;
+      if (!isComposerInput && !inConversationColumn && !isDocumentTarget) {
+        return;
+      }
+
+      const clipboardData = event.clipboardData;
+      const extracted = extractFilesFromClipboardData(clipboardData);
+      if (!extracted.hasAttachmentPayload) return;
+
+      handledPasteEvents.add(nativeEvent);
+      if (shouldPreventPasteDefault(clipboardData, extracted, isComposerInput)) {
+        event.preventDefault();
+      }
+      void composerAttachmentIngressRef.current.uploadBrowserFiles(extracted.files, {
+        preflightFailures: extracted.failures
+      });
+    },
+    []
+  );
+
+  // 兜底监听 window.paste，确保点击主对话空白区域（焦点落在 body）时粘贴剪贴板图片也能上传
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onWindowPaste = (e: ClipboardEvent) => handleWorkbenchPaste(e);
+    window.addEventListener("paste", onWindowPaste);
+    return () => window.removeEventListener("paste", onWindowPaste);
+  }, [handleWorkbenchPaste]);
+
+  const handleConversationDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (hasOpenModal || !hasDraggableFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current += 1;
+    setIsFileDragOver(true);
+  };
+
+  const handleConversationDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (hasOpenModal || !hasDraggableFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "copy";
+    }
+    if (!isFileDragOver) {
+      setIsFileDragOver(true);
+    }
+  };
+
+  const handleConversationDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isFileDragOver && dragDepthRef.current === 0) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    const related = e.relatedTarget as Node | null;
+    if (dragDepthRef.current === 0 || !related || !e.currentTarget.contains(related)) {
+      dragDepthRef.current = 0;
+      setIsFileDragOver(false);
+    }
+  };
+
+  const handleConversationDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    dragDepthRef.current = 0;
+    setIsFileDragOver(false);
+    if (hasOpenModal || !hasDraggableFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const extracted = extractFilesFromDataTransfer(e.dataTransfer);
+    if (extracted.hasAttachmentPayload) {
+      void composerAttachmentIngressRef.current?.uploadBrowserFiles(extracted.files, {
+        preflightFailures: extracted.failures
+      });
+    }
+  };
 
   if (requiresCcAuth && authStatus !== "authenticated") {
     return <LoginView platformBridge={platformBridge} />;
@@ -861,8 +1015,30 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 ref={conversationColumnRef}
                 data-testid="main-conversation-column"
                 data-view-density={viewDensity}
-                className="flex min-w-[420px] flex-1 flex-col overflow-hidden"
+                data-drag-active={isFileDragOver ? "true" : "false"}
+                onDragEnter={handleConversationDragEnter}
+                onDragOver={handleConversationDragOver}
+                onDragLeave={handleConversationDragLeave}
+                onDrop={handleConversationDrop}
+                onPaste={handleWorkbenchPaste}
+                className="relative flex min-w-[420px] flex-1 flex-col overflow-hidden"
               >
+                {isFileDragOver && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="conversation-drop-overlay"
+                    className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-canvas/85 backdrop-blur-[2px]"
+                  >
+                    <div className="flex flex-col items-center gap-2 rounded-2xl border border-accent bg-elevated px-6 py-4 text-center shadow-popover">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                        <Upload className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <div className="text-sm font-medium text-fg">释放以添加附件</div>
+                      <div className="text-xs text-fg-secondary">支持图片与常规文件</div>
+                    </div>
+                  </div>
+                )}
                 {showSyncStatusBanner && syncBannerKind && (
                   <div
                     role={syncBannerKind === "error" ? "alert" : "status"}
@@ -971,7 +1147,12 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 <div className="min-h-0 flex-1 overflow-hidden">
                   <ChatThread platformBridge={platformBridge} />
                 </div>
-                <ComposerDock platformBridge={platformBridge} />
+                <ComposerDock
+                  platformBridge={platformBridge}
+                  isDropTargetActive={isFileDragOver}
+                  dropZoneManagedByParent
+                  attachmentIngressRef={composerAttachmentIngressRef}
+                />
               </div>
 
               {showArtifact && <ArtifactsPane />}
