@@ -21,6 +21,7 @@ import type {
   TraceSpanSummary,
   TraceStorageStats
 } from "./trace.js";
+import type { WorkspaceMcpLoadResult } from "./workspace-mcp.js";
 
 /**
  * 文件或目录条目基础信息。
@@ -528,6 +529,8 @@ export interface IEnvMetadataDriver {
   ): Promise<MemoryFileSummary>;
   /** 获取工作区磁盘存储占用统计（可选能力） */
   getStorageStats?(workspaceRoot: string): Promise<WorkspaceStorageStats>;
+  /** 读取并校验工作区根目录下的 `.tracking-harness/mcp.json` 项目级 MCP 配置（可选能力） */
+  loadWorkspaceMcpConfig?(workspaceRoot: string): Promise<WorkspaceMcpLoadResult>;
 }
 
 /**

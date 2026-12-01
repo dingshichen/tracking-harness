@@ -16,6 +16,7 @@ export * from "./git-worktree.js";
 export * from "./memory-loader.js";
 export * from "./skills-loader.js";
 export * from "./storage-stats.js";
+export * from "./workspace-mcp-loader.js";
 
 export interface LocalDriverOptions {
   workspaceRoot?: string;

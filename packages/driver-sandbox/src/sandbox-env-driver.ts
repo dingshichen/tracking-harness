@@ -9,6 +9,7 @@ import {
   inspectGitWorktree as inspectLocalGitWorktree,
   listGitBranches as listLocalGitBranches,
   listSkillEntriesFromDirectories,
+  loadWorkspaceMcpConfigFromRoot,
   measureDirStats,
   measureSqliteDbBytes,
   readMemoryFileFromCandidates,
@@ -31,6 +32,7 @@ import type {
   SessionWorktreeInfo,
   SessionWorktreeStatus,
   SkillSummary,
+  WorkspaceMcpLoadResult,
   WorkspaceStorageStats
 } from "@tracking-harness/protocol";
 
@@ -137,6 +139,10 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
 
   async listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]> {
     return collectMemoryFilesFromCandidates(this.getMemoryCandidates(workspaceRoot));
+  }
+
+  async loadWorkspaceMcpConfig(workspaceRoot: string): Promise<WorkspaceMcpLoadResult> {
+    return loadWorkspaceMcpConfigFromRoot(workspaceRoot);
   }
 
   async readMemoryFile(workspaceRoot: string, memoryPath: string): Promise<string | null> {

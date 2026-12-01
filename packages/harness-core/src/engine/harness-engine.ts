@@ -27,25 +27,30 @@ import { z } from "zod";
 import {
   aggregateSessionSearchHits,
   assertValidSessionTransition,
-  evaluateMcpSandboxPolicy,
+  computeProjectMcpOverride,
   DEFAULT_ALLOW_REMOTE_CONTROL,
+  evaluateMcpSandboxPolicy,
   extractLeadingSlashSkillToken,
   extractSearchDocsFromSessionEvents,
   formatSessionExport,
   getEnabledModels,
   inferImageMimeTypeFromFilename,
+  mergeProjectAndUserMcpServers,
   normalizeAutoArchiveDays,
   normalizeHarnessSettings,
   normalizeToolPermissionRules,
   normalizeToolRulePatternList,
   normalizeTracePolicy,
   parseSkillFrontmatterAllowedTools,
+  parseWorkspaceMcpJson,
   redactMcpServerConfig,
   resolveEffectiveModelConfig,
   resolveEffectiveTraceLevel,
   resolveToolPermissionDecision,
   restoreMaskedMcpSecrets,
   shouldAutoArchiveSession,
+  stripProjectMcpTransientFields,
+  WORKSPACE_MCP_RELATIVE_PATH,
   type AttachmentRef,
   type ContextAssetItem,
   type ContextSnapshot,
@@ -74,6 +79,7 @@ import {
   type ModelCatalogSyncStatus,
   type ModelConfig,
   type PermissionMode,
+  type ProjectMcpLocalOverride,
   type ProviderConfig,
   type ReasoningEffort,
   type RoutineDefinition,
@@ -101,7 +107,9 @@ import {
   type TraceSpanPayload,
   type TraceSpanSummary,
   type TraceStorageStats,
-  type TurnCheckpoint
+  type TurnCheckpoint,
+  type WorkspaceMcpIssue,
+  type WorkspaceMcpLoadResult
 } from "@tracking-harness/protocol";
 import {
   createHarnessCompositeBackend,
@@ -228,6 +236,12 @@ const DEFAULT_SYSTEM_TOOL_NAMES = [
 const WEB_TOOL_NAMES = ["web_search", "web_fetch"] as const;
 
 const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = DEFAULT_SYSTEM_TOOL_NAMES.join(" ");
+const PROJECT_MCP_OVERRIDES_NS = ["system", "project_mcp_overrides"];
+
+function normalizeWorkspaceOverrideKey(workspaceRoot: string): string {
+  const resolved = path.resolve(workspaceRoot).replaceAll("\\", "/");
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
 
 export class HarnessEngine {
   private readonly driver: IHarnessDriver;
@@ -239,6 +253,7 @@ export class HarnessEngine {
   private readonly pendingInterrupts = new Map<string, PendingInterruptInfo>();
   private readonly sessionControllers = new Map<string, SessionControlState>();
   private readonly resolvedControlLookups = new Set<string>();
+  private readonly controlClaimingRuns = new Set<string>();
   private readonly startingRuns = new Set<string>();
   private readonly fallbackCheckpointer = new MemorySaver();
   private readonly defaultSettings: HarnessSettings;
@@ -485,16 +500,112 @@ export class HarnessEngine {
     );
   }
 
-  private async getRawSettings(): Promise<HarnessSettings> {
+  private async loadWorkspaceMcp(
+    workspaceRoot = this.driver.fs.getRootPath()
+  ): Promise<WorkspaceMcpLoadResult> {
+    try {
+      if (this.driver.env.loadWorkspaceMcpConfig) {
+        return await this.driver.env.loadWorkspaceMcpConfig(workspaceRoot);
+      }
+      const fsDriver = this.resolveFsForRoot(workspaceRoot);
+      const virtualPath = `/${WORKSPACE_MCP_RELATIVE_PATH}`;
+      const exists = await fsDriver.exists(virtualPath).catch(() => false);
+      if (!exists) {
+        return {
+          exists: false,
+          sourcePath: WORKSPACE_MCP_RELATIVE_PATH,
+          servers: [],
+          issues: []
+        };
+      }
+      const raw = await fsDriver.read(virtualPath, 0, 5000);
+      return parseWorkspaceMcpJson(raw, WORKSPACE_MCP_RELATIVE_PATH);
+    } catch {
+      return {
+        exists: true,
+        sourcePath: WORKSPACE_MCP_RELATIVE_PATH,
+        servers: [],
+        issues: [
+          {
+            code: "read_error",
+            message: "读取工作区 .tracking-harness/mcp.json 失败，已忽略项目级连接器。"
+          }
+        ]
+      };
+    }
+  }
+
+  private async getProjectMcpOverrides(
+    workspaceRoot = this.driver.fs.getRootPath()
+  ): Promise<Record<string, ProjectMcpLocalOverride>> {
+    const key = normalizeWorkspaceOverrideKey(workspaceRoot);
+    const entry = await this.driver.persistence.kvStore
+      .get(PROJECT_MCP_OVERRIDES_NS, key)
+      .catch(() => null);
+    if (!entry?.value || typeof entry.value !== "object") {
+      return {};
+    }
+    const raw = (entry.value as { overrides?: unknown }).overrides;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return {};
+    }
+    return raw as Record<string, ProjectMcpLocalOverride>;
+  }
+
+  private async saveProjectMcpOverrides(
+    workspaceRoot: string,
+    overrides: Record<string, ProjectMcpLocalOverride>
+  ): Promise<void> {
+    const key = normalizeWorkspaceOverrideKey(workspaceRoot);
+    if (Object.keys(overrides).length === 0) {
+      await this.driver.persistence.kvStore.delete(PROJECT_MCP_OVERRIDES_NS, key);
+      return;
+    }
+    await this.driver.persistence.kvStore.put(PROJECT_MCP_OVERRIDES_NS, key, {
+      overrides
+    });
+  }
+
+  private async mergeWorkspaceMcpIntoSettings(
+    settings: HarnessSettings,
+    workspaceRoot = this.driver.fs.getRootPath()
+  ): Promise<HarnessSettings> {
+    const loaded = await this.loadWorkspaceMcp(workspaceRoot);
+    if (!loaded.exists && loaded.issues.length === 0) {
+      return settings;
+    }
+    const overrides =
+      loaded.servers.length > 0 ? await this.getProjectMcpOverrides(workspaceRoot) : {};
+    const mergedMcpServers = mergeProjectAndUserMcpServers(
+      settings.mcpServers,
+      loaded.servers,
+      overrides
+    );
+    const issues: WorkspaceMcpIssue[] | undefined =
+      loaded.issues.length > 0 ? loaded.issues : undefined;
+    return {
+      ...settings,
+      mcpServers: mergedMcpServers,
+      ...(issues ? { workspaceMcpIssues: issues } : { workspaceMcpIssues: undefined })
+    };
+  }
+
+  private async getRawSettings(
+    workspaceRoot = this.driver.fs.getRootPath()
+  ): Promise<HarnessSettings> {
     const saved = await this.driver.persistence.settings.get();
     const normalized = saved
       ? normalizeHarnessSettings(saved, this.defaultSettings)
       : await this.driver.persistence.settings.save(this.defaultSettings);
-    return this.buildManagedCatalogSettings(normalized);
+    const withCatalog = this.buildManagedCatalogSettings(normalized);
+    return this.mergeWorkspaceMcpIntoSettings(withCatalog, workspaceRoot);
   }
 
   private async resolveDefaultAllowRemoteControl(): Promise<boolean> {
-    const settings = await this.getRawSettings();
+    const saved = await this.driver.persistence.settings.get();
+    const settings = saved
+      ? normalizeHarnessSettings(saved, this.defaultSettings)
+      : this.defaultSettings;
     return settings.worktreePreferences?.defaultAllowRemoteControl ?? DEFAULT_ALLOW_REMOTE_CONTROL;
   }
 
@@ -569,13 +680,57 @@ export class HarnessEngine {
       }
     }
 
-    const prevMcpById = new Map(current.mcpServers.map((s) => [s.id, s]));
-    let nextMcpServers =
-      sanitizedPatch.mcpServers !== undefined
-        ? sanitizedPatch.mcpServers.map((srv) =>
-            restoreMaskedMcpSecrets(srv, prevMcpById.get(srv.id))
-          )
-        : current.mcpServers;
+    const workspaceRoot = this.driver.fs.getRootPath();
+    const [workspaceMcp, currentOverrides] = await Promise.all([
+      this.loadWorkspaceMcp(workspaceRoot),
+      this.getProjectMcpOverrides(workspaceRoot)
+    ]);
+    const projectById = new Map(workspaceMcp.servers.map((s) => [s.id, s]));
+    const prevUserMcpById = new Map(current.mcpServers.map((s) => [s.id, s]));
+    const currentMergedMcp = mergeProjectAndUserMcpServers(
+      current.mcpServers,
+      workspaceMcp.servers,
+      currentOverrides
+    );
+    const prevMergedMcpById = new Map(currentMergedMcp.map((s) => [s.id, s]));
+
+    let nextUserMcpServers = current.mcpServers;
+    let nextProjectOverrides: Record<string, ProjectMcpLocalOverride> = { ...currentOverrides };
+    let nextMergedMcpServers = currentMergedMcp;
+
+    if (sanitizedPatch.mcpServers !== undefined) {
+      const restoredIncoming = sanitizedPatch.mcpServers.map((srv) =>
+        restoreMaskedMcpSecrets(srv, prevMergedMcpById.get(srv.id))
+      );
+      const incomingUserList: McpServerConfig[] = [];
+      const updatedOverrides: Record<string, ProjectMcpLocalOverride> = {};
+
+      for (const srv of restoredIncoming) {
+        const projectBase = projectById.get(srv.id);
+        const existedInUser = prevUserMcpById.has(srv.id);
+        if (projectBase && !existedInUser) {
+          const computed = computeProjectMcpOverride(
+            projectBase,
+            srv,
+            currentOverrides[srv.id]
+          );
+          if (computed) {
+            updatedOverrides[srv.id] = computed;
+          }
+        } else {
+          incomingUserList.push(stripProjectMcpTransientFields(srv));
+        }
+      }
+
+      nextUserMcpServers = incomingUserList;
+      nextProjectOverrides = updatedOverrides;
+      nextMergedMcpServers = mergeProjectAndUserMcpServers(
+        nextUserMcpServers,
+        workspaceMcp.servers,
+        nextProjectOverrides
+      );
+    }
+
     let nextDisabledSkillIds =
       sanitizedPatch.disabledSkillIds ?? current.disabledSkillIds;
     const nextPlugins = sanitizedPatch.plugins ?? current.plugins;
@@ -585,21 +740,42 @@ export class HarnessEngine {
       const pluginSynced = syncSettingsForPluginTransition(
         current.plugins,
         nextPlugins,
-        nextMcpServers,
+        nextMergedMcpServers,
         nextDisabledSkillIds
       );
-      nextMcpServers = pluginSynced.mcpServers;
+      nextMergedMcpServers = pluginSynced.mcpServers;
       nextDisabledSkillIds = pluginSynced.disabledSkillIds;
       pluginSyncChanged = pluginSynced.changedMcpOrSkills;
+
+      const syncedById = new Map(nextMergedMcpServers.map((s) => [s.id, s]));
+      nextUserMcpServers = nextUserMcpServers.map((u) => {
+        const matched = syncedById.get(u.id);
+        return matched ? { ...u, enabled: matched.enabled } : u;
+      });
+      for (const [pid, projectBase] of projectById.entries()) {
+        if (prevUserMcpById.has(pid)) continue;
+        const matched = syncedById.get(pid);
+        if (!matched) continue;
+        const computed = computeProjectMcpOverride(
+          projectBase,
+          matched,
+          nextProjectOverrides[pid]
+        );
+        if (computed) {
+          nextProjectOverrides[pid] = computed;
+        } else {
+          delete nextProjectOverrides[pid];
+        }
+      }
     }
 
     if (
       this.isCloudSandboxMcpPolicyActive() &&
       (sanitizedPatch.mcpServers !== undefined || sanitizedPatch.plugins !== undefined)
     ) {
-      for (const srv of nextMcpServers) {
+      for (const srv of nextMergedMcpServers) {
         if (!srv.enabled) continue;
-        const prev = prevMcpById.get(srv.id);
+        const prev = prevMergedMcpById.get(srv.id);
         const needsCheck =
           !prev ||
           !prev.enabled ||
@@ -673,7 +849,8 @@ export class HarnessEngine {
         ),
         providers: nextProviders,
         models: nextModels,
-        mcpServers: nextMcpServers,
+        mcpServers: nextUserMcpServers,
+        workspaceMcpIssues: undefined,
         plugins: nextPlugins,
         disabledSkillIds: nextDisabledSkillIds,
         gateways: sanitizedPatch.gateways ?? current.gateways,
@@ -711,10 +888,16 @@ export class HarnessEngine {
       this.activeAgents.clear();
     }
     const persisted = await this.driver.persistence.settings.save(merged);
+    if (sanitizedPatch.mcpServers !== undefined || sanitizedPatch.plugins !== undefined) {
+      await this.saveProjectMcpOverrides(workspaceRoot, nextProjectOverrides);
+    }
     if (persisted.autoArchivePolicy?.enabled) {
       await this.applyAutoArchivePolicy(persisted).catch(() => []);
     }
-    const effective = this.buildManagedCatalogSettings(persisted);
+    const effective = await this.mergeWorkspaceMcpIntoSettings(
+      this.buildManagedCatalogSettings(persisted),
+      workspaceRoot
+    );
     if (contextAffectingChanged) {
       await this.refreshSessionContextSnapshots(effective);
     }
@@ -1724,6 +1907,7 @@ export class HarnessEngine {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
     if (
+      this.controlClaimingRuns.has(input.sessionId) ||
       this.startingRuns.has(input.sessionId) ||
       this.activeAbortControllers.has(input.sessionId) ||
       session.status === "running"
@@ -1998,6 +2182,7 @@ export class HarnessEngine {
   }
 
   async mountWorkspace(sessionId: string | undefined, rootPath: string): Promise<EnvironmentInfo> {
+    const prevRoot = this.driver.fs.getRootPath();
     await this.driver.fs.setRootPath(rootPath);
     const resolvedRoot = this.driver.fs.getRootPath();
     if (sessionId) {
@@ -2020,6 +2205,9 @@ export class HarnessEngine {
         });
       }
       this.activeAgents.delete(sessionId);
+    }
+    if (!sessionId || normalizeWorkspaceOverrideKey(prevRoot) !== normalizeWorkspaceOverrideKey(resolvedRoot)) {
+      this.activeAgents.clear();
     }
     return this.driver.env.getEnvironmentInfo(resolvedRoot);
   }
@@ -2060,6 +2248,7 @@ export class HarnessEngine {
         throw new Error(`Session not found: ${sessionId}`);
       }
       if (
+        this.controlClaimingRuns.has(sessionId) ||
         this.startingRuns.has(sessionId) ||
         this.activeAbortControllers.has(sessionId) ||
         session.status === "running"
@@ -2090,6 +2279,7 @@ export class HarnessEngine {
     }
 
     if (
+      this.controlClaimingRuns.has(sessionId) ||
       this.startingRuns.has(sessionId) ||
       this.activeAbortControllers.has(sessionId) ||
       session.status === "running"
@@ -2313,9 +2503,14 @@ export class HarnessEngine {
   }): Promise<{ runId: string; accepted: boolean }> {
     const session = await this.assertSessionAvailableForMutation(input.sessionId);
 
-    this.startingRuns.add(input.sessionId);
+    this.controlClaimingRuns.add(input.sessionId);
     try {
-      const settings = await this.getRawSettings();
+      // 先完成控制权声明，再向 session.list 暴露 running 状态，避免竞态期间返回无 controllerClientId 的 running 会话
+      await this.assertAndMaybeClaimControl(session, input.clientId, input.deviceLabel, {
+        allowAutoClaimWhenIdle: true
+      });
+      this.startingRuns.add(input.sessionId);
+      const settings = await this.getRawSettings(session.workspaceRoot);
       const explicitSkill = await this.resolveExplicitSkillForTurn(
         session.workspaceRoot,
         settings,
@@ -2338,10 +2533,6 @@ export class HarnessEngine {
         attachments,
         session.workspaceRoot
       );
-
-      await this.assertAndMaybeClaimControl(session, input.clientId, input.deviceLabel, {
-        allowAutoClaimWhenIdle: true
-      });
 
       if (input.modelId || input.permissionMode || input.reasoningEffort !== undefined) {
         await this.updateSessionMode({
@@ -2394,6 +2585,7 @@ export class HarnessEngine {
 
       return { runId, accepted: true };
     } finally {
+      this.controlClaimingRuns.delete(input.sessionId);
       this.startingRuns.delete(input.sessionId);
     }
   }
@@ -2661,6 +2853,7 @@ export class HarnessEngine {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
     if (
+      this.controlClaimingRuns.has(input.sessionId) ||
       this.startingRuns.has(input.sessionId) ||
       this.activeAbortControllers.has(input.sessionId) ||
       session.status === "running"
@@ -3023,6 +3216,7 @@ export class HarnessEngine {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
     if (
+      this.controlClaimingRuns.has(input.sessionId) ||
       this.startingRuns.has(input.sessionId) ||
       this.activeAbortControllers.has(input.sessionId) ||
       sourceSession.status === "running"
@@ -4004,12 +4198,17 @@ export class HarnessEngine {
       )
     );
     await this.flushEmits(session.id);
-    const allowedMcpServers = this.getAllowedMcpServers(settings);
+    const effectiveSettings =
+      normalizeWorkspaceOverrideKey(session.workspaceRoot) ===
+      normalizeWorkspaceOverrideKey(this.driver.fs.getRootPath())
+        ? settings
+        : await this.getRawSettings(session.workspaceRoot);
+    const allowedMcpServers = this.getAllowedMcpServers(effectiveSettings);
     const [mcpToolset, { skills, memoryFiles }, existingEvents, groupCtx] = await Promise.all([
       this.mcpManager.loadEnabledTools(allowedMcpServers, {
         resolveOAuthHeader: (srv) => this.resolveMcpOAuthHeader(srv)
       }),
-      this.loadActiveSkillsAndMemories(session.workspaceRoot, settings),
+      this.loadActiveSkillsAndMemories(session.workspaceRoot, effectiveSettings),
       this.driver.persistence.events.readAfter(session.id, 0),
       this.resolveSessionGroupContext(session.groupId, session.workspaceRoot)
     ]);
@@ -4043,9 +4242,12 @@ export class HarnessEngine {
       const savedRaw = await this.driver.persistence.settings.get();
       if (savedRaw) {
         const normalized = normalizeHarnessSettings(savedRaw, this.defaultSettings);
+        const userIdSet = new Set(normalized.mcpServers.map((s) => s.id));
+        let userSettingsChanged = false;
         const syncedMcp = normalized.mcpServers.map((srv) => {
           const failure = failureById.get(srv.id);
           if (failure) {
+            userSettingsChanged = true;
             return {
               ...srv,
               toolCount: 0,
@@ -4057,6 +4259,9 @@ export class HarnessEngine {
           if (succeededSet.has(srv.id)) {
             const counted = mcpToolset.serverToolCounts[srv.id];
             const recovered = srv.lastTestStatus === "error" || Boolean(srv.lastTestError);
+            if ((counted !== undefined && counted !== srv.toolCount) || recovered) {
+              userSettingsChanged = true;
+            }
             return {
               ...srv,
               toolCount: counted ?? srv.toolCount,
@@ -4071,7 +4276,52 @@ export class HarnessEngine {
           }
           return srv;
         });
-        await this.driver.persistence.settings.save({ ...normalized, mcpServers: syncedMcp });
+        if (userSettingsChanged) {
+          await this.driver.persistence.settings.save({ ...normalized, mcpServers: syncedMcp });
+        }
+
+        const projectOnlyServers = allowedMcpServers.filter(
+          (srv) => srv.scope === "project" && !userIdSet.has(srv.id)
+        );
+        if (projectOnlyServers.length > 0) {
+          const currentOverrides = await this.getProjectMcpOverrides(session.workspaceRoot);
+          let overridesChanged = false;
+          const nextOverrides: Record<string, ProjectMcpLocalOverride> = { ...currentOverrides };
+          for (const srv of projectOnlyServers) {
+            const prevOv = nextOverrides[srv.id] ?? {};
+            const failure = failureById.get(srv.id);
+            if (failure) {
+              nextOverrides[srv.id] = {
+                ...prevOv,
+                toolCount: 0,
+                lastTestedAt: failure.testedAt,
+                lastTestStatus: "error",
+                lastTestError: failure.error
+              };
+              overridesChanged = true;
+            } else if (succeededSet.has(srv.id)) {
+              const counted = mcpToolset.serverToolCounts[srv.id];
+              const recovered = srv.lastTestStatus === "error" || Boolean(srv.lastTestError);
+              if ((counted !== undefined && counted !== srv.toolCount) || recovered) {
+                nextOverrides[srv.id] = {
+                  ...prevOv,
+                  toolCount: counted ?? srv.toolCount,
+                  ...(recovered
+                    ? {
+                        lastTestedAt: nowIso(),
+                        lastTestStatus: "ok",
+                        lastTestError: undefined
+                      }
+                    : {})
+                };
+                overridesChanged = true;
+              }
+            }
+          }
+          if (overridesChanged) {
+            await this.saveProjectMcpOverrides(session.workspaceRoot, nextOverrides);
+          }
+        }
       }
     }
     if (options?.runId && mcpToolset.failures.length > 0) {
@@ -4576,12 +4826,12 @@ export class HarnessEngine {
     workspaceRoot?: string;
     groupId?: string;
   } = {}): Promise<ContextSnapshot> {
-    const settings = await this.getRawSettings();
+    const workspaceRoot = input.workspaceRoot || this.driver.fs.getRootPath();
+    const settings = await this.getRawSettings(workspaceRoot);
     const resolvedModel = resolveEffectiveModelConfig(
       settings,
       input.modelId || undefined
     );
-    const workspaceRoot = input.workspaceRoot || this.driver.fs.getRootPath();
     const [{ skills, memoryFiles }, groupCtx] = await Promise.all([
       this.loadActiveSkillsAndMemories(workspaceRoot, settings),
       this.resolveSessionGroupContext(input.groupId, workspaceRoot)
@@ -4625,20 +4875,27 @@ export class HarnessEngine {
     settings: HarnessSettings,
     previous: ContextSnapshot
   ): Promise<ContextSnapshot> {
-    const resolvedModel = resolveEffectiveModelConfig(settings, session.modelId || undefined);
+    const effectiveSettings =
+      normalizeWorkspaceOverrideKey(session.workspaceRoot) ===
+      normalizeWorkspaceOverrideKey(this.driver.fs.getRootPath())
+        ? settings
+        : await this.getRawSettings(session.workspaceRoot);
+    const resolvedModel = resolveEffectiveModelConfig(effectiveSettings, session.modelId || undefined);
     const [{ skills, memoryFiles }, groupCtx] = await Promise.all([
-      this.loadActiveSkillsAndMemories(session.workspaceRoot, settings),
+      this.loadActiveSkillsAndMemories(session.workspaceRoot, effectiveSettings),
       this.resolveSessionGroupContext(session.groupId, session.workspaceRoot)
     ]);
     const messagesTokens =
       previous.categories.find((c) => c.key === "messages")?.tokens ?? 0;
-    const mcpAssets = this.resolveCachedMcpAssetsForSettings(settings, previous.mcpToolsList);
+    const mcpAssets = this.resolveCachedMcpAssetsForSettings(effectiveSettings, previous.mcpToolsList);
 
     return buildContextSnapshot(messagesTokens, {
       totalTokens: resolvedModel?.contextWindowTokens ?? previous.totalTokens,
-      autocompactThresholdRatio: settings.autocompactThresholdRatio,
-      autocompactBufferRatio: settings.autocompactBufferRatio,
-      systemPromptText: this.buildSystemPrompt(settings, groupCtx, { includeReferences: false }),
+      autocompactThresholdRatio: effectiveSettings.autocompactThresholdRatio,
+      autocompactBufferRatio: effectiveSettings.autocompactBufferRatio,
+      systemPromptText: this.buildSystemPrompt(effectiveSettings, groupCtx, {
+        includeReferences: false
+      }),
       mcpAssets,
       skills,
       memoryFiles,

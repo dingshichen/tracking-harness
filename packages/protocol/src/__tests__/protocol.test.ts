@@ -57,12 +57,17 @@ import {
   buildFtsMatchExpression,
   buildSearchSnippet,
   buildSessionExportFileName,
+  computeProjectMcpOverride,
   DEFAULT_AUTO_ARCHIVE_DAYS,
   findHighlightRanges,
   formatSessionExport,
+  isSafeMcpEnvReferenceValue,
   MAX_AUTO_ARCHIVE_DAYS,
+  mergeProjectAndUserMcpServers,
   MIN_AUTO_ARCHIVE_DAYS,
   normalizeAutoArchiveDays,
+  parseWorkspaceMcpJson,
+  resolveMcpEnvTemplateString,
   normalizeWorktreeBranchPrefix,
   prepareFtsIndexText,
   shouldAutoArchiveSession,
@@ -1895,5 +1900,154 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
       decision: "allow",
       source: "mode-default"
     });
+  });
+
+  it("parses workspace .tracking-harness/mcp.json, rejects plaintext secrets, preserves env refs, and merges safely (#208)", () => {
+    expect(isSafeMcpEnvReferenceValue("${GITHUB_TOKEN}")).toBe(true);
+    expect(isSafeMcpEnvReferenceValue("${env:CONTEXT7_API_KEY}")).toBe(true);
+    expect(isSafeMcpEnvReferenceValue("Bearer ${MCP_TOKEN}")).toBe(true);
+    expect(isSafeMcpEnvReferenceValue("Bearer sk-plain-12345678")).toBe(false);
+
+    const parsedObject = parseWorkspaceMcpJson(
+      JSON.stringify({
+        mcpServers: {
+          "repo-docs": {
+            name: "Repo Docs",
+            transport: "http",
+            url: "https://mcp.repo.dev/mcp",
+            headers: {
+              Authorization: "Bearer ${REPO_DOCS_TOKEN}",
+              "X-Org": "engineering",
+              "X-Api-Key": "sk-plaintext-leak-999999"
+            },
+            secretHeaderKeys: ["Authorization", "X-Api-Key"]
+          },
+          "repo-cli": {
+            command: "npx",
+            args: ["-y", "@upstash/context7-mcp", "--api-key=plain-cli-secret-123"],
+            env: {
+              CONTEXT7_API_KEY: "${env:CONTEXT7_API_KEY}",
+              PUBLIC_FLAG: "1",
+              GITHUB_TOKEN: "ghp_plaintexttokenvalue12345"
+            },
+            enabled: false
+          },
+          "bad-url-secret": {
+            transport: "sse",
+            url: "https://user:pass@mcp.example.com/sse?token=raw_secret_abc"
+          }
+        }
+      })
+    );
+
+    expect(parsedObject.exists).toBe(true);
+    expect(parsedObject.servers).toHaveLength(3);
+    const docs = parsedObject.servers.find((s) => s.id === "repo-docs")!;
+    expect(docs.scope).toBe("project");
+    expect(docs.transport).toBe("streamable_http");
+    expect(docs.headers).toEqual({
+      Authorization: "Bearer ${REPO_DOCS_TOKEN}",
+      "X-Org": "engineering"
+    });
+
+    const cli = parsedObject.servers.find((s) => s.id === "repo-cli")!;
+    expect(cli.transport).toBe("stdio");
+    expect(cli.enabled).toBe(false);
+    expect(cli.args).toBeUndefined();
+    expect(cli.env).toEqual({
+      CONTEXT7_API_KEY: "${env:CONTEXT7_API_KEY}",
+      PUBLIC_FLAG: "1"
+    });
+
+    const badUrl = parsedObject.servers.find((s) => s.id === "bad-url-secret")!;
+    expect(badUrl.url).toBeUndefined();
+
+    // 校验错误消息绝不回显任何明文密钥
+    const issuesJoined = parsedObject.issues.map((i) => i.message).join("\n");
+    expect(parsedObject.issues.some((i) => i.code === "plaintext_secret_rejected")).toBe(true);
+    expect(issuesJoined).not.toContain("sk-plaintext-leak-999999");
+    expect(issuesJoined).not.toContain("plain-cli-secret-123");
+    expect(issuesJoined).not.toContain("ghp_plaintexttokenvalue12345");
+    expect(issuesJoined).not.toContain("raw_secret_abc");
+    expect(issuesJoined).not.toContain("user:pass");
+
+    // 脱敏逻辑应保留环境变量引用不打码
+    const redacted = redactMcpServerConfig(docs);
+    expect(redacted.headers?.Authorization).toBe("Bearer ${REPO_DOCS_TOKEN}");
+    expect(redacted.headers?.["X-Api-Key"]).toBeUndefined();
+
+    // 内存模板解析：有环境变量时展开，缺失时安全返回 undefined
+    expect(
+      resolveMcpEnvTemplateString("Bearer ${REPO_DOCS_TOKEN}", { REPO_DOCS_TOKEN: "tok-123" })
+    ).toMatchObject({
+      resolved: "Bearer tok-123",
+      usedSecretValues: ["tok-123"]
+    });
+    expect(resolveMcpEnvTemplateString("Bearer ${REPO_DOCS_TOKEN}", {})).toMatchObject({
+      resolved: undefined,
+      missingKeys: ["REPO_DOCS_TOKEN"]
+    });
+
+    // 同 ID 合并：不得以项目文件空值或默认 enabled 覆盖用户已保存密钥和启停状态
+    const merged = mergeProjectAndUserMcpServers(
+      [
+        {
+          id: "repo-docs",
+          name: "My Repo Docs",
+          transport: "streamable_http",
+          url: "https://mcp.repo.dev/mcp",
+          headers: { Authorization: "Bearer user-saved-secret-777" },
+          secretHeaderKeys: ["Authorization"],
+          enabled: false,
+          toolCount: 3
+        }
+      ],
+      [
+        {
+          id: "repo-docs",
+          name: "Repo Docs",
+          transport: "streamable_http",
+          url: "https://mcp.repo.dev/mcp",
+          headers: { Authorization: "", "X-Project": "alpha" },
+          secretHeaderKeys: ["Authorization"],
+          enabled: true,
+          toolCount: 0,
+          scope: "project"
+        },
+        cli
+      ],
+      { "repo-cli": { enabled: true } }
+    );
+    const mergedDocs = merged.find((s) => s.id === "repo-docs")!;
+    expect(mergedDocs.scope).toBe("project");
+    expect(mergedDocs.hasLocalOverride).toBe(true);
+    expect(mergedDocs.enabled).toBe(false);
+    expect(mergedDocs.headers).toEqual({
+      Authorization: "Bearer user-saved-secret-777",
+      "X-Project": "alpha"
+    });
+    expect(merged.find((s) => s.id === "repo-cli")?.hasLocalOverride).toBe(true);
+    expect(merged.find((s) => s.id === "repo-cli")?.enabled).toBe(true);
+
+    // 稀疏覆盖计算：完全一致时返回 null，修改启用状态或密钥时仅提取差异字段
+    expect(computeProjectMcpOverride(cli, { ...cli })).toBeNull();
+    expect(computeProjectMcpOverride(cli, { ...cli, enabled: true })).toEqual({ enabled: true });
+
+    // 非法 JSON 返回中文报错
+    const badJson = parseWorkspaceMcpJson("{ broken json");
+    expect(badJson.exists).toBe(true);
+    expect(badJson.servers).toEqual([]);
+    expect(badJson.issues[0]?.code).toBe("invalid_json");
+
+    // 沙箱策略对项目级连接器同样生效
+    const sandboxDecision = evaluateMcpSandboxPolicy(
+      docs,
+      {
+        ...DEFAULT_MCP_SECURITY_POLICY,
+        allowCustomMcpInSandbox: false
+      },
+      []
+    );
+    expect(sandboxDecision.allowed).toBe(false);
   });
 });

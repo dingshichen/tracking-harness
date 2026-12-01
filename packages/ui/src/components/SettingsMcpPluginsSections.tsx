@@ -13,6 +13,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -23,6 +24,7 @@ import {
 import {
   BUILTIN_MCP_TEMPLATES,
   isMaskedMcpValue,
+  isSafeMcpEnvReferenceValue,
   isSensitiveMcpEntry,
   isSensitiveMcpKey,
   type McpCatalogTemplate,
@@ -161,14 +163,17 @@ function toKvDraftRows(
   return Object.entries(record).map(([key, value]) => {
     const masked = isMaskedMcpValue(value);
     const pinned = explicitSet.has(key);
+    const isEnvRef = isSafeMcpEnvReferenceValue(value);
     const secret = masked || isSensitiveMcpEntry(key, value, Array.from(explicitSet));
+    const isEmptySecretPlaceholder = value.trim() === "" && secret;
     return {
       key,
       value,
       secret,
       secretPinned: pinned && !isSensitiveMcpKey(key),
-      showPlain: false,
-      maskedFromServer: masked
+      showPlain: isEnvRef,
+      maskedFromServer: masked,
+      ...(isEmptySecretPlaceholder ? { placeholder: "输入本机凭据或 ${环境变量名}" } : {})
     };
   });
 }
@@ -517,6 +522,10 @@ export const SettingsMcpSection: React.FC<{
   if (!settings) return null;
 
   const mcpServers = settings.mcpServers ?? [];
+  const workspaceMcpIssues = settings.workspaceMcpIssues ?? [];
+  const editingServer = editingMcpId
+    ? mcpServers.find((s) => s.id === editingMcpId)
+    : undefined;
   const orgMcpCatalog = (effectiveCatalog?.mcpCatalog ?? []).filter((item) => item.enabled);
   const sandboxPolicy = executionMode === "cloud" ? effectiveCatalog?.policy?.mcpPolicy : undefined;
   const hasSandboxPolicyRestrictions = Boolean(
@@ -713,7 +722,13 @@ export const SettingsMcpSection: React.FC<{
     try {
       if (editingMcpId === srv.id) resetMcpForm();
       await deleteMcpServer(srv.id);
-      setMcpFeedback({ ok: true, text: `已移除连接器「${srv.name}」。` });
+      setMcpFeedback({
+        ok: true,
+        text:
+          srv.scope === "project"
+            ? `已清除连接器「${srv.name}」的本机覆盖，已恢复项目默认配置。`
+            : `已移除连接器「${srv.name}」。`
+      });
     } catch (err) {
       setMcpFeedback({
         ok: false,
@@ -923,6 +938,23 @@ export const SettingsMcpSection: React.FC<{
         </div>
       </div>
 
+      {workspaceMcpIssues.length > 0 && (
+        <div
+          role="alert"
+          data-testid="workspace-mcp-issues-banner"
+          className="space-y-1 rounded-xl px-3 py-2 text-[11px] bg-status-warn-bg border border-strong text-status-warn-fg"
+        >
+          <div className="font-medium">项目配置 .tracking-harness/mcp.json 存在异常</div>
+          <ul className="space-y-0.5 pl-4 list-disc">
+            {workspaceMcpIssues.map((issue, idx) => (
+              <li key={`${issue.code}-${issue.serverId ?? idx}`} data-testid="workspace-mcp-issue-item">
+                {issue.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {hasSandboxPolicyRestrictions && sandboxPolicy && (
         <div
           data-testid="mcp-sandbox-policy-banner"
@@ -1071,7 +1103,11 @@ export const SettingsMcpSection: React.FC<{
         >
           <div className="flex items-center justify-between">
             <div className="font-semibold">
-              {editingMcpId ? "编辑 MCP 连接器" : "添加 MCP 连接器"}
+              {editingMcpId
+                ? editingServer?.scope === "project"
+                  ? "编辑项目连接器（本机覆盖）"
+                  : "编辑 MCP 连接器"
+                : "添加 MCP 连接器"}
             </div>
             <button
               type="button"
@@ -1584,6 +1620,22 @@ export const SettingsMcpSection: React.FC<{
                       onChange={(e) => void handleToggleMcpServer(srv, e.target.checked)}
                     />
                     <span className="truncate font-semibold">{srv.name}</span>
+                    {srv.scope === "project" && (
+                      <span
+                        data-testid={`mcp-scope-project-${srv.id}`}
+                        className="rounded px-1.5 py-0.5 text-[10px] font-medium border border-strong bg-elevated text-fg"
+                      >
+                        项目
+                      </span>
+                    )}
+                    {srv.scope === "project" && srv.hasLocalOverride && (
+                      <span
+                        data-testid={`mcp-local-override-${srv.id}`}
+                        className="rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
+                      >
+                        本机覆盖
+                      </span>
+                    )}
                     <span
                       className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
                     >
@@ -1768,15 +1820,29 @@ export const SettingsMcpSection: React.FC<{
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </button>
-                  <button
-                    type="button"
-                    title="删除连接器"
-                    aria-label={`删除连接器 ${srv.name}`}
-                    onClick={() => void handleDeleteMcpServer(srv)}
-                    className="rounded-lg p-1.5 hover:bg-hover"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  {srv.scope === "project" ? (
+                    srv.hasLocalOverride ? (
+                      <button
+                        type="button"
+                        title="清除本机覆盖"
+                        aria-label={`重置项目连接器 ${srv.name} 的本机覆盖`}
+                        onClick={() => void handleDeleteMcpServer(srv)}
+                        className="rounded-lg p-1.5 hover:bg-hover"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      </button>
+                    ) : null
+                  ) : (
+                    <button
+                      type="button"
+                      title="删除连接器"
+                      aria-label={`删除连接器 ${srv.name}`}
+                      onClick={() => void handleDeleteMcpServer(srv)}
+                      className="rounded-lg p-1.5 hover:bg-hover"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             );

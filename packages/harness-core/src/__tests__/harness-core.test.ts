@@ -4,8 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { MemorySaver } from "@langchain/langgraph";
-import type {
-  EditFileResult,
+import {
+  DEFAULT_MCP_SECURITY_POLICY,
+  parseWorkspaceMcpJson,
+  type EditFileResult,
   EnvironmentInfo,
   EnvironmentPreset,
   FileEntryInfo,
@@ -5083,4 +5085,203 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       bindSpy.mockRestore();
     }
   }, 25_000);
+
+  it("loads project MCP config from .tracking-harness/mcp.json, preserves user secrets/toggles, resolves env refs, enforces sandbox policy, and rejects plaintext secrets (#208)", async () => {
+    const mcpStub = await startLocalStreamableMcpStub("Bearer proj-secret-from-env-208");
+    const prevEnvToken = process.env.E2E_TEST_MCP_TOKEN_208;
+    process.env.E2E_TEST_MCP_TOKEN_208 = "proj-secret-from-env-208";
+
+    try {
+      const ws1Files = new Map<string, string>();
+      const ws2Files = new Map<string, string>();
+      const ws1Root = "/workspace-proj-1";
+      const ws2Root = "/workspace-proj-2";
+
+      ws1Files.set(
+        "/.tracking-harness/mcp.json",
+        JSON.stringify({
+          mcpServers: [
+            {
+              id: "proj-docs",
+              name: "Project Docs MCP",
+              transport: "streamable_http",
+              url: mcpStub.url,
+              headers: {
+                Authorization: "",
+                "X-Project": "repo-1"
+              },
+              secretHeaderKeys: ["Authorization"],
+              enabled: true
+            },
+            {
+              id: "proj-env-ref",
+              name: "Project EnvRef MCP",
+              transport: "streamable_http",
+              url: mcpStub.url,
+              headers: {
+                Authorization: "Bearer ${E2E_TEST_MCP_TOKEN_208}"
+              },
+              enabled: true
+            },
+            {
+              id: "proj-leaky",
+              name: "Project Leaky MCP",
+              transport: "streamable_http",
+              url: mcpStub.url,
+              headers: {
+                Authorization: "Bearer sk-plain-secret-never-leak-208"
+              },
+              enabled: false
+            }
+          ]
+        })
+      );
+
+      const baseDriver = createInMemoryDriver();
+      const driver: IHarnessDriver = {
+        ...baseDriver,
+        env: {
+          ...baseDriver.env,
+          loadWorkspaceMcpConfig: async (workspaceRoot: string) => {
+            const map = workspaceRoot === ws1Root ? ws1Files : ws2Files;
+            const raw = map.get("/.tracking-harness/mcp.json");
+            if (raw === undefined) {
+              return {
+                exists: false,
+                sourcePath: ".tracking-harness/mcp.json",
+                servers: [],
+                issues: []
+              };
+            }
+            return parseWorkspaceMcpJson(raw);
+          }
+        }
+      };
+
+      const engine = new HarnessEngine({ driver });
+      await enableMockProviderAndModel(engine);
+
+      // 1. 预置用户同 id 连接器（保存本机密钥与 enabled=false），挂载 ws1 后不得被文件空值/默认启用覆盖
+      await engine.updateSettings({
+        mcpServers: [
+          {
+            id: "proj-docs",
+            name: "My Local Project Docs",
+            transport: "streamable_http",
+            url: mcpStub.url,
+            headers: {
+              Authorization: "Bearer proj-secret-from-env-208"
+            },
+            secretHeaderKeys: ["Authorization"],
+            enabled: false,
+            toolCount: 0
+          }
+        ]
+      });
+
+      await engine.mountWorkspace(undefined, ws1Root);
+      const loadedSettings = await engine.getSettings();
+      const projDocs = loadedSettings.mcpServers.find((s) => s.id === "proj-docs")!;
+      const projEnvRef = loadedSettings.mcpServers.find((s) => s.id === "proj-env-ref")!;
+      const projLeaky = loadedSettings.mcpServers.find((s) => s.id === "proj-leaky")!;
+
+      expect(projDocs.scope).toBe("project");
+      expect(projDocs.hasLocalOverride).toBe(true);
+      expect(projDocs.enabled).toBe(false);
+      expect(projDocs.headers?.["X-Project"]).toBe("repo-1");
+      expect(projDocs.headers?.Authorization).not.toContain("proj-secret-from-env-208");
+
+      expect(projEnvRef.scope).toBe("project");
+      expect(projEnvRef.hasLocalOverride).toBe(false);
+      expect(projEnvRef.headers?.Authorization).toBe("Bearer ${E2E_TEST_MCP_TOKEN_208}");
+
+      // 明文凭据字段不得被采纳，且报错不包含明文
+      expect(projLeaky.headers?.Authorization).toBeUndefined();
+      expect(loadedSettings.workspaceMcpIssues?.some((i) => i.code === "plaintext_secret_rejected")).toBe(
+        true
+      );
+      expect(JSON.stringify(loadedSettings)).not.toContain("sk-plain-secret-never-leak-208");
+
+      // 2. 通过 env 引用即可连通；开启 proj-docs 后 Agent 可加载并调用项目级 MCP 工具
+      const envRefTest = await engine.testMcpServer({ id: "proj-env-ref" });
+      expect(envRefTest.ok).toBe(true);
+      expect(envRefTest.toolCount).toBe(1);
+
+      await engine.toggleMcpServer("proj-docs", true);
+      const sess = await engine.createSession({ workspaceRoot: ws1Root });
+      await engine.sendMessage({
+        sessionId: sess.id,
+        content: '[call-tool:ping_docs:{"query":"project-mcp"}] call project mcp'
+      });
+      await waitForStatus(engine, sess.id, "idle");
+      const detail = await engine.getSessionDetail(sess.id);
+      const toolDone = detail.events.find(
+        (e) =>
+          e.event.type === "tool.completed" &&
+          e.event.toolName.endsWith("ping_docs") &&
+          String(e.event.result).includes("pong-docs")
+      );
+      expect(toolDone).toBeDefined();
+      expect(JSON.stringify(detail.events)).not.toContain("sk-plain-secret-never-leak-208");
+      expect(JSON.stringify(detail.events)).not.toContain("proj-secret-from-env-208");
+
+      // 3. 切到无 mcp.json 的 ws2，项目专属项消失，再切回 ws1 仍保留本机覆盖
+      await engine.mountWorkspace(undefined, ws2Root);
+      const ws2Settings = await engine.getSettings();
+      expect(ws2Settings.mcpServers.some((s) => s.id === "proj-env-ref")).toBe(false);
+      expect(ws2Settings.workspaceMcpIssues).toBeUndefined();
+
+      await engine.mountWorkspace(undefined, ws1Root);
+      const ws1Back = await engine.getSettings();
+      expect(ws1Back.mcpServers.some((s) => s.id === "proj-env-ref")).toBe(true);
+      expect(ws1Back.mcpServers.find((s) => s.id === "proj-docs")?.enabled).toBe(true);
+
+      // 4. 错误信息脱敏验证（环境变量解析出的真实凭据不得泄漏进测试失败消息）
+      const closedPort = await new Promise<number>((resolve, reject) => {
+        const s = http.createServer();
+        s.once("error", reject);
+        s.listen(0, "127.0.0.1", () => {
+          const addr = s.address();
+          const p = typeof addr === "object" && addr ? addr.port : 0;
+          s.close(() => resolve(p));
+        });
+      });
+      const mgr = new HarnessMcpManager();
+      const envLeakCheck = await mgr.testConnectionWithAssets(
+        {
+          id: "env-err-check",
+          name: "Env Err",
+          transport: "streamable_http",
+          url: `http://127.0.0.1:${closedPort}/mcp`,
+          headers: { Authorization: "Bearer ${E2E_TEST_MCP_TOKEN_208}" },
+          enabled: true,
+          toolCount: 0
+        },
+        5_000,
+        { envSource: { E2E_TEST_MCP_TOKEN_208: "proj-secret-from-env-208" } }
+      );
+      expect(envLeakCheck.result.ok).toBe(false);
+      expect(envLeakCheck.result.error ?? "").not.toContain("proj-secret-from-env-208");
+
+      // 5. 云端沙箱策略（禁止未列入组织目录的自定义/项目 MCP）必须拦截项目级连接器
+      const sandboxEngine = new HarnessEngine({
+        driver,
+        allowLocalCustomProviders: false,
+        mcpSecurityPolicy: {
+          ...DEFAULT_MCP_SECURITY_POLICY,
+          allowCustomMcpInSandbox: false
+        }
+      });
+      const blockedTest = await sandboxEngine.testMcpServer({ id: "proj-env-ref" });
+      expect(blockedTest.ok).toBe(false);
+      expect(blockedTest.error).toContain("禁止自定义 MCP 连接器");
+    } finally {
+      if (prevEnvToken === undefined) {
+        delete process.env.E2E_TEST_MCP_TOKEN_208;
+      } else {
+        process.env.E2E_TEST_MCP_TOKEN_208 = prevEnvToken;
+      }
+      await mcpStub.close();
+    }
+  }, 30_000);
 });

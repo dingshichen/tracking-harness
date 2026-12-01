@@ -966,6 +966,7 @@ export interface HarnessUiState {
   mountFolder: (rootPath: string) => Promise<void>;
   listGitBranches: () => Promise<GitBranchList>;
   checkoutGitBranch: (branch: string) => Promise<void>;
+  refreshSettings: () => Promise<void>;
   refreshCustomizeAssets: () => Promise<void>;
   toggleSkill: (id: string, enabled: boolean) => Promise<SkillSummary>;
   readSkillContent: (input: { id?: string; path?: string }) => Promise<{
@@ -5707,6 +5708,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         break;
       case "settings":
         set({ settingsModalOpen: open, settingsFocusSection: null, ...(open ? { toastMessage: null } : {}) });
+        if (open && get().connected) {
+          void get().refreshSettings();
+        }
         break;
     }
   },
@@ -5721,6 +5725,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       settingsFocusSection: section ?? null,
       toastMessage: null
     });
+    if (get().connected) {
+      void get().refreshSettings();
+    }
   },
 
   clearSettingsFocusSection: () => set({ settingsFocusSection: null }),
@@ -5844,10 +5851,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         const mountedEnv = await client.call("workspace.mount", {
           rootPath: targetRoot!
         });
-        const [tree, skills, memories] = await Promise.all([
+        const [tree, skills, memories, latestSettings] = await Promise.all([
           client.call("workspace.tree", { maxDepth: 3 }),
           client.call("skills.list"),
-          client.call("memories.list")
+          client.call("memories.list"),
+          client.call("settings.get").catch(() => null)
         ]);
         if (startEpoch !== serverEpoch || get().activeSessionId !== null) return;
         const mountedPresetRoot = mountedEnv.gitRepoRoot || mountedEnv.activeRoot || targetRoot;
@@ -5856,12 +5864,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           workspaceTree: tree,
           skills,
           memories,
+          ...(latestSettings && Array.isArray(latestSettings.mcpServers)
+            ? { settings: latestSettings }
+            : {}),
           recentWorkspaceRoots: mergeRecentWorkspaceRoots(
             s.recentWorkspaceRoots,
             mountedPresetRoot ? [mountedPresetRoot] : []
           ),
           pendingSessionUseWorktree: isEnvironmentGitRepo(mountedEnv)
-            ? (options?.useWorktree ?? Boolean(settings?.worktreePreferences?.defaultUseWorktree))
+            ? (options?.useWorktree ?? Boolean((latestSettings ?? settings)?.worktreePreferences?.defaultUseWorktree))
             : false
         }));
       }
@@ -7562,7 +7573,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       "workspace.mount",
       activeSessionId ? { sessionId: activeSessionId, rootPath } : { rootPath }
     );
-    const [treeRes, skillsRes, memoriesRes] = await Promise.all([
+    const [treeRes, skillsRes, memoriesRes, settingsRes] = await Promise.all([
       client
         .call(
           "workspace.tree",
@@ -7570,7 +7581,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         )
         .catch(() => null),
       client.call("skills.list").catch(() => null),
-      client.call("memories.list").catch(() => null)
+      client.call("memories.list").catch(() => null),
+      client.call("settings.get").catch(() => null)
     ]);
     const mountedRoot = env.gitRepoRoot || env.activeRoot || rootPath;
     const nextWorkspaceRoot = env.activeRoot || rootPath;
@@ -7582,6 +7594,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       workspaceTree: Array.isArray(treeRes) ? treeRes : s.workspaceTree,
       skills: Array.isArray(skillsRes) ? skillsRes : s.skills,
       memories: Array.isArray(memoriesRes) ? memoriesRes : s.memories,
+      ...(settingsRes && Array.isArray(settingsRes.mcpServers) ? { settings: settingsRes } : {}),
       recentWorkspaceRoots: mergeRecentWorkspaceRoots(
         s.recentWorkspaceRoots,
         mountedRoot ? [mountedRoot] : []
@@ -7657,21 +7670,38 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       "workspace.checkoutBranch",
       activeSessionId ? { sessionId: activeSessionId, branch } : { branch }
     );
-    const [tree, skills, memories] = await Promise.all([
+    const [tree, skills, memories, latestSettings] = await Promise.all([
       client.call(
         "workspace.tree",
         activeSessionId ? { sessionId: activeSessionId, maxDepth: 3 } : { maxDepth: 3 }
       ),
       client.call("skills.list"),
-      client.call("memories.list")
+      client.call("memories.list"),
+      client.call("settings.get").catch(() => null)
     ]);
     set({
       environment: env,
       workspaceTree: tree,
       skills,
-      memories
+      memories,
+      ...(latestSettings && Array.isArray(latestSettings.mcpServers)
+        ? { settings: latestSettings }
+        : {})
     });
     await refreshBaselineContext(get, set);
+  },
+
+  refreshSettings: async () => {
+    const { client } = get();
+    if (!client || typeof client.call !== "function") return;
+    try {
+      const latest = await client.call("settings.get");
+      if (latest && Array.isArray(latest.mcpServers)) {
+        set({ settings: latest });
+      }
+    } catch {
+      // 忽略离线或测试简化 mock 场景下的静默刷新失败
+    }
   },
 
   refreshCustomizeAssets: async () => {

@@ -417,4 +417,53 @@ describe("driver-sandbox", () => {
     await expect(fsDriver.stat("../../etc/passwd")).rejects.toThrow(/traversal denied/);
     await expect(fsDriver.stat("/non-existent.txt")).rejects.toThrow(/ENOENT/);
   });
+
+  it("loads workspace .tracking-harness/mcp.json in sandbox env driver with plaintext rejection (#208)", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-sbx-mcp-208-"));
+    tmpDirs.push(base);
+    const ws = path.join(base, "ws");
+    const dataDir = path.join(base, "data");
+    await fs.mkdir(path.join(ws, ".tracking-harness"), { recursive: true });
+    await fs.mkdir(dataDir, { recursive: true });
+
+    const driver = createSandboxDriver({
+      sandboxId: "sbx-mcp-208",
+      workspaceRoot: ws,
+      dataDir,
+      dbPath: path.join(dataDir, "harness.db")
+    });
+    cleanups.push(() => driver.close());
+
+    const emptyRes = await driver.env.loadWorkspaceMcpConfig!(ws);
+    expect(emptyRes.exists).toBe(false);
+    expect(emptyRes.servers).toEqual([]);
+
+    await fs.writeFile(
+      path.join(ws, ".tracking-harness", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          "sbx-docs": {
+            transport: "streamable_http",
+            url: "https://mcp.trusted.corp/mcp",
+            headers: {
+              Authorization: "Bearer ${SBX_DOCS_TOKEN}",
+              "X-Leak": "ghp_sandboxplaintext999999"
+            }
+          }
+        }
+      }),
+      "utf8"
+    );
+
+    const loaded = await driver.env.loadWorkspaceMcpConfig!(ws);
+    expect(loaded.exists).toBe(true);
+    expect(loaded.servers).toHaveLength(1);
+    expect(loaded.servers[0]?.id).toBe("sbx-docs");
+    expect(loaded.servers[0]?.scope).toBe("project");
+    expect(loaded.servers[0]?.headers).toEqual({
+      Authorization: "Bearer ${SBX_DOCS_TOKEN}"
+    });
+    expect(loaded.issues.some((i) => i.code === "plaintext_secret_rejected")).toBe(true);
+    expect(loaded.issues.map((i) => i.message).join("\n")).not.toContain("ghp_sandboxplaintext999999");
+  });
 });

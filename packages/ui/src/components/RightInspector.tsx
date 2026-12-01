@@ -1391,6 +1391,11 @@ export const RightInspector: React.FC<{
                         <span className="truncate text-fg">
                           {srv.name}
                         </span>
+                        {srv.scope === "project" && (
+                          <span className="shrink-0 rounded px-1 py-0.5 text-[9px] bg-elevated text-fg-muted border border-subtle">
+                            项目
+                          </span>
+                        )}
                       </div>
                       <span
                         className={`shrink-0 text-[10px] ${srv.enabled ? "text-accent" : "text-fg-muted"}`}

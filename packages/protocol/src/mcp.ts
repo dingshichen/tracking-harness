@@ -3,6 +3,19 @@ import { McpServerConfigSchema, type McpServerConfig } from "./models.js";
 
 const MCP_SECRET_MASK_GLYPH = "••••";
 
+const ENV_REF_ONLY_PATTERN = /^\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}$/;
+const AUTH_ENV_REF_PATTERN = /^(?:Bearer|Basic|Token)\s+\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}$/i;
+
+/**
+ * 判断值是否为安全的环境变量引用（如 `${GITHUB_TOKEN}`、`${env:API_KEY}` 或 `Bearer ${MCP_TOKEN}`）。
+ * @author ding.shichen
+ */
+export function isSafeMcpEnvReferenceValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return ENV_REF_ONLY_PATTERN.test(trimmed) || AUTH_ENV_REF_PATTERN.test(trimmed);
+}
+
 const SENSITIVE_KEY_PATTERN =
   /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)$/i;
 const SENSITIVE_KEY_TOKEN_PATTERN =
@@ -87,9 +100,11 @@ export function redactMcpRecord(
   const out: Record<string, string> = {};
   const secretSet = new Set<string>(explicitSecretKeys ?? []);
   for (const [key, value] of Object.entries(record)) {
+    const trimmed = value.trim();
+    const isEmptyOrEnvRef = trimmed === "" || isSafeMcpEnvReferenceValue(trimmed);
     if (isSensitiveMcpEntry(key, value, explicitSecretKeys)) {
       secretSet.add(key);
-      out[key] = maskMcpSecretValue(value);
+      out[key] = isEmptyOrEnvRef ? value : maskMcpSecretValue(value);
     } else {
       out[key] = value;
     }

@@ -469,6 +469,42 @@ export class DeterministicMockChatModel extends BaseChatModel {
       };
     }
 
+    if (lower.includes("[call-tool:")) {
+      const match = prompt.match(/\[call-tool:([^:\]\s]+)(?::([^\]]+))?\]/i);
+      const requested = match?.[1]?.trim();
+      const rawJsonArgs = match?.[2]?.trim();
+      if (requested) {
+        const matchedTool =
+          this.boundToolNames.find((name) => name === requested) ??
+          this.boundToolNames.find(
+            (name) => name.endsWith(`__${requested}`) || name.endsWith(`_${requested}`)
+          );
+        if (matchedTool) {
+          let parsedArgs: Record<string, unknown> = {};
+          if (rawJsonArgs) {
+            try {
+              const maybe = JSON.parse(rawJsonArgs);
+              if (maybe && typeof maybe === "object" && !Array.isArray(maybe)) {
+                parsedArgs = maybe as Record<string, unknown>;
+              }
+            } catch {
+              parsedArgs = {};
+            }
+          }
+          return {
+            reasoning: `Calling bound tool ${matchedTool} as requested.`,
+            content: "",
+            toolCalls: [
+              {
+                name: matchedTool,
+                args: parsedArgs
+              }
+            ]
+          };
+        }
+      }
+    }
+
     if (lower.includes("[read:") && this.boundToolNames.includes("read_file")) {
       const match = prompt.match(/\[read:([^\]]+)\]/i);
       const filePath = match?.[1]?.trim() || "/mock-note.md";
