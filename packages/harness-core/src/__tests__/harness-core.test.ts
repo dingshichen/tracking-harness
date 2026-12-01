@@ -2529,6 +2529,156 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     expect(recoveredDetail.session.control?.allowRemoteControl).toBe(false);
     expect(recoveredDetail.session.control?.controlEpoch).toBe(1);
   }, 20_000);
+
+  it("allows another client to resume or abort awaiting_takeover when allowRemoteControl is disabled without opening running takeover (#211)", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    await engine.updateSettings({
+      worktreePreferences: { defaultAllowRemoteControl: false }
+    });
+
+    const session = await engine.createSession({ title: "Closed Remote Takeover Handoff" });
+
+    // 1. 设备 A 发起并触发验证码 Human Takeover，策略关闭远程接管
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[takeover] 远程接管关闭下的人工接管交还",
+      clientId: "client-a",
+      deviceLabel: "设备 A"
+    });
+    await waitForStatus(engine, session.id, "awaiting_takeover");
+
+    const awaitingDetail = await engine.getSessionDetail(session.id);
+    expect(awaitingDetail.session.control?.controllerClientId).toBe("client-a");
+    expect(awaitingDetail.session.control?.controlEpoch).toBe(1);
+    expect(awaitingDetail.session.control?.allowRemoteControl).toBe(false);
+
+    const req1 = awaitingDetail.events.find((e) => e.event.type === "takeover.requested");
+    expect(req1?.event.type).toBe("takeover.requested");
+    const interrupt1Id = req1?.event.type === "takeover.requested" ? req1.event.interruptId : "";
+
+    // awaiting_takeover 期间其他非人工接管动作仍严格受 allowRemoteControl=false 拒绝
+    const deniedMsg = "该会话未开启远程接管，无法从其他窗口接手。";
+    await expect(
+      engine.takeoverSessionControl({
+        sessionId: session.id,
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(deniedMsg);
+    await expect(
+      engine.steerTurn(session.id, "非法纠偏211", {
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(deniedMsg);
+    await expect(
+      engine.abortRun(session.id, {
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(deniedMsg);
+
+    // 2. 设备 B 直接交还（resumed）必须成功，且不转移会话控制权、不递增 controlEpoch
+    const resumedRes = await engine.resumeTakeover({
+      sessionId: session.id,
+      interruptId: interrupt1Id,
+      resolution: "resumed",
+      note: "设备 B 完成人机验证",
+      clientId: "client-b",
+      deviceLabel: "设备 B"
+    });
+    expect(resumedRes.resumed).toBe(true);
+    await waitForStatus(engine, session.id, "idle");
+
+    const afterResume = await engine.getSessionDetail(session.id);
+    expect(afterResume.session.control?.controllerClientId).toBe("client-a");
+    expect(afterResume.session.control?.controlEpoch).toBe(1);
+    expect(afterResume.session.control?.allowRemoteControl).toBe(false);
+    expect(afterResume.events.filter((e) => e.event.type === "control.transferred")).toHaveLength(1);
+    expect(
+      afterResume.events.some(
+        (e) =>
+          e.event.type === "takeover.resolved" &&
+          e.event.interruptId === interrupt1Id &&
+          e.event.resolution === "resumed"
+      )
+    ).toBe(true);
+
+    // 3. 设备 A 再次触发登录接管，设备 B 取消接管（aborted）同样必须成功
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[takeover:login] 远程接管关闭下的登录墙取消",
+      clientId: "client-a",
+      deviceLabel: "设备 A"
+    });
+    await waitForStatus(engine, session.id, "awaiting_takeover");
+
+    const detail2 = await engine.getSessionDetail(session.id);
+    const req2 = [...detail2.events].reverse().find((e) => e.event.type === "takeover.requested");
+    expect(req2?.event.type).toBe("takeover.requested");
+    const interrupt2Id = req2?.event.type === "takeover.requested" ? req2.event.interruptId : "";
+
+    const abortedRes = await engine.resumeTakeover({
+      sessionId: session.id,
+      interruptId: interrupt2Id,
+      resolution: "aborted",
+      clientId: "client-b",
+      deviceLabel: "设备 B"
+    });
+    expect(abortedRes.resumed).toBe(true);
+    await waitForStatus(engine, session.id, "idle");
+
+    const afterAbort = await engine.getSessionDetail(session.id);
+    const resolvedAbort = [...afterAbort.events]
+      .reverse()
+      .find((e) => e.event.type === "takeover.resolved");
+    expect(
+      resolvedAbort?.event.type === "takeover.resolved" ? resolvedAbort.event.resolution : ""
+    ).toBe("aborted");
+    const toolDone = [...afterAbort.events]
+      .reverse()
+      .find((e) => e.event.type === "tool.completed" && e.event.toolName === "browser_request_takeover");
+    expect(toolDone?.event.type === "tool.completed" ? toolDone.event.result : "").toContain(
+      "takeover_aborted"
+    );
+    expect(afterAbort.session.control?.controllerClientId).toBe("client-a");
+    expect(afterAbort.session.control?.controlEpoch).toBe(1);
+    expect(afterAbort.session.control?.allowRemoteControl).toBe(false);
+
+    // 4. 运行态仍严格禁止第二设备远程抢权
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[slow-tool:800] 确认运行中仍禁止远程抢权",
+      clientId: "client-a",
+      deviceLabel: "设备 A"
+    });
+    await waitForStatus(engine, session.id, "running");
+
+    await expect(
+      engine.takeoverSessionControl({
+        sessionId: session.id,
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(deniedMsg);
+    await expect(
+      engine.steerTurn(session.id, "运行态非法纠偏211", {
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(deniedMsg);
+    await expect(
+      engine.abortRun(session.id, {
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(deniedMsg);
+
+    await waitForStatus(engine, session.id, "idle", 10_000);
+  }, 20_000);
 });
 
 async function startLocalStreamableMcpStub(requiredAuthHeader?: string) {

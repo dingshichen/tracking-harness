@@ -524,17 +524,19 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         ? "请先在接管画面完成验证或登录并交还 Agent 后再继续。斜杠命令（/）仍可使用。"
         : "等待你在上方回答澄清问题后继续。斜杠命令（/）仍可使用。";
   const composerPlaceholder =
-    controlRole === "taken_over"
-      ? "已在其他设备被接管，请先重新接管此会话..."
-      : controlRole === "observer"
-        ? remoteTakeoverClosed
-          ? "正在其他设备运行，未开放远程接管"
-          : "正在其他设备运行，请先接管此会话..."
-        : isCloudOfflineReadOnly
-          ? "当前离线只读，请先恢复连线或选择「在本机继续」..."
-          : isAwaitingInterrupt
-            ? "请先处理上方的待确认提示..."
-            : "输入 / 查看快捷命令";
+    isAwaitingInterrupt && awaitingKind === "takeover"
+      ? "请先处理上方的待确认提示..."
+      : controlRole === "taken_over"
+        ? "已在其他设备被接管，请先重新接管此会话..."
+        : controlRole === "observer"
+          ? remoteTakeoverClosed
+            ? "正在其他设备运行，未开放远程接管"
+            : "正在其他设备运行，请先接管此会话..."
+          : isCloudOfflineReadOnly
+            ? "当前离线只读，请先恢复连线或选择「在本机继续」..."
+            : isAwaitingInterrupt
+              ? "请先处理上方的待确认提示..."
+              : "输入 / 查看快捷命令";
   const [modelWarning, setModelWarning] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);

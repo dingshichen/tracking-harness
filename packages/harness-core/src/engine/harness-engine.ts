@@ -1547,14 +1547,19 @@ export class HarnessEngine {
       return currentControl;
     }
 
-    if (currentControl.allowRemoteControl === false) {
-      throw new Error("该会话未开启远程接管，无法从其他窗口接手。");
-    }
-
     const canAutoClaimAwaitingTakeover =
       Boolean(options.allowAutoClaimWhenAwaitingTakeover) &&
       (session.status === "awaiting_takeover" ||
         this.pendingInterrupts.get(session.id)?.kind === "takeover");
+
+    if (currentControl.allowRemoteControl === false) {
+      if (canAutoClaimAwaitingTakeover) {
+        // 关闭远程接管时允许另一设备完成 Human Takeover 的交还或取消，
+        // 但保持原设备控制权与 controlEpoch 不变，避免原设备失权或放开运行中远程抢权。
+        return currentControl;
+      }
+      throw new Error("该会话未开启远程接管，无法从其他窗口接手。");
+    }
 
     if ((options.allowAutoClaimWhenIdle && session.status === "idle") || canAutoClaimAwaitingTakeover) {
       const nextControl: SessionControlState = {

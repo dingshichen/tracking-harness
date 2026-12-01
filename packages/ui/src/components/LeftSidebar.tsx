@@ -617,7 +617,9 @@ export const LeftSidebar: React.FC = () => {
                 );
                 const statusLabel =
                   item.control?.allowRemoteControl === false
-                    ? `${formatSessionStatusLabel(item.status)} · 未开放接管`
+                    ? item.status === "awaiting_takeover"
+                      ? formatSessionStatusLabel(item.status)
+                      : `${formatSessionStatusLabel(item.status)} · 未开放接管`
                     : isRemoteControlled
                       ? `${formatSessionStatusLabel(item.status)} · 可接管`
                       : formatSessionStatusLabel(item.status);
@@ -1023,7 +1025,9 @@ export const LeftSidebar: React.FC = () => {
                   );
                   const tagText =
                     item.control?.allowRemoteControl === false
-                      ? `${formatSessionStatusLabel(item.status)} · 未开放接管`
+                      ? item.status === "awaiting_takeover"
+                        ? formatSessionStatusLabel(item.status)
+                        : `${formatSessionStatusLabel(item.status)} · 未开放接管`
                       : isRemote
                         ? `${formatSessionStatusLabel(item.status)} · 可接管`
                         : formatSessionStatusLabel(item.status);
