@@ -12936,6 +12936,9 @@ async function main() {
 
       const createdLocalIds = [];
       let localDelayMode = "none"; // "none" | "slow" | "error_get"
+      let routeActive23b = true;
+      let bGatePromise = null;
+      let resolveBGate = null;
       let origSettings = null;
 
       try {
@@ -12986,7 +12989,22 @@ async function main() {
           throw new Error("23b 本机快响切换不应展示 chat-thread-skeleton");
         }
 
-        // 2. 注入延迟，验证本机⇄云端切回本机时展示列表骨架（且不出现「暂无对话记录」）
+        // 2. 注入阻塞门控并模拟本机缓存过期，验证本机冷加载列表时展示骨架且不出现「暂无对话记录」或空白欢迎页
+        const safeContinue23b = async (route) => {
+          if (!routeActive23b) return;
+          try {
+            await route.continue();
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (
+              msg.includes("Route is already handled") ||
+              msg.includes("Target page, context or browser has been closed")
+            ) {
+              return;
+            }
+            throw err;
+          }
+        };
         await desktopPage.route("**/rpc", async (route) => {
           const req = route.request();
           let parsed = null;
@@ -12995,27 +13013,38 @@ async function main() {
           } catch {
             parsed = null;
           }
-          if (localDelayMode === "slow" && parsed && (parsed.method === "session.list" || parsed.method === "session.get")) {
-            await new Promise((r) => setTimeout(r, 950));
-            await route.continue();
+          if (
+            localDelayMode === "slow" &&
+            parsed &&
+            (parsed.method === "session.list" || parsed.method === "session.get") &&
+            bGatePromise
+          ) {
+            await bGatePromise;
+            await safeContinue23b(route);
             return;
           }
           if (localDelayMode === "error_get" && parsed && parsed.method === "session.get") {
-            await route.fulfill({
-              status: 200,
-              contentType: "application/json",
-              body: JSON.stringify({
-                jsonrpc: "2.0",
-                id: parsed.id,
-                error: { code: -32000, message: "本机守护进程读取超时" }
+            if (!routeActive23b) return;
+            await route
+              .fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: parsed.id,
+                  error: { code: -32000, message: "本机守护进程读取超时" }
+                })
               })
-            });
+              .catch(() => {});
             return;
           }
-          await route.continue();
+          await safeContinue23b(route);
         });
 
         await desktopPage.getByTestId("session-source-cloud-btn").click();
+        await desktopPage
+          .locator('[data-testid="desktop-cloud-workspace-bar"]')
+          .waitFor({ state: "visible", timeout: 10_000 });
         await desktopPage.waitForFunction(
           () =>
             Boolean(
@@ -13025,31 +13054,51 @@ async function main() {
           undefined,
           { timeout: 10_000 }
         );
+        await desktopPage.evaluate(() => {
+          const realNow = Date.now;
+          window.__auditRealDateNow23b = realNow;
+          const base = realNow();
+          Date.now = () => base + 6 * 60 * 1000;
+        });
+        bGatePromise = new Promise((res) => {
+          resolveBGate = res;
+        });
         localDelayMode = "slow";
         await desktopPage.getByTestId("session-source-local-btn").click();
-        const localListSkeleton = sidebar.getByTestId("sidebar-sessions-skeleton");
+        await desktopPage.evaluate(() => {
+          if (window.__auditRealDateNow23b) {
+            Date.now = window.__auditRealDateNow23b;
+            delete window.__auditRealDateNow23b;
+          }
+        });
+        const sidebarAfterReload = desktopPage.locator('aside[aria-label="左侧导航栏"]');
+        const localListSkeleton = sidebarAfterReload.getByTestId("sidebar-sessions-skeleton");
         await localListSkeleton.waitFor({ state: "visible", timeout: 5_000 });
-        if (((await sidebar.textContent()) ?? "").includes("暂无对话记录")) {
-          throw new Error("23b 切回本机加载期间不得闪出「暂无对话记录」");
+        if (((await sidebarAfterReload.textContent()) ?? "").includes("暂无对话记录")) {
+          throw new Error("23b 本机冷加载期间不得闪出「暂无对话记录」");
+        }
+        if ((await desktopPage.getByTestId("empty-session-welcome-wrapper").count()) !== 0) {
+          throw new Error("23b 本机冷加载期间不得闪出空白欢迎页");
+        }
+        localDelayMode = "none";
+        if (resolveBGate) {
+          resolveBGate();
+          resolveBGate = null;
+          bGatePromise = null;
         }
         await localRowA.waitFor({ state: "visible", timeout: 10_000 });
 
         // 3. 本机慢响应点开会话 B：立即选中、展示对话骨架（浅色）、返回真实内容
+        await localRowA.click();
         await desktopPage
           .locator('[data-message-role="assistant"]')
           .filter({ hasText: "本机会话 A 内容" })
           .first()
-          .waitFor({ state: "visible", timeout: 8_000 })
-          .catch(async () => {
-            localDelayMode = "none";
-            await localRowA.click();
-            await desktopPage
-              .locator('[data-message-role="assistant"]')
-              .filter({ hasText: "本机会话 A 内容" })
-              .first()
-              .waitFor({ state: "visible", timeout: 8_000 });
-            localDelayMode = "slow";
-          });
+          .waitFor({ state: "visible", timeout: 8_000 });
+        bGatePromise = new Promise((res) => {
+          resolveBGate = res;
+        });
+        localDelayMode = "slow";
 
         await localRowB.click();
         const localChatSkeleton = desktopPage.getByTestId("chat-thread-skeleton");
@@ -13059,6 +13108,12 @@ async function main() {
           throw new Error(`23b 本机对话骨架布局溢出: ${JSON.stringify(localChatTelemetry)}`);
         }
         const localChatSkeletonShot = await snap(desktopPage, "23c-local-chat-skeleton-light.png");
+        localDelayMode = "none";
+        if (resolveBGate) {
+          resolveBGate();
+          resolveBGate = null;
+          bGatePromise = null;
+        }
         await localChatSkeleton.waitFor({ state: "hidden", timeout: 10_000 });
         await desktopPage
           .locator('[data-message-role="assistant"]')
@@ -13088,7 +13143,22 @@ async function main() {
           localChatTelemetry
         };
       } finally {
+        routeActive23b = false;
         localDelayMode = "none";
+        if (resolveBGate) {
+          resolveBGate();
+          resolveBGate = null;
+        }
+        bGatePromise = null;
+        await desktopPage
+          .evaluate(() => {
+            if (window.__auditRealDateNow23b) {
+              Date.now = window.__auditRealDateNow23b;
+              delete window.__auditRealDateNow23b;
+            }
+          })
+          .catch(() => {});
+        await new Promise((r) => setTimeout(r, 20));
         await desktopPage.unroute("**/rpc").catch(() => {});
         const localBtn = desktopPage.getByTestId("session-source-local-btn");
         if (await localBtn.isVisible().catch(() => false)) {
@@ -13101,6 +13171,421 @@ async function main() {
           await rpcLocal("settings.update", { activeModelId: origSettings.activeModelId }, "23b-restore-model").catch(
             () => {}
           );
+        }
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
+    // 23c. Issue #227：本机/云端切换时会话列表与当前对话内存缓存、先展示再后台刷新与失败保留
+    await runScenario(scenarios, "23c-session-memory-cache-roundtrip", async () => {
+      const rpcLocal227 = async (method, params = {}, id = `227-local-${Date.now()}`) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`23c Local RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+      const rpcCloud227 = async (method, params = {}, id = `227-cloud-${Date.now()}`) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`23c Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        return json.result;
+      };
+
+      const pollIdle = async (rpcFn, sessionId, label) => {
+        const deadline = Date.now() + 15_000;
+        while (Date.now() < deadline) {
+          const det = await rpcFn("session.get", { sessionId }, `227-poll-${Date.now()}`);
+          if (det?.session?.status === "idle") return det;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        throw new Error(`23c 等待会话 idle 超时: ${label}`);
+      };
+
+      let origLocalSettings = null;
+      let origCloudSettings = null;
+      let localSettingsPatched = false;
+      let cloudSettingsPatched = false;
+      const createdLocalIds = [];
+      const createdCloudIds = [];
+      let routeMode = "none"; // "none" | "gate_local" | "gate_cloud" | "error_cloud"
+      let routeActive23c = true;
+      let localGatePromise = null;
+      let resolveLocalGate = null;
+      let cloudGatePromise = null;
+      let resolveCloudGate = null;
+      const safeContinue23c = async (route) => {
+        if (!routeActive23c) return;
+        try {
+          await route.continue();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (
+            msg.includes("Route is already handled") ||
+            msg.includes("Target page, context or browser has been closed")
+          ) {
+            return;
+          }
+          throw err;
+        }
+      };
+
+      try {
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        origLocalSettings = await rpcLocal227("settings.get", {}, "227-orig-local-settings");
+        origCloudSettings = await rpcCloud227("settings.get", {}, "227-orig-cloud-settings");
+
+        const localMock = (origLocalSettings?.models ?? []).find(
+          (m) => m.enabled !== false && (m.provider === "mock" || String(m.model).includes("mock"))
+        );
+        if (!localMock) {
+          await rpcLocal227(
+            "settings.update",
+            {
+              activeModelId: "prov-mock-227::mock-echo-agent",
+              providers: [
+                ...(origLocalSettings?.providers ?? []).filter((p) => p.id !== "prov-mock-227"),
+                { id: "prov-mock-227", name: "Mock Cache 227", type: "mock", enabled: true }
+              ],
+              models: [
+                ...(origLocalSettings?.models ?? []).filter(
+                  (m) => m.id !== "prov-mock-227::mock-echo-agent"
+                ),
+                {
+                  id: "prov-mock-227::mock-echo-agent",
+                  providerId: "prov-mock-227",
+                  provider: "mock",
+                  model: "mock-echo-agent",
+                  label: "Mock Cache 227",
+                  enabled: true,
+                  supportsReasoning: true,
+                  reasoningEffort: "medium",
+                  contextWindowTokens: 128000,
+                  maxOutputTokens: 4096,
+                  temperature: 0.2,
+                  fallbackModels: []
+                }
+              ]
+            },
+            "227-patch-local-model"
+          );
+          localSettingsPatched = true;
+        } else if (origLocalSettings?.activeModelId !== localMock.id) {
+          await rpcLocal227("settings.update", { activeModelId: localMock.id }, "227-sel-local-mock");
+          localSettingsPatched = true;
+        }
+
+        const cloudMock = (origCloudSettings?.models ?? []).find(
+          (m) => m.enabled !== false && (m.provider === "mock" || String(m.model).includes("mock"))
+        );
+        if (cloudMock && origCloudSettings?.activeModelId !== cloudMock.id) {
+          await rpcCloud227("settings.update", { activeModelId: cloudMock.id }, "227-sel-cloud-mock");
+          cloudSettingsPatched = true;
+        }
+
+        const l1 = await rpcLocal227("session.create", { title: "缓存验证本机一" }, "227-l1");
+        createdLocalIds.push(l1.id);
+        await rpcLocal227("session.send", { sessionId: l1.id, content: "本机缓存初始消息_227" }, "227-send-l1");
+        await pollIdle(rpcLocal227, l1.id, "l1");
+
+        const c1 = await rpcCloud227("session.create", { title: "缓存验证云端一" }, "227-c1");
+        createdCloudIds.push(c1.id);
+        await rpcCloud227("session.send", { sessionId: c1.id, content: "云端缓存初始消息_227" }, "227-send-c1");
+        await pollIdle(rpcCloud227, c1.id, "c1");
+
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        const sidebar = desktopPage.locator('aside[aria-label="左侧导航栏"]');
+        await sidebar.waitFor({ state: "visible", timeout: 15_000 });
+        if (!(await desktopPage.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+          const expandRight = desktopPage.getByRole("button", { name: "展开右侧检查器", exact: true });
+          if (await expandRight.isVisible().catch(() => false)) {
+            await expandRight.click();
+            await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
+          }
+        }
+        await sidebar.locator(`[data-session-id="${l1.id}"] button`).first().waitFor({ state: "visible", timeout: 10_000 });
+        await sidebar.locator(`[data-session-id="${l1.id}"] button`).first().click();
+        const mainCol = desktopPage.locator('[data-testid="main-conversation-column"]');
+        await mainCol.getByText("本机缓存初始消息_227").first().waitFor({ state: "visible", timeout: 10_000 });
+
+        await desktopPage.route("**/rpc", async (route) => {
+          const req = route.request();
+          const url = req.url();
+          let parsed = null;
+          try {
+            parsed = req.postDataJSON();
+          } catch {
+            parsed = null;
+          }
+          const isLocalReq = url.startsWith(serverUrl);
+          const isCloudReq = url.startsWith(controlPlaneUrl);
+          if (
+            routeMode === "gate_local" &&
+            isLocalReq &&
+            parsed &&
+            (parsed.method === "session.list" || parsed.method === "session.get") &&
+            localGatePromise
+          ) {
+            await localGatePromise;
+          } else if (
+            routeMode === "gate_cloud" &&
+            isCloudReq &&
+            parsed &&
+            (parsed.method === "session.list" || parsed.method === "session.get") &&
+            cloudGatePromise
+          ) {
+            await cloudGatePromise;
+          } else if (
+            routeMode === "error_cloud" &&
+            isCloudReq &&
+            parsed &&
+            (parsed.method === "session.get" || parsed.method === "session.list")
+          ) {
+            if (!routeActive23c) return;
+            await route
+              .fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: parsed.id,
+                  error: { code: -32000, message: "模拟云端刷新超时 (504)" }
+                })
+              })
+              .catch(() => {});
+            return;
+          }
+          await safeContinue23c(route);
+        });
+
+        // A. 首次切云端（未命中缓存）：阻塞 cloud 请求验证 #223 列表骨架，放行后加载并建立云端缓存
+        cloudGatePromise = new Promise((res) => {
+          resolveCloudGate = res;
+        });
+        routeMode = "gate_cloud";
+        await desktopPage.getByTestId("session-source-cloud-btn").click();
+        await sidebar.getByTestId("sidebar-sessions-skeleton").waitFor({ state: "visible", timeout: 5_000 });
+        if (((await sidebar.textContent()) ?? "").includes("暂无对话记录")) {
+          throw new Error("23c 首次切云端骨架期不应闪出「暂无对话记录」");
+        }
+        if ((await desktopPage.getByTestId("empty-session-welcome-wrapper").count()) !== 0) {
+          throw new Error("23c 首次切云端骨架期不应闪出空白欢迎页");
+        }
+        routeMode = "none";
+        if (resolveCloudGate) {
+          resolveCloudGate();
+          resolveCloudGate = null;
+          cloudGatePromise = null;
+        }
+        await sidebar.locator(`[data-session-id="${c1.id}"] button`).first().waitFor({ state: "visible", timeout: 10_000 });
+        await sidebar.locator(`[data-session-id="${c1.id}"] button`).first().click();
+        await mainCol.getByText("云端缓存初始消息_227").first().waitFor({ state: "visible", timeout: 10_000 });
+
+        // B. 云端期间本机服务端新增 l2 与更新 l1；切回本机时先 0ms 展示缓存，挂起服务端期无骨架/空态/串读，放行后无缝更新
+        const l2 = await rpcLocal227("session.create", { title: "缓存后台本机二" }, "227-l2");
+        createdLocalIds.push(l2.id);
+        await rpcLocal227("session.send", { sessionId: l1.id, content: "本机后台更新消息_227" }, "227-send-l1-2");
+        await pollIdle(rpcLocal227, l1.id, "l1-updated");
+
+        localGatePromise = new Promise((res) => {
+          resolveLocalGate = res;
+        });
+        routeMode = "gate_local";
+        await desktopPage.getByTestId("session-source-local-btn").click();
+
+        await desktopPage.waitForFunction(
+          () => document.querySelector('[data-testid="environment-host-label"]')?.textContent?.trim() === "本机",
+          undefined,
+          { timeout: 5_000 }
+        );
+        await sidebar.locator(`[data-session-id="${l1.id}"]`).waitFor({ state: "visible", timeout: 3_000 });
+        await mainCol.getByText("本机缓存初始消息_227").first().waitFor({ state: "visible", timeout: 3_000 });
+
+        if ((await sidebar.getByTestId("sidebar-sessions-skeleton").count()) !== 0) {
+          throw new Error("23c 切回本机命中缓存不得闪出列表骨架");
+        }
+        if ((await desktopPage.getByTestId("chat-thread-skeleton").count()) !== 0) {
+          throw new Error("23c 切回本机命中缓存不得闪出对话骨架");
+        }
+        if ((await desktopPage.getByTestId("empty-session-welcome-wrapper").count()) !== 0) {
+          throw new Error("23c 切回本机命中缓存不得闪出空白欢迎页");
+        }
+        const sidebarBeforeLocalRefresh = (await sidebar.textContent()) ?? "";
+        if (sidebarBeforeLocalRefresh.includes("暂无对话记录")) {
+          throw new Error("23c 切回本机命中缓存不得闪出「暂无对话记录」");
+        }
+        if ((await sidebar.locator(`[data-session-id="${c1.id}"]`).count()) !== 0) {
+          throw new Error("23c 切回本机列表不得混入云端会话");
+        }
+        if (sidebarBeforeLocalRefresh.includes("同步中") || sidebarBeforeLocalRefresh.includes("已同步")) {
+          throw new Error("23c 正常态不得出现「同步中 / 已同步」文案");
+        }
+
+        // 放行本机后台 RPC，校验新增 l2 与更新消息无闪落位
+        routeMode = "none";
+        if (resolveLocalGate) {
+          resolveLocalGate();
+          resolveLocalGate = null;
+          localGatePromise = null;
+        }
+        await sidebar.locator(`[data-session-id="${l2.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        await mainCol.getByText("本机后台更新消息_227").first().waitFor({ state: "visible", timeout: 10_000 });
+
+        const localListServer = await rpcLocal227("session.list", {}, "227-check-local-isolation");
+        if (localListServer.some((item) => item.id === c1.id)) {
+          throw new Error("23c 本机守护进程 SQLite 列表不得包含云端会话");
+        }
+
+        // C. 本机期间云端服务端重命名 c1 并追加消息；切回云端先展示缓存，放行后无缝更新
+        await rpcCloud227(
+          "session.update",
+          { sessionId: c1.id, title: "缓存验证云端一（后台已更新）" },
+          "227-rename-c1"
+        );
+        await rpcCloud227("session.send", { sessionId: c1.id, content: "云端后台更新消息_227" }, "227-send-c1-2");
+        await pollIdle(rpcCloud227, c1.id, "c1-updated");
+
+        cloudGatePromise = new Promise((res) => {
+          resolveCloudGate = res;
+        });
+        routeMode = "gate_cloud";
+        await desktopPage.getByTestId("session-source-cloud-btn").click();
+        await desktopPage.locator('[data-testid="desktop-cloud-workspace-bar"]').waitFor({ state: "visible", timeout: 5_000 });
+        await sidebar.locator(`[data-session-id="${c1.id}"]`).waitFor({ state: "visible", timeout: 3_000 });
+        await mainCol.getByText("云端缓存初始消息_227").first().waitFor({ state: "visible", timeout: 3_000 });
+
+        if ((await sidebar.getByTestId("sidebar-sessions-skeleton").count()) !== 0) {
+          throw new Error("23c 切回云端命中缓存不得闪出列表骨架");
+        }
+        if ((await desktopPage.getByTestId("chat-thread-skeleton").count()) !== 0) {
+          throw new Error("23c 切回云端命中缓存不得闪出对话骨架");
+        }
+        if ((await sidebar.locator(`[data-session-id="${l1.id}"]`).count()) !== 0) {
+          throw new Error("23c 切回云端列表不得混入本机会话");
+        }
+
+        routeMode = "none";
+        if (resolveCloudGate) {
+          resolveCloudGate();
+          resolveCloudGate = null;
+          cloudGatePromise = null;
+        }
+        await sidebar.getByText("缓存验证云端一（后台已更新）").first().waitFor({ state: "visible", timeout: 10_000 });
+        await mainCol.getByText("云端后台更新消息_227").first().waitFor({ state: "visible", timeout: 10_000 });
+
+        const rawLocalStoragePrefs = await desktopPage.evaluate(() =>
+          window.localStorage.getItem("tracking-harness:ui-prefs") || ""
+        );
+        if (
+          rawLocalStoragePrefs.includes("缓存验证") ||
+          rawLocalStoragePrefs.includes("初始消息_227") ||
+          rawLocalStoragePrefs.includes("后台更新消息_227")
+        ) {
+          throw new Error(`23c localStorage 不得存储会话列表或消息正文: ${rawLocalStoragePrefs}`);
+        }
+        const cloudListServer = await rpcCloud227("session.list", {}, "227-check-cloud-isolation");
+        if (cloudListServer.some((item) => item.id === l1.id || item.id === l2.id)) {
+          throw new Error("23c 云端工作区列表不得被本机会话污染");
+        }
+
+        const cacheHitTelemetry = await collectDomTelemetry(desktopPage);
+        if (cacheHitTelemetry.horizontalOverflowPx > 0 || cacheHitTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`23c 缓存往返浅色界面遥测异常: ${JSON.stringify(cacheHitTelemetry)}`);
+        }
+        const cacheHitShot = await snap(desktopPage, "23d-cache-hit-roundtrip-light.png");
+
+        // D. 深色主题下后台刷新失败：切回本机再切回云端并注入 RPC 错误，校验保留缓存且提示可重试（不含「同步失败」）
+        await desktopPage.getByTestId("session-source-local-btn").click();
+        await sidebar.locator(`[data-session-id="${l1.id}"]`).waitFor({ state: "visible", timeout: 8_000 });
+        await desktopPage.locator('button[title="切换到深色主题"]').click();
+        await desktopPage.waitForTimeout(150);
+
+        routeMode = "error_cloud";
+        await desktopPage.getByTestId("session-source-cloud-btn").click();
+        const errBanner = desktopPage.getByTestId("session-sync-banner");
+        await errBanner.waitFor({ state: "visible", timeout: 8_000 });
+        await sidebar.locator(`[data-session-id="${c1.id}"]`).waitFor({ state: "visible", timeout: 3_000 });
+        await mainCol.getByText("云端后台更新消息_227").first().waitFor({ state: "visible", timeout: 3_000 });
+        if ((await desktopPage.getByTestId("chat-session-load-error").count()) !== 0) {
+          throw new Error("23c 后台刷新失败不得用错误卡片覆盖已展示的缓存对话");
+        }
+        const errBannerText = (await errBanner.textContent()) ?? "";
+        if (errBannerText.includes("同步失败") || errBannerText.includes("在本机继续")) {
+          throw new Error(`23c 后台刷新失败提示文案违反规范: ${errBannerText}`);
+        }
+        const cacheErrTelemetry = await collectDomTelemetry(desktopPage);
+        if (cacheErrTelemetry.horizontalOverflowPx > 0 || cacheErrTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`23c 刷新失败深色界面遥测异常: ${JSON.stringify(cacheErrTelemetry)}`);
+        }
+        const cacheErrDarkShot = await snap(desktopPage, "23e-cache-refresh-error-dark.png");
+
+        routeMode = "none";
+        await desktopPage.getByTestId("sync-banner-retry-btn").click();
+        await errBanner.waitFor({ state: "hidden", timeout: 10_000 });
+
+        return {
+          cacheHitShot,
+          cacheErrDarkShot,
+          cacheHitTelemetry,
+          cacheErrTelemetry
+        };
+      } finally {
+        routeActive23c = false;
+        routeMode = "none";
+        if (resolveLocalGate) {
+          resolveLocalGate();
+          resolveLocalGate = null;
+        }
+        localGatePromise = null;
+        if (resolveCloudGate) {
+          resolveCloudGate();
+          resolveCloudGate = null;
+        }
+        cloudGatePromise = null;
+        await new Promise((r) => setTimeout(r, 20));
+        await desktopPage.unroute("**/rpc").catch(() => {});
+        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
+        if (await lightSwitch.isVisible().catch(() => false)) {
+          await lightSwitch.click().catch(() => {});
+        }
+        const localBtn = desktopPage.getByTestId("session-source-local-btn");
+        if (await localBtn.isVisible().catch(() => false)) {
+          await localBtn.click().catch(() => {});
+        }
+        for (const sid of createdLocalIds) {
+          await rpcLocal227("session.delete", { sessionId: sid }, `227-del-l-${sid}`).catch(() => {});
+        }
+        for (const sid of createdCloudIds) {
+          await rpcCloud227("session.delete", { sessionId: sid }, `227-del-c-${sid}`).catch(() => {});
+        }
+        if (localSettingsPatched && origLocalSettings) {
+          await rpcLocal227(
+            "settings.update",
+            {
+              activeModelId: origLocalSettings.activeModelId ?? "",
+              providers: origLocalSettings.providers ?? [],
+              models: origLocalSettings.models ?? []
+            },
+            "227-restore-local-settings"
+          ).catch(() => {});
+        }
+        if (cloudSettingsPatched && origCloudSettings?.activeModelId) {
+          await rpcCloud227(
+            "settings.update",
+            { activeModelId: origCloudSettings.activeModelId },
+            "227-restore-cloud-settings"
+          ).catch(() => {});
         }
         await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
       }
