@@ -1,3 +1,5 @@
+import { inferImageMimeTypeFromFilename } from "@tracking-harness/protocol";
+import type { HarnessRpcClient } from "../client/harness-client.js";
 import { arrayBufferToBase64 } from "./file-encoding.js";
 
 /**
@@ -267,6 +269,75 @@ export async function prepareBrowserFileForUpload(
   };
 }
 
+export interface WorkspaceAttachmentSource {
+  path: string;
+  name?: string;
+}
+
+/**
+ * 读取工作区文件的原始字节并校验大小与 MIME 类型，生成 `/upload` 接口载荷。
+ * 同时兼容完整 `HarnessRpcClient` 实例与单测中仅实现 `call` 的轻量化 mock 客户端。
+ *
+ * @author ding.shichen
+ */
+export async function prepareWorkspaceFileForUpload(
+  client: Pick<HarnessRpcClient, "call"> &
+    Partial<Pick<HarnessRpcClient, "readWorkspaceFileBinary">>,
+  source: WorkspaceAttachmentSource,
+  options?: { sessionId?: string }
+): Promise<{ name: string; contentBase64: string; mimeType?: string }> {
+  const trimmedPath = source.path.trim();
+  if (!trimmedPath) {
+    throw new Error("文件路径无效，无法读取。");
+  }
+
+  const binary =
+    typeof client.readWorkspaceFileBinary === "function"
+      ? await client.readWorkspaceFileBinary({
+          path: trimmedPath,
+          sessionId: options?.sessionId
+        })
+      : await client.call("workspace.readFile", {
+          path: trimmedPath,
+          ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
+          encoding: "base64"
+        });
+
+  if (typeof binary.contentBase64 !== "string") {
+    throw new Error("无法读取该工作区文件的原始内容");
+  }
+
+  const padding = binary.contentBase64.endsWith("==")
+    ? 2
+    : binary.contentBase64.endsWith("=")
+      ? 1
+      : 0;
+  const effectiveBytes =
+    typeof binary.sizeBytes === "number"
+      ? binary.sizeBytes
+      : Math.max(0, Math.floor((binary.contentBase64.length * 3) / 4) - padding);
+  if (effectiveBytes > MAX_ATTACHMENT_UPLOAD_BYTES) {
+    throw new Error("文件体积超过 10 MB 上限");
+  }
+
+  const resolvedPath = binary.path || trimmedPath;
+  const fallbackName =
+    resolvedPath.split(/[\\/]/).filter(Boolean).pop() ||
+    trimmedPath.split(/[\\/]/).filter(Boolean).pop() ||
+    "attachment";
+  const binaryName =
+    "name" in binary && typeof binary.name === "string" ? binary.name.trim() : "";
+  const name = source.name?.trim() || binaryName || fallbackName;
+  const mimeType =
+    binary.mimeType?.trim() || inferImageMimeTypeFromFilename(name) || undefined;
+
+  return {
+    name,
+    contentBase64: binary.contentBase64,
+    ...(mimeType ? { mimeType } : {})
+  };
+}
+
 /**
  * 将上传过程中捕获的异常规范化为中文可读错误原因，同时保留具体错误细节。
  *
@@ -280,6 +351,18 @@ export function formatUploadFailureReason(err: unknown): string {
     /failed to fetch/i.test(raw)
   ) {
     return "网络异常，无法连接上传服务";
+  }
+  if (/\bENOENT\b/i.test(raw)) {
+    return "文件不存在或已被移除";
+  }
+  if (/\bEISDIR\b/i.test(raw)) {
+    return "暂不支持将文件夹直接添加为附件";
+  }
+  if (/\b(?:EACCES|EPERM)\b/i.test(raw)) {
+    return "无权限读取该文件";
+  }
+  if (/traversal denied/i.test(raw)) {
+    return "无权访问工作区之外的文件";
   }
   return raw;
 }

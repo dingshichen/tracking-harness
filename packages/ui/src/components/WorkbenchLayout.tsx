@@ -25,7 +25,8 @@ import {
   extractFilesFromClipboardData,
   extractFilesFromDataTransfer,
   hasDraggableFiles,
-  shouldPreventPasteDefault
+  shouldPreventPasteDefault,
+  type WorkspaceAttachmentSource
 } from "../utils/attachment-upload.js";
 import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/labels.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
@@ -762,6 +763,14 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     }
   };
 
+  const handleAttachWorkspaceFile = useCallback(async (file: WorkspaceAttachmentSource) => {
+    const ingress = composerAttachmentIngressRef.current;
+    if (!ingress) {
+      throw new Error("输入框尚未就绪，请稍后重试。");
+    }
+    await ingress.uploadWorkspaceFiles([file]);
+  }, []);
+
   if (requiresCcAuth && authStatus !== "authenticated") {
     return <LoginView platformBridge={platformBridge} />;
   }
@@ -1005,7 +1014,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
         {/* Elastic Multi-Panel Workspace Area */}
         <div ref={workspaceRef} className="flex min-h-0 flex-1 overflow-hidden">
-          {renderFilesPane && <FileTreePane />}
+          {renderFilesPane && <FileTreePane onAttachFile={handleAttachWorkspaceFile} />}
 
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <div className="flex min-h-0 flex-1 overflow-hidden">

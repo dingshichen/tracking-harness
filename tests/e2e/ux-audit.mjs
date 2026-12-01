@@ -17788,6 +17788,620 @@ async function main() {
       }
     });
 
+    // 25. Issue #209：文件树右键与预览头「添加为附件」读取工作区原始字节并上传至会话（Web 云端 + Desktop Git Worktree）
+    await runScenario(scenarios, "25-file-tree-attach-workspace-file", async () => {
+      const buildSamplePng25 = (width = 120, height = 80) => {
+        const crcTable = new Uint32Array(256);
+        for (let n = 0; n < 256; n += 1) {
+          let c = n;
+          for (let k = 0; k < 8; k += 1) {
+            c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+          }
+          crcTable[n] = c >>> 0;
+        }
+        const crc32 = (buf) => {
+          let c = 0xffffffff;
+          for (let i = 0; i < buf.length; i += 1) {
+            c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+          }
+          return (c ^ 0xffffffff) >>> 0;
+        };
+        const makeChunk = (type, data) => {
+          const typeBuf = Buffer.from(type, "ascii");
+          const lenBuf = Buffer.alloc(4);
+          lenBuf.writeUInt32BE(data.length, 0);
+          const crcBuf = Buffer.alloc(4);
+          crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+          return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+        };
+        const ihdr = Buffer.alloc(13);
+        ihdr.writeUInt32BE(width, 0);
+        ihdr.writeUInt32BE(height, 4);
+        ihdr[8] = 8;
+        ihdr[9] = 2;
+        const stride = 1 + width * 3;
+        const raw = Buffer.alloc(stride * height);
+        for (let y = 0; y < height; y += 1) {
+          const rowOff = y * stride;
+          raw[rowOff] = 0;
+          for (let x = 0; x < width; x += 1) {
+            const pOff = rowOff + 1 + x * 3;
+            const isBox = x >= 16 && x < 56 && y >= 16 && y < 60;
+            raw[pOff] = isBox ? 201 : 244;
+            raw[pOff + 1] = isBox ? 100 : 240;
+            raw[pOff + 2] = isBox ? 66 : 232;
+          }
+        }
+        return Buffer.concat([
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          makeChunk("IHDR", ihdr),
+          makeChunk("IDAT", zlib.deflateSync(raw)),
+          makeChunk("IEND", Buffer.alloc(0))
+        ]);
+      };
+
+      const pngBytes = buildSamplePng25(120, 80);
+      const gifBytes = Buffer.from(
+        "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+        "base64"
+      );
+      const webMdMarker = "FILE_TREE_ATTACH_209_MD_BODY";
+      const webMdText = `# 工作区文档 #209\n\n- 验证标记: ${webMdMarker}\n- 来源: 文件树添加为附件\n`;
+      const wtMdMarker = "DESKTOP_WT_FILETREE_209_BODY";
+      const wtMdText = `# Worktree 文档 #209\n\n- 验证标记: ${wtMdMarker}\n`;
+
+      const rpcCloud25 = async (method, params, tag) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`25 Cloud RPC ${method} 失败: ${json.error.message}`);
+        return json.result;
+      };
+
+      const rpcLocal25 = async (method, params, tag) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`25 Local RPC ${method} 失败: ${json.error.message}`);
+        return json.result;
+      };
+
+      const runGit25 = (cwd, gitArgs) =>
+        execFileSync("git", gitArgs, { cwd, encoding: "utf8", windowsHide: true }).trim();
+
+      const origLocalSettings = await rpcLocal25("settings.get", {}, "25-get-local-settings");
+      const origLocalEnv = await rpcLocal25("workspace.env", {}, "25-get-local-env");
+      const origLocalRoot = origLocalEnv?.activeRoot;
+      const tempGitRepo25 = fs.mkdtempSync(path.join(os.tmpdir(), "th-e2e-ft-attach-209-"));
+
+      let webCtx25 = null;
+      let desktopCtx25 = null;
+      let webSessionId = null;
+      let cloudRoot25 = null;
+      let wtSession = null;
+      let origCloudModelId = null;
+      let switchedCloudModel = false;
+      let settingsPatched = false;
+
+      try {
+        // A. Web 工作台（经中控接入云端沙箱）
+        const cloudSettings = await rpcCloud25("settings.get", {}, "25-get-cloud-settings");
+        origCloudModelId = cloudSettings?.activeModelId ?? null;
+        const activeModelObj = (cloudSettings?.models ?? []).find(
+          (m) => m.id === origCloudModelId && m.enabled !== false
+        );
+        if (!activeModelObj || !activeModelObj.supportsVision) {
+          const visionMock = (cloudSettings?.models ?? []).find(
+            (m) => m.enabled !== false && m.supportsVision && m.provider === "mock"
+          );
+          if (visionMock) {
+            await rpcCloud25("settings.update", { activeModelId: visionMock.id }, "25-set-vision-model");
+            switchedCloudModel = true;
+          }
+        }
+
+        const createdWebSess = await rpcCloud25(
+          "session.create",
+          { title: "FileTree Attach 209" },
+          "25-create-web-sess"
+        );
+        webSessionId = createdWebSess.id;
+        const cloudEnv = await rpcCloud25("workspace.env", { sessionId: webSessionId }, "25-cloud-env");
+        const cloudRoot = cloudEnv.activeRoot;
+        cloudRoot25 = cloudRoot;
+
+        webCtx25 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await webCtx25.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+        const wPage = await webCtx25.newPage();
+        attachListeners(wPage, "web-25-file-tree-attach");
+
+        await wPage.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await wPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [webPopup] = await Promise.all([
+          webCtx25.waitForEvent("page", { timeout: 15_000 }),
+          wPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await webPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await webPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await webPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await webPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await webPopup.locator('button[type="submit"]').click();
+        await wPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        // 通过浏览器 Canvas 生成真实可解码 JPEG / WebP 样本字节并写入工作区
+        const canvasImages = await wPage.evaluate(() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = 48;
+          canvas.height = 36;
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.fillStyle = "#c96442";
+            ctx.fillRect(0, 0, 48, 36);
+            ctx.fillStyle = "#1f2937";
+            ctx.fillRect(8, 8, 24, 14);
+          }
+          const jpgUrl = canvas.toDataURL("image/jpeg", 0.9);
+          const webpUrl = canvas.toDataURL("image/webp", 0.9);
+          return {
+            jpegB64: jpgUrl.split(",")[1] || "",
+            webpB64: webpUrl.split(",")[1] || ""
+          };
+        });
+        const jpegBytes = Buffer.from(canvasImages.jpegB64, "base64");
+        const webpBytes = Buffer.from(canvasImages.webpB64, "base64");
+        if (jpegBytes[0] !== 0xff || jpegBytes[1] !== 0xd8) {
+          throw new Error("25 浏览器未能生成有效 JPEG 字节");
+        }
+        if (webpBytes.subarray(0, 4).toString("ascii") !== "RIFF") {
+          throw new Error("25 浏览器未能生成有效 WebP 字节");
+        }
+
+        fs.mkdirSync(path.join(cloudRoot, "docs"), { recursive: true });
+        fs.mkdirSync(path.join(cloudRoot, "assets"), { recursive: true });
+        fs.writeFileSync(path.join(cloudRoot, "docs", "spec-209.md"), webMdText, "utf8");
+        fs.writeFileSync(path.join(cloudRoot, "assets", "shot-209.png"), pngBytes);
+        fs.writeFileSync(path.join(cloudRoot, "assets", "photo-209.jpg"), jpegBytes);
+        fs.writeFileSync(path.join(cloudRoot, "assets", "banner-209.webp"), webpBytes);
+        fs.writeFileSync(path.join(cloudRoot, "assets", "anim-209.gif"), gifBytes);
+        fs.writeFileSync(path.join(cloudRoot, "temp-gone-209.txt"), "transient-file", "utf8");
+
+        const webSidebar = wPage.locator('aside[aria-label="左侧导航栏"]');
+        await webSidebar.locator(`[data-session-id="${webSessionId}"] button`).first().click();
+        await wPage.waitForFunction(
+          () => document.querySelector('[data-testid="workbench-header-title"]')?.textContent?.trim() === "FileTree Attach 209",
+          null,
+          { timeout: 10_000 }
+        );
+
+        const filesPane = wPage.locator('section[aria-label="文件浏览"]');
+        if (!(await filesPane.isVisible().catch(() => false))) {
+          await wPage.locator('button[title="打开/关闭文件浏览"]').click();
+          await filesPane.waitFor({ state: "visible", timeout: 8_000 });
+        }
+        await filesPane.locator('button[title="刷新文件树"]').click();
+        await filesPane.locator('[data-file-tree-path="/docs/spec-209.md"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        // 1) 目录节点右键不应展示「添加为附件」
+        await filesPane.getByRole("button", { name: "docs", exact: true }).first().click({ button: "right" });
+        await wPage.locator('button:has-text("在对话中引用 (@路径)")').waitFor({ state: "visible", timeout: 5_000 });
+        if ((await wPage.locator('button:has-text("添加为附件")').count()) !== 0) {
+          throw new Error("25 目录节点右键菜单不应包含「添加为附件」");
+        }
+        await wPage.keyboard.press("Escape");
+
+        const attachViaContextMenu = async (filePath, expectedName) => {
+          const uploadResPromise = wPage.waitForResponse(
+            (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+            { timeout: 15_000 }
+          );
+          await filesPane.locator(`[data-file-tree-path="${filePath}"]`).click({ button: "right" });
+          const attachMenuBtn = wPage.locator('button[role="menuitem"]:has-text("添加为附件")');
+          await attachMenuBtn.waitFor({ state: "visible", timeout: 5_000 });
+          await attachMenuBtn.click();
+          const uploadRes = await uploadResPromise;
+          if (uploadRes.status() !== 200) {
+            throw new Error(`25 文件树上传 ${filePath} 返回 HTTP ${uploadRes.status()}`);
+          }
+          const reqPayload = uploadRes.request().postDataJSON();
+          if (reqPayload?.sessionId !== webSessionId) {
+            throw new Error(`25 文件树上传 ${filePath} 未携带 sessionId: ${JSON.stringify(reqPayload)}`);
+          }
+          const attachBar = wPage.locator('[data-testid="composer-attachments-bar"]');
+          await attachBar.getByText(expectedName, { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
+          return await uploadRes.json();
+        };
+
+        // 2) 普通文件右键「添加为附件」：加入待发送附件，不插入 @路径，无多余状态条/Toast
+        const uploadedMd = await attachViaContextMenu("/docs/spec-209.md", "spec-209.md");
+        if (uploadedMd.kind !== "file" || uploadedMd.mimeType !== "text/markdown") {
+          throw new Error(`25 Markdown 附件元数据异常: ${JSON.stringify(uploadedMd)}`);
+        }
+        const composerVal = await wPage.locator('[data-testid="composer-input"]').inputValue();
+        if (composerVal !== "") {
+          throw new Error(`25 添加为附件不应往输入框插入 @路径文本，实际为: ${composerVal}`);
+        }
+        if ((await wPage.locator('[data-testid="workbench-toast"]').count()) !== 0) {
+          throw new Error("25 添加为附件成功时不应弹出多余 Toast");
+        }
+        const bodyTextAfterAttach = await wPage.evaluate(() => document.body.innerText || "");
+        if (bodyTextAfterAttach.includes("已添加附件")) {
+          throw new Error("25 添加为附件成功时不应在界面展示「已添加附件」常驻状态");
+        }
+
+        // 3) 4 类工作区图片（PNG / JPEG / WebP / GIF）依次加入待发送附件，确认 kind=image 与准确 mimeType
+        const uploadedPng = await attachViaContextMenu("/assets/shot-209.png", "shot-209.png");
+        const uploadedJpg = await attachViaContextMenu("/assets/photo-209.jpg", "photo-209.jpg");
+        const uploadedWebp = await attachViaContextMenu("/assets/banner-209.webp", "banner-209.webp");
+        // GIF 使用内联预览头部回形针按钮添加，同时覆盖预览头按钮入口
+        await filesPane.locator('[data-file-tree-path="/assets/anim-209.gif"]').click();
+        await wPage.locator('[data-testid="file-tree-preview-image"]').waitFor({ state: "visible", timeout: 8_000 });
+        const gifUploadPromise = wPage.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 15_000 }
+        );
+        await wPage.locator('[data-testid="file-tree-preview-attach-btn"]').click();
+        const gifUploadRes = await gifUploadPromise;
+        if (gifUploadRes.status() !== 200) {
+          throw new Error(`25 预览头添加 GIF 失败: HTTP ${gifUploadRes.status()}`);
+        }
+        const uploadedGif = await gifUploadRes.json();
+        await wPage.locator('[data-testid="composer-attachments-bar"]').getByText("anim-209.gif", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 8_000
+        });
+
+        const expectedImageMimes = [
+          [uploadedPng, "image/png"],
+          [uploadedJpg, "image/jpeg"],
+          [uploadedWebp, "image/webp"],
+          [uploadedGif, "image/gif"]
+        ];
+        for (const [attObj, expectedMime] of expectedImageMimes) {
+          if (attObj?.kind !== "image" || attObj?.mimeType !== expectedMime) {
+            throw new Error(`25 图片附件未正确识别为 ${expectedMime}: ${JSON.stringify(attObj)}`);
+          }
+        }
+
+        // 4) 发送消息并核验 Agent 读取 Markdown 附件正文及渲染图片缩略图
+        await sendPrompt(wPage, `[read:${uploadedMd.path}] 请结合文件树附件给出说明`);
+        let webTurnDone = false;
+        for (let deadline = Date.now() + 20_000; Date.now() < deadline; ) {
+          const det = await rpcCloud25("session.get", { sessionId: webSessionId }, "25-poll-web");
+          const toolEv = (det.events || []).find(
+            (e) => e.event?.type === "tool.completed" && e.event?.toolName === "read_file"
+          );
+          if (det?.session?.status === "idle" && String(toolEv?.event?.result || "").includes(webMdMarker)) {
+            webTurnDone = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (!webTurnDone) {
+          throw new Error("25 Web 发送文件树附件后 Agent read_file 未读取到正文或未回到 idle");
+        }
+
+        const thumbs = wPage.locator('[data-testid="chat-image-thumbnail"]');
+        await thumbs.first().waitFor({ state: "visible", timeout: 10_000 });
+        const thumbCount = await thumbs.count();
+        if (thumbCount < 4) {
+          throw new Error(`25 Web 对话区仅渲染 ${thumbCount} 张图片缩略图，预期 4 张`);
+        }
+        const allThumbsLoaded = await thumbs.evaluateAll((imgs) =>
+          imgs.every((img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0)
+        );
+        if (!allThumbsLoaded) {
+          throw new Error("25 Web 对话区存在未成功加载的图片缩略图");
+        }
+        if ((await wPage.locator('[data-testid="session-error-card"]').count()) !== 0) {
+          throw new Error("25 Web 发送文件树附件后不应出现错误卡片");
+        }
+
+        // 5) 失败场景：文件从磁盘移除后在文件树点击「添加为附件」应展示简短简体中文错误提示（零 HTTP 异常）
+        const gonePath = path.join(cloudRoot, "temp-gone-209.txt");
+        await filesPane.locator('[data-file-tree-path="/temp-gone-209.txt"]').waitFor({ state: "visible", timeout: 8_000 });
+        if (fs.existsSync(gonePath)) {
+          fs.unlinkSync(gonePath);
+        }
+        await filesPane.locator('[data-file-tree-path="/temp-gone-209.txt"]').click({ button: "right" });
+        const goneAttachBtn = wPage.locator('button[role="menuitem"]:has-text("添加为附件")');
+        await goneAttachBtn.waitFor({ state: "visible", timeout: 5_000 });
+        await goneAttachBtn.click();
+        const errBanner = wPage.locator('[data-testid="composer-upload-error"]');
+        await errBanner.waitFor({ state: "visible", timeout: 8_000 });
+        const errText = await errBanner.innerText();
+        if (!errText.includes("temp-gone-209.txt") || !errText.includes("文件不存在")) {
+          throw new Error(`25 读取失败错误提示异常: ${errText}`);
+        }
+        await wPage.locator('button[aria-label="关闭上传错误提示"]').click();
+        await errBanner.waitFor({ state: "hidden", timeout: 5_000 });
+
+        // 6) 采集浅色 1440px 与深色 1024px 截图及遥测
+        await filesPane.locator('[data-file-tree-path="/assets/shot-209.png"]').click();
+        await wPage.locator('[data-testid="file-tree-preview-image"]').waitFor({ state: "visible", timeout: 8_000 });
+        const lightTelemetry = await collectDomTelemetry(wPage);
+        if (
+          lightTelemetry.horizontalOverflowPx > 0 ||
+          lightTelemetry.unlabeledVisibleButtonsCount > 0 ||
+          lightTelemetry.clippedLongLinePreCount > 0
+        ) {
+          throw new Error(`25 浅色 1440px 遥测异常: ${JSON.stringify(lightTelemetry)}`);
+        }
+        const lightScreenshot = await snap(wPage, "25-file-tree-attach-workspace-file.png");
+
+        await wPage.locator('button[title="切换到深色主题"]').click();
+        await wPage.setViewportSize({ width: 1024, height: 768 });
+        await wPage.waitForTimeout(250);
+        const darkCompactTelemetry = await collectDomTelemetry(wPage);
+        if (
+          !darkCompactTelemetry.darkTheme ||
+          darkCompactTelemetry.horizontalOverflowPx > 0 ||
+          darkCompactTelemetry.unlabeledVisibleButtonsCount > 0 ||
+          darkCompactTelemetry.clippedLongLinePreCount > 0 ||
+          !darkCompactTelemetry.composerVisible ||
+          !darkCompactTelemetry.composerUnobstructed
+        ) {
+          throw new Error(`25 深色 1024px 遥测异常: ${JSON.stringify(darkCompactTelemetry)}`);
+        }
+        const darkCompactScreenshot = await snap(wPage, "25b-file-tree-attach-dark-1024.png");
+
+        // B. Desktop（本地守护进程 + 真实 Git Worktree）：文件树附件路由到 Worktree 并被 Agent 读取
+        runGit25(tempGitRepo25, ["init"]);
+        runGit25(tempGitRepo25, ["config", "user.name", "E2E FileTree 209"]);
+        runGit25(tempGitRepo25, ["config", "user.email", "e2e-ft209@example.com"]);
+        fs.writeFileSync(path.join(tempGitRepo25, "README.md"), "# E2E FileTree Attach 209\n", "utf8");
+        runGit25(tempGitRepo25, ["add", "README.md"]);
+        runGit25(tempGitRepo25, ["commit", "-m", "chore: initial commit"]);
+        runGit25(tempGitRepo25, ["branch", "-M", "main"]);
+
+        await rpcLocal25(
+          "settings.update",
+          {
+            permissionMode: "auto",
+            activeModelId: "prov-mock-209::vision-agent",
+            providers: [{ id: "prov-mock-209", name: "Mock", type: "mock", enabled: true }],
+            models: [
+              {
+                id: "prov-mock-209::vision-agent",
+                providerId: "prov-mock-209",
+                provider: "mock",
+                model: "mock-echo-agent",
+                label: "Mock Vision 209",
+                enabled: true,
+                supportsVision: true,
+                supportsReasoning: false,
+                supportedReasoningEfforts: [],
+                reasoningEffort: "low",
+                contextWindowTokens: 128000,
+                maxOutputTokens: 4096,
+                temperature: 0.2,
+                fallbackModels: []
+              }
+            ],
+            worktreePreferences: { worktreeBranchPrefix: "feat209/", defaultUseWorktree: false }
+          },
+          "25-patch-local-settings"
+        );
+        settingsPatched = true;
+
+        await rpcLocal25("workspace.mount", { rootPath: tempGitRepo25 }, "25-mount-git-repo");
+        wtSession = await rpcLocal25(
+          "session.create",
+          { title: "Worktree FileTree 209", useWorktree: true, workspaceRoot: tempGitRepo25 },
+          "25-create-wt-sess"
+        );
+        if (!wtSession?.worktree?.path) {
+          throw new Error(`25 未能创建 Desktop Worktree 会话: ${JSON.stringify(wtSession)}`);
+        }
+        fs.writeFileSync(path.join(wtSession.worktree.path, "wt-doc-209.md"), wtMdText, "utf8");
+        fs.writeFileSync(path.join(wtSession.worktree.path, "wt-shot-209.png"), pngBytes);
+
+        desktopCtx25 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await desktopCtx25.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
+        await desktopCtx25.addInitScript((daemonUrl) => {
+          const storageKey = "desktop-e2e-cc-auth-209";
+          window.electronAPI = {
+            platform: "win32",
+            minimizeWindow: async () => {},
+            toggleMaximizeWindow: async () => {},
+            closeWindow: async () => {},
+            pickFolder: async () => null,
+            pickFiles: async () => [],
+            getDaemonUrl: async () => daemonUrl,
+            openExternalUrl: async () => {},
+            sendNotification: async () => {},
+            setPreventSleep: async () => {},
+            loadAuthSession: async () => {
+              try {
+                const raw = window.localStorage.getItem(storageKey);
+                return raw ? JSON.parse(raw) : null;
+              } catch {
+                return null;
+              }
+            },
+            saveAuthSession: async (session) => {
+              if (!session) window.localStorage.removeItem(storageKey);
+              else window.localStorage.setItem(storageKey, JSON.stringify(session));
+            }
+          };
+        }, serverUrl);
+
+        const dPage = await desktopCtx25.newPage();
+        attachListeners(dPage, "desktop-25-file-tree-attach");
+        await dPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await dPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [dPopup] = await Promise.all([
+          desktopCtx25.waitForEvent("page", { timeout: 15_000 }),
+          dPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await dPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await dPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await dPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await dPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await dPopup.locator('button[type="submit"]').click();
+        await dPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const dSessionBtn = dPage
+          .locator('aside[aria-label="左侧导航栏"]')
+          .locator(`[data-session-id="${wtSession.id}"] button`)
+          .first();
+        await dSessionBtn.waitFor({ state: "visible", timeout: 10_000 });
+        await dSessionBtn.click();
+        const dFilesPane = dPage.locator('section[aria-label="文件浏览"]');
+        if (!(await dFilesPane.isVisible().catch(() => false))) {
+          await dPage.locator('button[title="打开/关闭文件浏览"]').click();
+          await dFilesPane.waitFor({ state: "visible", timeout: 8_000 });
+        }
+        await dFilesPane.locator('button[title="刷新文件树"]').click();
+        await dFilesPane.locator('[data-file-tree-path="/wt-doc-209.md"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        const dUploadMdPromise = dPage.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 15_000 }
+        );
+        await dFilesPane.locator('[data-file-tree-path="/wt-doc-209.md"]').click({ button: "right" });
+        await dPage.locator('button[role="menuitem"]:has-text("添加为附件")').click();
+        const dUploadMdRes = await dUploadMdPromise;
+        if (dUploadMdRes.status() !== 200 || dUploadMdRes.request().postDataJSON()?.sessionId !== wtSession.id) {
+          throw new Error(`25 Desktop Worktree Markdown 上传异常: HTTP ${dUploadMdRes.status()}`);
+        }
+        const wtMdAtt = await dUploadMdRes.json();
+
+        await dFilesPane.locator('[data-file-tree-path="/wt-shot-209.png"]').click();
+        await dPage.locator('[data-testid="file-tree-preview-image"]').waitFor({ state: "visible", timeout: 8_000 });
+        const dUploadPngPromise = dPage.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 15_000 }
+        );
+        await dPage.locator('[data-testid="file-tree-preview-attach-btn"]').click();
+        const dUploadPngRes = await dUploadPngPromise;
+        if (dUploadPngRes.status() !== 200 || dUploadPngRes.request().postDataJSON()?.sessionId !== wtSession.id) {
+          throw new Error(`25 Desktop Worktree PNG 上传异常: HTTP ${dUploadPngRes.status()}`);
+        }
+        const wtPngAtt = await dUploadPngRes.json();
+
+        // 校验上传文件落盘在 Worktree 而非主仓库，且原始字节一致
+        const wtDiskPng = fs.readFileSync(path.join(wtSession.worktree.path, wtPngAtt.path.replace(/^\/+/, "")));
+        if (!wtDiskPng.equals(pngBytes) || fs.existsSync(path.join(tempGitRepo25, wtPngAtt.path.replace(/^\/+/, "")))) {
+          throw new Error(`25 Desktop Worktree 文件树附件落盘路径或字节异常: ${wtPngAtt.path}`);
+        }
+
+        await sendPrompt(dPage, `[read:${wtMdAtt.path}] 验证 Worktree 文件树附件`);
+        let wtTurnDone = false;
+        for (let deadline = Date.now() + 20_000; Date.now() < deadline; ) {
+          const det = await rpcLocal25("session.get", { sessionId: wtSession.id }, "25-poll-wt");
+          const toolEv = (det.events || []).find(
+            (e) => e.event?.type === "tool.completed" && e.event?.toolName === "read_file"
+          );
+          if (det?.session?.status === "idle" && String(toolEv?.event?.result || "").includes(wtMdMarker)) {
+            wtTurnDone = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (!wtTurnDone) {
+          throw new Error("25 Desktop Worktree 发送文件树附件后 Agent read_file 未读出正文");
+        }
+        const dThumb = dPage.locator('[data-testid="chat-image-thumbnail"]').first();
+        await dThumb.waitFor({ state: "visible", timeout: 10_000 });
+        const dThumbOk = await dThumb.evaluate(
+          (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth === 120
+        );
+        if (!dThumbOk) {
+          throw new Error("25 Desktop Worktree 图片缩略图未正常渲染");
+        }
+
+        const desktopTelemetry = await collectDomTelemetry(dPage);
+        if (desktopTelemetry.horizontalOverflowPx > 0 || desktopTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`25 Desktop 遥测异常: ${JSON.stringify(desktopTelemetry)}`);
+        }
+
+        return {
+          screenshot: lightScreenshot,
+          darkCompactScreenshot,
+          telemetry: lightTelemetry,
+          darkCompactTelemetry,
+          desktopTelemetry,
+          webSessionId,
+          wtSessionId: wtSession.id
+        };
+      } finally {
+        if (desktopCtx25) await desktopCtx25.close().catch(() => {});
+        if (webCtx25) await webCtx25.close().catch(() => {});
+        if (webSessionId) {
+          await rpcCloud25("session.delete", { sessionId: webSessionId }, "25-del-web-sess").catch(() => {});
+        }
+        if (switchedCloudModel && origCloudModelId) {
+          await rpcCloud25("settings.update", { activeModelId: origCloudModelId }, "25-restore-cloud-model").catch(() => {});
+        }
+        if (wtSession?.id) {
+          await rpcLocal25(
+            "session.delete",
+            {
+              sessionId: wtSession.id,
+              removeWorktree: true,
+              forceRemoveWorktree: true,
+              deleteWorktreeBranch: true
+            },
+            "25-del-wt-sess"
+          ).catch(() => {});
+        }
+        if (settingsPatched && origLocalSettings) {
+          await rpcLocal25(
+            "settings.update",
+            {
+              permissionMode: origLocalSettings.permissionMode ?? "auto",
+              activeModelId: origLocalSettings.activeModelId ?? "",
+              providers: origLocalSettings.providers ?? [],
+              models: origLocalSettings.models ?? [],
+              worktreePreferences: origLocalSettings.worktreePreferences ?? {
+                worktreeBranchPrefix: "th/",
+                defaultUseWorktree: false
+              }
+            },
+            "25-restore-local-settings"
+          ).catch(() => {});
+        }
+        if (origLocalRoot) {
+          await rpcLocal25("workspace.mount", { rootPath: origLocalRoot }, "25-restore-local-root").catch(() => {});
+        }
+        if (wtSession?.worktree?.path && fs.existsSync(wtSession.worktree.path)) {
+          fs.rmSync(wtSession.worktree.path, { recursive: true, force: true });
+        }
+        if (fs.existsSync(tempGitRepo25)) {
+          fs.rmSync(tempGitRepo25, { recursive: true, force: true });
+        }
+        if (cloudRoot25) {
+          for (const rel of [
+            path.join("docs", "spec-209.md"),
+            path.join("assets", "shot-209.png"),
+            path.join("assets", "photo-209.jpg"),
+            path.join("assets", "banner-209.webp"),
+            path.join("assets", "anim-209.gif"),
+            "temp-gone-209.txt"
+          ]) {
+            const p = path.join(cloudRoot25, rel);
+            if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+          }
+          for (const dirName of ["docs", "assets"]) {
+            const d = path.join(cloudRoot25, dirName);
+            if (fs.existsSync(d) && fs.readdirSync(d).length === 0) {
+              fs.rmdirSync(d);
+            }
+          }
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };

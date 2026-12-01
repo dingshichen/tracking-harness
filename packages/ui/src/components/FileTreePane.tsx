@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Maximize2,
+  Paperclip,
   RefreshCw,
   X
 } from "lucide-react";
@@ -19,6 +20,11 @@ import {
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import { resolveActiveSession, useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  formatUploadFailureReason,
+  prepareWorkspaceFileForUpload,
+  type WorkspaceAttachmentSource
+} from "../utils/attachment-upload.js";
 import {
   buildImagePreviewDataUrl,
   formatPreviewFileSize,
@@ -33,8 +39,17 @@ const TreeNodeItem: React.FC<{
   selectedPath: string | null;
   onSelectFile: (path: string) => void;
   onOpenFileModal: (path: string) => void;
+  onAttachFile: (file: WorkspaceAttachmentSource) => void;
   onRefresh: () => void;
-}> = ({ node, depth, selectedPath, onSelectFile, onOpenFileModal, onRefresh }) => {
+}> = ({
+  node,
+  depth,
+  selectedPath,
+  onSelectFile,
+  onOpenFileModal,
+  onAttachFile,
+  onRefresh
+}) => {
   const [open, setOpen] = useState(depth < 1);
   const ctxMenu = useOptionalContextMenu();
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
@@ -93,6 +108,7 @@ const TreeNodeItem: React.FC<{
               selectedPath={selectedPath}
               onSelectFile={onSelectFile}
               onOpenFileModal={onOpenFileModal}
+              onAttachFile={onAttachFile}
               onRefresh={onRefresh}
             />
           ))}
@@ -120,6 +136,11 @@ const TreeNodeItem: React.FC<{
             id: "ft-file-modal-preview",
             label: "放大预览",
             onSelect: () => onOpenFileModal(node.path)
+          },
+          {
+            id: "ft-file-attach",
+            label: "添加为附件",
+            onSelect: () => onAttachFile({ path: node.path, name: node.name })
           },
           {
             id: "ft-file-mention",
@@ -159,7 +180,11 @@ const TreeNodeItem: React.FC<{
   );
 };
 
-export const FileTreePane: React.FC = () => {
+export interface FileTreePaneProps {
+  onAttachFile?: (file: WorkspaceAttachmentSource) => Promise<void> | void;
+}
+
+export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
   const {
     workspaceTree,
     activeSessionId,
@@ -168,6 +193,7 @@ export const FileTreePane: React.FC = () => {
     refreshWorkspaceTree,
     togglePanel,
     openFilePreview,
+    addPendingAttachment,
     showToast,
     client
   } = useHarnessStore();
@@ -259,6 +285,39 @@ export const FileTreePane: React.FC = () => {
     setPreviewImgError(false);
   };
 
+  /**
+   * 将工作区文件加入当前会话的待发送附件：优先走 Composer 统一队列，独立挂载时回退直传。
+   * @author ding.shichen
+   */
+  const handleAttachFile = async (file: WorkspaceAttachmentSource) => {
+    if (onAttachFile) {
+      try {
+        await onAttachFile(file);
+      } catch (err) {
+        const displayName =
+          file.name?.trim() || file.path.split(/[\\/]/).filter(Boolean).pop() || file.path;
+        showToast(`上传失败：${displayName}（${formatUploadFailureReason(err)}）`);
+      }
+      return;
+    }
+    const originSessionId = useHarnessStore.getState().activeSessionId;
+    const targetSessionId = previewSessionId ?? originSessionId ?? undefined;
+    try {
+      const payload = await prepareWorkspaceFileForUpload(client, file, {
+        sessionId: targetSessionId
+      });
+      const ref = await client.uploadFile({
+        ...payload,
+        ...(targetSessionId ? { sessionId: targetSessionId } : {})
+      });
+      addPendingAttachment(ref, originSessionId);
+    } catch (err) {
+      const displayName =
+        file.name?.trim() || file.path.split(/[\\/]/).filter(Boolean).pop() || file.path;
+      showToast(`上传失败：${displayName}（${formatUploadFailureReason(err)}）`);
+    }
+  };
+
   const imageDataUrl = buildImagePreviewDataUrl(previewResult);
   const isMarkdownPreview =
     previewResult?.kind === "text" &&
@@ -327,6 +386,7 @@ export const FileTreePane: React.FC = () => {
               selectedPath={previewPath}
               onSelectFile={(p) => void handleSelectFile(p)}
               onOpenFileModal={(p) => handleOpenExpandedModal(p)}
+              onAttachFile={(file) => void handleAttachFile(file)}
               onRefresh={() => {
                 void refreshWorkspaceTree();
               }}
@@ -359,6 +419,25 @@ export const FileTreePane: React.FC = () => {
                   className="rounded px-1.5 py-0.5 text-[10px] text-fg-secondary transition hover:bg-hover hover:text-fg"
                 >
                   {markdownMode === "preview" ? "源码" : "预览"}
+                </button>
+              )}
+              {previewResult?.mimeType !== "inode/directory" && (
+                <button
+                  type="button"
+                  data-testid="file-tree-preview-attach-btn"
+                  title="添加为附件"
+                  aria-label="添加为附件"
+                  onClick={() => {
+                    const fallbackName =
+                      previewPath.split(/[\\/]/).filter(Boolean).pop() ?? previewPath;
+                    void handleAttachFile({
+                      path: previewPath,
+                      name: previewResult?.name || fallbackName
+                    });
+                  }}
+                  className="rounded p-1 text-fg-secondary transition hover:bg-hover hover:text-fg"
+                >
+                  <Paperclip className="h-3 w-3" aria-hidden="true" />
                 </button>
               )}
               <button

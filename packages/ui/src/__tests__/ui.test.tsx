@@ -24628,4 +24628,321 @@ describe("对话图片缩略图与附件及文件树点击预览 (#179)", () => 
     expect(treeUnsupported.textContent).toContain("暂不支持预览");
     expect(screen.queryByTestId("file-tree-preview-text")).toBeNull();
   });
+
+  it("HarnessRpcClient.readWorkspaceFileBinary 与 uploadWorkspaceFile 读取原始字节并上传到会话 (#209)", async () => {
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              path: "/assets/diagram.png",
+              content: "",
+              encoding: "base64",
+              contentBase64: pngBase64,
+              mimeType: "image/png",
+              sizeBytes: 68
+            }
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "att-ws-209",
+            kind: "image",
+            name: "diagram.png",
+            path: "/.tracking-harness/uploads/1_diagram.png",
+            mimeType: "image/png",
+            sizeBytes: 68
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    try {
+      const rpcClient = new HarnessRpcClient("http://127.0.0.1:14310");
+      const att = await rpcClient.uploadWorkspaceFile({
+        path: "/assets/diagram.png",
+        sessionId: "sess-209-client"
+      });
+      expect(att.kind).toBe("image");
+      expect(att.mimeType).toBe("image/png");
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+      const rpcPayload = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
+      expect(rpcPayload.method).toBe("workspace.readFile");
+      expect(rpcPayload.params).toEqual({
+        path: "/assets/diagram.png",
+        sessionId: "sess-209-client",
+        encoding: "base64"
+      });
+
+      const uploadPayload = JSON.parse(String(fetchSpy.mock.calls[1]?.[1]?.body));
+      expect(uploadPayload).toEqual({
+        name: "diagram.png",
+        contentBase64: pngBase64,
+        mimeType: "image/png",
+        sessionId: "sess-209-client"
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("FileTreePane 支持将工作区普通文件与图片「添加为附件」至待发送附件，目录不显示该入口，失败显示中文提示 (#209)", async () => {
+    const now = "2026-12-01T00:00:00.000Z";
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const webpBase64 = Buffer.from([
+      0x52, 0x49, 0x46, 0x46, 0x14, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20
+    ]).toString("base64");
+    const mdBase64 = Buffer.from("# 架构说明\n\n从文件树添加附件\n", "utf8").toString("base64");
+
+    const treeNodes = [
+      {
+        name: "docs",
+        path: "/docs",
+        kind: "directory" as const,
+        children: [{ name: "spec.md", path: "/docs/spec.md", kind: "file" as const, size: 32 }]
+      },
+      {
+        name: "assets",
+        path: "/assets",
+        kind: "directory" as const,
+        children: [
+          { name: "shot.png", path: "/assets/shot.png", kind: "file" as const, size: 68 },
+          { name: "banner.webp", path: "/assets/banner.webp", kind: "file" as const, size: 16 }
+        ]
+      },
+      { name: "gone.txt", path: "/gone.txt", kind: "file" as const, size: 10 }
+    ];
+
+    const sess: SessionSummary = {
+      id: "sess-ft-attach-209",
+      title: "FileTree Attach 209",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "workspace.tree") return treeNodes;
+      if (method === "workspace.readFile" && params?.encoding === "base64") {
+        const targetPath = String(params.path ?? "");
+        if (targetPath === "/docs/spec.md") {
+          return {
+            path: "/docs/spec.md",
+            content: "",
+            encoding: "base64",
+            contentBase64: mdBase64,
+            mimeType: "text/markdown",
+            sizeBytes: 32
+          };
+        }
+        if (targetPath === "/assets/shot.png") {
+          return {
+            path: "/assets/shot.png",
+            content: "",
+            encoding: "base64",
+            contentBase64: pngBase64,
+            mimeType: "image/png",
+            sizeBytes: 68
+          };
+        }
+        if (targetPath === "/assets/banner.webp") {
+          return {
+            path: "/assets/banner.webp",
+            content: "",
+            encoding: "base64",
+            contentBase64: webpBase64,
+            mimeType: "image/webp",
+            sizeBytes: 16
+          };
+        }
+        if (targetPath === "/gone.txt") {
+          throw new Error("文件不存在或已被移除，无法读取。");
+        }
+      }
+      if (method === "workspace.previewFile") {
+        const targetPath = String(params?.path ?? "");
+        if (targetPath === "/assets/banner.webp") {
+          return {
+            path: "/assets/banner.webp",
+            name: "banner.webp",
+            kind: "image",
+            mimeType: "image/webp",
+            sizeBytes: 16,
+            contentBase64: webpBase64
+          };
+        }
+      }
+      if (method === "session.get") {
+        return { session: sess, events: [], todos: [], diffs: [], artifacts: [], context: null };
+      }
+      return {};
+    });
+
+    const uploadFileSpy = vi.fn(
+      async (input: { name: string; contentBase64: string; mimeType?: string; sessionId?: string }) => ({
+        id: `att-${input.name}`,
+        kind: (input.mimeType?.startsWith("image/") ? "image" : "file") as "image" | "file",
+        name: input.name,
+        path: `/.tracking-harness/uploads/${input.name}`,
+        mimeType: input.mimeType,
+        sizeBytes: Buffer.from(input.contentBase64, "base64").byteLength
+      })
+    );
+
+    useHarnessStore.setState({
+      client: {
+        call: callSpy,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: uploadFileSpy,
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      workspaceTree: treeNodes,
+      openPanels: ["files"],
+      pendingAttachments: [],
+      sessionDrafts: {},
+      toastMessage: null,
+      settings: {
+        activeModelId: "prov-m::text-only",
+        providers: [{ id: "prov-m", name: "Mock", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "prov-m::text-only",
+            providerId: "prov-m",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "纯文本模型",
+            enabled: true,
+            supportsVision: false,
+            reasoningEffort: "low",
+            contextWindowTokens: 32000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          },
+          {
+            id: "prov-m::vision",
+            providerId: "prov-m",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "视觉模型",
+            enabled: true,
+            supportsVision: true,
+            reasoningEffort: "low",
+            contextWindowTokens: 128000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 目录节点右键菜单不应出现「添加为附件」
+    const docsDirBtn = screen.getByRole("button", { name: "docs" });
+    fireEvent.contextMenu(docsDirBtn);
+    expect(screen.getByText("在对话中引用 (@路径)")).toBeTruthy();
+    expect(screen.queryByText("添加为附件")).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // 2. 普通文件右键点击「添加为附件」-> 经 base64 读取并上传到待发送附件，不插入 @路径，不产生多余状态条
+    const filesPane = screen.getByLabelText("文件浏览");
+    const specFileBtn = within(filesPane).getByText("spec.md");
+    fireEvent.contextMenu(specFileBtn);
+    fireEvent.click(screen.getByText("添加为附件"));
+
+    await waitFor(() => {
+      expect(uploadFileSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(callSpy).toHaveBeenCalledWith("workspace.readFile", {
+      path: "/docs/spec.md",
+      sessionId: sess.id,
+      encoding: "base64"
+    });
+    expect(uploadFileSpy.mock.calls[0]?.[0]).toEqual({
+      name: "spec.md",
+      contentBase64: mdBase64,
+      mimeType: "text/markdown",
+      sessionId: sess.id
+    });
+
+    const attachBar = await screen.findByTestId("composer-attachments-bar");
+    expect(within(attachBar).getByText("spec.md")).toBeTruthy();
+    expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByTestId("workbench-toast")).toBeNull();
+    expect(screen.queryByText(/已添加附件/)).toBeNull();
+
+    // 3. 图片文件右键「添加为附件」与预览头按钮添加图片 -> kind=image 且保留准确 mimeType，触发视觉不支持提示
+    fireEvent.contextMenu(within(filesPane).getByText("shot.png"));
+    fireEvent.click(screen.getByText("添加为附件"));
+    await waitFor(() => {
+      expect(uploadFileSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(useHarnessStore.getState().pendingAttachments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "shot.png",
+          kind: "image",
+          mimeType: "image/png"
+        })
+      ])
+    );
+    expect(await screen.findByTestId("vision-unsupported-warning")).toBeTruthy();
+
+    // 点击文件选中预览再点击头部回形针按钮添加 .webp 图片
+    fireEvent.click(within(filesPane).getByText("banner.webp"));
+    const previewAttachBtn = await screen.findByTestId("file-tree-preview-attach-btn");
+    fireEvent.click(previewAttachBtn);
+    await waitFor(() => {
+      expect(uploadFileSpy).toHaveBeenCalledTimes(3);
+    });
+    expect(useHarnessStore.getState().pendingAttachments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "banner.webp",
+          kind: "image",
+          mimeType: "image/webp"
+        })
+      ])
+    );
+
+    // 4. 读取失败时展示简短简体中文错误提示且不增添无效附件
+    const countBeforeError = useHarnessStore.getState().pendingAttachments.length;
+    fireEvent.contextMenu(within(filesPane).getByText("gone.txt"));
+    fireEvent.click(screen.getByText("添加为附件"));
+    const errAlert = await screen.findByTestId("composer-upload-error");
+    expect(errAlert.textContent).toContain("gone.txt");
+    expect(errAlert.textContent).toContain("文件不存在或已被移除");
+    expect(useHarnessStore.getState().pendingAttachments.length).toBe(countBeforeError);
+  });
 });

@@ -553,11 +553,16 @@ export const RpcMethodSchemas = {
       sessionId: z.string().optional(),
       path: z.string(),
       offset: z.number().int().nonnegative().optional(),
-      limit: z.number().int().positive().optional()
+      limit: z.number().int().positive().optional(),
+      encoding: z.enum(["utf8", "base64"]).optional()
     }),
     result: z.object({
       path: z.string(),
-      content: z.string()
+      content: z.string(),
+      encoding: z.enum(["utf8", "base64"]).optional(),
+      contentBase64: z.string().optional(),
+      mimeType: z.string().optional(),
+      sizeBytes: z.number().int().nonnegative().optional()
     })
   },
   "workspace.previewFile": {
