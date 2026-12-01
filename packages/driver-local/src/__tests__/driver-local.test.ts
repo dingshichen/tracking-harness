@@ -1968,4 +1968,75 @@ describe("driver-local", () => {
       await fs.rm(base, { recursive: true, force: true });
     }
   });
+
+  it("#182 技能列表优先使用 frontmatter name 作为显示名，支持引号与块标量，保留目录 id 唯一性", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-skill-name-182-"));
+    resources.trackDir(base);
+    const skillsDir = path.join(base, "skills");
+
+    await fs.mkdir(path.join(skillsDir, "example-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "example-skill", "SKILL.md"),
+      "---\nname: 示例技能\ndescription: 中文展示名示例\n---\n# 示例\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(skillsDir, "quoted-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "quoted-skill", "SKILL.md"),
+      "---\nname: \"引用: 技能名称\"\ndescription: 带引号标题\n---\n# Quoted\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(skillsDir, "block-folded-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "block-folded-skill", "SKILL.md"),
+      "---\nname: >-\n  多行折叠\n  显示名\ndescription: folded\n---\n# Folded\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(skillsDir, "block-literal-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "block-literal-skill", "SKILL.md"),
+      "---\nname: |-\n  字面块\n  显示名\ndescription: literal\n---\n# Literal\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(skillsDir, "fallback-empty-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "fallback-empty-skill", "SKILL.md"),
+      "---\nname: \"   \"\ndescription: empty name fallback\n---\n# Fallback\n",
+      "utf8"
+    );
+
+    // 同名显示名但不同目录名不得合并或覆盖 id
+    await fs.mkdir(path.join(skillsDir, "duplicate-display-a"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "duplicate-display-a", "SKILL.md"),
+      "---\nname: 相同显示名\ndescription: A\n---\n",
+      "utf8"
+    );
+    await fs.mkdir(path.join(skillsDir, "duplicate-display-b"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "duplicate-display-b", "SKILL.md"),
+      "---\nname: 相同显示名\ndescription: B\n---\n",
+      "utf8"
+    );
+
+    const collected = await collectSkillsFromDirectories([{ dir: skillsDir, scope: "project" }]);
+    const byId = new Map(collected.map((s) => [s.id, s]));
+
+    expect(byId.get("example-skill")).toMatchObject({
+      id: "example-skill",
+      name: "示例技能",
+      path: "/skills/example-skill/SKILL.md"
+    });
+    expect(byId.get("quoted-skill")?.name).toBe("引用: 技能名称");
+    expect(byId.get("block-folded-skill")?.name).toBe("多行折叠 显示名");
+    expect(byId.get("block-literal-skill")?.name).toBe("字面块 显示名");
+    expect(byId.get("fallback-empty-skill")?.name).toBe("fallback-empty-skill");
+    expect(byId.get("duplicate-display-a")?.name).toBe("相同显示名");
+    expect(byId.get("duplicate-display-b")?.name).toBe("相同显示名");
+    expect(collected.filter((s) => s.name === "相同显示名")).toHaveLength(2);
+  });
 });

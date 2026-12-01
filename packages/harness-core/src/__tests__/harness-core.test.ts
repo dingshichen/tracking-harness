@@ -5856,4 +5856,47 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     const roWrite = await composite.write("/skills/turn-skill/SKILL.md", "tamper");
     expect(roWrite.error).toContain("read-only");
   });
+
+  it("#182 listSkills、toggleSkill 与 ContextSnapshot.skillsList 统一使用 frontmatter name 并保留目录 id", async () => {
+    const baseDriver = createInMemoryDriver();
+    const skillSummaries: SkillSummary[] = [
+      {
+        id: "example-skill",
+        name: "示例技能",
+        description: "中文展示名技能",
+        path: "/skills/example-skill/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: 42
+      }
+    ];
+    const driver: IHarnessDriver = {
+      ...baseDriver,
+      env: {
+        ...baseDriver.env,
+        listSkills: async () => skillSummaries
+      }
+    };
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    const listed = await engine.listSkills();
+    expect(listed[0]).toMatchObject({ id: "example-skill", name: "示例技能" });
+
+    const baseline = await engine.getBaselineContextPreview();
+    expect(baseline.skillsList).toEqual([
+      {
+        id: "example-skill",
+        name: "示例技能",
+        source: "/skills/example-skill/SKILL.md",
+        tokens: 42
+      }
+    ]);
+
+    const toggled = await engine.toggleSkill("example-skill", false);
+    expect(toggled).toMatchObject({ id: "example-skill", name: "示例技能", enabled: false });
+
+    const afterDisable = await engine.getBaselineContextPreview();
+    expect(afterDisable.skillsList).toEqual([]);
+  });
 });
