@@ -57,8 +57,10 @@ import {
   formatUploadFailureReason,
   hasDraggableFiles,
   prepareBrowserFileForUpload,
+  prepareWorkspaceFileForUpload,
   resolveBrowserUploadFileName,
-  shouldPreventPasteDefault
+  shouldPreventPasteDefault,
+  type WorkspaceAttachmentSource
 } from "../utils/attachment-upload.js";
 import {
   formatPermissionModeLabel,
@@ -337,6 +339,10 @@ export interface ComposerAttachmentIngress {
   uploadBrowserFiles: (
     files: File[],
     options?: { preflightFailures?: string[]; originSessionId?: string | null }
+  ) => Promise<void>;
+  uploadWorkspaceFiles: (
+    files: WorkspaceAttachmentSource[],
+    options?: { originSessionId?: string | null }
   ) => Promise<void>;
 }
 
@@ -946,6 +952,22 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     }
   };
 
+  const canStartAttachmentUpload = (originSessionId: string | null): boolean => {
+    if (isCloudOfflineReadOnly) {
+      if (useHarnessStore.getState().activeSessionId === originSessionId) {
+        setUploadError("当前处于离线只读状态，请先恢复连线或选择「在本机继续」后再上传附件。");
+      }
+      return false;
+    }
+    if (isRemoteReadOnly && awaitingKind !== "takeover") {
+      if (useHarnessStore.getState().activeSessionId === originSessionId) {
+        setUploadError("当前会话正由其他设备控制，请先接管此会话后再上传附件。");
+      }
+      return false;
+    }
+    return true;
+  };
+
   /**
    * 浏览器端文件上传统一入口（文件选择、剪贴板粘贴与拖放共用同一上传队列与会话归属逻辑）。
    *
@@ -962,18 +984,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         ? options.originSessionId
         : useHarnessStore.getState().activeSessionId;
 
-    if (isCloudOfflineReadOnly) {
-      if (useHarnessStore.getState().activeSessionId === originSessionId) {
-        setUploadError("当前处于离线只读状态，请先恢复连线或选择「在本机继续」后再上传附件。");
-      }
-      return;
-    }
-    if (isRemoteReadOnly && awaitingKind !== "takeover") {
-      if (useHarnessStore.getState().activeSessionId === originSessionId) {
-        setUploadError("当前会话正由其他设备控制，请先接管此会话后再上传附件。");
-      }
-      return;
-    }
+    if (!canStartAttachmentUpload(originSessionId)) return;
 
     const batchNow = Date.now();
     const indexedFiles = files.map((file, idx) => ({ file, idx }));
@@ -986,12 +997,46 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     );
   };
 
+  /**
+   * 工作区文件树文件添加到待发送附件统一入口：读取工作区原始字节并上传至当前会话。
+   *
+   * @author ding.shichen
+   */
+  const uploadWorkspaceFiles = async (
+    files: WorkspaceAttachmentSource[],
+    options?: { originSessionId?: string | null }
+  ) => {
+    if (files.length === 0) return;
+    const originSessionId =
+      options?.originSessionId !== undefined
+        ? options.originSessionId
+        : useHarnessStore.getState().activeSessionId;
+
+    if (!canStartAttachmentUpload(originSessionId)) return;
+
+    await uploadAttachmentBatch(
+      files,
+      (item) =>
+        prepareWorkspaceFileForUpload(client, item, {
+          sessionId: originSessionId ?? undefined
+        }),
+      (item) =>
+        item.name?.trim() ||
+        item.path.split(/[\\/]/).filter(Boolean).pop() ||
+        item.path,
+      originSessionId
+    );
+  };
+
   const uploadBrowserFilesRef = useRef(uploadBrowserFiles);
   uploadBrowserFilesRef.current = uploadBrowserFiles;
+  const uploadWorkspaceFilesRef = useRef(uploadWorkspaceFiles);
+  uploadWorkspaceFilesRef.current = uploadWorkspaceFiles;
   useLayoutEffect(() => {
     if (!attachmentIngressRef) return;
     attachmentIngressRef.current = {
-      uploadBrowserFiles: (files, options) => uploadBrowserFilesRef.current(files, options)
+      uploadBrowserFiles: (files, options) => uploadBrowserFilesRef.current(files, options),
+      uploadWorkspaceFiles: (files, options) => uploadWorkspaceFilesRef.current(files, options)
     };
     return () => {
       attachmentIngressRef.current = null;
