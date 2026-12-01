@@ -3685,4 +3685,275 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       "client A WS and SSE receive takeover.resolved(aborted)"
     );
   }, 25_000);
+
+  it("broadcasts control.transferred on original device reclaim and rejects displaced client over WS/SSE (#212)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-reclaim-212-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    const wsClients: WebSocket[] = [];
+    const sseControllers: AbortController[] = [];
+    const sseTasks: Array<Promise<void>> = [];
+
+    cleanups.push(async () => {
+      for (const ac of sseControllers) {
+        ac.abort();
+      }
+      await Promise.allSettled(sseTasks);
+      for (const ws of wsClients) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const rpc = async (
+      method: string,
+      params: unknown,
+      headers: Record<string, string> = {},
+      id = 1
+    ) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    const clientAHeaders = {
+      "X-Harness-Client-Id": "client-a-212",
+      "X-Harness-Device-Label": encodeURIComponent("设备 A · 工作站")
+    };
+    const clientBHeaders = {
+      "X-Harness-Client-Id": "client-b-212",
+      "X-Harness-Device-Label": encodeURIComponent("设备 B · Chrome")
+    };
+
+    const settingsUpdate = await rpc(
+      "settings.update",
+      {
+        providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
+        activeModelId: "prov-mock::mock-echo-agent",
+        models: [
+          {
+            id: "prov-mock::mock-echo-agent",
+            providerId: "prov-mock",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock Agent",
+            enabled: true
+          }
+        ],
+        worktreePreferences: { defaultAllowRemoteControl: true }
+      },
+      clientAHeaders
+    );
+    expect(settingsUpdate.error).toBeUndefined();
+
+    const created = await rpc("session.create", { title: "Reclaim Mutex RPC 212" }, clientAHeaders);
+    const sessionId = (created.result as { id: string }).id;
+
+    const openWsSub = async (headers: Record<string, string>) => {
+      const ws = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/ws`, { headers });
+      wsClients.push(ws);
+      const events: HarnessEventEnvelope[] = [];
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("WS subscribe timeout")), 5_000);
+        ws.once("open", () => {
+          ws.send(JSON.stringify({ type: "subscribe", sessionId, afterSeq: 0 }));
+        });
+        ws.on("message", (buf) => {
+          const msg = JSON.parse(buf.toString()) as {
+            type?: string;
+            envelope?: HarnessEventEnvelope;
+          };
+          if (msg.type === "subscribed") {
+            clearTimeout(timer);
+            resolve();
+          } else if (msg.type === "event" && msg.envelope) {
+            events.push(msg.envelope);
+          }
+        });
+        ws.once("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      return { ws, events };
+    };
+
+    const openSseSub = async (headers: Record<string, string>) => {
+      const ac = new AbortController();
+      sseControllers.push(ac);
+      const res = await fetch(`${baseUrl}/events/${encodeURIComponent(sessionId)}?afterSeq=0`, {
+        headers,
+        signal: ac.signal
+      });
+      expect(res.status).toBe(200);
+      const events: HarnessEventEnvelope[] = [];
+      const reader = res.body!.getReader();
+      const task = (async () => {
+        const decoder = new TextDecoder();
+        let buf = "";
+        try {
+          while (!ac.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            let boundaryIdx = buf.indexOf("\n\n");
+            while (boundaryIdx >= 0) {
+              const rawFrame = buf.slice(0, boundaryIdx);
+              buf = buf.slice(boundaryIdx + 2);
+              boundaryIdx = buf.indexOf("\n\n");
+              const dataLines = rawFrame
+                .split(/\r?\n/)
+                .filter((line) => line.startsWith("data:"))
+                .map((line) => line.slice(5).trim());
+              if (dataLines.length === 0) continue;
+              try {
+                const parsed = JSON.parse(dataLines.join("\n")) as HarnessEventEnvelope;
+                if (parsed && typeof parsed.seq === "number" && parsed.event) {
+                  events.push(parsed);
+                }
+              } catch {
+                // ignore malformed frames
+              }
+            }
+          }
+        } catch {
+          // abort normal close
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+      })();
+      sseTasks.push(task);
+      return { events, abort: () => ac.abort() };
+    };
+
+    const waitUntil = async (cond: () => boolean | Promise<boolean>, label: string, timeoutMs = 8_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await cond()) return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`Timed out waiting for: ${label}`);
+    };
+
+    const wsA = await openWsSub(clientAHeaders);
+    const wsB = await openWsSub(clientBHeaders);
+    const sseB = await openSseSub(clientBHeaders);
+
+    // 1. 设备 A 发起运行中任务（epoch 1）
+    const sent = await rpc(
+      "session.send",
+      { sessionId, content: "[slow-tool:2500] 服务端收回控制权互斥验证" },
+      clientAHeaders,
+      2
+    );
+    expect(sent.error).toBeUndefined();
+
+    await waitUntil(
+      () =>
+        wsA.events.some(
+          (e) =>
+            e.event.type === "control.transferred" &&
+            e.event.controllerClientId === "client-a-212" &&
+            e.event.controlEpoch === 1
+        ),
+      "initial control.transferred(epoch=1)"
+    );
+
+    // 2. 设备 B 接管控制权（epoch 2）
+    const takeB = await rpc(
+      "session.takeoverControl",
+      { sessionId, clientId: "client-b-212", deviceLabel: "设备 B · Chrome" },
+      clientBHeaders,
+      3
+    );
+    expect(takeB.error).toBeUndefined();
+    expect((takeB.result as { control: { controlEpoch: number } }).control.controlEpoch).toBe(2);
+
+    await waitUntil(
+      () =>
+        wsA.events.some(
+          (e) =>
+            e.event.type === "control.transferred" &&
+            e.event.controllerClientId === "client-b-212" &&
+            e.event.controlEpoch === 2
+        ),
+      "client A observes control.transferred(epoch=2)"
+    );
+
+    // 3. 设备 A 收回控制权（epoch 3），A/B WS 与 B SSE 均实时收到转移广播
+    const reclaimA = await rpc(
+      "session.takeoverControl",
+      { sessionId, clientId: "client-a-212", deviceLabel: "设备 A · 工作站" },
+      clientAHeaders,
+      4
+    );
+    expect(reclaimA.error).toBeUndefined();
+    expect(
+      (reclaimA.result as { takenOver: boolean; control: { controllerClientId: string; controlEpoch: number } })
+    ).toMatchObject({
+      takenOver: true,
+      control: { controllerClientId: "client-a-212", controlEpoch: 3 }
+    });
+
+    const matchReclaimEvent = (e: HarnessEventEnvelope) =>
+      e.event.type === "control.transferred" &&
+      e.event.controllerClientId === "client-a-212" &&
+      e.event.previousControllerClientId === "client-b-212" &&
+      e.event.controlEpoch === 3;
+
+    await waitUntil(
+      () => wsA.events.some(matchReclaimEvent) && wsB.events.some(matchReclaimEvent) && sseB.events.some(matchReclaimEvent),
+      "both WS and SSE receive reclaim control.transferred(epoch=3)"
+    );
+
+    // 4. 失权设备 B 尝试 steer / abort / send 均被拒绝且 epoch 维持 3
+    const mutexMsg = "当前会话正由其他设备控制，请先接管此会话后再操作。";
+    const steerB = await rpc("session.steer", { sessionId, content: "非法收回后纠偏212" }, clientBHeaders, 5);
+    expect(steerB.error?.message).toContain(mutexMsg);
+
+    const abortB = await rpc("session.abort", { sessionId }, clientBHeaders, 6);
+    expect(abortB.error?.message).toContain(mutexMsg);
+
+    const sendB = await rpc("session.send", { sessionId, content: "非法收回后发送212" }, clientBHeaders, 7);
+    expect(sendB.error?.message).toContain("当前回合仍在运行");
+
+    // 5. 设备 A 发送纠偏并完成回合，双方均收到一致最终内容
+    const steerA = await rpc("session.steer", { sessionId, content: "原设备收回后服务端合法纠偏212" }, clientAHeaders, 8);
+    expect(steerA.error).toBeUndefined();
+
+    await waitUntil(async () => {
+      const det = (await rpc("session.get", { sessionId }, clientAHeaders, 9)).result as {
+        session: { status: string; control?: { controllerClientId: string; controlEpoch: number } };
+      };
+      return (
+        det.session.status === "idle" &&
+        det.session.control?.controllerClientId === "client-a-212" &&
+        det.session.control?.controlEpoch === 3
+      );
+    }, "session idle at epoch 3 under client-a-212");
+
+    const isCompletedWithReclaimSteer = (e: HarnessEventEnvelope) =>
+      e.event.type === "message.completed" && e.event.content.includes("原设备收回后服务端合法纠偏212");
+    await waitUntil(
+      () => wsA.events.some(isCompletedWithReclaimSteer) && wsB.events.some(isCompletedWithReclaimSteer),
+      "both WS clients receive final message.completed"
+    );
+    expect(wsB.events.some((e) => e.event.type === "message.completed" && e.event.content.includes("非法收回后纠偏212"))).toBe(
+      false
+    );
+  }, 25_000);
 });

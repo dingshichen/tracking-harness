@@ -21217,6 +21217,232 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     expect(call).not.toHaveBeenCalledWith("session.steer", expect.anything());
     expect(call).not.toHaveBeenCalledWith("session.abort", expect.anything());
   });
+
+  it("被接管后原设备点击收回恢复唯一控制权并同步使原接管端退回只读跟随；拦截失权端 sendMessage 与乱序旧 epoch 回滚 (#212)", async () => {
+    const now = "2026-12-01T00:00:00.000Z";
+    const takenOverControl = {
+      controllerClientId: "client-b",
+      controllerDeviceLabel: "设备 B · Chrome",
+      controlledAt: now,
+      controlEpoch: 2,
+      allowRemoteControl: true
+    };
+    const runningSession: SessionSummary = {
+      id: "sess-reclaim-212",
+      title: "Reclaim Control Task",
+      status: "running",
+      permissionMode: "auto",
+      modelId: "m-mock",
+      workspaceRoot: "/workspace",
+      lastSeq: 5,
+      createdAt: now,
+      updatedAt: now,
+      control: takenOverControl
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.takeoverControl") {
+        return {
+          sessionId: String(params?.sessionId ?? runningSession.id),
+          takenOver: true,
+          control: {
+            controllerClientId: "client-a",
+            controllerDeviceLabel: "Web 工作台",
+            controlledAt: now,
+            controlEpoch: 3,
+            allowRemoteControl: true
+          },
+          previousController: takenOverControl,
+          session: {
+            ...runningSession,
+            control: {
+              controllerClientId: "client-a",
+              controllerDeviceLabel: "Web 工作台",
+              controlledAt: now,
+              controlEpoch: 3,
+              allowRemoteControl: true
+            }
+          }
+        };
+      }
+      if (method === "session.list") {
+        // 模拟窗口聚焦迟到的旧 epoch=2 列表响应
+        return [{ ...runningSession, control: takenOverControl }];
+      }
+      if (method === "session.context") {
+        return { categories: [], totalTokens: 128000, usedTokens: 1200, remainingTokens: 126800 };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      leftSidebarOpen: true,
+      authStatus: "authenticated",
+      connected: true,
+      clientId: "client-a",
+      deviceLabel: "设备 A · Safari",
+      client: { call, subscribe: () => () => {} } as never,
+      sessions: [runningSession],
+      sessionGroups: [],
+      activeSessionId: runningSession.id,
+      activeSessionStatus: "running",
+      activeSessionControl: takenOverControl,
+      sessionControlTakenOverBy: {
+        clientId: "client-b",
+        deviceLabel: "设备 B · Chrome",
+        takenOverAt: now
+      },
+      takingOverControl: false,
+      settings: {
+        activeModelId: "m-mock",
+        providers: [{ id: "p-mock", name: "Mock", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "m-mock",
+            providerId: "p-mock",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 16_384,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        systemInstructions: "",
+        permissionMode: "auto",
+        toolPermissionRules: { allow: [], ask: [], deny: [] },
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "cloud",
+        gateways: [],
+        worktreePreferences: {
+          worktreeBranchPrefix: "th/",
+          defaultUseWorktree: false,
+          defaultAllowRemoteControl: true
+        }
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 原设备 A 处于被接管态：点「重新接管此会话」->「取消」不发 RPC -> 确认收回
+    expect(screen.getByTestId("remote-control-taken-over-banner")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("remote-control-reclaim-btn"));
+    expect(screen.getByTestId("remote-control-confirm-bar")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("remote-control-cancel-btn"));
+    expect(call).not.toHaveBeenCalledWith("session.takeoverControl", expect.anything());
+    expect(screen.getByTestId("remote-control-taken-over-banner")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("remote-control-reclaim-btn"));
+    fireEvent.click(screen.getByTestId("remote-control-confirm-btn"));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("session.takeoverControl", {
+        sessionId: runningSession.id,
+        clientId: "client-a",
+        deviceLabel: "Web 工作台"
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("remote-control-taken-over-banner")).toBeNull();
+    });
+    expect(useHarnessStore.getState().activeSessionControl?.controllerClientId).toBe("client-a");
+    expect(useHarnessStore.getState().activeSessionControl?.controlEpoch).toBe(3);
+    expect(useHarnessStore.getState().sessionControlTakenOverBy).toBeNull();
+    expect(screen.getByLabelText("向运行中的助手发送补充指令")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "停止" })).toBeTruthy();
+
+    // 2. 乱序旧 epoch=2 的 refreshSessions 与 control.transferred 不得回滚 epoch=3 控制权
+    await act(async () => {
+      await useHarnessStore.getState().refreshSessions();
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: runningSession.id,
+        runId: "run-stale-212",
+        seq: 6,
+        timestamp: now,
+        event: {
+          type: "control.transferred",
+          controllerClientId: "client-b",
+          controllerDeviceLabel: "设备 B · Chrome",
+          previousControllerClientId: "client-a",
+          previousControllerDeviceLabel: "设备 A · Safari",
+          controlEpoch: 2,
+          reason: "remote_takeover"
+        }
+      });
+    });
+    expect(useHarnessStore.getState().activeSessionControl?.controllerClientId).toBe("client-a");
+    expect(useHarnessStore.getState().activeSessionControl?.controlEpoch).toBe(3);
+    expect(useHarnessStore.getState().sessionControlTakenOverBy).toBeNull();
+    expect(screen.queryByTestId("remote-control-taken-over-banner")).toBeNull();
+
+    // 3. 切换为设备 B 视角接收 epoch=3 收回广播：实时切回只读被接管态并拦截 steerRun/abortRun/sendMessage
+    cleanup();
+    useHarnessStore.setState({
+      clientId: "client-b",
+      deviceLabel: "设备 B · Chrome",
+      sessions: [runningSession],
+      activeSessionId: runningSession.id,
+      activeSessionStatus: "running",
+      activeSessionControl: takenOverControl,
+      sessionControlTakenOverBy: null,
+      client: { call, subscribe: () => () => {} } as never
+    });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: runningSession.id,
+        runId: "run-reclaim-212",
+        seq: 7,
+        timestamp: now,
+        event: {
+          type: "control.transferred",
+          controllerClientId: "client-a",
+          controllerDeviceLabel: "Web 工作台",
+          previousControllerClientId: "client-b",
+          previousControllerDeviceLabel: "设备 B · Chrome",
+          controlEpoch: 3,
+          reason: "remote_takeover"
+        }
+      });
+    });
+
+    expect(screen.getByTestId("remote-control-taken-over-banner").textContent).toContain("Web 工作台");
+    expect(screen.getByTestId("remote-control-reclaim-btn")).toBeTruthy();
+    expect(screen.queryByLabelText("向运行中的助手发送补充指令")).toBeNull();
+    expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
+
+    await act(async () => {
+      await useHarnessStore.getState().steerRun("被收回后非法纠偏");
+      await useHarnessStore.getState().abortRun();
+    });
+    expect(call).not.toHaveBeenCalledWith("session.steer", expect.anything());
+    expect(call).not.toHaveBeenCalledWith("session.abort", expect.anything());
+
+    // 即使会话回落 idle 但仍处于 taken_over 只读态，sendMessage 也必须被控制权守卫拦截
+    act(() => {
+      useHarnessStore.setState({ activeSessionStatus: "idle" });
+    });
+    let sentWhileTakenOver = true;
+    await act(async () => {
+      sentWhileTakenOver = await useHarnessStore.getState().sendMessage("被接管只读态非法发送");
+    });
+    expect(sentWhileTakenOver).toBe(false);
+    expect(useHarnessStore.getState().toastMessage?.text).toBe("当前会话正由其他设备控制，请先接管此会话。");
+    expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
+  });
 });
 
 describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Desktop 复用视窗", () => {
