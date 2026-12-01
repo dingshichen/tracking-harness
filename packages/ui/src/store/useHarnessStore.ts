@@ -574,6 +574,22 @@ export function resolveSessionControlRole(params: {
   return "controller";
 }
 
+/**
+ * 校验当前客户端是否拥有会话控制权；无权时按接管策略给出明确中文提示。
+ * @author ding.shichen
+ */
+function assertControllerForAction(state: HarnessUiState): boolean {
+  if (resolveSessionControlRole(state) === "controller") {
+    return true;
+  }
+  state.showToast(
+    state.activeSessionControl?.allowRemoteControl === false
+      ? "该会话未开启远程接管，无法从其他窗口接手。"
+      : "当前会话正由其他设备控制，请先接管此会话。"
+  );
+  return false;
+}
+
 export interface HarnessUiState {
   client: HarnessRpcClient;
   controlCenterClient: ControlCenterClient;
@@ -7379,10 +7395,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const state = get();
     const { client, activeSessionId } = state;
     if (!activeSessionId || !content.trim()) return;
-    if (resolveSessionControlRole(state) !== "controller") {
-      state.showToast("当前会话正由其他设备控制，请先接管此会话。");
-      return;
-    }
+    if (!assertControllerForAction(state)) return;
     await client.call("session.steer", { sessionId: activeSessionId, content });
   },
 
@@ -7390,19 +7403,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const state = get();
     const { client, activeSessionId } = state;
     if (!activeSessionId) return;
-    if (resolveSessionControlRole(state) !== "controller") {
-      state.showToast("当前会话正由其他设备控制，请先接管此会话。");
-      return;
-    }
+    if (!assertControllerForAction(state)) return;
     await client.call("session.abort", { sessionId: activeSessionId });
   },
 
   submitClarification: async (answers) => {
     const state = get();
-    if (resolveSessionControlRole(state) !== "controller") {
-      state.showToast("当前会话正由其他设备控制，请先接管此会话。");
-      return;
-    }
+    if (!assertControllerForAction(state)) return;
     await submitInterruptAction(get, set, "clarification", (client, sessionId, interruptId) =>
       client.call("session.resumeClarification", { sessionId, interruptId, answers })
     );
@@ -7410,10 +7417,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   submitApproval: async (decision) => {
     const state = get();
-    if (resolveSessionControlRole(state) !== "controller") {
-      state.showToast("当前会话正由其他设备控制，请先接管此会话。");
-      return;
-    }
+    if (!assertControllerForAction(state)) return;
     await submitInterruptAction(get, set, "approval", (client, sessionId, interruptId) =>
       client.call("session.resumeApproval", { sessionId, interruptId, decision })
     );

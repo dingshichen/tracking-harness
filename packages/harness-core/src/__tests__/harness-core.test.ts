@@ -2404,6 +2404,131 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 15_000);
+
+  it("blocks remote takeover and control claims when defaultAllowRemoteControl is disabled (#210)", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    const initialSettings = await engine.getSettings();
+    expect(initialSettings.worktreePreferences?.defaultAllowRemoteControl).toBe(true);
+
+    const updatedSettings = await engine.updateSettings({
+      worktreePreferences: { defaultAllowRemoteControl: false }
+    });
+    expect(updatedSettings.worktreePreferences?.defaultAllowRemoteControl).toBe(false);
+
+    const session = await engine.createSession({ title: "No Remote Control Session" });
+
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[slow-tool:1500] 关闭远程接管核心单测",
+      clientId: "client-a",
+      deviceLabel: "设备 A"
+    });
+    await waitForStatus(engine, session.id, "running");
+
+    const runningDetail = await engine.getSessionDetail(session.id);
+    const listedSessions = await engine.listSessions();
+    const listedTarget = listedSessions.find((item) => item.id === session.id);
+
+    expect(runningDetail.session.control?.controllerClientId).toBe("client-a");
+    expect(runningDetail.session.control?.allowRemoteControl).toBe(false);
+    expect(runningDetail.session.control?.controlEpoch).toBe(1);
+    expect(listedTarget?.control?.controllerClientId).toBe("client-a");
+    expect(listedTarget?.control?.allowRemoteControl).toBe(false);
+    expect(listedTarget?.control?.controlEpoch).toBe(1);
+
+    const initialControlEvents = runningDetail.events.filter(
+      (e) => e.event.type === "control.transferred"
+    );
+    expect(initialControlEvents).toHaveLength(1);
+    expect(initialControlEvents[0]?.event).toMatchObject({
+      type: "control.transferred",
+      controllerClientId: "client-a",
+      controlEpoch: 1,
+      allowRemoteControl: false
+    });
+
+    const deniedMsg = "该会话未开启远程接管，无法从其他窗口接手。";
+    await expect(
+      engine.takeoverSessionControl({
+        sessionId: session.id,
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(deniedMsg);
+    await expect(
+      engine.steerTurn(session.id, "非法跨窗纠偏", {
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(deniedMsg);
+    await expect(
+      engine.abortRun(session.id, {
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(deniedMsg);
+
+    const afterDenyDetail = await engine.getSessionDetail(session.id);
+    expect(afterDenyDetail.session.status).toBe("running");
+    expect(afterDenyDetail.session.control?.controllerClientId).toBe("client-a");
+    expect(afterDenyDetail.session.control?.controlEpoch).toBe(1);
+    expect(afterDenyDetail.session.control?.allowRemoteControl).toBe(false);
+    expect(
+      afterDenyDetail.events.filter((e) => e.event.type === "control.transferred")
+    ).toHaveLength(1);
+
+    // 原控制器仍保有控制权且可正常纠偏完成
+    const selfCheck = await engine.takeoverSessionControl({
+      sessionId: session.id,
+      clientId: "client-a"
+    });
+    expect(selfCheck.takenOver).toBe(false);
+    expect(selfCheck.control.controlEpoch).toBe(1);
+    expect(selfCheck.control.allowRemoteControl).toBe(false);
+
+    const steerRes = await engine.steerTurn(session.id, "原设备合法纠偏", {
+      clientId: "client-a"
+    });
+    expect(steerRes.queued).toBe(true);
+
+    await waitForStatus(engine, session.id, "idle", 10_000);
+    const finishedDetail = await engine.getSessionDetail(session.id);
+    const completedMsgs = finishedDetail.events
+      .map((e) => e.event)
+      .filter(
+        (ev): ev is Extract<HarnessEvent, { type: "message.completed" }> =>
+          ev.type === "message.completed"
+      );
+    expect(completedMsgs[completedMsgs.length - 1]?.content).toContain("原设备合法纠偏");
+    expect(completedMsgs[completedMsgs.length - 1]?.content).not.toContain("非法跨窗纠偏");
+
+    // 回到 idle 后第二客户端仍无法在未开放接管的会话上发送消息或抢权
+    await expect(
+      engine.sendMessage({
+        sessionId: session.id,
+        content: "空窗期跨窗口发送",
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(deniedMsg);
+    expect((await engine.getSessionDetail(session.id)).session.control?.controlEpoch).toBe(1);
+
+    // 模拟冷启动重建引擎后从事件流恢复 allowRemoteControl === false，仍拒绝第二设备接管
+    const recoveredEngine = new HarnessEngine({ driver });
+    await expect(
+      recoveredEngine.takeoverSessionControl({
+        sessionId: session.id,
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(deniedMsg);
+    const recoveredDetail = await recoveredEngine.getSessionDetail(session.id);
+    expect(recoveredDetail.session.control?.allowRemoteControl).toBe(false);
+    expect(recoveredDetail.session.control?.controlEpoch).toBe(1);
+  }, 20_000);
 });
 
 async function startLocalStreamableMcpStub(requiredAuthHeader?: string) {

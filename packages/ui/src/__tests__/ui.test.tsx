@@ -21083,6 +21083,140 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     fireEvent.click(screen.getByTestId("sidebar-switch-local-daemon-btn"));
     expect(switchToLocalDaemon).toHaveBeenCalledTimes(1);
   });
+
+  it("会话 allowRemoteControl 为 false 时展示未开放接管态，隐藏接管按钮并拒绝接管与纠偏/中止 (#210)", async () => {
+    const now = "2026-12-01T00:00:00.000Z";
+    const closedControl = {
+      controllerClientId: "client-device-a",
+      controllerDeviceLabel: "设备 A · Safari",
+      controlledAt: now,
+      controlEpoch: 1,
+      allowRemoteControl: false
+    };
+    const closedSession: SessionSummary = {
+      id: "sess-remote-closed-210",
+      title: "Closed Remote Control Task",
+      status: "running",
+      permissionMode: "auto",
+      modelId: "m-mock",
+      workspaceRoot: "/workspace",
+      lastSeq: 3,
+      createdAt: now,
+      updatedAt: now,
+      control: closedControl
+    };
+
+    const call = vi.fn(async (method: string) => {
+      if (method === "session.takeoverControl") {
+        throw new Error("该会话未开启远程接管，无法从其他窗口接手。");
+      }
+      if (method === "session.context") {
+        return { categories: [], totalTokens: 128000, usedTokens: 1200, remainingTokens: 126800 };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      leftSidebarOpen: true,
+      authStatus: "authenticated",
+      connected: true,
+      clientId: "client-self",
+      deviceLabel: "设备 B · Chrome",
+      client: { call, subscribe: () => () => {} } as never,
+      sessions: [closedSession],
+      sessionGroups: [],
+      activeSessionId: closedSession.id,
+      activeSessionStatus: "running",
+      activeSessionControl: closedControl,
+      sessionControlTakenOverBy: null,
+      takingOverControl: false,
+      settings: {
+        activeModelId: "m-mock",
+        providers: [{ id: "p-mock", name: "Mock", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "m-mock",
+            providerId: "p-mock",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 16_384,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        systemInstructions: "",
+        permissionMode: "auto",
+        toolPermissionRules: { allow: [], ask: [], deny: [] },
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "cloud",
+        gateways: [],
+        worktreePreferences: {
+          worktreeBranchPrefix: "th/",
+          defaultUseWorktree: false,
+          defaultAllowRemoteControl: false
+        }
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    const runningItem = screen.getByTestId(`sidebar-running-item-${closedSession.id}`);
+    const statusBadge = screen.getByTestId(`session-status-badge-${closedSession.id}`);
+    expect(runningItem.textContent).toContain("运行中 · 未开放接管");
+    expect(runningItem.textContent).not.toContain("可接管");
+    expect(statusBadge.textContent).toContain("运行中 · 未开放接管");
+    expect(statusBadge.textContent).not.toContain("可接管");
+
+    const observerBanner = screen.getByTestId("remote-control-observer-banner");
+    expect(observerBanner.textContent).toContain("未开放远程接管");
+    expect(screen.queryByTestId("remote-control-takeover-btn")).toBeNull();
+    expect(screen.queryByTestId("remote-control-confirm-bar")).toBeNull();
+    expect(screen.queryByLabelText("向运行中的助手发送补充指令")).toBeNull();
+    expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
+
+    const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+    expect(composerInput.getAttribute("placeholder")).toBe("正在其他设备运行，未开放远程接管");
+    fireEvent.change(composerInput, { target: { value: "禁止跨端发送" } });
+    expect((screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement).disabled).toBe(true);
+
+    let ok = true;
+    await act(async () => {
+      ok = await useHarnessStore.getState().takeoverSessionControl(closedSession.id);
+    });
+    expect(ok).toBe(false);
+    expect(useHarnessStore.getState().takingOverControl).toBe(false);
+    expect(useHarnessStore.getState().toastMessage?.text).toContain(
+      "该会话未开启远程接管，无法从其他窗口接手。"
+    );
+    expect(useHarnessStore.getState().activeSessionControl).toEqual(closedControl);
+
+    await act(async () => {
+      await useHarnessStore.getState().steerRun("被拒绝的纠偏");
+    });
+    expect(useHarnessStore.getState().toastMessage?.text).toBe(
+      "该会话未开启远程接管，无法从其他窗口接手。"
+    );
+    await act(async () => {
+      await useHarnessStore.getState().abortRun();
+    });
+    expect(useHarnessStore.getState().toastMessage?.text).toBe(
+      "该会话未开启远程接管，无法从其他窗口接手。"
+    );
+    expect(call).not.toHaveBeenCalledWith("session.steer", expect.anything());
+    expect(call).not.toHaveBeenCalledWith("session.abort", expect.anything());
+  });
 });
 
 describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Desktop 复用视窗", () => {

@@ -8069,6 +8069,342 @@ async function main() {
       }
     });
 
+    // 20. Issue #210：关闭默认远程接管后，第二设备接手运行中会话的拒绝路径与原设备保持控制权门禁
+    await runScenario(scenarios, "20-remote-takeover-denied-when-disabled", async () => {
+      const rpc20Raw = async (method, params, id, extraHeaders = {}) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId,
+            ...extraHeaders
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const text = await res.text();
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = null;
+        }
+        return { status: res.status, text, json };
+      };
+
+      const rpc20 = async (method, params, id, extraHeaders = {}) => {
+        const res = await rpc20Raw(method, params, id, extraHeaders);
+        if (!res.json || res.json.error) {
+          throw new Error(`RPC ${method} 失败 (HTTP ${res.status}): ${res.text}`);
+        }
+        return res.json.result;
+      };
+
+      const expandSidebarIfNeeded = async (targetPage) => {
+        await targetPage
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 });
+        const sidebar = targetPage.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          await targetPage.locator('button[aria-label="展开左侧导航栏"]').click();
+          await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return sidebar;
+      };
+
+      const pollSessionUntil = async (predicate, label, timeoutMs = 12_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const list = await rpc20("session.list", {}, `20-poll-${Date.now()}`);
+          const hit = Array.isArray(list) ? list.find(predicate) : null;
+          if (hit) return hit;
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        throw new Error(`20 轮询会话超时: ${label}`);
+      };
+
+      const origSettings = await rpc20("settings.get", {}, "20-orig-settings");
+      const origWorktreePrefs = origSettings?.worktreePreferences ?? {
+        worktreeBranchPrefix: "th/",
+        defaultUseWorktree: false,
+        defaultAllowRemoteControl: true
+      };
+      const mockModel = (origSettings?.models ?? []).find(
+        (m) => m.enabled && (m.provider === "mock" || String(m.model).includes("mock"))
+      );
+      let switchedModel = false;
+      let sDeniedId = "";
+      const contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await contextB.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+      const pageB = await contextB.newPage();
+      attachListeners(pageB, "web-device-b-20");
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expandSidebarIfNeeded(page);
+
+        if (mockModel && origSettings?.activeModelId !== mockModel.id) {
+          await rpc20("settings.update", { activeModelId: mockModel.id }, "20-set-mock-model");
+          switchedModel = true;
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+          await expandSidebarIfNeeded(page);
+        }
+
+        // 1. 设备 B 独立上下文完成同账号 SSO 登录
+        await pageB.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await pageB.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popupB] = await Promise.all([
+          contextB.waitForEvent("page", { timeout: 15_000 }),
+          pageB.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popupB.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popupB.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popupB.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popupB.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popupB.locator('button[type="submit"]').click();
+        await expandSidebarIfNeeded(pageB);
+
+        // 2. 通过设置面板关闭「新建会话默认允许远程接管」并保存，校验持久化生效
+        await page.locator('button[title="设置"]').click();
+        const settingsDialog = page.locator('div[role="dialog"][aria-label="设置"]');
+        await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
+        await settingsDialog.getByTestId("settings-nav-worktree").click();
+        const worktreeSection = settingsDialog.getByTestId("settings-worktree-preferences-section");
+        await worktreeSection.waitFor({ state: "visible", timeout: 5_000 });
+
+        const remoteControlSwitch = worktreeSection.getByTestId("default-remote-control-toggle");
+        if ((await remoteControlSwitch.getAttribute("aria-checked")) !== "true") {
+          throw new Error("20 默认远程接管开关初始态应为开启 (aria-checked=true)");
+        }
+        await remoteControlSwitch.click();
+        if ((await remoteControlSwitch.getAttribute("aria-checked")) !== "false") {
+          throw new Error("20 点击默认远程接管开关后未切换为关闭");
+        }
+        const savePrefsBtn = worktreeSection.getByTestId("save-worktree-preferences-btn");
+        await savePrefsBtn.click();
+        const feedbackEl = worktreeSection.getByTestId("worktree-preferences-feedback");
+        await feedbackEl.waitFor({ state: "visible", timeout: 8_000 });
+        const feedbackText = (await feedbackEl.textContent()) ?? "";
+        if (!feedbackText.includes("默认关闭远程接管")) {
+          throw new Error(`20 设置保存反馈未反映默认关闭远程接管: ${feedbackText}`);
+        }
+        await page.waitForFunction(
+          () => Boolean(document.querySelector('[data-testid="save-worktree-preferences-btn"]')?.hasAttribute("disabled")),
+          undefined,
+          { timeout: 5_000 }
+        );
+
+        const settingsTelemetry = await collectDomTelemetry(page);
+        if (settingsTelemetry.horizontalOverflowPx > 0 || settingsTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`20 设置界面遥测异常: ${JSON.stringify(settingsTelemetry)}`);
+        }
+        const settingsShot = await snap(page, "20a-remote-takeover-disabled-settings.png");
+        await closeAnyModal(page);
+        await settingsDialog.waitFor({ state: "hidden", timeout: 5_000 });
+
+        const persistedSettings = await rpc20("settings.get", {}, "20-check-settings-persisted");
+        if (persistedSettings?.worktreePreferences?.defaultAllowRemoteControl !== false) {
+          throw new Error(
+            `20 设置保存后 settings.get 返回 defaultAllowRemoteControl=${String(
+              persistedSettings?.worktreePreferences?.defaultAllowRemoteControl
+            )}`
+          );
+        }
+
+        // 3. 设备 A 新建云端会话并发起慢速运行任务，验证继承 allowRemoteControl=false
+        const knownBefore20 = new Set((await rpc20("session.list", {}, "20-before-list")).map((s) => s.id));
+        await page
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        await sendPrompt(page, "[slow-tool:5000] 关闭远程接管拒绝门禁验证");
+
+        const sDenied = await pollSessionUntil(
+          (s) => !knownBefore20.has(s.id) && s.status === "running",
+          "sDenied running"
+        );
+        sDeniedId = sDenied.id;
+        const origControllerA = sDenied.control?.controllerClientId ?? "";
+        if (!origControllerA) {
+          throw new Error("20 设备 A 新建运行中会话缺少 controllerClientId");
+        }
+        if (sDenied.control?.allowRemoteControl !== false || sDenied.control?.controlEpoch !== 1) {
+          throw new Error(`20 新建会话未继承关闭远程接管策略: ${JSON.stringify(sDenied.control)}`);
+        }
+
+        const activeRes = await fetch(
+          `${controlPlaneUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
+          { headers: { Authorization: `Bearer ${e2eAuth.accessToken}` } }
+        );
+        const activeRows = await activeRes.json();
+        const activeMatch = Array.isArray(activeRows) ? activeRows.find((r) => r?.session?.id === sDeniedId) : null;
+        if (!activeMatch || activeMatch.session?.control?.allowRemoteControl !== false) {
+          throw new Error(`20 /api/me/active-sessions 未暴露 allowRemoteControl=false: ${JSON.stringify(activeMatch)}`);
+        }
+
+        // 4. 在 5000ms 运行窗口内先通过后端 RPC 验证硬拒绝（Node fetch 避免污染浏览器 httpErrors）
+        const expectedDeniedMsg = "该会话未开启远程接管，无法从其他窗口接手。";
+        const devBHeaders = { "X-Harness-Client-Id": "e2e-210-device-b" };
+        for (const [method, params, id] of [
+          ["session.takeoverControl", { sessionId: sDeniedId, clientId: "e2e-210-device-b", deviceLabel: "设备 B" }, "20-deny-takeover"],
+          ["session.steer", { sessionId: sDeniedId, content: "非法跨设备纠偏210" }, "20-deny-steer"],
+          ["session.abort", { sessionId: sDeniedId }, "20-deny-abort"]
+        ]) {
+          const deniedRes = await rpc20Raw(method, params, id, devBHeaders);
+          const errMsg = deniedRes.json?.error?.message ?? "";
+          if (!errMsg.includes(expectedDeniedMsg)) {
+            throw new Error(`20 第二设备调用 ${method} 未按预期被拒绝: ${deniedRes.text}`);
+          }
+        }
+
+        const detailAfterRpcDeny = await rpc20("session.get", { sessionId: sDeniedId }, "20-after-rpc-deny");
+        if (
+          detailAfterRpcDeny?.session?.status !== "running" ||
+          detailAfterRpcDeny?.session?.control?.controllerClientId !== origControllerA ||
+          detailAfterRpcDeny?.session?.control?.controlEpoch !== 1 ||
+          detailAfterRpcDeny?.session?.control?.allowRemoteControl !== false
+        ) {
+          throw new Error(`20 拒绝后会话控制权或状态异常: ${JSON.stringify(detailAfterRpcDeny?.session)}`);
+        }
+
+        const auditRes = await fetch(`${controlPlaneUrl}/api/admin/audit-logs?action=session.control.takeover&limit=50`, {
+          headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+        });
+        if (!auditRes.ok) {
+          throw new Error(`20 查询审计日志失败: HTTP ${auditRes.status}`);
+        }
+        const auditData = await auditRes.json();
+        const falseTakeoverAudit = (auditData?.items ?? []).find((item) => item?.targetId === sDeniedId);
+        if (falseTakeoverAudit) {
+          throw new Error(`20 被拒绝的接管不应产生成功审计日志: ${JSON.stringify(falseTakeoverAudit)}`);
+        }
+
+        // 5. 设备 B 前端界面发现运行中会话并打开，验证显示「未开放接管」且无任何接管/操控入口
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const deniedItemB = pageB.getByTestId(`sidebar-running-item-${sDeniedId}`);
+        await deniedItemB.waitFor({ state: "visible", timeout: 8_000 });
+        const sidebarItemTextB = (await deniedItemB.textContent()) ?? "";
+        if (!sidebarItemTextB.includes("未开放接管") || sidebarItemTextB.includes("可接管")) {
+          throw new Error(`20 设备 B 侧边栏状态标签异常: ${sidebarItemTextB}`);
+        }
+        await deniedItemB.click();
+
+        const observerBannerB = pageB.getByTestId("remote-control-observer-banner");
+        await observerBannerB.waitFor({ state: "visible", timeout: 8_000 });
+        const observerBannerTextB = (await observerBannerB.textContent()) ?? "";
+        if (!observerBannerTextB.includes("未开放远程接管")) {
+          throw new Error(`20 设备 B 横幅未展示「未开放远程接管」: ${observerBannerTextB}`);
+        }
+        if (
+          (await pageB.getByTestId("remote-control-takeover-btn").count()) !== 0 ||
+          (await pageB.getByTestId("remote-control-confirm-bar").count()) !== 0 ||
+          (await pageB.locator('input[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
+          (await pageB.locator('button:has-text("停止")').count()) !== 0
+        ) {
+          throw new Error("20 未开放远程接管时设备 B 不得展示接管按钮、确认条、纠偏输入框或停止按钮");
+        }
+
+        const composerB = pageB.getByTestId("composer-input");
+        await composerB.fill("未开放接管不可发送");
+        if (!(await pageB.locator('button[aria-label="发送消息"]').isDisabled())) {
+          throw new Error("20 设备 B 在未开放远程接管只读态下发送按钮未禁用");
+        }
+        await composerB.fill("");
+
+        const deniedDeviceBTelemetry = await collectDomTelemetry(pageB);
+        if (deniedDeviceBTelemetry.horizontalOverflowPx > 0 || deniedDeviceBTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`20 设备 B 未开放接管界面遥测异常: ${JSON.stringify(deniedDeviceBTelemetry)}`);
+        }
+        const deniedDeviceBShot = await snap(pageB, "20b-remote-takeover-denied-device-b.png");
+
+        // 6. 原设备 A 保持唯一控制权并发送纠偏，双端同步完成且不包含非法跨设备指令
+        if ((await page.getByTestId("remote-control-taken-over-banner").count()) !== 0) {
+          throw new Error("20 原设备 A 不应出现被接管横幅");
+        }
+        const steerInputA = page.locator('input[aria-label="向运行中的助手发送补充指令"]');
+        await steerInputA.waitFor({ state: "visible", timeout: 5_000 });
+        await steerInputA.fill("原设备保持控制权210");
+        await page.locator('button[aria-label="发送补充指令"]').click();
+
+        await page
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "原设备保持控制权210" })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await pageB
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "原设备保持控制权210" })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await page
+          .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
+          .last()
+          .waitFor({ state: "attached", timeout: 10_000 });
+
+        const finalTextA = (await page.locator('[data-message-role="assistant"]').last().textContent()) ?? "";
+        const finalTextB = (await pageB.locator('[data-message-role="assistant"]').last().textContent()) ?? "";
+        if (finalTextA.includes("非法跨设备纠偏210") || finalTextB.includes("非法跨设备纠偏210")) {
+          throw new Error("20 非法跨设备纠偏文本竟出现在助手回复中");
+        }
+
+        const detailAfterFinish = await rpc20("session.get", { sessionId: sDeniedId }, "20-after-finish");
+        if (
+          detailAfterFinish?.session?.status !== "idle" ||
+          detailAfterFinish?.session?.control?.controllerClientId !== origControllerA ||
+          detailAfterFinish?.session?.control?.controlEpoch !== 1 ||
+          detailAfterFinish?.session?.control?.allowRemoteControl !== false
+        ) {
+          throw new Error(`20 完成后会话控制权或状态异常: ${JSON.stringify(detailAfterFinish?.session)}`);
+        }
+        const finishedDeviceAShot = await snap(page, "20c-remote-takeover-denied-device-a-finished.png");
+
+        // 7. 会话回到 idle 后，第二设备尝试 session.send 仍必须被拒绝且 epoch 不递增
+        const idleDeniedSend = await rpc20Raw(
+          "session.send",
+          { sessionId: sDeniedId, content: "空窗期跨设备发送210" },
+          "20-idle-deny-send",
+          devBHeaders
+        );
+        if (!(idleDeniedSend.json?.error?.message ?? "").includes(expectedDeniedMsg)) {
+          throw new Error(`20 会话 idle 后第二设备 send 未被拒绝: ${idleDeniedSend.text}`);
+        }
+        const detailAfterIdleDeny = await rpc20("session.get", { sessionId: sDeniedId }, "20-after-idle-deny");
+        if (detailAfterIdleDeny?.session?.control?.controlEpoch !== 1) {
+          throw new Error(`20 idle 拒绝后 controlEpoch 异常递增: ${JSON.stringify(detailAfterIdleDeny?.session?.control)}`);
+        }
+
+        return {
+          settingsShot,
+          deniedDeviceBShot,
+          finishedDeviceAShot,
+          telemetry: deniedDeviceBTelemetry,
+          settingsTelemetry,
+          deniedSessionId: sDeniedId
+        };
+      } finally {
+        await contextB.close().catch(() => {});
+        if (sDeniedId) {
+          await rpc20Raw("session.delete", { sessionId: sDeniedId }, `20-del-${sDeniedId}`).catch(() => {});
+        }
+        await rpc20Raw(
+          "settings.update",
+          {
+            worktreePreferences: {
+              worktreeBranchPrefix: origWorktreePrefs.worktreeBranchPrefix ?? "th/",
+              defaultUseWorktree: origWorktreePrefs.defaultUseWorktree ?? false,
+              defaultAllowRemoteControl: origWorktreePrefs.defaultAllowRemoteControl ?? true
+            },
+            ...(switchedModel && origSettings?.activeModelId ? { activeModelId: origSettings.activeModelId } : {})
+          },
+          "20-restore-settings"
+        ).catch(() => {});
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
     await context.close();
 
     // 11. Desktop 渲染器界面校验（1440x900，注入桌面外壳桥以验证无边框窗口控制）

@@ -3226,4 +3226,161 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       deleteWorktreeBranch: true
     });
   }, 25_000);
+
+  it("rejects remote takeover, steer, and abort via RPC when defaultAllowRemoteControl is disabled (#210)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-remote-denied-210-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const rpc = async (
+      method: string,
+      params: unknown,
+      headers: Record<string, string> = {},
+      id = 1
+    ) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    const clientAHeaders = {
+      "X-Harness-Client-Id": "client-a-210",
+      "X-Harness-Device-Label": encodeURIComponent("设备 A · 工作站")
+    };
+    const clientBHeaders = {
+      "X-Harness-Client-Id": "client-b-210",
+      "X-Harness-Device-Label": encodeURIComponent("设备 B · Chrome")
+    };
+
+    const settingsUpdate = await rpc(
+      "settings.update",
+      {
+        providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
+        activeModelId: "prov-mock::mock-echo-agent",
+        models: [
+          {
+            id: "prov-mock::mock-echo-agent",
+            providerId: "prov-mock",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock Agent",
+            enabled: true
+          }
+        ],
+        worktreePreferences: { defaultAllowRemoteControl: false }
+      },
+      clientAHeaders
+    );
+    expect(settingsUpdate.error).toBeUndefined();
+
+    const created = await rpc("session.create", { title: "Denied Remote RPC 210" }, clientAHeaders);
+    const sessionId = (created.result as { id: string }).id;
+
+    const sent = await rpc(
+      "session.send",
+      { sessionId, content: "[slow-tool:1500] 服务端关闭远程接管验证" },
+      clientAHeaders
+    );
+    expect(sent.error).toBeUndefined();
+
+    const waitUntil = async (cond: () => boolean | Promise<boolean>, label: string, timeoutMs = 8_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await cond()) return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`Timed out waiting for: ${label}`);
+    };
+
+    await waitUntil(async () => {
+      const listRes = await rpc("session.list", {}, clientBHeaders);
+      const list = listRes.result as Array<{
+        id: string;
+        status: string;
+        control?: { controllerClientId: string; controlEpoch: number; allowRemoteControl: boolean };
+      }>;
+      const item = list.find((s) => s.id === sessionId);
+      return (
+        item?.status === "running" &&
+        item.control?.controllerClientId === "client-a-210" &&
+        item.control.controlEpoch === 1 &&
+        item.control.allowRemoteControl === false
+      );
+    }, "running session with allowRemoteControl=false");
+
+    const deniedMsg = "该会话未开启远程接管，无法从其他窗口接手。";
+
+    const takeoverDenied = await rpc(
+      "session.takeoverControl",
+      { sessionId, clientId: "client-b-210", deviceLabel: "设备 B · Chrome" },
+      clientBHeaders,
+      2
+    );
+    expect(takeoverDenied.error?.message).toContain(deniedMsg);
+
+    const steerDenied = await rpc(
+      "session.steer",
+      { sessionId, content: "非法服务端跨端纠偏" },
+      clientBHeaders,
+      3
+    );
+    expect(steerDenied.error?.message).toContain(deniedMsg);
+
+    const abortDenied = await rpc("session.abort", { sessionId }, clientBHeaders, 4);
+    expect(abortDenied.error?.message).toContain(deniedMsg);
+
+    const detailAfterDeny = (await rpc("session.get", { sessionId }, clientAHeaders, 5)).result as {
+      session: {
+        status: string;
+        control?: { controllerClientId: string; controlEpoch: number; allowRemoteControl: boolean };
+      };
+    };
+    expect(detailAfterDeny.session.status).toBe("running");
+    expect(detailAfterDeny.session.control?.controllerClientId).toBe("client-a-210");
+    expect(detailAfterDeny.session.control?.controlEpoch).toBe(1);
+    expect(detailAfterDeny.session.control?.allowRemoteControl).toBe(false);
+
+    const steerA = await rpc(
+      "session.steer",
+      { sessionId, content: "原设备服务端合法纠偏" },
+      clientAHeaders,
+      6
+    );
+    expect(steerA.error).toBeUndefined();
+
+    let finalEvents: HarnessEventEnvelope[] = [];
+    await waitUntil(async () => {
+      const det = (await rpc("session.get", { sessionId }, clientAHeaders, 7)).result as {
+        session: { status: string };
+        events: HarnessEventEnvelope[];
+      };
+      if (det.session.status === "idle") {
+        finalEvents = det.events;
+        return true;
+      }
+      return false;
+    }, "session idle after original controller steer");
+
+    const completed = finalEvents
+      .map((e) => e.event)
+      .filter(
+        (ev): ev is Extract<HarnessEventEnvelope["event"], { type: "message.completed" }> =>
+          ev.type === "message.completed"
+      );
+    expect(completed[completed.length - 1]?.content).toContain("原设备服务端合法纠偏");
+    expect(completed[completed.length - 1]?.content).not.toContain("非法服务端跨端纠偏");
+  }, 25_000);
 });
