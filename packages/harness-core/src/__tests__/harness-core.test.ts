@@ -5718,4 +5718,142 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       await mcpStub.close();
     }
   }, 30_000);
+
+  it("writes and imports skills into active context and applies updates on the next agent turn (#181)", async () => {
+    const baseDriver = createInMemoryDriver();
+    const skillFiles = new Map<string, string>();
+    const skillSummaries = new Map<string, SkillSummary>();
+
+    const driver = {
+      ...baseDriver,
+      env: {
+        ...baseDriver.env,
+        listSkills: async () => Array.from(skillSummaries.values()),
+        readSkillFile: async (_wsRoot: string, relPath: string) => {
+          const normalized = relPath.replace(/^\/+/, "");
+          const key = normalized.startsWith("skills/") ? normalized.slice("skills/".length) : normalized;
+          return skillFiles.get(key) ?? null;
+        },
+        writeSkillFile: async (
+          _wsRoot: string,
+          input: {
+            id: string;
+            scope?: "project" | "global";
+            content?: string;
+            mode?: "create" | "edit";
+            files?: Array<{ relativePath: string; content: string }>;
+          }
+        ): Promise<SkillSummary> => {
+          if (Array.isArray(input.files)) {
+            const manifest = input.files.find((f) => f.relativePath === "SKILL.md");
+            if (!manifest) throw new Error("导入的技能目录缺少顶层 SKILL.md 文件。");
+            for (const f of input.files) {
+              skillFiles.set(`${input.id}/${f.relativePath}`, f.content);
+            }
+            const summary: SkillSummary = {
+              id: input.id,
+              name: input.id,
+              description: "Imported core skill",
+              path: `/skills/${input.id}/SKILL.md`,
+              scope: input.scope ?? "project",
+              enabled: true,
+              tokensEstimate: Math.ceil(manifest.content.length / 4)
+            };
+            skillSummaries.set(input.id, summary);
+            return summary;
+          }
+          const content = input.content ?? "";
+          skillFiles.set(`${input.id}/SKILL.md`, content);
+          const summary: SkillSummary = {
+            id: input.id,
+            name: input.id,
+            description: "Updated core skill",
+            path: `/skills/${input.id}/SKILL.md`,
+            scope: input.scope ?? "project",
+            enabled: true,
+            tokensEstimate: Math.ceil(content.length / 4)
+          };
+          skillSummaries.set(input.id, summary);
+          return summary;
+        }
+      }
+    };
+
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+    const session = await engine.createSession({ permissionMode: "auto" });
+
+    // 第 1 回合建立 activeAgents 缓存
+    await engine.sendMessage({ sessionId: session.id, content: "Initial warmup turn" });
+    await waitForStatus(engine, session.id, "idle");
+
+    // 1. 新建并编辑技能，校验 activeAgents 被清理且上下文快照同步刷新
+    const v1 = "---\nname: turn-skill\ndescription: V1\n---\n# Guide V1\nFirst edition.";
+    await engine.writeSkill({ id: "turn-skill", scope: "project", content: v1, mode: "create" });
+    const v2 = "---\nname: turn-skill\ndescription: V2\n---\n# Guide V2\n" + "Updated instructions. ".repeat(8);
+    await engine.writeSkill({ id: "turn-skill", scope: "project", content: v2, mode: "edit" });
+
+    const snapAfterEdit = (await engine.getSessionDetail(session.id)).context;
+    expect(snapAfterEdit?.skillsList?.some((s) => s.id === "turn-skill")).toBe(true);
+
+    // 2. 第 2 回合重新装配 Agent 并通过虚拟只读后端读取最新 SKILL.md，同时保持写入只读拦截
+    const origStream = DeterministicMockChatModel.prototype._streamResponseChunks;
+    const spyStream = vi
+      .spyOn(DeterministicMockChatModel.prototype, "_streamResponseChunks")
+      .mockImplementation(async function* (
+        this: DeterministicMockChatModel,
+        messages,
+        options,
+        runManager
+      ) {
+        const last = messages[messages.length - 1];
+        const text = typeof last?.content === "string" ? last.content : "";
+        if (last?.getType?.() === "human" && text.includes("Inspect updated skill on next turn")) {
+          const forced = new DeterministicMockChatModel({
+            scriptedResponses: [
+              {
+                content: "",
+                toolCalls: [
+                  {
+                    id: "tc_read_updated_skill",
+                    name: "read_file",
+                    args: { file_path: "/skills/turn-skill/SKILL.md" }
+                  }
+                ]
+              }
+            ]
+          });
+          yield* origStream.call(forced, messages, options, runManager);
+          return;
+        }
+        yield* origStream.call(this, messages, options, runManager);
+      });
+
+    try {
+      await engine.sendMessage({ sessionId: session.id, content: "Inspect updated skill on next turn" });
+      await waitForStatus(engine, session.id, "idle");
+      const detail = await engine.getSessionDetail(session.id);
+      const toolText = JSON.stringify(detail.events);
+      expect(toolText).toContain("Updated instructions.");
+    } finally {
+      spyStream.mockRestore();
+    }
+
+    // 3. 仍受 disabledSkillIds 约束且虚拟后端保持只读
+    await engine.toggleSkill("turn-skill", false);
+    const imported = await engine.importSkill({
+      id: "imported-bundle",
+      scope: "global",
+      files: [{ relativePath: "SKILL.md", content: "---\ndescription: Imported\n---\n# Bundle" }]
+    });
+    expect(imported.scope).toBe("global");
+    expect((await engine.listSkills()).find((s) => s.id === "turn-skill")?.enabled).toBe(false);
+
+    const composite = createHarnessCompositeBackend(driver.fs, driver.shell, undefined, {
+      listSkills: () => engine.listSkills(),
+      readSkillFile: (relPath) => driver.env.readSkillFile!(driver.fs.getRootPath(), relPath)
+    });
+    const roWrite = await composite.write("/skills/turn-skill/SKILL.md", "tamper");
+    expect(roWrite.error).toContain("read-only");
+  });
 });

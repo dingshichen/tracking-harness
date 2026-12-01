@@ -1,4 +1,5 @@
 import type {
+  AssetScope,
   EnvironmentInfo,
   EnvironmentPreset,
   GitBranchList,
@@ -495,6 +496,28 @@ export interface RemoveGitWorktreeResult {
 }
 
 /**
+ * 导入技能目录时的单个相对文件条目。
+ * @author ding.shichen
+ */
+export interface SkillImportFileEntry {
+  relativePath: string;
+  content: string;
+}
+
+/**
+ * 在指定作用域创建、编辑或导入技能的输入参数。
+ * @author ding.shichen
+ */
+export interface WriteSkillFileInput {
+  id: string;
+  scope?: AssetScope;
+  content?: string;
+  mode?: "create" | "edit";
+  files?: SkillImportFileEntry[];
+  overwrite?: boolean;
+}
+
+/**
  * 运行环境元数据驱动接口，提供工作区信息、技能与记忆文件发现及存储统计。
  * @author ding.shichen
  */
@@ -517,6 +540,8 @@ export interface IEnvMetadataDriver {
   listSkillEntries?(workspaceRoot: string, relativePath: string): Promise<FileEntryInfo[] | null>;
   /** 读取指定虚拟技能路径下的文件内容 */
   readSkillFile?(workspaceRoot: string, relativePath: string): Promise<string | null>;
+  /** 在指定作用域安全创建、更新或导入技能目录及 SKILL.md 文件 */
+  writeSkillFile?(workspaceRoot: string, input: WriteSkillFileInput): Promise<SkillSummary>;
   /** 扫描并列出工作区内的记忆文件 */
   listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]>;
   /** 安全读取指定虚拟记忆文件（如 `/memories/AGENTS.md`）的内容 */

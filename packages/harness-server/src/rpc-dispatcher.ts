@@ -794,6 +794,14 @@ async function executeRpcMethod(
       const p = params as { id: string; enabled: boolean };
       return engine.toggleSkill(p.id, p.enabled);
     }
+    case "skills.write": {
+      const p = params as Parameters<HarnessEngine["writeSkill"]>[0];
+      return engine.writeSkill(p);
+    }
+    case "skills.import": {
+      const p = params as Parameters<HarnessEngine["importSkill"]>[0];
+      return engine.importSkill(p);
+    }
     case "memories.list":
       return engine.listMemoryFiles();
     case "memories.read": {

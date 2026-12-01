@@ -11,8 +11,10 @@ import {
   parseSkillFrontmatterAllowedTools,
   type AssetScope,
   type FileEntryInfo,
-  type SkillSummary
+  type SkillSummary,
+  type WriteSkillFileInput
 } from "@tracking-harness/protocol";
+import { isPathSameOrInside } from "./storage-stats.js";
 
 export interface ParsedSkillFrontmatter {
   name?: string;
@@ -411,4 +413,252 @@ export async function readSkillFileFromDirectories(
 
   const content = await fs.readFile(realTarget, "utf8").catch(() => null);
   return content === null ? null : normalizeSkillText(content);
+}
+
+const SKILL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MAX_IMPORT_FILES = 100;
+const MAX_IMPORT_SINGLE_FILE_BYTES = 512 * 1024;
+const MAX_IMPORT_TOTAL_BYTES = 2 * 1024 * 1024;
+const INVALID_WIN_CHAR_RE = /[<>:"|?*\x00-\x1F]/;
+
+/**
+ * 校验并规范化技能目录标识（禁止路径分隔符、控制字符、空白与路径穿越）。
+ *
+ * @author ding.shichen
+ */
+export function validateSkillId(rawId: string): string {
+  const trimmed = rawId.trim();
+  if (!trimmed) {
+    throw new Error("技能标识不能为空。");
+  }
+  if (
+    trimmed.includes("\0") ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..") ||
+    trimmed === "." ||
+    trimmed.endsWith(".") ||
+    INVALID_WIN_CHAR_RE.test(trimmed) ||
+    !SKILL_ID_PATTERN.test(trimmed)
+  ) {
+    throw new Error("技能标识包含非法字符或路径穿越，仅允许字母、数字、点、下划线与连字符。");
+  }
+  return trimmed;
+}
+
+/**
+ * 校验技能导入条目的相对路径（仅允许正斜杠分段的相对路径，严禁 `..`、盘符或绝对路径）。
+ *
+ * @author ding.shichen
+ */
+export function validateImportRelativePath(rawPath: string): string[] {
+  if (
+    !rawPath ||
+    rawPath.includes("\0") ||
+    rawPath.includes("\\") ||
+    rawPath.startsWith("/") ||
+    /^[A-Za-z]:/.test(rawPath)
+  ) {
+    throw new Error("导入文件路径包含非法字符或路径穿越，已拒绝。");
+  }
+  const segments = rawPath.split("/");
+  if (
+    segments.length === 0 ||
+    segments.some(
+      (seg) =>
+        !seg ||
+        seg === "." ||
+        seg === ".." ||
+        seg.endsWith(".") ||
+        INVALID_WIN_CHAR_RE.test(seg)
+    )
+  ) {
+    throw new Error("导入文件路径包含非法字符或路径穿越，已拒绝。");
+  }
+  return segments;
+}
+
+async function assertSafeWritableDir(
+  allowedRoot: string,
+  targetDir: string
+): Promise<{ realRoot: string; realTargetDir: string }> {
+  await fs.mkdir(allowedRoot, { recursive: true });
+  const realRoot = await fs.realpath(allowedRoot);
+  const rel = path.relative(allowedRoot, targetDir);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("目标技能目录超出允许边界，已拒绝。");
+  }
+
+  let cursor = allowedRoot;
+  for (const part of rel.split(path.sep).filter(Boolean)) {
+    cursor = path.join(cursor, part);
+    const existing = await fs.lstat(cursor).catch(() => null);
+    if (existing) {
+      const realCursor = await fs.realpath(cursor);
+      if (!isPathSameOrInside(realRoot, realCursor)) {
+        throw new Error("目标技能目录存在符号链接越权逃逸，已拒绝。");
+      }
+    }
+  }
+
+  await fs.mkdir(targetDir, { recursive: true });
+  const realTargetDir = await fs.realpath(targetDir);
+  if (!isPathSameOrInside(realRoot, realTargetDir)) {
+    throw new Error("目标技能目录超出允许边界，已拒绝。");
+  }
+  return { realRoot, realTargetDir };
+}
+
+async function assertSafeWritableTargetFile(realSkillRoot: string, targetFile: string): Promise<void> {
+  const existing = await fs.lstat(targetFile).catch(() => null);
+  if (!existing) {
+    return;
+  }
+  if (existing.isSymbolicLink()) {
+    const realTarget = await fs.realpath(targetFile).catch(() => null);
+    if (!realTarget || !isPathSameOrInside(realSkillRoot, realTarget)) {
+      throw new Error("目标技能文件存在非法符号链接越权，已拒绝。");
+    }
+  }
+  const targetStat = await fs.stat(targetFile).catch(() => null);
+  if (targetStat?.isDirectory()) {
+    throw new Error("目标路径为目录而非文件，无法写入。");
+  }
+}
+
+async function findExistingSkillDir(
+  dirs: ReadonlyArray<ScopedSkillDirectory>,
+  skillId: string
+): Promise<string | null> {
+  for (const { dir: baseDir } of dirs) {
+    const skillMd = path.join(baseDir, skillId, "SKILL.md");
+    const st = await fs.stat(skillMd).catch(() => null);
+    if (st?.isFile()) {
+      return baseDir;
+    }
+  }
+  return null;
+}
+
+/**
+ * 在约定作用域的技能根目录中安全创建、编辑或导入技能，防路径穿越与符号链接逃逸。
+ *
+ * @author ding.shichen
+ */
+export async function writeSkillToScopedDirectories(
+  dirs: ReadonlyArray<string | ScopedSkillDirectory>,
+  input: WriteSkillFileInput,
+  defaultDescription = "Local workspace skill"
+): Promise<SkillSummary> {
+  const skillId = validateSkillId(input.id);
+  const scope: AssetScope = input.scope === "global" ? "global" : "project";
+  const scopedDirs = normalizeScopedDirs(dirs).filter((item) => item.scope === scope);
+  if (scopedDirs.length === 0) {
+    throw new Error("当前运行时未配置该作用域的可写技能目录。");
+  }
+
+  const existingBaseDir = await findExistingSkillDir(scopedDirs, skillId);
+  let targetSkillMdPath = "";
+  let savedSkillMdContent = "";
+
+  if (Array.isArray(input.files)) {
+    if (input.files.length === 0) {
+      throw new Error("导入的技能目录不能为空。");
+    }
+    if (input.files.length > MAX_IMPORT_FILES) {
+      throw new Error(`导入文件数量超过上限（最多 ${MAX_IMPORT_FILES} 个）。`);
+    }
+
+    const deduped = new Map<string, { segments: string[]; content: string }>();
+    let totalBytes = 0;
+
+    for (const entry of input.files) {
+      const segments = validateImportRelativePath(entry.relativePath);
+      const key = segments.join("/");
+      const rawContent = typeof entry.content === "string" ? entry.content : "";
+      const fileBytes = Buffer.byteLength(rawContent, "utf8");
+      if (fileBytes > MAX_IMPORT_SINGLE_FILE_BYTES) {
+        throw new Error(`导入文件「${key}」超过单文件大小上限（512 KB）。`);
+      }
+      totalBytes += fileBytes;
+      if (totalBytes > MAX_IMPORT_TOTAL_BYTES) {
+        throw new Error("导入技能目录总大小超过上限（2 MB）。");
+      }
+      deduped.set(key, { segments, content: rawContent });
+    }
+
+    const skillManifest = deduped.get("SKILL.md");
+    if (!skillManifest) {
+      throw new Error("导入的技能目录缺少顶层 SKILL.md 文件。");
+    }
+    const normalizedManifest = normalizeSkillText(skillManifest.content);
+    if (!normalizedManifest.trim()) {
+      throw new Error("SKILL.md 内容不能为空。");
+    }
+
+    if (existingBaseDir && !input.overwrite) {
+      throw new Error(`当前作用域已存在技能「${skillId}」，请更换标识或启用覆盖导入。`);
+    }
+
+    const targetBaseDir = existingBaseDir ?? scopedDirs[0]!.dir;
+    const skillRoot = path.join(targetBaseDir, skillId);
+    const { realTargetDir: realSkillRoot } = await assertSafeWritableDir(targetBaseDir, skillRoot);
+
+    for (const [relKey, item] of deduped.entries()) {
+      const parentSegments = item.segments.slice(0, -1);
+      if (parentSegments.length > 0) {
+        const parentDir = path.join(skillRoot, ...parentSegments);
+        await assertSafeWritableDir(skillRoot, parentDir);
+      }
+      const targetFile = path.join(skillRoot, ...item.segments);
+      await assertSafeWritableTargetFile(realSkillRoot, targetFile);
+      const contentToWrite = relKey === "SKILL.md" ? normalizedManifest : item.content;
+      await fs.writeFile(targetFile, contentToWrite, "utf8");
+      if (relKey === "SKILL.md") {
+        targetSkillMdPath = targetFile;
+        savedSkillMdContent = contentToWrite;
+      }
+    }
+  } else {
+    if (typeof input.content !== "string") {
+      throw new Error("SKILL.md 内容不能为空。");
+    }
+    const normalizedContent = normalizeSkillText(input.content);
+    if (!normalizedContent.trim()) {
+      throw new Error("SKILL.md 内容不能为空。");
+    }
+
+    const mode = input.mode ?? (existingBaseDir ? "edit" : "create");
+    if (mode === "create" && existingBaseDir) {
+      throw new Error(`当前作用域已存在技能「${skillId}」，请直接编辑或更换技能标识。`);
+    }
+    if (mode === "edit" && !existingBaseDir) {
+      throw new Error(`当前作用域未找到可编辑的技能「${skillId}」。`);
+    }
+
+    const targetBaseDir = existingBaseDir ?? scopedDirs[0]!.dir;
+    const skillRoot = path.join(targetBaseDir, skillId);
+    const { realTargetDir: realSkillRoot } = await assertSafeWritableDir(targetBaseDir, skillRoot);
+    targetSkillMdPath = path.join(skillRoot, "SKILL.md");
+    await assertSafeWritableTargetFile(realSkillRoot, targetSkillMdPath);
+    await fs.writeFile(targetSkillMdPath, normalizedContent, "utf8");
+    savedSkillMdContent = normalizedContent;
+  }
+
+  const finalText = targetSkillMdPath
+    ? normalizeSkillText(await fs.readFile(targetSkillMdPath, "utf8"))
+    : savedSkillMdContent;
+  const meta = parseSkillFrontmatter(finalText);
+  return {
+    id: skillId,
+    name: skillId,
+    description: meta.description || defaultDescription,
+    path: `/skills/${skillId}/SKILL.md`,
+    scope,
+    enabled: true,
+    tokensEstimate: Math.ceil(finalText.length / 4),
+    ...(meta.allowedTools && meta.allowedTools.length > 0
+      ? { allowedTools: meta.allowedTools }
+      : {})
+  };
 }

@@ -17,6 +17,7 @@ import {
   removeGitWorktree as removeLocalGitWorktree,
   resolveScopedSkillDirectories,
   writeMemoryFileToCandidates,
+  writeSkillToScopedDirectories,
   type MemoryFileCandidate,
   type ScopedSkillDirectory
 } from "@tracking-harness/driver-local";
@@ -33,7 +34,8 @@ import type {
   SessionWorktreeStatus,
   SkillSummary,
   WorkspaceMcpLoadResult,
-  WorkspaceStorageStats
+  WorkspaceStorageStats,
+  WriteSkillFileInput
 } from "@tracking-harness/protocol";
 
 export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
@@ -133,8 +135,26 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
     return listSkillEntriesFromDirectories(this.getSkillDirs(workspaceRoot), relativePath);
   }
 
+  private getWritableSkillDirs(workspaceRoot: string): ScopedSkillDirectory[] {
+    const resolvedWs = path.resolve(workspaceRoot);
+    const resolvedData = path.resolve(this.dataDir);
+    return [
+      { dir: path.join(resolvedWs, ".tracking-harness", "skills"), scope: "project" },
+      { dir: path.join(resolvedWs, ".agents", "skills"), scope: "project" },
+      { dir: path.join(resolvedData, "skills"), scope: "global" }
+    ];
+  }
+
   async readSkillFile(workspaceRoot: string, relativePath: string): Promise<string | null> {
     return readSkillFileFromDirectories(this.getSkillDirs(workspaceRoot), relativePath);
+  }
+
+  async writeSkillFile(workspaceRoot: string, input: WriteSkillFileInput): Promise<SkillSummary> {
+    return writeSkillToScopedDirectories(
+      this.getWritableSkillDirs(workspaceRoot),
+      input,
+      "Sandbox skill"
+    );
   }
 
   async listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]> {
