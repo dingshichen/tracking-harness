@@ -688,9 +688,12 @@ export interface HarnessUiState {
 
   // 数据
   sessions: SessionSummary[];
+  sessionsLoading: boolean;
   activeEphemeralSession: SessionSummary | null;
   sessionGroups: SessionGroup[];
   activeSessionId: string | null;
+  loadingSessionId: string | null;
+  sessionLoadError: { sessionId: string; message: string } | null;
   activeSessionStatus: SessionStatus;
   activeEvents: HarnessEventEnvelope[];
   checkpoints: TurnCheckpoint[];
@@ -965,6 +968,7 @@ export interface HarnessUiState {
   }) => Promise<boolean>;
   compactSession: (focus?: string) => Promise<boolean>;
   clearSessionError: () => void;
+  clearSessionLoadError: () => void;
   clearMcpWarnings: () => void;
   steerRun: (content: string) => Promise<void>;
   abortRun: () => Promise<void>;
@@ -1215,6 +1219,8 @@ function disposeActiveEphemeralSession(
 
 const EMPTY_ACTIVE_SESSION_STATE = {
   activeSessionId: null as string | null,
+  loadingSessionId: null as string | null,
+  sessionLoadError: null as { sessionId: string; message: string } | null,
   activeEphemeralSession: null as SessionSummary | null,
   activeSessionStatus: "idle" as SessionStatus,
   activeEvents: [] as HarnessEventEnvelope[],
@@ -2953,9 +2959,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   navCursor: -1,
 
   sessions: [],
+  sessionsLoading: false,
   activeEphemeralSession: null,
   sessionGroups: [],
   activeSessionId: null,
+  loadingSessionId: null,
+  sessionLoadError: null,
   activeSessionStatus: "idle",
   activeEvents: [],
   checkpoints: [],
@@ -3088,6 +3097,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           browserAutoOpenedForTakeover: false,
           ...EMPTY_ACTIVE_SESSION_STATE,
           sessions: [],
+          sessionsLoading: false,
           sessionGroups: []
         });
       }
@@ -3557,6 +3567,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       switchingExecutionMode: false,
       deepLinkError: null,
       sessions: [],
+      sessionsLoading: false,
       sessionGroups: [],
       terminalTabsBySession: {},
       activeTerminalIdBySession: {},
@@ -3990,6 +4001,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             workspaces: [],
             activeWorkspaceId: null,
             sessions: [],
+            sessionsLoading: true,
             sessionGroups: [],
             sessionDrafts: {},
             desktopVncUrl: null,
@@ -4001,21 +4013,28 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         : {})
     });
 
-    await get().refreshControlCenterData();
-    if (executionMode === "local-daemon") {
-      await get().syncLocalDaemonRuntimeContext();
-      if (get().connected) {
-        const refreshedSettings = await client.call("settings.get", {}).catch(() => null);
-        if (refreshedSettings) {
-          set({ settings: refreshedSettings });
+    const startEpoch = serverEpoch;
+    try {
+      await get().refreshControlCenterData();
+      if (executionMode === "local-daemon") {
+        await get().syncLocalDaemonRuntimeContext();
+        if (get().connected) {
+          const refreshedSettings = await client.call("settings.get", {}).catch(() => null);
+          if (refreshedSettings) {
+            set({ settings: refreshedSettings });
+          }
         }
+      } else {
+        inFlightInit = null;
+        await get().init(controlCenterUrl);
       }
-    } else {
-      inFlightInit = null;
-      await get().init(controlCenterUrl);
+      await get().loadAccountUsageData(get().myUsageRange);
+      showToast(`已切换组织至 ${tokens.activeOrg.name}`);
+    } finally {
+      if (executionMode === "cloud" && startEpoch === serverEpoch) {
+        set({ sessionsLoading: false });
+      }
     }
-    await get().loadAccountUsageData(get().myUsageRange);
-    showToast(`已切换组织至 ${tokens.activeOrg.name}`);
   },
 
   revokeAuthSession: async (sessionId: string) => {
@@ -4054,9 +4073,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     activeInitTracking = null;
     sideChatReqSeq += 1;
     clearActiveSubscription();
+    const startEpoch = serverEpoch;
     set({
       activeWorkspaceId: workspaceId,
       sessions: [],
+      sessionsLoading: true,
       sessionGroups: [],
       sessionDrafts: {},
       terminalTabsBySession: {},
@@ -4074,7 +4095,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       ...EMPTY_ACTIVE_SESSION_STATE
     });
     inFlightInit = null;
-    await get().init(controlCenterUrl);
+    try {
+      await get().init(controlCenterUrl);
+    } finally {
+      if (startEpoch === serverEpoch) {
+        set({ sessionsLoading: false });
+      }
+    }
   },
 
   createWorkspace: async (name: string) => {
@@ -4100,10 +4127,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     activeInitTracking = null;
     sideChatReqSeq += 1;
     clearActiveSubscription();
+    const startEpoch = serverEpoch;
     set({
       executionMode: "cloud",
       activeWorkspaceId: workspaceId,
       sessions: [],
+      sessionsLoading: true,
       sessionGroups: [],
       sessionDrafts: {},
       terminalTabsBySession: {},
@@ -4115,12 +4144,18 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       ...EMPTY_ACTIVE_SESSION_STATE
     });
     inFlightInit = null;
-    await get().init(
-      controlCenterUrl,
-      sessionId ? { preferredSessionId: sessionId } : undefined
-    );
-    if (sessionId && get().activeSessionId !== sessionId) {
-      await get().selectSession(sessionId, true);
+    try {
+      await get().init(
+        controlCenterUrl,
+        sessionId ? { preferredSessionId: sessionId } : undefined
+      );
+      if (sessionId && startEpoch === serverEpoch && get().activeSessionId !== sessionId) {
+        await get().selectSession(sessionId, true);
+      }
+    } finally {
+      if (startEpoch === serverEpoch) {
+        set({ sessionsLoading: false });
+      }
     }
   },
 
@@ -4134,10 +4169,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     activeInitTracking = null;
     sideChatReqSeq += 1;
     clearActiveSubscription();
+    const startEpoch = serverEpoch;
     set({
       executionMode: "local-daemon",
       activeWorkspaceId: null,
       sessions: [],
+      sessionsLoading: true,
       sessionGroups: [],
       sessionDrafts: {},
       terminalTabsBySession: {},
@@ -4149,17 +4186,26 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       ...EMPTY_ACTIVE_SESSION_STATE
     });
     inFlightInit = null;
-    await get().syncLocalDaemonRuntimeContext();
-    await get().init(daemonUrl);
-    await get().refreshActiveCloudSessions();
+    try {
+      await get().syncLocalDaemonRuntimeContext();
+      if (startEpoch !== serverEpoch) return;
+      await get().init(daemonUrl);
+      if (startEpoch !== serverEpoch) return;
+      await get().refreshActiveCloudSessions();
+    } finally {
+      if (startEpoch === serverEpoch) {
+        set({ sessionsLoading: false });
+      }
+    }
   },
 
   refreshSessions: async () => {
     const { client, connected } = get();
     if (!connected || typeof client.call !== "function") return;
+    const startEpoch = serverEpoch;
     try {
       const sessions = await client.call("session.list");
-      if (!Array.isArray(sessions)) return;
+      if (!Array.isArray(sessions) || startEpoch !== serverEpoch) return;
       set((s) => {
         const filtered = sessions.filter((item) => !item.isEphemeral);
         const filteredMap = new Map(filtered.map((item) => [item.id, item]));
@@ -4287,9 +4333,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       });
       return;
     }
-    set({ cloudSyncStatus: "syncing", cloudSyncError: null });
+    const startEpoch = serverEpoch;
+    set((s) => ({
+      cloudSyncStatus: "syncing",
+      cloudSyncError: null,
+      ...(s.sessions.length === 0 ? { sessionsLoading: true } : {})
+    }));
     try {
       const list = await client.call("session.list");
+      if (startEpoch !== serverEpoch) return;
       const nowIso = new Date().toISOString();
       const filtered = list.filter((item) => !item.isEphemeral);
       set((s) => {
@@ -4316,6 +4368,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           connected: true,
           connectionError: null,
           sessions: filtered,
+          sessionsLoading: false,
           cloudSyncStatus: offlineNow ? "offline" : "synced",
           cloudSyncError: offlineNow ? s.cloudSyncError : null,
           lastCloudSyncedAt: nowIso,
@@ -4326,15 +4379,21 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         get().showToast("已重新连接云端工作区并同步会话列表");
       }
     } catch (err) {
+      if (startEpoch !== serverEpoch) return;
       const msg = err instanceof Error ? err.message : String(err);
       const offlineNow =
         get().cloudSyncStatus === "offline" ||
         (typeof navigator !== "undefined" && navigator.onLine === false);
       set({
+        sessionsLoading: false,
         cloudSyncStatus: offlineNow ? "offline" : "error",
         cloudSyncError: msg,
         dismissedSyncBannerSessionId: null
       });
+    } finally {
+      if (startEpoch === serverEpoch && get().sessionsLoading) {
+        set({ sessionsLoading: false });
+      }
     }
   },
 
@@ -4507,6 +4566,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       connectionError: null,
       deepLinkError: null,
       sessions: [],
+      sessionsLoading: true,
       sessionGroups: [],
       sessionDrafts: {},
       terminalTabsBySession: {},
@@ -4579,7 +4639,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }
     } finally {
       if (currentSwitchSeq === switchExecutionModeSeq) {
-        set({ switchingExecutionMode: false });
+        set({ switchingExecutionMode: false, sessionsLoading: false });
       }
     }
   },
@@ -4630,7 +4690,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           sessionId: resolved.sessionId
         });
       } else if (get().activeWorkspaceId !== resolved.workspaceId) {
-        set({ activeWorkspaceId: resolved.workspaceId });
+        serverEpoch += 1;
+        selectSessionSeq += 1;
+        sessionActionSeq += 1;
+        clearActiveSubscription();
+        set({
+          activeWorkspaceId: resolved.workspaceId,
+          sessions: [],
+          sessionsLoading: true,
+          sessionGroups: [],
+          ...EMPTY_ACTIVE_SESSION_STATE
+        });
         inFlightInit = null;
         await get().init(get().controlCenterUrl, {
           preferredSessionId: resolved.sessionId,
@@ -4753,6 +4823,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             client,
             connectionError: null,
             sessions: [],
+            sessionsLoading: true,
             sessionGroups: [],
             sessionDrafts: {},
             terminalTabsBySession: {},
@@ -4768,6 +4839,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         : {
             client,
             connectionError: null,
+            ...(s.sessions.length === 0 ? { sessionsLoading: true } : {}),
             ...(s.executionMode === "cloud" && s.cloudSyncStatus !== "offline"
               ? { cloudSyncStatus: "syncing" as const, cloudSyncError: null }
               : {})
@@ -4869,6 +4941,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           return {
             connected: true,
             sessions: mergedSessions,
+            sessionsLoading: false,
             sessionGroups,
             settings,
             skills,
@@ -4952,6 +5025,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           (typeof navigator !== "undefined" && navigator.onLine === false);
         set((s) => ({
           connected: false,
+          sessionsLoading: false,
           connectionError: msg,
           ...(s.executionMode === "cloud"
             ? {
@@ -4963,6 +5037,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         }));
       } finally {
         runSettled = true;
+        if (currentSeq === initSeq && currentEpoch === serverEpoch && get().sessionsLoading) {
+          set({ sessionsLoading: false });
+        }
         if (activeInitTracking?.seq === currentSeq) {
           activeInitTracking = null;
         }
@@ -5946,17 +6023,35 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     const prevActiveSession = resolveActiveSession(get());
     const prevWorktreePath = prevActiveSession?.worktree?.path;
-    if (get().executionMode === "cloud") {
+    const preSelectState = get();
+    const isMaterializingOptimisticTurn =
+      inFlightOptimisticTurn !== null &&
+      inFlightOptimisticTurn.epoch === startEpoch &&
+      (inFlightOptimisticTurn.targetSessionId === null ||
+        inFlightOptimisticTurn.targetSessionId === sessionId);
+    const shouldShowDetailLoading =
+      !isMaterializingOptimisticTurn &&
+      (preSelectState.activeSessionId !== sessionId ||
+        preSelectState.messages.length === 0 ||
+        Boolean(preSelectState.sessionLoadError));
+    if (preSelectState.executionMode === "cloud" || shouldShowDetailLoading) {
       set((s) => ({
-        sessionSyncById: {
-          ...s.sessionSyncById,
-          [sessionId]: {
-            ...s.sessionSyncById[sessionId],
-            origin: s.sessionSyncById[sessionId]?.origin ?? "cloud",
-            syncStatus: s.cloudSyncStatus === "offline" ? "offline" : "syncing",
-            errorMessage: undefined
-          }
-        }
+        ...(shouldShowDetailLoading
+          ? { loadingSessionId: sessionId, sessionLoadError: null }
+          : {}),
+        ...(s.executionMode === "cloud"
+          ? {
+              sessionSyncById: {
+                ...s.sessionSyncById,
+                [sessionId]: {
+                  ...s.sessionSyncById[sessionId],
+                  origin: s.sessionSyncById[sessionId]?.origin ?? "cloud",
+                  syncStatus: s.cloudSyncStatus === "offline" ? "offline" : "syncing",
+                  errorMessage: undefined
+                }
+              }
+            }
+          : {})
       }));
     }
     let detail: SessionDetail;
@@ -5965,27 +6060,34 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     } catch (err) {
       if (reqSeq !== selectSessionSeq || startEpoch !== serverEpoch) return;
       const errMsg = err instanceof Error ? err.message : String(err);
+      const isCloudMode = get().executionMode === "cloud";
       const offlineNow =
         get().cloudSyncStatus === "offline" ||
         (typeof navigator !== "undefined" && navigator.onLine === false);
       const nextSyncStatus: SessionSyncStatus = offlineNow ? "offline" : "error";
       set((s) => ({
-        cloudSyncStatus: nextSyncStatus,
-        cloudSyncError: errMsg,
-        dismissedSyncBannerSessionId: null,
-        sessionSyncById: {
-          ...s.sessionSyncById,
-          [sessionId]: {
-            ...s.sessionSyncById[sessionId],
-            origin:
-              s.sessionSyncById[sessionId]?.origin ??
-              (s.executionMode === "cloud" ? "cloud" : "local"),
-            syncStatus: nextSyncStatus,
-            errorMessage: errMsg
-          }
-        }
+        loadingSessionId: null,
+        sessionLoadError: { sessionId, message: errMsg },
+        ...(isCloudMode
+          ? {
+              cloudSyncStatus: nextSyncStatus,
+              cloudSyncError: errMsg,
+              dismissedSyncBannerSessionId: null,
+              sessionSyncById: {
+                ...s.sessionSyncById,
+                [sessionId]: {
+                  ...s.sessionSyncById[sessionId],
+                  origin: s.sessionSyncById[sessionId]?.origin ?? "cloud",
+                  syncStatus: nextSyncStatus,
+                  errorMessage: errMsg
+                }
+              }
+            }
+          : {})
       }));
-      get().showToast(`云端会话同步失败：${errMsg}`);
+      get().showToast(
+        isCloudMode ? `无法加载云端会话：${errMsg}` : `加载会话失败：${errMsg}`
+      );
       return;
     }
     if (reqSeq !== selectSessionSeq || startEpoch !== serverEpoch) return;
@@ -6105,6 +6207,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
       return {
         activeSessionId: sessionId,
+        loadingSessionId: null,
+        sessionLoadError: null,
         activeEphemeralSession: isEphemeralTarget ? detail.session : null,
         activeSessionStatus: detail.session.status,
         activeEvents: detail.events,
@@ -7389,6 +7493,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   clearSessionError: () => set({ sessionError: null }),
+  clearSessionLoadError: () => set({ sessionLoadError: null }),
   clearMcpWarnings: () => set({ mcpWarnings: [] }),
 
   steerRun: async (content: string) => {

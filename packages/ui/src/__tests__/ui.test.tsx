@@ -59,6 +59,7 @@ import {
 } from "../store/useHarnessStore.js";
 import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
+import { SKELETON_SHOW_DELAY_MS } from "../primitives/index.js";
 import { buildSplitRows, parseUnifiedDiff } from "../utils/unified-diff.js";
 import {
   buildArtifactExportFileName,
@@ -258,6 +259,9 @@ afterEach(() => {
     sideChatModelWarning: false,
     openPanels: [],
     activeArtifactId: null,
+    sessionsLoading: false,
+    loadingSessionId: null,
+    sessionLoadError: null,
     modelCatalog: [],
     setActiveModel: REAL_SET_ACTIVE_MODEL
   });
@@ -24194,4 +24198,407 @@ describe("对话图片缩略图与附件及文件树点击预览 (#179)", () => 
     expect(treeUnsupported.textContent).toContain("暂不支持预览");
     expect(screen.queryByTestId("file-tree-preview-text")).toBeNull();
   });
+});
+
+describe("#223 会话列表与点开对话过渡骨架加载态（云端与本机）", () => {
+  const initialStoreSnapshot = useHarnessStore.getState();
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    cleanup();
+    useHarnessStore.setState(initialStoreSnapshot, true);
+  });
+
+  function createDeferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function makeSessionSummary(overrides: Partial<SessionSummary> & { id: string; title: string }): SessionSummary {
+    const now = "2026-12-01T00:00:00.000Z";
+    return {
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now,
+      ...overrides
+    };
+  }
+
+  for (const mode of ["local-daemon", "cloud"] as const) {
+    it(`${mode} 模式下 session.list 在 150ms 内返回不闪骨架且不闪「暂无对话记录」，超时后展示列表骨架并在返回空态/列表后切换`, async () => {
+      vi.useFakeTimers();
+      const firstList = createDeferred<SessionSummary[]>();
+      const secondList = createDeferred<SessionSummary[]>();
+      let listCallCount = 0;
+
+      const callSpy = vi
+        .spyOn(HarnessRpcClient.prototype, "call")
+        .mockImplementation((async (method: string) => {
+          if (method === "session.list") {
+            listCallCount += 1;
+            return listCallCount === 1 ? firstList.promise : secondList.promise;
+          }
+          if (method === "sessionGroup.list") return [];
+          if (method === "settings.get") {
+            return { providers: [], models: [], gateways: [] };
+          }
+          if (method === "skills.list") return [];
+          if (method === "memories.list") return [];
+          if (method === "preset.list") return [];
+          if (method === "routine.list") return [];
+          if (method === "workspace.tree") return [];
+          if (method === "workspace.env") return { activeRoot: "/workspace" };
+          if (method === "session.context") {
+            return { categories: [], totalTokens: 128000, usedTokens: 0, remainingTokens: 128000 };
+          }
+          return {};
+        }) as never);
+      vi.spyOn(HarnessRpcClient.prototype, "subscribe").mockReturnValue(() => {});
+
+      useHarnessStore.setState({
+        ...initialStoreSnapshot,
+        executionMode: mode,
+        leftSidebarOpen: true,
+        authStatus: "authenticated",
+        sessions: [],
+        sessionsLoading: false
+      });
+
+      render(
+        <ContextMenuProvider>
+          <LeftSidebar />
+        </ContextMenuProvider>
+      );
+
+      // 1. 快速返回（<150ms）：发起 init 并只推进 80ms -> 不出现骨架也不闪「暂无对话记录」
+      const fastInit = useHarnessStore.getState().init(
+        mode === "cloud" ? "http://127.0.0.1:17721" : "http://127.0.0.1:14310",
+        { skipEnsureLocalDaemon: true }
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(80);
+      });
+      expect(useHarnessStore.getState().sessionsLoading).toBe(true);
+      expect(screen.queryByTestId("sidebar-sessions-skeleton")).toBeNull();
+      expect(screen.getByTestId("sidebar-sessions-loading-pending").getAttribute("aria-busy")).toBe(
+        "true"
+      );
+      expect(screen.queryByText("暂无对话记录")).toBeNull();
+      expect(screen.queryByText(/同步中/)).toBeNull();
+
+      await act(async () => {
+        firstList.resolve([]);
+        await fastInit;
+      });
+      expect(useHarnessStore.getState().sessionsLoading).toBe(false);
+      expect(screen.queryByTestId("sidebar-sessions-skeleton")).toBeNull();
+      expect(screen.getByText("暂无对话记录")).toBeTruthy();
+
+      // 2. 慢查询（>=150ms）：切入重新查询，超过 150ms 后展示列表骨架且无 data-session-id / 同步中
+      await act(async () => {
+        useHarnessStore.setState({
+          sessions: [],
+          sessionsLoading: true
+        });
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(SKELETON_SHOW_DELAY_MS + 10);
+      });
+      const skeleton = screen.getByTestId("sidebar-sessions-skeleton");
+      expect(skeleton.getAttribute("aria-busy")).toBe("true");
+      expect(skeleton.querySelectorAll("[data-session-id]").length).toBe(0);
+      expect(screen.queryByText("暂无对话记录")).toBeNull();
+      expect(screen.queryByText(/正在加载会话/)).toBeNull();
+
+      const item = makeSessionSummary({ id: `sess-${mode}-loaded`, title: "已加载会话" });
+      await act(async () => {
+        useHarnessStore.setState({ sessions: [item], sessionsLoading: false });
+      });
+      expect(screen.queryByTestId("sidebar-sessions-skeleton")).toBeNull();
+      expect(screen.getByText("已加载会话")).toBeTruthy();
+
+      // 3. refreshSessions() 后台轮询不得触发骨架屏
+      const slowPoll = createDeferred<SessionSummary[]>();
+      callSpy.mockImplementation((async (method: string) => {
+        if (method === "session.list") return slowPoll.promise;
+        return {};
+      }) as never);
+      const pollPromise = useHarnessStore.getState().refreshSessions();
+      await act(async () => {
+        vi.advanceTimersByTime(SKELETON_SHOW_DELAY_MS + 50);
+      });
+      expect(useHarnessStore.getState().sessionsLoading).toBe(false);
+      expect(screen.queryByTestId("sidebar-sessions-skeleton")).toBeNull();
+      expect(screen.getByText("已加载会话")).toBeTruthy();
+      await act(async () => {
+        slowPoll.resolve([item]);
+        await pollPromise;
+      });
+    });
+
+    it(`${mode} 模式下点击会话立即高亮选中、隐藏旧消息并走 <150ms 防闪烁 / >=150ms 对话骨架、并发切换与失败重试`, async () => {
+      vi.useFakeTimers();
+      const s1 = makeSessionSummary({ id: `sess-${mode}-1`, title: "会话一" });
+      const s2 = makeSessionSummary({ id: `sess-${mode}-2`, title: "会话二" });
+      const s3 = makeSessionSummary({ id: `sess-${mode}-3`, title: "会话三" });
+
+      const get2Deferred = createDeferred<{
+        session: SessionSummary;
+        events: HarnessEventEnvelope[];
+        todos: [];
+        diffs: [];
+        artifacts: [];
+        context: null;
+        usage: null;
+      }>();
+      const get3Deferred = createDeferred<{
+        session: SessionSummary;
+        events: HarnessEventEnvelope[];
+        todos: [];
+        diffs: [];
+        artifacts: [];
+        context: null;
+        usage: null;
+      }>();
+      let failS2Once = false;
+
+      const mockClient = {
+        getBaseUrl: () =>
+          mode === "cloud" ? "http://127.0.0.1:17721" : "http://127.0.0.1:14310",
+        subscribe: vi.fn(() => () => {}),
+        call: vi.fn(async (method: string, params?: { sessionId?: string }): Promise<unknown> => {
+          if (method === "session.get") {
+            if (params?.sessionId === s2.id) {
+              if (failS2Once) {
+                throw new Error("连接超时 (504)");
+              }
+              return get2Deferred.promise;
+            }
+            if (params?.sessionId === s3.id) {
+              return get3Deferred.promise;
+            }
+          }
+          if (method === "session.context") {
+            return { categories: [], totalTokens: 128000, usedTokens: 0, remainingTokens: 128000 };
+          }
+          return {};
+        })
+      };
+
+      const bridge = createBrowserPlatformBridge({
+        platform: "web",
+        isDesktop: mode === "local-daemon",
+        runtimeMode: mode,
+        requireControlCenterAuth: false
+      });
+
+      useHarnessStore.setState({
+        ...initialStoreSnapshot,
+        init: vi.fn(async () => {}),
+        bootstrapControlCenter: vi.fn(async () => {}),
+        platformBridge: bridge,
+        executionMode: mode,
+        authStatus: "authenticated",
+        leftSidebarOpen: true,
+        connected: true,
+        client: mockClient as never,
+        sessions: [s1, s2, s3],
+        activeSessionId: s1.id,
+        messages: [
+          {
+            id: "msg-old-1",
+            role: "assistant",
+            text: "旧会话一的历史回答",
+            toolCalls: [],
+            diffs: [],
+            artifacts: [],
+            createdAt: "2026-12-01T00:00:00.000Z"
+          }
+        ]
+      });
+
+      render(<WorkbenchLayout platformBridge={bridge} />);
+      expect(screen.getByText("旧会话一的历史回答")).toBeTruthy();
+
+      // 1. 点击会话二：立即高亮会话二、顶栏切为会话二标题、隐藏旧消息与欢迎区；150ms 前不闪骨架
+      const row2Btn = screen.getByRole("button", { name: "会话二" });
+      fireEvent.click(row2Btn);
+      expect(useHarnessStore.getState().loadingSessionId).toBe(s2.id);
+      expect(screen.queryByText("旧会话一的历史回答")).toBeNull();
+      expect(screen.queryByTestId("empty-session-welcome-wrapper")).toBeNull();
+      expect(screen.queryByTestId("chat-thread-skeleton")).toBeNull();
+      expect(screen.getByTestId("chat-thread-loading-pending").getAttribute("aria-busy")).toBe(
+        "true"
+      );
+      expect(document.querySelector(`[data-session-id="${s2.id}"]`)?.className).toContain(
+        "bg-active"
+      );
+
+      // 2. 超过 150ms 后展现对话骨架屏
+      await act(async () => {
+        vi.advanceTimersByTime(SKELETON_SHOW_DELAY_MS + 10);
+      });
+      const chatSkeleton = screen.getByTestId("chat-thread-skeleton");
+      expect(chatSkeleton.getAttribute("aria-busy")).toBe("true");
+      expect(screen.queryByText(/思考中/)).toBeNull();
+
+      // 3. 在途期间快速点击会话三（并发竞态）：立即切到会话三加载态，迟到的会话二响应被丢弃
+      fireEvent.click(screen.getByRole("button", { name: "会话三" }));
+      expect(useHarnessStore.getState().loadingSessionId).toBe(s3.id);
+
+      await act(async () => {
+        get2Deferred.resolve({
+          session: s2,
+          events: [
+            {
+              sessionId: s2.id,
+              runId: "r2",
+              seq: 1,
+              timestamp: "2026-12-01T00:01:00.000Z",
+              event: {
+                type: "message.completed",
+                messageId: "m2",
+                content: "会话二的延迟内容"
+              }
+            }
+          ],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: null,
+          usage: null
+        });
+        await Promise.resolve();
+      });
+      expect(useHarnessStore.getState().activeSessionId).toBe(s1.id);
+      expect(useHarnessStore.getState().loadingSessionId).toBe(s3.id);
+      expect(screen.queryByText("会话二的延迟内容")).toBeNull();
+
+      await act(async () => {
+        get3Deferred.resolve({
+          session: s3,
+          events: [
+            {
+              sessionId: s3.id,
+              runId: "r3",
+              seq: 1,
+              timestamp: "2026-12-01T00:02:00.000Z",
+              event: {
+                type: "message.completed",
+                messageId: "m3",
+                content: "会话三的正文内容"
+              }
+            }
+          ],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: null,
+          usage: null
+        });
+        await Promise.resolve();
+      });
+      expect(useHarnessStore.getState().activeSessionId).toBe(s3.id);
+      expect(useHarnessStore.getState().loadingSessionId).toBeNull();
+      expect(screen.queryByTestId("chat-thread-skeleton")).toBeNull();
+      expect(screen.getByText("会话三的正文内容")).toBeTruthy();
+
+      // 4. 同会话静默刷新（已有消息）不得清空为骨架屏
+      const sameRefresh = createDeferred<{
+        session: SessionSummary;
+        events: HarnessEventEnvelope[];
+        todos: [];
+        diffs: [];
+        artifacts: [];
+        context: null;
+        usage: null;
+      }>();
+      mockClient.call.mockImplementationOnce(async () => sameRefresh.promise);
+      const sameRefreshPromise = useHarnessStore.getState().selectSession(s3.id, false);
+      await act(async () => {
+        vi.advanceTimersByTime(SKELETON_SHOW_DELAY_MS + 10);
+      });
+      expect(screen.queryByTestId("chat-thread-skeleton")).toBeNull();
+      expect(screen.getByText("会话三的正文内容")).toBeTruthy();
+      await act(async () => {
+        sameRefresh.resolve({
+          session: s3,
+          events: [
+            {
+              sessionId: s3.id,
+              runId: "r3",
+              seq: 1,
+              timestamp: "2026-12-01T00:02:00.000Z",
+              event: {
+                type: "message.completed",
+                messageId: "m3",
+                content: "会话三的正文内容"
+              }
+            }
+          ],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          context: null,
+          usage: null
+        });
+        await sameRefreshPromise;
+      });
+
+      // 5. 请求失败展示克制中文错误卡片与重试（不含「同步失败」），点击重试恢复成功
+      failS2Once = true;
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(s2.id, true);
+      });
+      const loadErrorCard = screen.getByTestId("chat-session-load-error");
+      expect(loadErrorCard.textContent).toContain("无法加载该会话");
+      expect(loadErrorCard.textContent).toContain("连接超时 (504)");
+      expect(loadErrorCard.textContent).not.toContain("同步失败");
+      expect(useHarnessStore.getState().toastMessage?.text).not.toContain("同步失败");
+
+      failS2Once = false;
+      mockClient.call.mockImplementation(async (method: string, params?: { sessionId?: string }) => {
+        if (method === "session.get" && params?.sessionId === s2.id) {
+          return {
+            session: s2,
+            events: [
+              {
+                sessionId: s2.id,
+                runId: "r2-ok",
+                seq: 1,
+                timestamp: "2026-12-01T00:03:00.000Z",
+                event: {
+                  type: "message.completed",
+                  messageId: "m2-ok",
+                  content: "重试后加载的会话二内容"
+                }
+              }
+            ],
+            todos: [],
+            diffs: [],
+            artifacts: [],
+            context: null,
+            usage: null
+          };
+        }
+        return {};
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("chat-session-load-retry-btn"));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.queryByTestId("chat-session-load-error")).toBeNull();
+      expect(screen.getByText("重试后加载的会话二内容")).toBeTruthy();
+    });
+  }
 });

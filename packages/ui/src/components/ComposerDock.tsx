@@ -356,6 +356,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const {
     activeSessionStatus,
     activeSessionId,
+    loadingSessionId,
     pendingInterrupt,
     sessions,
     activeEphemeralSession,
@@ -502,8 +503,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       (activeSessionId !== null &&
         sessionSyncById[activeSessionId]?.syncStatus === "offline")) &&
     !localContinueSessionIds[syncTargetKey];
+  const isSwitchingSessionDetail = Boolean(
+    loadingSessionId && loadingSessionId !== activeSessionId
+  );
   const sendDisabled =
     isRunning ||
+    isSwitchingSessionDetail ||
     isSendingAttachmentsOnly ||
     (isRemoteReadOnly && !canRunSlashWhileRemoteReadOnly) ||
     isCloudOfflineReadOnly ||
@@ -893,6 +898,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     setTakeoverConfirmOpen(false);
   }, [activeSessionId, controlRole]);
 
+  const getEffectiveSessionId = () => {
+    const state = useHarnessStore.getState();
+    return state.loadingSessionId ?? state.activeSessionId;
+  };
+
   /**
    * 统一处理本地文件批量的编码与上传：单个文件失败只记录行内错误，不中断同批次其余文件。
    *
@@ -902,14 +912,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     items: T[],
     resolvePayload: (item: T) => Promise<{ name: string; contentBase64: string; mimeType?: string }>,
     getItemName: (item: T) => string,
-    originSessionId: string | null = useHarnessStore.getState().activeSessionId,
+    originSessionId: string | null = getEffectiveSessionId(),
     preflightFailures: string[] = []
   ) => {
     if (items.length === 0) {
-      if (
-        preflightFailures.length > 0 &&
-        useHarnessStore.getState().activeSessionId === originSessionId
-      ) {
+      if (preflightFailures.length > 0 && getEffectiveSessionId() === originSessionId) {
         setUploadError(`上传失败：${preflightFailures.join("；")}`);
       }
       return;
@@ -945,7 +952,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         });
       }
     }
-    if (failures.length > 0 && useHarnessStore.getState().activeSessionId === originSessionId) {
+    if (failures.length > 0 && getEffectiveSessionId() === originSessionId) {
       setUploadError(`上传失败：${failures.join("；")}`);
     }
   };
@@ -962,18 +969,16 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     const preflightFailures = options?.preflightFailures ?? [];
     if (files.length === 0 && preflightFailures.length === 0) return;
     const originSessionId =
-      options?.originSessionId !== undefined
-        ? options.originSessionId
-        : useHarnessStore.getState().activeSessionId;
+      options?.originSessionId !== undefined ? options.originSessionId : getEffectiveSessionId();
 
     if (isCloudOfflineReadOnly) {
-      if (useHarnessStore.getState().activeSessionId === originSessionId) {
+      if (getEffectiveSessionId() === originSessionId) {
         setUploadError("当前处于离线只读状态，请先恢复连线或选择「在本机继续」后再上传附件。");
       }
       return;
     }
     if (isRemoteReadOnly && awaitingKind !== "takeover") {
-      if (useHarnessStore.getState().activeSessionId === originSessionId) {
+      if (getEffectiveSessionId() === originSessionId) {
         setUploadError("当前会话正由其他设备控制，请先接管此会话后再上传附件。");
       }
       return;
@@ -1005,7 +1010,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const handlePickFiles = async () => {
     closePlusMenu();
     if (platformBridge.pickFiles) {
-      const originSessionId = useHarnessStore.getState().activeSessionId;
+      const originSessionId = getEffectiveSessionId();
       setUploadError(null);
       try {
         const picked = await platformBridge.pickFiles();
@@ -1020,7 +1025,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           originSessionId
         );
       } catch (err) {
-        if (useHarnessStore.getState().activeSessionId === originSessionId) {
+        if (getEffectiveSessionId() === originSessionId) {
           const reason = formatUploadFailureReason(err);
           setUploadError(`选择文件失败：${reason || "未知错误"}`);
         }
@@ -1031,7 +1036,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   };
 
   const handleBrowserFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const originSessionId = useHarnessStore.getState().activeSessionId;
+    const originSessionId = getEffectiveSessionId();
     const inputEl = e.currentTarget ?? e.target;
     const files = Array.from(inputEl.files ?? []);
     inputEl.value = "";

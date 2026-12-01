@@ -242,3 +242,50 @@ select option {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
+
+/* 会话列表与对话正文过渡骨架屏呼吸动效（Issue #223） */
+@keyframes harness-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.88;
+  }
+}
+
+@keyframes harness-skeleton-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.skeleton-block {
+  background-color: var(--bg-hover);
+  animation: harness-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.skeleton-block-composer {
+  background-color: var(--bg-composer);
+  animation: harness-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.skeleton-fade-in {
+  animation: harness-skeleton-fade-in 120ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-block,
+  .skeleton-block-composer,
+  .skeleton-fade-in {
+    animation: none;
+  }
+
+  .skeleton-block,
+  .skeleton-block-composer {
+    opacity: 0.6;
+  }
+}

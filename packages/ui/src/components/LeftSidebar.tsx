@@ -36,7 +36,15 @@ import type {
   WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import { canSwitchCloudExecutionMode } from "../bridge/platform-bridge.js";
-import { Button, DropdownButton, Input, Select } from "../primitives/index.js";
+import {
+  Button,
+  DropdownButton,
+  Input,
+  Select,
+  SessionListSkeleton,
+  SKELETON_SHOW_DELAY_MS,
+  useDelayedVisible
+} from "../primitives/index.js";
 import {
   isEnvironmentGitRepo,
   isSessionActiveOrAwaiting,
@@ -174,8 +182,10 @@ export const LeftSidebar: React.FC = () => {
     leftSidebarOpen,
     toggleLeftSidebar,
     sessions,
+    sessionsLoading,
     sessionGroups,
     activeSessionId,
+    loadingSessionId,
     selectSession,
     createNewSession,
     toggleSessionUnread,
@@ -231,6 +241,9 @@ export const LeftSidebar: React.FC = () => {
   } = useHarnessStore();
 
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
+  const effectiveSelectedSessionId = loadingSessionId ?? activeSessionId;
+  const isListLoading = (sessionsLoading || switchingExecutionMode) && sessions.length === 0;
+  const showListSkeleton = useDelayedVisible(isListLoading, SKELETON_SHOW_DELAY_MS);
 
   const { openContextMenu } = useContextMenu();
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
@@ -484,7 +497,7 @@ export const LeftSidebar: React.FC = () => {
   };
 
   const renderSessionRow = (item: SessionSummary) => {
-    const active = item.id === activeSessionId;
+    const active = item.id === effectiveSelectedSessionId;
     const isRenaming = renamingSessionId === item.id;
     const displayTitle = formatSessionTitleForDisplay(item.title);
     const shouldShowSyncMeta =
@@ -945,7 +958,7 @@ export const LeftSidebar: React.FC = () => {
         </div>
       )}
 
-      {cloudSyncStatus !== "synced" && (
+      {cloudSyncStatus !== "synced" && cloudSyncStatus !== "syncing" && (
         <div
           data-testid="sidebar-cloud-sync-bar"
           data-sync-status={cloudSyncStatus}
@@ -957,9 +970,7 @@ export const LeftSidebar: React.FC = () => {
           }
         >
           <span className="flex min-w-0 items-center gap-1.5">
-            {cloudSyncStatus === "syncing" ? (
-              <RefreshCw className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
-            ) : cloudSyncStatus === "error" ? (
+            {cloudSyncStatus === "error" ? (
               <AlertTriangle className="h-3 w-3 shrink-0 text-status-danger-fg" aria-hidden="true" />
             ) : (
               <WifiOff className="h-3 w-3 shrink-0 text-status-warn-fg" aria-hidden="true" />
@@ -968,9 +979,7 @@ export const LeftSidebar: React.FC = () => {
               className={`truncate ${
                 cloudSyncStatus === "error"
                   ? "text-status-danger-fg"
-                  : cloudSyncStatus === "offline" || cloudSyncStatus === "conflict"
-                    ? "text-status-warn-fg"
-                    : "text-fg-secondary"
+                  : "text-status-warn-fg"
               }`}
             >
               {formatSessionSyncStatusLabel(cloudSyncStatus)}
@@ -981,15 +990,11 @@ export const LeftSidebar: React.FC = () => {
             data-testid="sidebar-cloud-sync-refresh-btn"
             aria-label="重试同步"
             title="重试同步"
-            disabled={cloudSyncStatus === "syncing"}
             onClick={() => void refreshCloudSessions()}
             className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] font-medium text-fg-muted transition hover:bg-hover hover:text-fg disabled:opacity-50"
           >
-            <RefreshCw
-              className={`h-3 w-3 ${cloudSyncStatus === "syncing" ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
-            {cloudSyncStatus !== "syncing" && <span>重试</span>}
+            <RefreshCw className="h-3 w-3" aria-hidden="true" />
+            <span>重试</span>
           </button>
         </div>
       )}
@@ -1039,7 +1044,7 @@ export const LeftSidebar: React.FC = () => {
                       title={`${titleText} · ${tagText}`}
                       onClick={() => void selectSession(item.id, true)}
                       className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-hover ${
-                        item.id === activeSessionId ? "bg-active text-fg" : "text-fg-secondary"
+                        item.id === effectiveSelectedSessionId ? "bg-active text-fg" : "text-fg-secondary"
                       }`}
                     >
                       <span className="min-w-0 flex-1 truncate">{titleText}</span>
@@ -1079,11 +1084,27 @@ export const LeftSidebar: React.FC = () => {
           );
         })()}
 
-        {sessions.length === 0 &&
+        {isListLoading ? (
+          showListSkeleton ? (
+            <SessionListSkeleton />
+          ) : (
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label="加载中"
+              data-testid="sidebar-sessions-loading-pending"
+              className="px-2.5 py-2"
+            >
+              <span className="sr-only">加载中</span>
+            </div>
+          )
+        ) : (
+          sessions.length === 0 &&
           (executionMode !== "local-daemon" || activeCloudSessions.length === 0) && (
-          <div className="px-2.5 py-6 text-center text-xs text-fg-muted">
-            <div>暂无对话记录</div>
-          </div>
+            <div className="px-2.5 py-6 text-center text-xs text-fg-muted">
+              <div>暂无对话记录</div>
+            </div>
+          )
         )}
 
         {pinnedSessions.length > 0 && (
